@@ -15,9 +15,8 @@ using System.Text.Json;
 namespace PerformanceMonitorLite.Services
 {
     /// <summary>
-    /// Manages alert state including suppression and acknowledgement for server tab badges.
-    /// State is persisted to a JSON file so it survives app restarts.
-    /// Thread-safe: All operations are protected by _lock.
+    /// Alert suppression and acknowledgement state for server tab badges, persisted to a JSON file.
+    /// Thread-safe: all operations hold _lock.
     /// </summary>
     public class AlertStateService
     {
@@ -58,11 +57,9 @@ namespace PerformanceMonitorLite.Services
         }
 
         /// <summary>
-        /// Updates alert counts and returns whether the badge should be shown.
-        /// Clears acknowledgement only if latestEventTime is newer than the ack timestamp,
-        /// meaning genuinely new events arrived (not just a time-range change). The badge also
-        /// shows for a standing low-disk breach or a failed Agent job in the lookback window
-        /// (#754/#749), not just blocking/deadlock events.
+        /// Updates alert counts and returns whether the badge should be shown. Clears the acknowledgement only when latestEventTime is
+        /// newer than the ack timestamp, so a time-range change alone does not. The badge also shows for a standing low-disk breach or
+        /// a failed Agent job in the lookback window (#754/#749).
         /// </summary>
         public bool UpdateAlertCounts(string serverId, int blockingCount, int deadlockCount, bool hasLowDisk, bool hasFailedJob, DateTime? latestEventTimeUtc)
         {
@@ -97,11 +94,9 @@ namespace PerformanceMonitorLite.Services
         }
 
         /// <summary>
-        /// Clears a server's acknowledgement when a genuinely new badge condition (a fresh low-disk
-        /// breach or failed Agent job) appears. Those booleans have no event timestamp of their own,
-        /// so the timestamp-based clear in <see cref="UpdateAlertCounts"/> never fires for them; the
-        /// caller detects the false-&gt;true transition and calls this so the badge re-lights —
-        /// matching the Dashboard's re-show on a new disk/job condition (#1128 review).
+        /// Clears a server's acknowledgement when a new low-disk breach or failed Agent job appears. Those booleans carry no event
+        /// timestamp, so the clear in <see cref="UpdateAlertCounts"/> never fires for them. The caller detects the false-&gt;true
+        /// transition and calls this so the badge re-lights, matching the Dashboard (#1128).
         /// </summary>
         public void ClearAcknowledgementForNewCondition(string serverId)
         {

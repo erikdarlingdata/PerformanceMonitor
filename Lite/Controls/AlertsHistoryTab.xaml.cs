@@ -53,9 +53,8 @@ public partial class AlertsHistoryTab : UserControl
     public MuteRuleService? MuteRuleService { get; set; }
 
     /// <summary>
-    /// Raised after "Dismiss All" clears the visible alerts, so the host can acknowledge the
-    /// matching server tab badge(s). The argument is the server_id filter in effect at the time
-    /// (null = all servers were shown). See issue #1092.
+    /// Raised after "Dismiss All" clears the visible alerts so the host can acknowledge the matching server tab
+    /// badges. The argument is the server_id filter in effect (null = all servers). #1092.
     /// </summary>
     public event Action<int?>? AlertsDismissed;
 
@@ -87,9 +86,8 @@ public partial class AlertsHistoryTab : UserControl
     /// <summary>
     /// Initializes the control with required dependencies.
     /// </summary>
-    /// <param name="openTabClock">#4766: the clock of the open server tab for a server id, or null when that server
-    /// has no tab open. The second place a row's clock comes from, after the server's own collected one
-    /// (<see cref="StampClocks"/>).</param>
+    /// <param name="openTabClock">#4766: the clock of the open server tab for a server id, or null when it has no tab open.
+    /// Second source of a row's clock, after the collected one (<see cref="StampClocks"/>).</param>
     public void Initialize(LocalDataService dataService, Func<int, ServerClock?> openTabClock)
     {
         _dataService = dataService;
@@ -103,9 +101,8 @@ public partial class AlertsHistoryTab : UserControl
     private readonly HashSet<int> _serversSeen = new();
 
     /// <summary>
-    /// True while the list spans servers: no server is picked in the Server filter and the reads have listed more than one. Such
-    /// a list reads on one clock (<see cref="PerformanceMonitor.Ui.MultiServerTime"/>), and the header, the range picker and the
-    /// rows all take it from here, so the clock does not change when a read comes back empty or the range changes.
+    /// True while the list spans servers: no server picked and the reads have listed more than one. Such a list reads on
+    /// one clock (<see cref="PerformanceMonitor.Ui.MultiServerTime"/>), so the clock does not change on an empty read.
     /// </summary>
     internal bool ListSpansServers => GetSelectedServerId() is null && _serversSeen.Count > 1;
 
@@ -121,11 +118,9 @@ public partial class AlertsHistoryTab : UserControl
     }
 
     /// <summary>
-    /// The zone the range picker words a range in (#8645). This tab covers every server unless one is picked, so it never takes the
-    /// clock of whichever server tab was opened last (<c>ServerTimeHelper.ActiveServerClock</c>): with no server to name it reads the
-    /// one clock a view of several servers reads on (<see cref="PerformanceMonitor.Ui.MultiServerTime.MixedZone(TimeDisplayMode, TimeZoneInfo)"/>:
-    /// UTC in UTC mode, this machine's zone otherwise), as Job History does. With one server it is that server's clock, the one its rows
-    /// were stamped with, else its open tab's, and the machine's zone when neither is known. Pure, so a test names the mode and the machine.
+    /// The zone the range picker words a range in (#8645). With no server picked it is the one clock a multi-server view
+    /// reads on (<see cref="PerformanceMonitor.Ui.MultiServerTime.MixedZone(TimeDisplayMode, TimeZoneInfo)"/>), never the
+    /// last-opened tab's. With one server: its row clock, else its open tab's, else the machine's. Pure, so a test names the mode.
     /// </summary>
     internal static TimeZoneInfo PickerZoneFor(
         TimeDisplayMode mode, int? serverId, IReadOnlyDictionary<int, ServerClock> rowClocks,
@@ -259,10 +254,8 @@ public partial class AlertsHistoryTab : UserControl
     internal string? ActionFailureText => ActionFailureMessage.Visibility == Visibility.Visible ? ActionFailureMessage.Text : null;
 
     /// <summary>
-    /// Each distinct server in <paramref name="rows"/> with its collected clock (#4766), or null where it has none
-    /// yet: one <c>GetServerClockAsync</c> per server id, however many rows that server has. A read that fails leaves
-    /// that server on the next clock in the chain (its open tab's, then the machine's) rather than failing the whole
-    /// list, since the rows are already read and only the Server-mode text depends on the clock.
+    /// Each distinct server in <paramref name="rows"/> with its collected clock (#4766), or null where it has none yet.
+    /// A failed read leaves that server on the next clock in the chain instead of failing the list.
     /// </summary>
     internal static async System.Threading.Tasks.Task<Dictionary<int, ServerClock?>> ReadCollectedClocksAsync(
         LocalDataService dataService, IEnumerable<AlertHistoryRow> rows)
@@ -285,12 +278,9 @@ public partial class AlertsHistoryTab : UserControl
     }
 
     /// <summary>
-    /// Stamps each row with the clock of its own server (#4766), one chain per distinct server id:
-    /// <see cref="ServerTimeHelper.ClockForServer(ServerClock?, ServerClock?)"/> of the server's collected clock
-    /// (<paramref name="collected"/>) and its open tab's (<paramref name="openTabClock"/>). Two servers with
-    /// different clocks in one list therefore each convert on their own, in Server mode. Pure of the control, so a
-    /// test drives it directly; the lookup is called here, on the caller's thread, because the open tabs are UI
-    /// objects.
+    /// Stamps each row with its own server's clock (#4766): <see cref="ServerTimeHelper.ClockForServer(ServerClock?, ServerClock?)"/>
+    /// of the collected clock and the open tab's. Pure of the control, so a test drives it. The open-tab lookup runs on the
+    /// caller's thread because open tabs are UI objects.
     /// </summary>
     internal static void StampClocks(
         IEnumerable<AlertHistoryRow> rows,
@@ -316,11 +306,9 @@ public partial class AlertsHistoryTab : UserControl
     }
 
     /// <summary>
-    /// Brings the Server filter combo up to date after a read (#7211): "All Servers" first, then every server already on offer plus
-    /// those in the read. The list only grows (<see cref="JobHistoryFilterChoices.MergeServers"/>, as on the Job History tab, #5703), so
-    /// a read narrowed to one server, or to a window where the picked server has no alerts, never removes a choice and the operator can
-    /// always pick another server or go back to All. The picked server is kept, and a pick that cannot be found falls back to
-    /// "All Servers" on purpose instead of leaving the combo blank while the grid reads every server.
+    /// Brings the Server filter combo up to date after a read (#7211). The list only grows
+    /// (<see cref="JobHistoryFilterChoices.MergeServers"/>, #5703), so a narrowed read never removes a choice.
+    /// A pick that cannot be found falls back to "All Servers" rather than leaving the combo blank.
     /// </summary>
     internal void PopulateServerFilter(List<AlertHistoryRow> alerts)
     {
@@ -684,9 +672,8 @@ public partial class AlertsHistoryTab : UserControl
     internal Action<AlertHistoryRow>? DetailOpener { get; set; }
 
     /// <summary>
-    /// Opens the Alert Details window. #7084 part 4: an engine alert's detail lists the findings that attached to it instead of
-    /// paging, read when it opens. A failed read leaves the list off: the rest of the detail is the row's own and is complete
-    /// without it.
+    /// Opens the Alert Details window. An engine alert's detail lists the findings attached to it (#7084). A failed read
+    /// leaves the list off: the rest of the detail is the row's own.
     /// </summary>
     private async void ShowDetail(AlertHistoryRow item)
     {

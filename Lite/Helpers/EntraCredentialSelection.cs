@@ -16,49 +16,19 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
-/// Captures which credential <c>DefaultAzureCredential</c> actually selected, by listening to the
-/// one <c>Azure-Identity</c> event that says so.
+/// Captures which credential <c>DefaultAzureCredential</c> selected, by listening to the one <c>Azure-Identity</c> event that says so
+/// (event id 13, <c>Informational</c>, one <c>string credentialType</c> parameter, raised right after it picks a source in Azure.Identity 1.18.0).
+/// Observability only: it takes no part in acquiring a token.
 ///
-/// <para><b>Observability only.</b> Nothing here participates in acquiring a token, building a
-/// connection string, or ordering the credential chain. Remove the type and the app connects
-/// identically; the only difference is that nobody can tell which identity it connected as.</para>
+/// <para>The filter is an ALLOWLIST on the event id. Event 13 is <c>Informational</c> and
+/// <see cref="EventListener.EnableEvents(EventSource, EventLevel)"/> admits every event at or above the requested severity, which delivers nearly all of
+/// the source's events. Several carry tenant ids, account details, formatted exceptions, MSAL log lines or scopes. The source declares no <c>Keywords</c>,
+/// so neither level nor keyword can narrow it, and <see cref="OnEventWritten"/>'s filter is the only barrier between this app's log and a tenant id.
+/// A denylist fails when a future <c>Azure.Identity</c> adds an event, an allowlist does not.</para>
 ///
-/// <para><b>The event.</b> <c>Azure.Identity</c> 1.18.0,
-/// <c>Credentials/DefaultAzureCredential.cs:178</c>, on the success path immediately after
-/// <c>GetTokenFromSourcesAsync</c> picks a source:
-/// <c>AzureIdentityEventSource.Singleton.DefaultAzureCredentialCredentialSelected(credential.GetType().FullName)</c>.
-/// Its declaration is <c>AzureIdentityEventSource.cs:307</c> — event id <b>13</b>
-/// (<c>AzureIdentityEventSource.cs:34</c>), <c>Level = EventLevel.Informational</c>, one
-/// <c>string credentialType</c> parameter — on the source named <b><c>Azure-Identity</c></b>
-/// (<c>AzureIdentityEventSource.cs:18</c>).</para>
-///
-/// <para><b>An ALLOWLIST on the event id, because the level cannot narrow this and keywords do not
-/// exist here.</b> Event 13 is itself <c>Informational</c>, so <c>Informational</c> is the LOWEST
-/// level that delivers it — and <see cref="EventListener.EnableEvents(EventSource, EventLevel)"/>
-/// admits every event at or above the requested severity — which at 1.18.0 is <b>28 of this
-/// source's 29 events</b>: 20 at <c>Informational</c> (19 besides this one), plus 4
-/// <c>Warning</c>, 2 <c>Error</c>, 1 <c>Critical</c> and 1 <c>LogAlways</c>. Only the single
-/// <c>Verbose</c> event is excluded. Counted twice, off two things that fail differently: the
-/// <c>[Event]</c> attributes in the source at tag <c>Azure.Identity_1.18.0</c>, and reflection over
-/// the shipped <c>Azure.Identity.dll</c>. Several of the 28 carry exactly what an application log must never hold:
-/// <c>TenantIdDiscoveredAndUsed</c> / <c>TenantIdDiscoveredAndNotUsed</c> carry tenant ids,
-/// <c>AuthenticatedAccountDetails</c> carries account details, <c>GetTokenFailed</c> carries a
-/// formatted <c>Exception</c>, the six <c>MsalLog*</c> events carry MSAL's own log lines, and
-/// <c>GetToken</c> / <c>GetTokenSucceeded</c> carry scopes and parent request ids.</para>
-///
-/// <para><b>And keyword filtering cannot help</b>: not one of the 29 events in that file declares
-/// <c>Keywords</c>, so <c>EnableEvents</c> has no dimension to exclude the noisy siblings on. That
-/// makes <see cref="OnEventWritten"/>'s filter the only barrier between this app's log and a tenant
-/// id — which is why it is an allowlist on <see cref="CredentialSelectedEventId"/> rather than a
-/// denylist of the events known to be sensitive today. A denylist is the form that fails when a
-/// future <c>Azure.Identity</c> adds an event; an allowlist is the form that survives it, because
-/// the new event is not event 13.</para>
-///
-/// <para><b>What leaves this type is <see cref="EventWrittenEventArgs.Payload"/>[0] and nothing
-/// else</b>, and only when it has the shape of a CLR type name (see
-/// <see cref="EntraCredentialSelectionLog.IsCredentialTypeName"/>). Never
-/// <c>eventData.ToString()</c>, never the payload collection, never
-/// <see cref="EventWrittenEventArgs.Message"/> formatted with its arguments.</para>
+/// <para>Only <see cref="EventWrittenEventArgs.Payload"/>[0] leaves this type, and only when it has the shape of a CLR type name
+/// (<see cref="EntraCredentialSelectionLog.IsCredentialTypeName"/>). Never <c>eventData.ToString()</c>, the payload collection or the formatted
+/// <see cref="EventWrittenEventArgs.Message"/>.</para>
 /// </summary>
 internal sealed class EntraCredentialSelectionListener : EventListener
 {
@@ -96,10 +66,8 @@ internal sealed class EntraCredentialSelectionListener : EventListener
     internal string? SelectedCredentialType => _selected;
 
     /// <summary>
-    /// True when event 13 arrived but its first payload slot was not something this type is willing
-    /// to log. Kept separate from "nothing arrived" so a future payload change is a legible signal
-    /// rather than silence — an absence and a refusal need different answers, and the refused value
-    /// itself is never retained.
+    /// True when event 13 arrived but its first payload slot was not something this type will log. Separate from "nothing arrived",
+    /// so a payload change is a visible signal. The refused value is never retained.
     /// </summary>
     internal bool RejectedPayload => _rejectedPayload;
 
@@ -152,72 +120,31 @@ internal sealed class EntraCredentialSelectionListener : EventListener
 /// <summary>
 /// Decides whether a captured credential selection is worth a log line, and writes it.
 ///
-/// <para><b>Two lifetimes, both deliberate.</b></para>
+/// <para>The listener's window is one connection open, not the process. While the source is enabled, <c>Azure.Identity</c> does the formatting work
+/// its <c>IsEnabled(…)</c> guards otherwise skip (scope arrays, rendered exceptions), and a monitoring tool would pay that on every token operation
+/// to learn a fact reported once. So <see cref="Begin"/> runs immediately before the open and the listener is disposed immediately after it
+/// (an undisposed <see cref="EventListener"/> keeps receiving events).
+/// An event raised outside the window is missed, so the instrumented sites must be the first to open a connection:
+/// <c>CollectionBackgroundService.ExecuteAsync</c> runs <c>ServerManager.CheckAllConnectionsAsync</c> BEFORE <c>RemoteCollectorService.RunDueCollectorsAsync</c>
+/// on every cycle, and the interactive first-touch paths (the connection dialog's Test button, <c>MainWindow</c>'s retry) go through an instrumented open.
+/// <c>EntraCredentialSelectionOrderingTests</c> pins that ordering.</para>
 ///
-/// <para><i>The listener's window is one connection open, not the process.</i> While the source is
-/// enabled, <c>AzureIdentityEventSource.IsEnabled(EventLevel.Informational, …)</c> answers true
-/// inside <c>Azure.Identity</c> and it performs the formatting work that the
-/// <c>IsEnabled(…)</c> guard on almost every one of its event methods otherwise skips — formatting
-/// scope arrays, rendering exceptions. At 1.18.0 that is 21 such guards plus 10
-/// <c>when IsEnabled(…)</c> switch arms.
-/// A monitoring tool that left it on would pay that on every token operation for the life of the
-/// process, forever, to learn a fact that can only be reported once. So <see cref="Begin"/> is
-/// called immediately before the open and the listener is disposed immediately after it; an
-/// undisposed <see cref="EventListener"/> keeps receiving events, so the disposal is the window.
-/// The cost of the narrow window is that an event raised outside it is missed — so the two
-/// instrumented sites had to be the ones that get there FIRST, and they are, by construction rather
-/// than by luck: <c>CollectionBackgroundService.ExecuteAsync</c> runs
-/// <c>ServerManager.CheckAllConnectionsAsync</c> BEFORE
-/// <c>RemoteCollectorService.RunDueCollectorsAsync</c> on every cycle including the first, and that
-/// loop is the only thing that drives collection — so the connectivity check is the first code in
-/// the process to open a connection to a monitored server. The interactive first-touch paths are
-/// the connection dialog's Test button and <c>MainWindow</c>'s explicit retry, and both go through
-/// an instrumented open. <c>EntraCredentialSelectionOrderingTests</c> pins that ordering, because it
-/// lives in another file and a reorder there would silently blind this.</para>
+/// <para>Other <c>SqlConnection</c> sites (bulk-add dialog, excluded-databases dialog, a server tab's ad-hoc reads, the plan fetcher) are not instrumented.
+/// One driven inside the background service's startup delay could acquire the first token, which gives a <see cref="LogLevel.Debug"/> "not observed" line
+/// and not a wrong one.</para>
 ///
-/// <para><b>What that still does not cover, stated rather than implied.</b> Lite has other
-/// <c>SqlConnection</c> sites that reach a monitored server — the bulk-add dialog, the excluded-
-/// databases dialog, a server tab's ad-hoc reads, the plan fetcher. Each needs an already-configured
-/// server, so in practice the sweep has run first; but a user who drives one of them inside the
-/// background service's five-second startup delay could acquire the first token there. The
-/// consequence is a <see cref="LogLevel.Debug"/> "not observed" line rather than a wrong one, which
-/// is the direction to fail in — and it is why that line names the caching as the expected cause
-/// instead of asserting it.</para>
+/// <para>Only the last REPORTED name outlives the attempt (<see cref="s_lastReported"/>), so an unchanged repeat logs at <see cref="LogLevel.Debug"/>
+/// and not <see cref="LogLevel.Information"/>. It is process-wide although the driver keys its credential cache on authority, scope, audience and
+/// client id, so servers in different tenants raise their own event. Both collapse when they select the same TYPE, since the type name is all that is recorded.
+/// A CHANGED name still reports at <see cref="LogLevel.Information"/>, because the driver clears its credential cache and a different source can win later.</para>
 ///
-/// <para><i>Only the last REPORTED name outlives the attempt.</i> Nothing else is retained: the
-/// listener is gone and the captured value is read once. <see cref="s_lastReported"/> exists so an
-/// unchanged repeat is a <see cref="LogLevel.Debug"/> line instead of an
-/// <see cref="LogLevel.Information"/> one, because a monitoring tool restating it once per server per
-/// sweep would be noise. <b>Process-wide is the right granularity for what is logged, which is not
-/// quite the same as the selection being a process fact.</b> The chain it resolves from — environment
-/// variables, an <c>az login</c> session, machine identity — is genuinely process-wide, but the
-/// driver keys its credential cache on authority, scope, audience and client id, so two servers in
-/// different tenants get different <c>DefaultAzureCredential</c> instances and each raises its own
-/// event. Both are collapsed here when they select the same TYPE, deliberately: the type name is all
-/// that is recorded, so a second line would repeat it and add nothing. Telling those two apart would
-/// need the tenant or the server on the line, and neither belongs there. A CHANGED name still reports at
-/// <see cref="LogLevel.Information"/> — the driver clears its credential cache
-/// (<c>ActiveDirectoryAuthenticationProvider.cs:136-138</c>), so a different source genuinely can
-/// win later, and that is the one thing here worth interrupting someone with.</para>
+/// <para>It reports at most once in practice. <c>DefaultAzureCredential</c> raises event 13 only while it has no cached credential, and SqlClient caches the
+/// <c>DefaultAzureCredential</c> INSTANCE in a static map keyed by authority, scope, audience and client id (<c>Microsoft.Data.SqlClient.Extensions.Azure</c> 7.0.2).
+/// A second connection to the same tenant reports nothing, and a <see cref="LogLevel.Debug"/> line says so, so an empty result is not mistaken for "nothing happened".</para>
 ///
-/// <para><b>Why this reports at most once in practice, stated rather than discovered.</b> Two
-/// caches sit above the event and both are process-wide. <c>DefaultAzureCredential</c> raises event
-/// 13 only on the branch that has no cached credential yet
-/// (<c>DefaultAzureCredential.cs:168-179</c>): once <c>_credentialLock</c> holds a value, later
-/// token requests take the <c>HasValue</c> branch and raise nothing. And SqlClient caches the
-/// <c>DefaultAzureCredential</c> INSTANCE in a <c>static</c> map keyed by authority, scope, audience
-/// and client id (<c>Microsoft.Data.SqlClient.Extensions.Azure</c> 7.0.2,
-/// <c>ActiveDirectoryAuthenticationProvider.cs:29</c> and <c>:258-262</c>). So event 13 fires at most
-/// once per process per key, and a second connection to the same tenant reports nothing at all. That
-/// absence is a <see cref="LogLevel.Debug"/> line saying so, rather than silence: an empty result
-/// must not be mistakable for "nothing happened".</para>
-///
-/// <para><b>No server name on the line, and that is not squeamishness.</b> The selection is scoped
-/// to the process and to the driver's cache key, not to a server — the credential chain resolves
-/// from environment variables, an <c>az login</c> session and machine identity, none of which are
-/// per-server. Naming the server that happened to observe it would assert a per-server fact that is
-/// not true, and the next connection to a different server in the same tenant reports nothing while
-/// using the very same credential.</para>
+/// <para>The line carries no server name: the selection is scoped to the process and the driver's cache key, not a server
+/// (environment variables, an <c>az login</c> session and machine identity are not per-server),
+/// and a later connection to another server in the same tenant reports nothing while using the same credential.</para>
 /// </summary>
 internal static class EntraCredentialSelectionLog
 {
@@ -225,9 +152,7 @@ internal static class EntraCredentialSelectionLog
     internal const string LogSource = "EntraCredential";
 
     /// <summary>
-    /// The longest value forwarded as a credential type name. <c>Azure.Identity</c>'s longest
-    /// credential type name is well under 60 characters; this is a bound on what an unexpected
-    /// payload could put in the log, not a measurement of anything.
+    /// The longest value forwarded as a credential type name: a bound on what an unexpected payload could put in the log.
     /// </summary>
     internal const int MaxCredentialTypeNameLength = 256;
 
@@ -236,17 +161,10 @@ internal static class EntraCredentialSelectionLog
     private static string? s_lastReported;
 
     /// <summary>
-    /// A listener for a connection about to be opened with
-    /// <see cref="SqlAuthenticationMethod.ActiveDirectoryDefault"/> — which is what
-    /// <see cref="PerformanceMonitor.Common.AuthenticationTypes.EntraDefaultCredential"/> maps to,
-    /// and the only mode whose token comes from a <c>DefaultAzureCredential</c> — or <c>null</c> for
-    /// every other mode. A <c>null</c> is a <c>using</c> that disposes nothing and a
-    /// <see cref="Report"/> that does nothing, so no other mode enables the source or pays for it.
-    ///
-    /// <para>Keyed off the BUILDER rather than off the app's own mode string on purpose: this is the
-    /// keyword the driver will actually act on, so the gate cannot disagree with the connection
-    /// string, and it follows a credential profile into this mode for free if one is ever offered
-    /// there (today they offer SQL, service principal and managed identity only).</para>
+    /// A listener for a connection about to be opened with <see cref="SqlAuthenticationMethod.ActiveDirectoryDefault"/>
+    /// (what <see cref="PerformanceMonitor.Common.AuthenticationTypes.EntraDefaultCredential"/> maps to, the only mode whose token comes from a
+    /// <c>DefaultAzureCredential</c>), or <c>null</c> for every other mode, so no other mode enables the source or pays for it.
+    /// Keyed off the BUILDER and not the app's mode string, so the gate cannot disagree with the connection string the driver acts on.
     /// </summary>
     internal static EntraCredentialSelectionListener? Begin(SqlConnectionStringBuilder? builder) =>
         builder?.Authentication == SqlAuthenticationMethod.ActiveDirectoryDefault
@@ -256,17 +174,13 @@ internal static class EntraCredentialSelectionLog
     /// <summary>
     /// Whether a captured payload has the shape of a CLR type name, and may therefore be logged.
     ///
-    /// <para><b>The second barrier, and the one that survives a payload REORDER.</b> The allowlist
-    /// in <see cref="EntraCredentialSelectionListener.OnEventWritten"/> guarantees the event is
-    /// event 13; this guarantees the value taken from it is not something else. Every sensitive
-    /// sibling payload in that source fails on a character a namespace-qualified type name cannot
-    /// contain: a tenant id has <c>-</c>, an account UPN has <c>@</c>, a scope has <c>:</c> and
-    /// <c>/</c>, an exception message and an MSAL log line have spaces. A dot is required, so a bare
-    /// word is not a type name either.</para>
+    /// <para>The second barrier, which survives a payload REORDER: the allowlist in <see cref="EntraCredentialSelectionListener.OnEventWritten"/>
+    /// guarantees the event is 13, and this guarantees the value taken from it is not something else. Sibling payloads fail on a character a
+    /// namespace-qualified type name cannot contain: a tenant id has <c>-</c>, a UPN has <c>@</c>, a scope has <c>:</c> and <c>/</c>,
+    /// an exception message and an MSAL log line have spaces. A dot is required, so a bare word is not a type name.</para>
     ///
-    /// <para>Generic type names (<c>`1[[…]]</c>) are rejected by the same rule. No credential type in
-    /// <c>Azure.Identity</c> is generic, and rejecting one costs a <see cref="LogLevel.Debug"/> line
-    /// saying the payload was declined — which is the direction to fail in.</para>
+    /// <para>Generic type names (<c>`1[[…]]</c>) are rejected too. No <c>Azure.Identity</c> credential type is generic,
+    /// and a rejection only costs a <see cref="LogLevel.Debug"/> line.</para>
     /// </summary>
     internal static bool IsCredentialTypeName(string? value)
     {
@@ -287,11 +201,8 @@ internal static class EntraCredentialSelectionLog
     }
 
     /// <summary>
-    /// What a captured (or absent, or declined) selection should produce, given what was last
-    /// reported. Pure and static: no clock, no I/O, the caller passes the previous state and
-    /// persists the returned one, which is what makes the whole decision testable without a log
-    /// file. One return value carries the level, the text and the new state together so a caller
-    /// cannot write the line and drop the state.
+    /// What a captured (or absent, or declined) selection should produce, given what was last reported. Pure: the caller passes the previous state
+    /// and persists the returned one, and one return value carries level, text and new state so a caller cannot write the line and drop the state.
     /// </summary>
     /// <param name="credentialTypeName">
     /// <see cref="EntraCredentialSelectionListener.SelectedCredentialType"/>.
@@ -338,14 +249,10 @@ internal static class EntraCredentialSelectionLog
     }
 
     /// <summary>
-    /// Reads the listener and writes the line. A no-op for a <c>null</c> listener, which is every
-    /// mode but this one.
+    /// Reads the listener and writes the line. A no-op for a <c>null</c> listener.
     ///
-    /// <para><b>Called from a <c>finally</c> at both call sites, so it must not throw.</b> Nothing
-    /// here does I/O: <see cref="Decide"/> is pure string work and <see cref="AppLogger"/> enqueues
-    /// into a buffer. There is deliberately no blanket <c>catch</c> — a <c>finally</c> that swallows
-    /// everything would make this feature silently dead at exactly the moment it broke, and would
-    /// hide the defect rather than the symptom.</para>
+    /// <para>Called from a <c>finally</c> at both call sites, so it must not throw. It does no I/O (<see cref="Decide"/> is pure and
+    /// <see cref="AppLogger"/> enqueues into a buffer). There is no blanket <c>catch</c>, which would make this feature silently dead the moment it broke.</para>
     /// </summary>
     internal static void Report(EntraCredentialSelectionListener? listener)
     {
@@ -393,9 +300,7 @@ internal static class EntraCredentialSelectionLog
 }
 
 /// <summary>
-/// One log line: the level it is written at, its text, and the name to remember as reported (null
-/// when nothing should be remembered). A record struct so the three cannot be returned separately
-/// and recombined wrongly.
+/// One log line: its level, its text, and the name to remember as reported (null when nothing should be remembered). A record struct so the three travel together.
 /// </summary>
 internal readonly record struct EntraCredentialSelectionLine(
     LogLevel Level,

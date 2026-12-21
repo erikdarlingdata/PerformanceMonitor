@@ -3,12 +3,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The rate limit on the MCP token gate's refusal log line (#8611). Darling's MCP host writes one line per refusal and holds back a
-/// run of them (<c>DarlingHttpRefusalLog</c>: the first refusal is logged at once, later ones inside the window are counted, and the
-/// first one after the window is logged with the count). Lite's listener is loopback only, so every client is one source and the
-/// limiter keeps one slot per refusal state (no header, not a Bearer, a Bearer that does not match), not a table per source. A slot
-/// holds a time and a count, never a token or any part of one. A slot per state means a "no header" line never hides the first
-/// wrong-token refusal that follows it: while a person sets a client up, the state changes and the new state is logged at once.
+/// The rate limit on the MCP token gate's refusal log line (#8611). Darling's <c>DarlingHttpRefusalLog</c> logs the first refusal at once,
+/// counts later ones inside the window and logs the first one after it with the count. Lite's listener is loopback only, so every client
+/// is one source and the limiter keeps one slot per refusal state (no header, not a Bearer, a Bearer that does not match). A slot holds a
+/// time and a count, never a token. Per-state slots mean a "no header" line never hides the first wrong-token refusal after it.
 /// </summary>
 internal sealed class McpTokenRefusalLog
 {

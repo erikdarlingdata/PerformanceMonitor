@@ -15,9 +15,8 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// Wraps a DuckDBConnection with a lock (read or write) that is released when the connection is disposed.
-/// Ensures operations hold the lock for their entire duration, preventing CHECKPOINT or compaction
-/// from reorganizing the database file while the connection is active.
+/// Wraps a DuckDBConnection with a read or write lock released on dispose, so an operation holds the lock for its whole
+/// duration and CHECKPOINT or compaction cannot reorganize the file under an active connection.
 /// </summary>
 public sealed class LockedConnection : IDisposable, IAsyncDisposable
 {
@@ -42,8 +41,7 @@ public sealed class LockedConnection : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// The wrapped connection, for a read that runs a transaction on it while this wrapper holds the lock (#11245: the regressions
-    /// read builds its <see cref="QueryStoreReducedSource"/> inside one). Commands the read's own statement runs still come from
-    /// <see cref="CreateCommand"/>.
+    /// read builds its <see cref="QueryStoreReducedSource"/> inside one). Commands still come from <see cref="CreateCommand"/>.
     /// </summary>
     internal DuckDBConnection Connection => _connection;
 

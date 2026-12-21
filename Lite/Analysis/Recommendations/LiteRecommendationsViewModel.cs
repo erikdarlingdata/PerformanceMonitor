@@ -17,9 +17,8 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Analysis.Recommendations;
 
 /// <summary>
-/// Which top-level state the Lite Recommendations surface is in. The control swaps a single
-/// visible region per state; the view-model picks exactly one from the load inputs so the
-/// selection is unit-testable without WPF. Mirrors the Dashboard's RecommendationsState.
+/// Which top-level state the Lite Recommendations surface is in. The control shows one region per state and the view-model
+/// picks it from the load inputs, so the selection is testable without WPF.
 /// </summary>
 public enum LiteRecommendationsState
 {
@@ -33,9 +32,9 @@ public enum LiteRecommendationsState
     InsufficientData,
 
     /// <summary>
-    /// The analysis window itself collected zero facts even though the engine's lifetime data-span
-    /// gate passed (<c>AnalysisService.WindowEmptyMessage</c>, #3524/#3551) — a dead collector or an
-    /// unreachable target, not a healthy server, so a distinct notice is shown, never the all-clear.
+    /// The analysis window collected zero facts even though the engine's lifetime data-span gate passed
+    /// (<c>AnalysisService.WindowEmptyMessage</c>, #3524/#3551): a dead collector or an unreachable target, so a distinct
+    /// notice is shown, never the all-clear.
     /// </summary>
     WindowEmpty,
 
@@ -50,18 +49,14 @@ public enum LiteRecommendationsState
 }
 
 /// <summary>
-/// A single recommendation rendered as a card. A plain DTO (no WPF dependency) wrapping a
-/// <see cref="LiteRecommendationItem"/> plus the pre-computed display/visibility flags the XAML
-/// binds to, so the affordance model and the Ask-AI prompt are unit-testable.
+/// A single recommendation rendered as a card: a WPF-free DTO wrapping a <see cref="LiteRecommendationItem"/> plus the
+/// display and visibility flags the XAML binds to.
 ///
 /// <para>
-/// Lite is ADVISE-ONLY, and permanently so (#2138): its store is a per-workstation DuckDB file, which
-/// cannot hold the shared audit trail of writes-to-a-server that a remediation journal has to be. There
-/// is NO Apply button, NO privileged remediation execution, and (unlike
-/// the Dashboard) no "Open in Active Queries" deep-link — the Lite Recommendations surface is a
-/// shared tab with a server selector, not a per-server tab that owns an Active Queries view, so that
-/// affordance is omitted gracefully. Every card offers "Ask AI" (copies an MCP investigation
-/// prompt); cards that carry a derivable copy-paste statement also offer "Copy fix".
+/// Lite is advise-only (#2138): its store is a per-workstation DuckDB file and cannot hold a shared remediation journal, so
+/// there is no Apply button. There is also no "Open in Active Queries" deep-link, because the surface is a shared tab with
+/// a server selector. Every card offers "Ask AI" (copies an MCP investigation prompt) and cards with a derivable copy-paste
+/// statement also offer "Copy fix".
 /// </para>
 /// </summary>
 public sealed class LiteRecommendationCardViewModel
@@ -153,9 +148,8 @@ public sealed class LiteRecommendationCardViewModel
     // ---- Ask-AI prompt ----------------------------------------------------
 
     /// <summary>
-    /// The MCP investigation prompt copied to the clipboard by "Ask AI". The window is rendered in
-    /// the monitored server's local time for operator legibility: each end of the window is converted with the
-    /// offset the server's clock had at that instant (#4766), so a finding from before a daylight saving change
+    /// The MCP investigation prompt copied to the clipboard by "Ask AI". Each end of the window is converted to the server's
+    /// local time with the offset its clock had at that instant (#4766), so a finding that predates a daylight saving change
     /// reads right.
     /// </summary>
     public string AskAiPrompt => Core.AskAiPrompt;
@@ -212,17 +206,10 @@ public sealed class LiteRecommendationSectionViewModel
 }
 
 /// <summary>
-/// The pure, WPF-free core of the Lite Recommendations surface. Groups a flat
-/// <see cref="LiteRecommendationItem"/> list (already severity-sorted by
-/// <see cref="LiteRecommendationsReader"/>) into the Critical / Warning / Info sections the control
-/// renders, and selects the single top-level <see cref="LiteRecommendationsState"/>. Keeping the
-/// grouping + state logic here (rather than in code-behind) makes it directly unit-testable.
-/// Mirrors the Dashboard's RecommendationsViewModel, minus the Apply/Mute/legacy concepts.
-///
-/// <para>
-/// This is a snapshot view-model: each load builds a fresh instance and the control reassigns its
-/// bound collections, so there is no <c>INotifyPropertyChanged</c> surface to reason about.
-/// </para>
+/// The WPF-free core of the Lite Recommendations surface. Groups a severity-sorted <see cref="LiteRecommendationItem"/> list
+/// (from <see cref="LiteRecommendationsReader"/>) into the Critical, Warning and Info sections and selects the single
+/// <see cref="LiteRecommendationsState"/>. A snapshot view-model: each load builds a fresh instance, so there is no
+/// <c>INotifyPropertyChanged</c> surface.
 /// </summary>
 public sealed class LiteRecommendationsViewModel
 {
@@ -239,9 +226,8 @@ public sealed class LiteRecommendationsViewModel
     public string InsufficientDataMessage { get; }
 
     /// <summary>
-    /// The window-empty message to show in the <see cref="LiteRecommendationsState.WindowEmpty"/>
-    /// state (the engine's own message, or a default, always suffixed with the Collection Health
-    /// pointer). Empty in every other state.
+    /// The message for the <see cref="LiteRecommendationsState.WindowEmpty"/> state (the engine's own or a default), always
+    /// suffixed with the Collection Health pointer. Empty in every other state.
     /// </summary>
     public string WindowEmptyMessage { get; }
 
@@ -299,17 +285,15 @@ public sealed class LiteRecommendationsViewModel
     public const string DefaultWindowEmptyMessage = RecommendationCardCore.DefaultWindowEmptyMessage;
 
     /// <summary>
-    /// Appended to every window-empty message so the operator lands on the surface that diagnoses a
-    /// dead collector — the viewer's rendering of the same pointer the MCP <c>analyze_server</c> tool
-    /// appends (<c>get_collection_health</c> there, the in-app tab here).
+    /// Appended to every window-empty message so the operator lands on the surface that diagnoses a dead collector: the
+    /// in-app tab here, <c>get_collection_health</c> in the MCP <c>analyze_server</c> tool.
     /// </summary>
     public const string WindowEmptyCollectionHealthPointer = RecommendationCardCore.WindowEmptyCollectionHealthPointer;
 
     /// <summary>
-    /// Builds the window-empty-state view-model (#3524/#3551) from the engine's
-    /// <c>AnalysisService.WindowEmptyMessage</c> (or the default when it is null/blank), suffixed with
-    /// the Collection Health pointer. Rendered instead of the all-clear when the analysis window
-    /// collected zero facts on a server whose lifetime span gate passed — a dead-collector shape.
+    /// Builds the window-empty view-model (#3524/#3551) from the engine's <c>AnalysisService.WindowEmptyMessage</c> (or a default
+    /// when null or blank), suffixed with the Collection Health pointer. Rendered instead of the all-clear when the window
+    /// collected zero facts on a server whose lifetime span gate passed, a dead-collector shape.
     /// </summary>
     public static LiteRecommendationsViewModel WindowEmpty(string? engineMessage) =>
         new(
@@ -319,29 +303,21 @@ public sealed class LiteRecommendationsViewModel
             RecommendationCardCore.WindowEmptyText(engineMessage));
 
     /// <summary>
-    /// The clock one server's cards convert on (#4766): the server's own clock once one has been collected
-    /// (<paramref name="collected"/>, from <c>server_properties</c>), else the clock of that SERVER'S OWN open tab
-    /// (<paramref name="openTabClock"/>; null when it has none open), else the machine's
-    /// (<see cref="ServerTimeHelper.ClockForServer(ServerClock?, ServerClock?)"/>, the one chain every list of a
-    /// server's rows uses). A server that has not collected its first <c>server_properties</c> row has no clock of
-    /// its own, and its server tab keeps the fixed offset the connect probe read until that row arrives, so its cards
-    /// keep that offset too rather than dropping to UTC, which is not what the tab shows for the same server. It is
-    /// never the ACTIVE tab's clock: this tab has its own server selector, so the tab the main window has selected
-    /// can be another server's, and another server's zone puts the cards an hour or more off their own. The MCP tools
-    /// keep their own stated UTC fallback (<c>McpServerLocalWindow.ClockForAsync</c>); this is the desktop's and is
-    /// separate on purpose. Pure, so the choice is unit-testable; the Recommendations tab passes the two clocks in.
+    /// The clock one server's cards convert on (#4766): the server's own clock once collected (<paramref name="collected"/>,
+    /// from <c>server_properties</c>), else the clock of that SERVER'S OWN open tab (<paramref name="openTabClock"/>), else the
+    /// machine's (<see cref="ServerTimeHelper.ClockForServer(ServerClock?, ServerClock?)"/>). Before the first
+    /// <c>server_properties</c> row the server tab keeps the connect probe's fixed offset, so its cards keep it too rather than
+    /// dropping to UTC. Never the ACTIVE tab's clock: this tab has its own server selector, and another server's zone puts the
+    /// cards an hour or more off. The MCP tools keep their own UTC fallback (<c>McpServerLocalWindow.ClockForAsync</c>).
     /// </summary>
     internal static ServerClock CardClock(ServerClock? collected, ServerClock? openTabClock) =>
         ServerTimeHelper.ClockForServer(collected, openTabClock);
 
     /// <summary>
-    /// Builds a loaded/empty view-model from the reader's flat, already-sorted list. Groups by
-    /// <see cref="LiteRecommendationSeverity"/> into Critical / Warning / Info sections (empty
-    /// sections are omitted), preserving the reader's intra-severity order. Critical and Warning
-    /// start expanded; Info starts collapsed. The state is <see cref="LiteRecommendationsState.Empty"/>
-    /// when the list is empty, else <see cref="LiteRecommendationsState.Loaded"/>.
-    /// <paramref name="serverClock"/> is the clock of the server the items belong to (#4766); it is carried onto
-    /// each card for the Ask-AI prompt's window, and <c>null</c> reads that window in UTC.
+    /// Builds a loaded or empty view-model from the reader's flat, severity-sorted list, grouped into Critical, Warning and Info
+    /// sections (empty ones omitted) in the reader's order. Critical and Warning start expanded and Info collapsed.
+    /// <paramref name="serverClock"/> is the clock of the server the items belong to (#4766), carried onto each card for the
+    /// Ask-AI prompt's window. <c>null</c> reads that window in UTC.
     /// </summary>
     public static LiteRecommendationsViewModel FromItems(
         IEnumerable<LiteRecommendationItem> items, ServerClock? serverClock = null)
@@ -356,12 +332,9 @@ public sealed class LiteRecommendationsViewModel
     }
 
     /// <summary>
-    /// Groups the reader's flat, severity-sorted list into one collapsible section per INCIDENT
-    /// (correlate-and-focus): cards sharing an <see cref="LiteRecommendationItem.IncidentId"/> form one
-    /// group headed by their primary (highest-severity) finding, so related findings read as one report
-    /// instead of a sea of cards. A finding with no incident id (from before incident_id existed) is its
-    /// own single-card group. Groups appear in severity order (the input is already severity-desc
-    /// sorted, so each group's primary card is in severity order). A group expands unless it is Info-only.
+    /// Groups the reader's severity-sorted list into one collapsible section per INCIDENT: cards sharing an
+    /// <see cref="LiteRecommendationItem.IncidentId"/> form one group headed by their highest-severity finding. A finding with no
+    /// incident id is its own single-card group. Groups appear in severity order. A group expands unless it is Info-only.
     /// Mirrors the Dashboard's GroupByIncident.
     /// </summary>
     private static List<LiteRecommendationSectionViewModel> GroupByIncident(
@@ -389,9 +362,8 @@ public sealed class LiteRecommendationsViewModel
     }
 
     /// <summary>
-    /// Builds one incident section from its cards (kept in the reader's severity-desc order). The
-    /// header names the primary (first) finding, the finding count, and the incident severity; the
-    /// section expands unless the incident is Info-only.
+    /// Builds one incident section from its cards. The header names the primary (first) finding, the finding count and the
+    /// incident severity, and the section expands unless the incident is Info-only.
     /// </summary>
     private static LiteRecommendationSectionViewModel BuildIncidentSection(
         IReadOnlyList<LiteRecommendationItem> incidentItems, ServerClock serverClock)
@@ -409,10 +381,9 @@ public sealed class LiteRecommendationsViewModel
     }
 
     /// <summary>
-    /// Builds the MCP investigation prompt "Ask AI" copies to the clipboard for a finding. Pure (no
-    /// WPF / clock) so the interpolation is unit-testable. The window times are formatted in whatever
-    /// timezone the caller passed (the card passes server-local). The text is Darling's too (#6389): one shared
-    /// builder, which keeps collected text inside its quotes.
+    /// Builds the MCP investigation prompt "Ask AI" copies to the clipboard. Pure, so the interpolation is testable. The window
+    /// times are formatted in the timezone the caller passed. The text is shared with Darling (#6389) and keeps collected text
+    /// inside its quotes.
     /// </summary>
     public static string BuildAskAiPrompt(string serverName, string title, DateTime from, DateTime to)
         => PerformanceMonitor.Analysis.RecommendationAskAiPrompt.Build(serverName, title, from, to);

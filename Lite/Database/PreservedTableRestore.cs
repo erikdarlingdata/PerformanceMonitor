@@ -8,18 +8,16 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// The restore marker and the conflict-ignoring restore of the configuration and state tables that survive a
-/// database reset. The in-process reset and the startup recovery both go through this class, so a restore that
-/// is repeated after a crash behaves the same as the first one.
+/// The restore marker and the conflict-ignoring restore of the configuration and state tables that survive a database reset.
+/// The in-process reset and the startup recovery both use it, so a restore repeated after a crash matches the first.
 /// </summary>
 internal static class PreservedTableRestore
 {
     /// <summary>
-    /// Lives at the top of the archive folder. Line 1 is the preserve directory's name (relative to the archive
-    /// folder. An optional <c>identity:</c> line carries the database file's identity at the time of the copy,
-    /// and each <c>promoted:</c> line names an archive file the reset promoted. Every other line is one table
-    /// whose rows are in <c>{directory}/{table}.parquet</c>. A marker with no identity line is the legacy
-    /// format.
+    /// Lives at the top of the archive folder. Line 1 is the preserve directory's name (relative to the archive folder).
+    /// An optional <c>identity:</c> line carries the database file's identity at the time of the copy, and each
+    /// <c>promoted:</c> line names an archive file the reset promoted. Every other line is a table whose rows are in
+    /// <c>{directory}/{table}.parquet</c>. A marker with no identity line is the legacy format.
     /// </summary>
     internal const string RestoreMarkerFileName = "archive_restore_pending.txt";
 
@@ -45,9 +43,8 @@ internal static class PreservedTableRestore
     internal const string ResetExportMarkerFileName = "archive_reset_pending.txt";
 
     /// <summary>
-    /// The configuration tables a user edits by hand. While a restore of one of them is pending the live table is
-    /// empty or partial, so a user-initiated write to it is refused: it would collide with the rows the next
-    /// start puts back.
+    /// The configuration tables a user edits by hand. While a restore of one is pending the live table is empty or partial, so a
+    /// user-initiated write to it is refused: it would collide with the rows the next start puts back.
     /// </summary>
     internal static readonly string[] UserChoiceTables =
         ["config_mute_rules", "dismissed_archive_alerts", "analysis_muted", "server_tags", "server_tag_map", "notification_routes",
@@ -123,9 +120,9 @@ internal static class PreservedTableRestore
     }
 
     /// <summary>
-    /// True when a readable restore marker in <paramref name="archivePath"/> lists <paramref name="table"/>.
-    /// A marker that exists but has unreadable content (empty or garbage) returns false: startup restores
-    /// nothing from it, so a write can't collide. A read error (IOException) fails closed while the marker exists.
+    /// True when a readable restore marker in <paramref name="archivePath"/> lists <paramref name="table"/>. A marker with
+    /// unreadable content (empty or garbage) returns false, because startup restores nothing from it. A read error
+    /// (IOException) fails closed while the marker exists.
     /// </summary>
     internal static bool IsRestorePendingFor(string archivePath, string table)
     {
@@ -154,10 +151,9 @@ internal static class PreservedTableRestore
     }
 
     /// <summary>
-    /// Puts one preserved table's rows back. Conflict-ignoring on purpose: a restore repeated after a crash must
-    /// not duplicate rows, and "restore only if the table is empty" is wrong after an in-process failure followed
-    /// by live writes, because the table is then non-empty and every preserved row would be dropped. A row that is
-    /// already there (the live, newer one) wins.
+    /// Puts one preserved table's rows back, ignoring conflicts: a restore repeated after a crash must not duplicate rows, and
+    /// "restore only if the table is empty" would drop every preserved row after an in-process failure followed by live writes.
+    /// A row already there (the live, newer one) wins.
     /// </summary>
     internal static async Task RestoreTableAsync(DuckDBConnection connection, string table, string parquetPath)
     {

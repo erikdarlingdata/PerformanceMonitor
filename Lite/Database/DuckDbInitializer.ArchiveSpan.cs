@@ -32,9 +32,8 @@ internal readonly record struct ArchiveWindow(string Table, string TimeColumn, D
 
 /// <summary>
 /// #12240: the (table, time column) pairs the analysis fact passes plan an archive read for. A fact pass names its pair here
-/// (<c>PlanArchiveReadAsync(FactArchiveSpans.WaitStats, ...)</c>) and the archive read warm reads <see cref="All"/>, so a pair named here and
-/// listed in <see cref="All"/> is a pair the warm reads. A span is cached per table and column, so a column that differs from a pass's would
-/// warm nothing.
+/// (<c>PlanArchiveReadAsync(FactArchiveSpans.WaitStats, ...)</c>) and the archive read warm reads <see cref="All"/>. A span is
+/// cached per table and column, so a pair missing from <see cref="All"/> warms nothing.
 /// </summary>
 internal static class FactArchiveSpans
 {
@@ -69,27 +68,24 @@ internal static class FactArchiveSpans
 
 /// <summary>
 /// The archive span check (#7256), on the store so <c>LocalDataService</c> and every reader that holds only a
-/// <see cref="DuckDbInitializer"/> (the analysis drill-downs and fact collectors, the investigation evidence capture) run the
-/// same code. A <c>v_</c> view is the hot table <c>UNION ALL</c> every Parquet file, and a statement over it reads each file's
-/// footer however narrow its window is. A read whose window starts after the newest archived row has no archive rows to find,
-/// so it reads the hot table alone and never opens a file. See <c>LocalDataService.ArchiveSpan.cs</c> for the form that runs a
-/// read twice when an archive move lands first.
+/// <see cref="DuckDbInitializer"/> run the same code. A <c>v_</c> view is the hot table <c>UNION ALL</c> every Parquet file, and a
+/// statement over it reads each file's footer however narrow its window is. A read whose window starts after the newest archived
+/// row reads the hot table alone. <c>LocalDataService.ArchiveSpan.cs</c> has the form that runs a read twice when an archive move
+/// lands first.
 /// </summary>
 public partial class DuckDbInitializer
 {
     /// <summary>
     /// The span of <paramref name="table"/>'s archive for <paramref name="timeColumn"/>, read once per archive view generation
-    /// (<see cref="ArchiveSpans"/>) however many reads and servers ask. Null means unknown: the read failed, or the table's view
-    /// removes copies on a natural key, which can hide a hot row. A caller treats null as "the archive may hold anything" and
-    /// reads the view, so an answer is never wrong for lack of a span.
+    /// (<see cref="ArchiveSpans"/>). Null means unknown: the read failed, or the table's view removes copies on a natural key, which
+    /// can hide a hot row. A caller treats null as "the archive may hold anything" and reads the view.
     ///
-    /// <para><b>Lock order.</b> The caller holds NO database lock when it calls this. A cache hit takes none. A miss takes a slot
-    /// of the shared <see cref="ArchiveReadLimiter"/> first, then the read lock, the way every other archive read does (#5377),
-    /// and an archive with no files takes neither. The generation is sampled before the read, so a rebuild that lands mid-read
-    /// leaves an entry the next call reads again.</para>
+    /// <para>Lock order (#5377): the caller holds no database lock. A cache hit takes none. A miss takes a slot of the shared
+    /// <see cref="ArchiveReadLimiter"/> first, then the read lock, and an archive with no files takes neither. The generation is
+    /// sampled before the read, so a rebuild landing mid-read leaves an entry the next call reads again.</para>
     ///
-    /// <para><paramref name="limiter"/> and <paramref name="open"/> let <c>LocalDataService</c> keep its test seams, phase timing
-    /// and connection hook. Without them the span reads on the shared limiter and a plain read-locked connection.</para>
+    /// <para><paramref name="limiter"/> and <paramref name="open"/> are <c>LocalDataService</c>'s test seams, phase timing and
+    /// connection hook. Without them the span reads on the shared limiter and a plain read-locked connection.</para>
     /// </summary>
     internal async Task<ArchiveSpan?> GetArchiveSpanAsync(
         string table, string timeColumn, CancellationToken cancellationToken,
@@ -173,11 +169,10 @@ public partial class DuckDbInitializer
     internal static readonly IReadOnlyList<(string Table, string Column)> FactPassArchiveSpans = FactArchiveSpans.All;
 
     /// <summary>
-    /// #12229: reads the archive span of each pair of <paramref name="pairs"/> in turn, so the first analysis read after a start (or after an
-    /// archive pass, which makes every span cold) finds them cached. Each is one <see cref="GetArchiveSpanAsync"/>: one slot of the shared
-    /// archive limiter and one read lock for that table alone, none for a table with no archive file. Yields between pairs. A read that
-    /// fails is logged by <see cref="GetArchiveSpanAsync"/> and the next pair is read. A cancellation ends the call quietly. Call it with no
-    /// store lock held. Returns how many spans it read: a pair whose span the cache held for the current generation is not counted.
+    /// #12229: reads the archive span of each pair of <paramref name="pairs"/> in turn, so the first analysis read after a start (or
+    /// an archive pass, which makes every span cold) finds them cached. Each is one <see cref="GetArchiveSpanAsync"/>, which logs its
+    /// own failure, and the next pair is read. A cancellation ends the call quietly. Call it with no store lock held. Returns how many
+    /// spans it read, not counting a pair the cache held for the current generation.
     /// </summary>
     internal async Task<int> WarmArchiveSpansAsync(IEnumerable<(string Table, string Column)> pairs, CancellationToken cancellationToken)
     {
@@ -207,10 +202,9 @@ public partial class DuckDbInitializer
 
     /// <summary>
     /// The oldest value of <paramref name="timeColumn"/> across <paramref name="table"/>'s archive files, or null when the archive
-    /// holds no files or no rows (#9862). One <c>MIN</c> over the files, which DuckDB answers from the row-group statistics, not a scan.
-    /// Unlike <see cref="GetArchiveSpanAsync"/> it is not cached, it reads a table whose view removes copies too (a copy is a row
-    /// the file still holds), and a failed read THROWS, because its one caller keeps data on a failure and cannot tell "unknown"
-    /// from "empty" without it. The caller holds no database lock.
+    /// holds no files or rows (#9862). One <c>MIN</c> over the files, answered from the row-group statistics. Unlike
+    /// <see cref="GetArchiveSpanAsync"/> it is not cached, it also reads a table whose view removes copies, and a failed read throws,
+    /// because its one caller keeps data on a failure and must tell "unknown" from "empty". The caller holds no database lock.
     /// </summary>
     internal async Task<DateTime?> GetOldestArchivedTimeAsync(string table, string timeColumn, CancellationToken cancellationToken)
     {
@@ -242,10 +236,10 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// The files <paramref name="table"/>'s archive view reads right now, over the two name shapes <see cref="ArchiveParquetGlobs"/> reads and
-    /// nothing else: the archive folder's own files, not the derived or preserve subfolders and not another table's files. Each file is its
-    /// name, full path, length and last write, read from the directory listing itself, so a file that leaves after the listing is still
-    /// described and none throws here. An unreadable entry is skipped, and a folder that does not exist has no files.
+    /// The files <paramref name="table"/>'s archive view reads now, over the two name shapes <see cref="ArchiveParquetGlobs"/> reads:
+    /// the archive folder's own files, not the derived or preserve subfolders or another table's. Each file is its name, path, length
+    /// and last write from the directory listing itself, so a file that leaves after the listing still has a description. An
+    /// unreadable entry is skipped and a missing folder has no files.
     /// </summary>
     internal List<ArchiveFileStamp> ArchiveParquetFiles(string table)
     {
@@ -269,9 +263,9 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// The files of <paramref name="table"/>'s archive that can hold a row at or after <paramref name="windowStartUtc"/> (#11500): the
-    /// listing of <see cref="ArchiveParquetFiles"/> through <see cref="CutArchiveFilesBefore"/>. The listing throws when the folder
-    /// cannot be read, and the caller reads the archive view then.
+    /// The files of <paramref name="table"/>'s archive that can hold a row at or after <paramref name="windowStartUtc"/> (#11500):
+    /// <see cref="ArchiveParquetFiles"/> through <see cref="CutArchiveFilesBefore"/>. The listing throws when the folder cannot be
+    /// read, and the caller reads the archive view then.
     /// </summary>
     internal List<ArchiveFileStamp> ArchiveFilesFrom(string table, DateTime windowStartUtc) =>
         CutArchiveFilesBefore(ArchiveParquetFiles(table), table, windowStartUtc);
@@ -279,10 +273,9 @@ public partial class DuckDbInitializer
     /// <summary>
     /// Drops the day files of a daily-compaction table that cannot hold a row at or after <paramref name="windowStartUtc"/> (#11500).
     /// A day file is named <c>YYYYMMDD_{table}.parquet</c> or <c>YYYYMMDD_{table}_ptNNN.parquet</c> for the UTC day of the archive
-    /// pass, which is never earlier than the newest row the file holds, so a file named before the start's day cannot hold a row at or
-    /// after the start. A file named the day before the start's day is kept, a margin for a pass that runs on the next UTC day. Any
-    /// other name (a monthly rollup, a per-cycle file, an imported file) is kept, and so is every file when the listing cannot be
-    /// judged. The cut is a lower bound only: a file named after the window end can hold rows inside the window.
+    /// pass, never earlier than its newest row, so a file named before the start's day holds nothing at or after the start. The day
+    /// before is kept as margin for a pass on the next UTC day. Any other name, and every file when the listing cannot be judged, is
+    /// kept. The cut is a lower bound only: a file named after the window end can hold rows inside the window.
     /// </summary>
     internal static List<ArchiveFileStamp> CutArchiveFilesBefore(IReadOnlyList<ArchiveFileStamp> files, string table, DateTime windowStartUtc)
     {
@@ -319,12 +312,11 @@ public partial class DuckDbInitializer
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Text.RegularExpressions.Regex> ArchiveFileNameShapes = new();
 
     /// <summary>
-    /// The instant after which a file of <paramref name="table"/> cannot hold a row, read from its name alone (#11246), or null when the
-    /// name does not say. A file is named for the UTC day or month of the archive pass that wrote it, and a pass writes rows that are
-    /// already collected, so no row is newer than the end of that period. The bound carries a day of margin for a collection time kept
-    /// in local time. The shapes are <c>YYYYMMDD_HHMM_table</c> (a cycle's file), <c>YYYYMMDD_table</c> (a day file) and
-    /// <c>YYYYMM_table</c> (a month file), each with an optional <c>_ptNNN</c>. Any other name (an import, a consolidation, a legacy
-    /// month) has no bound. The bound is an upper limit only: a file named late can hold rows from long before.
+    /// The instant after which a file of <paramref name="table"/> cannot hold a row, read from its name alone (#11246), or null when
+    /// the name does not say. A file is named for the UTC day or month of the archive pass that wrote it, and a pass writes rows
+    /// already collected. The bound carries a day of margin for a collection time kept in local time. The shapes are
+    /// <c>YYYYMMDD_HHMM_table</c>, <c>YYYYMMDD_table</c> and <c>YYYYMM_table</c>, each with an optional <c>_ptNNN</c>. Any other name
+    /// has no bound. It is an upper limit only: a file named late can hold rows from long before.
     /// </summary>
     internal static DateTime? ArchiveFileNewestPossibleRow(string name, string table)
     {
@@ -406,9 +398,8 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Decides, with no lock held, which archived tables a statement can read as the hot table alone, for a reader that takes
-    /// the read lock itself and runs its statements on that connection (#7256). Take the plan first, then the read lock, then
-    /// pass each statement's text through <see cref="ArchiveReadPlan.Apply"/>.
+    /// Decides, with no lock held, which archived tables a statement can read as the hot table alone, for a reader that takes the
+    /// read lock itself (#7256). Take the plan first, then the read lock, then pass each statement through <see cref="ArchiveReadPlan.Apply"/>.
     /// </summary>
     internal async Task<ArchiveReadPlan> PlanArchiveReadAsync(CancellationToken cancellationToken, params ArchiveWindow[] windows)
     {
@@ -419,11 +410,11 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// For each opted-in table of <paramref name="windows"/> that is not read as the hot table, the relation that reads the hot table
-    /// and only the archive files that can hold a row at or after the table's earliest start (#11617). The folder is listed once per
-    /// table, after the generation is sampled. A table whose view removes copies, and a listing that throws, keep the view.
-    /// <paramref name="optedIn"/> holds what the plan decided for every opted-in table, the ones that keep the view and the ones read
-    /// as the hot table included, with the files listed and kept for a table that is cut (#11657).
+    /// For each opted-in table of <paramref name="windows"/> not read as the hot table, the relation that reads the hot table and
+    /// only the archive files that can hold a row at or after the table's earliest start (#11617). The folder is listed once per
+    /// table, after the generation is sampled. A view that removes copies, and a listing that throws, keep the view.
+    /// <paramref name="optedIn"/> holds what the plan decided for every opted-in table, with the files listed and kept for a cut
+    /// table (#11657).
     /// </summary>
     private Dictionary<string, (DateTime Start, string Relation)> ArchiveFileSourcesFor(
         ArchiveWindow[] windows, HashSet<string> hot, out Dictionary<string, ArchiveTableFiles> optedIn)
@@ -465,10 +456,9 @@ public partial class DuckDbInitializer
 
     /// <summary>
     /// The relation that reads the hot table of <paramref name="table"/> and only the archive files that can hold a row at or after
-    /// <paramref name="floorUtc"/> (#11695), for a windowed read the UI makes over the archive. Null when the files cannot be cut: the
-    /// table's view removes copies, so no file can be left out, or the folder could not be listed. The caller reads the view then.
-    /// A window whose archive holds no file the rule keeps gets the hot table alone. The caller samples
-    /// <see cref="ArchiveViewGeneration"/> before this call and reads again over the view when it has moved by the end of the read.
+    /// <paramref name="floorUtc"/> (#11695), for a windowed UI read. Null when the files cannot be cut (the view removes copies, or the
+    /// folder could not be listed), and the caller reads the view. An archive with no file the rule keeps gets the hot table alone. The
+    /// caller samples <see cref="ArchiveViewGeneration"/> before this call and reads again over the view if it moved.
     /// </summary>
     internal string? ArchiveFilesRelationFrom(string table, DateTime floorUtc)
     {
@@ -490,10 +480,9 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// The files <see cref="ArchiveFilesRelationFrom"/> reads at <paramref name="floorUtc"/>, each with its name, length and last write, in name order (#11757).
-    /// A kept Query Store answer compares this list with the one it was read at: the same names with the same length and last write are the same
-    /// files. Null when the files cannot be cut (the table's view removes copies, or the folder could not be listed), the same cases that send
-    /// the read to the <c>v_</c> view.
+    /// The files <see cref="ArchiveFilesRelationFrom"/> reads at <paramref name="floorUtc"/>, each with name, length and last write,
+    /// in name order (#11757). A kept Query Store answer compares this list with the one it was read at. Null in the cases that send
+    /// the read to the <c>v_</c> view (the view removes copies, or the folder could not be listed).
     /// </summary>
     internal List<ArchiveFileStamp>? ArchiveFilesPickedAt(string table, DateTime floorUtc)
     {
@@ -519,9 +508,9 @@ public partial class DuckDbInitializer
     internal Func<string, List<ArchiveFileStamp>>? ArchiveListingForTests { get; set; }
 
     /// <summary>
-    /// The relation that reads <paramref name="files"/> beside the hot table of <paramref name="table"/>, the way its <c>v_</c> view does
-    /// (#11246, #11617): the hot table <c>UNION ALL BY NAME</c> a <c>read_parquet</c> of the listed files with <c>union_by_name</c>.
-    /// No files read the hot table alone.
+    /// The relation that reads <paramref name="files"/> beside the hot table of <paramref name="table"/> as its <c>v_</c> view does
+    /// (#11246, #11617): the hot table <c>UNION ALL BY NAME</c> a <c>read_parquet</c> of the files with <c>union_by_name</c>. No files
+    /// read the hot table alone.
     /// </summary>
     internal static string HotWithArchiveFilesSql(string table, IReadOnlyList<ArchiveFileStamp> files)
     {
@@ -542,10 +531,9 @@ public partial class DuckDbInitializer
 
 /// <summary>
 /// Which archived tables a reader's statements read as the hot table (#7256). <see cref="Apply"/> swaps each <c>v_</c> view of
-/// those tables for the hot table, and only while the archive view generation is still the one the spans were taken at. The
-/// archive-and-reset moves rows to Parquet and bumps the generation inside its write lock, so a caller that holds the read lock
-/// when it calls <see cref="Apply"/> cannot see the generation change between that check and the end of its statement. A
-/// generation that moved before the lock leaves the views in place, and the statement reads what it always read.
+/// those tables for the hot table, only while the archive view generation is the one the spans were taken at. The
+/// archive-and-reset bumps the generation inside its write lock, so a caller holding the read lock cannot see it change between
+/// the check and the end of its statement. A generation that moved before the lock leaves the views in place.
 /// </summary>
 internal sealed class ArchiveReadPlan
 {
@@ -578,8 +566,8 @@ internal sealed class ArchiveReadPlan
     /// <c>vh_</c> view for one whose query text is kept in a dimension, #9241), else its <c>v_</c> view.</summary>
     internal string SourceFor(string table) => IsHot(table) ? LiteTextDimensions.HotSource(table) : "v_" + table;
 
-    /// <summary><paramref name="sql"/> with each hot table's <c>v_</c> view replaced by the hot table (its <c>vh_</c> view when its query text is kept in a dimension, #9241). The view names are
-    /// distinct whole words in the statement's text, so a plain replace is exact. Call it with the read lock held.
+    /// <summary><paramref name="sql"/> with each hot table's <c>v_</c> view replaced by the hot table (its <c>vh_</c> view when its query text
+    /// is kept in a dimension, #9241). The view names are distinct whole words, so a plain replace is exact. Call it with the read lock held.
     /// <para><paramref name="readsFrom"/> opts the statement in to the files cut (#11617): the earliest instant of the plan's time
     /// column any row of the statement can have. A table the plan listed files for reads the hot table and the files that can hold
     /// that instant, when <paramref name="readsFrom"/> is not before the start the plan listed them for. Otherwise the view stays.</para></summary>
@@ -633,12 +621,11 @@ internal sealed class ArchiveReadPlan
     }
 
     /// <summary>
-    /// What the plan reads for each table that opted in to the files cut (#11657), as one comma separated phrase per table in table order:
-    /// the archive files kept of those listed for a cut table, <c>hot only</c> for a table whose archive holds nothing in the window, and
-    /// <c>view</c> with its reason for a table that fell back to the archive view (a view that removes copies, a listing that threw).
-    /// A statement that read the view anyway, because the archive view generation moved after the plan was taken or because it passed no
-    /// start the files were listed for, is counted as one view read on each table whose view it names, however many times it names it.
-    /// Empty when no table opted in.
+    /// What the plan reads for each table that opted in to the files cut (#11657), one comma separated phrase per table in table
+    /// order: the archive files kept of those listed, <c>hot only</c> for a table whose archive holds nothing in the window, or
+    /// <c>view</c> with its reason for a fallback to the archive view. A statement that read the view anyway (the generation moved, or
+    /// it passed no start the files were listed for) counts as one view read on each table whose view it names. Empty when no table
+    /// opted in.
     /// </summary>
     internal string DescribeArchiveFiles() =>
         string.Join(", ", _optedIn.OrderBy(t => t.Key, StringComparer.Ordinal).Select(t => t.Value.Describe()));
@@ -648,9 +635,9 @@ internal sealed class ArchiveReadPlan
 
     /// <summary>
     /// The archive files <see cref="Apply"/> reads beside the hot table of <paramref name="table"/> for a statement that passes
-    /// <paramref name="readsFrom"/> (#11672), or null when it reads no file list: the table is read as the hot table, the archive view
-    /// generation has moved, the statement starts before the files were listed for, or the table did not opt in to the files cut. Call it
-    /// with the read lock held, as <see cref="Apply"/> is, so the generation cannot change between the two.
+    /// <paramref name="readsFrom"/> (#11672), or null when it reads no file list: the table is read as the hot table, the generation
+    /// moved, the statement starts before the files were listed for, or the table did not opt in. Call it with the read lock held, as
+    /// <see cref="Apply"/> is.
     /// </summary>
     internal IReadOnlyList<ArchiveFileStamp>? CutFilesFor(string table, DateTime readsFrom) =>
         _duckDb.ArchiveViewGeneration == _generation && !_hot.Contains(table)
@@ -677,10 +664,9 @@ internal enum ArchiveFilesOutcome
 }
 
 /// <summary>
-/// What a plan decided for one table that opted in to the files cut (#11657): the outcome, the archive files listed and the files kept
-/// for a cut table, and how many statements read the archive view after all (the view generation had moved, or the statement passed no
-/// start the files were listed for). The counters are written by <see cref="ArchiveReadPlan.Apply"/>, which statements of one plan may call
-/// from more than one thread.
+/// What a plan decided for one table that opted in to the files cut (#11657): the outcome, the files listed and kept, and how many
+/// statements read the archive view after all (the generation moved, or no start was passed). The counters are written by
+/// <see cref="ArchiveReadPlan.Apply"/>, which statements of one plan may call from more than one thread.
 /// </summary>
 internal sealed class ArchiveTableFiles(string table, ArchiveFilesOutcome outcome, int listed = 0, int kept = 0, IReadOnlyList<ArchiveFileStamp>? keptFiles = null)
 {

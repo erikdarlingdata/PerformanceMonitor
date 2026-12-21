@@ -23,19 +23,17 @@ internal sealed record LiveQueryStorePlans(
     IReadOnlyDictionary<string, string> Problems);
 
 /// <summary>
-/// #10842: the live Query Store plan fetch behind <c>get_query_store_regressions</c> (the seam a test replaces). The tool owns the
-/// deadline: it cancels <paramref name="cancellationToken"/> when <paramref name="budget"/> is spent, and the fetch sizes each command
-/// from what is left of it. An implementation reports a database it could not read in <see cref="LiveQueryStorePlans.Problems"/> and
-/// throws only when it could read none (it could not connect).
+/// #10842: the live Query Store plan fetch behind <c>get_query_store_regressions</c> (the seam a test replaces). The tool cancels
+/// <paramref name="cancellationToken"/> when <paramref name="budget"/> is spent. An implementation reports a database it could not
+/// read in <see cref="LiveQueryStorePlans.Problems"/> and throws only when it could connect to none.
 /// </summary>
 internal delegate Task<LiveQueryStorePlans> LiveQueryStorePlanFetch(
     IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget, CancellationToken cancellationToken);
 
 /// <summary>
-/// #11245: the first connection of a live fetch, opened on a worker thread from the moment <see cref="Start"/> returns, so that the
-/// open overlaps whatever the caller does next. <see cref="Fetch"/> waits for that open (inside the fetch's own deadline) and reads on it.
-/// An open that fails fails <see cref="Fetch"/> with the same exception a direct open gives. <see cref="Dispose"/> releases the
-/// connection whether or not it was used, also when the open ends after the dispose. Never throws.
+/// #11245: the first connection of a live fetch, opened on a worker thread from <see cref="Start"/> so the open overlaps the caller's
+/// next work. <see cref="Fetch"/> waits for it inside the fetch's own deadline. A failed open fails <see cref="Fetch"/> with the
+/// exception a direct open gives. <see cref="Dispose"/> releases the connection whether or not it was used. Never throws.
 /// </summary>
 internal sealed class EarlyLivePlanFetch : IDisposable
 {
@@ -144,10 +142,9 @@ internal static class McpQueryStoreLivePlans
             McpPlanTools.FetchLiveQueryStorePlansAsync(serverManager, storageName, planIds, budget, cancellationToken));
 
     /// <summary>
-    /// #11245: opens the first connection of the live fetch now, for the call that is about to read its store, so the cold login (an
-    /// empty pool on the first call after start) runs beside the store reads and not after them. Null when a test host's override
-    /// answers the fetch. The caller disposes it, used or not. A server that cannot be resolved or reached fails the fetch later, with
-    /// the same note it always had, never here.
+    /// #11245: opens the first connection of the live fetch now, so the cold login (an empty pool on the first call after start) runs
+    /// beside the store reads. Null when a test host's override answers the fetch. The caller disposes it, used or not. A server that
+    /// cannot be resolved or reached fails the fetch later, never here.
     /// </summary>
     internal static EarlyLivePlanFetch? StartForServer(ServerManager serverManager, string storageName) =>
         Override is not null
@@ -179,12 +176,10 @@ internal static class McpQueryStoreLivePlans
     }
 
     /// <summary>
-    /// Fills in the compiled values of every entry that has no plan text, first from <paramref name="cache"/> (#11245, keyed by
-    /// <paramref name="serverKey"/>, database, plan_id and the stored row's plan hash), then from one live fetch of the rest inside
-    /// <paramref name="budget"/>, the plan passed through the statement filter as every plan read is. A plan the fetch returns and the filter
-    /// judged is cached, any other is not (a plan the filter withheld whole may only have run out of its time, so it is asked again). An entry the
-    /// fetch does not return keeps null text. Returns the note that says why
-    /// some rows have no values (null when every plan was fetched or none needed it). A failed or late fetch never throws.
+    /// Fills in the compiled values of every entry with no plan text, first from <paramref name="cache"/> (#11245, keyed by
+    /// <paramref name="serverKey"/>, database, plan_id and the stored plan hash), then from one live fetch inside
+    /// <paramref name="budget"/> through the statement filter. A plan the filter judged is cached. A plan it withheld whole is not,
+    /// because it may only have run out of time. Returns the note saying why some rows have no values, or null. Never throws.
     /// </summary>
     internal static async Task<string?> FillMissingAsync(
         Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan> recentPlans,

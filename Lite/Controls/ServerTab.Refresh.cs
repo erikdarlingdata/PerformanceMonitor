@@ -61,12 +61,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// The current toolbar window as (hoursBack, fromUtc, toUtc) -- the single derivation shared by the data refresh and
-    /// the per-chart Revert / double-click axis re-pin, so both read the same window. A preset leaves from/to null
-    /// (charts fall back to now - hoursBack); any other range (a calendar period, a sub-hour span, a typed or
-    /// picked range, 'since') is the pair of naive-UTC instants it resolves to (#4766, #5562), handed to every read as
-    /// it is: no clock takes part, so the read, the slicer and the alert badge all see the same two instants whichever
-    /// display zone the picker shows. A fixed range holds its instants itself, so a display-mode switch changes only the text.
+    /// The toolbar window as (hoursBack, fromUtc, toUtc), shared by the data refresh and the per-chart re-pin. A preset leaves
+    /// from/to null. Any other range is the pair of naive-UTC instants it resolves to (#4766, #5562), so no clock takes part.
     /// </summary>
     private (int hoursBack, DateTime? fromUtc, DateTime? toUtc) GetCurrentWindowUtc()
     {
@@ -75,12 +71,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Reads this server's clock (from <c>server_properties</c>) again. Awaited at the start of every refresh
-    /// rather than cached for the tab's life: a server that moves to a new zone, or upgrades to an engine that
-    /// reports a zone id, is picked up on the next refresh (#4766). A failed read, or nothing collected yet,
-    /// keeps the clock the tab already has (the fixed offset the connect probe read until the first collected
-    /// row arrives). A visible tab also installs the clock as the process-wide one, so its grids and chart
-    /// labels convert with it.
+    /// Reads this server's clock again at the start of every refresh, so a zone change is picked up (#4766). A failed read
+    /// keeps the clock the tab has. A visible tab also installs it as the process-wide clock.
     /// </summary>
     internal async System.Threading.Tasks.Task RefreshServerClockAsync()
     {
@@ -132,11 +124,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #11757: reads the oldest instant the store holds data from for the picker's "Data starts" note, and redraws the picker. The
-    /// read opens the Parquet archive once per archive view generation and at most once per
-    /// <see cref="LocalDataService.ServerDataStartMaxAge"/> (<see cref="LocalDataService.GetOldestRetainedAsync"/>), so a pass that
-    /// finds it stale pays for the archive read. The note is not an input of any tab's rows, so the pass reads it after the tab's
-    /// load (<see cref="ReadTabThenAsync"/>) and the rows do not wait for it. A failed read leaves the note at the retention edge.
+    /// #11757: reads the oldest instant the store holds for the picker's "Data starts" note and redraws the picker. The read
+    /// is cached for <see cref="LocalDataService.ServerDataStartMaxAge"/> (<see cref="LocalDataService.GetOldestRetainedAsync"/>)
+    /// and runs after the tab's load (<see cref="ReadTabThenAsync"/>). A failed read leaves the note at the retention edge.
     /// </summary>
     private async System.Threading.Tasks.Task RefreshOldestRetainedAsync()
     {
@@ -155,11 +145,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #11847: starts every part before awaiting any, so independent store reads overlap and the whole costs its slowest part. Each
-    /// part is an async method that reads and then paints, so each paints as its own read returns. A part that fails does not stop
-    /// the others: every part is awaited (none is left unobserved), and the first failure is rethrown after, as the caller's catch
-    /// expects. Painting stays on the caller's thread, because every part resumes on it. internal (not private) so the overlap is
-    /// pinned without a WPF control or a store.
+    /// #11847: starts every part before awaiting any, so independent reads overlap. Every part is awaited and the first failure
+    /// is rethrown after. internal so the overlap can be tested without a WPF control or a store.
     /// </summary>
     internal static async Task RunOverlappedAsync(params Func<Task>[] parts)
     {
@@ -189,11 +176,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #11847: the small reads a pass makes before the tab's own: the engine facts (edition and version), the charts' data start, and
-    /// the collector runs when the tab words its empty states by them. They take nothing from each other and start together, with
-    /// one exception: the collector runs read nothing on an Azure SQL Database, and the engine facts are what say whether this is
-    /// one, so when the edition is still unknown they run after the engine facts. A superseded pass (<paramref name="ct"/>) does
-    /// not start that late read. The X axis start is read here, before the tab's loader draws any chart.
+    /// #11847: the small reads before the tab's own (engine facts, data start, collector runs). They start together, except
+    /// that collector runs read nothing on an Azure SQL Database, so they wait for the engine facts while the edition is
+    /// unknown. A superseded pass (<paramref name="ct"/>) does not start that late read.
     /// </summary>
     internal static async Task ReadTabPreludeAsync(
         Func<Task> readEngineFacts, Func<Task> readDataStart, Func<Task>? readCollectorRuns, bool collectorRunsNeedEngineFacts, CancellationToken ct)
@@ -213,9 +198,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #11847: the Memory Overview's three reads. The summary read and the two trend reads take nothing from each other, so they
-    /// start together, and the summary paints when its read returns, the chart when both of its reads have. A failed read costs its
-    /// own part: the summary still paints when the chart's read failed.
+    /// #11847: the Memory Overview's reads start together. The summary paints when its read returns, the chart when both of its
+    /// reads have. A failed read costs only its own part.
     /// </summary>
     internal static Task LoadMemoryOverviewAsync<TStats, TTrend, TGrantTrend>(
         Func<Task<TStats>> readStats, Func<Task<TTrend>> readTrend, Func<Task<TGrantTrend>> readGrantTrend,
@@ -240,9 +224,8 @@ public partial class ServerTab : UserControl
             loadScheduler);
 
     /// <summary>
-    /// #11757: runs <paramref name="readTab"/>, then <paramref name="afterTab"/> unless the pass was superseded meanwhile, and returns
-    /// the tab's result. What a pass reads for its surroundings (the picker's note) goes in <paramref name="afterTab"/>, so the
-    /// tab's rows are not held back by it. internal (not private) so the order is pinned without a WPF control or a store.
+    /// #11757: runs <paramref name="readTab"/>, then <paramref name="afterTab"/> unless the pass was superseded, and returns
+    /// the tab's result. internal so the order can be tested without a WPF control or a store.
     /// </summary>
     internal static async Task<T> ReadTabThenAsync<T>(Func<Task<T>> readTab, Func<Task> afterTab, CancellationToken ct)
     {
@@ -256,13 +239,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #11757: the Refresh button re-collects the on-load collectors (the remote reads of database config, database-scoped config,
-    /// trace flags, server properties and server config, each waiting for this server's turn) and then reads the tab. A tab whose rows
-    /// come from none of those (<paramref name="passReadsRecollected"/> false) starts its read while the re-collection runs, so the
-    /// Refresh waits for the slower of the two and not for their sum. A tab that does read them (Overview's server facts, the
-    /// configuration tabs, the engine edition the plan grids word themselves by) keeps the order: re-collection first. Both finish
-    /// before this returns, so the button stays disabled until the re-collection is done either way. internal (not private) so the
-    /// order is pinned without a WPF control or a store.
+    /// #11757: the Refresh button re-collects the on-load collectors, then reads the tab. A tab whose rows come from none of
+    /// them (<paramref name="passReadsRecollected"/> false) starts its read during the re-collection. A tab that reads them
+    /// keeps the order: re-collection first. Both finish before this returns. internal so the order can be tested.
     /// </summary>
     internal static async Task RecollectAlongsideAsync(Func<Task>? recollect, Func<Task> pass, bool passReadsRecollected)
     {
@@ -294,9 +273,8 @@ public partial class ServerTab : UserControl
     private const int QueryStoreByDurationSubTabIndex = 4;
 
     /// <summary>
-    /// #11757: whether the tab now showing reads what the Refresh button re-collects. Query Store by Duration reads the Query Store
-    /// stats, the comparison and the window probes, none of the five collectors' tables, so it is the one tab that does not wait for
-    /// them. Every other tab keeps the re-collection first.
+    /// #11757: whether the tab now showing reads what the Refresh button re-collects. Query Store by Duration reads none of
+    /// those tables, so it does not wait for the re-collection.
     /// </summary>
     private bool TabReadsRecollected() =>
         MainTabControl.SelectedIndex != QueriesTabIndex || QueriesSubTabControl.SelectedIndex != QueryStoreByDurationSubTabIndex;
@@ -359,9 +337,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #11757: <see cref="RefreshAllDataAsync()"/> for a gesture of the user's, which stamps the pick first so the load the pass ends
-    /// with is written as a load line that names <paramref name="starter"/>. The timer's tick goes through
-    /// <see cref="RefreshAllDataOnTimerAsync"/>, which stamps nothing and writes no line.
+    /// #11757: <see cref="RefreshAllDataAsync()"/> for a user gesture. It stamps the pick first so the load line names
+    /// <paramref name="starter"/>. The timer's tick goes through <see cref="RefreshAllDataOnTimerAsync"/> and writes no line.
     /// </summary>
     private Task RefreshAllDataAsync(LoadStarter starter)
     {
@@ -493,13 +470,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// The stages of a full refresh pass, in order: the visible tab's reads, then the alert and permission badges, then the
-    /// status line. The badges run whether or not an Overview lane read failed, so a failed lane costs its own chart and the
-    /// "Last refresh" stamp, never the badges. The status line is the failed reads as an error, or otherwise the stamp, which
-    /// <paramref name="lastRefreshText"/> reads after the badges so it is the pass's end. Null when a newer request superseded
-    /// this pass (a tab switch, a range change): it carries this pass's scope, so the badges and the status line are done by
-    /// its replay, and writing them now would only be stale. internal (not private) so the ordering is pinned without a WPF
-    /// control or a store.
+    /// The stages of a full refresh pass: the visible tab's reads, the alert and permission badges, then the status line. The
+    /// badges run even when an Overview lane failed. <paramref name="lastRefreshText"/> is read after the badges. Null when a
+    /// newer request superseded this pass, whose replay does the badges and status line. internal so the order can be tested.
     /// </summary>
     internal static async Task<string?> RefreshStagesAsync(
         Func<Task<string?>> refreshVisibleTab, Func<Task> refreshBadges, Func<string> lastRefreshText, CancellationToken ct)
@@ -514,9 +487,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// When this server tab isn't the selected one, its charts/grids aren't on screen: skip the heavy sub-tab data refresh and
-    /// mark it dirty so the sub-tab is refreshed when the tab is selected again (IsVisibleChanged). Returns the Overview lane
-    /// reads that failed, named for the status line, and otherwise null.
+    /// A hidden server tab skips the heavy sub-tab refresh and marks it dirty, so the sub-tab refreshes when the tab is
+    /// selected again (IsVisibleChanged). Returns the Overview lane reads that failed, otherwise null.
     /// </summary>
     private async Task<string?> RefreshVisibleTabIfShownAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct)
     {
@@ -541,9 +513,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4766: the time is the refresh instant read in the tab's display zone, and the label beside it names that zone at that
-    /// same instant on the TAB's own clock, so the two agree in all three display modes and on either side of a daylight-saving
-    /// change (DateTime.Now is this machine's zone, whatever the label, and the active clock follows whichever tab is selected).
+    /// #4766: the time is the refresh instant in the tab's display zone, and the label names that zone at the same instant on
+    /// the tab's own clock. DateTime.Now is this machine's zone, whatever the label.
     /// </summary>
     private string LastRefreshText()
     {
@@ -554,9 +525,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// The engine edition this tab uses: the connection check's answer when it has one, and otherwise the newest collected
-    /// <c>server_properties</c> row's, read through <paramref name="readStoredEdition"/>. Only the unknown edition (0, from
-    /// a check that failed) asks the store. A failed store read stays unknown, and the unknown edition makes no claim.
+    /// The engine edition this tab uses: the connection check's answer, otherwise the newest collected <c>server_properties</c>
+    /// row's, read through <paramref name="readStoredEdition"/>. A failed store read stays unknown, which makes no claim.
     /// </summary>
     internal static async System.Threading.Tasks.Task<int> ResolveEngineEditionAsync(int checkedEdition, Func<System.Threading.Tasks.Task<int>> readStoredEdition)
     {
@@ -577,8 +547,7 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// Fills in the engine edition when the connection check could not read it (<see cref="ResolveEngineEditionAsync"/>), then the
-    /// server's major version, and words the plan-correction grids once both are known. Awaited before every tab load, so the Azure SQL
-    /// Database texts never depend on that one check, and a no-op once both facts are known.
+    /// major version, and words the plan-correction grids once both are known. A no-op once both are known.
     /// </summary>
     private async System.Threading.Tasks.Task RefreshEngineEditionAsync()
     {
@@ -704,14 +673,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Lightweight alert-only refresh — fetches blocking + deadlock counts and fires AlertCountsChanged.
-    /// Runs on every timer tick when the Blocking tab is NOT visible so the tab badge stays current.
-    ///
-    /// <para>Derives its own window instead of taking the caller's: <see cref="GetCurrentWindowUtc"/> reads THIS
-    /// tab's toolbar, a preset's hours or the naive-UTC pair the tab holds for a custom range (#4766). Every other
-    /// windowed read here sits behind the <c>IsVisible</c> gate; the badge is the one that runs for a background
-    /// tab, whose server can be in a different zone from the one on screen. The window is UTC instants, so no clock
-    /// takes part and the badge counts the same window as the tab's own grids, whichever display zone is showing.</para>
+    /// Alert-only refresh: blocking and deadlock counts, firing AlertCountsChanged. Runs on every timer tick when the Blocking
+    /// tab is not visible. It derives its own window with <see cref="GetCurrentWindowUtc"/> (#4766) because it runs for background
+    /// tabs, whose server can be in another zone. UTC instants keep the badge on the same window as the tab's grids.
     /// </summary>
     private async System.Threading.Tasks.Task RefreshAlertCountsAsync()
     {
@@ -728,9 +692,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #1591: badges the Collection Health tab header with the number of collectors refused on their latest attempt after their last success (#7241).
-    /// Runs on every refresh, like the alert badge, so an empty tab caused by a missing grant is discoverable
-    /// without knowing to go looking for it. Never throws — a failed badge must not break the refresh.
+    /// #1591: badges the Collection Health tab header with the collectors refused on their latest attempt after their last
+    /// success (#7241), so a missing grant is discoverable. Never throws, a failed badge must not break the refresh.
     /// </summary>
     private async System.Threading.Tasks.Task RefreshPermissionDeniedBadgeAsync()
     {
@@ -783,11 +746,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #11757: the stages of one Query Store by Duration pass, in the order they run: the grid read, the rows handed to the grid together with the
-    /// strip's load, the comparison, then the truncation banner. The token is the pass's "a newer request superseded me" signal, and it is
-    /// checked after the grid read and before each later stage, so a superseded pass hands no rows, starts no strip, comparison or banner read
-    /// and draws nothing. A stage that is already running is stopped by its own token, not here. internal (not private) so the order is pinned
-    /// without a WPF control or a store.
+    /// #11757: the stages of one Query Store by Duration pass: grid read, rows handed to the grid with the strip's load,
+    /// comparison, truncation banner. The token is checked after the grid read and before each later stage, so a superseded
+    /// pass draws nothing. A running stage is stopped by its own token. internal so the order can be tested.
     /// </summary>
     internal static async Task RunQueryStoreByDurationStagesAsync<T>(
         Func<Task<T>> readGrid, Action<T> handRows, Action startStrip, Func<Task> readComparison, Func<Task> readBanner, CancellationToken ct)
@@ -808,11 +769,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #11757: the Query Store by Duration sub-tab of the Queries tab, read with the pass's token. The token goes to the read gate (a read still
-    /// waiting leaves the queue), to the grid read and to the strip's read, and the stages after the grid read check it
-    /// (<see cref="RunQueryStoreByDurationStagesAsync{T}"/>), so a pass a Refresh superseded stops where it is and the replay loads the tab.
-    /// The grid read goes through <see cref="QueryStoreKeptAnswer"/>: when its probes show nothing the read reads has changed, the kept answer is handed
-    /// to the same stages and no read runs.
+    /// #11757: the Query Store by Duration sub-tab, read with the pass's token. The token goes to the read gate, the grid read
+    /// and the strip's read, and later stages check it (<see cref="RunQueryStoreByDurationStagesAsync{T}"/>). The grid read goes
+    /// through <see cref="QueryStoreKeptAnswer"/>, which hands the kept answer to the same stages when its probes show no change.
     /// </summary>
     private async System.Threading.Tasks.Task RefreshQueryStoreByDurationAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct)
     {
@@ -949,42 +908,23 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4231: probes the shared window-floor helper (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>)
-    /// for one of the <see cref="QueryWindowRelation"/> relations and updates that
-    /// surface's "Showing since &lt;time&gt;" banner —
-    /// the SAME probe and the same truncation verdict (<see cref="McpQueryTools.IsWindowTruncated"/>) the
-    /// matching MCP tool uses, so the grid and the tool never disagree about whether a window was cut short.
-    /// Every surface that carries the banner reaches it here: the three Queries grids, Active Queries, Current Waits,
-    /// the Query Heatmap, Memory Pressure Events and Plan Corrections (the last one through
-    /// <see cref="RefreshCappedGridBannerAsync{T}"/>, when its read is under its cap), and, over the toolbar's window, the
-    /// System Events, Default Trace and Config Changes grids (through <c>RefreshStoredWindowBannerAsync</c>) and the two
-    /// grids that read a capped page, the Collection Log and Long Queries (through the cap-aware step, like Plan
-    /// Corrections). Called from the sub-tab switches
-    /// below, from the slicer handlers in ServerTab.Slicers.cs, from the Active Queries
-    /// drill-downs in ServerTab.DrillDown.cs and from the helpers in ServerTab.QueriesDataStart.cs — a slicer drag
-    /// re-reads the same grid over a narrower window, which
-    /// can itself start after the raw table's floor, so it needs the same disclosure. A probe that throws costs
-    /// only the banner (<see cref="ProbeWindowFloorOrNullAsync"/> hides it and logs): the callers' own try/catch
-    /// would otherwise skip whatever follows the probe, such as the Query Stats grid bind after the Active Queries
-    /// banner, or the Locking tab's slicers and tab-badge counts after the Current Waits banner.
+    /// #4231: probes <see cref="LocalDataService.GetQueryWindowFloorAsync"/> for a <see cref="QueryWindowRelation"/> and updates
+    /// that surface's "Showing since" banner, with the same probe and truncation verdict (<see cref="McpQueryTools.IsWindowTruncated"/>)
+    /// the matching MCP tool uses. A probe that throws costs only the banner (<see cref="ProbeWindowFloorOrNullAsync"/> hides it
+    /// and logs), so the caller's own try/catch does not skip what follows.
     ///
-    /// <para>#4279: <paramref name="startUtc"/>/<paramref name="endUtc"/> MUST be the same UTC window the
-    /// matching grid read (<see cref="LocalDataService.GetQueriesTabWindowUtc"/>, or a slicer's own
-    /// <c>SlicerRangeEventArgs.StartUtc</c>/<c>EndUtc</c>) -- <see cref="LocalDataService.GetQueryWindowFloorAsync"/>
-    /// compares them straight against UTC <c>collection_time</c>, with no offset conversion of its own. A
-    /// server-local pair here silently shifts the probed window by the server's UTC offset.</para>
+    /// <para>#4279: <paramref name="startUtc"/>/<paramref name="endUtc"/> must be the UTC window the matching grid read
+    /// (<see cref="LocalDataService.GetQueriesTabWindowUtc"/> or a slicer's <c>StartUtc</c>/<c>EndUtc</c>). The floor probe
+    /// compares them straight against UTC <c>collection_time</c>, so a server-local pair shifts the window by the UTC offset.</para>
     ///
-    /// <para>#4966: a window no longer than the 90-minute slack (<see cref="McpQueryTools.CanWindowBeTruncated"/>) can
-    /// never get a coverage note, so the probe is not called for it: the banner is hidden and its text cleared, as for
-    /// any window the probe finds nothing to report on.</para>
+    /// <para>#4966: a window within the 90-minute slack (<see cref="McpQueryTools.CanWindowBeTruncated"/>) never gets a
+    /// coverage note, so the probe is skipped and the banner is hidden.</para>
     ///
-    /// <para>#4989: a capped grid under its cap hands <paramref name="earliestRowShownUtc"/>, the oldest of its rows by the
-    /// time each is shown on. The notice then names the earlier of the probe's floor and that row
-    /// (<see cref="EarlierOfFloorAndRowShown"/>): the Long Queries grid shows each completion at its event time, which on a
-    /// server's first run can be up to <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/> before the run that stored it,
-    /// and the probe measures the run's time. The Query Heatmap hands the start of the first column it drew
-    /// (<see cref="FirstColumnDrawn"/>, #4966), which holds the data start and so starts up to one column before it.
-    /// Every other caller leaves it out and gets the probe's floor as before.</para>
+    /// <para>#4989: a capped grid under its cap hands <paramref name="earliestRowShownUtc"/>, its oldest row by shown time. The
+    /// notice names the earlier of the probe's floor and that row (<see cref="EarlierOfFloorAndRowShown"/>), because Long Queries
+    /// shows each completion at its event time, which can precede the run that stored it by up to
+    /// <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/>. The Query Heatmap hands the start of its
+    /// first column (<see cref="FirstColumnDrawn"/>, #4966).</para>
     /// </summary>
     private async System.Threading.Tasks.Task RefreshWindowTruncatedBannerAsync(QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc, DateTime? earliestRowShownUtc = null, bool includeAlsoCovered = true, CancellationToken ct = default)
     {
@@ -995,14 +935,10 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4989: the floor a capped grid's notice is worded from when its read stayed UNDER its cap: the probe's floor
-    /// (<paramref name="probedFloor"/>), or the oldest row the grid shows (<paramref name="earliestRowShownUtc"/>) when that is
-    /// earlier, so a notice never names a time later than a row on the screen. The Query Heatmap passes the start of its
-    /// first column (#4966), so a notice never names a time later than a column on the screen either. The same rule as the
-    /// Darling viewer's event grids and heatmap (<c>ViewerEventDataStart.Of</c>). A null floor stays null: the probe found nothing to report on, its failure
-    /// hides the banner, and a window no longer than the slack never gets one, and a row shown does not change any of those.
-    /// For a grid whose rows are shown on the probe's own column (the Collection Log and Plan Corrections) the probe's floor is
-    /// never later than its oldest row, so this returns the floor unchanged.
+    /// #4989: the floor a capped grid's notice is worded from when its read stayed under its cap: <paramref name="probedFloor"/>,
+    /// or <paramref name="earliestRowShownUtc"/> when earlier, so a notice never names a time later than a row on screen. The
+    /// Query Heatmap passes its first column's start (#4966). Same rule as the Darling viewer (<c>ViewerEventDataStart.Of</c>).
+    /// A null floor stays null.
     /// </summary>
     internal static DateTime? EarlierOfFloorAndRowShown(DateTime? probedFloor, DateTime? earliestRowShownUtc) =>
         probedFloor is DateTime floor && earliestRowShownUtc is DateTime shown && shown < floor ? shown : probedFloor;
@@ -1012,14 +948,10 @@ public partial class ServerTab : UserControl
         rows.Count == 0 ? null : rows.Min(rowTimeUtc);
 
     /// <summary>
-    /// The answer of a window-floor probe, or null when the probe throws, or when the window is no longer than the
-    /// slack (<see cref="McpQueryTools.CanWindowBeTruncated"/>): such a window can never get a coverage note, so the
-    /// probe is not called at all (#4966). The probe is only the banner's disclosure, so
-    /// its failure must not unwind the refresh past what follows it: the null goes on to
-    /// <see cref="ApplyWindowFloorToBanner"/>, for which a null floor hides the banner and clears its text (a "Showing
-    /// since" from the last read does not outlive the answer it came from), the failure is logged at Warn, and the
-    /// refresh goes on. <c>internal static</c> with the probe passed in so the tests drive a throwing probe, and count
-    /// the calls a short window makes, without building the UserControl.
+    /// The answer of a window-floor probe, or null when it throws or when the window is within the slack
+    /// (<see cref="McpQueryTools.CanWindowBeTruncated"/>, #4966, probe not called). The probe only discloses, so a failure is
+    /// logged at Warn and the null hides the banner (<see cref="ApplyWindowFloorToBanner"/>) instead of unwinding the refresh.
+    /// internal with the probe passed in so tests can drive it without the UserControl.
     /// </summary>
     internal static async System.Threading.Tasks.Task<DateTime?> ProbeWindowFloorOrNullAsync(
         Func<System.Threading.Tasks.Task<DateTime?>> probe, string what, DateTime startUtc, DateTime endUtc, CancellationToken ct = default)
@@ -1046,18 +978,11 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4966: the floor a CAPPED grid's "Showing since" banner is worded from. A read that returned as many rows as
-    /// its cap (<paramref name="rowCap"/>, newest first) is cut short, so its reach is its oldest row,
-    /// by time, not by position, whatever the store holds: that is where the grid starts, even when the store covers
-    /// the whole range. Below its cap a read holds everything the store has in the range, and the probed floor
-    /// (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>, null included) stands. A <paramref name="rowCap"/> of
-    /// zero or less means the read has no cap. A capped floor gets NO slack: the read dropped rows for certain, so its
-    /// verdict is <see cref="ApplyCappedWindowFloorToBanner"/>'s (the banner shows whenever the oldest row shown is later
-    /// than the window's start), while a probed floor keeps <see cref="ApplyWindowFloorToBanner"/>'s 90-minute slack,
-    /// which absorbs a first collection that lands a little after the window starts. The ONE
-    /// decision for every capped grid: <see cref="RefreshCappedGridBannerAsync{T}"/> calls it, and the grids that read
-    /// the newest N rows (Plan Corrections, the Collection Log and Long Queries now; Blocked Process Reports and
-    /// Deadlocks as they adopt it) pass their rows, their cap and the time their rows are shown and capped on.
+    /// #4966: the floor a capped grid's "Showing since" banner is worded from. A read with as many rows as its cap
+    /// (<paramref name="rowCap"/>, newest first) is cut short, so its reach is its oldest row by time, whatever the store holds.
+    /// Below the cap the probed floor (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>, null included) stands. A cap of
+    /// zero or less means no cap. A capped floor gets no slack (<see cref="ApplyCappedWindowFloorToBanner"/>), because rows were
+    /// dropped for certain. A probed floor keeps the 90-minute slack of <see cref="ApplyWindowFloorToBanner"/>.
     /// </summary>
     internal static DateTime? CapAwareWindowFloor<T>(DateTime? probedFloor, IReadOnlyCollection<T> rows, int rowCap, Func<T, DateTime> rowTimeUtc, DateTime? cappedSourceOldestUtc = null)
     {
@@ -1075,15 +1000,10 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4966: the banner step for a grid whose read is capped at its newest <paramref name="rowCap"/> rows. A read that
-    /// reached its cap (<see cref="CapAwareWindowFloor{T}"/> answers its oldest row) is worded from that row and needs
-    /// no probe, and no slack: its reach is what the grid shows, whatever the store holds, and the banner shows whenever
-    /// that oldest row is later than the window's start (<see cref="ApplyCappedWindowFloorToBanner"/>), even on a range
-    /// of an hour. Below its cap it is the shared step,
-    /// <see cref="RefreshWindowTruncatedBannerAsync"/>, with its probe, as for every other grid, handed the oldest row the
-    /// grid shows so that the notice never names a time later than it (<see cref="EarlierOfFloorAndRowShown"/>, #4989). The decision itself is
-    /// <see cref="CappedGridBannerAsync{T}"/>, which this hands the two ways out: the banner worded in the tab's picker
-    /// zone from the oldest row, and that shared step.
+    /// #4966: the banner step for a grid whose read is capped at its newest <paramref name="rowCap"/> rows. A read at its cap
+    /// (<see cref="CapAwareWindowFloor{T}"/>) is worded from its oldest row with no probe and no slack
+    /// (<see cref="ApplyCappedWindowFloorToBanner"/>). Below its cap it is <see cref="RefreshWindowTruncatedBannerAsync"/>,
+    /// handed the oldest row shown (<see cref="EarlierOfFloorAndRowShown"/>, #4989). The decision is <see cref="CappedGridBannerAsync{T}"/>.
     /// </summary>
     private System.Threading.Tasks.Task RefreshCappedGridBannerAsync<T>(
         QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc,
@@ -1094,14 +1014,10 @@ public partial class ServerTab : UserControl
             cappedSourceOldestUtc);
 
     /// <summary>
-    /// #4966: the decision inside <see cref="RefreshCappedGridBannerAsync{T}"/>. A read that reached its cap
-    /// (<see cref="CapAwareWindowFloor{T}"/>) hands its oldest row to <paramref name="wordFromOldestRow"/> and never
-    /// calls <paramref name="probeStep"/>; a read under its cap returns what <paramref name="probeStep"/> returns and
-    /// words nothing itself. <c>internal static</c> with the two ways out passed in, as
-    /// <see cref="ProbeWindowFloorOrNullAsync"/> takes its probe, so the tests run this body without building the
-    /// UserControl. The banner stays out of it: every <see cref="ApplyWindowFloorToBanner"/> and
-    /// <see cref="ApplyCappedWindowFloorToBanner"/> call in the tab files is handed the tab's own picker zone, and this
-    /// is not a tab.
+    /// #4966: the decision inside <see cref="RefreshCappedGridBannerAsync{T}"/>. A read at its cap
+    /// (<see cref="CapAwareWindowFloor{T}"/>) hands its oldest row to <paramref name="wordFromOldestRow"/> and never calls
+    /// <paramref name="probeStep"/>. A read under its cap returns what <paramref name="probeStep"/> returns. internal with the
+    /// two ways out passed in so tests can run it without the UserControl.
     /// </summary>
     internal static System.Threading.Tasks.Task CappedGridBannerAsync<T>(
         IReadOnlyCollection<T> rows, int rowCap, Func<T, DateTime> rowTimeUtc,
@@ -1117,19 +1033,10 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// The verdict and the banner for one PROBE result: the SAME 90-minute slack
-    /// (<see cref="McpQueryTools.IsWindowTruncated"/>) the MCP tools use, which absorbs a first collection that lands a
-    /// little after the window starts, then the "Showing since" text. A floor at or
-    /// before the window's start (the store reaches back to it, however quiet the window's own start was) and a null
-    /// floor both hide the banner. Null means the window holds nothing to report: no row for the three Queries grids
-    /// and the Query Heatmap, and for Active Queries, Current Waits, Plan Corrections and Memory Pressure Events no row
-    /// and no logged run of the collector either (a covered window
-    /// in which nothing ran or waited answers the start, not null, so it too shows no banner). The same step serves
-    /// every surface that carries the banner (the three Queries grids, Plan Corrections, the Query Heatmap, Active
-    /// Queries, Current Waits and Memory Pressure Events). A capped grid whose read hit its cap does not come through
-    /// here: it is judged by <see cref="ApplyCappedWindowFloorToBanner"/>, with no slack (a capped grid under its cap
-    /// does come through here, by way of its probe). <c>internal static</c> so the tests drive it, with a real probe
-    /// result, without building the UserControl.
+    /// The verdict and banner for one probe result: the 90-minute slack of <see cref="McpQueryTools.IsWindowTruncated"/> (as the
+    /// MCP tools use), then the "Showing since" text. A floor at or before the window's start and a null floor (nothing to report
+    /// on) both hide the banner. A capped grid at its cap goes through <see cref="ApplyCappedWindowFloorToBanner"/> instead.
+    /// internal so tests can drive it without the UserControl.
     /// </summary>
     internal static bool ApplyWindowFloorToBanner(TextBlock banner, DateTime? floor, DateTime startUtc, TimeZoneInfo zone)
     {
@@ -1139,12 +1046,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4966: the verdict and the banner for a CAPPED read's oldest row (<see cref="CapAwareWindowFloor{T}"/>), with NO
-    /// slack. The 90-minute slack of <see cref="ApplyWindowFloorToBanner"/> belongs to the coverage probe: it absorbs a
-    /// first collection that lands a little after the window starts. A grid that filled its row cap dropped rows for
-    /// certain, so its banner shows whenever the oldest row it shows is later than the window's start (on a range of an
-    /// hour too), and an oldest row at or before the start hides it. Worded from that row, in <paramref name="zone"/>.
-    /// <c>internal static</c> so the tests drive it without building the UserControl.
+    /// #4966: the verdict and banner for a capped read's oldest row (<see cref="CapAwareWindowFloor{T}"/>), with no slack. A grid
+    /// that filled its cap dropped rows for certain, so the banner shows whenever its oldest row is later than the window's
+    /// start. Worded from that row in <paramref name="zone"/>. internal so tests can drive it without the UserControl.
     /// </summary>
     internal static bool ApplyCappedWindowFloorToBanner(TextBlock banner, DateTime oldestRowShown, DateTime startUtc, TimeZoneInfo zone)
     {
@@ -1154,14 +1058,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4231 Ruled comment: "the WPF ... grids show 'Showing since &lt;time&gt;' in the header when the window
-    /// is cut short" — same words Darling's twin uses. Formats the instant <paramref name="effectiveStart"/> with
-    /// DisplayZone.Format in <paramref name="zone"/>, the tab's own display zone (#4766), the way
-    /// QueryStatsComparisonBanner / ProcStatsComparisonBanner / QueryStoreComparisonBanner format their
-    /// baseline range on these same tabs: never the active server's clock, which follows whichever tab is
-    /// selected. internal (not private) so QueryWindowTruncationTests can pin the
-    /// truncated/not-truncated text without instantiating the UserControl (WPF objects still need an STA
-    /// thread to construct, which the test provides; the text itself is plain string formatting).
+    /// #4231: shows "Showing since &lt;time&gt;" (the words Darling's twin uses). Formats <paramref name="effectiveStart"/> with
+    /// DisplayZone.Format in <paramref name="zone"/>, the tab's own display zone (#4766), never the active server's clock, which
+    /// follows whichever tab is selected. internal so tests can pin the text without instantiating the UserControl.
     /// </summary>
     internal static void SetWindowTruncatedBanner(TextBlock banner, bool truncated, DateTime effectiveStart, TimeZoneInfo zone)
     {
@@ -1195,10 +1094,8 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// #7837: runs the Overview's refresh and names a failure for the status line. The lanes control handles each lane read's
-    /// own failure and returns the lanes that did not read; an exception that leaves it anyway (the setup before the reads, the
-    /// axis and plot code after them) can leave the lanes part drawn, and returning null for it made the pass call the tab
-    /// refreshed and write "Last refresh". It returns the failure instead, so the status line shows an error. A cancellation is
-    /// not a failure: it is logged and returns null, as before. internal (not private) so it is tested without a WPF control.
+    /// failure. An exception that leaves it anyway (setup before the reads, axis and plot code after) is returned, so the pass does
+    /// not write "Last refresh". A cancellation is logged and returns null. internal so it is tested without a WPF control.
     /// </summary>
     internal static async System.Threading.Tasks.Task<string?> ReadOverviewAsync(Func<System.Threading.Tasks.Task<string?>> refreshLanes, Action<Exception> log)
     {
@@ -1661,10 +1558,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// The Performance Trends window's baseline discontinuities (#3653 A5), on <see cref="SafeQueryAsync"/>'s
-    /// discipline: a store that cannot answer this read still gets its four series drawn, unmarked, rather
-    /// than an empty tab. Same window arguments as the four trend reads beside it, so the markers and the
-    /// points describe one span.
+    /// The Performance Trends window's baseline discontinuities (#3653 A5), on <see cref="SafeQueryAsync"/>'s discipline: a
+    /// failed read still draws the four series, unmarked. Same window arguments as the four trend reads beside it.
     /// </summary>
     private async Task<IReadOnlyList<PerformanceMonitor.Collectors.BaselineDiscontinuity>> SafeDiscontinuitiesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {

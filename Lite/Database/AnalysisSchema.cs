@@ -91,11 +91,7 @@ CREATE INDEX IF NOT EXISTS idx_analysis_muted_hash
 
         if (fromVersion < 4)
         {
-            // v4: the built RemediationAction persisted as JSON (remediation copy-paste command,
-            // mirroring Darling's remediation_action_json). Nullable — DuckDB ADD COLUMN cannot be
-            // NOT NULL; the writer supplies NULL for findings that carry no execution shape. On
-            // read-back the Recommendations reader deserializes it and the shared renderer turns it
-            // into the copy-paste T-SQL, so a Lite card produces the SAME command a Darling card does.
+            // v4: remediation_action_json, the built RemediationAction as JSON. Nullable, since DuckDB ADD COLUMN cannot be NOT NULL.
             yield return "ALTER TABLE analysis_findings ADD COLUMN IF NOT EXISTS remediation_action_json VARCHAR";
         }
 

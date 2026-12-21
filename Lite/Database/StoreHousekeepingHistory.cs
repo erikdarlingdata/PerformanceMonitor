@@ -48,17 +48,17 @@ public sealed record StoreHousekeepingEvent(
 /// <param name="FilesOut">Archive files the merges wrote.</param>
 /// <param name="BytesIn">Bytes of the files read.</param>
 /// <param name="BytesOut">Bytes of the files written.</param>
-/// <param name="SortedAtSmallGroupBatches">Batches whose sorted merge ran out of memory at the large row-group size and were sorted again in 2,048-row groups.</param>
-/// <param name="UnsortedFallbackBatches">Batches that ran out of memory even then and were written in the unsorted order.</param>
+/// <param name="SortedAtSmallGroupBatches">Batches whose sorted merge ran out of memory at the large row-group size and were sorted again in smaller groups.</param>
+/// <param name="UnsortedFallbackBatches">Batches that ran out of memory even then and were written unsorted.</param>
 /// <param name="FilesRecut">Files the one-time re-cut rewrote sorted by server.</param>
 /// <param name="RecutSkippedLiveJournal">Files due for the re-cut whose swap journal was still live.</param>
-/// <param name="RecutSkippedTimeBudget">Files due for the re-cut that the pass's time budget left for the next pass.</param>
-/// <param name="RecutSkips">Files the re-cut left alone in this pass, counted by reason name (the values of <c>ArchiveService.RecutSkipReason</c>). A reason with no file is absent.</param>
-/// <param name="ViewRebuildMs">Milliseconds the pass spent rebuilding the archive views after its swaps.</param>
-/// <param name="ProcessPeakWorkingSetBytes">The highest working set of the whole Lite process, sampled every 75 ms while the pass ran. Collection and the UI share the process, so it can include their memory.</param>
-/// <param name="DuckDbPeakMemoryBytes">The highest memory DuckDB reported for the merge connections (duckdb_memory(), sampled every 50 ms). Null when no merge ran or nothing was sampled.</param>
+/// <param name="RecutSkippedTimeBudget">Files due for the re-cut that the time budget left for the next pass.</param>
+/// <param name="RecutSkips">Files the re-cut left alone, counted by reason name (the values of <c>ArchiveService.RecutSkipReason</c>). A reason with no file is absent.</param>
+/// <param name="ViewRebuildMs">Milliseconds spent rebuilding the archive views after the swaps.</param>
+/// <param name="ProcessPeakWorkingSetBytes">The highest working set of the whole Lite process while the pass ran. Collection and the UI share the process, so it can include their memory.</param>
+/// <param name="DuckDbPeakMemoryBytes">The highest memory DuckDB reported for the merge connections (duckdb_memory()). Null when no merge ran or nothing was sampled.</param>
 /// <param name="MemorySource">Where the two memory figures came from, in words.</param>
-/// <param name="RecutSkippedTimeBudgetIsLowerBound">True when counting <paramref name="RecutSkippedTimeBudget"/> stopped at its short time cap, so the real number is at least that many.</param>
+/// <param name="RecutSkippedTimeBudgetIsLowerBound">True when counting <paramref name="RecutSkippedTimeBudget"/> stopped at its time cap, so the real number is at least that many.</param>
 public sealed record CompactionPassDetail(
     DateTime StartUtc,
     double Seconds,
@@ -80,23 +80,17 @@ public sealed record CompactionPassDetail(
     bool RecutSkippedTimeBudgetIsLowerBound = false);
 
 /// <summary>
-/// Lite's housekeeping history (#8788): the last <see cref="MaxEvents"/> timed archives, size resets and retention cleanups,
-/// each with its outcome, kept in <c>store-health-history.json</c> at the data root beside <c>alert_state.json</c>.
+/// Lite's housekeeping history (#8788): the last <see cref="MaxEvents"/> timed archives, size resets and retention cleanups with their outcomes,
+/// in <c>store-health-history.json</c> at the data root.
 ///
-/// <para><b>Why a file and not a table.</b> The 512 MB size reset deletes <c>monitor.duckdb</c> and builds a fresh one, and the
-/// tables it restores afterwards are a fixed list (<c>ArchiveService.PreservedConfigTables</c>). A history kept in the store
-/// would be one more table to carry through that reset, and a failed pass could not be written to a store that is the thing
-/// failing. A file outside the store is not touched by the reset and needs no lock on it, so a reset's own record is written
-/// the same way as any other.</para>
+/// <para>A file and not a table: the 512 MB size reset deletes <c>monitor.duckdb</c> and restores only a fixed list of tables
+/// (<c>ArchiveService.PreservedConfigTables</c>), and a failed pass could not be written to a store that is itself failing.</para>
 ///
-/// <para><b>Bounded.</b> A pass that did nothing, and a failure that repeats with the same message, replace the newest entry
-/// of their kind and raise its <see cref="StoreHousekeepingEvent.Count"/>. Without that, the hourly archive pass that finds
-/// nothing old, or a full disk that fails the size reset every 15 minutes, would push every other entry out of the 200 within
-/// days. A compaction pass that only merged folds the same way into the newest routine compaction entry, which keeps the newest
-/// pass's figures (#9448).</para>
+/// <para>A pass that did nothing, and a failure that repeats with the same message, replace the newest entry of their kind and raise its
+/// <see cref="StoreHousekeepingEvent.Count"/>, so they cannot push every other entry out. A compaction pass that only merged folds the same way,
+/// keeping the newest pass's figures (#9448).</para>
 ///
-/// <para>Best effort: a read of a missing or damaged file is an empty history, and a write that fails is logged and dropped.
-/// The history is a diagnostic aid and must never fail the pass it describes.</para>
+/// <para>Best effort: a missing or damaged file is an empty history and a failed write is logged and dropped, since the history must never fail the pass it describes.</para>
 /// </summary>
 public sealed class StoreHousekeepingHistory
 {

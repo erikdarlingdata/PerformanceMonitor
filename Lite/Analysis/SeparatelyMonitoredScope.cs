@@ -11,16 +11,15 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// The SQL and counting shared by the blocking and deadlock facts and the anomaly spike detectors for an
-/// Azure SQL Database master target: events of databases monitored as their own targets are skipped.
-/// A null or empty list produces no predicate and no parameters, so the SQL is byte-identical to the unscoped form.
+/// The SQL and counting shared by the blocking and deadlock facts and the anomaly spike detectors for an Azure SQL Database
+/// master target: events of databases monitored as their own targets are skipped. A null or empty list produces no predicate
+/// and no parameters, so the SQL is byte-identical to the unscoped form.
 /// </summary>
 internal static class SeparatelyMonitoredScope
 {
     /// <summary>
-    /// The note for a master target's Blocking and Deadlocks lists: the shared sentence when the server's separately
-    /// monitored list (the provider the card counts use) is non-empty, otherwise null. A SQL Server target, or a master
-    /// with no sibling database targets, resolves to an empty list and gets no note.
+    /// The note for a master target's Blocking and Deadlocks lists: the shared sentence when the server's separately monitored
+    /// list is non-empty, otherwise null (a SQL Server target, or a master with no sibling database targets).
     /// </summary>
     public static string? ListNote(int serverId)
     {
@@ -48,9 +47,9 @@ internal static class SeparatelyMonitoredScope
     }
 
     /// <summary>
-    /// The SQL term for a deadlock row that is provably not wholly inside the list: the row's database (the
-    /// event's database on the telemetry arm) is set, is not the connection's own master (which can be a
-    /// fallback stamp, so those rows go to the graph check), and is not in the list.
+    /// The SQL term for a deadlock row that is provably not wholly inside the list: its database (the event's database on the
+    /// telemetry arm) is set, is not the connection's own master (which can be a fallback stamp, so those rows go to the graph
+    /// check), and is not in the list.
     /// </summary>
     public static string DeadlockOutsideSql(IReadOnlyList<string> databases, int firstParameter)
     {
@@ -59,10 +58,9 @@ internal static class SeparatelyMonitoredScope
     }
 
     /// <summary>
-    /// Counts the window's deadlocks that are NOT wholly inside the list (the engine's every-process rule,
-    /// <see cref="DeadlockGraphDatabases.AllIn"/>). A deadlock with no graph is counted. A row database
-    /// that is set, not master and not in the list already proves the deadlock is not wholly inside, so those
-    /// are counted in SQL and only the remaining deadlocks have their graph read and parsed.
+    /// Counts the window's deadlocks that are NOT wholly inside the list (the every-process rule,
+    /// <see cref="DeadlockGraphDatabases.AllIn"/>). A deadlock with no graph is counted. Rows already proven outside by their
+    /// database are counted in SQL and only the rest have their graph read and parsed.
     /// </summary>
     public static async Task<long> CountDeadlocksAsync(
         DuckDBConnection connection, int serverId, DateTime start, DateTime end, bool inclusiveEnd,
@@ -122,9 +120,8 @@ internal static class SeparatelyMonitoredScope
     }
 
     /// <summary>
-    /// Counts the half-open [start, end) window's deadlocks that are NOT wholly inside the list, bucketed by the
-    /// day of their deadlock_time: one row per stored identity, every process in the graph considered, as in
-    /// <see cref="CountDeadlocksAsync(LockedConnection, int, DateTime, DateTime, bool, IReadOnlyList{string}, CancellationToken)"/>.
+    /// Counts the half-open [start, end) window's deadlocks that are NOT wholly inside the list, by the day of deadlock_time,
+    /// with the rule of <see cref="CountDeadlocksAsync(LockedConnection, int, DateTime, DateTime, bool, IReadOnlyList{string}, CancellationToken)"/>.
     /// Days with none are absent.
     /// </summary>
     public static async Task<Dictionary<DateTime, long>> CountDeadlocksByDayAsync(

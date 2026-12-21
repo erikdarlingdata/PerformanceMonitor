@@ -76,9 +76,9 @@ public partial class App : Application
     public static string DataDirectory { get; private set; } = string.Empty;
 
     /// <summary>
-    /// Whether this is the first start of this build with a data folder an earlier Lite used (its monitor.duckdb or
-    /// settings.json existed). Decides whether the first run of the per-user record of confirmed server settings binds
-    /// anything (ServerHostBindings.IsFirstStartInUsedFolder).
+    /// Whether this is the first start of this build with a data folder an earlier Lite used (its monitor.duckdb or settings.json
+    /// existed). Decides whether the first run of the per-user record of confirmed server settings binds anything
+    /// (ServerHostBindings.IsFirstStartInUsedFolder).
     /// </summary>
     public static bool HadLiteDataAtStart { get; private set; }
 
@@ -88,19 +88,15 @@ public partial class App : Application
     public static string DatabasePath { get; private set; } = string.Empty;
 
     /// <summary>
-    /// Gets the per-user config directory path. Holds settings.json, schedules, and
-    /// other per-user preferences. Lives under the data root, which is deliberately a
-    /// SIBLING of the install directory rather than inside it — Velopack's in-place
-    /// update left data alone, but re-running Setup.exe deletes the install directory
-    /// outright (#1832). See <see cref="Services.DataRootMigration"/>.
+    /// Gets the per-user config directory path (settings.json, schedules, per-user preferences). It lives under the data root,
+    /// a SIBLING of the install directory, because re-running Setup.exe deletes the install directory (#1832).
+    /// See <see cref="Services.DataRootMigration"/>.
     /// </summary>
     public static string ConfigDirectory { get; private set; } = string.Empty;
 
     /// <summary>
-    /// Gets the machine-wide config directory under %ProgramData% used for files that
-    /// should be shared across Windows users on the same machine — currently just
-    /// servers.json (the list of monitored servers). Credentials remain per-user in
-    /// Windows Credential Manager.
+    /// Gets the machine-wide config directory under %ProgramData% for files shared across Windows users on the machine
+    /// (servers.json). Credentials stay per-user in Windows Credential Manager.
     /// </summary>
     public static string SharedConfigDirectory { get; private set; } = string.Empty;
 
@@ -124,9 +120,8 @@ public partial class App : Application
     public static int DefaultTimeRangeHours { get; set; } = 4;
 
     /// <summary>
-    /// #5562: the default range as a picker id ("30m", "2d", "previous-week"), read from <c>default_time_range</c> when the
-    /// file names a preset or a calendar period the legacy hours key cannot spell. Null means "use
-    /// <see cref="DefaultTimeRangeHours"/>". <see cref="DefaultTimeRange"/> is the one place the two meet.
+    /// #5562: the default range as a picker id ("30m", "2d", "previous-week"), read from <c>default_time_range</c>.
+    /// Null means use <see cref="DefaultTimeRangeHours"/>. <see cref="DefaultTimeRange"/> is where the two meet.
     /// </summary>
     public static string? DefaultTimeRangeId { get; set; }
 
@@ -165,28 +160,19 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// Whether the server-tab auto-refresh timer starts running (#3479). One preference across every
-    /// tab, like <see cref="DefaultTimeRangeHours"/> above: the reporter's mental model is "the app's
-    /// refresh setting", so a tab opened after the change and a tab restored at the next launch must
-    /// both take it — per-tab rows would make the same toggle mean different things in different tabs.
-    /// </summary>
+    /// <summary>Whether the server-tab auto-refresh timer starts running (#3479). One preference across every tab.</summary>
     public static bool AutoRefreshEnabled { get; set; } = true;
 
     /// <summary>
-    /// The server-tab auto-refresh interval in seconds (#3479). Stored in its unit rather than as the
-    /// toolbar combo's index for the same reason the time range stores hours: an index is a fact about
-    /// today's XAML, and reordering the combo would silently re-meaning every settings.json in the
-    /// field. <c>ServerTab.AutoRefreshIndexForSeconds</c> maps a value this combo does not offer back
-    /// to the XAML default, so a hand-edited 45 cannot pick a fourth interval into existence.
+    /// The server-tab auto-refresh interval in seconds (#3479). Stored in seconds, not the combo index, so reordering the XAML
+    /// cannot change a saved value. <c>ServerTab.AutoRefreshIndexForSeconds</c> maps an unlisted value to the XAML default.
     /// </summary>
     public static int AutoRefreshIntervalSeconds { get; set; } = 60;
 
     /// <summary>
-    /// How far a plan operator's actual row count may diverge from its estimate before the plan viewer
-    /// colors the edge feeding it (#4579), matching PerformanceStudio's <c>AccuracyRatioDivergenceLimit</c>
-    /// setting. The viewer floors this at <see cref="PerformanceMonitor.PlanAnalysis.PlanEdgeColour.MinDivergenceLimit"/>
-    /// when it renders, so a hand-edited settings.json value below that has no effect.
+    /// How far a plan operator's actual rows may diverge from its estimate before the viewer colors the edge (#4579),
+    /// matching PerformanceStudio's <c>AccuracyRatioDivergenceLimit</c>. The viewer floors it at
+    /// <see cref="PerformanceMonitor.PlanAnalysis.PlanEdgeColour.MinDivergenceLimit"/>.
     /// </summary>
     public static double AccuracyRatioDivergenceLimit { get; set; } = PerformanceMonitor.PlanAnalysis.PlanEdgeColour.DefaultDivergenceLimit;
 
@@ -219,12 +205,8 @@ public partial class App : Application
     /// workload-dependent, and because a legitimate post-resume catch-up spike would otherwise page.</summary>
     public static long AgRedoQueueAlertKb { get; set; }
 
-    /// <summary>#2426: re-announce a replica that is STILL disconnected every N minutes (0 = off, the
-    /// shipped default, so nothing starts re-alerting on upgrade). "AG Replica Disconnected" is otherwise a
-    /// pure edge, which means a replica down for a week announces itself exactly once and a week-long outage
-    /// is indistinguishable from a momentary blip in the alert history. Re-fires deliver under the SAME
-    /// metric name so webhook automation keyed on it re-triggers. Darling's ag_disconnect_refire_minutes,
-    /// same 0-1440 clamp.</summary>
+    /// <summary>#2426: re-announce a replica that is still disconnected every N minutes (0 = off). Re-fires use the same
+    /// metric name so webhook automation keyed on it re-triggers. Same 0-1440 clamp as Darling's ag_disconnect_refire_minutes.</summary>
     public static int AgDisconnectRefireMinutes { get; set; }
 
     public static bool AlertCpuEnabled { get; set; } = true;
@@ -234,10 +216,8 @@ public partial class App : Application
     public static bool AlertBlockingEnabled { get; set; } = true;
     public static int AlertBlockingThreshold { get; set; } = BlockingPageRule.CountThresholdDefault;
     /// <summary>
-    /// #1839: fire when the latest blocking snapshot's TOTAL blocked wait reaches this many seconds.
-    /// 0 = off. It ships at <see cref="BlockingPageRule.WaitSecondsThresholdDefault"/> (60, since #7083), which is also the bar for one
-    /// blocked event to page at once. A count threshold can't tell one session blocked for an hour
-    /// from one blocked for a second, and this bar can.
+    /// #1839: fire when the latest blocking snapshot's total blocked wait reaches this many seconds (0 = off). A count
+    /// threshold cannot tell one session blocked for an hour from one blocked for a second.
     /// </summary>
     public static int AlertBlockingWaitSecondsThreshold { get; set; } = BlockingPageRule.WaitSecondsThresholdDefault;
     public static bool AlertDeadlockEnabled { get; set; } = true;
@@ -487,11 +467,10 @@ public partial class App : Application
     };
 
     /// <summary>
-    /// Saves a webhook URL (or header JSON, or routing key) to Windows Credential Manager, up to the
-    /// <see cref="CredentialStore.MaxSecretLength"/> characters Windows allows. A blank value deletes the
-    /// entry; an entry that is already gone counts as deleted. Returns null when the value was saved or
-    /// deleted, otherwise a sentence saying which webhook was not saved or not removed and why, fit to show
-    /// the user (#5772). The log line and the sentence carry the key name and the length, never the value.
+    /// Saves a webhook URL (or header JSON, or routing key) to Windows Credential Manager, up to
+    /// <see cref="CredentialStore.MaxSecretLength"/> characters. A blank value deletes the entry. Returns null on success,
+    /// otherwise a sentence for the user saying which webhook was not saved or removed and why (#5772).
+    /// The log line and the sentence carry the key name and the length, never the value.
     /// </summary>
     public static string? SaveWebhookUrl(string credentialKey, string url)
     {
@@ -560,9 +539,8 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Saves the SMTP password to Windows Credential Manager; a blank password removes the entry. Returns
-    /// null when it was saved or removed, otherwise a sentence saying why it was not, fit to show the user
-    /// (#5772). The log line and the sentence never carry the password.
+    /// Saves the SMTP password to Windows Credential Manager. A blank password removes the entry. Returns null on success,
+    /// otherwise a sentence for the user saying why not (#5772). The log line and the sentence never carry the password.
     /// </summary>
     public static string? SaveSmtpPassword(string password)
     {
@@ -851,18 +829,10 @@ public partial class App : Application
 
     /// <summary>
     /// Puts one device-code challenge in front of the user.
-    ///
-    /// <para>Marshaled with <c>BeginInvoke</c> rather than <c>Invoke</c>, and that is the difference
-    /// between this and <see cref="ActiveWindowHandle"/> beside it. The driver <b>awaits</b> its
-    /// device-code callback before it starts polling for the token, so anything this blocks on is
-    /// time taken off the user's own deadline; a fire-and-forget post returns to the driver at once
-    /// and the window appears on the next dispatcher turn. The UI thread is free to take it: every
-    /// connection open on these paths is awaited, never blocked on.</para>
-    ///
-    /// <para>Owned by whichever window is in front, for <see cref="ActiveWindowHandle"/>'s reason —
-    /// usually the Add/Edit Server dialog, which is modal, and a window it owns stays enabled while
-    /// it is. An unowned window would be disabled by that modality and the user could not dismiss
-    /// it.</para>
+    /// <para>Marshaled with <c>BeginInvoke</c>, not <c>Invoke</c> as <see cref="ActiveWindowHandle"/> does: the driver awaits
+    /// its device-code callback before polling for the token, so blocking here takes time off the user's own deadline.</para>
+    /// <para>Owned by the active window for <see cref="ActiveWindowHandle"/>'s reason: an unowned window would be disabled
+    /// by the modal Add/Edit Server dialog and the user could not dismiss it.</para>
     /// </summary>
     private static void ShowDeviceCodePrompt(Services.EntraDeviceCodeAttempt attempt)
     {
@@ -919,25 +889,13 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// The window that should own an Entra MFA prompt, resolved at the moment MSAL asks (#2184).
-    ///
-    /// <para>Prefers whichever window is currently active over the main window, because a connection is
-    /// usually triggered from the Add/Edit Server dialog — parenting the account picker to the main
-    /// window behind it would let the picker appear behind the dialog the user is looking at. Falls back
-    /// to the main window, then to <see cref="IntPtr.Zero"/>, which MSAL treats the same as no handle:
-    /// the prompt fails rather than the app crashing, which is the right way round for an auth path.</para>
-    ///
-    /// <para>Resolved per call rather than captured once: a window's HWND does not exist until the
-    /// window has been sourced, and the right parent is whichever window is in front now, not the one
-    /// that existed at startup.</para>
-    ///
-    /// <para>Marshaled to the UI thread: MSAL invokes this from whatever thread SqlClient's token
-    /// acquisition runs on — collector worker threads included — and WPF enforces dispatcher affinity
-    /// on <see cref="Window"/> properties, so an off-thread read would throw rather than merely race.
-    /// The blocking Invoke is safe here because no UI-thread path blocks on a SQL connection open
-    /// (opens are async throughout; the UI stays pumping). If the dispatcher cannot deliver anyway
-    /// (shutdown timing), Zero degrades to MSAL's normal no-handle failure instead of throwing from
-    /// inside the auth callback.</para>
+    /// The window that should own an Entra MFA prompt, resolved when MSAL asks (#2184).
+    /// <para>Prefers the active window (usually the modal Add/Edit Server dialog) over the main window so the account picker
+    /// does not appear behind it. Falls back to the main window, then <see cref="IntPtr.Zero"/>, which makes the prompt fail
+    /// instead of crashing the app.</para>
+    /// <para>Marshaled to the UI thread because MSAL calls from collector threads and WPF enforces dispatcher affinity on
+    /// <see cref="Window"/> properties. The blocking Invoke is safe because no UI-thread path blocks on a connection open.
+    /// If the dispatcher cannot deliver (shutdown), Zero is returned instead of throwing inside the auth callback.</para>
     /// </summary>
     private static IntPtr ActiveWindowHandle()
     {
@@ -997,9 +955,8 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// The shutdown the exit channel asks for (an upgrade handoff or <c>--stop</c>). With a window this is
-    /// <see cref="Application.Shutdown()"/>, which closes the window and runs its closing cleanup, as before. A headless
-    /// instance has no window to close, so it runs that same cleanup itself and then shuts the application down (#9142).
+    /// The shutdown the exit channel asks for (an upgrade handoff or <c>--stop</c>). A headless instance has no window to
+    /// close, so it runs the window's closing cleanup itself and then shuts the application down (#9142).
     /// </summary>
     private async void RequestShutdown()
     {
@@ -1013,9 +970,8 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// #9142: ends a headless start whose initialization failed, with a nonzero exit code, so Task Scheduler sees a failure
-    /// and its restart-on-failure setting works. Returns true when it did (a start with a window returns false and keeps its
-    /// error dialog). The exception is already in the log.
+    /// #9142: ends a headless start whose initialization failed, with a nonzero exit code so Task Scheduler's
+    /// restart-on-failure works. Returns true when it did (a start with a window returns false and keeps its error dialog).
     /// </summary>
     internal bool EndStartAfterInitFailure() =>
         _startupPlan.EndsStartAfterInitFailure(code =>
@@ -1025,11 +981,9 @@ public partial class App : Application
         });
 
     /// <summary>
-    /// With a window, <see cref="Application.Shutdown(int)"/> closes the window and runs its closing cleanup. A headless
-    /// instance has no window to close, so it runs that same cleanup itself first. Cleanup that throws is logged and the
-    /// shutdown goes on: <see cref="Application.Shutdown(int)"/> closes the never-shown window with its Closing cancel ignored
-    /// (WPF's <c>Window.InternalClose(shutdown: true, ignoreCancel: true)</c>), so a cleanup that never finished cannot hold
-    /// the process open (#9142).
+    /// A headless instance has no window to close, so it runs the window's closing cleanup itself first. Cleanup that throws
+    /// is logged and the shutdown goes on: <see cref="Application.Shutdown(int)"/> closes the never-shown window with its
+    /// Closing cancel ignored (WPF's <c>Window.InternalClose(shutdown: true, ignoreCancel: true)</c>) (#9142).
     /// </summary>
     private async Task ShutDownAsync(int exitCode)
     {
@@ -1052,9 +1006,8 @@ public partial class App : Application
     internal CancellationToken StopRequested => _stopRequested.Token;
 
     /// <summary>
-    /// Opens the upgrade-handoff "exit" channel once startup is past its risky init (DuckDB ready).
-    /// Called by <see cref="MainWindow"/> after initialization so a newer build won't signal/kill us
-    /// mid-init (#single-instance-upgrade-handoff). Safe to call more than once.
+    /// Opens the upgrade-handoff "exit" channel once startup is past its risky init (DuckDB ready), so a newer build
+    /// cannot signal or kill us mid-init. Safe to call more than once.
     /// <para>#9184: a headless start also calls it before each wait to retry the store open, so <c>--stop</c> reaches it.</para>
     /// </summary>
     public void EnableUpgradeHandoff() => _instanceCoordinator?.EnableUpgradeHandoff();
@@ -1080,13 +1033,9 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Resolves the machine-wide config directory under %ProgramData% (currently used
-    /// only for servers.json) so multiple Windows users on the same machine see the
-    /// same server list. On first directory creation, grants Authenticated Users
-    /// Modify so any user can edit the file. One-time migrates an existing
-    /// per-user servers.json from <paramref name="perUserConfigDirectory"/> if no
-    /// shared servers.json exists yet; the old file is left in place as a backup.
-    /// Credentials remain per-user in Windows Credential Manager.
+    /// Resolves the machine-wide config directory under %ProgramData% (servers.json) so every Windows user on the machine
+    /// sees the same server list. On first creation, grants Authenticated Users Modify. One-time migrates a per-user
+    /// servers.json from <paramref name="perUserConfigDirectory"/> if no shared one exists, leaving the old file as a backup.
     /// </summary>
     internal static string ResolveSharedConfigDirectory(string perUserConfigDirectory)
     {
@@ -1157,26 +1106,17 @@ public partial class App : Application
     /// <summary>
     /// Why settings.json could not be parsed, set by whichever loader hit it first and consumed once by
     /// <see cref="ReportUnreadableSettingsToUser"/> (#2425).
-    ///
-    /// <para>Both loaders run about thirteen statements BEFORE <c>AppLogger.Initialize</c>, which reads
-    /// like there is nowhere to report this to. There is: <c>AppLogger.Log</c> enqueues unconditionally and
-    /// only <c>Flush</c> is gated on initialization, so a line written from here lands in the log file a
-    /// few statements later — which is exactly how <c>DataRootMigration</c>'s failure lines above already
-    /// reach disk. That is the deferred diagnostic, and it costs no reordering of startup. What cannot be
-    /// deferred to a buffer is the VISIBLE signal, which is what this field carries: someone looking at an
-    /// app that has forgotten its configuration should not have to find a log to learn why.</para>
+    /// <para>The loaders run before <c>AppLogger.Initialize</c>, but <c>AppLogger.Log</c> enqueues unconditionally and only
+    /// <c>Flush</c> waits for initialization, so the log line still lands. This field carries the visible signal, which
+    /// cannot be buffered.</para>
     /// </summary>
     private static string? s_unreadableSettingsProblem;
 
     /// <summary>
     /// Records that settings.json is present but unparseable: to the log immediately (buffered until
-    /// <c>AppLogger.Initialize</c>) and to <see cref="s_unreadableSettingsProblem"/> for the single dialog
-    /// shown once the main window is up. First caller wins, because all three loaders read the same file
-    /// and would otherwise say the same thing three times.
-    ///
-    /// <para>There is deliberately no counterpart for an ABSENT file. A first run has no settings.json,
-    /// defaults are the correct answer, and a warning there would be pure noise — which is precisely why
-    /// the old bare catch looked reasonable, since it could not tell the two apart.</para>
+    /// <c>AppLogger.Initialize</c>) and to <see cref="s_unreadableSettingsProblem"/> for the single dialog shown once the
+    /// main window is up. First caller wins, because all three loaders read the same file.
+    /// <para>There is no counterpart for an absent file: a first run has no settings.json and defaults are correct.</para>
     /// </summary>
     private static void ReportUnreadableSettings(string? problem)
     {
@@ -1195,30 +1135,19 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Every settings.json key whose VALUE was the wrong shape, accumulated across all three loaders and
-    /// consumed
-    /// once by <see cref="ReportUnreadableSettingsToUser"/> (#2444).
-    ///
-    /// <para>Separate from <see cref="s_unreadableSettingsProblem"/> because they are different failures with
-    /// different costs, and the difference is the whole of #2444. An unparseable DOCUMENT costs every setting
-    /// and there is nothing to enumerate. A badly-shaped VALUE now costs exactly its own key, so the useful
-    /// thing to say is WHICH keys — the message that used to be shown sent someone to proofread an
-    /// eighty-seven-key file with no idea which line was wrong.</para>
-    ///
-    /// <para>They cannot both be set on one run: a document that will not parse never reaches a value read.
-    /// Kept as two fields anyway rather than one string, because collapsing them would make the loaders
-    /// responsible for deciding which message wins, and that decision belongs where the message is shown.</para>
+    /// Every settings.json key whose value was the wrong shape, accumulated across all three loaders and consumed once by
+    /// <see cref="ReportUnreadableSettingsToUser"/> (#2444).
+    /// <para>Separate from <see cref="s_unreadableSettingsProblem"/>: an unparseable document costs every setting, a bad
+    /// value costs only its own key, so this one says which keys. They cannot both be set on one run, and the loaders
+    /// leave deciding which message wins to where it is shown.</para>
     /// </summary>
     private static readonly List<string> s_badSettingValues = new();
 
     /// <summary>
     /// Records the keys a loader could not read (#2444): to the log immediately, and to
     /// <see cref="s_badSettingValues"/> for the one startup dialog.
-    ///
-    /// <para>Reports the whole SET rather than the first. A user who hand-edited one line probably has one
-    /// mistake, but a user who pasted a block out of settings.sample.json has several — and failing on the
-    /// first means they fix it, restart, and discover the next one, several times over. The old code could
-    /// not have done this even in principle: it threw on the first bad value and never reached the rest.</para>
+    /// <para>Reports the whole set, not the first, so a user who pasted a block from settings.sample.json does not fix one
+    /// key, restart, and find the next.</para>
     /// </summary>
     private static void ReportBadSettingValues(IReadOnlyList<SettingsValueProblem> problems)
     {
@@ -1247,13 +1176,10 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Shows the one-time modal for an unreadable settings.json. Called after the main window exists so it
-    /// cannot be the app's entire first impression, and so a later startup failure still fails the way it
-    /// did before.
-    ///
-    /// <para>Modal rather than a tray balloon on purpose. The app is running on settings the user did not
-    /// choose, and the likeliest next move is to reconfigure by hand over a file that still holds the real
-    /// answers — a balloon that has already faded does not stop that.</para>
+    /// Shows the one-time modal for an unreadable settings.json, after the main window exists so it is not the app's
+    /// entire first impression.
+    /// <para>Modal, not a tray balloon: the app is running on settings the user did not choose, and the likely next move is
+    /// to reconfigure by hand over a file that still holds the real answers.</para>
     /// </summary>
     private static void ReportUnreadableSettingsToUser()
     {
@@ -1284,17 +1210,10 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// The visible half of #2444: the keys that fell back, by name, once the main window is up.
-    ///
-    /// <para>Visible at all because a log line is not a startup message. The value half used to log and stop
-    /// there, so a user whose thresholds had silently reverted had no signal unless they went looking — and
-    /// #2425 had already decided, for the document half, that someone looking at an app which has forgotten
-    /// its configuration should not have to find a log to learn why. The same argument applies to a setting
-    /// that reverted; what is new is that the message can now be specific enough to act on, which is what
-    /// makes it worth a dialog rather than noise.</para>
-    ///
-    /// <para>It says what SURVIVED as well as what did not, because "a value could not be read" over an
-    /// eighty-seven-key file reads as "everything is gone" — which is what it used to mean.</para>
+    /// The visible half of #2444: the keys that fell back, by name, once the main window is up. A log line is not a startup
+    /// message, so a user whose thresholds silently reverted would have no signal.
+    /// <para>It says what survived as well as what did not, because "a value could not be read" over a large file reads as
+    /// "everything is gone".</para>
     /// </summary>
     private static void ReportBadSettingValuesToUser()
     {
@@ -1317,10 +1236,9 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Loads the per-tab UI defaults: the time range, and — since #3479 — the auto-refresh toggle and
-    /// interval, which ride here rather than in a fourth loader because they are the same class of
-    /// setting (a toolbar default every new <c>ServerTab</c> reads) and the comments around
-    /// <see cref="ReportBadSettingValues"/> count exactly three loaders.
+    /// Loads the per-tab UI defaults: the time range and (#3479) the auto-refresh toggle and interval. They ride here
+    /// because they are the same class of setting, and the comments around <see cref="ReportBadSettingValues"/> count
+    /// exactly three loaders.
     /// </summary>
     private static void LoadDefaultTimeRange()
     {
@@ -1403,16 +1321,10 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Applies the configured log verbosity (#3104). The FIRST settings loader and well before
-    /// <see cref="AppLogger.Initialize"/>, so the level governs every line the loaders after it buffer as
-    /// well as <c>Initialize</c>'s own — a level applied halfway through startup would leave whichever
-    /// lines happened to precede it, which is a verbosity decided by call order.
-    ///
-    /// <para>No UI: this is the knob that makes the per-database collection timing lines recoverable now
-    /// that they sit below the default, and its audience is someone reading a log to diagnose a collection
-    /// failure, not someone browsing Settings. An unrecognised token leaves the default in force and is
-    /// reported through the shared reporter, so a typo costs its own setting and is named at startup rather
-    /// than silently turning logging down.</para>
+    /// Applies the configured log verbosity (#3104). The first settings loader, well before <see cref="AppLogger.Initialize"/>,
+    /// so the level governs every line the later loaders buffer.
+    /// <para>No UI: the audience is someone reading a log. An unrecognised token leaves the default in force and is reported
+    /// through the shared reporter, so a typo costs its own setting.</para>
     /// </summary>
     private static void LoadLogMinimumLevel()
     {
@@ -1472,11 +1384,10 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// #5457: installs the user's DuckDB memory limit from settings.json before the first DuckDB connection is
-    /// created (<c>memory_limit</c> is per DuckDB instance, so it is read once at startup and a changed value
-    /// takes effect at the next start). A missing, unparsable or out-of-range value is the 2 GB default and
-    /// logs one line saying so. An unreadable settings.json is reported by LoadDefaultTimeRange, so this only
-    /// takes the default and logs the same line.
+    /// #5457: installs the user's DuckDB memory limit from settings.json before the first DuckDB connection is created
+    /// (<c>memory_limit</c> is per DuckDB instance, so a changed value takes effect at the next start). A missing, unparsable
+    /// or out-of-range value is the 2 GB default and logs one line. An unreadable settings.json is reported by
+    /// LoadDefaultTimeRange, so this only takes the default.
     /// </summary>
     private static void LoadDuckDbMemoryLimit()
     {
@@ -1496,12 +1407,10 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// #5736: writes the Client Timeouts switch beside its marker. The alert turned ON by default, and until then a Settings save wrote the
-    /// WHOLE alert block, so every settings.json that was saved even once holds <c>alert_client_timeouts_enabled</c> = false. That value is
-    /// the old default and not a choice, because the window never offered the alert any other way (the same reason the Darling store rung
-    /// moves its stored FALSE to TRUE). The loader therefore reads a saved switch only when <c>alert_client_timeouts_on_by_default_applied</c>
-    /// sits beside it. A file without the marker, saved or not, loads with the alert on. The first save by this build writes the marker, so a
-    /// switch turned off from then on stays off.
+    /// #5736: writes the Client Timeouts switch beside its marker. Every settings.json saved before the alert defaulted to ON
+    /// holds <c>alert_client_timeouts_enabled</c> = false as the old default, not a choice. The loader reads a saved switch
+    /// only when <c>alert_client_timeouts_on_by_default_applied</c> sits beside it, so a file without the marker loads with
+    /// the alert on and a switch turned off after the first save by this build stays off.
     /// </summary>
     internal static void WriteClientTimeoutsSwitch(JsonNode root)
     {
@@ -1512,9 +1421,9 @@ public partial class App : Application
     public static void LoadAlertSettings() => LoadAlertSettings(ConfigDirectory, GetWebhookUrl, (key, url) => SaveWebhookUrl(key, url));
 
     /// <summary>
-    /// The settings window's SMTP warning, for the settings just loaded: non-null when SMTP is on, SSL is off and a
-    /// username and password are set, so the login would cross the network readable. The password is read only
-    /// when the earlier conditions hold, through <paramref name="readPassword"/> so a test needs no credential store.
+    /// The settings window's SMTP warning: non-null when SMTP is on, SSL is off and a username and password are set, so the
+    /// login would cross the network readable. The password is read through <paramref name="readPassword"/>, only when the
+    /// earlier conditions hold, so a test needs no credential store.
     /// </summary>
     internal static string? LoadedSmtpCleartextWarning(Func<string?> readPassword)
     {
@@ -1525,11 +1434,9 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Path- and secret-store-injected form, so the "secrets load even without settings.json" contract is
-    /// testable without touching the process-wide config directory or the real Credential Manager.
-    /// <paramref name="writeSecret"/> is required rather than optional on purpose: this method WRITES to the
-    /// credential store on the #1506 legacy-plaintext-URL path, and a test that forgot to intercept that
-    /// would silently overwrite the operator's real webhook URL.
+    /// Path- and secret-store-injected form, so a test needs neither the process-wide config directory nor the real
+    /// Credential Manager. <paramref name="writeSecret"/> is required because the #1506 legacy-plaintext-URL path writes to
+    /// the credential store, and a test that forgot to intercept it would overwrite the operator's real webhook URL.
     /// </summary>
     internal static void LoadAlertSettings(
         string configDirectory,
@@ -1888,18 +1795,12 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// The JSON object every settings.json writer in Lite merges into — this one, the four Save* methods in
-    /// SettingsWindow, and anything added later.
-    ///
-    /// <para>Every Save here rewrites the WHOLE document, so the read in front of it decides whether a Save
-    /// merges or replaces (#2425). When the file is present but unparseable, merging is impossible and
-    /// replacing destroys the only copy of what the user actually configured — including through saves
-    /// nobody thinks of as saves, such as collapsing a sidebar group. So the unreadable file is copied
-    /// aside first and the caller merges into a fresh object.</para>
-    ///
-    /// <para>When even the copy cannot be made this throws rather than handing back an empty object. Every
-    /// call site already wraps its write in a catch that logs, so the file is left exactly as it was and the
-    /// failure is reported — which is the right way round when the alternative is permanent loss.</para>
+    /// The JSON object every settings.json writer in Lite merges into.
+    /// <para>Every Save rewrites the whole document, so this read decides whether a Save merges or replaces (#2425). When the
+    /// file is present but unparseable, replacing destroys the only copy of the user's configuration, so the unreadable file
+    /// is copied aside first and the caller merges into a fresh object.</para>
+    /// <para>When even the copy cannot be made this throws. Every call site wraps its write in a catch that logs, so the file
+    /// is left as it was.</para>
     /// </summary>
     internal static JsonObject SettingsRootForWrite()
     {
@@ -1928,17 +1829,9 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// The one place settings.json is written, and the one that answers whether the write happened (#2433).
-    ///
-    /// <para>Before this, five methods each ended in their own <c>File.WriteAllText</c> inside their own
-    /// catch, and not one of them could tell its caller anything. The Settings window said "Settings saved."
-    /// whether or not a single byte reached disk, because the only place the truth existed was the log, and
-    /// nobody reads a log after a dialog says it worked. A bool is the smallest thing that fixes that, and
-    /// having exactly one writer is what makes the bool mean something: there is no longer a save that
-    /// half happened.</para>
-    ///
-    /// <para><paramref name="what"/> names the thing being saved so the log line is about the operator's
-    /// action rather than about a filename.</para>
+    /// The one place settings.json is written, and the one that answers whether the write happened (#2433), so the Settings
+    /// window does not say "Settings saved." when no byte reached disk.
+    /// <para><paramref name="what"/> names the thing being saved so the log line is about the operator's action.</para>
     /// </summary>
     internal static bool WriteSettingsDocument(JsonNode root, string what)
     {
@@ -1957,19 +1850,17 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Applies <paramref name="mutate"/> to settings.json and writes it back indented; logs and swallows any
-    /// error under <paramref name="what"/>. This is the SINGLE-VALUE path — MainWindow's Overview sort
-    /// selector and anything else that changes one knob outside the Settings window's Save button, which
-    /// opens the document once for all of its writers instead (#2433). The read is
-    /// <see cref="SettingsRootForWrite"/>, which is what keeps an unparseable file from being replaced
-    /// unrecorded.
+    /// Applies <paramref name="mutate"/> to settings.json and writes it back indented. Logs and swallows any error under
+    /// <paramref name="what"/>. This is the single-value path for a knob changed outside the Settings window's Save button,
+    /// which opens the document once for all of its writers (#2433). The read is <see cref="SettingsRootForWrite"/>, so an
+    /// unparseable file is not replaced unrecorded.
     /// </summary>
     public static void WriteSetting(string what, Action<JsonNode> mutate) => _ = TryWriteSetting(what, mutate);
 
     /// <summary>
-    /// <see cref="WriteSetting"/> that says whether settings.json was written (#6012): true only when the file was written, false
-    /// when the document could not be read for write, <paramref name="mutate"/> threw, or the write failed. The error is logged
-    /// the same way. A caller that must not show something the file does not hold (a new signing key) uses this one.
+    /// <see cref="WriteSetting"/> that says whether settings.json was written (#6012): false when the document could not be
+    /// read for write, <paramref name="mutate"/> threw, or the write failed. A caller that must not show something the file
+    /// does not hold (a new signing key) uses this one.
     /// </summary>
     public static bool TryWriteSetting(string what, Action<JsonNode> mutate)
     {

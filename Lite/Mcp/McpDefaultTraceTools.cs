@@ -9,24 +9,19 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The Default Trace MCP tool — get_default_trace_events — served over Lite's DuckDB store. Wraps the
-/// existing GetDefaultTraceEventsAsync reader, which returns the SIGNIFICANT set from the built-in Default
-/// Trace (gated through the shared PerformanceMonitor.Common.DefaultTraceEventSignificance, the same gate the
-/// viewer's System Events surface uses), each row tagged with its category. STORED read, no live hit.
-/// Config-change events are intentionally NOT here — use get_server_config_changes /
-/// get_database_config_changes / get_trace_flag_changes for those.
+/// get_default_trace_events over Lite's DuckDB store. Wraps GetDefaultTraceEventsAsync, which returns the significant set from the
+/// Default Trace (gated by PerformanceMonitor.Common.DefaultTraceEventSignificance, the viewer's gate), each row tagged with its
+/// category. Stored read. Config-change events are not here, see get_server_config_changes, get_database_config_changes and
+/// get_trace_flag_changes.
 /// </summary>
 [McpServerToolType]
 public sealed class McpDefaultTraceTools
 {
     /// <summary>
-    /// #4966: the window notice. The window is the one the read took (<paramref name="windowEnd"/> minus
-    /// <paramref name="hoursBack"/>, the same start <c>GetTimeRange</c> gives for an <c>as_of</c> anchor). The probe takes the
-    /// same server clock as the read: the Default Trace stores its <c>StartTime</c> in the monitored server's local time, and
-    /// the probe converts each candidate row to UTC through that clock (#4989), so the floor it names is UTC like every other
-    /// <c>effective_start</c>. The plain form, not the event-time one: the probe reads <c>event_time</c>, the column the read
-    /// windows on, so no row a page shows is older than its floor. A data answer over a window of 90 minutes or less starts
-    /// no probe; an empty one always does.
+    /// #4966: the window notice over the window the read took. The probe takes the same server clock as the read: the Default Trace
+    /// stores <c>StartTime</c> in the monitored server's local time and the probe converts each row to UTC (#4989). The plain form,
+    /// since the probe reads <c>event_time</c>, the column the read windows on. A data answer over 90 minutes or less starts no
+    /// probe, an empty one always does.
     /// </summary>
     private static Task<McpQueryTools.McpWindowNotice> WindowNoticeAsync(
         LocalDataService dataService, int serverId, int hoursBack, DateTime windowEnd, ServerClock serverClock, bool emptyAnswer = false)
