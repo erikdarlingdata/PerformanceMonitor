@@ -253,6 +253,9 @@ public class ArchiveService
                                           a person's choices. They reference each other by request_id only (a correction by its report_id), and all
                                           seven are kept together, so the verbatim restore keeps them consistent; their
                                           max + 1 ids continue from the restored rows.
+         object_usage_day_* / object_usage_text_dim : the per-day sums of get_object_usage (#12496). They are derived from
+                                          archived rows, which the reset keeps, so the restored sums still equal their days. The
+                                          catalog goes last and only after the four tables it vouches for are back.
        The restore is BY NAME: ALTER-added columns (watermark_time, v31) sit last on old stores while the fresh
        schema may order them differently, and a positional restore would swap values or fail. */
     internal static readonly string[] PreservedConfigTables =
@@ -271,6 +274,11 @@ public class ArchiveService
         "query_tags",
         "query_tag_assignments",
         "query_tag_rules",
+        ObjectUsageDaySums.StatementsTable,
+        ObjectUsageDaySums.ModulesTable,
+        ObjectUsageDaySums.TextsTable,
+        ObjectUsageDaySums.TextDimTable,
+        ObjectUsageDaySums.CatalogTable,
         "investigation_requests",
         "investigation_request_alerts",
         "investigation_reports",
@@ -3136,6 +3144,12 @@ COPY (
                         await connection.OpenAsync(CancellationToken.None);
                         foreach (var (table, path) in preservedFiles)
                         {
+                            /* The catalog vouches for the other sums tables (#12496), so it stays out until the next start while one of them is missing. */
+                            if (!allRestoresSucceeded && table == ObjectUsageDaySums.CatalogTable)
+                            {
+                                continue;
+                            }
+
                             try
                             {
                                 BeforePreservedTableRestoreForTests?.Invoke(table);

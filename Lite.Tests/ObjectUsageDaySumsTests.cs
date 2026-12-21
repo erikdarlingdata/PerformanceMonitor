@@ -58,7 +58,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     /// <summary>One snapshot: the text inline, or (with <paramref name="viaDimension"/>) held once in the dimension and referenced by its digest.</summary>
     private void Snapshot(
         DuckDBConnection connection, DateTime at, DateTime? intervalStart, string? database, long? queryId, long? intervalId, long? executions,
-        string? module, string? text, bool viaDimension, DateTime? firstExecution = null)
+        string? module, string? text, bool viaDimension, DateTime? firstExecution = null, int serverId = ServerId)
     {
         if (viaDimension && text is not null)
         {
@@ -73,7 +73,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
               SELECT $1, $2, $3, 'S', CAST($4 AS VARCHAR), CAST($5 AS BIGINT), 1, 'Regular', $6, CAST($7 AS BIGINT), $2, CAST($8 AS BIGINT), $9, COALESCE($9, $12),
                      CASE WHEN $11 THEN NULL ELSE CAST($10 AS VARCHAR) END,
                      CASE WHEN $11 AND $10 IS NOT NULL THEN unhex(sha256($10)) END",
-            _nextId--, at, ServerId, database, queryId, module, executions, intervalId, intervalStart, text, viaDimension, firstExecution ?? at);
+            _nextId--, at, serverId, database, queryId, module, executions, intervalId, intervalStart, text, viaDimension, firstExecution ?? at);
     }
 
     /// <summary>The seed of every test: nine closed days, each with the shapes the reads dedup and filter on.</summary>
@@ -735,5 +735,99 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             Assert.Equal((long)DuckDbInitializer.CurrentSchemaVersion, CountOf(connection, "SELECT MAX(version) FROM schema_version"));
             Assert.Equal((long)ObjectUsageDaySums.AllTables.Length, CountOf(connection, ObjectUsageDaySums.TablesPresentSql));
         }
+    }
+
+    /// <summary>A clock that moves a fixed step at every reading, so a pass spends its budget by the days it starts and never by wall time.</summary>
+    private sealed class SteppedTime(TimeSpan step) : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => _ticks += step.Ticks;
+    }
+
+    /// <summary>Three servers with <paramref name="days"/> closed days each, one snapshot a day, none built.</summary>
+    private async Task SeedServersWithClosedDaysAsync(int days)
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            foreach (var server in new[] { ServerId, ServerId + 1, ServerId + 2 })
+            {
+                for (var d = 2; d < 2 + days; d++)
+                {
+                    var at = _today.AddDays(-d).AddHours(3);
+                    Snapshot(c, at, at, "Sales", 1, d * 100L, 5, "Adhoc", "select 1 from dbo.Orders", viaDimension: false, serverId: server);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task APassWithATimeBudget_BuildsMoreThanFourDaysWhenEachIsQuick_StopsAtTheBudgetWhenEachIsSlow_AndKeepsItsCap()
+    {
+        await SeedServersWithClosedDaysAsync(days: 3);
+        var ct = TestContext.Current.CancellationToken;
+        var now = _today.AddHours(12);
+        var budget = TimeSpan.FromSeconds(20);
+
+        /* Every reading of the slow clock is past the budget: the pass builds the one day it always builds, and stops. */
+        var slow = await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromSeconds(30)));
+        Assert.InRange(slow, 1, 8);
+
+        /* A quick clock never reaches the budget, so the count cap is what ends the pass. */
+        var capped = await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 2, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromMilliseconds(1)));
+        Assert.Equal(2, capped);
+
+        var quick = await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromMilliseconds(1)));
+        Assert.True(quick > 4, $"a pass of quick days builds more than four, built {quick}");
+        Assert.Equal(9 - slow - capped, quick);
+
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Assert.Equal(9L, CountOf(c, "SELECT count(*) FROM object_usage_day_catalog WHERE usable"));
+        }
+    }
+
+    [Fact]
+    public async Task APlanOfOldDays_IsHeldUntilTheirRowsOrTheCatalogMove_AndAMovedDayIsReadFromItsRows()
+    {
+        var service = await OpenAsync();
+        var oldDay = DateOnly.FromDateTime(_today.AddDays(-6));
+        var start = _today.AddDays(-8).AddHours(12);
+
+        var first = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Contains(oldDay, first.SummedDays);
+        var held = Assert.Single(ObjectUsageDaySums.OldPlans(_store!)).Value;
+
+        /* A window that starts on the same whole day takes the same held plan. */
+        var again = await service.PlanObjectUsageDaysAsync(ServerId, _today.AddDays(-8).AddHours(5));
+        Assert.Equal(first.SummedDays, again.SummedDays);
+        Assert.Same(held, Assert.Single(ObjectUsageDaySums.OldPlans(_store!)).Value);
+
+        /* A late snapshot of the old day moves the old rows' watermark: the day is read from its rows and the plan is made again. */
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            var at = _today.AddDays(-6).AddHours(20);
+            Snapshot(c, at, at, "Sales", 61, 661, 12, "Adhoc", "select 1 from dbo.Changed", viaDimension: false);
+        }
+
+        var moved = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.DoesNotContain(oldDay, moved.SummedDays);
+        var remade = Assert.Single(ObjectUsageDaySums.OldPlans(_store)).Value;
+        Assert.NotSame(held, remade);
+
+        /* The builder's rebuild moves the catalog: the day is summed again and the plan is made again. */
+        await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        var rebuilt = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Contains(oldDay, rebuilt.SummedDays);
+        Assert.NotSame(remade, Assert.Single(ObjectUsageDaySums.OldPlans(_store)).Value);
     }
 }
