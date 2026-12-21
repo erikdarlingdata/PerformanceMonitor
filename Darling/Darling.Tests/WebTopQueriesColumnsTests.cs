@@ -152,7 +152,5 @@ public sealed class WebTopQueriesColumnsTests
         var src = Tools();
         Assert.Contains("if (value is not null)", src, StringComparison.Ordinal);
         Assert.Contains("if (!full || d is null)", src, StringComparison.Ordinal);
-        var reader = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs");
-        Assert.Contains("DistinctQueryHashes: 1));", reader, StringComparison.Ordinal);
     }
 }

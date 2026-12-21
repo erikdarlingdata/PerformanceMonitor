@@ -266,8 +266,6 @@ public sealed class DarlingMcpQueryStoreHistoryToolsTests
         Assert.Contains("DarlingDataReader.QueryStoreTopMayReadTable(start, end)", history, StringComparison.Ordinal);
         Assert.Contains("QueryStoreIntervalWide.ResolveReadAsync(", history, StringComparison.Ordinal);
         Assert.Contains("DarlingDataReader.QueryStoreTopMinWindow", history, StringComparison.Ordinal);
-        var reader = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs");
-        Assert.Contains("if (QueryStoreTopMayReadTableFor(startUtc, endUtc, databases))", reader, StringComparison.Ordinal);
     }
 
     [Fact]

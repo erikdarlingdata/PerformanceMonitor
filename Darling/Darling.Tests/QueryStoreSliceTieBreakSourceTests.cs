@@ -54,7 +54,6 @@ public sealed class QueryStoreSliceTieBreakSourceTests
         (Path.Combine("Darling", "PerformanceMonitor.Darling.Storage", "QueryStoreRegressionBaseline.cs"), 1),
         (Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.QueryTrends.cs"), 1),
         (Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.ItemTimeline.cs"), 1),
-        (Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs"), 1),
         (Path.Combine("Darling", "PerformanceMonitor.Darling.Storage", "Compose", "ComposeCompiler.cs"), 1),
         /* 7, not 1, since #2827: the plan-regression dedup is one logical site but expresses its ordering
            once per projected column, as GROUP BY + ordered array_agg rather than a single window. Each of

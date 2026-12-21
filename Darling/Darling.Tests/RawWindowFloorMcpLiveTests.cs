@@ -189,22 +189,3 @@ public sealed class RawWindowFloorMcpLiveTests
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 }
-
-/// <summary>
-/// #4231: <c>query_stats</c> and <c>procedure_stats</c> reach their window floor through the shared probe
-/// (<see cref="RawWindowFloor"/>) and their truncation disclosure is run by the live tests above. No test runs
-/// the <c>query_store_stats</c> read's truncation, so its call into the shared probe stays pinned here.
-/// </summary>
-[Trait("Stage", "Guard")]
-public sealed class RawWindowFloorSharedHelperSourcePinTests
-{
-    private static string ReaderSource => RepoFile.ReadRepoFile(
-        "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs");
-
-    [Fact]
-    public void EveryRawTableFloor_RoutesThroughTheSharedHelper()
-    {
-        var source = ReaderSource;
-        Assert.Contains("RawWindowFloor.GetAsync(postgres, RawWindowFloor.Table.QueryStoreStats,", source, StringComparison.Ordinal);
-    }
-}

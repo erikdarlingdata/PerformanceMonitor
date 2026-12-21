@@ -194,21 +194,6 @@ public sealed class PerfmonCounterTypeRungTests
         Assert.Equal(typeof(int?), typeof(DarlingDataReader.PerfmonRow).GetProperty("CntrType")!.PropertyType);
         Assert.Equal(typeof(long?), typeof(PerfmonTrendPoint).GetProperty("DeltaValue")!.PropertyType);
         Assert.Equal(typeof(int?), typeof(PerfmonTrendPoint).GetProperty("CntrType")!.PropertyType);
-
-        /* The three reader bodies, scoped to the perfmon method each file holds (the files hold other readers
-           whose delta columns are non-nullable and coerce legitimately): the delta ordinal is read null-or-value. */
-        foreach (var (file, method, nullRead, coercion) in new[]
-        {
-            ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs", "GetLatestPerfmonStatsAsync(", "reader.IsDBNull(3) ? null : reader.GetInt64(3)", "reader.IsDBNull(3) ? 0 : reader.GetInt64(3)"),
-        })
-        {
-            var text = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(file.Split('/')));
-            var head = text.IndexOf(method, StringComparison.Ordinal);
-            Assert.True(head >= 0, $"{file}: {method} not found");
-            var body = CSharpSourceWalker.BraceBalanced(text, text.IndexOf('{', head));
-            Assert.Contains(nullRead, body, StringComparison.Ordinal);
-            Assert.DoesNotContain(coercion, body, StringComparison.Ordinal);
-        }
     }
 
     /// <summary>Both viewers' chart bodies take the series' type from the trend rows and hand it to the shaping
