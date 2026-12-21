@@ -20,11 +20,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #9413: the per-table activity section of <c>get_store_metrics</c> (<c>table_activity = true</c>). It reads
-/// <c>collect.store_table_activity</c> (<see cref="StoreTableActivity"/>), the hourly differences of each store table's counters with
-/// chunks and compressed chunks rolled up to their hypertable. The window is the <c>hours_back</c> hours ending at <c>as_of</c> (default now), with
-/// the same parse and UTC rules as <c>get_store_log</c>. A table with no row in an hour had no activity in it (rows are written only for active tables), and
-/// <c>last_capture_at</c> says whether captures are running at all.
+/// #9413: the per-table activity section of <c>get_store_metrics</c> (<c>table_activity = true</c>), read from
+/// <c>collect.store_table_activity</c> (<see cref="StoreTableActivity"/>): hourly counter differences per store table, with chunks
+/// rolled up to their hypertable. The window is <c>hours_back</c> ending at <c>as_of</c> (default now), parsed like <c>get_store_log</c>.
+/// A table with no row in an hour had no activity in it, and <c>last_capture_at</c> says whether captures run at all.
 /// </summary>
 internal static class DarlingStoreTableActivityRead
 {
