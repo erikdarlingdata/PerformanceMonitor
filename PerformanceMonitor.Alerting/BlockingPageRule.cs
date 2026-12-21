@@ -11,7 +11,7 @@ namespace PerformanceMonitor.Alerting;
 /// target path alike. A blocking event is one blocked session with its longest wait, so the figures here are
 /// events and the longest wait among them, never raw reports.
 ///
-/// <para>Two ways to page, either is enough:</para>
+/// <para>Either way pages:</para>
 /// <list type="bullet">
 /// <item><b>Count arm:</b> at least <c>countThreshold</c> events in the window (default 3) AND the worst wait
 /// among them at least <see cref="CountArmWorstWaitFloorMs"/> (15 seconds, fixed). Three two-second blips do not page.</item>
@@ -19,8 +19,8 @@ namespace PerformanceMonitor.Alerting;
 /// (<c>blockingWaitSecondsThreshold</c>, 60 seconds by default), whatever the count. A bar of 0 turns the
 /// route off, together with the snapshot wait arm it is the same setting for.</item>
 /// </list>
-/// The window is the rolling <see cref="AlertEngine.RollingCountWindowHours"/>; the edge trigger, watermark and
-/// cooldown are <see cref="RollingCountAlertGate"/>'s, unchanged.
+/// The window is the rolling <see cref="AlertEngine.RollingCountWindowHours"/>. The edge trigger, watermark and
+/// cooldown are <see cref="RollingCountAlertGate"/>'s.
 /// </summary>
 public static class BlockingPageRule
 {
@@ -34,9 +34,9 @@ public static class BlockingPageRule
     public const long CountArmWorstWaitFloorMs = 15_000;
 
     /// <summary>
-    /// Runs the gate for one sweep. When the count reaches the threshold but neither arm is met (events too
-    /// short), no page is raised and no incident is opened; an incident that is already open stays open, so the
-    /// Cleared row still arrives exactly when the count falls under the threshold, as before.
+    /// Runs the gate for one sweep. When the count reaches the threshold but neither arm is met, no page is raised and
+    /// no incident is opened. An incident that is already open stays open, so the Cleared row still arrives when the
+    /// count falls under the threshold.
     /// </summary>
     public static RollingCountAlertGate.Decision Evaluate(
         int count, int countThreshold, long worstWaitMs, int waitBarSeconds,
@@ -61,12 +61,11 @@ public static class BlockingPageRule
     }
 
     /// <summary>
-    /// #7083 part 2: true when the count reached the count bar but no page is due, because every event's wait is under
-    /// <see cref="CountArmWorstWaitFloorMs"/> and none is at the long-event bar. That window is held for the digest
-    /// instead of vanishing. False when a count bar of 0 turns the arm off, when the server is silenced
-    /// (<paramref name="suppressed"/>), and when a Blocking Detected incident is already open
-    /// (<paramref name="wasActive"/>): an open page already says blocking is happening. A page that is only waiting out
-    /// its cooldown or its watermark is not this case either, since its worst wait is over the floor.
+    /// #7083: true when the count reached the count bar but no page is due, because every event's wait is under
+    /// <see cref="CountArmWorstWaitFloorMs"/> and none is at the long-event bar. That window is held for the digest.
+    /// False when a count bar of 0 turns the arm off, when the server is silenced (<paramref name="suppressed"/>), and
+    /// when a Blocking Detected incident is already open (<paramref name="wasActive"/>). A page only waiting out its
+    /// cooldown or watermark is not this case, since its worst wait is over the floor.
     /// </summary>
     public static bool IsHeldBack(
         int count, int countThreshold, long worstWaitMs, int waitBarSeconds, bool wasActive, bool suppressed)
@@ -81,21 +80,19 @@ public static class BlockingPageRule
     }
 
     /// <summary>
-    /// How much newer than the last held row's observation an event must be to count as a new one: the same two seconds
-    /// <see cref="BlockingWaits.WaitStartToleranceMs"/> uses to tell one wait from the next, so a continuing wait whose
-    /// derived start wobbles by report jitter is not a new event.
+    /// How much newer than the last held row's observation an event must be to count as new: the two seconds
+    /// <see cref="BlockingWaits.WaitStartToleranceMs"/> uses, so a continuing wait whose derived start wobbles by report
+    /// jitter is not a new event.
     /// </summary>
     public static readonly TimeSpan NewEventAdvance = TimeSpan.FromMilliseconds(BlockingWaits.WaitStartToleranceMs);
 
     /// <summary>
     /// The held-fire gate for one server: true, and both stamps written, when <see cref="IsHeldBack"/> holds, no held
     /// row was written for <paramref name="key"/> inside <paramref name="cooldown"/>, and the window holds an event newer
-    /// than the one the last held row was written for. The count and the worst wait come from the rolling hour, so
-    /// without the observation one burst would be re-recorded every cooldown until it aged out (#7083). One burst
-    /// therefore gives one row, and a pattern that keeps producing events gives at most one row per cooldown. Both
-    /// stamps are the hold's own: neither is the page cooldown, so a real page right after a held row goes out at once.
-    /// <paramref name="newestEventUtc"/> is the start of the newest wait in the window (the newest capture on the
-    /// PostgreSQL path). A restart forgets both stamps, which costs at most one repeat row.
+    /// than the one the last held row was written for. The count and worst wait come from the rolling hour, so without the
+    /// observation one burst would be re-recorded every cooldown until it aged out (#7083). Neither stamp is the page
+    /// cooldown, so a real page right after a held row goes out at once. <paramref name="newestEventUtc"/> is the start
+    /// of the newest wait in the window (the newest capture on the PostgreSQL path). A restart forgets both stamps.
     /// </summary>
     public static bool TryHold(
         ConcurrentDictionary<string, DateTime> lastHold, ConcurrentDictionary<string, DateTime> lastHoldObservation,
@@ -124,9 +121,9 @@ public static class BlockingPageRule
 
     /// <summary>
     /// The start of the newest wait among <paramref name="events"/> (event time minus wait time), the observation a held row
-    /// is written against. A row with no event time is left out. <see cref="DateTime.MinValue"/> when none has one. None is expected to
-    /// lack one: the blocked-process-report collector keeps only events that carry a timestamp (its ring-buffer filter on <c>@timestamp</c>)
-    /// and the DMV snapshot collector stamps <c>event_time</c> with the collection time, so real rows never reach that fallback (#7083).
+    /// is written against. A row with no event time is left out, and <see cref="DateTime.MinValue"/> is returned when none
+    /// has one. Real rows always carry one: the blocked-process-report collector keeps only events with a timestamp and the
+    /// DMV snapshot collector stamps <c>event_time</c> with the collection time (#7083).
     /// </summary>
     public static DateTime NewestWaitStart(IEnumerable<BlockedProcessAlertRow> events)
     {
@@ -160,10 +157,9 @@ public static class BlockingPageRule
     }
 
     /// <summary>
-    /// The longest blocking chain among the events of one window, counted in blocked sessions stacked behind a root
-    /// (A blocks B is 1, A blocks B blocks C is 2). Each pair is (blocked session, its blocker); a pair naming the same
-    /// session twice is a self-wait and is skipped, and a loop stops at the first session seen twice. Zero when there
-    /// are no usable pairs.
+    /// The longest blocking chain among the events of one window, in blocked sessions stacked behind a root
+    /// (A blocks B is 1, A blocks B blocks C is 2). A pair naming the same session twice is a self-wait and is skipped,
+    /// and a loop stops at the first session seen twice. Zero when there are no usable pairs.
     /// </summary>
     public static int LongestChain(IEnumerable<(int Blocked, int Blocking)> pairs)
     {

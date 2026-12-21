@@ -9,20 +9,13 @@
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// A condition-recovered notification the engine emits on an active→inactive transition — the
-/// engine-side twin of Lite's tray-only "Resolved"/"Cleared" toasts
-/// (<c>ShowStyledNotification(..., ToastSeverity.Success)</c> in <c>MainWindow.AlertEngine.cs</c>).
-/// Lite records NO history row and sends NO email for these, so they deliberately do NOT flow
-/// through <see cref="IAlertDeliverer"/>: the engine hands them to an optional host callback
-/// instead. <see cref="Title"/>/<see cref="Message"/> carry Lite's exact strings so a forwarding
-/// Lite renders identical toasts (always Success severity — every Lite resolution toast is);
-/// Darling logs them and writes a history row for each; since #5825 it also posts one, when the store sends resolutions,
-/// to the channels the alert's delivered fire reached (<c>DarlingAlertDeliverer.DeliverResolutionAsync</c>), still not
-/// through <see cref="IAlertDeliverer"/>.
+/// A condition-recovered notification on an active to inactive transition. It carries Lite's tray toast strings,
+/// and does not flow through <see cref="IAlertDeliverer"/>: the engine hands it to an optional host callback.
+/// Darling also posts it to the channels the fired alert reached (#5825, <c>DarlingAlertDeliverer.DeliverResolutionAsync</c>).
 /// </summary>
 /// <param name="ServerKey">The engine's stable identity for the server.</param>
 /// <param name="ServerName">Display name (already embedded in <see cref="Message"/>).</param>
-/// <param name="MetricName">The alert metric that recovered (e.g. "High CPU") — for host filtering.</param>
+/// <param name="MetricName">The alert metric that recovered (e.g. "High CPU"), for host filtering.</param>
 /// <param name="Title">Lite's toast title, verbatim (e.g. "CPU Resolved", "Blocking Cleared").</param>
 /// <param name="Message">Lite's toast message, verbatim (e.g. "SERVER: Total CPU back to 12%").</param>
 public sealed record AlertResolution(

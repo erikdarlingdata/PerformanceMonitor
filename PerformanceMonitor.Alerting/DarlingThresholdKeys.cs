@@ -13,23 +13,20 @@ using System.Globalization;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The tunable thresholds Darling can hold an override for (#5916): one row per wire name, which is the name
-/// <c>get_alert_settings</c> and <c>update_alert_settings</c> already use for the global value (for example
+/// The tunable thresholds Darling can hold an override for (#5916): one row per wire name, the name
+/// <c>get_alert_settings</c> and <c>update_alert_settings</c> use for the global value (for example
 /// <c>cpu.threshold_percent</c>). Every registry key of #5910 (<see cref="AlertThresholdKey"/>) is here, plus the two
-/// PostgreSQL count thresholds, which are Darling's own and are not on the engine's settings contract. PostgreSQL
-/// predictor constants are not settings and have no entry. The bounds are the ones <c>update_alert_settings</c> and
-/// the Viewer's Settings window enforce on the global value, so an override can never hold a value the global setting
-/// would refuse.
+/// PostgreSQL count thresholds, which are Darling's own. The bounds are the ones <c>update_alert_settings</c> and the
+/// Viewer's Settings window enforce on the global value, so an override can never hold a value the global setting would refuse.
 /// </summary>
 public static class DarlingThresholdKeys
 {
     /// <summary>One tunable threshold: its wire name, the engine key (null for a PostgreSQL count threshold), the scope it
     /// can take, its bounds, its <c>config_alert_settings</c> column and its off end. The off end is the one value inside the
-    /// bounds at which the alert can no longer fire: the top of the range where a higher value means fewer alerts (the counts,
-    /// minutes and percent bars), zero for the four Low Disk bars where a lower value means fewer alerts, the shortest window
-    /// for the Failed Job look-back. It is null where no value turns the alert off (the File Growth rate window only averages, and a database never backed up or checked is still overdue at the top of a Database Protection age).
-    /// An agent is never allowed to set a threshold to its off end (<c>threshold_disables_alert</c>); that is the whole rule,
-    /// so a very high count that is still reachable is allowed.</summary>
+    /// bounds at which the alert cannot fire: the top of the range where higher means fewer alerts, zero for the four
+    /// Low Disk bars, the shortest window for the Failed Job look-back. It is null where no value turns the alert off (the File
+    /// Growth rate window only averages, and a database never backed up or checked is still overdue at the top of a Database
+    /// Protection age). An agent may not set a threshold to its off end (<c>threshold_disables_alert</c>).</summary>
     public sealed record Entry(string Wire, AlertThresholdKey? Engine, AlertThresholdScope Scope, int Min, int Max, string Column, int? OffEnd);
 
     public const string PgBlockingCount = "blocking.pg_count_threshold";
