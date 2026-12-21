@@ -15,13 +15,10 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// In-grid sparkline cell: a right-aligned value over a thin proportional fill bar.
-    /// The bar length is <c>Value / Maximum</c>, where <see cref="Maximum"/> is the column max
-    /// supplied by the host (so every bar in a column is relative to that column's largest value).
-    /// The fill is rendered with star-sized grid columns, so it scales with the cell width with no
-    /// width math or OS ProgressBar chrome. When <see cref="IsActiveSort"/> is true the bar uses
-    /// <see cref="AccentBrush"/> instead of <see cref="BarBrush"/>. Shared by both apps (lives in
-    /// .Ui) so the in-grid bars can't drift. Ported from PerformanceStudio's BarChartCell.
+    /// In-grid sparkline cell: a right-aligned value over a thin proportional fill bar of length
+    /// <c>Value / Maximum</c>, where <see cref="Maximum"/> is the host-supplied column max. Star-sized grid
+    /// columns scale the fill with the cell width. <see cref="IsActiveSort"/> switches the bar from
+    /// <see cref="BarBrush"/> to <see cref="AccentBrush"/>. Shared by both apps. Ported from PerformanceStudio's BarChartCell.
     /// </summary>
     public partial class BarChartCell : UserControl, INotifyPropertyChanged
     {

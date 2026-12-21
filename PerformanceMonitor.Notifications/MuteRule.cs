@@ -134,28 +134,22 @@ public class MuteRule
 
     public string? ServerName { get; set; }
 
-    /// <summary>The store id of the ONE server this rule covers, or null for a rule scoped by
-    /// <see cref="ServerName"/> alone. A display name is not an identity: a blank name falls back to the
-    /// host, so two databases registered on one Azure SQL Database logical server share it, and a rule keyed
-    /// on it covers both. A rule that carries an id is keyed on the id, and <see cref="ServerName"/> is then
-    /// only the label the rule lists under. Null keeps the name-keyed match every rule had before this
-    /// field existed, so a stored rule keeps exactly the effect it had. Lite never sets it.</summary>
+    /// <summary>The store id of the one server this rule covers, or null for a rule scoped by <see cref="ServerName"/> alone. A
+    /// display name is not an identity: a blank name falls back to the host, so two databases on one Azure SQL Database logical
+    /// server share it. A rule that carries an id is keyed on the id, and <see cref="ServerName"/> is only its label. Null keeps the
+    /// name-keyed match. Lite never sets it.</summary>
     public int? ServerId { get; set; }
 
-    /// <summary>The name of the ONE external alert source this rule covers (#5654), or null for a rule that is
-    /// not limited to a source. A source is a service that raises alerts through Darling's channels with
-    /// its own login; its name is the lower-case registry name, and it is compared ignoring case. A rule that
-    /// carries one matches only an alert from that source, so it never mutes a built-in alert and never mutes
-    /// another source. Null keeps the matching every rule had before this field existed: a rule without a source
-    /// still mutes an external alert when its other dimensions (server, metric, patterns) match. Lite never sets it.</summary>
+    /// <summary>The name of the one external alert source this rule covers (#5654), or null for a rule not limited to a source. A
+    /// source is a service that raises alerts through Darling's channels with its own login. The name is the lower-case registry
+    /// name, compared ignoring case. A rule that carries one matches only an alert from that source. Null still mutes an external
+    /// alert when the other dimensions (server, metric, patterns) match. Lite never sets it.</summary>
     public string? ExternalSource { get; set; }
 
-    /// <summary>Whether <paramref name="name"/> is a well-formed external source name (#5654):
-    /// <c>^[a-z][a-z0-9_]{1,30}$</c>, the shape the source registry's own check constraint holds every source name
-    /// to. The one check the MCP create/update tools and the web mute routes run on a rule's source, so none of
-    /// them can store a name the registry could never hold (a rule on such a name would mute nothing while
-    /// reading as if it muted something). Upper case is refused, not folded: a stored name is lower case, and
-    /// the refusal says so.</summary>
+    /// <summary>Whether <paramref name="name"/> is a well-formed external source name (#5654): <c>^[a-z][a-z0-9_]{1,30}$</c>, the
+    /// shape the source registry's check constraint holds every name to. The one check the MCP create and update tools and the web
+    /// mute routes run, so none can store a name the registry could never hold (such a rule would mute nothing). Upper case is
+    /// refused, not folded, and the refusal says so.</summary>
     public static bool IsValidExternalSource(string? name)
     {
         if (name is null || name.Length < 2 || name.Length > 31) return false;
@@ -240,14 +234,12 @@ public class MuteRule
         : "Never";
 
     /// <summary>
-    /// The match dimensions this rule actually constrains, rendered one per entry. The SINGLE enumeration
-    /// behind both <see cref="Summary"/> and <see cref="MatchesEveryAlert"/>, and it names the same fields
-    /// <see cref="MatchesAt"/> tests (the server dimension is the id when the rule has one, else the name).
+    /// The match dimensions this rule constrains, one per entry. The single enumeration behind both <see cref="Summary"/> and
+    /// <see cref="MatchesEveryAlert"/>, naming the fields <see cref="MatchesAt"/> tests (the server dimension is the id when the rule
+    /// has one, else the name).
     ///
-    /// <para>One list rather than two hand-kept copies: a seventh dimension added to <see cref="MatchesAt"/>
-    /// but missed by a copied "is this rule unconstrained" predicate would make a rule narrowed ONLY by
-    /// that new dimension read as matching every alert. Sharing the list makes the two answers move
-    /// together by construction.</para>
+    /// <para>One list rather than two copies: a dimension added to <see cref="MatchesAt"/> but missed by a copied "is this rule
+    /// unconstrained" predicate would make a rule narrowed only by it read as matching every alert.</para>
     /// </summary>
     private List<string> MatchDescriptions()
     {
@@ -276,26 +268,17 @@ public class MuteRule
     }
 
     /// <summary>
-    /// True when the rule constrains NOTHING — no server, no metric, none of its patterns — so
-    /// <see cref="Matches"/> accepts every alert on the store rather than one recurring alert. The blast
-    /// radius, not the age: a blanket rule makes a whole fleet read quiet, which is why it is severity-
-    /// bearing wherever a mute is reported.
+    /// True when the rule constrains nothing (no server, no metric, none of its patterns), so <see cref="Matches"/> accepts every
+    /// alert on the store. The blast radius, not the age: a blanket rule makes a whole fleet read quiet, so it is severity-bearing
+    /// wherever a mute is reported.
     /// </summary>
     public bool MatchesEveryAlert => MatchDescriptions().Count == 0;
 
     /// <summary>
-    /// True when the rule's <see cref="MetricName"/> NAMES <paramref name="metricName"/> — the operator
-    /// typed this metric into this rule, rather than the rule reaching it because the metric dimension was
-    /// left unconstrained.
-    ///
-    /// <para>The distinction matters where a caller must tell a decision ABOUT an alert from a decision
-    /// that merely covers it (#3348). It is a meaningful distinction here only because the metric dimension
-    /// is EXACT: this is the same <see cref="StringComparison.OrdinalIgnoreCase"/> full-string equality
-    /// <see cref="MatchesAt"/> applies, and <see cref="MatchesAt"/> routes its metric arm through this
-    /// method so the two cannot drift into disagreeing about what "names" means. Unlike the four
-    /// <c>*Pattern</c> dimensions there is no substring, glob or regex form of a metric constraint, so a
-    /// rule either spells the metric out or does not constrain metrics at all — there is no third shape
-    /// that could match one incidentally while looking deliberate.</para>
+    /// True when the rule's <see cref="MetricName"/> names <paramref name="metricName"/>, rather than
+    /// reaching it because the metric dimension is unconstrained (#3348). The metric dimension is exact
+    /// (<see cref="StringComparison.OrdinalIgnoreCase"/> full-string equality, no substring or glob form),
+    /// and <see cref="MatchesAt"/> routes its metric arm through here so the two cannot disagree.
     /// </summary>
     public bool NamesMetric(string? metricName) =>
         MetricName != null
@@ -471,17 +454,13 @@ public class AlertMuteContext
     /// <summary>The longest query-text pattern a mute dialog pre-fills from an alert.</summary>
     public const int SeedQueryTextMax = 200;
 
-    /// <summary>The query-text pattern a mute dialog pre-fills for this alert, or null for none. #4348: a statement
-    /// the collector withheld reads as <see cref="WithheldStatementMarker.Text"/>, and a rule on that text
-    /// would "match" every withheld statement and nothing else, so no pattern is seeded from it. #5320: the text
-    /// parsed out of a stored alert's detail may predate the statement filter (alert rows written before the
-    /// filter were never judged), so the WHOLE text goes through <paramref name="judgeStatement"/> first and the
-    /// cut to <see cref="SeedQueryTextMax"/> is taken from the judged text, never from the stored text (a cut
-    /// first could leave half of a statement the whole of it names). A statement the judge withholds seeds
-    /// nothing. This project cannot reference the project that holds the judge, so each dialog passes
-    /// <c>SensitiveStatements.Text</c>.</summary>
-    /// <param name="judgeStatement">The shared statement judge: returns the text unchanged when it is clean and
-    /// the withheld marker (or null) when it is named. Required: there is no unjudged overload.</param>
+    /// <summary>The query-text pattern a mute dialog pre-fills for this alert, or null for none. A withheld
+    /// statement (<see cref="WithheldStatementMarker.Text"/>) seeds nothing (#4348). A stored alert's text may
+    /// predate the statement filter, so the whole text goes through <paramref name="judgeStatement"/> before
+    /// the cut to <see cref="SeedQueryTextMax"/> (#5320). This project cannot reference the judge's project,
+    /// so each dialog passes <c>SensitiveStatements.Text</c>.</summary>
+    /// <param name="judgeStatement">The shared statement judge: returns the text unchanged when clean and
+    /// the withheld marker (or null) when named. Required, there is no unjudged overload.</param>
     public string? SeedQueryTextPattern(Func<string?, string?> judgeStatement)
     {
         ArgumentNullException.ThrowIfNull(judgeStatement);
@@ -507,15 +486,12 @@ public class AlertMuteContext
     }
 
     /// <summary>
-    /// Extracts context fields (Database, Query, Wait Type, Job Name) from the
-    /// structured detail_text stored with each alert. The format is label/value
-    /// pairs indented with two spaces, e.g. "  Database: MyDB".
-    /// Query values may span multiple lines and use variant labels
-    /// (Blocked Query, Blocking Query, Victim SQL).
+    /// Extracts context fields (Database, Query, Wait Type, Job Name) from the structured detail_text:
+    /// label/value pairs indented two spaces, e.g. "  Database: MyDB". Query values may span lines and
+    /// use variant labels (Blocked Query, Blocking Query, Victim SQL).
     /// </summary>
     /// <param name="metricName">The alert's metric name, when known. A custom alert rule
-    /// (<c>"Custom:&lt;id&gt;"</c>) has no Database/Wait Type/Job/Query dimension, so its detail_text is
-    /// NOT parsed for a mute-context pre-fill (#3309); omit or pass null for built-in alerts to parse as before.</param>
+    /// (<c>"Custom:&lt;id&gt;"</c>) has no such dimensions, so its detail_text is not parsed (#3309).</param>
     public void PopulateFromDetailText(string? detailText, string? metricName = null)
     {
         if (string.IsNullOrEmpty(detailText)) return;

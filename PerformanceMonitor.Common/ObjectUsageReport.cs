@@ -79,73 +79,50 @@ public sealed record ObjectUsageSide(
     string? AnsweredFrom = null);
 
 /// <summary>
-/// The <c>get_object_usage</c> reply (#8784), built the same way on both products from each side's evidence, so Lite and Darling answer in
-/// one shape and only their store reads differ.
-///
-/// <para><b>Classification.</b> A table or indexed view is <c>Not used in window</c> with no reads, no writes and no last-seen stamp at or
-/// after the window start; <c>Write-only</c> with writes (or a write stamp in the window) and no reads; <c>Read</c> otherwise. A procedure or
-/// function is <c>Executed</c> with at least one execution in Query Store over the window, and <c>Not executed in window</c> when the object
-/// list holds it and Query Store never saw it run. Where there is no object list (Lite), a module that never ran is not listed at all, and the
-/// reply says so: an absent row is not evidence of no use.</para>
-///
-/// <para><b>Not tracked.</b> Some objects leave no trace in the evidence whatever their use, and calling them unused would be wrong. A
-/// memory-optimized table has no rows in <c>sys.dm_db_index_usage_stats</c>, and a table whose every stored row predates the collection of
-/// that flag cannot be told from one, so with no counted use it is not called unused. An inline table-valued function is expanded into the
-/// statement that calls it, a CLR module has no T-SQL statements and a natively compiled module is not recorded by default, so Query Store
-/// attributes no executions to any of them. These are <c>Not tracked</c>, ordered last, with the reason in <c>caveat</c>. A scalar function
-/// that never ran stays <c>Not executed in window</c> but carries a caveat: SQL Server 2019 and later can inline it into its caller, and
-/// then it is not attributed executions either. A procedure that never ran carries one too: Query Store records the statements a
-/// procedure runs itself, so one whose body only calls other modules shows nothing however often it runs, and the catalog cannot tell
-/// which procedures those are.</para>
-///
-/// <para><b>No executions is only evidence where Query Store was looked at.</b> A module is <c>Not executed in window</c> because Query
-/// Store held data for the database and the module was not in it. With no Query Store data for the database in the window (Query Store
-/// off, or the summary not built yet) there is nothing to conclude, and every module that did not run is <c>Not tracked</c>. With data for
-/// only part of the window the module stays <c>Not executed in window</c> and its caveat says how much of the window was covered. How much
-/// is the count of days that hold data where the read knows it, so a database whose Query Store was off for weeks in the middle of the
-/// window says so, and the span from the oldest to the newest day otherwise.</para>
-///
-/// <para><b>Capture mode.</b> Under a capture mode other than <c>ALL</c> (<c>AUTO</c>, the default from SQL Server 2019, <c>CUSTOM</c> or
-/// <c>NONE</c>) Query Store leaves out statements it judges infrequent or cheap, or every new one, so a procedure that runs once a quarter can
-/// have no rows while it is plainly in use. A module that did not run where any side's stored mode in the window is not <c>ALL</c> is
-/// therefore <c>Not tracked</c>, with a caveat that names the mode.</para>
-///
-/// <para><b>Created inside the window.</b> A module created after the window start could only have run since then, so a <c>Not executed in
-/// window</c> one says how many of the days asked for it existed.</para>
-///
-/// <para><b>More than one side.</b> Darling stores a ReadOnlyIntent connection as its own registration (<c>X:RO</c>). Index usage counters are
-/// per instance, so a table read only by read-only reporting looks unused from the primary: each table's counts are summed across the sides
-/// and its stamps are the newest of either. Query Store is different: a database has ONE Query Store, which lives on the primary (a readable
-/// secondary shows the primary's, and with Query Store for secondary replicas the secondaries' workload is written to it), so two
-/// registrations read the same executions. A module's executions are therefore the LARGER of the sides' reads, never their sum.
-/// <c>by_server</c> shows each side's own numbers. Every side's object list is added before any side's executions, so a module is matched to
-/// its typed row whichever side holds the list.</para>
-///
-/// <para><b>Names are matched exactly.</b> A case-sensitive database can hold <c>dbo.Orders</c> and <c>dbo.ORDERS</c> as two objects, so
-/// rows are keyed by ordinal comparison. Every name here comes from the catalog (<c>sys.objects</c> for tables and the object list, Query
-/// Store's own object id for modules), so the same object is spelled the same way in every source.</para>
-///
-/// <para><b>Views (#8784 part 2).</b> A view that is not indexed is expanded at compile time, so reading it moves only its base tables'
-/// counters and its name is left only in the statement text. Each side's <see cref="ObjectUsageSide.References"/> are the names Query Store
-/// statements named as table sources over the window, found by parsing the text. A view (or a table-valued function, or an indexed view the
-/// index counters call unused) that a statement names is <c>Referenced</c>, with the executions of those statements and the newest of
-/// them. A name written without a schema binds through the caller's default schema, so it matches the name under any schema, and names are
-/// matched ignoring case, since a case-insensitive database lets a statement spell a view any way: both can only make a view look used. As
-/// with modules, the sides read one Query Store, so a view's count is the larger of the sides', not the sum.</para>
-///
-/// <para><b>Used through another object.</b> A view used only through another view, or through an inline function, is not named in any
-/// statement. So the dependency list is walked from everything the evidence shows in use (every name a statement referenced and every module
-/// that ran): an object it reaches is <c>Referenced</c> too, and <c>used_via</c> names the object it was reached from. This also reaches a
-/// procedure that is only ever called by other procedures, which Query Store shows no executions for.</para>
-///
-/// <para><b>A view no statement named</b> is <c>Not used in window</c> only where the evidence could have shown it: statement text for the
-/// database in the window, a capture mode of <c>ALL</c>, and a dependency list to walk. Without any of them it is <c>Not tracked</c>, with
-/// the reason in <c>caveat</c>. Where no side has an object list (Lite), a view that was never named cannot be listed at all, so only the
-/// names statements referenced that are not a table or module the evidence knows are listed, as views, with a caveat that they could also be
-/// synonyms.</para>
-///
-/// <para>Rows are ordered decommission candidates first (not used, then write-only, then the rest, not tracked last), then by type, schema
-/// and name, and held to the shared response budget.</para>
+/// The <c>get_object_usage</c> reply (#8784), built the same way on both products from each side's evidence, so Lite and
+/// Darling answer in one shape.
+/// <para>A table or indexed view is <c>Not used in window</c> (no reads, no writes, no last-seen stamp at or after the
+/// window start), <c>Write-only</c>, or <c>Read</c>. A procedure or function is <c>Executed</c> (one or more Query Store
+/// executions) or, when the object list holds it and Query Store never saw it run, <c>Not executed in window</c>. With no
+/// object list (Lite) a module that never ran is not listed, and the reply says so.</para>
+/// <para><b>Not tracked</b> objects leave no trace whatever their use, so calling them unused would be wrong. They sort
+/// last with the reason in <c>caveat</c>: memory-optimized tables (no rows in <c>sys.dm_db_index_usage_stats</c>, and a
+/// row stored before that flag was collected cannot be told apart), inline table-valued functions (expanded into the
+/// caller), CLR modules and natively compiled modules (not recorded by default). A never-run scalar function stays
+/// <c>Not executed in window</c> with a caveat, because SQL Server 2019 and later can inline it. A never-run procedure
+/// carries one too: Query Store records only the statements a procedure runs itself, so one that only calls other
+/// modules shows nothing.</para>
+/// <para>No executions is evidence only where Query Store was looked at. With no Query Store data for the database in the
+/// window, every module that did not run is <c>Not tracked</c>. With data for part of the window the module stays
+/// <c>Not executed in window</c> and its caveat says how much was covered: the days that hold data where the read knows
+/// it, else the span from the oldest to the newest day.</para>
+/// <para>Capture mode: under a mode other than <c>ALL</c> (<c>AUTO</c>, <c>CUSTOM</c>, <c>NONE</c>) Query Store leaves out
+/// infrequent or cheap statements. A module that did not run where any side's stored mode in the window is not
+/// <c>ALL</c> is <c>Not tracked</c>, with a caveat that names the mode.</para>
+/// <para>A <c>Not executed in window</c> module created after the window start says how many of the days asked for it
+/// existed.</para>
+/// <para>More than one side: Darling stores a ReadOnlyIntent connection as its own registration (<c>X:RO</c>). Index
+/// usage counters are per instance, so each table's counts are summed across the sides and its stamps are the newest.
+/// A database has ONE Query Store, on the primary, so two registrations read the same executions: a module's executions
+/// are the LARGER of the sides' reads, never their sum. <c>by_server</c> shows each side's own numbers. Every side's
+/// object list is added before any side's executions.</para>
+/// <para>Names are matched exactly (ordinal): a case-sensitive database can hold <c>dbo.Orders</c> and <c>dbo.ORDERS</c>
+/// as two objects.</para>
+/// <para>Views: a non-indexed view is expanded at compile time, so its name is left only in the statement text. A view
+/// (or table-valued function, or an indexed view the index counters call unused) that Query Store statements name as a
+/// table source (<see cref="ObjectUsageSide.References"/>) is <c>Referenced</c>. A name written without a schema binds
+/// through the caller's default schema, so it matches under any schema, and names match ignoring case. Both can only
+/// make a view look used. As with modules, the count is the larger of the sides', not the sum.</para>
+/// <para>Used through another object: a view used only through another view or an inline function is named in no
+/// statement, so the dependency list is walked from everything in use. What it reaches is <c>Referenced</c>, with
+/// <c>used_via</c> naming where it was reached from. This also reaches a procedure only ever called by other
+/// procedures.</para>
+/// <para>A view no statement named is <c>Not used in window</c> only where the evidence could have shown it: statement
+/// text for the database in the window, a capture mode of <c>ALL</c>, and a dependency list to walk. Otherwise it is
+/// <c>Not tracked</c>. Where no side has an object list (Lite), only names that statements referenced and no known table
+/// or module owns are listed, as views, with a caveat that they could be synonyms.</para>
+/// <para>Rows are ordered decommission candidates first (not used, write-only, the rest, not tracked last), then by type,
+/// schema and name, and held to the shared response budget.</para>
 /// </summary>
 public static class ObjectUsageReport
 {
@@ -528,9 +505,9 @@ public static class ObjectUsageReport
         rows.Values.ToLookup(r => r.ObjectName, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Adds each side's referenced names to the rows they match (#8784 part 2). A name can match a table, a view, a function or a module;
-    /// every row but a plain table records it. The sides read one Query Store, so a row's count is the larger of the sides' sums. With no
-    /// object list on any side, a parsed name that matches no row and is not named as a function becomes a view row of its own.
+    /// Adds each side's referenced names to the rows they match (#8784). A name can match a table, view, function or module,
+    /// and every row but a plain table records it. The sides read one Query Store, so a row's count is the larger of the
+    /// sides' sums. With no object list on any side, a parsed name that matches no row and is not a function becomes a view row.
     /// </summary>
     private static void AddReferences(Dictionary<string, Row> rows, IReadOnlyList<ObjectUsageSide> sides, bool hasInventory)
     {
@@ -600,10 +577,9 @@ public static class ObjectUsageReport
         schema.Length == 0 && CompatibilityCatalogNames.Contains(name);
 
     /// <summary>
-    /// Walks every side's dependency list from what the evidence shows in use (#8784 part 2): every name a statement referenced, and every
-    /// module that ran. A row it reaches that has no use of its own is marked used, with <c>used_via</c> naming the object it was reached
-    /// from, and the walk goes on from it. Names are matched the same way as references: ignoring case, and under any schema where none was
-    /// written.
+    /// Walks every side's dependency list from what the evidence shows in use (#8784): every name a statement referenced and
+    /// every module that ran. A row it reaches that has no use of its own is marked used, with <c>used_via</c> naming where it
+    /// was reached from, and the walk continues. Names match as references do: ignoring case, under any schema where none was written.
     /// </summary>
     private static void WalkDependencies(Dictionary<string, Row> rows, IReadOnlyList<ObjectUsageSide> sides)
     {

@@ -11,34 +11,28 @@ using System;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Single source of truth for the server-search match rule, shared by Lite's Overview and the Darling
-/// viewer's sidebar tree so both surfaces filter identically (the web viewer mirrors the same rule in
-/// JavaScript). Pure and deterministic. Parameterised by the caller's own fields rather than a shared
-/// row type — the viewer matches display name, instance name AND a server's tag names; Lite matches
-/// name only — exactly like <see cref="ServerOverviewSort"/> takes selectors instead of an interface.
+/// The server-search match rule shared by Lite's Overview and the Viewer's sidebar tree (the web viewer mirrors it in
+/// JavaScript). The caller supplies its own fields: the Viewer matches display name, instance name and tag names, Lite
+/// the name only, like <see cref="ServerOverviewSort"/>.
 /// </summary>
 public static class ServerOverviewFilter
 {
     /// <summary>
-    /// The line both apps show when a search matched no Overview card (#5352). One sentence in one place so
-    /// Lite and the viewer cannot drift, and so the viewer's "all N servers are healthy" all-clear is never
-    /// the thing on screen when the search is what emptied the grid.
+    /// The line both apps show when a search matched no Overview card (#5352), so the Viewer's "all N servers are healthy"
+    /// all-clear is never on screen when the search emptied the grid.
     /// </summary>
     public const string NoMatchText = "No server matches the search.";
 
     /// <summary>
-    /// Normalises a raw search-box value: trimmed, with empty/whitespace collapsed to null — the "no
-    /// filter, everything matches" sentinel. Callers store the result so an empty box is cheap (no
-    /// per-item work) and never accidentally filters everything out.
+    /// Normalises a raw search-box value: trimmed, with empty/whitespace collapsed to null, the "no filter" sentinel.
     /// </summary>
     public static string? Normalize(string? query) =>
         string.IsNullOrWhiteSpace(query) ? null : query.Trim();
 
     /// <summary>
-    /// True when <paramref name="query"/> matches: an empty/whitespace query matches EVERYTHING, otherwise
-    /// a case-insensitive substring match against ANY of the supplied fields (null/empty fields skipped).
-    /// The query is trimmed here too, so passing a raw box value or a <see cref="Normalize"/>d one behaves
-    /// the same. Substring rather than prefix, so "prod" finds "sql-prod-01".
+    /// True when <paramref name="query"/> matches: an empty/whitespace query matches everything, otherwise a case-insensitive
+    /// substring match against any supplied field (null/empty skipped), so "prod" finds "sql-prod-01". The query is trimmed
+    /// here too, so a raw box value and a <see cref="Normalize"/>d one behave the same.
     /// </summary>
     public static bool Matches(string? query, params string?[] fields)
     {

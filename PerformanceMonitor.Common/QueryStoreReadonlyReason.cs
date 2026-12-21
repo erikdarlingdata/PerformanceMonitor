@@ -12,16 +12,11 @@ using System.Globalization;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// Decodes sys.database_query_store_options' <c>readonly_reason</c> bitmask into the documented
-    /// operator-facing labels. ONE table, shared by every surface that shows the value (both viewers'
-    /// Query Store grids and both MCP servers' get_query_store_health), because the labels here were
-    /// already miswritten from memory once during #2319 review — a single source is the fix, not care.
-    ///
-    /// <para>readonly_reason is a COMBINABLE bitmask (this codebase already relies on that:
-    /// QueryStoreCollector tests bit 8 with an AND), so it is decoded bit by bit and joined — a switch
-    /// on exact values loses every multi-bit state. Labels are the documented ones for
-    /// sys.database_query_store_options; bits the documentation does not name are reported numerically
-    /// rather than guessed.</para>
+    /// Decodes sys.database_query_store_options' <c>readonly_reason</c> bitmask into the documented operator-facing labels.
+    /// ONE table, shared by both viewers' Query Store grids and both MCP servers' get_query_store_health (#2319).
+    /// <para>readonly_reason is a COMBINABLE bitmask (QueryStoreCollector tests bit 8 with an AND), so it is decoded bit by bit
+    /// and joined, since a switch on exact values loses every multi-bit state. Bits the documentation does not name are
+    /// reported numerically.</para>
     /// </summary>
     public static class QueryStoreReadonlyReason
     {

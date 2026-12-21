@@ -15,18 +15,15 @@ using System.Text;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The signing keys of one generic webhook destination (#5998): the current key, and the previous key while the rotation
-/// overlap lasts. In the store each value is sealed; after the reader opens them they hold the key text
-/// (<c>whsec_</c> and base64). <see cref="ToString"/> never prints a key, so a route or settings object that is logged
-/// does not carry one.
+/// The signing keys of one generic webhook destination (#5998): the current key, and the previous key while the
+/// rotation overlap lasts. <see cref="ToString"/> never prints a key.
 /// </summary>
 /// <param name="Key">The current key, or empty for none.</param>
 /// <param name="PreviousKey">The key the current one replaced, or empty for none.</param>
 /// <param name="PreviousUntilUtc">When the previous key stops being sent, in UTC, or null. The store writes it on the
 /// database's clock.</param>
-/// <param name="DatabaseClockAhead">How far the database's clock was ahead of the reader's when the row was read (zero when
-/// the two agree or the reader never measured it). A window end is compared on the database's clock, the clock that wrote
-/// it, so skew between the two machines does not move the 7-day cutoff (#5998).</param>
+/// <param name="DatabaseClockAhead">How far the database's clock was ahead of the reader's when the row was read. A
+/// window end is compared on the database's clock, so machine skew does not move the 7-day cutoff (#5998).</param>
 public sealed record WebhookSigningKeys(string Key, string PreviousKey, DateTime? PreviousUntilUtc, TimeSpan DatabaseClockAhead = default)
 {
     /// <summary>No key: the destination is sent unsigned (D4: signing is on once a key exists).</summary>
@@ -37,8 +34,7 @@ public sealed record WebhookSigningKeys(string Key, string PreviousKey, DateTime
 
     /// <summary>
     /// The keys a send at <paramref name="nowUtc"/> signs with: the current key, then the previous key while
-    /// <paramref name="nowUtc"/> is before <see cref="PreviousUntilUtc"/>. Empty when no current key is set. After the
-    /// overlap the previous key is gone: it signs nothing, even while it is still stored.
+    /// <paramref name="nowUtc"/> is before <see cref="PreviousUntilUtc"/>. Empty when no current key is set.
     /// </summary>
     public IReadOnlyList<string> LiveKeys(DateTime nowUtc)
     {
@@ -88,11 +84,10 @@ internal sealed record WebhookSendSigning(IReadOnlyList<string> Keys, string Mes
 }
 
 /// <summary>
-/// Standard Webhooks signing (#5998, decision D1): the <c>webhook-id</c>, <c>webhook-timestamp</c> and
-/// <c>webhook-signature</c> headers. The signature is an HMAC-SHA256 over <c>id.timestamp.body</c>, keyed with the bytes
-/// the key's base64 holds, written as <c>v1,</c> and the base64 of the hash. During a rotation both keys sign, and the
-/// header carries both signatures separated by a space (decision D3). The receiver checks the timestamp window and
-/// dedupes on the id (docs/signed-webhooks.md); the sender only signs.
+/// Standard Webhooks signing (#5998): the <c>webhook-id</c>, <c>webhook-timestamp</c> and <c>webhook-signature</c>
+/// headers. The signature is an HMAC-SHA256 over <c>id.timestamp.body</c>, keyed with the bytes the key's base64 holds,
+/// written as <c>v1,</c> and the base64 of the hash. During a rotation both keys sign, space separated. The receiver
+/// checks the timestamp window and dedupes on the id (docs/signed-webhooks.md).
 /// </summary>
 public static class WebhookSigning
 {
@@ -160,8 +155,7 @@ public static class WebhookSigning
 
     /// <summary>
     /// The <c>webhook-signature</c> value for <paramref name="body"/>: one <c>v1,</c> signature per key, in the order
-    /// given, separated by a space. Throws <see cref="ArgumentException"/> when a key is not key text; the message names
-    /// no key.
+    /// given, space separated. Throws <see cref="ArgumentException"/> when a key is not key text, without naming the key.
     /// </summary>
     public static string Sign(IReadOnlyList<string> keys, string messageId, long timestamp, ReadOnlySpan<byte> body)
     {

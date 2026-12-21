@@ -27,14 +27,8 @@ public static class BenefitScorer
     };
 
     /// <summary>
-    /// #4512 follow-up: measured directly against a depth-999 tree shaped like this walk's own
-    /// recursion (<see cref="ScoreNodeTree"/>), the same way <see cref="PlanAnalyzer.Analyze"/>
-    /// was measured. It survives on a 1 MB caller thread (the plan viewer's WPF UI thread size)
-    /// down to roughly 68 KB of stack, and on a 1.5 MB caller (the Darling service's
-    /// analysis-pass thread size) with the same margin — well over 2x below either real caller
-    /// size, so the analyze-then-score step needs no dedicated thread of its own. (No caller
-    /// wires this in yet; the margin holds regardless of which thread eventually calls it,
-    /// since it is measured against caller thread SIZE, not a specific call site.)
+    /// #4512: the node-tree walk (<see cref="ScoreNodeTree"/>) survives a depth-999 tree on a 1 MB caller thread with
+    /// well over 2x stack margin, so the analyze-then-score step needs no dedicated thread.
     /// </summary>
     public static void Score(ParsedPlan plan, CancellationToken cancellationToken = default)
     {
@@ -222,16 +216,8 @@ public static class BenefitScorer
             {
                 ScoreEstimateMismatchWarning(warning, node, stmt);
             }
-            // Rules that stay null: Scalar UDF (Rule 6, informational reference),
-            // Parallel Skew (Rule 8 — will be integrated per-operator later),
-            // Data Type Mismatch (Rule 13),
-            // Lazy Spool Ineffective (Rule 14), Join OR Clause (Rule 15),
-            // Many-to-Many Merge Join (Rule 17),
-            // Table Variable (Rule 22), Table-Valued Function (Rule 23),
-            // Top Above Scan (Rule 24), Row Goal (Rule 26),
-            // NOT IN with Nullable Column (Rule 28), Implicit Conversion (Rule 29),
-            // Wide Index Suggestion (Rule 30), Estimated Plan CE Guess (Rule 33),
-            // Nested Loops Inner Executions (Rule 41, estimates only, nothing measures a cost)
+            // Rules with no benefit score: 6, 8, 13, 14, 15, 17, 22, 23, 24, 26, 28, 29, 30, 33, and 41 (estimates
+            // only, nothing measures a cost).
         }
     }
 
@@ -319,10 +305,8 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// Generic operator-time scoring for rules where the fix would eliminate or
-    /// drastically reduce the operator's work: Key Lookup, RID Lookup,
-    /// Scan With Predicate, Non-SARGable Predicate, Eager Index Spool,
-    /// Scan Cardinality Misestimate.
+    /// Generic operator-time scoring for rules where the fix would eliminate or drastically reduce the operator's
+    /// work (lookups, scan with predicate, non-SARGable predicate, eager index spool, scan cardinality misestimate).
     /// </summary>
     private static void ScoreByOperatorTime(PlanWarning warning, PlanNode node, PlanStatement stmt)
     {
@@ -352,9 +336,8 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// Rule 10: Key Lookup / RID Lookup — benefit includes the lookup operator's time,
-    /// plus the parent Nested Loops join when the NL only exists to drive the lookup
-    /// (inner child is the lookup, outer child is a seek/scan with no subtree).
+    /// Rule 10: Key Lookup / RID Lookup. Benefit includes the lookup operator's time, plus the parent Nested Loops when
+    /// it only exists to drive the lookup.
     /// </summary>
     private static void ScoreKeyLookupWarning(PlanWarning warning, PlanNode node, PlanStatement stmt)
     {
@@ -364,11 +347,7 @@ public static class BenefitScorer
         {
             var operatorMs = PlanAnalyzer.GetOperatorOwnElapsedMs(node);
 
-            // Check if the parent NL join is purely a lookup driver:
-            // - Parent is Nested Loops
-            // - Has exactly 2 children
-            // - This node (the lookup) is the inner child (index 1)
-            // - The outer child (index 0) is a simple seek/scan with no children
+            // The parent NL join is a pure lookup driver: 2 children, this node inner, the outer a childless seek/scan.
             var parent = node.Parent;
             if (parent != null
                 && parent.PhysicalOp == "Nested Loops"
@@ -409,10 +388,8 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// Rule 5: Row Estimate Mismatch — benefit is the harmed operator's time.
-    /// If the mismatch caused a spill, benefit = spilling operator time.
-    /// If it caused a bad join choice, benefit = join operator time.
-    /// Otherwise, benefit is the misestimated operator's own time (conservative).
+    /// Rule 5: Row Estimate Mismatch. Benefit is the harmed operator's time: the spilling operator, else the join that
+    /// chose badly, else the misestimated operator's own time (conservative).
     /// </summary>
     private static void ScoreEstimateMismatchWarning(PlanWarning warning, PlanNode node, PlanStatement stmt)
     {
@@ -442,9 +419,8 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// Walks up from a node with a bad row estimate to find the operator that was
-    /// harmed by it (spilling sort/hash, or join that chose the wrong strategy).
-    /// Returns null if no specific harm can be attributed.
+    /// Walks up from a node with a bad row estimate to the operator it harmed (a spilling sort/hash, or a join that
+    /// chose the wrong strategy). Null if no specific harm can be attributed.
     /// </summary>
     private static PlanNode? FindHarmedOperator(PlanNode node)
     {
@@ -511,9 +487,8 @@ public static class BenefitScorer
     // ---------------------------------------------------------------
 
     /// <summary>
-    /// Calculates MaxBenefitPercent for each wait type in the statement's wait stats.
-    /// Serial plans: simple ratio of wait time to elapsed time.
-    /// Parallel plans: proportional allocation across relevant operators (Joe's formula).
+    /// Calculates MaxBenefitPercent for each wait type in the statement's wait stats. Serial plans use the ratio of wait
+    /// time to elapsed time, parallel plans allocate proportionally across relevant operators.
     /// </summary>
     private static void ScoreWaitStats(PlanStatement stmt)
     {
@@ -587,9 +562,8 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// Parallel wait benefit using Joe's formula:
-    /// benefit = (SUM relevant operator max waits) * (total_wait_for_type) / (SUM relevant operator total waits)
-    /// Then convert to % of statement elapsed time.
+    /// Parallel wait benefit = (SUM relevant operator max waits) * (total wait for type) / (SUM relevant operator
+    /// total waits), as a % of statement elapsed time.
     /// </summary>
     private static double CalculateParallelWaitBenefit(
         WaitStatInfo wait, string category,
@@ -627,14 +601,9 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// Joe's formula for external/preemptive waits where the worker is CPU-busy in kernel
-    /// (MEMORY_ALLOCATION_*, PREEMPTIVE_*). The standard (elapsed-cpu) per-thread
-    /// wait accounting misses these because elapsed ≈ cpu for those threads. Use the
-    /// wait's share of total CPU, scaled by the plan's critical-path CPU.
-    ///   wait_cpu_share = wait_ms / total_cpu_ms
-    ///   sum_max_cpu = Σ max_thread_cpu across operators
-    ///   benefit_ms  = wait_cpu_share * sum_max_cpu
-    /// Then convert to % of statement elapsed.
+    /// Benefit for external/preemptive waits (MEMORY_ALLOCATION_*, PREEMPTIVE_*), where the worker is CPU-busy in kernel
+    /// and elapsed is about cpu, so the per-thread (elapsed - cpu) math misses them. benefit_ms = (wait_ms / total_cpu_ms)
+    /// * sum of max thread CPU across operators, as a % of statement elapsed.
     /// </summary>
     private static double CalculateExternalWaitBenefit(
         WaitStatInfo wait, List<OperatorWaitProfile> profiles,
@@ -656,9 +625,8 @@ public static class BenefitScorer
     }
 
     /// <summary>
-    /// External / preemptive waits where the worker is CPU-busy in kernel rather than
-    /// descheduled. Their wait time counts toward the query's CPU time, so the usual
-    /// (elapsed - cpu) per-thread wait math misses them entirely.
+    /// External / preemptive waits, where the worker is CPU-busy in kernel rather than descheduled. Their wait time
+    /// counts toward CPU time, so the (elapsed - cpu) per-thread wait math misses them.
     /// </summary>
     public static bool IsExternalWait(string waitType)
     {

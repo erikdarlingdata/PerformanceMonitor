@@ -558,7 +558,7 @@ LIMIT 1";
         /* Collectors row — REUSE the viewer's own 7-day per-collector health banding (the same STALE /
            FAILING / NEVER_RUN / HEALTHY logic the Collection Health tab renders), mirroring the Dashboard's
            SUM(CASE health_status = 'HEALTHY' / 'FAILING') over report.collection_health. */
-        var (healthyCollectors, warningCollectors, failingCollectors, notCollectedCollectors, noPermissionCollectors, totalCollectors, deadlockBand, pgDeadlockBand) = await GetCollectorHealthCountsAsync(serverId, cancellationToken);
+        var (healthyCollectors, warningCollectors, failingCollectors, notCollectedCollectors, noPermissionCollectors, totalCollectors, deadlockBand, pgDeadlockBand, cpuBand) = await GetCollectorHealthCountsAsync(serverId, cancellationToken);
 
 
         var protectionChip = await GetDatabaseProtectionChipAsync(serverId, nowUtc, cancellationToken);
@@ -618,6 +618,7 @@ LIMIT 1";
             CollectorCount = totalCollectors,
             DeadlockCollectorBand = deadlockBand,
             PgDeadlockCollectorBand = pgDeadlockBand,
+            CpuCollectorBand = cpuBand,
             LastCollectionTime = lastCollection,
             AgentAlertGaps = await GetAgentAlertGapsAsync(serverId, nowUtc, cancellationToken),
             DatabaseProtectionChipValue = protectionChip.Value,
@@ -664,7 +665,7 @@ WHERE id = 1";
     /// match nothing. The PostgreSQL arm (<see cref="PgDatabaseStatsCollector"/>, #3539) comes back on the same terms, since this method does not know the
     /// engine and <see cref="ServerSummaryItem.DeadlockSource"/> picks.</para>
     /// </summary>
-    private async Task<(int Healthy, int Warning, int Failing, int NotCollected, int NoPermission, int Total, string? DeadlockBand, string? PgDeadlockBand)> GetCollectorHealthCountsAsync(int serverId, CancellationToken cancellationToken)
+    private async Task<(int Healthy, int Warning, int Failing, int NotCollected, int NoPermission, int Total, string? DeadlockBand, string? PgDeadlockBand, string? CpuBand)> GetCollectorHealthCountsAsync(int serverId, CancellationToken cancellationToken)
     {
         /* #4226: the fleet-wide rollup-backed read, memoized, instead of this server's OWN raw
            CollectionHealthSql scan — the Overview loader's per-server loop now shares one store round trip
@@ -689,8 +690,12 @@ WHERE id = 1";
         var pgDeadlockBand = rows
             .FirstOrDefault(r => string.Equals(r.CollectorName, PgDatabaseStatsCollector.Instance.Name, StringComparison.Ordinal))
             ?.HealthStatus;
+        /* #12431: the CPU collector's band, null where the engine does not run it, as the service's fleet card reads it (DarlingFleetReader.AddCollector). */
+        var cpuBand = rows
+            .FirstOrDefault(r => string.Equals(r.CollectorName, CollectorHealthClassifier.PgCpuUtilizationCollectorName, StringComparison.Ordinal))
+            is { EngineGated: false } cpuRow ? cpuRow.HealthStatus : null;
         /* #3539 A8d: every banded row is the share's denominator — the service's CollectorCounts.Total. */
-        return (tally.Healthy, tally.Warning, tally.Failing, tally.NotCollected, tally.NoPermission, tally.Total, deadlockBand, pgDeadlockBand);
+        return (tally.Healthy, tally.Warning, tally.Failing, tally.NotCollected, tally.NoPermission, tally.Total, deadlockBand, pgDeadlockBand, cpuBand);
     }
 
     /// <summary>Whole minutes elapsed from a stored naive-UTC instant to now (UTC), floored at 0, or null
@@ -926,16 +931,18 @@ public sealed class ServerSummaryItem
     /// </summary>
     public FleetCpuSource CpuSource =>
         FleetCpuProvenance.ClassifyCpuSource(
-            CpuPercent, InstanceCpuPercent, IsPostgres, IsAurora, IsPostgres ? HostCpuPercent : null, IsAzurePostgres, HasAzureResourceId);
+            CpuPercent, InstanceCpuPercent, IsPostgres, IsAurora, IsPostgres ? HostCpuPercent : null, IsAzurePostgres, HasAzureResourceId, CpuCollectorBand);
 
     /// <summary>
-    /// The words the card's CPU row says for the two Azure sources (#12299), and null for every other source, whose row reads as it did.
-    /// An Azure Monitor reading is named for its source. A server with no resource id has nothing to wait on, so the row says what to set.
+    /// The words the card's CPU row says for the two Azure sources (#12299) and for Performance Insights off (#12431), and null for every other
+    /// source, whose row reads as it did. An Azure Monitor reading is named for its source. A server with no resource id has nothing to wait on,
+    /// so the row says what to set, and so does a target whose Performance Insights is off.
     /// </summary>
     internal static string? CpuSourceLabel(FleetCpuSource source) => source switch
     {
         FleetCpuSource.AzureMonitor => "Azure Monitor",
         FleetCpuSource.PreconditionAzureResourceId => "set the Azure resource id",
+        FleetCpuSource.PerformanceInsightsOff => "Performance Insights is off",
         _ => null,
     };
 
@@ -951,6 +958,10 @@ public sealed class ServerSummaryItem
     /// PostgreSQL target. Both bands ride the card because the summary read does not know the engine, and <see cref="DeadlockSource"/> picks.
     /// </summary>
     public string? PgDeadlockCollectorBand { get; set; }
+
+    /// <summary>The <c>pg_cpu_utilization</c> collector's band on the same terms (#12431), or null when it left no row or the engine does not run it.
+    /// <see cref="CpuSource"/> reads <c>EXTENSION_MISSING</c> as Performance Insights off.</summary>
+    public string? CpuCollectorBand { get; set; }
 
     /// <summary>
     /// Whether <see cref="DeadlockCount"/> read a deadlock source for this server, and when not, which cause (#3029), through

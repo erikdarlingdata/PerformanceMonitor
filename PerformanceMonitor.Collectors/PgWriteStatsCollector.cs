@@ -15,69 +15,29 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The write side of the cluster: checkpoints, background writing, and WAL — the first slice of #2544.
-///
-/// <para><b>One collector for three views, because they are one story.</b> <c>pg_stat_checkpointer</c>,
-/// <c>pg_stat_bgwriter</c> and <c>pg_stat_wal</c> answer a single question between them: is this server
-/// keeping up with the writes it is being given. A requested checkpoint climbing against timed ones means
-/// <c>max_wal_size</c> is too small; that shows as WAL volume in the same breath, and as buffers the
-/// background writer could not clean. Splitting them across three collectors would put the numerator and
-/// the denominator of every useful ratio in different tables with different collection times.</para>
-///
-/// <para><b>All three are cluster-wide singletons</b>, so this is exactly one row per snapshot — which is
-/// what makes a single wide row the right shape here, where <see cref="PgIoStatsCollector"/>'s
-/// dimensioned view needs many narrow ones.</para>
-///
-/// <para><b>The version surface is the whole difficulty, and it is worse than a rename.</b> Measured
-/// across four majors rather than read from release notes:</para>
-///
+/// The write side of the cluster: checkpoints, background writing and WAL (#2544).
+/// <para>One collector for three views (<c>pg_stat_checkpointer</c>, <c>pg_stat_bgwriter</c>, <c>pg_stat_wal</c>) because
+/// every useful ratio needs numerator and denominator from the same collection time. All three are cluster-wide
+/// singletons, so there is one wide row per snapshot.</para>
 /// <list type="bullet">
-/// <item><b>17 gutted <c>pg_stat_bgwriter</c></b>, taking seven of its eleven columns. Five moved to the new
-/// <c>pg_stat_checkpointer</c> under new names; <c>buffers_backend</c> and <c>buffers_backend_fsync</c> moved
-/// nowhere — that information now lives in <c>pg_stat_io</c>, which is a different view with a different
-/// shape. A rename table alone would silently drop the two columns that say whether backends are writing
-/// their own buffers.</item>
-/// <item><b>18 removed four columns from <c>pg_stat_wal</c></b> — <c>wal_write</c>, <c>wal_sync</c>,
-/// <c>wal_write_time</c>, <c>wal_sync_time</c> — and added <c>num_done</c> and <c>slru_written</c> to
-/// <c>pg_stat_checkpointer</c>. So this is a moving surface across at least three majors, not a one-time
-/// 16→17 fix-up.</item>
+/// <item>17 removed seven of <c>pg_stat_bgwriter</c>'s eleven columns. Five moved to <c>pg_stat_checkpointer</c> under new
+/// names, but <c>buffers_backend</c> and <c>buffers_backend_fsync</c> moved to <c>pg_stat_io</c>.</item>
+/// <item>18 removed <c>wal_write</c>, <c>wal_sync</c>, <c>wal_write_time</c> and <c>wal_sync_time</c> from
+/// <c>pg_stat_wal</c> and added <c>num_done</c> and <c>slru_written</c> to <c>pg_stat_checkpointer</c>.</item>
 /// </list>
-///
-/// <para><b>The stored shape is the UNION and never changes.</b> A column a major does not supply is NULL,
-/// not zero and not absent: the table has to mean the same thing on a 16 and an 18 target in the same store,
-/// and a read that differences a counter cannot tell a real zero from an unavailable one. Every reference is
-/// version-gated by a <c>&gt;=</c> floor rather than an equality, so a 19 that keeps 18's shape does not fall
-/// off the end into a column that no longer exists.</para>
-///
-/// <para><b>Post-17 names are canonical.</b> <c>num_timed</c>, not <c>checkpoints_timed</c>. The older names
-/// are where most people's knowledge is, but they are the ones PostgreSQL is moving away from, and
-/// translating for a reader is a documentation job rather than a reason to freeze a deprecated vocabulary
-/// into a schema.</para>
-///
-/// <para><b>The FLAVOUR surface is a second axis, and it bites the same way.</b> Aurora does not implement
-/// <c>pg_stat_wal</c>: reading it raises <c>0A000</c>, because Aurora replaced the WAL layer with its own
-/// distributed storage. Because the three views are CROSS JOINed, naming <c>pg_stat_wal</c> puts the
-/// checkpointer and bgwriter columns behind the same error even though Aurora supplies them, so on Aurora
-/// the WAL columns are typed NULLs and the join is dropped - exactly what the version branches do for a
-/// column a major removed.
-/// The gate is deliberately NOT narrowed: two thirds of this payload is collectable on Aurora, so
-/// <see cref="AppliesTo"/> must keep passing and <see cref="CollectorEngineCapability"/> must keep
-/// reporting no gap.</para>
-///
-/// <para>Runs on standbys deliberately. <c>pg_stat_checkpointer</c>'s <c>restartpoints_*</c> columns exist
-/// precisely to describe a replica, and a standby that cannot keep up with restartpoints is exactly the
-/// thing nobody is watching.</para>
-///
-/// <para><b>Which postmaster produced the row (#3955).</b> The last column is <c>pg_postmaster_start_time()</c>,
-/// naive UTC. A counter reset is visible in the three <c>stats_reset</c> stamps; a CLEAN restart is not, because
-/// the statistics survive it, and it adds a requested checkpoint that WAL did not force: PostgreSQL counts the
-/// shutdown checkpoint in <c>num_requested</c> (<c>checkpoints_req</c> through 16), measured +1 per fast stop on
-/// 18.6, and that checkpoint's own write and sync time and flushed buffers land in the same counters. The reads
-/// difference these rows, so without the start time a monitored server's restart read as WAL pressure. With it,
-/// they apply one rule (<c>PostmasterRestart</c> in the Darling store) and treat a restart-spanning interval's
-/// requested count and checkpoint phase figures as unknown. The function is readable by any login, Aurora
-/// included, and it is the same instant on every row one postmaster writes, so it costs one scalar per
-/// snapshot. Appended LAST, so every earlier ordinal and an upgraded store's column order are unchanged.</para>
+/// <para>The stored shape is the UNION and never changes. A column a major does not supply is NULL, not zero, because a
+/// counter difference cannot tell a real zero from an unavailable one. Every reference is gated by a <c>&gt;=</c> floor
+/// so a later major that keeps 18's shape works. Post-17 names are canonical (<c>num_timed</c>).</para>
+/// <para>Aurora does not implement <c>pg_stat_wal</c> (<c>0A000</c>). The three views are CROSS JOINed, so naming it fails
+/// the checkpointer and bgwriter columns too. On Aurora the WAL columns are typed NULLs and the join is dropped. The gate
+/// is NOT narrowed: <see cref="AppliesTo"/> must keep passing and <see cref="CollectorEngineCapability"/> must report no gap.</para>
+/// <para>Runs on standbys: <c>pg_stat_checkpointer</c>'s <c>restartpoints_*</c> columns describe a replica.</para>
+/// <para>Which postmaster produced the row (#3955): the last column is <c>pg_postmaster_start_time()</c>, naive UTC. A clean
+/// restart keeps the statistics, so no <c>stats_reset</c> shows it, but the shutdown checkpoint counts in
+/// <c>num_requested</c> (<c>checkpoints_req</c> through 16) and adds its own write and sync time. Without the start time
+/// a restart read as WAL pressure. The reads apply <c>PostmasterRestart</c> in the Darling store and treat a
+/// restart-spanning interval's requested count and checkpoint phase figures as unknown. Appended LAST so earlier ordinals
+/// and an upgraded store's column order are unchanged.</para>
 /// </summary>
 public sealed class PgWriteStatsCollector : PostgresCollectorDefinitionBase<PgWriteStatsCollector.Row>
 {
@@ -88,16 +48,15 @@ public sealed class PgWriteStatsCollector : PostgresCollectorDefinitionBase<PgWr
     }
 
     /// <param name="NumTimed">Checkpoints begun because <c>checkpoint_timeout</c> elapsed.</param>
-    /// <param name="NumRequested">Checkpoints begun because WAL volume demanded one — the
-    /// <c>max_wal_size</c> signal when it climbs against <paramref name="NumTimed"/>.</param>
+    /// <param name="NumRequested">Checkpoints begun because WAL volume demanded one, the <c>max_wal_size</c> signal when it
+    /// climbs against <paramref name="NumTimed"/>.</param>
     /// <param name="NumDone">Checkpoints completed (18+; NULL below).</param>
-    /// <param name="BuffersBackend">Buffers written by a backend itself (≤16; NULL from 17, where the fact
-    /// moved to <c>pg_stat_io</c> rather than to the checkpointer).</param>
-    /// <param name="PostmasterStartTime"><c>pg_postmaster_start_time()</c>, naive UTC: which postmaster produced the
-    /// row, so a read can tell an interval that spans a restart (#3955).</param>
-    /// <param name="TimelineId"><c>pg_control_checkpoint().timeline_id</c> (#12106), NULL when the login holds no EXECUTE on it
+    /// <param name="BuffersBackend">Buffers written by a backend itself (≤16; NULL from 17, where it moved to <c>pg_stat_io</c>).</param>
+    /// <param name="PostmasterStartTime"><c>pg_postmaster_start_time()</c>, naive UTC, so a read can tell an interval that
+    /// spans a restart (#3955).</param>
+    /// <param name="TimelineId"><c>pg_control_checkpoint().timeline_id</c> (#12106), NULL when the login lacks EXECUTE on it
     /// (<see cref="PgControlCheckpointCapability"/>) or the target is Aurora. A promotion raises it with no restart.</param>
-    /// <param name="InRecovery"><c>pg_is_in_recovery()</c> (#12106): true on a standby, so true to false between two samples is a promotion.</param>
+    /// <param name="InRecovery"><c>pg_is_in_recovery()</c> (#12106): true on a standby, so true to false between samples is a promotion.</param>
     public readonly record struct Row(
         long? NumTimed,
         long? NumRequested,
@@ -286,14 +245,11 @@ SELECT
     public override string TargetTable => "pg_write_stats";
 
     /// <summary>
-    /// #6206: every major. <c>pg_stat_wal</c> is PostgreSQL 14+, but <c>pg_stat_bgwriter</c> long predates it, so
-    /// below 14 the checkpoint and bgwriter columns are collected and the WAL columns are NULL (the query never
-    /// names the missing view). Standbys included: <c>restartpoints_*</c> exists to describe exactly that case.
-    /// <para>The floor binds the STOCK path only, since the Aurora path never names <c>pg_stat_wal</c>. It is
-    /// left applying to both anyway: every Aurora major in the field is far above 14, and widening a gate
-    /// would change what <see cref="CollectorEngineCapability"/> derives for a reason unrelated to the
-    /// 0A000 this branch exists for. What matters is the direction it must NOT move - narrowing it to
-    /// exclude Aurora would discard the checkpointer and bgwriter columns that Aurora does supply.</para>
+    /// #6206: every major. <c>pg_stat_wal</c> is PostgreSQL 14+, so below 14 the WAL columns are NULL and the query never names
+    /// the missing view. Standbys included.
+    /// <para>The floor binds the STOCK path only, since the Aurora path never names <c>pg_stat_wal</c>. The gate is left
+    /// applying to both, and must NOT be narrowed to exclude Aurora: that would discard the checkpointer and bgwriter columns
+    /// Aurora supplies, and change what <see cref="CollectorEngineCapability"/> derives.</para>
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 

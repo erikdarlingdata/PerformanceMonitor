@@ -13,10 +13,9 @@ using System.Linq;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// #8224: the ticks of a colour bar that labels counts on a log1p ramp: the round values present in the data and the data's maximum.
-    /// The maximum is always labelled. A round value is dropped when, at the bar's length at the moment of each render, its label would
-    /// sit within one label height of the maximum's or of the last label kept below it, so "200" is not drawn under "252" and "1" and
-    /// "2" do not merge on a short bar. A fixed list of ticks drew those pairs over each other at the app's windows.
+    /// #8224: the ticks of a colour bar that labels counts on a log1p ramp: the round values present in the data and always the
+    /// maximum. A round value is dropped when, at the bar's length at each render, its label would sit within one label height of
+    /// the maximum's or of the last label kept below it, so "200" is not drawn under "252" and "1" and "2" do not merge.
     /// </summary>
     public sealed class ColorBarCountTicks : ScottPlot.ITickGenerator
     {

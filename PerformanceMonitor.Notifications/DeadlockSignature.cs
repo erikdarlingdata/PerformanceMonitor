@@ -17,13 +17,9 @@ using System.Xml.Linq;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// #6005 (#5632 Phase C, D12): the per-graph signature an agent gate and the daily rollup key on. It is the object set, the
-/// procedure names and the lock modes of one deadlock graph, with no line numbers, statement offsets, session ids or handles,
-/// so editing a procedure keeps the signature. It is a second key, separate from <see cref="AlertFingerprint"/>, which keys the
-/// human page and does not change.
-///
-/// <para>A pure function of the graph XML: no store, no clock. Two patterns on one table that differ in procedure or lock mode
-/// get different signatures; #6006 merges what this still splits.</para>
+/// #6005: the per-graph signature an agent gate and the daily rollup key on: object set, procedure names and lock modes, with no
+/// line numbers, offsets, session ids or handles. A second key beside <see cref="AlertFingerprint"/>, which keys the human page.
+/// A pure function of the graph XML. #6006 merges what it still splits.
 /// </summary>
 public static class DeadlockSignature
 {

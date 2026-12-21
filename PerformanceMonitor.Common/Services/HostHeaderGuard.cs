@@ -12,34 +12,24 @@ using System.Net;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The DNS-rebinding guard every embedded HTTP surface in the product installs as its FIRST middleware:
-/// Darling's web dashboard (#1576), Darling's MCP host, and Lite's MCP host (both #1648). Authored ONCE here,
-/// in the library both apps already reference, because it had drifted — the web host got the guard, the two MCP
-/// hosts did not, and an MCP surface that is no longer read-only (custom-view CRUD, <c>add_servers</c> /
-/// <c>remove_server</c>, alert-config writes) sat on loopback behind no Host check at all.
+/// The DNS-rebinding guard every embedded HTTP surface installs as its FIRST middleware: Darling's web dashboard
+/// (#1576), Darling's MCP host, and Lite's MCP host (both #1648). Authored once here so the hosts cannot drift.
 ///
-/// <para><b>What it defends:</b> a loopback MCP/web bind needs a token once one is enabled, but a browser running ON the
-/// host can be DNS-rebound to <c>127.0.0.1:{port}</c> and treat it as same-origin, so
-/// the token-free opt-outs (reads only) need this check in front of them. The <c>application/json</c> content type would normally force a CORS preflight, but under a
-/// rebind the browser considers the request same-origin, so no preflight applies — the Host header is what is
-/// left to check, and per the MCP spec checking it is the application's job (the SDK does not).</para>
+/// <para><b>What it defends:</b> a browser running ON the host can be DNS-rebound to <c>127.0.0.1:{port}</c> and
+/// treat it as same-origin, so no CORS preflight applies despite the <c>application/json</c> content type. The Host
+/// header is what is left to check, and per the MCP spec that is the application's job (the SDK does not).</para>
 ///
-/// <para>PURE (no HTTP types, no logger) so it unit-tests without a server, and so this library keeps no
-/// ASP.NET Core dependency — each host owns only the two lines that read <c>Request.Host.Host</c> and return
-/// 400.</para>
+/// <para>PURE (no HTTP types, no logger), so it unit-tests without a server and this library keeps no ASP.NET Core
+/// dependency. Each host owns only the two lines that read <c>Request.Host.Host</c> and return 400.</para>
 /// </summary>
 public static class HostHeaderGuard
 {
     /// <summary>
-    /// Is this request's <c>Host</c> header one this server actually binds? Allowed: an absent/empty Host
-    /// (HTTP/1.0 and some health probes), the name <c>localhost</c>, any loopback IP literal
-    /// (<c>127.0.0.1</c>, <c>::1</c>, and the IPv4-mapped-IPv6 form), and — only when LAN-exposed — the
-    /// configured listen IP in <paramref name="networkListenIp"/> — or, when that listen is a WILDCARD
-    /// (<c>0.0.0.0</c> / <c>::</c>), any IP literal, because a wildcard names no single address to compare
-    /// against (#2569). Everything else is rejected, which is
-    /// exactly the rebound foreign hostname resolving to 127.0.0.1. Pass <c>null</c> for
-    /// <paramref name="networkListenIp"/> in loopback-only mode (Lite always; Darling until an operator opts
-    /// into LAN exposure), where only the loopback Hosts pass.
+    /// Is this request's <c>Host</c> header one this server binds? Allowed: an absent or empty Host (HTTP/1.0, some
+    /// health probes), <c>localhost</c>, any loopback IP literal (<c>127.0.0.1</c>, <c>::1</c>, the IPv4-mapped form),
+    /// and, only when LAN-exposed, <paramref name="networkListenIp"/>, or any IP literal when that listen is a
+    /// WILDCARD (<c>0.0.0.0</c> or <c>::</c>) since a wildcard names no single address (#2569). Everything else is
+    /// rejected, which is the rebound foreign hostname resolving to 127.0.0.1. Pass <c>null</c> in loopback-only mode.
     /// </summary>
     /// <param name="host">The request's Host header with any port suffix already split off.</param>
     /// <param name="networkListenIp">The configured LAN listen address, or null in loopback-only mode.</param>

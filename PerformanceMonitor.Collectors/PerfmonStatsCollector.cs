@@ -16,24 +16,19 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Key performance counters from sys.dm_os_performance_counters. Extracted verbatim from Lite's
-/// RemoteCollectorService.Perfmon.cs — the curated default counter list is parity brain and lives
-/// HERE; hosts may supply an override via <see cref="CollectorContext.PerfmonCounterOverride"/>
-/// (Lite: perfmon_counters.json). Counter names interpolate as escaped N'...' literals; one delta
-/// group ("perfmon") keyed "{object}|{counter}|{instance}" with the shared gap; the sample interval
-/// written per row is the MEASURED gap since the previous sweep, not the configured cadence (#2234).
+/// Key performance counters from sys.dm_os_performance_counters. The curated default counter list lives HERE (parity with
+/// Lite). Hosts may supply an override via <see cref="CollectorContext.PerfmonCounterOverride"/> (Lite:
+/// perfmon_counters.json). Counter names interpolate as escaped N'...' literals. One delta group ("perfmon") is keyed
+/// "{object}|{counter}|{instance}" with the shared gap, and the sample interval written per row is the MEASURED gap since the
+/// previous sweep, not the configured cadence (#2234).
 ///
-/// <para><b>The delta is computed for RATE counters only</b> (#3653 A7, Darling V132 / Lite v62). The DMV's
-/// <c>cntr_type</c> is selected and stored beside every row, and a row whose type is in
-/// <see cref="GaugeCounterTypes"/> — a level, not a count — is written as its raw value with NULL delta
-/// and NULL interval, never handed to the delta calculator. Before the rung every counter went through
-/// the same <c>CalculateDeltaWithInterval</c> call, so <c>Total Server Memory (KB)</c> was differenced like
-/// <c>Batch Requests/sec</c>, and a target that released memory — a FALLING level — read to the calculator
-/// as a counter reset and stored the (0, 0) "no delta knowable" marker at exactly the moment the drop
-/// mattered. Everything that is not a gauge — the rate types and the average/fraction/base family alike —
-/// keeps the pre-rung write: delta and measured interval beside the raw value, the type telling the reader
-/// which of them to divide. The read-side vocabulary is <c>PerformanceMonitor.Common.PerfmonCounterTypes</c>;
-/// the gauge set is spelled on both sides of that assembly boundary and pinned equal.</para>
+/// <para>The delta is computed for RATE counters only (#3653 A7, Darling V132 / Lite v62). The DMV's <c>cntr_type</c> is
+/// stored beside every row, and a row whose type is in <see cref="GaugeCounterTypes"/>, a level and not a count, is written as
+/// its raw value with NULL delta and NULL interval. Differencing a gauge such as <c>Total Server Memory (KB)</c> reads a
+/// FALLING level as a counter reset and stores the (0, 0) "no delta knowable" marker exactly when the drop mattered. Every
+/// other type keeps delta and measured interval beside the raw value, and the type tells the reader which to divide. The
+/// read-side vocabulary is <c>PerformanceMonitor.Common.PerfmonCounterTypes</c>, and the gauge set is spelled on both sides
+/// of that assembly boundary and pinned equal.</para>
 /// </summary>
 public sealed class PerfmonStatsCollector : CollectorDefinitionBase<PerfmonStatsCollector.Row>
 {
@@ -49,15 +44,12 @@ public sealed class PerfmonStatsCollector : CollectorDefinitionBase<PerfmonStats
     public readonly record struct Row(string ObjectName, string CounterName, string InstanceName, long CntrValue, int CntrType);
 
     /// <summary>
-    /// The <c>cntr_type</c> ids for which this collector writes NO delta: <c>PERF_COUNTER_LARGE_RAWCOUNT</c>
-    /// (65792) and its 32-bit sibling <c>PERF_COUNTER_RAWCOUNT</c> (65536) — the gauges. A gauge's
-    /// <c>cntr_value</c> is the reading; differencing it produces noise, and a falling reading produces the
-    /// calculator's reset marker in place of the number the operator wanted.
+    /// The <c>cntr_type</c> ids for which this collector writes NO delta: <c>PERF_COUNTER_LARGE_RAWCOUNT</c> (65792) and
+    /// <c>PERF_COUNTER_RAWCOUNT</c> (65536), the gauges. A gauge's <c>cntr_value</c> is the reading, and differencing it gives
+    /// noise or the calculator's reset marker.
     ///
-    /// <para>This is the write half of one rule whose read half is
-    /// <c>PerformanceMonitor.Common.PerfmonCounterTypes.GaugeTypes</c>. The set is declared once, there: this
-    /// assembly references Common (the statement filter's scrub session lives in it), so the collector reads
-    /// the vocabulary's set instead of spelling its own, and a type added to the vocabulary changes what the
+    /// <para>This is the write half of a rule whose read half is <c>PerformanceMonitor.Common.PerfmonCounterTypes.GaugeTypes</c>.
+    /// The set is declared once there, and this assembly references Common, so a type added to the vocabulary changes what the
     /// collector writes in the same edit.</para>
     /// </summary>
     public static IReadOnlySet<int> GaugeCounterTypes => PerformanceMonitor.Common.PerfmonCounterTypes.GaugeTypes;

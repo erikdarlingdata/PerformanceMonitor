@@ -13,14 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Which files the File I/O tab's two latency charts draw. The latency read returns up to twenty files: the ten with the
-/// most reads and the ten with the most writes, and it says which ten each file is in (two flag columns,
-/// <c>read_rank &lt;= 10 AND total_reads &gt; 0</c> and <c>write_rank &lt;= 10 AND total_writes &gt; 0</c>). The read chart draws the
-/// files flagged for reads and the write chart the files flagged for writes, exactly as the read ranked them. Cutting the
-/// combined list back to one shared ten by summed latency let twelve busy log files (3 ms writes, no reads) push both data files off
-/// the Read Latency chart, and drew every write-only log file as a flat 0 ms read line. Ranking again here on the points' own
-/// counts was no better: those counts leave out the rows with no interval, so a chart's ten could differ from the read's ten,
-/// and a tie broke on the joined "db.file" text, not on (database, file) the way the read breaks it.
+/// Which files the File I/O tab's two latency charts draw. The read flags each file as in its top ten by reads
+/// (<c>read_rank &lt;= 10 AND total_reads &gt; 0</c>) or by writes, and each chart draws exactly the files flagged for it.
+/// Re-ranking here would let busy write-only log files push data files off the read chart, and the points' own counts
+/// skip rows with no interval, so a chart's ten could differ from the read's.
 /// </summary>
 public static class FileIoChartFiles
 {

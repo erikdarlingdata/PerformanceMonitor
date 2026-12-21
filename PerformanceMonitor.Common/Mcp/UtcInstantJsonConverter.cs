@@ -14,9 +14,8 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// #11216: writes a <c>DateTime</c> payload property as a UTC instant ending in Z through
-/// <see cref="McpHelpers.FormatUtcInstant(DateTime)"/>. A reply model that System.Text.Json serializes straight from a
-/// stored <c>DateTime</c> (Kind=Unspecified) has no zone in its text, so this puts the same formatter on those properties
-/// that the hand-built replies use. Reading parses the text back to an instant.
+/// <see cref="McpHelpers.FormatUtcInstant(DateTime)"/>. A stored <c>DateTime</c> (Kind=Unspecified) serialized
+/// straight by System.Text.Json has no zone in its text.
 /// </summary>
 internal sealed class UtcInstantJsonConverter : JsonConverter<DateTime>
 {

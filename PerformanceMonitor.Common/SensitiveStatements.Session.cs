@@ -16,8 +16,8 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The collection-time half of the statement filter (#4348, #5320): one <see cref="Session"/> judges the values a
-/// collector reads in one call, under one elapsed-time budget, and keeps four counters the host writes to the
-/// cycle's collection note. This file declares only the session and its process-wide memo.
+/// collector reads in one call under one elapsed-time budget, and keeps four counters the host writes to the
+/// cycle's collection note.
 /// </summary>
 public static partial class SensitiveStatements
 {
@@ -37,11 +37,10 @@ public static partial class SensitiveStatements
     private static readonly TimeSpan SessionBudget = TimeSpan.FromSeconds(15);
 
     /// <summary>
-    /// The process-wide memo of timed-out verdicts. A value whose match timed out once costs 250 ms once per
+    /// The process-wide memo of timed-out verdicts. A value whose match timed out once costs the timeout once per
     /// process, not once per session: later sessions find its digest here and take the withheld verdict without
-    /// running the regex, charging nothing. Only timed-out verdicts are remembered (clean and named stay in a
-    /// session). The key is the SHA-256 of the value as judged, held in memory only and never stored or logged.
-    /// At most 4,096 entries; the memo is cleared when full. Thread-safe.
+    /// running the regex. Only timed-out verdicts are kept. The key is the SHA-256 of the value, held in memory only.
+    /// The memo is cleared when full. Thread-safe.
     /// </summary>
     internal sealed class TimedOutMemo
     {
@@ -106,16 +105,15 @@ public static partial class SensitiveStatements
     }
 
     /// <summary>
-    /// The statement filter for one collector read call. <see cref="Text"/> and <see cref="Xml"/> behave as the
-    /// read-time <c>Text</c> and <c>Xml</c> do: the same instance when nothing is named, otherwise
-    /// <see cref="PlaceholderText"/> (or, for a document, the document with the named values replaced). They never
-    /// throw, never observe a cancellation token and never await.
+    /// The statement filter for one collector read call. <see cref="Text"/> and <see cref="Xml"/> return the same
+    /// instance when nothing is named, otherwise <see cref="PlaceholderText"/> (or, for a document, the document with
+    /// the named values replaced). They never throw, never observe a cancellation token and never await.
     ///
-    /// <para><b>Budget.</b> One 15-second elapsed budget per session, shared by every value the session judges (it is not a limit per value or per item). A value reached after the budget is spent is
-    /// the marker, unjudged, and is counted in <see cref="Unjudged"/>; a document that crosses the budget part way
-    /// is withheld whole. <see cref="TryText"/> and <see cref="TryXml"/> return false for such a value so a writer
-    /// that can fetch it again next cycle may drop the row instead of storing the marker. A value whose match timed
-    /// out is withheld too (that IS stored as the marker) and is remembered process-wide.</para>
+    /// <para><b>Budget.</b> One elapsed budget per session, shared by every value it judges. A value reached after
+    /// the budget is spent is the marker, unjudged, and counted in <see cref="Unjudged"/>. A document that crosses the
+    /// budget part way is withheld whole. <see cref="TryText"/> and <see cref="TryXml"/> return false for such a value
+    /// so a writer that can fetch it next cycle may drop the row instead of storing the marker. A value whose match
+    /// timed out is withheld too (stored as the marker) and remembered process-wide.</para>
     ///
     /// <para><b>Not thread-safe.</b> A session belongs to one read call.</para>
     /// </summary>
@@ -169,10 +167,8 @@ public static partial class SensitiveStatements
         internal long CharsHandedToJudge => _budget.CharsHandedToJudge;
 
         /// <summary>Times the document walk asked this session whether its budget is spent: once per node either pass
-        /// reads (nested plans included) and once more when a document does not parse. The walk asks between nodes, so
-        /// this is its node count and, with <see cref="CharsHandedToJudge"/>, the work a test reads in place of a clock.
-        /// It counts polls, not reads, so the tests that pin one poll per node (SensitiveStatementSessionTests) are what
-        /// keep it a node count.</summary>
+        /// reads and once more when a document does not parse. With <see cref="CharsHandedToJudge"/> it is the work a
+        /// test reads in place of a clock.</summary>
         internal long BudgetPolls { get; private set; }
 
         /// <summary>Milliseconds charged to the budget so far.</summary>

@@ -12,6 +12,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -34,6 +35,10 @@ public sealed class CollectorCountsAgreeAcrossSurfacesLiveTests
 {
     private const int ServerId = -6828001;
     private const string ServerName = "counts-agree";
+    private const int AuroraServerId = -12431001;
+    private const int GatedServerId = -12431002;
+    private const string AuroraName = "cpu-source-aurora";
+    private const string GatedName = "cpu-source-gated";
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -126,8 +131,8 @@ VALUES (6828001, $1, $2, $3, 'Edition', '15.0.2000.5', 'RTM', 3, $4::boolean)", 
             /* The Viewer's Overview card counts, the number its Healthy / Warning / Failing text is built from. */
             var cardRead = typeof(ViewerDataService).GetMethod("GetCollectorHealthCountsAsync", BindingFlags.NonPublic | BindingFlags.Instance)
                 ?? throw new InvalidOperationException("GetCollectorHealthCountsAsync not found");
-            var (healthy, warning, failing, notCollected, noPermission, total, _, _) =
-                await (Task<(int, int, int, int, int, int, string?, string?)>)cardRead.Invoke(viewer, [ServerId, ct])!;
+            var (healthy, warning, failing, notCollected, noPermission, total, _, _, _) =
+                await (Task<(int, int, int, int, int, int, string?, string?, string?)>)cardRead.Invoke(viewer, [ServerId, ct])!;
             Assert.Equal(mcp, new CollectorHealthClassifier.BandTally(healthy, warning, failing, notCollected, noPermission, total));
 
             bodySucceeded = true;
@@ -136,6 +141,81 @@ VALUES (6828001, $1, $2, $3, 'Edition', '15.0.2000.5', 'RTM', 3, $4::boolean)", 
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, DeleteRowsAsync);
         }
+    }
+
+    /// <summary>
+    /// #12431: an Aurora target whose pg_cpu_utilization runs band EXTENSION_MISSING (Performance Insights off) reads cpu_source PerformanceInsightsOff on
+    /// the service's fleet card and on the Viewer's card alike, and a target whose engine does not run that collector carries no CPU band on either.
+    /// </summary>
+    [Fact]
+    public async Task APerformanceInsightsOffAuroraTarget_ReadsTheSameCpuSource_OnTheFleetCardAndTheViewer_AgainstDevPostgres()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live CPU source agreement test (it mints its own scratch database).");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteCpuRowsAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            foreach (var (id, name, kind) in new[] { (AuroraServerId, AuroraName, MonitoredEngineKind.AuroraPostgres), (GatedServerId, GatedName, MonitoredEngineKind.SqlServer) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_engine_edition, engine_kind) VALUES ($1, $2, $2, TRUE, 0, $3)", id, name, kind);
+                for (var i = 1; i <= 4; i++)
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
+VALUES ($1, $2, $3, 'pg_cpu_utilization', $4, 100, 'EXTENSION_MISSING', 'Performance Insights is off on this instance', 0)",
+                        CollectionIdGenerator.Next(), id, name, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-10 * i)));
+                }
+            }
+
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var now = DateTime.UtcNow;
+            var overview = await DarlingFleetReader.GetFleetOverviewAsync(postgres, now.AddHours(-24), now, now, cancellationToken: ct);
+            var serviceCard = overview.Cards.Single(c => c.ServerName == AuroraName);
+            Assert.Equal(FleetCpuSource.PerformanceInsightsOff, serviceCard.CpuSource);
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var tiers = await viewer.GetDeadlockRateThresholdsAsync(ct);
+            var viewerCard = await viewer.GetServerSummaryAsync(AuroraServerId, AuroraName, tiers, ct);
+            viewerCard.IsPostgres = true;
+            viewerCard.IsAurora = true;
+            Assert.Equal(serviceCard.CpuSource, viewerCard.CpuSource);
+
+            /* The collector's runs on a target whose engine does not run it leave no CPU band, on the service's counts and on the Viewer's. */
+            var read = typeof(DarlingFleetReader).GetMethod("ReadFailingCollectorCountsAsync", BindingFlags.NonPublic | BindingFlags.Static)
+                ?? throw new InvalidOperationException("ReadFailingCollectorCountsAsync not found");
+            var counts = await (Task<Dictionary<int, DarlingFleetReader.CollectorCounts>>)read.Invoke(null, [postgres, DateTime.UtcNow, ct])!;
+            Assert.Equal(CollectorHealthClassifier.ExtensionMissing, counts[AuroraServerId].CpuBand);
+            Assert.Null(counts[GatedServerId].CpuBand);
+
+            var cardRead = typeof(ViewerDataService).GetMethod("GetCollectorHealthCountsAsync", BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new InvalidOperationException("GetCollectorHealthCountsAsync not found");
+            var auroraRead = await (Task<(int, int, int, int, int, int, string?, string?, string?)>)cardRead.Invoke(viewer, [AuroraServerId, ct])!;
+            var gatedRead = await (Task<(int, int, int, int, int, int, string?, string?, string?)>)cardRead.Invoke(viewer, [GatedServerId, ct])!;
+            Assert.Equal(CollectorHealthClassifier.ExtensionMissing, auroraRead.Item9);
+            Assert.Null(gatedRead.Item9);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, DeleteCpuRowsAsync);
+        }
+    }
+
+    private static async Task DeleteCpuRowsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id IN ($1, $2)", AuroraServerId, GatedServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id IN ($1, $2)", AuroraServerId, GatedServerId);
     }
 
     private static Task SeedAsync(NpgsqlConnection c, CancellationToken ct, string collector, long logId, DateTime atUtc, int rows) =>

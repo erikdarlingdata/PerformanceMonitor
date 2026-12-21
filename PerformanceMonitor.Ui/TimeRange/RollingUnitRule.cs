@@ -12,10 +12,8 @@ using System.Globalization;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Which ranges a "rolling only" picker admits (#5562 R5). A read that takes "N hours (or days) back from now" can
-/// honor only a length counted back from now, in whole units, of at least one unit. A calendar period, a fixed range
-/// or a "since" range would read through now, and 90 minutes would read as 2 hours, so the picker must never offer
-/// them. Pure, so a test pins the rule without a window.
+/// Which ranges a "rolling only" picker admits (#5562 R5). A read of "N hours (or days) back from now" honors only a
+/// length counted back from now, in whole units, of at least one unit. Pure, so a test pins the rule without a window.
 /// </summary>
 public static class RollingUnitRule
 {

@@ -13,9 +13,8 @@ namespace PerformanceMonitor.Common.QueryTags;
 
 /// <summary>
 /// Reads the query tags an application writes into the first <c>/* ... */</c> comment of a PostgreSQL statement (#12363):
-/// the sqlcommenter form <c>key='value'</c> (values URL-encoded) and the marginalia form <c>key:value</c>. Pure: no I/O, and
-/// it never throws on a statement it cannot read. <c>pg_stat_statements</c> strips comments, so the text reaching this
-/// parser is a sampled statement, never a statement-stats row.
+/// sqlcommenter <c>key='value'</c> (URL-encoded values) and marginalia <c>key:value</c>. Pure, and never throws.
+/// <c>pg_stat_statements</c> strips comments, so the input is a sampled statement.
 /// </summary>
 public static class PgQueryComment
 {
@@ -28,9 +27,8 @@ public static class PgQueryComment
     private const int MaxKeyLength = 64;
 
     /// <summary>
-    /// The pairs of the first comment block in <paramref name="text"/>, keys lowercased, in the order written. A repeated key
-    /// keeps its first value. Only the first <c>/* ... */</c> block is read: a later comment is ignored. A block with no pair
-    /// (a plain remark, an optimizer hint) yields none.
+    /// The pairs of the first <c>/* ... */</c> block in <paramref name="text"/>, keys lowercased, in written order. A repeated
+    /// key keeps its first value. A block with no pair (a remark, an optimizer hint) yields none.
     /// </summary>
     public static IReadOnlyList<KeyValuePair<string, string>> Parse(string? text)
     {
@@ -105,17 +103,17 @@ public static class PgQueryComment
     public const int StoredMaxLength = 128;
 
     /// <summary>
-    /// The tags the session samples store for one statement (#12363), as a JSON object <c>{"key":"value",...}</c>, or null when the statement
-    /// carries none. A leading comment (marginalia) and a trailing one (sqlcommenter appends at the end) are both read, the leading one first,
-    /// and the first value of a repeated key wins. At most <see cref="StoredMaxPairs"/> keys, each key and value cut to
-    /// <see cref="StoredMaxLength"/> characters. Only the parsed pairs leave this method: the statement text is never kept.
+    /// The tags the session samples store for one statement (#12363), as a JSON object <c>{"key":"value",...}</c>, or null
+    /// when it carries none. The leading (marginalia) and trailing (sqlcommenter) comments are both read, leading first, and
+    /// the first value of a repeated key wins. At most <see cref="StoredMaxPairs"/> keys, each cut to
+    /// <see cref="StoredMaxLength"/> characters. The statement text is never kept.
     /// </summary>
     public static string? TagsJson(string? text) => TagsJson(text, null);
 
     /// <summary>
-    /// The same, for a statement the collector bounded to its first and last characters (#12363): <paramref name="head"/> holds the start,
-    /// where the leading comment is read, and <paramref name="tail"/> the end, where the trailing one is read. The two are separate strings so a
-    /// comment is never read across the cut. A null <paramref name="tail"/> means <paramref name="head"/> is the whole statement.
+    /// The same, for a statement the collector bounded to its first and last characters (#12363): the leading comment is read
+    /// from <paramref name="head"/> and the trailing one from <paramref name="tail"/>, never across the cut. A null
+    /// <paramref name="tail"/> means <paramref name="head"/> is the whole statement.
     /// </summary>
     public static string? TagsJson(string? head, string? tail)
     {

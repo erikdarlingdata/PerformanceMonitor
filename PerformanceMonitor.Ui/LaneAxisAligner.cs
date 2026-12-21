@@ -13,57 +13,35 @@ using System.Diagnostics;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Gives a stack of correlated timeline lanes ONE left-hand gutter, so their data areas start at the
-/// same X pixel and are the same width.
+/// Gives a stack of correlated timeline lanes ONE left-hand gutter, so their data areas start at the same X pixel (#2533).
 /// </summary>
 /// <remarks>
 /// <para>
-/// #2533: the Overview lanes are five SEPARATE <c>WpfPlot</c> controls. Matching their X-axis LIMITS
-/// (<c>SyncXAxes</c>) makes them agree on the time range but not on where that range lands in pixels:
-/// every plot sizes its own left gutter from its own tick labels, so a lane whose Y ticks read
-/// <c>120,000</c> starts its data area ~27 px further right than one reading <c>0.4</c>. Every value
-/// stays correct - which is why tooltips still read true - but the lanes stop lining up vertically,
-/// and the whole point of the surface is reading five signals against one time ruler.
+/// The Overview lanes are separate <c>WpfPlot</c> controls and each sizes its left gutter from its own tick labels, so
+/// a lane reading <c>120,000</c> starts ~27 px right of one reading <c>0.4</c>. Syncing X limits does not fix that.
 /// </para>
 /// <para>
-/// Mechanism: <c>Axes.Left.MinimumSize</c>, applied to all lanes at the widest lane's natural gutter.
-/// It constrains exactly the one dimension that is wrong and leaves the rest of the layout automatic.
-/// The alternatives were rejected deliberately:
-/// <c>Layout.Fixed(PixelPadding)</c> pins all four sides, and the BOTTOM lane legitimately needs more
-/// bottom room than the other four because it alone renders the time tick labels; and
-/// <c>LayoutEngines.MatchedDataRect</c> copies one reference plot's whole data rect, which both
-/// re-introduces the vertical problem and squeezes every lane to the REFERENCE lane's gutter - if the
-/// reference is a narrow-label lane the wide-label lane's numbers get clipped, which is the failure
-/// mode this exists to avoid.
+/// Mechanism: <c>Axes.Left.MinimumSize</c> at the widest lane's natural gutter. <c>Layout.Fixed</c> pins all four sides,
+/// and the bottom lane needs more bottom room for the time labels. <c>LayoutEngines.MatchedDataRect</c> squeezes every lane to
+/// the reference lane's gutter and clips wide labels. The width is measured, not a constant, so a stack reading single
+/// digits does not pay for six-digit labels.
 /// </para>
 /// <para>
-/// The width is DERIVED, not frozen. A constant would have to cover wait ms/sec at five or six digits
-/// (~63-73 px) and would then steal that much from every server whose lanes read in single digits.
-/// Measuring means each stack pays for the labels it actually has.
-/// </para>
-/// <para>
-/// This half is deliberately framework-free - plain <see cref="ScottPlot.Plot"/>, no WPF - because
-/// that is what makes the defect testable. ScottPlot renders headlessly, so CI (and a throwaway
-/// console harness) can build two lanes with mismatched Y magnitudes, run this, and compare data
-/// rectangles with no window, no dispatcher and no desktop. The WPF entry point lives in
-/// <c>LaneAxisAligner.Wpf.cs</c> and does nothing but pick the measuring height.
+/// This half takes plain <see cref="ScottPlot.Plot"/>s with no WPF so a test can compare data rectangles headlessly.
+/// <c>LaneAxisAligner.Wpf.cs</c> only picks the measuring height.
 /// </para>
 /// </remarks>
 internal static partial class LaneAxisAligner
 {
     /// <summary>
-    /// Width of the throwaway measuring render. The left gutter is a function of the Y tick LABELS, and
-    /// those do not depend on how wide the plot is - measured identical from 200 px to 3840 px across
-    /// every magnitude from 0.4 to 5,000,000 (pinned by <c>LaneAxisAlignerTests</c>). So this is chosen
-    /// to be cheap, not representative.
+    /// Width of the throwaway measuring render. The left gutter depends on the Y tick labels, not the plot width (identical
+    /// from 200 px to 3840 px, pinned by <c>LaneAxisAlignerTests</c>), so this is chosen to be cheap.
     /// </summary>
     internal const int MeasureWidth = 400;
 
     /// <summary>
-    /// Height used when the caller cannot supply the lanes' real one (control not laid out yet). Height
-    /// DOES matter - a taller plot gets denser Y ticks, which can add a decimal place and one digit of
-    /// width - so this errs on the generous side: over-measuring costs at most one digit of gutter,
-    /// under-measuring lets the tallest lane out-grow the floor and misalign again.
+    /// Height used when the lanes' real one is unknown (not laid out yet). A taller plot gets denser Y ticks, which can add a
+    /// digit of width, so it errs generous: over-measuring costs at most one digit, under-measuring misaligns.
     /// </summary>
     internal const int FallbackMeasureHeight = 600;
 
@@ -72,15 +50,13 @@ internal static partial class LaneAxisAligner
     private const int MaxMeasureHeight = 4000;
 
     /// <summary>
-    /// Core, framework-free form: measures every lane's natural left gutter and floors them all at the
-    /// widest one. Takes plain <see cref="ScottPlot.Plot"/> objects and renders in memory, so it is
-    /// exercisable headlessly with no window, no dispatcher and no WPF.
+    /// Measures every lane's natural left gutter and floors them all at the widest one. Takes plain
+    /// <see cref="ScottPlot.Plot"/> objects and renders in memory.
     /// </summary>
     /// <param name="lanes">The stacked lanes, already carrying their final data and axis limits.</param>
     /// <param name="measureHeight">
-    /// The height the lanes will really render at. Any value at or above the real height yields exact
-    /// alignment (the gutter is non-decreasing in height, so measuring taller can only over-reserve);
-    /// measuring SHORTER is the direction that can misalign.
+    /// The height the lanes will really render at. The gutter is non-decreasing in height, so a taller value only
+    /// over-reserves and a shorter one can misalign.
     /// </param>
     /// <returns>The shared gutter width in pixels, or 0 if nothing was aligned.</returns>
     internal static float AlignLeftGutters(IReadOnlyList<ScottPlot.Plot> lanes, float measureHeight)

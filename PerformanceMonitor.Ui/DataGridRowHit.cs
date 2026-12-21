@@ -15,9 +15,8 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// Whether a mouse event landed on a grid row (#7210). WPF raises <c>MouseDoubleClick</c> on the grid for a double-click
-/// anywhere inside it: a column header (to auto-size or sort twice), the scrollbar track, the empty area under the rows.
-/// A drill handler that reads <c>SelectedItem</c> would open the selected row's window for those. Walks up from the click target to a <see cref="DataGridRow"/>;
-/// shared by Lite and the Viewer.
+/// anywhere in it (a column header, the scrollbar track, the empty area), and a drill handler that reads <c>SelectedItem</c>
+/// would open the selected row for those. Walks up from the click target to a <see cref="DataGridRow"/>. Shared by Lite and the Viewer.
 /// </summary>
 internal static class DataGridRowHit
 {

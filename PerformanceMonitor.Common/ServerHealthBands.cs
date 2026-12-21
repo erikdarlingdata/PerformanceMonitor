@@ -2915,7 +2915,8 @@ namespace PerformanceMonitor.Common
         ///
         /// <para><b>Disjoint from both regressions.</b> <see cref="RegressedFromProductive"/> and
         /// <see cref="ProducedThenStopped"/> need a productive run inside the window and this needs none, so a
-        /// collector that stored rows and then lost its extension keeps its band. The one exception is <c>pg_cpu_utilization</c> (#11926): Performance Insights off is the operator's setting,
+        /// collector that stored rows and then lost its extension keeps its band. The exception is a Performance Insights collector (#11926, #12431,
+        /// <see cref="IsPerformanceInsightsCollector"/>): Performance Insights off is the operator's setting,
         /// so once its last success is past the STALE cutoff the stored rows no longer keep the band. A success after the skips is
         /// the newest non-skip run, so it counts as a success.</para>
         /// </summary>
@@ -2925,11 +2926,11 @@ namespace PerformanceMonitor.Common
         /// <param name="lastRunTimeUtc">The newest run of any status (<c>last_run_time</c>).</param>
         /// <param name="lastNonSkipTimeUtc">The newest run that was not a named skip (<c>last_non_skip_time</c>).</param>
         /// <param name="lastProductiveTimeUtc">The newest run that stored rows (<c>last_productive_time</c>).</param>
-        /// <param name="collectorName">The collector the window belongs to. Only <c>pg_cpu_utilization</c>
-        /// reads it (#11926).</param>
+        /// <param name="collectorName">The collector the window belongs to. Only a Performance Insights collector
+        /// reads it (#11926, #12431).</param>
         /// <param name="hoursSinceLastSuccess">The caller's elapsed hours since the newest success, read only for
-        /// <c>pg_cpu_utilization</c>.</param>
-        /// <param name="frequencyMinutes">The collector's cadence, read only for <c>pg_cpu_utilization</c>.</param>
+        /// a Performance Insights collector.</param>
+        /// <param name="frequencyMinutes">The collector's cadence, read only for a Performance Insights collector.</param>
         public static bool EmptySuccessesBeforeExtensionMissing(
             long totalRuns,
             long successCount,
@@ -2951,11 +2952,11 @@ namespace PerformanceMonitor.Common
                 return false;
             }
 
-            /* #11926. The one collector whose setting the skip message names: Performance Insights off is an operator's
+            /* #11926, #12431. The collectors whose setting the skip message names: Performance Insights off is an operator's
                choice, so a window of successes (stored rows or not) then only EXTENSION_MISSING is the setup state once the
                last success is stale. Within the stale threshold the ordinary ladder keeps its WARNING regression floor.
                Every other collector keeps #9101: a lost extension after stored rows is a regression that stays loud. */
-            var productiveAllowed = string.Equals(collectorName, PgCpuUtilizationCollectorName, StringComparison.Ordinal)
+            var productiveAllowed = IsPerformanceInsightsCollector(collectorName)
                 && hoursSinceLastSuccess > StaleThresholdHours(frequencyMinutes);
             if (lastProductiveTimeUtc is not null && !productiveAllowed)
             {
@@ -2966,10 +2967,10 @@ namespace PerformanceMonitor.Common
             return lastRunTimeUtc.Value > lastNonSkipTimeUtc.Value;
         }
 
-        /// <summary>The collector #11926 reads as a setup state when its last success is stale: Performance Insights off.</summary>
+        /// <summary>The first collector #11926 reads as a setup state when its last success is stale: Performance Insights off.</summary>
         public const string PgCpuUtilizationCollectorName = "pg_cpu_utilization";
 
-        /// <summary>The second collector whose <c>EXTENSION_MISSING</c> run means Performance Insights is off (#12407).</summary>
+        /// <summary>The second collector whose <c>EXTENSION_MISSING</c> run means Performance Insights is off (#12407, #12431).</summary>
         public const string PgWaitInsightsCollectorName = "pg_wait_insights";
 
         /// <summary>True for the collectors that record <c>EXTENSION_MISSING</c> when Performance Insights is off (#12407).</summary>

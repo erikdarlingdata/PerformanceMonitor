@@ -11,41 +11,18 @@ using System;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The FinOps provisioning verdict for one server — over-provisioned, right-sized, under-provisioned, or not applicable (a logical server's master) —
-/// as a single shared predicate both apps call.
-///
-/// <para><b>Why this is shared rather than inlined.</b> The rule this replaces was copy-pasted four times
-/// (Darling's point-in-time and trend reads, Lite's two), and every copy carried the same defect: it tested
-/// <c>total_server_memory_mb / target_server_memory_mb &gt; 0.95</c>. Those are the perfmon Total and Target
-/// Server Memory counters, and they converge at 1.0 the moment an instance is warmed — Target is what SQL
-/// Server wants and Total is what it holds. Measured across a 42-server production fleet, that ratio ran
-/// median <b>1.0000</b> (min 0.9997, max 1.0002), so the rule reported <b>UNDER_PROVISIONED for every
-/// server</b> and <c>OVER_PROVISIONED</c>, whose arm needs the same ratio below 0.5, was unreachable at any
-/// workload (#2246). One predicate, compiler-shared, is the same answer the collector gate surface reached
-/// when it collapsed two drifting layers into one.</para>
-///
-/// <para><b>Every threshold below was measured, not chosen.</b> Fleet distributions over 24 hours:</para>
-/// <list type="bullet">
-/// <item>CPU p95 per server: min 0.0, p25 6.5, median 11.0, p95 48.6, max <b>51.0</b> — so
-/// <see cref="HighCpuP95Percent"/> at 85 is comfortably clear of a healthy fleet and still reachable.</item>
-/// <item>Worker ratio per server: median 0.246, max <b>0.635</b>; zero servers over 0.8 and zero exhaustion
-/// warnings, so <see cref="HighWorkerRatio"/> at 0.8 does not false-fire here.</item>
-/// <item>Workspace-grant utilization (granted / target): median <b>0.5%</b>, p95 12.0%, max 18.8% — so
-/// <see cref="IdleGrantUtilizationPercent"/> at 50 excludes nothing real today while still refusing to call
-/// a server idle that is straining its semaphore.</item>
-/// <item>Grant waiters, grant timeouts, forced grants and <c>Memory Grants Pending</c>: <b>zero across
-/// 2,938,711 grant rows and 1,000,560 counter rows</b>, the entire retained history. This fleet has no
-/// memory pressure, which is exactly why a correct memory term must be SILENT on it.</item>
-/// </list>
-///
-/// <para><b>The honest gap.</b> Because nothing in that history ever recorded grant pressure, there is no
-/// positive control from the fleet: the measurements show the memory term stays quiet when it should, and
-/// cannot show it fires when it should. That is established by construction in the tests instead, which
-/// drive each pressure input directly.</para>
-///
-/// <para><b>Pressure outranks idleness</b> — <see cref="Evaluate"/> tests under-provisioning first. A server
-/// can be quiet on CPU while queries queue for workspace memory, and calling that one over-provisioned would
-/// recommend taking away the resource it is short of.</para>
+/// The FinOps provisioning verdict for one server (over-provisioned, right-sized, under-provisioned, or not applicable for a
+/// logical server's master) as a single predicate both apps call.
+/// <para>Shared because the earlier rule was copied four times with one defect: it tested
+/// <c>total_server_memory_mb / target_server_memory_mb &gt; 0.95</c>. Those perfmon counters converge at 1.0 once an
+/// instance is warm, so every server read UNDER_PROVISIONED and <c>OVER_PROVISIONED</c> was unreachable (#2246).</para>
+/// <para>The thresholds (<see cref="HighCpuP95Percent"/>, <see cref="HighWorkerRatio"/>,
+/// <see cref="IdleGrantUtilizationPercent"/>) were set from fleet distributions so a healthy fleet stays clear of them. That
+/// history held no grant pressure (waiters, timeouts, forced grants, Memory Grants Pending), so real data shows the memory
+/// term stays quiet when it should and cannot show it fires. The tests drive each pressure input directly.</para>
+/// <para>Pressure outranks idleness: <see cref="Evaluate"/> tests under-provisioning first. A server can be quiet on CPU
+/// while queries queue for workspace memory, and calling it over-provisioned would recommend taking away the resource it
+/// is short of.</para>
 /// </summary>
 public static class ProvisioningVerdict
 {
@@ -279,16 +256,9 @@ public static class ProvisioningVerdict
         stolenMemoryPercent is decimal stolen && stolen >= HighStolenMemoryPercent && !ServerHardwareScope.HardwareIsTheHosts(engineEdition);
 
     /// <summary>
-    /// Why <see cref="Evaluate"/> returned <see cref="UnderProvisioned"/>, in the operator's words.
-    ///
-    /// <para>Shared for the same reason the verdict is: the UI used to re-derive the cause with
-    /// <c>P95CpuPct &gt; 85 ? "CPU..." : "memory ratio is {x} (threshold: 0.95)"</c>, so once the verdict
-    /// gained grant-pressure and worker-thread reasons, every one of those would have been explained as a
-    /// memory ratio that no longer decides anything — a fabricated cause citing a threshold the code does
-    /// not check. Deriving the text beside the decision is what stops that recurring.</para>
-    ///
-    /// <para>Checked in the same order <see cref="Evaluate"/> checks them, so the reason names the condition
-    /// that actually fired first.</para>
+    /// Why <see cref="Evaluate"/> returned <see cref="UnderProvisioned"/>, in the operator's words. Derived beside the decision
+    /// so the UI cannot explain a grant-pressure or worker verdict as a memory ratio the code does not check. Checked in the
+    /// same order as <see cref="Evaluate"/>, so the reason names the condition that fired first.
     /// </summary>
     public static string UnderProvisionedReason(
         decimal p95CpuPercent,

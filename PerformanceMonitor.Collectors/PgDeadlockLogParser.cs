@@ -19,40 +19,25 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// Parses PostgreSQL deadlock reports out of the server log (#2661).
 ///
-/// <para>PostgreSQL writes a deadlock as an <c>ERROR: deadlock detected</c> line followed by a
-/// <c>DETAIL:</c> block that carries the whole graph: one wait edge per participant, then each
-/// participant's full statement text. Measured on a real 17.11 target, that is MORE than SQL Server's
-/// deadlock graph gives — it names every participant's SQL, where the SQL Server graph frequently leaves the
-/// non-victim side as a handle.</para>
+/// <para>PostgreSQL writes <c>ERROR: deadlock detected</c> followed by a <c>DETAIL:</c> block holding the whole
+/// graph: one wait edge per participant, then each participant's full statement text. Nothing needs enabling
+/// (no preload, restart or extension).</para>
 ///
-/// <para><b>Nothing to ENABLE, unlike plan capture.</b> A deadlock report needs no preload, no restart and
-/// no extension — <c>log_lock_waits</c> governs ordinary lock waits, not this — so unlike
-/// <c>auto_explain</c> this needs nothing turned on at the target and works on a managed fleet
-/// today.</para>
-///
-/// <para><b>Which is not the same as unsuppressable, and the difference is where this parser's silence
-/// comes from.</b> <c>log_error_verbosity = terse</c> drops the DETAIL field, and DETAIL is the whole
-/// graph — every wait edge and every participant's SQL. The <c>ERROR:  deadlock detected</c> line is still
-/// written, so the log LOOKS like it holds deadlocks while the block pattern, which requires the DETAIL
-/// group, matches nothing. Zero rows from a server that is deadlocking, in the shape of a server that is
-/// not. Check the verbosity parameter before believing an empty result (#3030).</para>
+/// <para><c>log_error_verbosity = terse</c> drops DETAIL, and the block pattern requires the DETAIL group. The
+/// <c>ERROR:  deadlock detected</c> line is still written, so the log looks like it holds deadlocks while this
+/// parser matches nothing. Check the verbosity before believing an empty result (#3030).</para>
 /// </summary>
 public static class PgDeadlockLogParser
 {
-    /// <param name="GraphText">The DETAIL block as PostgreSQL wrote it, its tab indenting stripped and each
-    /// participant's query normalized (#4005): every literal is <c>?</c>, and a query that cannot be read to its
-    /// end is withheld (<see cref="PgLogTextRedactor.RedactDetail"/>, the same reading #3944 gave the DETAIL of a
-    /// stored log event). The wait-for lines are prose and are kept as written, because the parsed fields are an
-    /// interpretation and the block is the evidence: a shape this parser does not recognise today is still
-    /// readable by a person.</param>
-    /// <param name="VictimStatement">The victim's query as <paramref name="GraphText"/> holds it, so normalized
-    /// or withheld the same way.</param>
-    /// <param name="DeadlockHash">Identity across repeated log reads, needed on both transports but for
-    /// different reasons. The <c>pg_read_file</c> route re-reads a bounded TAIL every cycle, so the same
-    /// deadlock arrives on every cycle it stays inside the window. The RDS route is consume-once and does
-    /// NOT re-offer it cycle to cycle — its repeats come from a restart discarding the in-process resume
-    /// marker, or from #3008 leaving that marker in place after a write that did not land. Either way the
-    /// report must not be stored twice. See <see cref="IdentityOf"/> for what it is computed over.</param>
+    /// <param name="GraphText">The DETAIL block as PostgreSQL wrote it, tab indenting stripped, each participant's
+    /// query normalized (#4005): every literal is <c>?</c>, and a query that cannot be read to its end is withheld
+    /// (<see cref="PgLogTextRedactor.RedactDetail"/>, as #3944 does for stored log events). The wait-for lines stay
+    /// as written, because the parsed fields are an interpretation and the block is the evidence.</param>
+    /// <param name="VictimStatement">The victim's query as <paramref name="GraphText"/> holds it, normalized or
+    /// withheld the same way.</param>
+    /// <param name="DeadlockHash">Identity across repeated log reads. The <c>pg_read_file</c> route re-reads a
+    /// bounded tail every cycle, and the RDS route repeats after a restart discards the resume marker or after #3008
+    /// leaves it in place following a write that did not land. See <see cref="IdentityOf"/>.</param>
     public readonly record struct ParsedDeadlock(
         DateTime OccurredAtUtc,
         int VictimPid,
@@ -202,82 +187,49 @@ public static class PgDeadlockLogParser
     /// <summary>
     /// Every deadlock in a raw slab of server log.
     ///
-    /// <para>A block that will not parse is skipped rather than reported, matching
-    /// <see cref="PgPlanLogParser"/>: both transports read a bounded window, so a report cut in half at the
-    /// edge is an ordinary consequence of not reading the whole file rather than a fault worth surfacing
-    /// every cycle.</para>
+    /// <para>A block that will not parse is skipped, matching <see cref="PgPlanLogParser"/>. Both transports read a
+    /// bounded window, so a report cut at the edge is ordinary.</para>
     ///
-    /// <para><b>Whether that skip is ever recovered depends on the transport, and on the managed one it is
-    /// not (#3009).</b> <see cref="PgDeadlocksCollector"/>'s <c>pg_read_file</c> route re-reads a
-    /// byte-window tail every cycle that overlaps the previous one <b>while the log grows by less than
-    /// that tail between cycles</b>, and a report cut at one read's edge arrives whole in the next only
-    /// inside that condition. The tail is 4 MB and the cadence is five minutes, so the condition is a
-    /// write rate under roughly 14 KB/s. Above it consecutive reads stop touching and the bytes between
-    /// them are read by nobody — reports lost entire rather than cut, which is a different outcome from
-    /// the one this paragraph is about and is not recovered by anything. Neither collector measures the
-    /// write rate, so neither can distinguish a quiet server from a truncated view of a loud one. The RDS log-API route is CONSUME-ONCE: <c>RdsLogSource</c>
-    /// holds a resume marker per (instance, file) and <c>DownloadDBLogFilePortion</c> starts the next call
-    /// where the last one stopped, so there is no overlap and no next pass, and a report straddling a
-    /// chunk boundary is not completed for the life of that marker. The paragraph above is not a recovery
-    /// guarantee — it says truncation is expected on both transports, not that it clears itself on
-    /// both.</para>
+    /// <para>Recovery depends on the transport (#3009). <see cref="PgDeadlocksCollector"/>'s <c>pg_read_file</c>
+    /// route re-reads a 4 MB tail every five minutes, so a cut report arrives whole next cycle only while the log
+    /// grows under roughly 14 KB/s. Above that, bytes between reads are lost entirely. Neither collector measures
+    /// the write rate. The RDS log-API route is consume-once: <c>RdsLogSource</c> holds a resume marker per
+    /// (instance, file), so a report straddling a chunk boundary is never completed.</para>
     ///
-    /// <para><b>Two shapes on that route, and the second is the dangerous one.</b> A chunk ending before
-    /// <c>DETAIL:</c> matches nothing, because the pattern requires that group, and the report is lost
-    /// whole. A chunk ending mid-DETAIL still MATCHES — <c>(?:\t[^\n]*\n)*</c> takes however many
-    /// continuation lines arrived, including none — so <see cref="FromReport"/> finds a wait edge and
-    /// stores a row carrying only the participants, resources and statements that were inside the chunk.
-    /// That row is indistinguishable from a genuinely smaller deadlock, which is worse than the absence.
-    /// It cannot be checked against its own graph either: <c>ParticipantCount</c> is derived from the same
-    /// edges <c>GraphText</c> holds, so those two agree by construction. What a fragment does leave is an
-    /// edge list that is not a CYCLE — a whole report carries one edge per participant, so a participant
-    /// count EXCEEDING the edge count is a shape the server never writes.</para>
+    /// <para>On the RDS route a chunk ending before <c>DETAIL:</c> matches nothing. A chunk ending mid-DETAIL still
+    /// matches, because <c>(?:\t[^\n]*\n)*</c> accepts any number of continuation lines, so <see cref="FromReport"/>
+    /// stores a row with only the participants inside the chunk, indistinguishable from a smaller deadlock.
+    /// <c>ParticipantCount</c> derives from the same edges as <c>GraphText</c>, so only a participant count
+    /// exceeding the edge count betrays a fragment (a whole report has one edge per participant).</para>
     ///
-    /// <para><b>What the readers do about it now (#4735 item 4).</b> This method still stores whatever parses. The
-    /// two transports keep a report that the end of a read cut from reaching it: <see cref="UnfinishedTailStart"/>
-    /// finds it, <c>RdsDeadlockIngestor</c> holds it until the next chunk, and <see cref="PgDeadlocksCollector"/>'s
-    /// <c>pg_read_file</c> route skips it (<see cref="IsUnfinished"/>) because the next read covers those lines again.</para>
+    /// <para>This method stores whatever parses. The readers withhold a report the end of a read cut:
+    /// <see cref="UnfinishedTailStart"/> finds it, <c>RdsDeadlockIngestor</c> holds it for the next chunk, and
+    /// <see cref="PgDeadlocksCollector"/>'s <c>pg_read_file</c> route skips it (<see cref="IsUnfinished"/>)
+    /// because the next read covers those lines (#4735 item 4).</para>
     ///
-    /// <para>The one exception is a log stamped in a non-UTC zone, which throws
-    /// <see cref="PgLogTimezoneUnsupportedException"/> instead: see <see cref="FromReport"/>.</para>
-    ///
-    /// <para><b>That throw abandons the WHOLE read, siblings included.</b> One log has one
-    /// <c>log_timezone</c> at any instant, so a window holding both a non-UTC and a UTC stamp only
-    /// happens while a change to that setting straddles the read. Storing the UTC half and refusing the
-    /// rest would leave a partial history from a target we have just declared unreadable, with nothing in
-    /// the data marking what is missing — the reader could not then tell a quiet server from a
-    /// half-collected one. A whole-read refusal says one thing, and the runner's row says it.</para>
-    ///
-    /// <para><b>What that refusal costs is the same on both transports, and it is #3008 that made it so
-    /// rather than anything here.</b> <see cref="PgDeadlocksCollector"/> re-reads an overlapping
-    /// byte-window tail every cycle, so a straddled window there loses nothing permanently — the same
-    /// text arrives again next cycle, and once the non-UTC lines age out of the window the readable
-    /// siblings store. On the RDS log-API route the throw leaves the ingestor WITHOUT its resume marker
-    /// being committed, because that commit sits after the write rather than inside the fetch, so the
-    /// next cycle asks for the same window and the readable siblings survive there too.</para>
-    ///
-    /// <para><b>Which is why the truncation above is a different problem, and not one the
-    /// marker-ordering fix closed.</b> A refusal FAILS, so the marker is withheld and the bytes come
-    /// back. A truncated block parses, stores and commits, so the marker advances past the fragment on
-    /// the strength of a cycle that succeeded by every signal the ingestor has. Do not read #3008 as
-    /// covering both.</para>
+    /// <para>A log stamped in a non-UTC zone throws <see cref="PgLogTimezoneUnsupportedException"/> (see
+    /// <see cref="FromReport"/>), abandoning the whole read, siblings included. A window mixing zones only occurs
+    /// while a <c>log_timezone</c> change straddles the read, and storing the UTC half would leave a partial
+    /// history with nothing marking what is missing. The refusal loses nothing permanently on either transport
+    /// (#3008): the overlapping tail returns the text, and on RDS the resume marker is committed after the write,
+    /// so the same window is requested again. A truncated block parses and commits, so the marker advances past
+    /// the fragment. #3008 does not cover that.</para>
     /// </summary>
     public static List<ParsedDeadlock> Extract(string? logBody) => Extract(logBody, logTimezoneIsUtc: false, out _);
 
     /// <summary>
-    /// The managed-route twin (#4046 part 1b): when the target's own <c>log_timezone</c> renders UTC
-    /// (<see cref="IsUtcLogTimezoneSetting"/>), a candidate block in another zone is not the server's own —
-    /// planted the same way a self-hosted target's is (#4046) — and is skipped and counted in
-    /// <paramref name="foreignZoneLines"/> instead of throwing the slab's whole read out. False (the
-    /// convenience overload above) keeps today's refusal, for a caller that could not read the setting.
+    /// The managed-route overload (#4046 part 1b). When the target's <c>log_timezone</c> renders UTC
+    /// (<see cref="IsUtcLogTimezoneSetting"/>), a block in another zone is not the server's own, so it is skipped
+    /// and counted in <paramref name="foreignZoneLines"/> instead of refusing the read. False refuses, for a caller
+    /// that could not read the setting.
     /// </summary>
     public static List<ParsedDeadlock> Extract(string? logBody, bool logTimezoneIsUtc, out int foreignZoneLines) =>
         Extract(logBody, logTimezoneIsUtc, zones: null, out foreignZoneLines);
 
     /// <summary>
-    /// <see cref="Extract(string?, bool, out int)"/> for a target whose <c>log_timezone</c> is a named local zone that
-    /// the server has proved the lines of (#6866, <see cref="PgLogNamedZone"/>): a block's lines are kept only where
-    /// <paramref name="zones"/> holds their stamp and zone, with the instant the server proved. Null is the overload above.
+    /// <see cref="Extract(string?, bool, out int)"/> for a <c>log_timezone</c> that is a named local zone the
+    /// server proved the lines of (#6866, <see cref="PgLogNamedZone"/>): a line is kept only where
+    /// <paramref name="zones"/> holds its stamp and zone. Null is the overload above.
     /// </summary>
     public static List<ParsedDeadlock> Extract(
         string? logBody, bool logTimezoneIsUtc, PgLogZoneMap? zones, out int foreignZoneLines)
@@ -305,13 +257,10 @@ public static class PgDeadlockLogParser
     }
 
     /// <summary>
-    /// Whether one candidate (the text a match of the block pattern gave, as
-    /// <see cref="PgDeadlocksCollector"/>'s query returns it) stops before the line that follows its DETAIL block
-    /// (#4735 item 4). <c>DeadLockReport</c> writes a HINT there, and that line is what proves the DETAIL arrived
-    /// whole, so a candidate without it was cut where the read ended. A candidate that has any prefixed line after
-    /// its DETAIL is not unfinished, whether or not that line is a HINT: other log lines follow it, and no HINT will
-    /// come for it. The caller decides whether the read really ended there: only the newest candidate of a read can
-    /// have.
+    /// Whether one candidate (a block-pattern match, as <see cref="PgDeadlocksCollector"/>'s query returns it)
+    /// stops before the line after its DETAIL block (#4735 item 4). <c>DeadLockReport</c> writes a HINT there, which
+    /// proves the DETAIL arrived whole. Any prefixed line after the DETAIL also means it is not unfinished. The
+    /// caller decides whether the read ended there: only a read's newest candidate can have.
     /// </summary>
     public static bool IsUnfinished(string? candidate)
     {
@@ -326,12 +275,10 @@ public static class PgDeadlockLogParser
     }
 
     /// <summary>
-    /// Where the unfinished report at the very end of a slab of log text begins, or -1 when the text does not end
-    /// inside a report (#4735 item 4). The last report header in the text is unfinished when nothing after it is a
-    /// whole line other than its own DETAIL block: the text ends before its DETAIL arrives (the header alone, or a
-    /// DETAIL line cut short), or after the DETAIL block and before the line that follows it (the HINT). A
-    /// report that other lines follow is not unfinished, and neither is anything earlier in the text. Read by
-    /// <c>RdsDeadlockIngestor</c>, which holds the text from this index until the next chunk.
+    /// Where the unfinished report at the end of a slab of log text begins, or -1 (#4735 item 4). The last report
+    /// header is unfinished when nothing after it is a whole line other than its own DETAIL block (the text ends
+    /// before the DETAIL arrives, or before the HINT). Read by <c>RdsDeadlockIngestor</c>, which holds the text
+    /// from this index until the next chunk.
     /// </summary>
     public static int UnfinishedTailStart(string? logBody)
     {
@@ -369,39 +316,34 @@ public static class PgDeadlockLogParser
     }
 
     /// <summary>
-    /// One report, from the log text of a candidate block: its <c>ERROR:  deadlock detected</c> line, the
-    /// DETAIL block, and the line after it when there is one. Null when the text holds no deadlock report or
-    /// the report carries no wait edge, which is the one thing that makes it a deadlock report rather than some
-    /// other DETAIL.
+    /// One report, from the log text of a candidate block: its <c>ERROR:  deadlock detected</c> line, the DETAIL
+    /// block, and the line after it. Null when the text holds no deadlock report or no wait edge.
     ///
-    /// <para><b>Read by <see cref="PgLogEntryAssembler"/></b> (#4005), the reader every other log family shares,
-    /// and not by a pattern of its own. That is what makes the line's label its own rather than a phrase inside
-    /// a statement, the DETAIL the same backend's, each continuation line lose exactly the tab PostgreSQL added
-    /// (a query's own tabs stay, so lexing it reads the tokens PostgreSQL ran), and a HINT after the DETAIL the
-    /// proof it is whole (<see cref="PgLogEntry.DetailComplete"/>).</para>
+    /// <para>Read through <see cref="PgLogEntryAssembler"/> (#4005), shared by every log family, so the label is
+    /// the line's own, the DETAIL is the same backend's, continuation lines lose only the tab PostgreSQL added, and
+    /// a HINT after the DETAIL proves it whole (<see cref="PgLogEntry.DetailComplete"/>).</para>
     /// </summary>
     /// <exception cref="PgLogTimezoneUnsupportedException">The prefix zone is not a zero-offset one, so the
-    /// timestamp beside it is local rather than UTC and the report cannot be stored (#2993). Thrown by the
-    /// assembler, whose zone check is this parser's own <see cref="IsZeroOffsetLogZone"/>.</exception>
+    /// timestamp is local rather than UTC and the report cannot be stored (#2993). Thrown by the assembler, whose
+    /// zone check is <see cref="IsZeroOffsetLogZone"/>.</exception>
     public static ParsedDeadlock? FromReport(string? reportText) => FromReport(reportText, logTimezoneIsUtc: false, out _);
 
     /// <summary>
-    /// <see cref="FromReport(string?)"/> for a caller that read the target's own <c>log_timezone</c> in the statement
-    /// that returned <paramref name="reportText"/> (#4046). When that setting renders UTC
-    /// (<see cref="IsUtcLogTimezoneSetting"/>), a line in another zone is not the server's own: the assembler skips it
-    /// and counts it in <paramref name="foreignZoneLines"/> instead of refusing, so a report planted in another zone
-    /// yields null and one planted line no longer refuses every read of the target. Otherwise this is exactly
-    /// <see cref="FromReport(string?)"/>, refusal included.
+    /// <see cref="FromReport(string?)"/> for a caller that read the target's <c>log_timezone</c> in the statement
+    /// that returned <paramref name="reportText"/> (#4046). When it renders UTC
+    /// (<see cref="IsUtcLogTimezoneSetting"/>), a line in another zone is skipped and counted in
+    /// <paramref name="foreignZoneLines"/> instead of refusing, so one planted line cannot refuse every read.
+    /// Otherwise identical to <see cref="FromReport(string?)"/>.
     /// </summary>
-    /// <exception cref="PgLogTimezoneUnsupportedException">Only when <paramref name="logTimezoneIsUtc"/> is false: see
-    /// <see cref="FromReport(string?)"/>.</exception>
+    /// <exception cref="PgLogTimezoneUnsupportedException">Only when <paramref name="logTimezoneIsUtc"/> is false:
+    /// see <see cref="FromReport(string?)"/>.</exception>
     public static ParsedDeadlock? FromReport(string? reportText, bool logTimezoneIsUtc, out int foreignZoneLines) =>
         FromReport(reportText, logTimezoneIsUtc, zones: null, out foreignZoneLines);
 
     /// <summary>
-    /// <see cref="FromReport(string?, bool, out int)"/> for a named local zone the server has proved (#6866): see
+    /// <see cref="FromReport(string?, bool, out int)"/> for a named local zone the server proved (#6866), see
     /// <see cref="PgLogEntryAssembler.Assemble(string?, bool, string?, PgLogZoneMap?, out int)"/>. Null
-    /// <paramref name="zones"/> is the overload above, refusal included.
+    /// <paramref name="zones"/> is the overload above.
     /// </summary>
     public static ParsedDeadlock? FromReport(
         string? reportText, bool logTimezoneIsUtc, PgLogZoneMap? zones, out int foreignZoneLines)
@@ -460,26 +402,20 @@ public static class PgDeadlockLogParser
         message == ReportMessage || message == VerboseStatePrefix + ReportMessage;
 
     /// <summary>
-    /// #4058: true when <paramref name="e"/> — already matched as an ERROR "deadlock detected" row with a
-    /// DETAIL — was not actually written by PostgreSQL's own <c>DeadLockReport</c>. Either
-    /// <see cref="PgLogEntryProvenance.RaisedByPlpgsql"/> (a PL/pgSQL <c>RAISE</c> fired this ERROR itself) or
-    /// <see cref="PgLogEntryProvenance.ReportedByOther"/> against <c>"DeadLockReport"</c> (verbose
-    /// <c>Location</c> names a different C function) is true. Both callers below return null for such an
-    /// entry rather than storing it, so no caller of this parser can end up with a forged deadlock row.
+    /// #4058: true when <paramref name="e"/>, already matched as an ERROR "deadlock detected" row with a DETAIL,
+    /// was not written by PostgreSQL's <c>DeadLockReport</c>: a PL/pgSQL <c>RAISE</c>
+    /// (<see cref="PgLogEntryProvenance.RaisedByPlpgsql"/>) or a verbose <c>Location</c> naming another C function
+    /// (<see cref="PgLogEntryProvenance.ReportedByOther"/>). Both callers return null for such an entry, so a
+    /// forged deadlock row cannot be stored.
     /// </summary>
     public static bool IsRaiseShaped(PgLogEntry e) =>
         PgLogEntryProvenance.RaisedByPlpgsql(e) || PgLogEntryProvenance.ReportedByOther(e, "DeadLockReport");
 
     /// <summary>
-    /// One report, built directly from an already-assembled <see cref="PgLogEntry"/> (#4053 part b1) — the
-    /// csvlog route's entry point, used in place of <see cref="FromReport(string?, bool, out int)"/> because
-    /// <see cref="PgServerLogCsvParser"/> hands <see cref="PgDeadlocksCollector"/> already-typed entries rather
-    /// than raw text for the assembler to re-derive a prefix from. Applies the same check
-    /// <see cref="FromReport(string?, bool, out int)"/> applies inside its assembler loop — severity ERROR, the
-    /// message the deadlock marker with its severity prefix already stripped by the entry's own field split,
-    /// and a non-empty DETAIL — so an entry that is not a deadlock report (an ordinary ERROR row the csvlog
-    /// tail also carries) is null here exactly as it is null there. Null does not mean a bad shape: most
-    /// entries the csvlog tail yields are not deadlocks at all.
+    /// One report, built from an already-assembled <see cref="PgLogEntry"/> (#4053 part b1), the csvlog route's
+    /// entry point. Applies the check <see cref="FromReport(string?, bool, out int)"/> applies in its assembler
+    /// loop: severity ERROR, message "deadlock detected", non-empty DETAIL. Null is the normal answer, since most
+    /// csvlog entries are not deadlocks.
     /// </summary>
     public static ParsedDeadlock? FromEntry(PgLogEntry entry)
     {
@@ -544,25 +480,17 @@ public static class PgDeadlockLogParser
     }
 
     /// <summary>
-    /// Whether a log-prefix zone token means an offset of exactly zero, so the naive timestamp printed
-    /// beside it is already UTC and needs no conversion.
+    /// Whether a log-prefix zone token means an offset of exactly zero, so the timestamp beside it is already UTC.
     ///
-    /// <para><b>Detection, never conversion.</b> An abbreviation cannot be converted from — <c>CST</c> is
-    /// US Central, China Standard and Cuba Standard — and that is the good reason the captured zone was
-    /// never wired up. But "is this offset zero" is a far weaker question than "which zone is this", and
-    /// the token answers it exactly: three abbreviations are zero by definition, a numeric offset says so
-    /// arithmetically, and everything else either has an offset or is ambiguous about having one, which for
-    /// this purpose is the same answer.</para>
+    /// <para>Detection, not conversion. An abbreviation cannot be converted from (<c>CST</c> is US Central, China
+    /// Standard and Cuba Standard), but the token answers "is this offset zero" exactly: three abbreviations are
+    /// zero by definition, a numeric offset says so arithmetically, and anything else is treated as nonzero.</para>
     ///
-    /// <para><b>Per LINE rather than per server, which is why <c>log_timezone</c> is not read from the
-    /// target.</b> <c>current_setting('log_timezone')</c> describes the collector's connection now; this
-    /// token was written by the server into the line being parsed, under whatever the setting was then, so
-    /// it is the better witness of the two for the row it is attached to. On <c>Europe/London</c> they
-    /// disagree for half the year — winter lines are stamped <c>GMT</c> and really are UTC, and a GUC read
-    /// would refuse them — and on the managed transport there is no connection to ask at all, because that
-    /// route receives log TEXT and runs no SQL. The setting is read on the <c>pg_read_file</c> route since #4046,
-    /// but only to decide what a line this check rejects MEANS (<see cref="IsUtcLogTimezoneSetting"/>), never
-    /// which lines are accepted.</para>
+    /// <para>Per line rather than per server, so <c>log_timezone</c> is not read from the target. The token was
+    /// written under the setting in force then. <c>Europe/London</c> stamps <c>GMT</c> in winter (genuinely UTC)
+    /// and a GUC read would refuse those lines. The managed transport receives log text and has no connection to
+    /// ask. The setting is read on the <c>pg_read_file</c> route only to decide what a rejected line means
+    /// (<see cref="IsUtcLogTimezoneSetting"/>, #4046), never which lines are accepted.</para>
     /// </summary>
     public static bool IsZeroOffsetLogZone(string? zone)
     {
@@ -593,24 +521,20 @@ public static class PgDeadlockLogParser
     }
 
     /// <summary>
-    /// Whether a target's <c>log_timezone</c> setting, as <c>current_setting('log_timezone')</c> returns it, stamps
-    /// EVERY line at a zero offset, all year (#4046). Then a line in another zone cannot be the server's own, and the
+    /// Whether a target's <c>log_timezone</c> setting (from <c>current_setting('log_timezone')</c>) stamps every
+    /// line at a zero offset all year (#4046). A line in another zone then cannot be the server's own, and the
     /// readers skip and count it instead of refusing the target.
     ///
-    /// <para><b>Why it matters.</b> PostgreSQL renders <c>%u</c> and <c>%d</c> into <c>log_line_prefix</c> from the
-    /// startup packet, before authentication and unescaped, so any client that reaches the port can put a newline
-    /// in a role name and write a whole line, stamp and zone included, with one failed login. Before this, one such
-    /// line in another zone refused every read of the target while it stayed in the tail.</para>
+    /// <para>PostgreSQL renders <c>%u</c> and <c>%d</c> into <c>log_line_prefix</c> unescaped from the startup
+    /// packet, so one failed login with a newline in the role name writes a whole line, stamp and zone included.</para>
     ///
-    /// <para><b>An allowlist of the zero-offset zones by name, never "the offset now".</b> <c>Europe/London</c> is at
-    /// zero all winter and writes genuine <c>BST</c> lines all summer; reading its current offset would skip real
-    /// lines as planted. Every name here renders <c>UTC</c> or <c>GMT</c> (<c>UCT</c> under old tz data), each of
-    /// which <see cref="IsZeroOffsetLogZone"/> accepts, so a genuine line is never the one skipped. Anything else,
-    /// a POSIX spec like <c>UTC0</c> included, is not UTC here and keeps the refusal, which is the misconfiguration
-    /// that refusal exists for. Compared ignoring case, since PostgreSQL resolves zone names that way.</para>
+    /// <para>An allowlist of zero-offset zone names, never "the offset now": <c>Europe/London</c> is zero all winter
+    /// and writes genuine <c>BST</c> lines all summer. Every name here renders <c>UTC</c> or <c>GMT</c> (<c>UCT</c>
+    /// under old tz data), which <see cref="IsZeroOffsetLogZone"/> accepts. A POSIX spec like <c>UTC0</c> is not
+    /// UTC here and keeps the refusal. Compared ignoring case, as PostgreSQL resolves zone names.</para>
     ///
-    /// <para><b>A majority rule was rejected</b> (refuse when most lines disagree): a client can flood failed
-    /// logins to outnumber the genuine lines on a quiet server.</para>
+    /// <para>A majority rule is not used: a client can flood failed logins to outnumber genuine lines on a quiet
+    /// server.</para>
     /// </summary>
     public static bool IsUtcLogTimezoneSetting(string? setting) =>
         !string.IsNullOrWhiteSpace(setting) && s_utcLogTimezoneSettings.Contains(setting.Trim());
@@ -622,9 +546,8 @@ public static class PgDeadlockLogParser
     };
 
     /// <summary>
-    /// Each participant's statement, keyed by pid. A statement runs from its <c>Process N:</c> header to the
-    /// next header or the end of the block, because arbitrary user SQL contains newlines and taking one line
-    /// would truncate every multi-line statement to its first.
+    /// Each participant's statement, keyed by pid. A statement runs from its <c>Process N:</c> header to the next
+    /// header or the end of the block, because user SQL contains newlines.
     /// </summary>
     public static Dictionary<int, string> ParseStatements(string graph)
     {
@@ -658,23 +581,15 @@ public static class PgDeadlockLogParser
     }
 
     /// <summary>
-    /// Identity for a report (#4005): <see cref="HashOf"/> over its timestamp and its NORMALIZED graph, which is
-    /// what a reader of the stored row sees. The same report reaches this more than once on either transport
-    /// and must be stored once, though not for the same reason: the <c>pg_read_file</c> route re-reads a
-    /// bounded TAIL on a schedule, so a report inside the window arrives every cycle, while the consume-once
-    /// RDS route re-offers only a window whose write did not land (#3008) or whose in-process marker a restart
-    /// discarded. See the <c>DeadlockHash</c> parameter above.
+    /// Identity for a report (#4005): <see cref="HashOf"/> over its timestamp and its normalized graph. The same
+    /// report arrives more than once on either transport (see the <c>DeadlockHash</c> parameter) and is stored once.
     ///
-    /// <para><b>Over the normalized graph, never the raw one.</b> An unkeyed hash of text holding a literal is
-    /// a test for that literal (#4004): a reader who sees the normalized graph can rebuild everything else the
-    /// hash covered, enumerate the values a <c>?</c> could have been, and check each offline. Over what the
-    /// reader already sees, the hash tells them nothing more.</para>
+    /// <para>Over the normalized graph, never the raw one: an unkeyed hash of text holding a literal is a test for
+    /// that literal (#4004).</para>
     ///
-    /// <para><b>With the timestamp</b>, because normalizing makes two different deadlocks read alike when only
-    /// their literals differ, the same pids included under a connection pool. Two sightings of one report
-    /// carry the same timestamp, written once on its log line. It also keeps this hash from ever equalling
-    /// <see cref="HashOf"/> over the graph alone, which is how a row stored before #4005, whose hash is over its
-    /// raw graph, is told apart in the store (<see cref="RawGraphHashSql"/>).</para>
+    /// <para>With the timestamp, because normalizing makes deadlocks that differ only in literals read alike. The
+    /// timestamp also keeps this from equalling <see cref="HashOf"/> over the graph alone, which tells a row stored
+    /// before #4005 apart (<see cref="RawGraphHashSql"/>).</para>
     /// </summary>
     public static string IdentityOf(DateTime occurredAtUtc, string graph) =>
         HashOf(occurredAtUtc.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "\n" + graph);
@@ -690,11 +605,10 @@ public static class PgDeadlockLogParser
     }
 
     /// <summary>
-    /// A SQL predicate, true for a stored row whose <c>deadlock_hash</c> is <see cref="HashOf"/> over its
-    /// <c>graph_text</c>: a row stored before #4005, when the graph was stored raw and hashed raw. That hash is
-    /// a test for the literals a read normalizes away (#4004), so a read never returns it and never finds a row
-    /// by it; <see cref="ReportIdentity"/> names such a row instead. A row stored since carries
-    /// <see cref="IdentityOf"/>, which covers the timestamp as well and so never satisfies this.
+    /// A SQL predicate, true for a row whose <c>deadlock_hash</c> is <see cref="HashOf"/> over its
+    /// <c>graph_text</c>: a row stored before #4005, when the graph was stored and hashed raw. That hash is a test
+    /// for literals a read normalizes away (#4004), so a read never returns it. <see cref="ReportIdentity"/> names
+    /// such a row instead.
     /// </summary>
     public static string RawGraphHashSql(string hashColumn, string graphColumn) =>
         $"(upper(left(encode(sha256(convert_to({graphColumn}, 'UTF8')), 'hex'), 32)) = {hashColumn})";
@@ -727,37 +641,32 @@ public static class PgDeadlockLogParser
 
     /// <summary>
     /// A deadlock report's DETAIL with each participant's query normalized (#4005), as
-    /// <see cref="PgLogTextRedactor.RedactDetail"/> reads it for a stored log event (#3944): every literal a
-    /// <c>?</c>, a query that cannot be read to its end withheld, the wait-for lines kept as written.
-    /// <paramref name="complete"/> is the entry's proof the DETAIL is whole; a stored graph carries none and is
-    /// read the fail-closed way, which a graph this build wrote reads the same under, because its withheld
-    /// queries read to their end. Null in, null out; idempotent.
+    /// <see cref="PgLogTextRedactor.RedactDetail"/> reads a stored log event (#3944). <paramref name="complete"/> is
+    /// the entry's proof the DETAIL is whole. A stored graph carries none and is read fail-closed, which a graph
+    /// this build wrote reads the same under. Null in, null out. Idempotent.
     /// </summary>
     public static string? NormalizeGraph(string? graph, bool complete = false) =>
         PgLogTextRedactor.RedactDetail(graph, complete);
 
     /// <summary>
-    /// How much of a stored statement or graph a read needs to normalize it (#4005): one character past the
-    /// longest SQL-bearing field the lexer reads at all. A longer one is withheld whole, so reading more serves
-    /// nothing, and a read that cuts first and normalizes after withholds a statement whose cut landed inside a
-    /// literal.
+    /// How much of a stored statement or graph a read needs to normalize it (#4005): one character past the longest
+    /// SQL-bearing field the lexer reads. A longer one is withheld whole, and cutting before normalizing withholds
+    /// a statement whose cut landed inside a literal.
     /// </summary>
     public const int NormalizeReadCap = PgLogTextRedactor.MaxSqlFieldLength + 1;
 
     /// <summary>
-    /// A stored victim statement normalized the way <see cref="NormalizeGraph"/> normalizes it inside the graph
-    /// (#4005): withheld when it cannot be read to its end or is too long to read. Null in, null out;
-    /// idempotent.
+    /// A stored victim statement normalized as <see cref="NormalizeGraph"/> does inside the graph (#4005): withheld
+    /// when it cannot be read to its end or is too long. Null in, null out. Idempotent.
     /// </summary>
     public static string? NormalizeStatement(string? statement) =>
         string.IsNullOrEmpty(statement) ? statement : PgLogTextRedactor.MaskQuery(statement);
 
     /// <summary>
-    /// The victim's statement as a normalized graph carries it (#4005): what the collector stores for a report it
-    /// reads live (<see cref="FromEntry"/>), and what a read shows for a row stored before then. Never the stored
-    /// statement normalized on its own: read alone, a statement cut inside a literal that holds a line shaped like
-    /// the victim's own <c>Process N:</c> head keeps words of that literal, where the graph, read the fail-closed
-    /// way, withholds the statement. Null when there is no pid, or the graph carries no statement under it.
+    /// The victim's statement as a normalized graph carries it (#4005): what the collector stores for a live report
+    /// (<see cref="FromEntry"/>) and what a read shows for an older row. Never the stored statement normalized
+    /// alone: a statement cut inside a literal holding a line shaped like <c>Process N:</c> keeps words of that
+    /// literal, where the graph, read fail-closed, withholds it. Null when there is no pid or no statement under it.
     /// </summary>
     public static string? VictimStatementOf(string? normalizedGraph, int? victimPid)
     {

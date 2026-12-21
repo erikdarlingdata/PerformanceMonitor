@@ -21,9 +21,8 @@ namespace PerformanceMonitor.Ui;
 public static class DataGridHeaderFit
 {
     /// <summary>
-    /// #8197: set by the DataGrid style in each theme, so every grid of both apps gets the fit when it loads, with no per-tab call. Before it only the
-    /// Job History, Alert History and FinOps tabs called <see cref="Apply"/>, and the Queries grids (a 100 px "Avg CPU (ms)" column, a 120 px "Avg Duration (ms)" one)
-    /// cut their headers mid-word, rows or no rows.
+    /// #8197: set by the DataGrid style in each theme, so every grid of both apps gets the fit when it loads, with no per-tab
+    /// call. Without it the Queries grids cut headers mid-word ("Avg CPU (ms)" in 100 px).
     /// </summary>
     public static readonly DependencyProperty EnabledProperty =
         DependencyProperty.RegisterAttached(

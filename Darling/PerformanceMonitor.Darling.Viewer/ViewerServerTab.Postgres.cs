@@ -1776,13 +1776,7 @@ public partial class ViewerServerTab
             ? "Write-side counters need TWO collections before a change exists between them, so a server "
               + "added in the last cycle has nothing here yet. This is not the same as a quiet server, "
               + "which would show zeroes."
-            : (row.ResetDuringWindow
-                ? PgDisplay.WriteStatsResetCaption(_server.EngineKind)
-                : PgDisplay.WriteStatsCaption(_server.EngineKind))
-              + (row.PostmasterRestartedDuringWindow
-                  /* #3955: a restart leaves the reset stamps alone, so it needs its own sentence. */
-                  ? " " + PgDisplay.WriteStatsRestartCaption(_server.EngineKind)
-                  : string.Empty);
+            : PgDisplay.WriteStatsNote(row, _server.EngineKind);
     }
 
     /// <summary>Replication — slot WAL retention and the xmin each slot pins.</summary>

@@ -12,21 +12,17 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Opt-in contract (#4487) for a collector definition whose batch can re-deliver rows the store already
-/// holds under the SAME natural key as an earlier batch. job_history's failback lookback is the case: a
-/// target that fails over away from an epoch and back re-reads up to
-/// <see cref="JobHistoryCollector.FailbackLookbackDays"/> days of that epoch's own already-stored rows, so
-/// the numeric watermark alone can no longer prevent a duplicate. The host reads the batch's own natural
-/// keys back from the store ONCE, before the write, and calls <see cref="DropAlreadyStored"/> so an honest
-/// re-read of an already-closed epoch is not duplicated. job_history is the only collector that implements
-/// this today; no other collector's write path changes.
+/// Opt-in contract (#4487) for a collector definition whose batch can re-deliver rows the store already holds under
+/// the same natural key. job_history's failback lookback is the case: a target that fails over away from an epoch and
+/// back re-reads up to <see cref="JobHistoryCollector.FailbackLookbackDays"/> days of already-stored rows, so the
+/// numeric watermark alone cannot prevent a duplicate. The host reads the batch's natural keys back from the store
+/// once, before the write, and calls <see cref="DropAlreadyStored"/>.
 /// </summary>
 public interface INaturalKeyDedupedCollector<TRow>
 {
     /// <summary>
-    /// The natural key's own column names, in the exact order <see cref="GetNaturalKey"/> returns them —
-    /// NOT including server_id, which the host's stored-key read already scopes to. Documentation and pin
-    /// value only; the host's SQL names these columns itself.
+    /// The natural key's column names, in the order <see cref="GetNaturalKey"/> returns them, without server_id (the host's
+    /// stored-key read scopes to it). Documentation and pin value only, because the host's SQL names the columns itself.
     /// </summary>
     IReadOnlyList<string> NaturalKeyColumns { get; }
 
