@@ -8,7 +8,10 @@
 
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
 namespace Darling.Tests;
@@ -20,13 +23,15 @@ public sealed class PgVacuumRecommendationsTests
 {
     private static PgVacuumRecommendations.TableBasis Table(
         string table = "orders", long live = 1_000_000, long dead = 300_000, long threshold = 200_050, int samples = 5, int behind = 4,
-        long inserts = 0, long insertThreshold = 200_000, string schema = "public") =>
-        new("appdb", schema, table, live, dead, threshold, inserts, insertThreshold, samples, behind);
+        long inserts = 0, long insertThreshold = 200_000, string schema = "public", bool disabled = false) =>
+        new("appdb", schema, table, live, dead, threshold, inserts, insertThreshold, samples, behind, disabled);
 
     private static PgVacuumRecommendations.Result Build(
         PgVacuumRecommendations.TableBasis[]? tables = null, PgVacuumRecommendations.WraparoundBasis[]? wraparound = null,
         PgVacuumRecommendations.ServerBasis? server = null, PgVacuumRecommendations.IndexPhaseBasis[]? indexPhase = null, bool managed = false) =>
-        PgVacuumRecommendations.Build(tables ?? [], wraparound ?? [], server, indexPhase, managed);
+        PgVacuumRecommendations.Build(
+            tables ?? [], wraparound ?? [], server, indexPhase, managed,
+            (schema, table) => PgIdentifier.Quote(string.IsNullOrEmpty(schema) ? "public" : schema) + "." + PgIdentifier.Quote(table));
 
     [Fact]
     public void ATableBehindInThreeSamples_GetsASizedAlterTable_AndOneBehindInTwoGetsNone()
@@ -165,5 +170,28 @@ public sealed class PgVacuumRecommendationsTests
     public void TheResult_StatesThatLargeTableThresholdsAreNotChecked()
     {
         Assert.Contains("very large tables", Build().LargeTableNote, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ATableWithAutovacuumOff_GetsTheSwitchBackAdvice_AndNoTriggerSizing()
+    {
+        var item = Build([Table(disabled: true)]).Items.Single();
+        Assert.Equal("autovacuum_disabled", item.Kind);
+        Assert.Equal("ALTER TABLE \"public\".\"orders\" SET (autovacuum_enabled = true);", item.Sql);
+        Assert.DoesNotContain("scale_factor", item.Numbers.Keys);
+        Assert.Contains("autovacuum_enabled = false", item.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AFailingAdviceRead_ReturnsTheSectionUnavailableWithItsReason_AndACancellationStillStops()
+    {
+        var section = System.Text.Json.JsonSerializer.Serialize(await DarlingMcpPgAutovacuumTools.GuardedRecommendationsAsync(
+            () => throw new InvalidOperationException("the read failed"), null));
+        using var doc = System.Text.Json.JsonDocument.Parse(section);
+        Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
+        Assert.Contains("tables on this page are unaffected", doc.RootElement.GetProperty("reason").GetString(), StringComparison.Ordinal);
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => DarlingMcpPgAutovacuumTools.GuardedRecommendationsAsync(
+            () => throw new OperationCanceledException(), null));
     }
 }

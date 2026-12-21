@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -59,16 +58,20 @@ public static class PgVacuumRecommendations
 
     public const string TablesBasis = "statistics views only";
 
+    /// <summary>The server settings the advice names (worker count, cost limit) are read from the newest stored snapshot, also on a read of an earlier window (<c>as_of</c>).</summary>
+    public const string ConfigNote = "The server settings named here are the current ones, not the ones in force at the time of the window";
+
     public const string LargeTableCaveat =
         "These thresholds have not been checked on very large tables. Treat the sizing as a starting point, change one table at a time and watch dead_tuples in get_pg_autovacuum_health afterwards.";
 
     /// <param name="Samples">Stored samples of the table in the window.</param>
     /// <param name="BehindSamples">Of those, the samples whose dead tuples were above the table's own trigger point (<c>vacuum_threshold</c>, which already holds a per-table reloptions override).</param>
+    /// <param name="AutovacuumDisabled">The newest sample says autovacuum is off on the table (<c>autovacuum_enabled = false</c>): it gets the switch-back advice and no trigger sizing.</param>
     /// <param name="VacuumThreshold">The newest sample's trigger point in dead tuples, or -1 when the collector could not compute it.</param>
     /// <param name="InsertVacuumThreshold">The newest sample's insert trigger point, or -1 on a server without one (before PostgreSQL 13).</param>
     public sealed record TableBasis(
         string? Database, string? Schema, string? Table, long LiveTuples, long DeadTuples, long VacuumThreshold,
-        long InsertsSinceVacuum, long InsertVacuumThreshold, int Samples, int BehindSamples);
+        long InsertsSinceVacuum, long InsertVacuumThreshold, int Samples, int BehindSamples, bool AutovacuumDisabled = false);
 
     /// <param name="Relation">The relation the age belongs to. A TOAST table (relkind t) is advised through its owner.</param>
     /// <param name="FreezeMaxAge">The database's <c>autovacuum_freeze_max_age</c> from the stored wraparound sample.</param>
@@ -86,7 +89,7 @@ public static class PgVacuumRecommendations
     /// <param name="IndexPhaseSamples">Of the samples that showed this table's vacuum, those in "vacuuming indexes" or "cleaning up indexes".</param>
     public sealed record IndexPhaseBasis(string? Database, string? Relation, int Samples, int IndexPhaseSamples);
 
-    /// <param name="Kind">per_table_trigger, per_table_trigger_already_low, freeze_now, workers, cost_limit or index_phase.</param>
+    /// <param name="Kind">per_table_trigger, per_table_trigger_already_low, autovacuum_disabled, freeze_now, workers, cost_limit or index_phase.</param>
     /// <param name="Sql">The statement to run, or null when the advice is a parameter-group change or a review.</param>
     /// <param name="Basis">Where the numbers came from.</param>
     /// <param name="Numbers">The figures the recommendation used.</param>
@@ -99,15 +102,16 @@ public static class PgVacuumRecommendations
 
     public static Result Build(
         IEnumerable<TableBasis> tables, IEnumerable<WraparoundBasis> wraparound, ServerBasis? server,
-        IEnumerable<IndexPhaseBasis>? indexPhase, bool managedEngine)
+        IEnumerable<IndexPhaseBasis>? indexPhase, bool managedEngine, Func<string?, string?, string> qualify)
     {
         ArgumentNullException.ThrowIfNull(tables);
         ArgumentNullException.ThrowIfNull(wraparound);
+        ArgumentNullException.ThrowIfNull(qualify);
 
         var items = new List<Recommendation>();
         foreach (var table in tables)
         {
-            var item = ForTable(table);
+            var item = ForTable(table, qualify);
             if (item is not null)
                 items.Add(item);
         }
@@ -115,7 +119,7 @@ public static class PgVacuumRecommendations
         var frozen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var w in wraparound)
         {
-            var item = ForWraparound(w);
+            var item = ForWraparound(w, qualify);
             if (item is not null && frozen.Add(item.Database + "|" + item.Target))
                 items.Add(item);
         }
@@ -137,15 +141,33 @@ public static class PgVacuumRecommendations
         var basis = TablesBasis + (progressCollected
             ? ", plus the stored autovacuum worker progress samples for the index phase flag"
             : ". Autovacuum worker progress samples are not stored for this window, so no index phase flag is given");
+        basis += ". " + ConfigNote + ".";
         return new Result(items, basis, progressCollected, LargeTableCaveat);
     }
 
-    internal static Recommendation? ForTable(TableBasis t)
+    internal static Recommendation? ForTable(TableBasis t, Func<string?, string?, string> qualify)
     {
         if (t.LiveTuples < MinLiveTuples || t.BehindSamples < MinBehindSamples || string.IsNullOrEmpty(t.Table))
             return null;
 
-        var qualified = Qualified(t.Schema, t.Table);
+        var qualified = qualify(t.Schema, t.Table);
+
+        /* #12362: autovacuum is off on this table, so no trigger would ever fire. Sizing one is the wrong lever: the advice is to turn it back on. */
+        if (t.AutovacuumDisabled)
+        {
+            return new Recommendation("autovacuum_disabled", "table", t.Database, qualified,
+                string.Create(CultureInfo.InvariantCulture,
+                    $"{qualified} has autovacuum switched off (autovacuum_enabled = false) and carried dead tuples above its own trigger point in {t.BehindSamples} of {t.Samples} samples ({t.LiveTuples:N0} live rows, {t.DeadTuples:N0} dead now). Turn it back on if that is not deliberate. Cost: none beyond autovacuum starting to work on the table. No trigger sizing is given while it is off."),
+                $"ALTER TABLE {qualified} SET (autovacuum_enabled = true);", TablesBasis,
+                new Dictionary<string, double>(StringComparer.Ordinal)
+                {
+                    ["live_tuples"] = t.LiveTuples,
+                    ["dead_tuples"] = t.DeadTuples,
+                    ["samples"] = t.Samples,
+                    ["samples_past_trigger"] = t.BehindSamples,
+                });
+        }
+
         var live = (double)t.LiveTuples;
         var target = Math.Max(TriggerFloorRows, TriggerShareOfLive * live);
         var scale = Math.Clamp(Math.Round(target / live, 4, MidpointRounding.AwayFromZero), ScaleFactorMin, ScaleFactorMax);
@@ -188,7 +210,7 @@ public static class PgVacuumRecommendations
         return new Recommendation("per_table_trigger", "table", t.Database, qualified, summary, sql, TablesBasis, numbers);
     }
 
-    internal static Recommendation? ForWraparound(WraparoundBasis w)
+    internal static Recommendation? ForWraparound(WraparoundBasis w, Func<string?, string?, string> qualify)
     {
         if (w.IsTemp || w.FreezeMaxAge <= 0 || w.XidAge <= WraparoundShare * w.FreezeMaxAge)
             return null;
@@ -199,7 +221,7 @@ public static class PgVacuumRecommendations
         if (string.IsNullOrEmpty(name))
             return null;
 
-        var qualified = Qualified(schema, name);
+        var qualified = qualify(schema, name);
         var share = (double)w.XidAge / w.FreezeMaxAge;
         var numbers = new Dictionary<string, double>(StringComparer.Ordinal)
         {
@@ -274,6 +296,4 @@ public static class PgVacuumRecommendations
             null, "autovacuum worker progress samples (pg_autovacuum_workers)", numbers);
     }
 
-    private static string Qualified(string? schema, string? table) =>
-        PgIdentifier.Quote(string.IsNullOrEmpty(schema) ? "public" : schema) + "." + PgIdentifier.Quote(table);
 }

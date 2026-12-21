@@ -76,6 +76,7 @@ public sealed class DarlingPgVacuumRecommendationsLiveTests
                 "ALTER TABLE \"public\".\"OrderLines\" SET (autovacuum_vacuum_scale_factor = 0.01, autovacuum_vacuum_threshold = 1000);",
                 item.GetProperty("sql").GetString());
             Assert.Equal(4, item.GetProperty("numbers").GetProperty("samples_past_trigger").GetInt32());
+            Assert.False(section.GetProperty("tables_truncated").GetBoolean());
 
             bodySucceeded = true;
         }
@@ -86,11 +87,136 @@ public sealed class DarlingPgVacuumRecommendationsLiveTests
         }
     }
 
+    /// <summary>
+    /// #12362: 51 tables behind reports <c>tables_truncated</c> and names 50. The table with autovacuum off is projected from the stored sample,
+    /// gets the switch-back advice and no trigger sizing, and ranks first because it is the furthest past its trigger.
+    /// </summary>
+    [Fact]
+    public async Task FiftyOneTablesBehind_ReportTruncation_AndATableWithAutovacuumOff_GetsTheSwitchBackAdvice()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live vacuum recommendations test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+            for (var table = 0; table < 51; table++)
+            {
+                for (var i = 0; i < 3; i++)
+                {
+                    await SeedAsync(connection, ct, MinutesAgo(30 - i * 10), $"t{table:D2}",
+                        deadTuples: table == 0 ? 900_000 : 300_000 + table, vacuumThreshold: 200_050, autovacuumDisabled: table == 0);
+                }
+            }
+
+            var section = JsonDocument.Parse(
+                await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(dataSource, ServerName, 4)).RootElement.GetProperty("recommendations");
+
+            Assert.True(section.GetProperty("tables_truncated").GetBoolean());
+            Assert.Equal(50, section.GetProperty("count").GetInt32());
+            var first = section.GetProperty("items").EnumerateArray().First();
+            Assert.Equal("autovacuum_disabled", first.GetProperty("kind").GetString());
+            Assert.Equal("ALTER TABLE \"public\".\"t00\" SET (autovacuum_enabled = true);", first.GetProperty("sql").GetString());
+            Assert.False(first.GetProperty("numbers").TryGetProperty("scale_factor", out _));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12362: a PostgreSQL target whose config snapshot holds rds.* settings is RDS for PostgreSQL, where ALTER SYSTEM is refused. Saturated workers
+    /// give the server advice, which carries the ALTER SYSTEM line before the rds.* setting is stored and the parameter group wording after.
+    /// </summary>
+    [Fact]
+    public async Task AnRdsPostgresTarget_GetsTheParameterGroupWording_AndNoAlterSystem()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live vacuum recommendations test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+            for (var i = 0; i < 12; i++)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_autovacuum_workers
+    (collection_id, collection_time, server_id, server_name, pid, datname, relid, relation, is_analyze, phase, workers_running, max_workers, autovacuum_on, readable)
+VALUES ($1, $2, $3, $4, 4242, 'appdb', 16400, 'public.orders', false, 'scanning heap', 3, 3, true, true)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(MinutesAgo(50 - i * 4)), ServerId, ServerName);
+            }
+
+            var snapshot = DarlingMcpTestData.Naive(MinutesAgo(5));
+            await SeedConfigAsync(connection, ct, snapshot, "autovacuum_max_workers", "3");
+            await SeedConfigAsync(connection, ct, snapshot, "autovacuum_vacuum_cost_limit", "-1");
+
+            var self = JsonDocument.Parse(
+                await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(dataSource, ServerName, 4)).RootElement.GetProperty("recommendations");
+            var selfManaged = self.GetProperty("items").EnumerateArray().Where(i => i.GetProperty("scope").GetString() == "server").ToList();
+            Assert.Equal(2, selfManaged.Count);
+            Assert.All(selfManaged, i => Assert.Contains("ALTER SYSTEM", i.GetProperty("sql").GetString(), StringComparison.Ordinal));
+
+            await SeedConfigAsync(connection, ct, snapshot, "rds.extensions", "pg_stat_statements");
+
+            var rds = JsonDocument.Parse(
+                await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(dataSource, ServerName, 4)).RootElement.GetProperty("recommendations");
+            var managed = rds.GetProperty("items").EnumerateArray().Where(i => i.GetProperty("scope").GetString() == "server").ToList();
+            Assert.Equal(2, managed.Count);
+            Assert.All(managed, i =>
+            {
+                Assert.Equal(JsonValueKind.Null, i.GetProperty("sql").ValueKind);
+                Assert.Contains("parameter group", i.GetProperty("summary").GetString(), StringComparison.Ordinal);
+            });
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    private static async Task SeedConfigAsync(NpgsqlConnection connection, CancellationToken ct, DateTime collectionTime, string name, string setting) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_server_config
+    (collection_id, collection_time, server_id, server_name, name, setting, unit, category, context, vartype,
+     source, boot_val, reset_val, sourcefile, sourceline, pending_restart, short_desc)
+VALUES ($1, $2, $3, $4, $5, $6, NULL, 'Autovacuum', 'sighup', 'integer', 'default', $6, $6, NULL, 0, false, NULL)",
+            CollectionIdGenerator.Next(), collectionTime, ServerId, ServerName, name, setting);
+
     private static DateTime MinutesAgo(int minutes) =>
         DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddMinutes(-minutes));
 
     private static async Task SeedAsync(
-        NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc, string tableName, long deadTuples, long vacuumThreshold) =>
+        NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc, string tableName, long deadTuples, long vacuumThreshold,
+        bool autovacuumDisabled = false) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_autovacuum_stats
     (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name,
@@ -100,11 +226,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTimeUtc),
             ServerId, ServerName, "appdb", "public", tableName,
             1_000_000L, deadTuples, vacuumThreshold, 0L, 500L,
-            0L, 200_000L, false, 1_000_000L, 1L);
+            0L, 200_000L, autovacuumDisabled, 1_000_000L, 1L);
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_autovacuum_stats WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_autovacuum_workers WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_server_config WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
     }

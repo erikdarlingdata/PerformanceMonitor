@@ -23,7 +23,7 @@ public static class DarlingPgVacuumAdviceReader
     /// <summary>One table's window, newest sample beside the count of samples above its own trigger.</summary>
     public sealed record TableWindowRow(
         string? DatabaseName, string? SchemaName, string? TableName, long LiveTuples, long DeadTuples, long VacuumThreshold,
-        long InsertsSinceVacuum, long InsertVacuumThreshold, int Samples, int BehindSamples);
+        long InsertsSinceVacuum, long InsertVacuumThreshold, int Samples, int BehindSamples, bool AutovacuumDisabled);
 
     /// <summary>One table's vacuum progress samples, and how many were in an index phase.</summary>
     public sealed record IndexPhaseRow(string? DatabaseName, string? Relation, int Samples, int IndexPhaseSamples);
@@ -37,7 +37,7 @@ public static class DarlingPgVacuumAdviceReader
     public const string TablesSql = """
         WITH s AS (
             SELECT database_name, schema_name, table_name, collection_time,
-                   live_tuples, dead_tuples, vacuum_threshold, inserts_since_vacuum, insert_vacuum_threshold,
+                   live_tuples, dead_tuples, vacuum_threshold, inserts_since_vacuum, insert_vacuum_threshold, autovacuum_disabled,
                    count(*) OVER w AS samples,
                    count(*) FILTER (WHERE vacuum_threshold > 0 AND dead_tuples > vacuum_threshold) OVER w AS behind_samples,
                    row_number() OVER (PARTITION BY database_name, schema_name, table_name ORDER BY collection_time DESC) AS newest
@@ -49,7 +49,7 @@ public static class DarlingPgVacuumAdviceReader
             WINDOW w AS (PARTITION BY database_name, schema_name, table_name)
         )
         SELECT database_name, schema_name, table_name, live_tuples, dead_tuples, vacuum_threshold,
-               inserts_since_vacuum, insert_vacuum_threshold, samples::int, behind_samples::int
+               inserts_since_vacuum, insert_vacuum_threshold, samples::int, behind_samples::int, COALESCE(autovacuum_disabled, false)
         FROM s
         WHERE newest = 1
         AND   behind_samples >= $4
@@ -111,7 +111,8 @@ public static class DarlingPgVacuumAdviceReader
                 reader.IsDBNull(6) ? -1 : reader.GetInt64(6),
                 reader.IsDBNull(7) ? -1 : reader.GetInt64(7),
                 reader.GetInt32(8),
-                reader.GetInt32(9)));
+                reader.GetInt32(9),
+                reader.GetBoolean(10)));
         }
 
         return rows;

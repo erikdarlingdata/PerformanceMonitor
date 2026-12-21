@@ -269,7 +269,8 @@ public sealed class DarlingMcpPgAutovacuumTools
             var tablesWithRuns = tables.Count(t => t.recent_runs is not null);
 
             /* #12362: the advice half, from the statistics views and the stored worker samples. Built after the page so a failure in it never costs the page. */
-            var recommendations = await BuildRecommendationsAsync(postgres, resolved.ServerId, now.AddHours(-hours_back), now, logger, cancellationToken);
+            var recommendations = await GuardedRecommendationsAsync(
+                () => BuildRecommendationsAsync(postgres, resolved.ServerId, now.AddHours(-hours_back), now, logger, cancellationToken), logger);
 
             /* #7010: the dead-tuple growth comparison and the run history are read over the window, so the answer names where the
                store's coverage of it starts. */
@@ -325,6 +326,32 @@ public sealed class DarlingMcpPgAutovacuumTools
         }
     }
 
+    /// <summary>Tables the advice names at most, worst first. One more is read, so a 51st behind table is reported as <c>tables_truncated</c>.</summary>
+    internal const int RecommendationTableCap = 50;
+
+    /// <summary>
+    /// #12362: a failure while the advice is built (a store read that throws) costs the <c>recommendations</c> section and not the page: the
+    /// section comes back marked unavailable with its reason, and the tables above it are returned as read. A cancellation still stops the call.
+    /// </summary>
+    internal static async Task<object> GuardedRecommendationsAsync(Func<Task<object>> build, ILogger? logger)
+    {
+        ArgumentNullException.ThrowIfNull(build);
+
+        try
+        {
+            return await build();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(ex, "get_pg_autovacuum_health: the vacuum recommendations could not be built");
+            return new
+            {
+                status = "unavailable",
+                reason = "The vacuum advice could not be read from the store on this call, so no recommendations are given. The tables on this page are unaffected. Ask again, and check the service log if it repeats.",
+            };
+        }
+    }
+
     /// <summary>
     /// #12362 part A: the <c>recommendations</c> section. <see cref="PgVacuumRecommendations"/> turns the stored table samples, wraparound ages, worker
     /// saturation and worker progress samples into advice, each item with the statement to run and the numbers it used. Advice only: nothing here runs.
@@ -333,11 +360,14 @@ public sealed class DarlingMcpPgAutovacuumTools
     internal static async Task<object> BuildRecommendationsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken)
     {
-        var tables = (await DarlingPgVacuumAdviceReader.ReadTablesAsync(
-                postgres, serverId, start, end, PgVacuumRecommendations.MinBehindSamples, PgVacuumRecommendations.MinLiveTuples, 50, cancellationToken))
+        var behind = await DarlingPgVacuumAdviceReader.ReadTablesAsync(
+            postgres, serverId, start, end, PgVacuumRecommendations.MinBehindSamples, PgVacuumRecommendations.MinLiveTuples, RecommendationTableCap + 1, cancellationToken);
+        var tablesTruncated = behind.Count > RecommendationTableCap;
+        var tables = behind
+            .Take(RecommendationTableCap)
             .Select(r => new PgVacuumRecommendations.TableBasis(
                 r.DatabaseName, r.SchemaName, r.TableName, r.LiveTuples, r.DeadTuples, r.VacuumThreshold,
-                r.InsertsSinceVacuum, r.InsertVacuumThreshold, r.Samples, r.BehindSamples))
+                r.InsertsSinceVacuum, r.InsertVacuumThreshold, r.Samples, r.BehindSamples, r.AutovacuumDisabled))
             .ToList();
 
         var wraparound = new List<PgVacuumRecommendations.WraparoundBasis>();
@@ -361,6 +391,7 @@ public sealed class DarlingMcpPgAutovacuumTools
 
         PgVacuumRecommendations.ServerBasis? server = null;
         List<PgVacuumRecommendations.IndexPhaseBasis>? indexPhase = null;
+        var rdsSettings = false;
         try
         {
             var window = await DarlingPgAutovacuumWorkersReader.ReadWindowAsync(postgres, serverId, start, end, cancellationToken);
@@ -370,6 +401,13 @@ public sealed class DarlingMcpPgAutovacuumTools
                 long? maxWorkers = null, costLimit = null;
                 foreach (var row in await DarlingPgServerConfigReader.GetCurrentConfigAsync(postgres, serverId, 2000, cancellationToken))
                 {
+                    /* RDS for PostgreSQL has no engine kind of its own (it is "postgres", like a self-hosted server), and its endpoint is not stored. Its
+                       rds.* settings (rds.extensions and the rest) are in the config snapshot, and ALTER SYSTEM is refused there. */
+                    if (row.Name is not null && row.Name.StartsWith("rds.", StringComparison.Ordinal))
+                    {
+                        rdsSettings = true;
+                    }
+
                     if (row.Setting is null || !long.TryParse(row.Setting, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var value))
                     {
                         continue;
@@ -393,9 +431,10 @@ public sealed class DarlingMcpPgAutovacuumTools
         }
 
         var (_, engineKind, awsRdsKind, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, cancellationToken);
-        var managed = MonitoredEngineKind.IsAurora(engineKind) || MonitoredEngineKind.IsAzurePostgres(engineKind) || awsRdsKind != AwsRdsKind.None;
+        var managed = rdsSettings || MonitoredEngineKind.IsAurora(engineKind) || MonitoredEngineKind.IsAzurePostgres(engineKind) || awsRdsKind != AwsRdsKind.None;
 
-        var result = PgVacuumRecommendations.Build(tables, wraparound, server, indexPhase, managed);
+        var result = PgVacuumRecommendations.Build(
+            tables, wraparound, server, indexPhase, managed, (schema, table) => PgIdentifier.Quote(string.IsNullOrEmpty(schema) ? "public" : schema) + "." + PgIdentifier.Quote(table));
         return new
         {
             basis = result.Basis,
@@ -403,6 +442,7 @@ public sealed class DarlingMcpPgAutovacuumTools
             large_table_note = result.LargeTableNote,
             advice_only = "Nothing here is run by the product. Each sql is for a DBA to review and apply.",
             count = result.Items.Count,
+            tables_truncated = tablesTruncated,
             items = result.Items.Select(i => new
             {
                 kind = i.Kind,
