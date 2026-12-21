@@ -11,20 +11,23 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
-using NpgsqlTypes;
 
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The distributed availability group link reads (#12342): the rows of each reporting server's NEWEST snapshot of
-/// <c>dag_link_states</c> and of <c>dag_link_db_states</c>, for the viewer's AG tab. A snapshot, not a newest row per key: the rows of one
-/// server at that table's own MAX(collection_time), so a DAG dropped since an earlier sweep does not linger as an old row beside the
-/// new ones. The two tables are windowed independently, because their collectors have separate schedules.
+/// The distributed availability group (DAG) link reads (#12342): the newest <c>dag_link_states</c> snapshot and the newest
+/// <c>dag_link_db_states</c> snapshot of each monitored server. The ordinary AG reads (<see cref="DarlingAgStatesReader"/>) are
+/// unchanged and never see these rows, because the AG collectors skip <c>is_distributed = 1</c> groups.
 ///
-/// <para>Two steps like <see cref="DarlingAgStatesReader"/> (#4228): step one finds each enabled server's newest instant (an ordered
-/// descent of the (server_id, collection_time) index, which returns nothing for a server that has never reported a DAG, the normal
-/// case), and step two reads every row at those exact instants in ONE statement through an unnested (server, instant) list, so a fleet
-/// with several DAG members costs two reads, not one per server. The ordinary AG tables are not read here and are not changed.</para>
+/// <para>Same two steps as <see cref="DarlingAgStatesReader"/> (#4228), for the same reason: step one finds each server's newest
+/// instant by an ordered descent per server, and step two reads the rows at that instant with a literal lower bound on
+/// <c>collection_time</c> so TimescaleDB can exclude chunks. The staleness split is the AG reader's own
+/// (<see cref="DarlingAgStatesReader.SplitCurrentAndStale"/>), so a server whose DAG collection stopped days ago does not drag the
+/// shared floor back. Both tables are keyed by the reporting server, and each is windowed independently, as the two collectors
+/// sweep separately. The <c>servers.is_enabled</c> join and the unregistered-server exclusion are the AG reads' too.</para>
+///
+/// <para>A server with no DAG has no rows (the collectors write nothing), so a store with no DAG costs one empty ordered descent
+/// per server.</para>
 /// </summary>
 public static class DarlingDagLinkReader
 {
@@ -39,8 +42,7 @@ public static class DarlingDagLinkReader
             ORDER BY r.collection_time DESC
             LIMIT 1
         ) AS l
-        WHERE s.is_enabled
-        AND   ($1::integer IS NULL OR s.server_id = $1)
+        WHERE ($1::integer IS NULL OR s.server_id = $1)
         """;
 
     public const string DatabaseNewestInstantSql = """
@@ -54,10 +56,10 @@ public static class DarlingDagLinkReader
             ORDER BY d.collection_time DESC
             LIMIT 1
         ) AS l
-        WHERE s.is_enabled
-        AND   ($1::integer IS NULL OR s.server_id = $1)
+        WHERE ($1::integer IS NULL OR s.server_id = $1)
         """;
 
+    /// <summary>$1 the floor (naive UTC), $2 an optional server_id filter.</summary>
     public const string LinkStatesSql = """
         SELECT
             r.server_id,
@@ -70,17 +72,34 @@ public static class DarlingDagLinkReader
             r.connected_state_desc,
             r.synchronization_health_desc,
             r.availability_mode_desc,
+            r.failover_mode_desc,
+            r.seeding_mode_desc,
+            r.endpoint_url,
             r.is_local,
             r.last_connect_error_number,
             r.last_connect_error_description,
-            r.last_connect_error_time
+            r.last_connect_error_time,
+            r.group_id
         FROM dag_link_states AS r
-        JOIN unnest($1::integer[], $2::timestamp[]) AS n(server_id, instant)
-            ON  r.server_id = n.server_id
-            AND r.collection_time = n.instant
+        JOIN
+        (
+            SELECT server_id, MAX(collection_time) AS max_collection_time
+            FROM dag_link_states
+            WHERE collection_time >= $1
+              AND ($2::integer IS NULL OR server_id = $2)
+            GROUP BY server_id
+        ) AS latest
+            ON r.server_id = latest.server_id
+            AND r.collection_time = latest.max_collection_time
+        JOIN servers AS s
+            ON s.server_id = r.server_id
+            AND s.is_enabled
+        WHERE r.collection_time >= $1
+          AND ($2::integer IS NULL OR r.server_id = $2)
         ORDER BY r.server_name, r.dag_name, r.member_ag_name
         """;
 
+    /// <summary>$1 the floor (naive UTC), $2 an optional server_id filter.</summary>
     public const string DatabaseStatesSql = """
         SELECT
             d.server_id,
@@ -100,14 +119,29 @@ public static class DarlingDagLinkReader
             d.redo_rate,
             d.secondary_lag_seconds,
             d.last_commit_time,
-            d.last_hardened_time
+            d.last_hardened_time,
+            d.group_id
         FROM dag_link_db_states AS d
-        JOIN unnest($1::integer[], $2::timestamp[]) AS n(server_id, instant)
-            ON  d.server_id = n.server_id
-            AND d.collection_time = n.instant
+        JOIN
+        (
+            SELECT server_id, MAX(collection_time) AS max_collection_time
+            FROM dag_link_db_states
+            WHERE collection_time >= $1
+              AND ($2::integer IS NULL OR server_id = $2)
+            GROUP BY server_id
+        ) AS latest
+            ON d.server_id = latest.server_id
+            AND d.collection_time = latest.max_collection_time
+        JOIN servers AS s
+            ON s.server_id = d.server_id
+            AND s.is_enabled
+        WHERE d.collection_time >= $1
+          AND ($2::integer IS NULL OR d.server_id = $2)
         ORDER BY d.server_name, d.dag_name, d.member_ag_name, d.database_name
         """;
 
+    /// <summary>One link row: one distributed AG and member AG, as the reporting server sees it. <c>MemberAgName</c> is an availability
+    /// group's name, not a server's.</summary>
     public readonly record struct LinkStateRow(
         int ServerId,
         string ServerName,
@@ -119,12 +153,17 @@ public static class DarlingDagLinkReader
         string? ConnectedStateDesc,
         string? SynchronizationHealthDesc,
         string? AvailabilityModeDesc,
+        string? FailoverModeDesc,
+        string? SeedingModeDesc,
+        string? EndpointUrl,
         bool? IsLocal,
-        int? LastConnectErrorNumber,
+        long? LastConnectErrorNumber,
         string? LastConnectErrorDescription,
-        DateTime? LastConnectErrorTime);
+        DateTime? LastConnectErrorTime,
+        string? GroupId);
 
-    public readonly record struct DatabaseStateRow(
+    /// <summary>One database row of one link. Queue sizes are KB and rates KB/s.</summary>
+    public readonly record struct LinkDatabaseStateRow(
         int ServerId,
         string ServerName,
         DateTime CollectionTime,
@@ -142,122 +181,109 @@ public static class DarlingDagLinkReader
         long? RedoRate,
         long? SecondaryLagSeconds,
         DateTime? LastCommitTime,
-        DateTime? LastHardenedTime);
+        DateTime? LastHardenedTime,
+        string? GroupId);
 
-    /// <summary>Every link row of each enabled server's newest <c>dag_link_states</c> snapshot. Empty when no server has reported a distributed AG.</summary>
+    /// <summary>Every link row of each server's newest <c>dag_link_states</c> snapshot.</summary>
     public static async Task<List<LinkStateRow>> GetLinkStatesAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter = null, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
-        var instants = await GetNewestInstantsAsync(postgres, LinkNewestInstantSql, serverIdFilter, cancellationToken);
         var rows = new List<LinkStateRow>();
-        if (instants.Count == 0)
-        {
-            return rows;
-        }
-
-        await using var command = postgres.CreateCommand(LinkStatesSql);
-        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-        AddInstants(command, instants);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            rows.Add(new LinkStateRow(
+        await ReadNewestAsync(
+            postgres, LinkNewestInstantSql, LinkStatesSql, serverIdFilter, nowUtc,
+            reader => rows.Add(new LinkStateRow(
                 reader.GetInt32(0),
                 reader.GetString(1),
                 reader.GetDateTime(2),
-                Text(reader, 3),
-                Text(reader, 4),
-                Text(reader, 5),
-                Text(reader, 6),
-                Text(reader, 7),
-                Text(reader, 8),
-                Text(reader, 9),
-                Flag(reader, 10),
-                reader.IsDBNull(11) ? null : reader.GetInt32(11),
-                Text(reader, 12),
-                reader.IsDBNull(13) ? null : reader.GetDateTime(13)));
-        }
-
-        return rows;
-    }
-
-    /// <summary>Every per-database row of each enabled server's newest <c>dag_link_db_states</c> snapshot.</summary>
-    public static async Task<List<DatabaseStateRow>> GetDatabaseStatesAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter = null, CancellationToken cancellationToken = default)
-    {
-        var instants = await GetNewestInstantsAsync(postgres, DatabaseNewestInstantSql, serverIdFilter, cancellationToken);
-        var rows = new List<DatabaseStateRow>();
-        if (instants.Count == 0)
-        {
-            return rows;
-        }
-
-        await using var command = postgres.CreateCommand(DatabaseStatesSql);
-        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-        AddInstants(command, instants);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            rows.Add(new DatabaseStateRow(
-                reader.GetInt32(0),
-                reader.GetString(1),
-                reader.GetDateTime(2),
-                Text(reader, 3),
-                Text(reader, 4),
-                Text(reader, 5),
-                Flag(reader, 6),
-                Text(reader, 7),
-                Text(reader, 8),
-                Flag(reader, 9),
-                Text(reader, 10),
-                Count(reader, 11),
-                Count(reader, 12),
-                Count(reader, 13),
-                Count(reader, 14),
-                Count(reader, 15),
+                DarlingAgStatesReader.Text(reader, 3),
+                DarlingAgStatesReader.Text(reader, 4),
+                DarlingAgStatesReader.Text(reader, 5),
+                DarlingAgStatesReader.Text(reader, 6),
+                DarlingAgStatesReader.Text(reader, 7),
+                DarlingAgStatesReader.Text(reader, 8),
+                DarlingAgStatesReader.Text(reader, 9),
+                DarlingAgStatesReader.Text(reader, 10),
+                DarlingAgStatesReader.Text(reader, 11),
+                DarlingAgStatesReader.Text(reader, 12),
+                DarlingAgStatesReader.Flag(reader, 13),
+                reader.IsDBNull(14) ? null : reader.GetInt32(14),
+                DarlingAgStatesReader.Text(reader, 15),
                 reader.IsDBNull(16) ? null : reader.GetDateTime(16),
-                reader.IsDBNull(17) ? null : reader.GetDateTime(17)));
-        }
-
+                DarlingAgStatesReader.Text(reader, 17))), cancellationToken);
+        rows.Sort((a, b) => Compare(a.ServerName, b.ServerName, a.DagName, b.DagName, a.MemberAgName, b.MemberAgName, null, null));
         return rows;
     }
 
-    private static async Task<List<(int ServerId, DateTime Instant)>> GetNewestInstantsAsync(
-        NpgsqlDataSource postgres, string sql, int? serverIdFilter, CancellationToken cancellationToken)
+    /// <summary>Every database row of each server's newest <c>dag_link_db_states</c> snapshot.</summary>
+    public static async Task<List<LinkDatabaseStateRow>> GetLinkDatabaseStatesAsync(
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
-        var instants = new List<(int, DateTime)>();
-        await using var command = postgres.CreateCommand(sql);
-        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)serverIdFilter ?? DBNull.Value });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            instants.Add((reader.GetInt32(0), reader.GetDateTime(1)));
-        }
-
-        return instants;
+        var rows = new List<LinkDatabaseStateRow>();
+        await ReadNewestAsync(
+            postgres, DatabaseNewestInstantSql, DatabaseStatesSql, serverIdFilter, nowUtc,
+            reader => rows.Add(new LinkDatabaseStateRow(
+                reader.GetInt32(0),
+                reader.GetString(1),
+                reader.GetDateTime(2),
+                DarlingAgStatesReader.Text(reader, 3),
+                DarlingAgStatesReader.Text(reader, 4),
+                DarlingAgStatesReader.Text(reader, 5),
+                DarlingAgStatesReader.Flag(reader, 6),
+                DarlingAgStatesReader.Text(reader, 7),
+                DarlingAgStatesReader.Text(reader, 8),
+                DarlingAgStatesReader.Flag(reader, 9),
+                DarlingAgStatesReader.Text(reader, 10),
+                DarlingAgStatesReader.Count(reader, 11),
+                DarlingAgStatesReader.Count(reader, 12),
+                DarlingAgStatesReader.Count(reader, 13),
+                DarlingAgStatesReader.Count(reader, 14),
+                DarlingAgStatesReader.Count(reader, 15),
+                reader.IsDBNull(16) ? null : reader.GetDateTime(16),
+                reader.IsDBNull(17) ? null : reader.GetDateTime(17),
+                DarlingAgStatesReader.Text(reader, 18))), cancellationToken);
+        rows.Sort((a, b) => Compare(a.ServerName, b.ServerName, a.DagName, b.DagName, a.MemberAgName, b.MemberAgName, a.DatabaseName, b.DatabaseName));
+        return rows;
     }
 
-    private static void AddInstants(NpgsqlCommand command, List<(int ServerId, DateTime Instant)> instants)
+    /// <summary>The shared two-step: step one's instants, the staleness split, then the shared-floor read plus one own-instant read per stale server.</summary>
+    private static async Task ReadNewestAsync(
+        NpgsqlDataSource postgres, string instantSql, string rowSql, int? serverIdFilter, DateTime nowUtc,
+        Action<NpgsqlDataReader> onRow, CancellationToken cancellationToken)
     {
-        var serverIds = new int[instants.Count];
-        var times = new DateTime[instants.Count];
-        for (var i = 0; i < instants.Count; i++)
+        var instants = await DarlingAgStatesReader.GetNewestInstantsAsync(postgres, instantSql, serverIdFilter, cancellationToken);
+        var (floor, stale) = DarlingAgStatesReader.SplitCurrentAndStale(instants, nowUtc);
+
+        async Task ReadAsync(DateTime at, int? server)
         {
-            serverIds[i] = instants[i].ServerId;
-            times[i] = DateTime.SpecifyKind(instants[i].Instant, DateTimeKind.Unspecified);
+            await using var command = postgres.CreateCommand(rowSql);
+            command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+            DarlingAgStatesReader.AddTimestamp(command, at);
+            DarlingAgStatesReader.AddServerFilter(command, server);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                onRow(reader);
+            }
         }
 
-        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = serverIds, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer });
-        command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = times, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp });
+        if (floor is not null)
+        {
+            await ReadAsync(floor.Value, serverIdFilter);
+        }
+
+        foreach (var server in stale)
+        {
+            await ReadAsync(server.Instant, server.ServerId);
+        }
     }
 
-    private static string? Text(NpgsqlDataReader reader, int ordinal) =>
-        reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
-
-    private static bool? Flag(NpgsqlDataReader reader, int ordinal) =>
-        reader.IsDBNull(ordinal) ? null : reader.GetBoolean(ordinal);
-
-    private static long? Count(NpgsqlDataReader reader, int ordinal) =>
-        reader.IsDBNull(ordinal) ? null : reader.GetInt64(ordinal);
+    private static int Compare(string serverA, string serverB, string? dagA, string? dagB, string? memberA, string? memberB, string? dbA, string? dbB)
+    {
+        var c = string.CompareOrdinal(serverA, serverB);
+        if (c != 0) return c;
+        c = string.CompareOrdinal(dagA ?? "", dagB ?? "");
+        if (c != 0) return c;
+        c = string.CompareOrdinal(memberA ?? "", memberB ?? "");
+        return c != 0 ? c : string.CompareOrdinal(dbA ?? "", dbB ?? "");
+    }
 }

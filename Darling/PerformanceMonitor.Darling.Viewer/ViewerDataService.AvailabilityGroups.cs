@@ -62,13 +62,13 @@ public sealed partial class ViewerDataService
     public async Task<List<DagLinkView>> GetDagLinksAsync(CancellationToken cancellationToken = default)
     {
         var nowUtc = DateTime.UtcNow;
-        var rawLinks = await DarlingDagLinkReader.GetLinkStatesAsync(_dataSource, null, cancellationToken);
+        var rawLinks = await DarlingDagLinkReader.GetLinkStatesAsync(_dataSource, null, nowUtc, cancellationToken);
         if (rawLinks.Count == 0)
         {
             return new List<DagLinkView>();
         }
 
-        var rawDatabases = await DarlingDagLinkReader.GetDatabaseStatesAsync(_dataSource, null, cancellationToken);
+        var rawDatabases = await DarlingDagLinkReader.GetLinkDatabaseStatesAsync(_dataSource, null, nowUtc, cancellationToken);
         var byId = DisplayNamesByServerId(await GetServersAsync(cancellationToken));
         var views = DagLinkTopology.BuildLinks(MapDagLinks(rawLinks), MapDagDatabases(rawDatabases), nowUtc);
         foreach (var view in views)
@@ -97,12 +97,12 @@ public sealed partial class ViewerDataService
             SynchronizationHealthDesc = row.SynchronizationHealthDesc,
             AvailabilityModeDesc = row.AvailabilityModeDesc,
             IsLocal = row.IsLocal,
-            LastConnectErrorNumber = row.LastConnectErrorNumber,
+            LastConnectErrorNumber = row.LastConnectErrorNumber is { } n ? (int)n : null,
             LastConnectErrorDescription = row.LastConnectErrorDescription,
             LastConnectErrorTime = row.LastConnectErrorTime,
         }).ToList();
 
-    internal static List<DagLinkDatabaseRow> MapDagDatabases(IEnumerable<DarlingDagLinkReader.DatabaseStateRow> raw) =>
+    internal static List<DagLinkDatabaseRow> MapDagDatabases(IEnumerable<DarlingDagLinkReader.LinkDatabaseStateRow> raw) =>
         raw.Select(row => new DagLinkDatabaseRow
         {
             ServerId = row.ServerId,

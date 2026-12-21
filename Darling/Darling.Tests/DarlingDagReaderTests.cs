@@ -1,0 +1,188 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12342: the <c>distributed_ags</c> section of the AG health answer, shaped from fixture rows: a distributed AG seen from the global
+/// primary and from the forwarder, a disconnected link, a store with no distributed AG, and the MCP byte budget.
+/// </summary>
+[Trait("Stage", "Guard")]
+public sealed class DarlingDagReaderTests
+{
+    private static readonly DateTime Now = new(2026, 12, 1, 12, 0, 0, DateTimeKind.Unspecified);
+
+    private static DarlingDagLinkReader.LinkStateRow Link(
+        int serverId, string server, string dag, string member, string role, bool local, string connected, string health,
+        DateTime? at = null, string mode = "ASYNCHRONOUS_COMMIT") =>
+        new(serverId, server, at ?? Now.AddMinutes(-1), dag, member, role, "ONLINE", connected, health, mode, "MANUAL", "AUTOMATIC",
+            "TCP://" + member + ":5022", local, null, null, null, "dag-guid");
+
+    private static DarlingDagLinkReader.LinkDatabaseStateRow Db(
+        int serverId, string server, string dag, string member, string database, long? lag, DateTime? commit, string state = "SYNCHRONIZING",
+        bool suspended = false, DateTime? at = null) =>
+        new(serverId, server, at ?? Now.AddMinutes(-1), dag, member, database, member == "AG_EAST", state, "HEALTHY", suspended,
+            suspended ? "SUSPEND_FROM_USER" : null, 10, 100, 20, 200, lag, commit, commit, "dag-guid");
+
+    [Fact]
+    public void ADagSeenFromTheGlobalPrimaryAndFromTheForwarder_IsOneViewPerReportingServer()
+    {
+        var commit = new DateTime(2026, 12, 1, 11, 59, 0, DateTimeKind.Unspecified);
+        var links = new[]
+        {
+            Link(1, "east-sql", "DAG1", "AG_EAST", "PRIMARY", true, "CONNECTED", "HEALTHY"),
+            Link(1, "east-sql", "DAG1", "AG_WEST", "SECONDARY", false, "CONNECTED", "HEALTHY"),
+            Link(2, "west-sql", "DAG1", "AG_WEST", "SECONDARY", true, "CONNECTED", "HEALTHY"),
+        };
+        var dbs = new[]
+        {
+            Db(1, "east-sql", "DAG1", "AG_WEST", "Sales", 4, commit),
+            Db(1, "east-sql", "DAG1", "AG_WEST", "Orders", 90, commit.AddSeconds(-30)),
+            Db(2, "west-sql", "DAG1", "AG_WEST", "Sales", 4, commit),
+        };
+
+        var section = DarlingDagReader.Build(links, dbs, Now, null);
+
+        Assert.Equal(2, section.Total);
+        var fromPrimary = section.Views.Single(v => v.ServerName == "east-sql");
+        Assert.Equal("AG_EAST", fromPrimary.LocalGroup);
+        Assert.Equal("AG_WEST", fromPrimary.RemoteGroup);
+        Assert.Equal(2, fromPrimary.Members.Count);
+        Assert.Equal("CONNECTED", fromPrimary.LinkConnectedState);
+        Assert.Equal(90, fromPrimary.WorstSecondaryLagSeconds);
+        Assert.Equal(commit, fromPrimary.LatestCommitTime);
+        Assert.Equal(2, fromPrimary.DatabaseCount);
+        Assert.Equal("Orders", fromPrimary.Databases[0].DatabaseName);
+
+        var fromForwarder = section.Views.Single(v => v.ServerName == "west-sql");
+        Assert.Equal("AG_WEST", fromForwarder.LocalGroup);
+        Assert.Null(fromForwarder.RemoteGroup);
+        Assert.Single(fromForwarder.Members);
+        Assert.Equal(4, fromForwarder.WorstSecondaryLagSeconds);
+    }
+
+    [Fact]
+    public void ADisconnectedLink_IsCritical_AndNamesTheLinkRowNotThePrimarysOwn()
+    {
+        var links = new[]
+        {
+            Link(1, "east-sql", "DAG1", "AG_EAST", "PRIMARY", true, "CONNECTED", "HEALTHY"),
+            Link(1, "east-sql", "DAG1", "AG_WEST", "SECONDARY", false, "DISCONNECTED", "NOT_HEALTHY"),
+        };
+
+        var view = Assert.Single(DarlingDagReader.Build(links, Array.Empty<DarlingDagLinkReader.LinkDatabaseStateRow>(), Now, null).Views);
+
+        Assert.Equal("DISCONNECTED", view.LinkConnectedState);
+        Assert.Equal(HealthSeverity.Critical, view.LinkConnectedStateSeverity);
+        Assert.Equal("NOT_HEALTHY", view.LinkSynchronizationHealth);
+        Assert.Equal(HealthSeverity.Critical, view.Severity);
+        Assert.Equal("Critical", view.SeverityLabel);
+        Assert.Null(view.WorstSecondaryLagSeconds);
+        Assert.Null(view.LatestCommitTime);
+        Assert.Empty(view.Databases);
+    }
+
+    [Fact]
+    public void ASuspendedDatabase_OutranksAHealthyOneInTheList_AndAnAsyncSynchronizingOneIsHealthy()
+    {
+        var links = new[]
+        {
+            Link(1, "east-sql", "DAG1", "AG_EAST", "PRIMARY", true, "CONNECTED", "HEALTHY"),
+            Link(1, "east-sql", "DAG1", "AG_WEST", "SECONDARY", false, "CONNECTED", "HEALTHY"),
+        };
+        var dbs = new[]
+        {
+            Db(1, "east-sql", "DAG1", "AG_WEST", "Healthy", 2, null),
+            Db(1, "east-sql", "DAG1", "AG_WEST", "Stuck", 0, null, suspended: true),
+            Db(1, "east-sql", "DAG1", "AG_WEST", "NoLag", null, null),
+        };
+
+        var view = Assert.Single(DarlingDagReader.Build(links, dbs, Now, null).Views);
+
+        Assert.Equal("Stuck", view.Databases[0].DatabaseName);
+        Assert.Equal(HealthSeverity.Critical, view.Databases[0].SynchronizationStateSeverity);
+        Assert.Equal(HealthSeverity.Healthy, view.Databases.Single(d => d.DatabaseName == "Healthy").SynchronizationStateSeverity);
+        Assert.Equal("NoLag", view.Databases[^1].DatabaseName);
+        Assert.Equal(2, view.WorstSecondaryLagSeconds);
+        Assert.Equal(HealthSeverity.Critical, view.Severity);
+    }
+
+    [Fact]
+    public void AViewOlderThanTheOfflineMark_ReadsStaleAndWarning()
+    {
+        var old = Now.AddHours(-3);
+        var links = new[] { Link(1, "east-sql", "DAG1", "AG_EAST", "PRIMARY", true, "CONNECTED", "HEALTHY", old) };
+
+        var view = Assert.Single(DarlingDagReader.Build(links, Array.Empty<DarlingDagLinkReader.LinkDatabaseStateRow>(), Now, null).Views);
+
+        Assert.True(view.IsStale);
+        Assert.Equal("Stale", view.SeverityLabel);
+        Assert.Equal(HealthSeverity.Warning, view.Severity);
+    }
+
+    [Fact]
+    public void NoDagRows_IsAnEmptySectionAndTheAnswerCarriesAnEmptyArray()
+    {
+        var section = DarlingDagReader.Build(
+            Array.Empty<DarlingDagLinkReader.LinkStateRow>(), Array.Empty<DarlingDagLinkReader.LinkDatabaseStateRow>(), Now, DarlingDagReader.SectionByteBudget);
+        Assert.Empty(section.Views);
+        Assert.Equal(0, section.Total);
+        Assert.False(section.Truncated);
+
+        var result = DarlingAgReader.Build(
+            Array.Empty<DarlingAgReader.ReplicaRow>(), Array.Empty<DarlingAgReader.DatabaseRow>(), Now, null, McpResponseBudget.DefaultBytes, null, section);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(result, DarlingAgReader.JsonOptions));
+        Assert.Equal(0, doc.RootElement.GetProperty("distributed_ags").GetArrayLength());
+        Assert.Equal(0, doc.RootElement.GetProperty("distributed_ags_total").GetInt32());
+    }
+
+    [Fact]
+    public void TheByteBudget_CapsTheDatabaseListAndTheViews_ButKeepsTheWorstLagOverEveryDatabase()
+    {
+        var links = new List<DarlingDagLinkReader.LinkStateRow>();
+        var dbs = new List<DarlingDagLinkReader.LinkDatabaseStateRow>();
+        for (var server = 1; server <= 40; server++)
+        {
+            var name = "srv" + server;
+            links.Add(Link(server, name, "DAG" + server, "AG_EAST", "PRIMARY", true, "CONNECTED", "HEALTHY"));
+            links.Add(Link(server, name, "DAG" + server, "AG_WEST", "SECONDARY", false, "CONNECTED", "HEALTHY"));
+            for (var d = 0; d < 20; d++)
+            {
+                dbs.Add(Db(server, name, "DAG" + server, "AG_WEST", "db" + d, d, Now));
+            }
+        }
+
+        var section = DarlingDagReader.Build(links, dbs, Now, DarlingDagReader.SectionByteBudget);
+
+        Assert.Equal(40, section.Total);
+        Assert.True(section.Truncated);
+        Assert.InRange(section.Views.Count, 1, 39);
+        Assert.All(section.Views, v =>
+        {
+            Assert.Equal(20, v.DatabaseCount);
+            Assert.Equal(19, v.WorstSecondaryLagSeconds);
+            Assert.Equal(DarlingDagReader.BudgetedDatabasesPerView, v.Databases.Count);
+            Assert.True(v.DatabasesTruncated);
+        });
+        var bytes = System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(section.Views, DarlingAgReader.JsonOptions));
+        Assert.True(bytes <= DarlingDagReader.SectionByteBudget, $"section {bytes} bytes");
+
+        var web = DarlingDagReader.Build(links, dbs, Now, null);
+        Assert.Equal(40, web.Views.Count);
+        Assert.All(web.Views, v => Assert.Equal(20, v.Databases.Count));
+    }
+}
