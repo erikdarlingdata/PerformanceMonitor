@@ -50,6 +50,7 @@ public static class PgSchemaGenerator
                 return $"numeric({column.Precision},{column.Scale})";
             case CollectorColumnType.Boolean: return "boolean";
             case CollectorColumnType.Guid: return "uuid";
+            case CollectorColumnType.Json: return "jsonb";
             default:
                 throw new ArgumentOutOfRangeException(nameof(column), column.Type, "Unmapped collector column type");
         }

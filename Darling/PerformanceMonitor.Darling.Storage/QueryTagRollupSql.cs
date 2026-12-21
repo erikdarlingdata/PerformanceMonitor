@@ -430,6 +430,8 @@ public static class QueryTagRollupSql
     /// (<c>application_name</c>, user, client address, database), resolved to a tag in C# by <c>PgQueryTagRules</c>. The window is
     /// half-open (start, end]. <c>collect.pg_session_states</c> stores a session only past the collector's floors, so the counts are
     /// sampled sessions, never CPU time and never every active session. A redacted row has no state and counts nowhere.
+    /// <c>comment_tags</c> is the statement-comment tags the collector parsed (a <c>comment</c> rule matches them), and
+    /// <c>comment_maybe_cut_samples</c> counts the active samples whose statement text reached <c>track_activity_query_size</c>, where a trailing comment may be lost.
     /// </summary>
     public const string PgSessionSamplesSql = """
         SELECT
@@ -439,14 +441,16 @@ public static class QueryTagRollupSql
             client_addr,
             database_name,
             COUNT(*) FILTER (WHERE state = 'active')                                   AS active_session_samples,
-            COUNT(*) FILTER (WHERE state = 'active' AND wait_event_type IS NOT NULL)   AS waiting_session_samples
+            COUNT(*) FILTER (WHERE state = 'active' AND wait_event_type IS NOT NULL)   AS waiting_session_samples,
+            comment_tags,
+            COUNT(*) FILTER (WHERE state = 'active' AND comment_maybe_cut)             AS comment_maybe_cut_samples
         FROM collect.pg_session_states
         WHERE server_id = ANY($1)
         AND   collection_time > $2
         AND   collection_time <= $3
         AND   coalesce(backend_type, 'client backend') = 'client backend'
         AND   NOT coalesce(state_is_redacted, false)
-        GROUP BY server_id, application_name, username, client_addr, database_name
+        GROUP BY server_id, application_name, username, client_addr, database_name, comment_tags
         HAVING COUNT(*) FILTER (WHERE state = 'active') > 0
         """;
 

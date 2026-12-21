@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS config.query_tag_rules (
     pattern text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     created_by text NOT NULL,
-    CONSTRAINT ck_query_tag_rules_field CHECK (match_field IN ('application', 'login', 'host', 'database', 'object', 'text', 'text_tag')),
+    CONSTRAINT ck_query_tag_rules_field CHECK (match_field IN ('application', 'login', 'host', 'database', 'object', 'text', 'text_tag', 'comment')),
     CONSTRAINT ck_query_tag_rules_tag CHECK (match_field = 'text_tag' OR tag_id IS NOT NULL),
     CONSTRAINT ck_query_tag_rules_pattern CHECK (btrim(pattern) <> '')
 );

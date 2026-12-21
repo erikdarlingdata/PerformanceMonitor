@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using Npgsql;
 using NpgsqlTypes;
@@ -55,6 +56,23 @@ public sealed class PgCollectorRowWriter : ICollectorRowWriter
     {
         _diversionPlan = diversionPlan ?? throw new ArgumentNullException(nameof(diversionPlan));
         _dimensions = dimensions ?? throw new ArgumentNullException(nameof(dimensions));
+    }
+
+    private HashSet<int> _jsonPayloadIndexes = new();
+
+    /// <summary>
+    /// The payload positions that are <see cref="CollectorColumnType.Json"/> (#12363): a string written there goes to the binary COPY as
+    /// <c>jsonb</c>, the column's own type, because a COPY refuses a text value for a jsonb column. Derived from the definition's own
+    /// <c>PayloadColumns</c>, so the writer and the table cannot disagree.
+    /// </summary>
+    public void UseJsonColumns(ICollectorSchemaInfo schema)
+    {
+        ArgumentNullException.ThrowIfNull(schema);
+        _jsonPayloadIndexes = schema.PayloadColumns
+            .Select((column, index) => (column, index))
+            .Where(x => x.column.Type == CollectorColumnType.Json)
+            .Select(x => x.index)
+            .ToHashSet();
     }
 
     /// <summary>
@@ -157,6 +175,7 @@ public sealed class PgCollectorRowWriter : ICollectorRowWriter
             case CollectorColumnType.Decimal: return NpgsqlDbType.Numeric;
             case CollectorColumnType.Boolean: return NpgsqlDbType.Boolean;
             case CollectorColumnType.Guid: return NpgsqlDbType.Uuid;
+            case CollectorColumnType.Json: return NpgsqlDbType.Jsonb;
             default:
                 throw new ArgumentOutOfRangeException(nameof(type), type, "Unmapped collector column type");
         }
@@ -245,7 +264,7 @@ public sealed class PgCollectorRowWriter : ICollectorRowWriter
             return this;
         }
 
-        if (value is null) { Target.WriteNull(); } else { Target.Write(StripEmbeddedNuls(value), NpgsqlDbType.Text); }
+        if (value is null) { Target.WriteNull(); } else { Target.Write(StripEmbeddedNuls(value), _jsonPayloadIndexes.Contains(index) ? NpgsqlDbType.Jsonb : NpgsqlDbType.Text); }
         return this;
     }
 

@@ -729,6 +729,7 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET
         QueryTagRuleField.Database => "database",
         QueryTagRuleField.Object => "object",
         QueryTagRuleField.Text => "text",
+        QueryTagRuleField.Comment => "comment",
         _ => "text_tag",
     };
 
@@ -743,6 +744,7 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET
             case "object": field = QueryTagRuleField.Object; return true;
             case "text": field = QueryTagRuleField.Text; return true;
             case "text_tag": field = QueryTagRuleField.TextTag; return true;
+            case "comment": field = QueryTagRuleField.Comment; return true;
             default: field = default; return false;
         }
     }

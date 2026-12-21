@@ -27,6 +27,8 @@ public enum QueryTagRuleField
 #pragma warning restore CA1720
     Text = 5,
     TextTag = 6,
+    /// <summary>A tag a PostgreSQL application wrote into a statement comment (#12363): pattern <c>key=value</c> or <c>key</c> alone. PostgreSQL targets only.</summary>
+    Comment = 7,
 }
 
 /// <summary>
@@ -75,6 +77,8 @@ public enum QueryTagRuleError
     PatternTooLong = 2,
     TextTagNamesTag = 3,
     TagMissing = 4,
+    /// <summary>A <c>comment</c> rule names <c>traceparent</c> or <c>tracestate</c>, which the collector does not keep (#12363).</summary>
+    TraceKeyNotKept = 5,
 }
 
 /// <summary>Validates a <see cref="QueryTagRule"/> before a store saves it.</summary>
@@ -98,6 +102,15 @@ public static class QueryTagRuleValidator
         if (rule.Pattern.Length > QueryTagLimits.MaxPatternLength)
         {
             return QueryTagRuleError.PatternTooLong;
+        }
+
+        if (rule.Field == QueryTagRuleField.Comment)
+        {
+            var eq = rule.Pattern.IndexOf('=', StringComparison.Ordinal);
+            if (PgQueryComment.IsTraceKey(eq < 0 ? rule.Pattern : rule.Pattern[..eq]))
+            {
+                return QueryTagRuleError.TraceKeyNotKept;
+            }
         }
 
         return rule.TagId is null ? QueryTagRuleError.TagMissing : QueryTagRuleError.None;

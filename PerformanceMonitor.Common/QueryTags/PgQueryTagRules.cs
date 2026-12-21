@@ -13,21 +13,24 @@ using System.Linq;
 namespace PerformanceMonitor.Common.QueryTags;
 
 /// <summary>The session fields a PostgreSQL tag rule can match, as <c>collect.pg_session_states</c> stores them (#12363).</summary>
-public sealed record PgSessionIdentity(string? ApplicationName, string? Username, string? ClientAddr, string? DatabaseName);
+/// <param name="CommentTags">The tags the collector parsed from the statement comment (<see cref="PgQueryComment.TagsJson"/>), lowercased keys, or null when there are none.</param>
+public sealed record PgSessionIdentity(
+    string? ApplicationName, string? Username, string? ClientAddr, string? DatabaseName, IReadOnlyDictionary<string, string>? CommentTags = null);
 
 /// <summary>
 /// How the query tag rules read on a PostgreSQL target (#12363). The rule syntax is the SQL Server one: an <c>application</c> rule
 /// matches <c>application_name</c>, <c>login</c> the session user, <c>host</c> the client address and <c>database</c> the database
-/// name. A rule field with no PostgreSQL meaning (<c>object</c>, a SQL Server object, and <c>text</c> and <c>text_tag</c>, which read
+/// name. A <c>comment</c> rule matches a tag the application wrote into the statement comment, <c>key=value</c> or <c>key</c> alone, as the
+/// collector parsed and stored it. A rule field with no PostgreSQL meaning (<c>object</c>, a SQL Server object, and <c>text</c> and <c>text_tag</c>, which read
 /// statement text the session samples do not hold) does not apply to a PostgreSQL target, and says so rather than matching nothing.
 /// </summary>
 public static class PgQueryTagRules
 {
     /// <summary>Whether <paramref name="field"/> has a PostgreSQL meaning over the stored session samples.</summary>
     public static bool AppliesToPostgres(QueryTagRuleField field) =>
-        field is QueryTagRuleField.Application or QueryTagRuleField.Login or QueryTagRuleField.Host or QueryTagRuleField.Database;
+        field is QueryTagRuleField.Application or QueryTagRuleField.Login or QueryTagRuleField.Host or QueryTagRuleField.Database or QueryTagRuleField.Comment;
 
-    /// <summary>The <c>pg_session_states</c> column a rule field reads, or null when the field has no PostgreSQL meaning.</summary>
+    /// <summary>The <c>pg_session_states</c> column a rule field reads, or null when the field has no PostgreSQL meaning or reads the parsed comment tags (<c>comment_tags</c>).</summary>
     public static string? SessionColumn(QueryTagRuleField field) => field switch
     {
         QueryTagRuleField.Application => "application_name",
@@ -70,6 +73,16 @@ public static class PgQueryTagRules
                      .OrderBy(r => r.Priority)
                      .ThenBy(r => r.Id))
         {
+            if (rule.Field == QueryTagRuleField.Comment)
+            {
+                if (PgQueryComment.Matches(rule.Pattern, identity.CommentTags, out _))
+                {
+                    return rule;
+                }
+
+                continue;
+            }
+
             var value = rule.Field switch
             {
                 QueryTagRuleField.Application => identity.ApplicationName,
