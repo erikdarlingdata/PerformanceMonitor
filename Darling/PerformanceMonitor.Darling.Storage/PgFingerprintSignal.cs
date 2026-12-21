@@ -13,14 +13,14 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12050: the "one database runs the same statement many times slower than its siblings" signal. A database (one server and database entry of
-/// <c>get_query_fleet_summary</c>'s PostgreSQL arm) is flagged when its mean execution time over the window is at least
-/// <see cref="MinRatio"/> times the median mean of every entry of the fingerprint, and the entry and every entry the median is taken over ran the
-/// statement at least <see cref="MinCalls"/> times in the window. An entry with fewer calls has too noisy a mean to be the slow one or to set the median.
+/// #12050: the "one database runs the same statement many times slower than its siblings" signal. A database (one server and database entry
+/// of <c>get_query_fleet_summary</c>'s PostgreSQL arm) is flagged when its mean execution time over the window is at least
+/// <see cref="MinRatio"/> times the median mean of every entry of the fingerprint, and the entry and every entry the median is taken over
+/// ran the statement at least <see cref="MinCalls"/> times. An entry with fewer calls has too noisy a mean to be the slow one or to set the median.
 ///
-/// <para>The bars are a judgement, not a measurement: 50 calls keeps one slow call from moving a mean by more than 2%, and 2 times is a gap a plan
-/// difference, stale statistics or bloat produces and ordinary load variation between databases does not. Two entries cannot flag (the median of two
-/// is their average, which neither reaches twice), so a flag needs at least three entries with enough calls.</para>
+/// <para>The bars are a judgement: 2 times is a gap a plan difference, stale statistics or bloat produces and ordinary load variation does
+/// not. Two entries cannot flag (the median of two is their average, which neither reaches twice), so a flag needs at least three entries
+/// with enough calls.</para>
 /// </summary>
 public static class PgFingerprintSignal
 {

@@ -17,32 +17,23 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The hourly summary of <c>collect.job_history</c>'s job categories (V265, #8549): one row per (server, run hour, category) holding the
-/// smallest and largest <c>run_datetime</c> the category has in that hour, so the Job History tab's Category list reads a few thousand
-/// summary rows instead of every run of the window.
-///
-/// <para><b>Why.</b> The list is <c>SELECT DISTINCT category_name</c> over the window's runs. On a busy field store that is 21 M rows for
-/// 30 days (11 s with every page cached, 34 s cold) and, for 24 hours, five index scans of the newest uncompressed chunks that read their
-/// pages from disk (32 s cold), to find two categories. The answer changes only when a run of a new category arrives, so a small table
-/// the service keeps answers it from a handful of rows.</para>
-///
-/// <para><b>What a row holds.</b> <c>run_hour</c> is <c>date_trunc('hour', run_datetime)</c> on the server's own wall clock (the clock
-/// <c>run_datetime</c> is stored on), and <c>first_run</c> and <c>last_run</c> are the smallest and largest <c>run_datetime</c> of the
-/// category's runs in that hour. A row is only ever widened (<c>LEAST</c> and <c>GREATEST</c>), so folding the same run in twice changes
-/// nothing. NULL and empty category names are not kept, as the read skips them.</para>
-///
-/// <para><b>How it is kept.</b> <see cref="RollUpAsync"/> runs on the store self-metrics sweep, after
-/// <c>CollectionLogHourly.RollUpAsync</c>, in one transaction. It folds the rows <i>collected</i> (by <c>collection_time</c>, not by run
-/// time: a first collection copies a server's whole msdb history in one batch, so a run's hour can be long before the collection that
-/// stores it) in the last <see cref="RecomputeHours"/> closed hours, then walks the coverage back by at most
-/// <see cref="CatchUpDays"/> days toward the retention edge, one day per command and within <see cref="BackfillBudget"/> (the backfill, newest first), then moves the coverage row and deletes run
-/// hours older than the retention edge. The one-row <c>collect.job_history_category_coverage</c> says which collection times the table holds
-/// whole: <c>covered_from</c> to <c>covered_to</c>. The migration creates the tables empty, so the upgrade itself stays fast and the passes
-/// fill them.</para>
-///
-/// <para><b>How it is read.</b> <see cref="BuildRolledCategoriesSql"/>: the categories of the summary's rows whose runs reach into the
-/// window, plus the old statement's answer over the rows collected after <c>covered_to</c> (the open hour or two the pass has not folded
-/// yet). Read only where the coverage holds the window (<see cref="Covers"/>), else the old statement as it was.</para>
+/// The hourly summary of <c>collect.job_history</c>'s job categories (V265, #8549): one row per (server, run hour, category)
+/// holding the smallest and largest <c>run_datetime</c> the category has in that hour, so the Job History tab's Category list
+/// reads a few thousand summary rows instead of every run of the window (<c>SELECT DISTINCT category_name</c> over 21 M rows
+/// for 30 days was 11 s warm and 34 s cold on a busy store).
+/// <para><c>run_hour</c> is <c>date_trunc('hour', run_datetime)</c> on the server's own wall clock. A row is only ever
+/// widened (<c>LEAST</c> and <c>GREATEST</c>), so folding the same run in twice changes nothing. NULL and empty category
+/// names are not kept, as the read skips them.</para>
+/// <para><see cref="RollUpAsync"/> runs on the store self-metrics sweep after <c>CollectionLogHourly.RollUpAsync</c>, in one
+/// transaction. It folds rows <i>collected</i> in the last <see cref="RecomputeHours"/> closed hours (by
+/// <c>collection_time</c>, not run time, because a first collection copies a server's whole msdb history in one batch), then
+/// walks the coverage back by at most <see cref="CatchUpDays"/> days toward the retention edge, one day per command within
+/// <see cref="BackfillBudget"/>, then moves the coverage row and deletes run hours older than the retention edge. The
+/// one-row <c>collect.job_history_category_coverage</c> says which collection times the table holds whole
+/// (<c>covered_from</c> to <c>covered_to</c>). The migration creates the tables empty so the upgrade stays fast.</para>
+/// <para><see cref="BuildRolledCategoriesSql"/> reads the categories of the summary's rows whose runs reach into the window,
+/// plus the raw answer over rows collected after <c>covered_to</c>. It applies only where the coverage holds the window
+/// (<see cref="Covers"/>).</para>
 /// </summary>
 public static class JobHistoryCategoryHourly
 {
@@ -55,12 +46,11 @@ public static class JobHistoryCategoryHourly
     /// <summary>Closed hours every pass folds again, to count rows written late into an hour that is already folded. Folding is idempotent.</summary>
     public const int RecomputeHours = 2;
 
-    /// <summary>The most days one pass walks the coverage back toward the retention edge. Four (#8549, was one): on a large store a
-    /// day of <c>job_history</c> is about 700,000 rows and its fold costs about 5 seconds cold (7 at worst), so a pass of four stays near 20
-    /// seconds (28 at worst) inside <see cref="PassTimeoutSeconds"/>, and a 30-day window is covered in about 7 hourly passes, not 26. It is
-    /// the last step of the sweep and holds no lock a read waits on (the upsert takes row locks on the summary only). A pass that runs past
-    /// its slice rolls back whole and plans the same range again, so each day is its own command and the pass stops folding days once its
-    /// elapsed time crosses <see cref="BackfillBudget"/>: a store ten times larger folds fewer days a pass instead of none.</summary>
+    /// <summary>The most days one pass walks the coverage back toward the retention edge (#8549). A day of <c>job_history</c> is
+    /// about 700,000 rows on a large store and folds in about 5 seconds cold, so four days stay inside
+    /// <see cref="PassTimeoutSeconds"/>. A pass that runs past its slice rolls back whole and plans the same range again, so each
+    /// day is its own command and the pass stops folding days once its elapsed time crosses <see cref="BackfillBudget"/>. It is
+    /// the last step of the sweep and holds no lock a read waits on.</summary>
     public const int CatchUpDays = 4;
 
     /// <summary>The elapsed time after which a pass folds no further backfill day (#8549): a quarter of <see cref="PassTimeoutSeconds"/>. Each
@@ -75,10 +65,10 @@ public static class JobHistoryCategoryHourly
     public static readonly TimeSpan PassSliceBudget = TimeSpan.FromSeconds(PassTimeoutSeconds);
 
     /// <summary>
-    /// The two tables as the V265 rung runs them. Idempotent: a re-run keeps the rows. The rung embeds this text, so editing it edits a
-    /// shipped rung: add a new rung instead. Plain tables on every store (about one row per server per category per hour, kept as long as
-    /// <c>job_history</c> is); the <c>run_hour</c> index serves the read's range and the retention DELETE. Needs no GRANT: the
-    /// <c>collect</c> schema's blanket SELECT covers a table a migration introduces.
+    /// The two tables as the V265 rung runs them. Idempotent. The rung embeds this text, so editing it edits a shipped rung: add
+    /// a new rung instead. Plain tables on every store, kept as long as <c>job_history</c> is. The <c>run_hour</c> index serves
+    /// the read's range and the retention DELETE. No GRANT is needed because the <c>collect</c> schema's blanket SELECT covers a
+    /// table a migration introduces.
     /// </summary>
     public const string CreateSql = @"
 CREATE TABLE IF NOT EXISTS collect.job_history_category_hourly
@@ -112,9 +102,9 @@ FROM (SELECT 1) AS one
 LEFT JOIN collect.job_history_category_coverage AS c ON c.id = 1;";
 
     /// <summary>
-    /// Folds the runs collected in <c>[$1, $2)</c> (naive UTC <c>collection_time</c>) whose <c>run_datetime</c> is at or after <c>$3</c>
-    /// (the retention edge: older runs would be deleted by the same pass) into the summary. A new (server, hour, category) is inserted;
-    /// an existing one is widened, and left alone (no new row version) when the fold changes neither end.
+    /// Folds the runs collected in <c>[$1, $2)</c> (naive UTC <c>collection_time</c>) whose <c>run_datetime</c> is at or after
+    /// <c>$3</c> (the retention edge, since older runs are deleted by the same pass) into the summary. A new (server, hour,
+    /// category) is inserted and an existing one is widened, or left alone when the fold changes neither end.
     /// </summary>
     internal const string UpsertSql = @"
 INSERT INTO collect.job_history_category_hourly AS t (server_id, run_hour, category_name, first_run, last_run)
@@ -155,8 +145,8 @@ DELETE FROM collect.job_history_category_hourly
 WHERE run_hour < $1::timestamp;";
 
     /// <summary>
-    /// One pass (see the class remarks): fold, backfill, move the coverage, delete. <paramref name="nowUtc"/> is the service clock in UTC,
-    /// the clock <c>collection_time</c> is written in. One transaction, so the coverage row never names rows the table does not hold.
+    /// One pass: fold, backfill, move the coverage, delete. <paramref name="nowUtc"/> is the service clock in UTC, the clock
+    /// <c>collection_time</c> is written in. One transaction, so the coverage row never names rows the table does not hold.
     /// Returns the number of summary rows written.
     /// </summary>
     public static Task<int> RollUpAsync(NpgsqlConnection connection, DateTime nowUtc, ILogger? logger, CancellationToken cancellationToken) =>
@@ -234,10 +224,10 @@ WHERE run_hour < $1::timestamp;";
     internal readonly record struct PassPlan(DateTime ForwardFrom, DateTime? BackfillFrom, DateTime BackfillTo, DateTime CoveredFrom, DateTime Cutoff);
 
     /// <summary>
-    /// The pass's ranges. The forward range always ends at <paramref name="currentHour"/> and starts <see cref="RecomputeHours"/> before
-    /// the older of the old <c>covered_to</c> and <paramref name="currentHour"/>, so it joins the old coverage with no gap. The backfill
-    /// takes at most <see cref="CatchUpDays"/> days before the (new) coverage start, not past the retention edge. The coverage start is
-    /// then held to the retention edge: runs before it are deleted by the pass, so the table is not whole before it.
+    /// The pass's ranges. The forward range ends at <paramref name="currentHour"/> and starts <see cref="RecomputeHours"/> before
+    /// the older of the old <c>covered_to</c> and <paramref name="currentHour"/>, so it joins the old coverage with no gap. The
+    /// backfill takes at most <see cref="CatchUpDays"/> days before the new coverage start, not past the retention edge. The
+    /// coverage start is held to the retention edge because the pass deletes runs before it.
     /// </summary>
     internal static PassPlan Plan(DateTime? coveredFrom, DateTime? coveredTo, int retentionDays, DateTime currentHour)
     {
@@ -279,10 +269,9 @@ WHERE run_hour < $1::timestamp;";
     public const string CoverageReadSql = "SELECT covered_from, covered_to FROM collect.job_history_category_coverage WHERE id = 1";
 
     /// <summary>
-    /// Whether the summary answers a category read. It holds the window when its coverage starts at or before the read's
-    /// <c>collection_time</c> floor (every run the window keeps was collected at or after that floor: see
-    /// <see cref="BuildRolledCategoriesSql"/>), and the window is not backwards (<paramref name="untilUtc"/> before
-    /// <paramref name="sinceUtc"/>, which the read's edge rule does not handle: it keeps nothing, and so does the old statement).
+    /// Whether the summary answers a category read: its coverage starts at or before the read's <c>collection_time</c> floor
+    /// (see <see cref="BuildRolledCategoriesSql"/>) and the window is not backwards (<paramref name="untilUtc"/> before
+    /// <paramref name="sinceUtc"/>, which the read's edge rule does not handle: it keeps nothing, and so does the raw statement).
     /// </summary>
     public static bool Covers(Coverage coverage, DateTime floorUtc, DateTime sinceUtc, DateTime? untilUtc) =>
         coverage.From <= floorUtc && (untilUtc is not { } until || until >= sinceUtc);

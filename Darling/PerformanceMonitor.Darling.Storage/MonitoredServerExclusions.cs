@@ -18,10 +18,9 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one write of a monitored server's excluded-databases list (#6230). The Viewer's Excluded Databases editor and the
-/// <c>set_server_excluded_databases</c> MCP tool both build their statement here, so the SQL and the bounds (at most
-/// <see cref="ExcludedDatabaseNames.MaxEntries"/> names of at most <see cref="ExcludedDatabaseNames.MaxNameLength"/> characters,
-/// no control character) exist once. The service re-reads the list on its next config poll; no restart.
+/// The one write of a monitored server's excluded-databases list (#6230), shared by the Viewer's editor and the <c>set_server_excluded_databases</c> MCP tool.
+/// Bounds: <see cref="ExcludedDatabaseNames.MaxEntries"/> names of at most <see cref="ExcludedDatabaseNames.MaxNameLength"/> characters, no control character.
+/// The service re-reads the list on its next config poll.
 /// </summary>
 public static class MonitoredServerExclusions
 {

@@ -13,14 +13,12 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12276: rebuilds the blocking trees of ONE capture from its stored (blocked, blocking) pid pairs. Pure: the reader hands it
-/// the rows of one capture and it returns the roots, so the shape rules (several independent roots, a cycle as one node that is
-/// never walked, the depth limit) are tested without a store.
-/// <para>A pid is drawn once per capture, under the first blocker that reaches it. <c>pg_blocking_pids()</c> returns an array,
-/// so a waiter can sit behind two blockers, and drawing it under both would make the node count grow with the number of
-/// paths, which a lattice of such waiters makes exponential. A cycle (two or more pids that block each other, or a pid that
-/// blocks itself) has no root by absence, so each cycle is one <see cref="PgBlockingTreeNode"/> of kind <c>cycle</c> holding its
-/// members, and the walk never enters it. Sessions queued behind a cycle hang under the cycle node.</para>
+/// #12276: rebuilds the blocking trees of one capture from its stored (blocked, blocking) pid pairs. Pure, so the shape rules are tested
+/// without a store.
+/// <para>A pid is drawn once per capture, under the first blocker that reaches it. <c>pg_blocking_pids()</c> returns an array, so a waiter
+/// can sit behind two blockers, and drawing it under both would make the node count exponential on a lattice of such waiters. A cycle has
+/// no root by absence, so each cycle is one <see cref="PgBlockingTreeNode"/> of kind <c>cycle</c> holding its members, and the walk never
+/// enters it. Sessions queued behind a cycle hang under the cycle node.</para>
 /// </summary>
 public static class PgBlockingTreeBuilder
 {

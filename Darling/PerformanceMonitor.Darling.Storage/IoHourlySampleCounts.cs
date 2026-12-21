@@ -12,37 +12,26 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// V331 (#10226): the hourly sample-count hierarchical continuous aggregates over <c>collect.query_stats_io_hourly</c> and
-/// <c>collect.procedure_stats_io_hourly</c>, the io siblings of <see cref="IntervalHourlySampleCounts"/>. Each child holds one row per
-/// (server_id, server_name, hour): the hour's <c>sum(sample_count)</c> over its parent's rows, the columns and the refresh of the interval
-/// children. <see cref="IntervalRollupCountGuard"/> reads it when the compose raw edges route's middle hours read the io hourly, so the guard's
-/// rollup half reads about one row per (server, hour) there instead of every io hourly row of the window.
-///
-/// <para><b>Shape.</b> Hierarchical from the io hourly: <c>WITH (timescaledb.continuous, timescaledb.materialized_only = true)</c> over the
-/// parent, <c>WITH NO DATA</c>, TimescaleDB's own group indexes. The io hourly is a separate materialization from the interval hourly, so
-/// neither parent's child says anything about the other.</para>
-///
-/// <para><b>Created empty, filled by its refresh.</b> The rung creates each child <c>WITH NO DATA</c>, which is catalog-only and reads no row,
-/// and only where its parent is a continuous aggregate. A store without TimescaleDB has no io rollup and no guard, so the rung creates
-/// nothing there. A fresh TimescaleDB store reaches the rung before the service creates the parents, so the rung creates nothing there either
-/// and the ensure sweep that runs after the ladder creates the children after their parents (<see cref="TimescaleSupport.OffGridAggregates"/>).
-/// The child's refresh policy (<see cref="AddQueryStatsRefreshPolicySql"/>) fills it over its parent's own refresh window.</para>
-///
-/// <para><b>Refresh slot.</b> Each child refreshes after its parent's run can end by the recorded ceiling
-/// (<see cref="TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds"/>, four minutes). The procedure io hourly runs at :01, so its child
-/// refreshes at :11, the first minute no grid refresh and no compression policy takes after :05 to :10, which are the grid's; :11 to :13 are
-/// free between the light band (:00 to :10) and the heaviest refresh (:14), since the interval sample-count children that held :13 and
-/// :14 are frozen (<see cref="TimescaleSupport.FrozenRollupAggregates"/>) and refresh no more. The query io hourly runs at
-/// <see cref="TimescaleSupport.QueryStatsIoHourlyRefreshMinute"/> (#11477), so its child refreshes four minutes after it
-/// (<see cref="QueryStatsRefreshMinute"/>), inside the heaviest refresh's window, which the compression grid already excludes whole, and before
-/// the compression band. The grid keeps apart the policies that contend for one relation, and the two io children read and write different
-/// relations.</para>
-///
-/// <para><b>End offset.</b> The query_stats child takes its parent's <see cref="TimescaleSupport.QueryStatsIoHourlyEndOffset"/>, so the
-/// hour that lands in the parent also lands in the child on the child's next run, and the count guard reads the child for that hour. The
-/// procedure_stats child keeps the one-hour offset of its parent.</para>
-///
-/// <para><b>Retention.</b> <see cref="TimescaleSupport.HourlyRetentionInterval"/>, its parent's. Each child is a leaf: nothing is built from it
-/// and its one reader is the guard, whose window starts inside raw's retention.</para>
+/// <c>collect.procedure_stats_io_hourly</c>, the io siblings of <see cref="IntervalHourlySampleCounts"/>, with the same
+/// columns and refresh. <see cref="IntervalRollupCountGuard"/> reads them when the middle hours read the io hourly. The io
+/// hourly is a separate materialization from the interval hourly, so neither parent's child says anything about the other.
+/// <para>Shaped like the interval children, with <c>timescaledb.materialized_only = true</c> and <c>WITH NO DATA</c>. The
+/// rung creates each child only where its parent is a continuous aggregate. A fresh TimescaleDB store reaches the rung before
+/// the service creates the parents, so the ensure sweep after the ladder creates the children
+/// (<see cref="TimescaleSupport.OffGridAggregates"/>), and the refresh policy (<see cref="AddQueryStatsRefreshPolicySql"/>)
+/// fills them.</para>
+/// <para>Each child refreshes after its parent's run can end by the recorded ceiling
+/// (<see cref="TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds"/>). The procedure child refreshes at :11, the
+/// first minute after the grid's :05 to :10 that no grid refresh or compression policy takes, between the light band and the
+/// heaviest refresh at :14 (the frozen interval children that held :13 and :14,
+/// <see cref="TimescaleSupport.FrozenRollupAggregates"/>, refresh no more). The query child refreshes four minutes after its
+/// parent's <see cref="TimescaleSupport.QueryStatsIoHourlyRefreshMinute"/> (#11477,
+/// <see cref="QueryStatsRefreshMinute"/>), inside the window the compression grid already excludes. The two io children read
+/// and write different relations, so the grid need not keep them apart.</para>
+/// <para>The query child takes its parent's <see cref="TimescaleSupport.QueryStatsIoHourlyEndOffset"/> so an hour that lands
+/// in the parent lands in the child on its next run, and the guard reads the child for it. The procedure child keeps the
+/// one-hour offset. Retention is <see cref="TimescaleSupport.HourlyRetentionInterval"/>, its parent's, and each child is a
+/// leaf read only by the guard.</para>
 /// </summary>
 public static class IoHourlySampleCounts
 {
@@ -56,10 +45,10 @@ public static class IoHourlySampleCounts
     public const string ProcedureStatsView = "procedure_stats_io_hour_counts";
 
     /// <summary>
-    /// The minute of the hour the query_stats child's refresh starts on (#11477): the first minute after its parent's run can end by the
-    /// recorded ceiling of a non-heaviest refresh (<see cref="TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds"/>, rounded up to
-    /// whole minutes), counted from <see cref="TimescaleSupport.QueryStatsIoHourlyRefreshMinute"/>. The child refreshes after the parent
-    /// has materialized the hour, or it would materialize that hour from nothing and take it only on its next run.
+    /// The minute the query_stats child's refresh starts on (#11477): the first minute after its parent's run can end by the
+    /// recorded ceiling (<see cref="TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds"/>, rounded up to minutes) from
+    /// <see cref="TimescaleSupport.QueryStatsIoHourlyRefreshMinute"/>. The child must refresh after the parent has materialized
+    /// the hour, or it would materialize that hour from nothing and take it only on its next run.
     /// </summary>
     public static int QueryStatsRefreshMinute =>
         TimescaleSupport.QueryStatsIoHourlyRefreshMinute + (int)Math.Ceiling(TimescaleSupport.OtherHourlyRefreshObservedCeilingSeconds / 60.0);
@@ -125,10 +114,10 @@ WITH NO DATA";
     };
 
     /// <summary>
-    /// The rung's text. Each child is created only when its parent is a continuous aggregate in <c>collect</c>, read from
-    /// <c>timescaledb_information.continuous_aggregates</c> through <c>EXECUTE</c> so the reference is parsed only on a store that has the
-    /// extension. Anywhere else the rung does nothing. Idempotent. After the children it builds the query io hourly's covering hash index
-    /// (<see cref="TimescaleSupport.CreateQueryStatsIoHourlyHashCoveringIndexSql"/>, V284's block and lock timeout), a catalog read when the index is there.
+    /// The rung's text. Each child is created only when its parent is a continuous aggregate in <c>collect</c>, read through
+    /// <c>EXECUTE</c> so the TimescaleDB catalog is parsed only on a store that has the extension. Idempotent. After the children
+    /// it builds the query io hourly's covering hash index
+    /// (<see cref="TimescaleSupport.CreateQueryStatsIoHourlyHashCoveringIndexSql"/>, V284's block and lock timeout).
     /// </summary>
     public static readonly string MigrationSql = BuildMigrationSql() + "\n" + TimescaleSupport.CreateQueryStatsIoHourlyHashCoveringIndexSql;
 
