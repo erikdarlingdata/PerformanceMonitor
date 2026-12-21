@@ -403,7 +403,7 @@ public static class ServerActionNames
         _ => action,
     };
 
-    /// <summary>Every server action, the table's CHECK list.</summary>
+    /// <summary>Every server action an agent can take: the table's CHECK holds these and <see cref="EstimatedPlans"/> (#12361), which is a switch and not an action, so it is in <see cref="Switchable"/> and not here.</summary>
     public static readonly IReadOnlyList<string> All = new[] { ForcePlan, EvictPlan, KillSession, RecompileModule, CreatePlanGuide, DropPlanGuide };
 
     /// <summary>Every word a switch can be set for: <see cref="All"/> and <see cref="EstimatedPlans"/> (#12361).</summary>

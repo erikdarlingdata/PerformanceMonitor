@@ -986,9 +986,9 @@ public sealed class DarlingMcpPgPlanTools
                statement actually ran. Named so the difference is visible on the wire. */
             captures = r.Captures,
             /* #12361: a generic row has no duration, so it shows none rather than 0 ms. */
-            total_duration_ms = r.PlanSource == PgPlanCaptureSource.Generic ? (double?)null : Math.Round(r.TotalDurationMs, 3),
-            max_duration_ms = r.PlanSource == PgPlanCaptureSource.Generic ? (double?)null : Math.Round(r.MaxDurationMs, 3),
-            avg_duration_ms = r.PlanSource == PgPlanCaptureSource.Generic ? (double?)null : Math.Round(r.AvgDurationMs, 3),
+            total_duration_ms = r.PlanSource == PgPlanCaptureSource.Generic || r.TotalDurationMs is not { } total ? (double?)null : Math.Round(total, 3),
+            max_duration_ms = r.PlanSource == PgPlanCaptureSource.Generic || r.MaxDurationMs is not { } max ? (double?)null : Math.Round(max, 3),
+            avg_duration_ms = r.PlanSource == PgPlanCaptureSource.Generic || r.AvgDurationMs is not { } avg ? (double?)null : Math.Round(avg, 3),
             last_seen = r.LastSeen,
             /* The plan itself, already redacted at collection. Emitted as parsed JSON rather than as a
                string so a consumer can walk the tree without a second parse. */

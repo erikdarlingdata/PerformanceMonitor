@@ -47,6 +47,26 @@ public sealed class PgPlanCompareViewerTests
     }
 
     [Fact]
+    public void AnEstimatedShapeWithNoDurations_GivesNoZeroInTheGridRow_AndAMeasuredOneKeepsItsRoundedNumbers()
+    {
+        /* #12364: the reader gives null durations for a shape no execution measured, and the grid row carries null (an empty cell), not 0. */
+        PgDisplay.CapturedPlanRow RowWith(double? total, double? max, double? avg, string source) => PgDisplay.CapturedPlan(
+            new PerformanceMonitor.Darling.Storage.DarlingPgPlanCaptureReader.PgPlanCaptureRow(
+                QueryId: 7, PlanHash: "abcdef0123456789", TopNodeType: "Seq Scan", NodeCount: 3, Captures: 1, TotalDurationMs: total, MaxDurationMs: max, AvgDurationMs: avg,
+                PlanJson: Accurate, LastSeen: new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc), PlanSource: source));
+
+        var estimated = RowWith(null, null, null, "generic");
+        Assert.Null(estimated.TotalDurationMs);
+        Assert.Null(estimated.MaxDurationMs);
+        Assert.Null(estimated.AvgDurationMs);
+
+        var measured = RowWith(12.34, 8.76, 6.17, "auto_explain");
+        Assert.Equal(12.3, measured.TotalDurationMs);
+        Assert.Equal(8.8, measured.MaxDurationMs);
+        Assert.Equal(6.2, measured.AvgDurationMs);
+    }
+
+    [Fact]
     public void AGenericPlanIsMarkedEstimated_InTheGridRow_TheCompareMenu_TheTreeTitle_AndTheCompareHeader()
     {
         /* #12361: a row from EXPLAIN (GENERIC_PLAN) reads Estimated, an auto_explain row reads Actual, and the compare of one against the other says which side is which. */

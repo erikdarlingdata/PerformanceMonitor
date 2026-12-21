@@ -2962,9 +2962,10 @@ internal static class PgDisplay
         public string StatementText { get; init; } = "";
         public string TopNodeType { get; init; } = "";
         public int NodeCount { get; init; }
-        public double TotalDurationMs { get; init; }
-        public double MaxDurationMs { get; init; }
-        public double AvgDurationMs { get; init; }
+        /// <summary>The three durations are null for a shape no execution measured (an estimated plan, #12364): the grid shows an empty cell, not 0.</summary>
+        public double? TotalDurationMs { get; init; }
+        public double? MaxDurationMs { get; init; }
+        public double? AvgDurationMs { get; init; }
         public long Captures { get; init; }
         public string PlanJson { get; init; } = "";
         /// <summary>#12275 part 3: the plan hash, which tells two plan shapes of one query id apart for the compare menu. Empty when the row has none.</summary>
@@ -2989,9 +2990,9 @@ internal static class PgDisplay
         StatementText = row.QueryId == 0 ? "" : row.QueryText ?? "(statement text not captured yet)",
         TopNodeType = row.TopNodeType ?? "",
         NodeCount = row.NodeCount,
-        TotalDurationMs = Math.Round(row.TotalDurationMs, 1),
-        MaxDurationMs = Math.Round(row.MaxDurationMs, 1),
-        AvgDurationMs = Math.Round(row.AvgDurationMs, 1),
+        TotalDurationMs = row.TotalDurationMs is { } total ? Math.Round(total, 1) : null,
+        MaxDurationMs = row.MaxDurationMs is { } max ? Math.Round(max, 1) : null,
+        AvgDurationMs = row.AvgDurationMs is { } avg ? Math.Round(avg, 1) : null,
         Captures = row.Captures,
         PlanJson = row.PlanJson ?? "",
         PlanHash = row.PlanHash ?? "",

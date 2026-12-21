@@ -50,9 +50,9 @@ public sealed record PgQueryDetailPart<T>(string Status, string? Message, T Valu
 /// </summary>
 public delegate Task<(string Status, string Message)?> PgQueryDetailGate(string collectorName, CancellationToken cancellationToken);
 
-/// <summary>One plan shape of the window, the plan JSON left out.</summary>
+/// <summary>One plan shape of the window, the plan JSON left out. The durations are null for a shape no execution measured (an estimated plan, #12364), never 0.</summary>
 public sealed record PgQueryDetailPlanShape(
-    string? PlanHash, string? TopNodeType, int NodeCount, long Captures, double TotalDurationMs, double MaxDurationMs, double AvgDurationMs,
+    string? PlanHash, string? TopNodeType, int NodeCount, long Captures, double? TotalDurationMs, double? MaxDurationMs, double? AvgDurationMs,
     DateTime FirstSeen, DateTime LastSeen, string PlanSource = PgPlanCaptureSource.AutoExplain);
 
 /// <summary>A plan hash that first appeared after another one: the order the shapes were first seen in.</summary>

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -40,8 +41,24 @@ internal static class PgGenericPlanPhase
     /// </summary>
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(55);
 
-    /// <summary>The most statements a pass plans.</summary>
+    /// <summary>The most plans a pass stores.</summary>
     public const int TopStatements = 20;
+
+    /// <summary>
+    /// How many statements the selection ranks by execution time. A pass walks them in order and stops once <see cref="TopStatements"/> plans are
+    /// stored, so statements the phase can never plan (no text, not a SELECT, more than one statement) do not hold the top slots forever (#12364).
+    /// </summary>
+    public const int SelectionDepth = 100;
+
+    /// <summary>How long a statement whose planning failed is left alone. The memory is in process, so a restart clears it.</summary>
+    public static readonly TimeSpan FailureMemory = TimeSpan.FromHours(24);
+
+    /* The queryids whose planning failed, per server, with the time of the failure (#12364). A statement that fails today (a function the login
+       cannot run, a planner timeout) fails again on the next pass, and would take one of the 20 plans each time. */
+    private static readonly ConcurrentDictionary<int, ConcurrentDictionary<long, DateTime>> FailedPlanning = new();
+
+    /// <summary>Clears the failure memory of one server.</summary>
+    internal static void ForgetFailures(int serverId) => FailedPlanning.TryRemove(serverId, out _);
 
     /// <summary>The window the selection reads statement stats over, and the window a stored plan of either source keeps a statement out of it.</summary>
     public static readonly TimeSpan SelectionWindow = TimeSpan.FromHours(24);
@@ -66,9 +83,9 @@ internal static class PgGenericPlanPhase
 
     /// <summary>The counts of one pass, as the run's note reports them.</summary>
     public readonly record struct Outcome(
-        int Planned, int Failed, int NoText, int NotSelect, int MultipleStatements, int NoLogin, int OutOfBudget)
+        int Planned, int Failed, int NoText, int NotSelect, int MultipleStatements, int NoLogin, int OutOfBudget, int FailedEarlier = 0)
     {
-        public int Skipped => NoText + NotSelect + MultipleStatements + NoLogin + OutOfBudget;
+        public int Skipped => NoText + NotSelect + MultipleStatements + NoLogin + OutOfBudget + FailedEarlier;
 
         /// <summary>The sentence appended to the run's note.</summary>
         public string Note()
@@ -81,6 +98,7 @@ internal static class PgGenericPlanPhase
             AddReason(reasons, "more than one statement", MultipleStatements);
             AddReason(reasons, "no hypothetical-index login", NoLogin);
             AddReason(reasons, "out of time", OutOfBudget);
+            AddReason(reasons, "failed earlier", FailedEarlier);
             return reasons.Count == 0 ? text : text + " (" + string.Join(", ", reasons) + ")";
         }
 
@@ -95,10 +113,10 @@ internal static class PgGenericPlanPhase
 
     private readonly record struct Candidate(long QueryId, string? DatabaseName, string? Text);
 
-    /* The top 20 by execution time over the window that no capture of either source covers. delta_total_exec_time_ms is the per-sample
-       increase, so its sum is the time the statement ran in the window. The database is the one the statement spent most time in. The ranking
-       and the LIMIT run first, in the picked CTE, and the text table is joined to those 20 rows only (#12361: joining it before the LIMIT
-       looked up the text of every statement in the window). */
+    /* The top 100 by execution time over the window that no capture of either source covers (the pass plans the first 20 of them it can).
+       delta_total_exec_time_ms is the per-sample increase, so its sum is the time the statement ran in the window. The database is the one the
+       statement spent most time in. The ranking and the LIMIT run first, in the picked CTE, and the text table is joined to those rows only
+       (#12361: joining it before the LIMIT looked up the text of every statement in the window). */
     internal const string SelectionSql = """
         WITH top AS (
             SELECT s.queryid,
@@ -183,109 +201,153 @@ internal static class PgGenericPlanPhase
         var deadline = new PassDeadline(clock, budget);
         var candidates = await SelectAsync(store, serverId, nowUtc, cancellationToken);
 
-        int planned = 0, failed = 0, noText = 0, notSelect = 0, multiple = 0, noLogin = 0, outOfBudget = 0;
-        var byDatabase = new List<(string? Database, List<Candidate> Items)>();
-        foreach (var candidate in candidates)
+        int planned = 0, failed = 0, noText = 0, notSelect = 0, multiple = 0, noLogin = 0, outOfBudget = 0, failedEarlier = 0;
+        var failures = FailedPlanning.GetOrAdd(serverId, _ => new ConcurrentDictionary<long, DateTime>());
+        foreach (var (queryId, failedAt) in failures)
         {
-            if (string.IsNullOrWhiteSpace(candidate.Text))
+            if (nowUtc - failedAt >= FailureMemory)
             {
-                noText++;
-                continue;
+                failures.TryRemove(queryId, out _);
             }
-
-            /* The sink's own two checks, in the sink's order (HypotheticalIndexExperiment.RunAsync): the login holds SELECT and no write
-               grant, and the text goes into a server-side EXECUTE, so only one SELECT or WITH statement is sent (#12364). The text is
-               pg_stat_statements' full text (it keeps the whole text, not track_activity_query_size's cut). */
-            if (!HypotheticalIndexExperiment.IsSingleStatement(candidate.Text))
-            {
-                multiple++;
-                continue;
-            }
-
-            if (!HypotheticalIndexExperiment.IsSelectStatement(candidate.Text))
-            {
-                notSelect++;
-                continue;
-            }
-
-            var group = byDatabase.FindIndex(g => string.Equals(g.Database, candidate.DatabaseName, StringComparison.Ordinal));
-            if (group < 0)
-            {
-                byDatabase.Add((candidate.DatabaseName, new List<Candidate>()));
-                group = byDatabase.Count - 1;
-            }
-
-            byDatabase[group].Items.Add(candidate);
         }
 
         var rows = new List<PgPlanCaptureCollector.Row>();
-        foreach (var (database, items) in byDatabase)
+        var next = 0;
+
+        /* Walk the ranked statements in order, a round at a time: each round gates enough of them to fill the plans still missing, and plans them.
+           A statement that fails planning is remembered and passed over, so the rounds end when 20 plans are stored, the budget is spent, or the
+           ranked statements run out (#12364). */
+        while (planned < TopStatements && next < candidates.Count)
         {
-            if (deadline.Spent)
+            var wanted = TopStatements - planned;
+            var gated = 0;
+            var byDatabase = new List<(string? Database, List<Candidate> Items)>();
+            while (next < candidates.Count && gated < wanted)
             {
-                outOfBudget += items.Count;
-                continue;
-            }
-
-            var (connectionString, refusal) = resolveLogin(database);
-            if (connectionString is null)
-            {
-                noLogin += items.Count;
-                logger?.LogDebug("Estimated plans: no sign-in for database {Database}: {Refusal}", database, refusal);
-                continue;
-            }
-
-            NpgsqlConnection? connection = null;
-            try
-            {
-                connection = PostgresTargetProvider.CreatePinnedConnection(connectionString);
-                /* The open waits at most what is left of the budget. */
-                using (var openLimit = deadline.LinkedToken(limitToCommand: false, cancellationToken))
+                var candidate = candidates[next++];
+                if (string.IsNullOrWhiteSpace(candidate.Text))
                 {
-                    await PostgresConnectionOpen.OpenAsync(connection, logger, null, openLimit.Token);
+                    noText++;
+                    continue;
                 }
 
-                foreach (var item in items)
+                if (failures.ContainsKey(candidate.QueryId))
                 {
-                    if (deadline.Spent)
+                    failedEarlier++;
+                    continue;
+                }
+
+                /* The sink's own two checks, in the sink's order (HypotheticalIndexExperiment.RunAsync): the login holds SELECT and no write
+                   grant, and the text goes into a server-side EXECUTE, so only one SELECT or WITH statement is sent (#12364). The text is
+                   pg_stat_statements' full text (it keeps the whole text, not track_activity_query_size's cut). */
+                if (!HypotheticalIndexExperiment.IsSingleStatement(candidate.Text))
+                {
+                    multiple++;
+                    continue;
+                }
+
+                if (!HypotheticalIndexExperiment.IsSelectStatement(candidate.Text))
+                {
+                    notSelect++;
+                    continue;
+                }
+
+                var group = byDatabase.FindIndex(g => string.Equals(g.Database, candidate.DatabaseName, StringComparison.Ordinal));
+                if (group < 0)
+                {
+                    byDatabase.Add((candidate.DatabaseName, new List<Candidate>()));
+                    group = byDatabase.Count - 1;
+                }
+
+                byDatabase[group].Items.Add(candidate);
+                gated++;
+            }
+
+            if (gated == 0)
+            {
+                break;
+            }
+
+            foreach (var (database, items) in byDatabase)
+            {
+                if (deadline.Spent)
+                {
+                    outOfBudget += items.Count;
+                    continue;
+                }
+
+                var (connectionString, refusal) = resolveLogin(database);
+                if (connectionString is null)
+                {
+                    noLogin += items.Count;
+                    logger?.LogDebug("Estimated plans: no sign-in for database {Database}: {Refusal}", database, refusal);
+                    continue;
+                }
+
+                NpgsqlConnection? connection = null;
+                try
+                {
+                    connection = PostgresTargetProvider.CreatePinnedConnection(connectionString);
+                    /* The open waits at most what is left of the budget. */
+                    using (var openLimit = deadline.LinkedToken(limitToCommand: false, cancellationToken))
                     {
-                        outOfBudget++;
-                        continue;
+                        await PostgresConnectionOpen.OpenAsync(connection, logger, null, openLimit.Token);
                     }
 
-                    try
+                    foreach (var item in items)
                     {
-                        var json = await ExplainAsync(connection, item.Text!, deadline, cancellationToken);
-                        var row = json is null ? null : ToRow(item.QueryId, json);
-                        if (row is { } stored)
+                        if (deadline.Spent)
                         {
-                            rows.Add(stored);
-                            planned++;
+                            outOfBudget++;
+                            continue;
                         }
-                        else
+
+                        try
+                        {
+                            var json = await ExplainAsync(connection, item.Text!, deadline, cancellationToken);
+                            var row = json is null ? null : ToRow(item.QueryId, json);
+                            if (row is { } stored)
+                            {
+                                rows.Add(stored);
+                                planned++;
+                            }
+                            else
+                            {
+                                failed++;
+                                failures[item.QueryId] = nowUtc;
+                            }
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                         {
                             failed++;
+                            /* A statement the pass's own deadline cut off did not fail on its own account: it is tried again next pass. */
+                            if (!(ex is OperationCanceledException && deadline.Spent))
+                            {
+                                failures[item.QueryId] = nowUtc;
+                            }
+
+                            logger?.LogDebug(ex, "Estimated plan for query {QueryId} failed", item.QueryId);
                         }
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    /* The sign-in or the open failed: every statement of this database is a failure, and the next database is tried. */
+                    failed += items.Count;
+                    logger?.LogDebug(ex, "Estimated plans: the connection to database {Database} failed", database);
+                }
+                finally
+                {
+                    if (connection is not null)
                     {
-                        failed++;
-                        logger?.LogDebug(ex, "Estimated plan for query {QueryId} failed", item.QueryId);
+                        await connection.DisposeAsync();
                     }
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+
+            if (deadline.Spent)
             {
-                /* The sign-in or the open failed: every statement of this database is a failure, and the next database is tried. */
-                failed += items.Count;
-                logger?.LogDebug(ex, "Estimated plans: the connection to database {Database} failed", database);
-            }
-            finally
-            {
-                if (connection is not null)
-                {
-                    await connection.DisposeAsync();
-                }
+                break;
             }
         }
 
@@ -304,7 +366,7 @@ internal static class PgGenericPlanPhase
             }
         }
 
-        return new Outcome(planned, failed, noText, notSelect, multiple, noLogin, outOfBudget);
+        return new Outcome(planned, failed, noText, notSelect, multiple, noLogin, outOfBudget, failedEarlier);
     }
 
     private static async Task<List<Candidate>> SelectAsync(NpgsqlDataSource store, int serverId, DateTime nowUtc, CancellationToken cancellationToken)
@@ -315,7 +377,7 @@ internal static class PgGenericPlanPhase
         command.Parameters.AddWithValue(serverId);
         /* Unspecified at the bind: the columns are naive UTC timestamps, and a Utc kind would be compared at the store session's TimeZone. */
         command.Parameters.AddWithValue(DateTime.SpecifyKind(nowUtc - SelectionWindow, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(TopStatements);
+        command.Parameters.AddWithValue(SelectionDepth);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

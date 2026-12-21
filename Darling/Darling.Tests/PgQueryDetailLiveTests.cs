@@ -123,6 +123,31 @@ public sealed class PgQueryDetailLiveTests
         });
     }
 
+    /// <summary>#12364: a shape of estimated plans only has no duration to sum, so the answer carries null for it. It read 0 ms before, which a reader takes as a plan that ran in no time.</summary>
+    [Fact]
+    public async Task AShapeOfEstimatedPlansOnly_HasNullDurations_AndAMeasuredShapeKeepsItsNumbers()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await SeedAsync(connection, ct, now);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_plan_capture (collection_id, collection_time, server_id, server_name, query_id, plan_hash, duration_ms, node_count, top_node_type, plan_json, plan_source) "
+                + "VALUES ($1, $2, $3, $4, $5, $6, NULL, 2, 'Index Scan', '{\"Plan\":{\"Node Type\":\"Index Scan\"}}', 'generic')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-20)), ServerId, ServerName, Steady, "dddddddddddddddddddddddddddddddd");
+
+            var detail = await ReadAsync(postgres, Steady, now, NoGate, ct);
+
+            Assert.Equal(PgQueryDetailStatus.Ok, detail.Plans.Status);
+            var estimated = Assert.Single(detail.Plans.Value, s => s.PlanSource == PgPlanCaptureSource.Generic);
+            Assert.Null(estimated.TotalDurationMs);
+            Assert.Null(estimated.MaxDurationMs);
+            Assert.Null(estimated.AvgDurationMs);
+            var measured = Assert.Single(detail.Plans.Value, s => s.PlanSource != PgPlanCaptureSource.Generic);
+            Assert.Equal(1200.0, measured.TotalDurationMs);
+        });
+    }
+
     [Fact]
     public async Task NegativeNineteenDigitId_RoundTripsAsAString()
     {

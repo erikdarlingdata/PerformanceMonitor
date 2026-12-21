@@ -107,6 +107,18 @@ public sealed class PgQueryPageBehaviourTests
     }
 
     [Fact]
+    public void AnEstimatedShapeWithNoDurations_ShowsNoZeroMilliseconds()
+    {
+        var cells = Run("estimatedShape").GetProperty("rows").EnumerateArray()
+            .SelectMany(r => r.EnumerateArray().Select(c => c.GetString() ?? "")).ToList();
+
+        Assert.Contains("Estimated", cells);
+        Assert.Contains("G1", cells);
+        Assert.DoesNotContain(cells, c => c.Contains("0 ms", StringComparison.Ordinal) || c == "0");
+        Assert.Equal(2, cells.Count(c => c == "—"));
+    }
+
+    [Fact]
     public void TheQueryIdLink_EncodesAServerNameWithSpacesAndAnAmpersand()
     {
         var r = Run("link");

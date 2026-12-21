@@ -159,6 +159,84 @@ public sealed class PgGenericPlanPhaseLiveTests
         Assert.Equal(12.5, reader.GetDouble(1));
     }
 
+    private static async Task SeedStatementAsync(NpgsqlDataSource store, string database, DateTime now, long id, long queryId, long totalMs, string text)
+    {
+        var recent = DateTime.SpecifyKind(now.AddHours(-1), DateTimeKind.Unspecified);
+        await ExecAsync(store,
+            "INSERT INTO collect.pg_statement_stats (collection_id, collection_time, server_id, server_name, queryid, delta_total_exec_time_ms, database_name) "
+            + "VALUES ($1, $2, $3, 's', $4, $5, $6)",
+            CancellationToken.None, id, recent, ServerId, queryId, totalMs, database);
+        await ExecAsync(store,
+            "INSERT INTO collect.pg_statement_text (server_id, queryid, query_text, first_seen, last_seen) VALUES ($1, $2, $3, $4, $4)",
+            CancellationToken.None, ServerId, queryId, text, recent);
+    }
+
+    /// <summary>#12364: statements the phase can never plan do not hold the top slots. The ten costliest here are UPDATEs, and the pass still plans every SELECT below them.</summary>
+    [Fact]
+    public async Task TheTenCostliestStatementsAreUpdates_TheSelectsBelowThemArePlannedInOnePass()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        PgGenericPlanPhase.ForgetFailures(ServerId);
+        var now = LiveClock.NowNotAfterReal();
+        for (var i = 0; i < 10; i++)
+        {
+            await SeedStatementAsync(store, scratch.DatabaseName, now, 100 + i, 3000 + i, 90000 - i, "update pg_catalog.pg_class set relname = relname where oid = $1");
+        }
+
+        for (var i = 0; i < 15; i++)
+        {
+            await SeedStatementAsync(store, scratch.DatabaseName, now, 200 + i, 4000 + i, 50000 - i, "select relname from pg_catalog.pg_class where oid = $1");
+        }
+
+        var outcome = await RunPhaseAsync(store, scratch.ConnectionString, 17, now, ct);
+
+        Assert.NotNull(outcome);
+        Assert.True(outcome!.Value.Planned == 15, outcome.Value.Note());
+        Assert.Equal(10, outcome.Value.NotSelect);
+        Assert.Equal(15, (await StoredAsync(store, ct)).Count);
+    }
+
+    /// <summary>#12364: a statement whose planning failed is left alone for a day (the selection window), so it does not take a plan slot on every pass.</summary>
+    [Fact]
+    public async Task AStatementThatFailsPlanning_IsNotRetriedOnTheNextPass()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        PgGenericPlanPhase.ForgetFailures(ServerId);
+        try
+        {
+            var now = LiveClock.NowNotAfterReal();
+            await SeedStatementAsync(store, scratch.DatabaseName, now, 1, 5001, 9000, "select relname from pg_catalog.pg_class where oid = $1");
+            await SeedStatementAsync(store, scratch.DatabaseName, now, 2, 5002, 8000, "select * from pg_catalog.no_such_table_12364");
+
+            var first = await RunPhaseAsync(store, scratch.ConnectionString, 17, now, ct);
+            Assert.NotNull(first);
+            Assert.True(first!.Value.Planned == 1 && first.Value.Failed == 1, first.Value.Note());
+
+            var second = await RunPhaseAsync(store, scratch.ConnectionString, 17, now.AddMinutes(56), ct);
+            Assert.NotNull(second);
+            Assert.True(second!.Value.Failed == 0 && second.Value.FailedEarlier == 1, second.Value.Note());
+            Assert.Contains("1 failed earlier", second.Value.Note(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            PgGenericPlanPhase.ForgetFailures(ServerId);
+        }
+    }
+
     [Fact]
     public async Task AGenericRowFiftySixMinutesOld_DoesNotBlockTheNextPass()
     {
