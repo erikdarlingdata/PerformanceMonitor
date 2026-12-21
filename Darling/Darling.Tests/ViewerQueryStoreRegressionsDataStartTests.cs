@@ -38,9 +38,7 @@ public sealed class ViewerQueryStoreRegressionsDataStartTests : IDisposable
 
     private static readonly DateTime RangeStart = new(2026, 9, 10, 0, 0, 0, DateTimeKind.Utc);
 
-    private static string ViewerFile(string file) => ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
 
-    private static int Matches(string source, string pattern) => Regex.Matches(source, pattern).Count;
 
     // ── The earlier window and the probe ──
 
