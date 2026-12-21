@@ -1,0 +1,526 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Reports;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Notifications;
+
+namespace PerformanceMonitor.Darling.Service;
+
+/// <summary>
+/// Delivery of a self-alert: the fire and resolution records, the self-health hold, the state-alert helpers and the key and format helpers (#12489).
+/// </summary>
+internal sealed partial class DarlingSelfAlertEvaluator
+{
+    /* ---------------- shared helpers ---------------- */
+
+    /// <summary>
+    /// Builds a resolved-flavored history row for a recovered condition, used by this evaluator's self-alert recoveries and
+    /// the shared alert engine's resolution callback, so history shows paired "Detected" then "Cleared" entries. Never
+    /// email/webhook: a resolution has no send channel.
+    ///
+    /// <para>That is stated by <see cref="AlertDelivery.NoChannelApplies"/>, not as <c>AlertSent: true</c>, which would
+    /// make <c>alert_sent</c> mean "delivered" on a fired row and "no channel applies" here, so no aggregate over the
+    /// column would mean anything.</para>
+    /// </summary>
+    public static AlertHistoryRecord BuildResolutionRecord(AlertResolution resolution, string? contextJson = null) =>
+        AlertResolutionRecords.BuildResolutionRecord(resolution, contextJson)
+            with { AlertKey = StoredAlertKey(resolution.ServerKey, resolution.MetricName) };
+
+    /// <summary>The member of a resolution row's <c>context_json</c> that names the metric the row resolves (#6003); shared with Lite (#6010).</summary>
+    public const string ResolvesMember = AlertResolutionRecords.ResolvesMember;
+
+    /// <summary>A resolution row's <c>context_json</c> (#6003, D7); the one implementation is <see cref="AlertResolutionRecords.ResolutionContextJson"/>, shared with Lite.</summary>
+    public static string ResolutionContextJson(string? contextJson, string metricName) =>
+        AlertResolutionRecords.ResolutionContextJson(contextJson, metricName);
+
+    /// <summary>
+    /// The explicit "no measurement" value for the history stores' NOT NULL <c>current_value</c>/<c>threshold_value</c>
+    /// columns, the write-side half of <see cref="AlertMetricClassifier.IsStateOnly"/>'s contract (#1881). Passing it
+    /// beats the text fallback (<c>AlertValueParser.ParseOrDefault</c>), which takes the first digit ANYWHERE in the
+    /// display text (a driver error message, lag prose, an object name like "SQL01"), so a stored 0 is a decision and
+    /// not a coincidence.
+    /// </summary>
+    private const double StateOnlyValue = 0;
+
+    /// <param name="numericCurrentValue">The measurement behind <paramref name="currentValue"/>'s display text, or
+    /// <see cref="StateOnlyValue"/> when the metric has none. REQUIRED, not defaulted to null, so a new self-alert cannot
+    /// fall into the text-parsing fallback silently (how #1881's metrics stored a PostgreSQL major version and a digit
+    /// from a server name). Only Store Disk Pressure answers yes.</param>
+    /// <param name="numericThresholdValue">The bound behind <paramref name="thresholdValue"/>, on the same terms. Most
+    /// thresholds are English phrases ("collecting", "Online"), not a bound.</param>
+    /// <param name="muted">The mute decision when the caller has ALREADY made it. Null (every condition but one) asks the
+    /// shared <c>_isAlertMuted</c> seam.
+    ///
+    /// <para>Only "Stale Mute Rules" decides for itself (#3348): the seam returns ONE boolean over every rule, so it
+    /// cannot say WHICH rule answered, and a rule that constrains nothing mutes every alert including this one. That
+    /// condition scans for a rule that NAMES it and passes the verdict in. Nothing else may pass this, or it
+    /// re-introduces the self-suppression the seam cannot see.</para></param>
+    /// <returns>What the deliverer reported the channels did (#3580), or <c>null</c> when it reported nothing. The daily
+    /// documents read it for their stamps. A condition arm that keeps it hands it to <see cref="AfterSelfFire"/> or
+    /// <see cref="NoteRetrySend"/> (#4795), which make the alert due again when every channel failed. The arms that
+    /// discard it are edges with no path that fires again, listed in <c>SelfAlertFailedSendCensusTests</c>. See
+    /// <see cref="IAlertDeliverer.DeliverAndReportAsync"/> for why the report rides a second method.</returns>
+    /* The optional context TRAILS the cancellation token so the dozens of existing positional call
+       sites stay untouched — only the callers that have discrete facts to carry (#2109: the AG
+       database alerts) name it. Same for muted, which defaults to asking the seam like its siblings. */
+    private async Task<AlertDelivery?> FireAsync(
+        string serverKey, string serverName, string metricName, string currentValue, string thresholdValue,
+        string detail, AlertSeverityLevel? severity, string shortMessage,
+        double? numericCurrentValue, double? numericThresholdValue, CancellationToken cancellationToken,
+        AlertContext? context = null, bool? muted = null, bool scheduledReport = false, string? displayName = null,
+        AlertHold? hold = null)
+    {
+        /* Same mute treatment as the engine: a muted self-alert is still recorded (flagged muted) but its
+           channels are skipped — the deliverer honors AlertOutcome.Muted. A caller that brought its own
+           decision does not even ASK, so a throwing Matches() cannot reach it either. */
+        /* #7083: a mute rule wins; else a digest rule's open window holds the fire for the daily digest, unless the caller already
+           holds it for its own reason. A window hold stamps as a mute does, so the log line and the caller's state read it as silenced. */
+        bool isMuted;
+        if (muted is bool callerMuted)
+        {
+            isMuted = callerMuted;
+        }
+        else
+        {
+            var judgment = MuteJudgment.Judge(_isAlertMuted, _digestWindowReason, new AlertMuteContext
+            {
+                ServerName = serverName,
+                ServerId = ServerIdFromKey(serverKey),
+                MetricName = metricName
+            });
+            isMuted = judgment.Muted;
+            hold ??= judgment.Hold;
+        }
+
+        /* #1681: log the FIRING, not just the recovery. RecordResolutionAsync has always logged at Information,
+           so the service log showed "… Recovered" with nothing before it — which reads as a spontaneous
+           recovery from a condition that never happened, and is worse than logging neither half. Every
+           self-alert went through here silently: compression-job stuck, disk pressure, capture-down,
+           agent-not-running, collection-health. Warning rather than Information because a firing self-alert is
+           by definition something wrong with the monitor itself, and because it must stand out from the
+           Information-level recovery it will eventually pair with. Muted alerts are logged too — muting
+           suppresses the notification channels, not the operator's ability to find it in the log afterwards. */
+        if (scheduledReport)
+        {
+            /* #6215: a scheduled report (the collector-cost digest, the fleet-sweep rollup, the analysis singles
+               digest) is a measurement of a period, not a condition that went wrong. Logging it as "ALERT
+               TRIGGERED [Warning]" put it in the Windows event log, and a channel that failed it retried it
+               every hourly tick, so a healthy install wrote the same warning every hour. It is logged at
+               Information with its own marker; a real alert a report carries is fired on its own path. */
+            _logger?.LogInformation(
+                "{Line}", AlertFiringLog.Report(serverName, metricName, shortMessage, isMuted));
+        }
+        else
+        {
+            /* #10047: a recovery fired as an alert of its own ("Server Restored", fired with no severity) is a clear,
+               not a fault. It is logged at Information in the RESOLVED shape, so it neither reads as TRIGGERED nor
+               counts in the Windows event log and the start's warning count. Delivery below is unchanged. */
+            var entry = AlertFiringLine.For(
+                serverName, metricName, severity?.ToString() ?? "Warning", shortMessage, isMuted, hold is not null);
+            if (entry.IsRecovery)
+            {
+                _logger?.LogInformation("{Line}", entry.Line);
+            }
+            else
+            {
+                _logger?.LogWarning("{Line}", entry.Line);
+            }
+        }
+
+        return await _deliverer.DeliverAndReportAsync(new AlertOutcome(
+            serverKey, serverName, metricName, currentValue, thresholdValue,
+            Context: context, DetailText: detail,
+            NumericCurrentValue: numericCurrentValue, NumericThresholdValue: numericThresholdValue,
+            Muted: isMuted, Severity: severity, ShortMessage: shortMessage, DisplayName: displayName,
+            Hold: hold), cancellationToken);
+    }
+
+    private async Task RecordResolutionAsync(AlertResolution resolution, CancellationToken cancellationToken)
+    {
+        /* #1681: the RESOLVED half, in the shared shape so it greps together with the TRIGGERED line the
+           firing wrote. resolution.Title is the recovery's own name ("Capture Restored"); the metric it
+           clears is carried separately, and the pair is readable either way. */
+        _logger?.LogInformation("{Line}",
+            AlertFiringLog.Resolved(resolution.ServerName, resolution.Title, resolution.Message));
+        try
+        {
+            /* #5825: the service's own clears follow the same setting as every other clear. */
+            if (_deliverer is IAlertResolutionSender sender)
+            {
+                await sender.DeliverResolutionAsync(resolution, cancellationToken: cancellationToken);
+            }
+            else
+            {
+                await _historyStore.RecordAlertAsync(BuildResolutionRecord(resolution));
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            /* An audit-row write must never break the loop (RecordAlertAsync is already failure-isolated;
+               this is belt-and-suspenders for any other IAlertHistoryStore). */
+            /* NOT counted by #3013's swallowed-read counter: an audit-row WRITE, not a condition read. */
+            _logger?.LogError(ex, "Failed to record resolution '{Title}': {Message}", resolution.Title, ex.Message);
+        }
+    }
+
+    /// <summary>The shared alert cooldown (<c>CooldownMinutes</c>), read live. <see cref="CooldownElapsed"/>
+    /// compares against it and the arms that report a send's answer to <see cref="AfterSelfFire"/> pass it, so the
+    /// gate and the back-dated stamp cannot disagree about how long the cooldown is.</summary>
+    private TimeSpan SharedCooldown => TimeSpan.FromMinutes(_settings.CooldownMinutes);
+
+    /* ---------------- self-health hold (#7086 part 4) ---------------- */
+
+    /// <summary>How long a store self-health condition (Store Checkpointer Pressure, Collection Falling Behind) must have
+    /// stood before it pages (#7086). Until then the episode's first breach writes one held (digest) row and nothing pages.</summary>
+    internal static readonly TimeSpan SelfHealthHold = TimeSpan.FromMinutes(30);
+
+    /// <summary>The same bar for a check that is evaluated less often than every 10 minutes (Store Checkpointer Pressure
+    /// rides the hourly store self-metrics tick): the condition must breach this many evaluations in a row. Three hourly
+    /// evaluations is longer than 30 minutes by design, because one evaluation cannot tell a blip from a standing condition.</summary>
+    internal const int SelfHealthHoldEvaluations = 3;
+
+    /// <summary>Test seam: false lets a first breach page at once, the behavior before #7086, so a test that pins something other
+    /// than the hold does not have to run the evaluator through a held episode first. Always true in the service.</summary>
+    internal bool HoldSelfHealth { get; set; } = true;
+
+    private sealed class HoldEpisode
+    {
+        public HoldEpisode(DateTime startedUtc) => StartedUtc = startedUtc;
+
+        public DateTime StartedUtc { get; }
+
+        public int Evaluations { get; set; }
+
+        /// <summary>True once the episode earned its page (or was already paged before this process started): later breaches
+        /// in the same episode follow the family's own cooldown, unheld.</summary>
+        public bool Released { get; set; }
+    }
+
+    /// <summary>The open self-health episodes by metric and key, in memory only. A service restart forgets them: an episode
+    /// that was still held starts again (one more held row, a fresh 30 minutes or 3 evaluations), and one that had already
+    /// paged is seeded from the delivered fire in history where its family seeds, and is not held again.</summary>
+    private readonly ConcurrentDictionary<string, HoldEpisode> _holdEpisodes = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Judges one breaching evaluation of a self-health condition against the hold (#7086). Returns null when the page may
+    /// go out (the episode has stood long enough, or was already paged), else the <see cref="AlertHold"/> to fire under.
+    /// <paramref name="firstOfEpisode"/> is true on the breach that opens the episode, the only held evaluation that
+    /// writes a row. Call it once per breaching evaluation.
+    /// </summary>
+    private AlertHold? JudgeSelfHold(
+        string metric, string key, DateTime now, bool alreadyPaged, bool byEvaluations, out bool firstOfEpisode)
+    {
+        firstOfEpisode = false;
+        if (!HoldSelfHealth)
+        {
+            return null;
+        }
+
+        var holdKey = StateRetryKey(metric, key);
+        if (!_holdEpisodes.TryGetValue(holdKey, out var episode))
+        {
+            episode = new HoldEpisode(now);
+            _holdEpisodes[holdKey] = episode;
+            firstOfEpisode = true;
+        }
+
+        episode.Evaluations++;
+        if (episode.Released || alreadyPaged)
+        {
+            episode.Released = true;
+            return null;
+        }
+
+        var stood = byEvaluations
+            ? episode.Evaluations >= SelfHealthHoldEvaluations
+            : now - episode.StartedUtc >= SelfHealthHold;
+        if (stood)
+        {
+            episode.Released = true;
+            return null;
+        }
+
+        return new AlertHold(byEvaluations
+            ? string.Create(CultureInfo.InvariantCulture,
+                $"Held for the digest: {metric} breached {episode.Evaluations} of {SelfHealthHoldEvaluations} evaluations in a row. It pages once it breaches {SelfHealthHoldEvaluations} in a row.")
+            : string.Create(CultureInfo.InvariantCulture,
+                $"Held for the digest: {metric} has stood {(int)(now - episode.StartedUtc).TotalMinutes} of {(int)SelfHealthHold.TotalMinutes} minutes. It pages once it has stood {(int)SelfHealthHold.TotalMinutes} minutes."));
+    }
+
+    /// <summary>Forgets an episode when its condition clears.</summary>
+    private void EndSelfHoldEpisode(string metric, string key) =>
+        _holdEpisodes.TryRemove(StateRetryKey(metric, key), out _);
+
+    /// <summary>
+    /// The shared cooldown gate: no prior fire, or <see cref="SharedCooldown"/> has elapsed. A stamp AHEAD of
+    /// <paramref name="now"/> (the wall clock stepped back, #4732) is replaced by <paramref name="now"/> in
+    /// <paramref name="lastFired"/> (<see cref="LastFiredStamp.TryGet"/>), so the repeat is due one cooldown after the
+    /// first check that sees the step.
+    /// </summary>
+    private bool CooldownElapsed(ConcurrentDictionary<string, DateTime> lastFired, string key, DateTime now) =>
+        !LastFiredStamp.TryGet(lastFired, key, now, out var last)
+        || now - last >= SharedCooldown;
+
+    /// <summary>
+    /// Runs after a self-alert's fire (#4795), the twin of <c>DarlingWorker.AfterPgFire</c> for the PostgreSQL families
+    /// and <c>AlertEngine.AfterFire</c> (#4752) for the SQL Server ones. The arms stamp their cooldown BEFORE they send,
+    /// so when every channel failed this counts the failure in <c>_selfFailedSends</c> and back-dates the stamp: the
+    /// arm's gate (<c>now - last &gt;= cooldown</c>) reopens after the streak's delay (a minute, doubling, never more
+    /// than <paramref name="cooldown"/>). Any other result (delivered, partly delivered, muted, throttled, folded,
+    /// unreported) ends the streak and leaves the stamp alone.
+    /// <para><paramref name="cooldown"/> is the interval the arm's gate compares against: the shared cooldown, or the
+    /// arm's own refire interval.</para>
+    /// <para>Returns true when every channel failed. An arm that also advanced an "already reported" marker before
+    /// sending puts it back at its own call site on true.</para>
+    /// </summary>
+    private bool AfterSelfFire(
+        string family, ConcurrentDictionary<string, DateTime> stamps, string key, DateTime now,
+        TimeSpan cooldown, AlertDelivery? delivery) =>
+        DarlingWorker.AfterPgFireCore(
+            _selfFailedSends, _logger ?? NullLogger.Instance, family, stamps, key, now, cooldown, delivery);
+
+    /// <summary>
+    /// The retry rule of <see cref="AfterSelfFire"/> for connection and availability group sends (#4795), recorded in
+    /// <paramref name="tracker"/>. Returns true when every channel failed, so an arm that advanced an "already reported"
+    /// marker before sending puts it back.
+    /// </summary>
+    private bool NoteRetrySend(
+        FailedSendRetryTracker tracker, string retryKey, string metric, AlertDelivery? delivery)
+    {
+        var failed = tracker.Record(retryKey, delivery, _utcNow(), SharedCooldown, out var delay, out var failures);
+        if (failed)
+        {
+            _logger?.LogInformation(
+                "Every channel failed for {Metric} on {Key} (failure {Failures}); trying again in {Delay}",
+                metric, retryKey, failures, delay);
+        }
+
+        return failed;
+    }
+
+    internal const string CaptureDownMetric = "Capture Down";
+    internal const string AgentDownMetric = "Agent Not Running";
+    internal const string AgentAlertSetupMetric = "Agent Alert Gaps";
+    internal const string AgentAlertSetupReadName = "agent-alert-setup self-alert";
+    /// <summary>#1119: the Report Failure read, as the read-failure counter names it.</summary>
+    internal const string ReportFailureReadName = "report-failure self-alert";
+    internal const string BackupOverdueMetric = "Backup Overdue";
+    internal const string LogBackupOverdueMetric = "Log Backup Overdue";
+    internal const string CheckDbOverdueMetric = "CHECKDB Overdue";
+    internal const string DatabaseProtectionReadName = "database-protection self-alert";
+    internal const string IdentityCapacityMetric = "Identity Capacity";
+    internal const string IdentityCapacityReadName = "identity-capacity self-alert";
+
+    /// <summary>
+    /// #5493: retries of the lasting-state self-alerts, keyed by <see cref="StateRetryKey"/>. Collection Stopped and
+    /// the connection and AG alerts keep their own trackers; every other state alert shares this one.
+    /// </summary>
+    private readonly FailedSendRetryTracker _stateRetries = new();
+
+    private static string StateRetryKey(string metric, string grainKey) => metric + "|" + grainKey;
+
+    /// <summary>
+    /// #5493: the highest severity rank (1 warning, 2 critical) an alert with severity bands has sent in its current
+    /// occurrence, keyed by <see cref="StateRetryKey"/>. <see cref="DecideStateAlert"/> sends a new entry when the
+    /// condition rises past it; <see cref="EndStateAlert"/> forgets it on recovery.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, int> _stateSeverityRank = new();
+
+    /// <summary>
+    /// #5493: the decision for a lasting-state self-alert (the "Collection Stopped" shape of #5489).
+    /// <paramref name="stamps"/> holds when it was last sent and a grain with no stamp is the entry, so the first check
+    /// that sees the condition (also the first after a restart) sends ONE alert. While the condition stands it repeats
+    /// only when <c>connection_refire_minutes</c> is above 0 and that interval passed, or to resend an alert no channel
+    /// took (#4795). It never repeats per cooldown. A stamp ahead of the clock is replaced
+    /// (#4732, <see cref="LastFiredStamp.TryGet"/>).
+    /// </summary>
+    private ConnectionAlertDecision DecideStateAlert(
+        ConcurrentDictionary<string, DateTime> stamps, string key, string metric, string grainKey, DateTime now,
+        out int refireMinutes, int severityRank = 0, int? refireMinutesOverride = null)
+    {
+        /* #12342: the distributed AG disconnect alert repeats on the AG disconnect re-fire setting, not the connection one. */
+        refireMinutes = refireMinutesOverride ?? _connectionRefireMinutes();
+        var known = LastFiredStamp.TryGet(stamps, key, now, out var last);
+        var rankKey = StateRetryKey(metric, grainKey);
+        if (!known)
+        {
+            _stateSeverityRank[rankKey] = severityRank;
+        }
+        else if (severityRank > _stateSeverityRank.GetValueOrDefault(rankKey))
+        {
+            /* A rise to a higher severity inside one occurrence is news: one alert at the new severity, a new entry
+               (its stamp and retry start over). A fall sends nothing, and the highest rank stays remembered until
+               recovery so a flap between the two bands sends one alert per rise only. */
+            _stateSeverityRank[rankKey] = severityRank;
+            _stateRetries.Clear(rankKey);
+            known = false;
+        }
+
+        return ConnectionAlertPolicy.Decide(
+            previousOnline: !known,
+            online: false,
+            alertWhenAlreadyDownAtFirstSight: false,
+            refireInterval: refireMinutes > 0 ? TimeSpan.FromMinutes(refireMinutes) : null,
+            lastDownAlertUtc: known ? last : null,
+            nowUtc: now,
+            retryDueUtc: _stateRetries.DueUtc(StateRetryKey(metric, grainKey), now));
+    }
+
+    /// <summary>The sentence a repeated state alert leads its detail with; empty for the entry.</summary>
+    /// <summary>
+    /// The Retention Held remedy in the form that runs on the host (#6071): the Windows <c>.exe</c> or the
+    /// <c>dotnet ...dll</c> form, so a Linux operator is not handed a command that does not exist there.
+    /// </summary>
+    internal static string RetentionHoldRemedy(bool isWindows) =>
+        "run the --backfill-rollups operator action (" + OperatorVerbForm.Command("--backfill-rollups", isWindows) + ")";
+
+    private static string StateRepeatNote(ConnectionAlertDecision decision, int refireMinutes) =>
+        decision == ConnectionAlertDecision.Lost
+            ? string.Empty
+            : refireMinutes > 0
+                ? $"Still the case (re-alerting every {refireMinutes} min). "
+                : "Still the case (the previous alert reached no channel, so it is sent again). ";
+
+    /// <summary>#5493: the answer to a state alert's send (#4795); true when every channel failed.</summary>
+    private bool NoteStateSend(string metric, string grainKey, AlertDelivery? delivery) =>
+        NoteRetrySend(_stateRetries, StateRetryKey(metric, grainKey), metric, delivery);
+
+    /// <summary>#5493: the condition ended; the next occurrence is a new entry with its own alert.</summary>
+    private void EndStateAlert(
+        ConcurrentDictionary<string, DateTime> stamps, string key, string metric, string grainKey)
+    {
+        stamps.TryRemove(key, out _);
+        _stateRetries.Clear(StateRetryKey(metric, grainKey));
+        _stateSeverityRank.TryRemove(StateRetryKey(metric, grainKey), out _);
+    }
+
+    /// <summary>
+    /// #7068: the history rows that close each state alert's fire, by metric. A fire is "open" when none of these is as
+    /// new as it, so the first sweep after a start tells a condition that stood through the restart (stamp seeded) from
+    /// one that cleared and came back. Read by <see cref="SeedStandingStateAsync"/> for every alert that shares
+    /// <see cref="DecideStateAlert"/> and for Collection Stopped.
+    /// <para>Only a metric whose fire row the store read can find again is seeded. A per-server key is the row's
+    /// <c>server_id</c>. The three single-key fleet alerts (Custom Alert Rules Unhealthy, External Alerts Undelivered,
+    /// Collection Falling Behind) are read from <c>server_id</c> 0 by metric name
+    /// (<see cref="AlertHistoryServerIdentity.FleetSingleKeyMetrics"/>). The per-job and per-cost-key fleet alerts write
+    /// every key under <c>server_id</c> 0 and one server name, so they are told apart by the exact <c>alert_key</c>
+    /// their rows carry (<see cref="KeyedFleetMetrics"/>, V234, #7076). Rows without a key are not matched.</para>
+    /// </summary>
+    private static readonly Dictionary<string, string[]> StateAlertResolutionTitles =
+        new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            ["Collection Stopped"] = new[] { "Collection Resumed", "Server Restored" },
+            [AgentDownMetric] = new[] { "Agent Restarted" },
+            [AgentAlertSetupMetric] = new[] { "Agent Alert Gaps Cleared" },
+            [BackupOverdueMetric] = new[] { BackupOverdueMetric + " Cleared" },
+            [LogBackupOverdueMetric] = new[] { LogBackupOverdueMetric + " Cleared" },
+            [CheckDbOverdueMetric] = new[] { CheckDbOverdueMetric + " Cleared" },
+            [IdentityCapacityMetric] = new[] { "Identity Capacity Cleared" },
+            [AgSyncFellBehindMetric] = new[] { "AG Sync Recovered" },
+            [DagLinkDisconnectedMetric] = new[] { DagAlertPolicy.LinkReconnectedMetric },
+            [DagLinkNotHealthyMetric] = new[] { DagAlertPolicy.LinkHealthyMetric },
+            [DagLagMetric] = new[] { DagAlertPolicy.LagRecoveredMetric },
+            [CustomRuleHealthMetric] = new[] { CustomRuleHealthResolvedMetric },
+            [ExternalAlertsUndeliveredMetric] = new[] { ExternalAlertsDeliveredAgainMetric },
+            [FleetGateMetric] = new[] { FleetGateClearedMetric },
+            [JobCadenceMetric] = new[] { "Store Job Cadence Recovered" },
+            [RetentionHoldMetric] = new[] { RetentionHoldClearedMetric },
+            [RawPurgeOverHorizonMetric] = new[] { RawPurgeOverHorizonClearedMetric },
+            [ComposeHoursStuckMetric] = new[] { ComposeHoursStuckClearedMetric },
+        };
+
+    /// <summary>
+    /// #7076: the store-wide alerts that share one metric name across many keys (a job, a policy) and so write every key under
+    /// <c>server_id</c> 0. Their fire and resolution rows carry the exact key in <c>alert_key</c> (V234), and the restart seed reads
+    /// them by it. The three single-key fleet alerts are not here: their metric name already is their key
+    /// (<see cref="AlertHistoryServerIdentity.FleetSingleKeyMetrics"/>).
+    /// </summary>
+    private static readonly HashSet<string> KeyedFleetMetrics = new(StringComparer.Ordinal)
+    {
+        JobCadenceMetric, RetentionHoldMetric, RawPurgeOverHorizonMetric, ComposeHoursStuckMetric,
+        CompressionJobMetric, RefreshJobStuckMetric, RetentionJobStuckMetric, DailyRollupStaleMetric,
+    };
+
+    /// <summary>
+    /// #7076: the <c>alert_key</c> a row is stored with: the same key string the alert is delivered and tracked under
+    /// (<paramref name="serverKey"/>) when <paramref name="firingMetric"/> is one of <see cref="KeyedFleetMetrics"/>, else null. A
+    /// resolution row passes the metric it resolves, so a clear carries its fire's key.
+    /// </summary>
+    internal static string? StoredAlertKey(string serverKey, string firingMetric) =>
+        KeyedFleetMetrics.Contains(firingMetric) && !string.IsNullOrEmpty(serverKey) ? serverKey : null;
+
+    /// <summary>
+    /// #7068: this process saw the condition clear (or not breach) before it saw it standing, so an open fire row in the
+    /// history is not its own: nothing wrote the resolution while the service was down. Returns true so it can lead the
+    /// clear branch's condition.
+    /// </summary>
+    private bool SawStateClear(string metric, string stampKey)
+    {
+        _standingSeedDone.TryAdd(StateRetryKey(metric, stampKey), true);
+        return true;
+    }
+
+    /// <summary>The key an availability group alert is tracked under in <c>_agRetries</c>: the metric and the AG
+    /// grain, so a failover and a disconnect on the same replica wait independently.</summary>
+    private static string AgRetryKey(string metric, string grainKey) => metric + "|" + grainKey;
+
+    /// <summary>
+    /// Puts an "already reported" marker back to its value before a fire (#4795): the prior value, or no entry when the
+    /// failed fire was the first. An arm that advanced the marker before its send calls this when
+    /// <see cref="AfterSelfFire"/> says every channel failed, because the retry sweep would otherwise read the same
+    /// reading as reported. Same prior-or-remove shape as <c>DarlingWorker.RestorePgPoisonCollectionTime</c>.
+    /// </summary>
+    private static void RestoreMarker<T>(ConcurrentDictionary<string, T> markers, string key, T? prior)
+        where T : struct
+    {
+        if (prior is { } value)
+        {
+            markers[key] = value;
+        }
+        else
+        {
+            markers.TryRemove(key, out _);
+        }
+    }
+
+    /// <summary>The store id a per-server self-alert's key spells, or null for a fleet-level key. A per-server key is
+    /// exactly <see cref="Key"/>, the invariant decimal id, while every fleet-level family names its key non-numerically
+    /// ("store", "compressjob:", "cost:"), so "parses as an integer" is the test. Ids are SIGNED hashes, so a leading '-'
+    /// is a real id and only 0 means none. Strict otherwise (no '+', no whitespace), so nothing but a real id fills a
+    /// mute context's ServerId.</summary>
+    internal static int? ServerIdFromKey(string serverKey) =>
+        int.TryParse(serverKey, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id)
+        && id != 0 && id.ToString(CultureInfo.InvariantCulture) == serverKey ? id : null;
+
+    private static string Key(int serverId) => serverId.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>Human-readable GiB for disk-pressure alert text (binary GiB, 2 dp).</summary>
+    private static string FormatGb(long bytes) =>
+        (bytes / 1024.0 / 1024.0 / 1024.0).ToString("0.##", CultureInfo.InvariantCulture) + " GB";
+}

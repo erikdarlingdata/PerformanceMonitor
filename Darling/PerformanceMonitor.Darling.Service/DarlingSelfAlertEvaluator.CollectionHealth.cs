@@ -1,0 +1,1978 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Reports;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Notifications;
+
+namespace PerformanceMonitor.Darling.Service;
+
+/// <summary>
+/// The collection and server-health self-alerts: Collection Stopped, Capture Down, the SQL Server Agent alerts, database protection, identity capacity, the connect edge, and Availability Group health (#12489).
+/// </summary>
+internal sealed partial class DarlingSelfAlertEvaluator
+{
+    /// <summary>#2107: the staleness window the sweep actually uses — store-backed, clamped on
+    /// read; <see cref="StaleWindow"/> remains only as the shipped default.</summary>
+    private TimeSpan SettingsStaleWindow => TimeSpan.FromMinutes(_settings.CollectionStaleMinutes);
+
+    /// <summary>
+    /// Pure collection-stopped decision from the three store signals (no I/O). A NEVER-succeeded server
+    /// (<paramref name="lastSuccessUtc"/> null) is not flagged by the staleness backstop, since the connection-lost alert
+    /// covers it. The consecutive-failure path still flags one that ran and failed N times.
+    /// </summary>
+    internal static bool IsCollectionStopped(
+        DateTime? lastSuccessUtc, int recentRunCount, int recentSuccessCount, DateTime nowUtc, out string reason)
+        => IsCollectionStopped(lastSuccessUtc, recentRunCount, recentSuccessCount, nowUtc, StaleWindow, ConsecutiveFailureThreshold, out reason);
+
+    /// <summary>#2107: the configurable form — the sweep passes the store-backed window and
+    /// threshold; the constant overload keeps the shipped defaults for the tests pinning them.</summary>
+    internal static bool IsCollectionStopped(
+        DateTime? lastSuccessUtc, int recentRunCount, int recentSuccessCount, DateTime nowUtc,
+        TimeSpan staleWindow, int consecutiveFailureThreshold, out string reason,
+        DateTime? reportedLastSuccessUtc = null)
+    {
+        /* Fast path: the most-recent N runs all failed. */
+        if (recentRunCount >= consecutiveFailureThreshold && recentSuccessCount == 0)
+        {
+            reason = $"The last {recentRunCount.ToString(CultureInfo.InvariantCulture)} collector runs all failed. No data is landing.";
+            return true;
+        }
+
+        /* Backstop: a server that HAS collected before but hasn't succeeded within the staleness window. */
+        if (lastSuccessUtc.HasValue && nowUtc - lastSuccessUtc.Value >= staleWindow)
+        {
+            /* The firing basis (lastSuccessUtc) may be the service's watch start rather than the store's last
+               success (#4757); the TEXT counts from the store's own last success when the caller has one, so a
+               restart does not reset "how long" to zero for a server that has been dark for days (#5489). */
+            var silent = nowUtc - (reportedLastSuccessUtc ?? lastSuccessUtc.Value);
+            reason = $"No successful collection in {FormatSilence(silent)}. The collectors are failing or the server is unreachable.";
+            return true;
+        }
+
+        reason = "";
+        return false;
+    }
+
+    /// <summary>
+    /// How long a server has gone without a successful collection, as the Collection Stopped text says it: minutes up to two
+    /// hours, whole hours up to two days, then days plus leftover hours ("12 days 3 hours").
+    /// </summary>
+    internal static string FormatSilence(TimeSpan silent)
+    {
+        if (silent < TimeSpan.Zero)
+        {
+            silent = TimeSpan.Zero;
+        }
+
+        static string Unit(long n, string one) =>
+            n.ToString(CultureInfo.InvariantCulture) + " " + one + (n == 1 ? "" : "s");
+
+        if (silent < TimeSpan.FromHours(2))
+        {
+            return Unit((long)silent.TotalMinutes, "minute");
+        }
+
+        if (silent < TimeSpan.FromDays(2))
+        {
+            return Unit((long)silent.TotalHours, "hour");
+        }
+
+        var days = (long)silent.TotalDays;
+        var hours = silent.Hours;
+        return hours == 0 ? Unit(days, "day") : Unit(days, "day") + " " + Unit(hours, "hour");
+    }
+
+    /// <summary>
+    /// The collection-stopped decision as the SERVICE sees it (#4757): the pure
+    /// <see cref="IsCollectionStopped(DateTime?, int, int, DateTime, TimeSpan, int, out string)"/> rule, with a staleness
+    /// basis the service's own downtime cannot spoil.
+    /// <para>Darling IS the collector, so <c>collection_log</c> goes stale whenever the service is down. The basis is the
+    /// LATER of the last success and when the service began watching (service start, or the first pass after
+    /// <see cref="Forget"/>). A never-succeeded server (null) stays null.</para>
+    /// <para>The consecutive-failure arm counts STORED pre-restart runs until a fresh run lands, so its threshold is
+    /// <see cref="int.MaxValue"/> until the first successful connect, including on a re-enable.</para>
+    /// </summary>
+    internal bool JudgeCollectionStopped(
+        int serverId, DateTime? lastSuccessUtc, int recentRunCount, int recentSuccessCount, out string reason)
+    {
+        var key = Key(serverId);
+        var now = _utcNow();
+        var watchStart = WatchStartFor(key, now);
+
+        var staleBasis = lastSuccessUtc.HasValue && lastSuccessUtc.Value < watchStart
+            ? watchStart
+            : lastSuccessUtc;
+        var failureThreshold = _hasBeenOnline.ContainsKey(key)
+            ? _settings.CollectionFailureThreshold
+            : int.MaxValue;
+
+        return IsCollectionStopped(
+            staleBasis, recentRunCount, recentSuccessCount, now, SettingsStaleWindow, failureThreshold, out reason,
+            reportedLastSuccessUtc: lastSuccessUtc);
+    }
+
+    /// <summary>
+    /// When collection-stopped began watching this server: the service start, unless <see cref="Forget"/> left a tombstone,
+    /// in which case the first call since stamps <paramref name="now"/> and later calls return it.
+    /// </summary>
+    private DateTime WatchStartFor(string key, DateTime now)
+    {
+        if (!_collectionWatchStart.TryGetValue(key, out var stamped))
+        {
+            return _serviceStartUtc;
+        }
+
+        return stamped != Unstamped
+            ? stamped
+            : _collectionWatchStart.AddOrUpdate(key, now, (_, current) => current == Unstamped ? now : current);
+    }
+
+    /// <summary>
+    /// Edge-applies the collection-stopped decision, a state alert (#5489): fires once on entry, repeats only when
+    /// <c>connection_refire_minutes</c> is above 0 or to resend an alert no channel took (#4795), and writes ONE
+    /// "Collection Resumed" row on recovery.
+    /// </summary>
+    /// <param name="sweepGeneration">#4795: the <see cref="GenerationOf"/> the sweep captured before reading. Given and out
+    /// of date, the server has been forgotten since, so this sends nothing and leaves no flag or cooldown stamp for a later
+    /// add of the same server to inherit. Null evaluates whatever it is handed.</param>
+    internal async Task ApplyCollectionStoppedAsync(
+        int serverId, string serverName, bool stopped, string reason, CancellationToken cancellationToken,
+        int? sweepGeneration = null)
+    {
+        /* #4795: before any state is read or written and before any send; see the parameter. */
+        if (IsStaleSweep(serverId, sweepGeneration))
+        {
+            return;
+        }
+
+        var key = Key(serverId);
+        var now = _utcNow();
+
+        if (stopped)
+        {
+            /* #5489: a state alert, decided by the same shared policy "Server Unreachable" uses. A server never
+               seen stopped counts as running, so the first stopped sweep (also the first one after a restart,
+               which loses this in-memory state) is the entry and sends ONE alert. While the outage stands it
+               repeats only when connection_refire_minutes > 0 and that interval passed, or to send again an
+               alert that reached no channel (#4795). It no longer repeats every cooldown. */
+            /* #7068: an open "Collection Stopped" fire in the history is this outage, announced before the restart: it counts
+               as already standing, and only the repeat interval can announce it again. */
+            if (await SeedStandingStateAsync(_lastCollectionStoppedAlert, key, key, key, "Collection Stopped", cancellationToken))
+            {
+                _activeCollectionStopped[key] = true;
+            }
+
+            var wasStopped = _activeCollectionStopped.TryGetValue(key, out var standing) && standing;
+            _activeCollectionStopped[key] = true;
+            var refire = _connectionRefireMinutes();
+            var decision = ConnectionAlertPolicy.Decide(
+                previousOnline: !wasStopped,
+                online: false,
+                alertWhenAlreadyDownAtFirstSight: false,
+                refireInterval: refire > 0 ? TimeSpan.FromMinutes(refire) : null,
+                /* #4732: a stamp ahead of the clock (it stepped back) is replaced by this reading. */
+                lastDownAlertUtc: LastFiredStamp.TryGet(_lastCollectionStoppedAlert, key, now, out var lastStopped)
+                    ? lastStopped : null,
+                nowUtc: now,
+                retryDueUtc: _collectionStoppedRetries.DueUtc(key, now));
+            if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
+            {
+                _lastCollectionStoppedAlert[key] = now;
+                var repeatNote = decision == ConnectionAlertDecision.Lost
+                    ? string.Empty
+                    : refire > 0
+                        ? $"Still stopped (re-alerting every {refire} min). "
+                        : "Still stopped (the previous alert reached no channel, so it is sent again). ";
+                var delivery = await FireAsync(
+                    key, serverName, "Collection Stopped", reason, "collecting",
+                    detail: repeatNote + reason + " A headless service has no dashboard to watch, so this is the primary " +
+                        "signal that a server's data has gone stale. Check the service log and the server's " +
+                        "reachability, credentials, and collector permissions.",
+                    severity: AlertSeverityLevel.Critical,
+                    shortMessage: reason,
+                    /* #1881: a prose diagnosis, not a measurement — and the two branches' sentences lead
+                       with different units (a run count, or minutes). See AlertMetricClassifier.IsStateOnly. */
+                    numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                    cancellationToken);
+                /* #4795: the server was forgotten while this was sending; Forget cleared the stamp and the
+                   retry, so writing the answer now would hand them to the next registration. */
+                if (IsStaleSweep(serverId, sweepGeneration))
+                {
+                    return;
+                }
+
+                /* #4795: every channel failed -> due again after the failed-send back-off (a minute, doubling,
+                   never more than the shared cooldown), with re-fire off too. Any other answer clears it. */
+                NoteRetrySend(_collectionStoppedRetries, key, "Collection Stopped", delivery);
+            }
+        }
+        else if (SawStateClear("Collection Stopped", key) && _activeCollectionStopped.TryRemove(key, out var was) && was)
+        {
+            /* #5489: the outage is over; the next one is a new entry with its own alert. */
+            _lastCollectionStoppedAlert.TryRemove(key, out _);
+            _collectionStoppedRetries.Clear(key);
+            await RecordResolutionAsync(new AlertResolution(
+                key, serverName, "Collection Stopped",
+                "Collection Resumed", $"{serverName}: Data collection is running again"), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Edge-applies capture-down, a state alert (#5493), gated on blocking OR deadlock alerts being enabled. Fires once on
+    /// entry, repeats per <c>connection_refire_minutes</c> (or to resend an alert no channel took), writes ONE
+    /// "Capture Restored" row on recovery.
+    /// </summary>
+    /// <param name="sweepGeneration">#4795: as on <see cref="ApplyCollectionStoppedAsync"/>.</param>
+    /// <param name="ensure">#8528: what the service's own ensure of the capture sessions found. A capture whose session the
+    /// ensure started and whose collector has not read since has a stale SESSION_MISSING row, so it is held out of both
+    /// verdicts, as is one whose ensure failed transiently until its retry has run. A capture whose collector is off is not
+    /// judged. One the ensure could not start fires as ever, and the detail quotes the server. Null is an empty report.</param>
+    internal async Task ApplyCaptureDownAsync(
+        int serverId, string serverName, IReadOnlyList<string> missing, IReadOnlyList<string> notRunOnEngine, CancellationToken cancellationToken,
+        int? sweepGeneration = null, CaptureSessionEnsureReport? ensure = null)
+    {
+        /* #4795: before any state is read or written and before any send. */
+        if (IsStaleSweep(serverId, sweepGeneration))
+        {
+            return;
+        }
+
+        if (!_settings.BlockingEnabled && !_settings.DeadlockEnabled)
+        {
+            return;
+        }
+
+        var key = Key(serverId);
+        var now = _utcNow();
+        ensure ??= CaptureSessionEnsureReport.Empty;
+
+        /* #8528: a capture whose collector is turned off writes no new row, so its last SESSION_MISSING row is not a reading of now: it
+           is judged neither as down nor as awaiting a read. Of the rest, a capture whose newest row is SESSION_MISSING but whose session
+           the service started since with no read yet, or whose ensure failed transiently and awaits its retry, is held. */
+        var (down, awaitingRead) = SplitCapturesAwaitingRead(CapturesBeingCollected(missing, ensure), ensure);
+        missing = down;
+
+        if (missing.Count > 0)
+        {
+            /* #7068: the first sweep of this process that finds a capture down. The stamp below is in memory, so a restart in the
+               middle of a standing condition read it as a new entry and announced it again (a fresh history row and trigger
+               line every start). An open Capture Down fire row (no Capture Restored or Capture Cleared newer) is that same
+               condition: its time becomes the stamp, and the alert repeats only per connection_refire_minutes as it would
+               have without the restart. A failed read, or a clear this process already saw, seeds nothing. */
+            if (_captureDownSeedDone.TryAdd(key, true) && !_activeCaptureDown.ContainsKey(key))
+            {
+                var seedClock = Stopwatch.StartNew();
+                try
+                {
+                    var standing = await _historyStore.GetOpenFireAsync(
+                        key, CaptureDownMetric, PerformanceMonitor.Darling.Storage.AlertClosingTitles.CaptureDown, null, _serviceStartUtc);
+                    if (standing is not null)
+                    {
+                        _lastCaptureDownAlert[key] = standing.FireAtUtc;
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _captureDownSeedDone.TryRemove(key, out _);
+                    _logger?.LogWarning("Could not read the open Capture Down incident from alert history for server {ServerId} after {ElapsedMs} ms; a standing capture-down may be announced again after this restart: {Message}", serverId, seedClock.ElapsedMilliseconds, ex.Message);
+                    _readFailures?.RecordReadFailure(Key(serverId), "capture-down standing seed self-alert", seedClock.ElapsedMilliseconds);
+                }
+            }
+
+            _activeCaptureDown[key] = true;
+            var list = string.Join(" and ", missing);
+            _lastCaptureDownList[key] = list;
+            /* #5493: a state alert, the same policy as "Collection Stopped" (#5489): one alert on entry, a repeat
+               only per connection_refire_minutes, a send again only for an alert no channel took (#4795). */
+            var decision = DecideStateAlert(_lastCaptureDownAlert, key, CaptureDownMetric, key, now, out var refire);
+            if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
+            {
+                _lastCaptureDownAlert[key] = now;
+                var delivery = await FireAsync(
+                    key, serverName, CaptureDownMetric, list, "session running",
+                    detail: StateRepeatNote(decision, refire) + $"The {list} Extended Events {(missing.Count == 1 ? "session is" : "sessions are")} missing. " +
+                        CaptureDownCause(missing, ensure) + " " + CaptureDownConsequence(missing),
+                    severity: AlertSeverityLevel.Critical,
+                    shortMessage: $"{list} capture is not running. XE {(missing.Count == 1 ? "session" : "sessions")} missing",
+                    /* Which capture is missing ("Blocking and Deadlock") against "session running". */
+                    numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                    cancellationToken);
+                /* #4795: the server was forgotten while this was sending; Forget cleared the stamp and the retry. */
+                if (IsStaleSweep(serverId, sweepGeneration))
+                {
+                    return;
+                }
+
+                NoteStateSend(CaptureDownMetric, key, delivery);
+            }
+        }
+        else if (awaitingRead.Count > 0)
+        {
+            /* #8528: every capture the read named has a session the service started since its newest row and no read yet, or an ensure
+               that failed transiently and awaits its retry. The verdict
+               waits for the collector's next row: nothing fires, nothing is seeded, and an active Capture Down neither repeats nor writes
+               its Capture Restored until the read says the session took (or did not). Debug, because the pass says it again every 30 s
+               until that row lands; the ensure's own "Started ... XE session" line is the one Information record of the start. */
+            _logger?.LogDebug(
+                "[{Server}] The {Captures} capture session{Plural} started by the service, or its check did not complete, after the newest SESSION_MISSING run; Capture Down waits for the collector's next read or the service's next check",
+                serverName, string.Join(" and ", awaitingRead), awaitingRead.Count == 1 ? " was" : "s were");
+        }
+        else if (_activeCaptureDown.ContainsKey(key)
+            && _lastCaptureDownList.TryGetValue(key, out var standing)
+            && CapturesNotReadSince(standing, ensure) is { Count: > 0 } notRead)
+        {
+            /* #8528: a capture that was down has left the read on a row that did not read its session: the read failed, yielded,
+               was skipped or was abandoned. Nothing is known about the session, so the alert stands as it is, with no closing row
+               and no repeat, until a row that read the session says whether it is running. */
+            _logger?.LogDebug(
+                "[{Server}] The newest {Captures} capture run did not read its session; Capture Down stays open until a run that does",
+                serverName, string.Join(" and ", notRead));
+        }
+        else if (_captureDownSeedDone.TryAdd(key, true) && !_activeCaptureDown.ContainsKey(key))
+        {
+            /* #7068: this process saw the captures running before it ever saw one down; an open fire row left in the history is not
+               this condition's (nothing wrote its Capture Restored while the service was down). */
+        }
+        else if (_activeCaptureDown.TryRemove(key, out var was) && was)
+        {
+            EndStateAlert(_lastCaptureDownAlert, key, CaptureDownMetric, key);
+            _lastCaptureDownList.TryRemove(key, out var wasDown);
+            if (notRunOnEngine is { Count: > 0 })
+            {
+                /* #6912: the session did not come back. What was down does not run on this server's engine, so
+                   "restored" would be false: this one is a clear, not a recovery. */
+                await RecordResolutionAsync(new AlertResolution(
+                    key, serverName, CaptureDownMetric,
+                    "Capture Cleared",
+                    $"{serverName}: The {string.Join(" and ", notRunOnEngine)} capture does not run on this server's engine, so it is no longer expected"), cancellationToken);
+            }
+            else if (CaptureDownClearedNotRestored(wasDown, ensure) is { } cleared)
+            {
+                /* #8528: a capture left the read without its session coming back: its collector's newest row is the PERMISSIONS of a
+                   create the server refused, or its collector is turned off. "Restored" would be false for it. */
+                await RecordResolutionAsync(new AlertResolution(
+                    key, serverName, CaptureDownMetric,
+                    "Capture Cleared", $"{serverName}: {cleared}"), cancellationToken);
+            }
+            else
+            {
+                await RecordResolutionAsync(new AlertResolution(
+                    key, serverName, CaptureDownMetric,
+                    "Capture Restored", $"{serverName}: The {(string.IsNullOrEmpty(wasDown) ? "Blocking, Deadlock and Client timeouts" : wasDown)} capture is running again"), cancellationToken);
+            }
+        }
+    }
+
+    /// <summary>#6912: the collector behind each friendly capture name <see cref="ReadMissingCaptureSessionsAsync"/> returns.</summary>
+    private static string CaptureCollectorName(string capture) => capture switch
+    {
+        "Deadlock" => "deadlocks",
+        "Client timeouts" => "attention",
+        _ => "blocked_process_report",
+    };
+
+    /// <summary>
+    /// #8528: splits the captures into those down and those held: session started by the ensure after their newest row with
+    /// no read since, or ensure failed transiently and awaiting retry. The held group's SESSION_MISSING row does not yet say
+    /// whether the capture is down, so it is out of both the fire and the restore.
+    /// </summary>
+    internal static (IReadOnlyList<string> Down, IReadOnlyList<string> AwaitingRead) SplitCapturesAwaitingRead(
+        IReadOnlyList<string> missing, CaptureSessionEnsureReport ensure)
+    {
+        if (missing.Count == 0 || (ensure.RestartedAwaitingRead.Count == 0 && ensure.AwaitingRetry.Count == 0))
+        {
+            return (missing, Array.Empty<string>());
+        }
+
+        var down = new List<string>();
+        var awaitingRead = new List<string>();
+        foreach (var capture in missing)
+        {
+            (ensure.IsHeld(CaptureCollectorName(capture)) ? awaitingRead : down).Add(capture);
+        }
+
+        return (down, awaitingRead);
+    }
+
+    /// <summary>
+    /// #8528: the captures the read named whose collector is turned on. A collector that is turned off writes no new row, so its last
+    /// SESSION_MISSING row stays the newest for good and says nothing about the capture now.
+    /// </summary>
+    internal static IReadOnlyList<string> CapturesBeingCollected(IReadOnlyList<string> missing, CaptureSessionEnsureReport ensure) =>
+        missing.Count == 0 || ensure.NotCollecting.Count == 0
+            ? missing
+            : missing.Where(capture => !ensure.IsNotCollecting(CaptureCollectorName(capture))).ToArray();
+
+    /// <summary>
+    /// #8528: the captures of a standing Capture Down whose collector's newest run did not read the session
+    /// (<see cref="CaptureSessionRestarts.StatusSettles"/> is false: ERROR, YIELDED, SKIPPED, ABANDONED). Such a row takes the
+    /// capture out of the store read without saying anything about its session. A collector that is off, or has not run in
+    /// this process, is not among them.
+    /// </summary>
+    internal static IReadOnlyList<string> CapturesNotReadSince(string? wasDown, CaptureSessionEnsureReport ensure)
+    {
+        var notRead = new List<string>();
+        foreach (var capture in (wasDown ?? string.Empty).Split(" and ", StringSplitOptions.RemoveEmptyEntries))
+        {
+            var collector = CaptureCollectorName(capture);
+            if (!ensure.IsNotCollecting(collector)
+                && ensure.LastRowStatusOf(collector) is { } status
+                && !CaptureSessionRestarts.StatusSettles(status))
+            {
+                notRead.Add(capture);
+            }
+        }
+
+        return notRead;
+    }
+
+    /// <summary>
+    /// #8528: one report that holds every capture either of two holds: the one taken before the pass's reads and the one taken
+    /// after the capture read. Everything else comes from the later one.
+    /// </summary>
+    internal static CaptureSessionEnsureReport? HeldByEither(CaptureSessionEnsureReport? before, CaptureSessionEnsureReport? afterRead)
+    {
+        if (afterRead is null || before is null)
+        {
+            return afterRead ?? before;
+        }
+
+        return afterRead with
+        {
+            RestartedAwaitingRead = before.RestartedAwaitingRead.Union(afterRead.RestartedAwaitingRead, StringComparer.OrdinalIgnoreCase).ToArray(),
+            AwaitingRetry = before.AwaitingRetry.Union(afterRead.AwaitingRetry, StringComparer.OrdinalIgnoreCase).ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// #8528: the closing text for a Capture Down whose captures left the read without all running again, or null when every
+    /// one is running. A capture leaves the read when its newest row stops being SESSION_MISSING: a success, or a
+    /// PERMISSIONS row (not a session that came back, so the row says why and names any capture running again). A collector
+    /// turned off is not counted. A capture whose newest row did not read the session stays open
+    /// (<see cref="CapturesNotReadSince"/>).
+    /// </summary>
+    internal static string? CaptureDownClearedNotRestored(string? wasDown, CaptureSessionEnsureReport ensure)
+    {
+        if (string.IsNullOrEmpty(wasDown))
+        {
+            return null;
+        }
+
+        var sentences = new List<string>();
+        var running = new List<string>();
+        foreach (var capture in wasDown.Split(" and ", StringSplitOptions.RemoveEmptyEntries))
+        {
+            var collector = CaptureCollectorName(capture);
+            if (ensure.IsNotCollecting(collector))
+            {
+                sentences.Add($"The {capture} capture is not running and is no longer reported as down: its collector is turned off, so no session is expected.");
+            }
+            else if (ensure.FailureOf(collector) is { IsPermission: true })
+            {
+                sentences.Add(
+                    $"The {capture} capture is not running and is no longer reported as down: the monitoring login was refused the permission to create its session, " +
+                    "which collection health reports as PERMISSIONS.");
+            }
+            else if (string.Equals(ensure.LastRowStatusOf(collector), "PERMISSIONS", StringComparison.Ordinal))
+            {
+                sentences.Add(
+                    $"The {capture} capture is not running and is no longer reported as down: its collector's newest run was refused for permission, " +
+                    "which collection health reports as PERMISSIONS.");
+            }
+            else
+            {
+                running.Add(capture);
+            }
+        }
+
+        if (sentences.Count == 0)
+        {
+            return null;
+        }
+
+        if (running.Count > 0)
+        {
+            sentences.Add($"The {string.Join(" and ", running)} capture is running again.");
+        }
+
+        return string.Join(" ", sentences);
+    }
+
+    /// <summary>
+    /// #8528: why each capture is down, from what the service's own ensure found, so the detail claims nothing it did not
+    /// see. One sentence per cause: stopped or absent and could not start (quotes the server), last ensure incomplete (says
+    /// when it is asked again), started and stopped again, or otherwise found stopped, absent or unreadable. The permission
+    /// sentence covers only the interval between a refused ensure and that collector's next PERMISSIONS row, which takes the
+    /// capture out of this alert's read.
+    /// </summary>
+    internal static string CaptureDownCause(IReadOnlyList<string> missing, CaptureSessionEnsureReport ensure)
+    {
+        var sentences = new List<string>();
+        var foundStopped = new List<string>();
+        var foundStoppedAfterCheck = new List<string>();
+        foreach (var capture in missing)
+        {
+            var collector = CaptureCollectorName(capture);
+            var failure = ensure.FailureOf(collector);
+            if (failure is { IsPermission: true })
+            {
+                sentences.Add(
+                    $"The service could not create the {capture} session because the monitoring login lacks the permission to create Extended Events sessions " +
+                    "(ALTER ANY EVENT SESSION on-premises, CREATE ANY DATABASE EVENT SESSION on Azure SQL Database)." + ServerSaid(failure));
+            }
+            else if (failure is not null)
+            {
+                sentences.Add($"The service found the {capture} session stopped or absent and could not start it." + ServerSaid(failure));
+            }
+            else if (ensure.WasTransientAtLastEnsure(collector))
+            {
+                sentences.Add(
+                    $"The service's last check of the {capture} session did not complete (a timeout or a dropped connection), so it does not know whether the session can be started. " +
+                    $"It checks again within {(int)DarlingXeSessions.TransientRetryInterval.TotalMinutes} minutes.");
+            }
+            else if (ensure.WasStartedAtLastEnsure(collector))
+            {
+                sentences.Add(
+                    $"The service started the {capture} session at its last check, and its collector has found it stopped, absent or unreadable again since. " +
+                    "The service starts it again at its next check (within the hour, and at once after a restart or failover it has seen).");
+            }
+            else
+            {
+                (ensure.WasCheckedAfterMissingRead(collector) ? foundStoppedAfterCheck : foundStopped).Add(capture);
+            }
+        }
+
+        AddFoundStopped(sentences, foundStoppedAfterCheck, checkedInTheSameRun: true);
+        AddFoundStopped(sentences, foundStopped, checkedInTheSameRun: false);
+        return string.Join(" ", sentences);
+    }
+
+    /// <summary>The sentences for captures with no ensure finding of their own: what the collector found, and what the service does next.</summary>
+    private static void AddFoundStopped(List<string> sentences, List<string> captures, bool checkedInTheSameRun)
+    {
+        if (captures.Count == 0)
+        {
+            return;
+        }
+
+        var one = captures.Count == 1;
+        sentences.Add(
+            $"The collector{(one ? "" : "s")} found the {string.Join(" and ", captures)} session{(one ? "" : "s")} stopped, absent or unreadable" +
+            (checkedInTheSameRun ? ", and the service's check of the sessions in that same run found nothing to start. " : ". ") +
+            "The service starts a stopped session at its next check (within the hour, and at once after a restart or failover it has seen), " +
+            "and this alert clears when the collector reads the session again. The collection log's SESSION_MISSING detail has what the server said.");
+    }
+
+    /// <summary>The longest quote of the server's text in a Capture Down detail. Longer text is cut there and ends in an ellipsis.</summary>
+    internal const int MaxQuotedServerText = 300;
+
+    /// <summary>
+    /// #8528: " The server said: ..." for the detail. The server's own text from the failed ensure, through
+    /// <see cref="CustomAlertEvaluator.SanitizeDisplayText"/>: one line, no control or hidden or reordering code points, cut at
+    /// <see cref="MaxQuotedServerText"/> and ended with a full stop. Empty when the failure carries no server text, so the
+    /// service's own sentence is never quoted as the server's.
+    /// </summary>
+    internal static string ServerSaid(DarlingXeSessions.XeEnsureFailure failure)
+    {
+        var text = CustomAlertEvaluator.SanitizeDisplayText(failure.ServerText, MaxQuotedServerText);
+        if (text.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        if (CustomAlertEvaluator.SanitizeDisplayText(failure.ServerText, int.MaxValue).Length > text.Length)
+        {
+            text += "...";
+        }
+        else if (text[^1] is not ('.' or '!' or '?'))
+        {
+            text += ".";
+        }
+
+        return " The server said: " + text;
+    }
+
+    /// <summary>
+    /// #6912: splits the captures the read named into those this server's engine can run and those it cannot, with the same
+    /// gate that makes the collector's read answer not_collected (the engine kind, the edition and the Amazon RDS kind).
+    /// </summary>
+    internal static (IReadOnlyList<string> Running, IReadOnlyList<string> NotRunOnEngine) SplitCapturesByEngine(
+        string serverName, IReadOnlyList<string> captures, int engineEdition, string? engineKind, AwsRdsKind awsRdsKind)
+    {
+        var running = new List<string>();
+        var notRun = new List<string>();
+        foreach (var capture in captures)
+        {
+            if (CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, CaptureCollectorName(capture), awsRdsKind) is null)
+            {
+                running.Add(capture);
+            }
+            else
+            {
+                notRun.Add(capture);
+            }
+        }
+
+        return (running, notRun);
+    }
+
+    /// <summary>#6912: what the Capture Down detail says is not captured, built from the captures in the list.</summary>
+    private static string CaptureDownConsequence(IReadOnlyList<string> missing)
+    {
+        var sentences = new List<string>();
+        foreach (var capture in missing)
+        {
+            sentences.Add(capture switch
+            {
+                "Blocking" => "Blocking data is NOT being captured, so blocking alerts can never fire.",
+                "Deadlock" => "Deadlock data is NOT being captured, so deadlock alerts can never fire.",
+                _ => "The client timeouts and cancels capture is NOT recording.",
+            });
+        }
+
+        return string.Join(" ", sentences);
+    }
+
+    /// <summary>Test seam (#6912): replaces the engine-facts read the capture-down pass makes when a capture is down.</summary>
+    internal Func<NpgsqlDataSource, int, CancellationToken, Task<(int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind)>>? CaptureDownEngineReadOverride { get; set; }
+
+    private Task<(int EngineEdition, string? EngineKind, AwsRdsKind AwsRdsKind)> ReadCaptureDownEngineFactsAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+        => ReadWithOneRetryAsync(
+            async token =>
+            {
+                if (CaptureDownEngineReadOverride is { } overridden)
+                {
+                    return await overridden(postgres, serverId, token);
+                }
+
+                /* The three captures (blocking, deadlock, client timeouts) are not version-floored collectors (#9099), so the probed major the
+                   read also returns is not needed here. */
+                var (edition, kind, awsRdsKind, _) = await Mcp.DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, token);
+                return (edition, kind, awsRdsKind);
+            },
+            serverId, CaptureDownEngineReadName, cancellationToken);
+
+    /// <summary>
+    /// Edge-applies "Agent Not Running" (#1433 Phase 2) from the target's latest FRESH agent_status snapshot
+    /// (mirrors the sibling per-server conditions' edge shape): fire once on entry, re-fire only after the
+    /// alert cooldown while the Agent stays stopped, and write ONE "Agent Restarted" history row on recovery.
+    /// <paramref name="agentRunningFresh"/> is null when there is no fresh reading (never collected, or the
+    /// snapshot is stale — the collection-stopped alert owns staleness), in which case the standing state is
+    /// left untouched so a lagging feed neither fires nor spuriously clears. Gated on the master alerts switch.
+    /// Testable directly with a recording deliverer + a controllable clock.
+    ///
+    /// <para><b>Capability gate (<paramref name="agentEverSeenRunning"/>).</b> A stopped Agent only alerts on a
+    /// server where Agent has been observed RUNNING at least once. This alert began life in the full Dashboard,
+    /// which collected THROUGH SQL Agent jobs — there, Agent down meant collection down, so it was a
+    /// collection-dependency alarm and firing on sight was right. Lite and Darling collect in-process and have no
+    /// Agent dependency whatsoever, so all that survives is a customer-WORKLOAD signal: "the jobs you rely on
+    /// stopped running". That signal is meaningless on a server that never ran Agent jobs — a container built
+    /// with Agent off, Express, a Linux-minimal image — and without this gate every such target nags on every
+    /// sweep, forever, with an alert whose remedy ("start the Agent service") the operator deliberately declined.
+    /// Observed on the AG fixture containers: identical Critical alerts every 5 minutes from first contact.</para>
+    ///
+    /// <para>This is the same first-sighting-silent discipline the connection edge below already applies, and the
+    /// baseline is durable because it is DERIVED from collected history rather than remembered in process (see
+    /// <see cref="HasAgentEverBeenSeenRunningAsync"/>) — a restart must not un-learn that a real server runs
+    /// Agent, or a genuinely stopped Agent would go quiet exactly when it matters.</para>
+    /// </summary>
+    /// <param name="sweepGeneration">#4795: as on <see cref="ApplyCollectionStoppedAsync"/>: given and out of date,
+    /// this judges nothing, sends nothing and leaves no standing-alert flag or cooldown stamp behind.</param>
+    internal async Task ApplyAgentNotRunningAsync(
+        int serverId, string serverName, bool? agentRunningFresh, bool agentEverSeenRunning, CancellationToken cancellationToken,
+        int? sweepGeneration = null)
+    {
+        /* #4795: before any state is read or written and before any send. */
+        if (IsStaleSweep(serverId, sweepGeneration))
+        {
+            return;
+        }
+
+        if (!_settings.AlertsEnabled)
+        {
+            return;
+        }
+
+        /* No fresh reading — don't judge (neither fire nor clear a standing alert). */
+        if (agentRunningFresh is not bool running)
+        {
+            return;
+        }
+
+        var key = Key(serverId);
+        var now = _utcNow();
+
+        /* Never seen running: this server does not use Agent, so there is no workload signal to report. Stay
+           silent WITHOUT recording a standing down-state, so a later first start is a plain baseline rather than
+           a spurious "Agent Restarted" recovery for an alert that never fired. */
+        if (!running && !agentEverSeenRunning)
+        {
+            return;
+        }
+
+        if (!running)
+        {
+            _activeAgentDown[key] = true;
+            await SeedStandingStateAsync(_lastAgentDownAlert, key, key, key, AgentDownMetric, cancellationToken);
+            /* #5493: a state alert (see ApplyCaptureDownAsync). */
+            var decision = DecideStateAlert(_lastAgentDownAlert, key, AgentDownMetric, key, now, out var refire);
+            if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
+            {
+                _lastAgentDownAlert[key] = now;
+                var delivery = await FireAsync(
+                    key, serverName, AgentDownMetric, "Stopped", "Running",
+                    detail: StateRepeatNote(decision, refire) + "The SQL Server Agent service on this server is stopped. Scheduled jobs (backups, " +
+                        "index and statistics maintenance, integrity checks, log shipping) will NOT run until it " +
+                        "is restarted, and a headless service has no dashboard to warn you. Start the SQL Server " +
+                        "Agent service and set its startup type to Automatic so it survives a host reboot.",
+                    severity: AlertSeverityLevel.Critical,
+                    shortMessage: "SQL Server Agent service is stopped. Scheduled jobs will not run",
+                    /* "Stopped" against "Running". */
+                    numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                    cancellationToken);
+                if (IsStaleSweep(serverId, sweepGeneration))
+                {
+                    return;
+                }
+
+                NoteStateSend(AgentDownMetric, key, delivery);
+            }
+        }
+        else if (SawStateClear(AgentDownMetric, key) && _activeAgentDown.TryRemove(key, out var was) && was)
+        {
+            EndStateAlert(_lastAgentDownAlert, key, AgentDownMetric, key);
+            await RecordResolutionAsync(new AlertResolution(
+                key, serverName, AgentDownMetric,
+                "Agent Restarted", $"{serverName}: SQL Server Agent service is running again"), cancellationToken);
+        }
+    }
+
+    /// <summary>How far back the Agent alert setup looks for a firing that told no operator (#6874).</summary>
+    internal static readonly TimeSpan AgentAlertSetupWindow = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// The server's Agent alerts for the last <see cref="AgentAlertSetupWindow"/> (#6874), or null when there is no FRESH capture:
+    /// none in the window, or the newest is older than the collection-stale window. A lagging feed is the collection-stopped
+    /// alert's to report, so it neither fires nor clears this one.
+    /// </summary>
+    internal async Task<AgentAlertRead?> ReadAgentAlertSetupAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
+        var now = _utcNow();
+        var read = await ReadWithOneRetryAsync(
+            token => DarlingAgentAlertReader.ReadAsync(
+                postgres, serverId, now - AgentAlertSetupWindow, now, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, token),
+            serverId, AgentAlertSetupReadName, cancellationToken);
+        if (!read.HasCapture)
+        {
+            return null;
+        }
+
+        var newest = DateTime.SpecifyKind(read.NewestCapture!.Value, DateTimeKind.Utc);
+        return now - newest < SettingsStaleWindow ? read : null;
+    }
+
+    /// <summary>
+    /// Edge-applies "Agent Alert Gaps" (#6874) from the instance status <see cref="AgentAlertStatus.Evaluate"/> gives the newest
+    /// Agent alert capture. Shaped like <see cref="ApplyAgentNotRunningAsync"/>: fires once when a gap appears, re-fires after the
+    /// cooldown while it stands, and writes one "Agent Alert Gaps Cleared" history row when the status is ok again. A null
+    /// <paramref name="read"/> (no fresh capture) judges nothing and leaves the standing state alone. Off unless the
+    /// <c>agent_alert_gaps_enabled</c> setting is on, and gated on the master alerts switch.
+    /// </summary>
+    internal async Task ApplyAgentAlertSetupAsync(
+        int serverId, string serverName, AgentAlertRead? read, CancellationToken cancellationToken, int? sweepGeneration = null,
+        bool severeErrorCoverage = false)
+    {
+        if (IsStaleSweep(serverId, sweepGeneration) || !_settings.AlertsEnabled || !_agentAlertSetupEnabled() || read is null)
+        {
+            return;
+        }
+
+        var key = Key(serverId);
+        var now = _utcNow();
+        var status = AgentAlertStatus.Evaluate(read.Alerts, severeErrorCoverage);
+        if (status.Gaps.Count > 0)
+        {
+            _activeAgentAlertGaps[key] = true;
+            await SeedStandingStateAsync(_lastAgentAlertGapAlert, key, key, key, AgentAlertSetupMetric, cancellationToken);
+            var decision = DecideStateAlert(_lastAgentAlertGapAlert, key, AgentAlertSetupMetric, key, now, out var refire);
+            if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
+            {
+                _lastAgentAlertGapAlert[key] = now;
+                var gapText = string.Join(" ", status.Gaps.Select(g => g.Alerts.Count > 0 ? $"{g.Message} ({string.Join(", ", g.Alerts)})" : g.Message));
+                var delivery = await FireAsync(
+                    key, serverName, AgentAlertSetupMetric, "Gaps", "Complete",
+                    detail: StateRepeatNote(decision, refire) + "The SQL Server Agent alerts on this server have gaps. " + gapText +
+                        " A server without these alerts says nothing when the engine reports corruption or a fatal error.",
+                    severity: AlertSeverityLevel.Warning,
+                    shortMessage: $"SQL Server Agent alerts have {CountText.Plural(status.Gaps.Count, "gap")}: {string.Join(", ", status.Gaps.Select(g => g.Code))}",
+                    numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                    cancellationToken);
+                if (IsStaleSweep(serverId, sweepGeneration))
+                {
+                    return;
+                }
+
+                NoteStateSend(AgentAlertSetupMetric, key, delivery);
+            }
+        }
+        else if (SawStateClear(AgentAlertSetupMetric, key) && _activeAgentAlertGaps.TryRemove(key, out var was) && was)
+        {
+            EndStateAlert(_lastAgentAlertGapAlert, key, AgentAlertSetupMetric, key);
+            await RecordResolutionAsync(new AlertResolution(
+                key, serverName, AgentAlertSetupMetric,
+                "Agent Alert Gaps Cleared", $"{serverName}: the SQL Server Agent alerts have no gaps"), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// The server's newest database protection capture (#6873), or null when there is no FRESH one: none within
+    /// <see cref="DatabaseProtectionBands.CaptureFreshness"/>. A lagging feed is the collection-stopped alert's to report, so it
+    /// neither fires nor clears these alerts.
+    /// </summary>
+    internal async Task<DatabaseProtectionRead?> ReadDatabaseProtectionAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
+        var now = _utcNow();
+        var read = await ReadWithOneRetryAsync(
+            token => DarlingDatabaseProtectionReader.ReadAsync(
+                postgres, serverId, now - DatabaseProtectionBands.CaptureFreshness, now, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, token),
+            serverId, DatabaseProtectionReadName, cancellationToken);
+        return read.HasCapture ? read : null;
+    }
+
+    /// <summary>
+    /// Edge-applies "Backup Overdue", "Log Backup Overdue" and "CHECKDB Overdue" (#6873) from the newest capture, judged by
+    /// <see cref="DatabaseProtectionBands.OverdueFacts"/> (the one judgment: a platform-managed database, a native-only database's backups, a database that is not online and a
+    /// SIMPLE-recovery log are never overdue). One alert per server and metric names every overdue database in its detail. Shaped like
+    /// <see cref="ApplyAgentNotRunningAsync"/>: fires once when something becomes overdue, re-fires after the cooldown while it stands, and
+    /// writes one "Cleared" history row when nothing is. A null <paramref name="read"/> (no fresh capture) judges nothing and leaves the
+    /// standing state alone. Each alert is off unless its own setting is on, and all are gated on the master alerts switch.
+    /// </summary>
+    internal async Task ApplyDatabaseProtectionAsync(
+        int serverId, string serverName, DatabaseProtectionRead? read, CancellationToken cancellationToken, int? sweepGeneration = null)
+    {
+        if (IsStaleSweep(serverId, sweepGeneration) || !_settings.AlertsEnabled || read is null || read.NewestCapture is null)
+        {
+            return;
+        }
+
+        var capturedAt = DateTime.SpecifyKind(read.NewestCapture.Value, DateTimeKind.Utc);
+        /* #7611: each database is judged against its own ages (database override, server override, global value), so the detail names each one's. */
+        var serverKey = Key(serverId);
+        var resolver = new DatabaseProtectionThresholdResolver(
+            _protectionThresholds(), (wire, database, global) => _resolveThreshold(wire, serverKey, database, global));
+        var overdue = DatabaseProtectionBands.OverdueFacts(read.Databases, capturedAt, resolver.ForDatabase);
+        if (_backupOverdueEnabled())
+        {
+            await ApplyOverdueMetricAsync(serverId, serverName, BackupOverdueMetric, DatabaseProtectionBands.KindFullBackup, overdue,
+                "last full backup",
+                " A database without a recent full backup cannot be restored to a recent point.", sweepGeneration, cancellationToken);
+        }
+
+        if (_logBackupOverdueEnabled())
+        {
+            await ApplyOverdueMetricAsync(serverId, serverName, LogBackupOverdueMetric, DatabaseProtectionBands.KindLogBackup, overdue,
+                "last log backup",
+                " Point-in-time recovery stops at the last log backup, and the log cannot be reused until one runs.", sweepGeneration, cancellationToken);
+        }
+
+        if (_checkDbOverdueEnabled())
+        {
+            await ApplyOverdueMetricAsync(serverId, serverName, CheckDbOverdueMetric, DatabaseProtectionBands.KindCheckDb, overdue,
+                "last good CHECKDB",
+                " Corruption can sit unnoticed and be copied into every backup taken meanwhile.", sweepGeneration, cancellationToken);
+        }
+    }
+
+    /// <summary>The most overdue databases one Backup, Log Backup or CHECKDB Overdue alert names; the rest are counted ("and N more").</summary>
+    internal const int OverdueDetailDatabases = 10;
+
+    private async Task ApplyOverdueMetricAsync(
+        int serverId, string serverName, string metric, string kind, IReadOnlyList<DatabaseProtectionOverdue> overdue,
+        string factName, string consequence, int? sweepGeneration, CancellationToken cancellationToken)
+    {
+        var key = Key(serverId);
+        var stateKey = StateRetryKey(metric, key);
+        var now = _utcNow();
+        /* #7202: the oldest first, a database never backed up or checked (no age) before any dated one, so the names the alert
+           carries are the worst ones. OrderBy is stable, so equal ages keep the read's order. */
+        var items = overdue.Where(o => o.Kind == kind).OrderBy(o => o.Age.HasValue).ThenByDescending(o => o.Age).ToList();
+        if (items.Count > 0)
+        {
+            _activeDatabaseProtection[stateKey] = true;
+            await SeedStandingStateAsync(_lastDatabaseProtectionAlert, stateKey, key, key, metric, cancellationToken);
+            var decision = DecideStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key, now, out var refire);
+            if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
+            {
+                _lastDatabaseProtectionAlert[stateKey] = now;
+                /* #7202: capped like Identity Capacity. A server with hundreds of overdue databases would otherwise
+                   put every one in the detail, and a Teams card past its ~28 KB ceiling is rejected on every repeat. */
+                /* #7611: one age for every listed database reads as before ("older than 7 days"). Databases on different ages name their own
+                   ("Sales (90 minutes old, limit 30 minutes)"), and the alert's threshold text says the range. */
+                var limits = items.Select(i => i.Threshold ?? DatabaseProtectionThresholds.Default.FullBackup).Distinct().OrderBy(l => l).ToList();
+                var mixed = limits.Count > 1;
+                string Limit(TimeSpan l) => DatabaseProtectionThresholdResolver.LimitText(kind, l);
+                var threshold = mixed ? $"{Limit(limits[0])} to {Limit(limits[^1])}, set per database" : Limit(limits[0]);
+                var names = string.Join(", ", items.Take(OverdueDetailDatabases).Select(i =>
+                        mixed && i.Threshold is { } own ? i.Text[..^1] + ", limit " + Limit(own) + ")" : i.Text)) +
+                    (items.Count > OverdueDetailDatabases
+                        ? string.Create(CultureInfo.InvariantCulture, $", and {items.Count - OverdueDetailDatabases} more")
+                        : string.Empty);
+                /* #8865: a CHECKDB that found errors is overdue whatever its age, so "older than" alone would misread it. */
+                var lateness = items.Any(i => i.State == DatabaseProtectionBands.ErrorsFound)
+                    ? $"The {factName} is older than {threshold}, or CHECKDB found errors,"
+                    : $"The {factName} is older than {threshold}";
+                var delivery = await FireAsync(
+                    key, serverName, metric, string.Create(CultureInfo.InvariantCulture, $"{items.Count} overdue"), $"older than {threshold}",
+                    detail: StateRepeatNote(decision, refire) + $"{lateness} on {CountText.Plural(items.Count, "database")}: {names}." + consequence,
+                    severity: AlertSeverityLevel.Warning,
+                    shortMessage: string.Create(CultureInfo.InvariantCulture, $"{metric}: {CountText.Plural(items.Count, "database")}") + " - " + string.Join(", ", items.Take(5).Select(i => i.Database)) +
+                        (items.Count > 5 ? ", ..." : string.Empty),
+                    numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                    cancellationToken);
+                if (IsStaleSweep(serverId, sweepGeneration))
+                {
+                    return;
+                }
+
+                NoteStateSend(metric, key, delivery);
+            }
+        }
+        else if (SawStateClear(metric, stateKey) && _activeDatabaseProtection.TryRemove(stateKey, out var was) && was)
+        {
+            EndStateAlert(_lastDatabaseProtectionAlert, stateKey, metric, key);
+            await RecordResolutionAsync(new AlertResolution(
+                key, serverName, metric,
+                metric + " Cleared", $"{serverName}: no database has an overdue {factName}"), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// The 100 percent bar is the mute: a user sets a database's (or server's) warning bar to 100 to quiet it, and sets the critical bar to 100 to quiet
+    /// only the critical page. The days-left grade (#8818) honors it the same way, so a muted bar is never raised by days. A days grade that would
+    /// land on a muted bar drops to the next bar that is not muted. The tool and the cards keep the true band: only the alert is quieted.
+    /// </summary>
+    internal static IdentityBand MutedGrade(IdentityBand graded, double percent, int warning, int critical)
+    {
+        if (graded.Reason != IdentityCapacityMath.ReasonDays)
+        {
+            return graded;
+        }
+
+        if (warning >= 100)
+        {
+            return IdentityCapacityMath.Grade(percent, null, warning, critical);
+        }
+
+        if (graded.Band == IdentityCapacityMath.BandCritical && critical >= 100)
+        {
+            var byPercent = IdentityCapacityMath.Grade(percent, null, warning, critical);
+            return byPercent.Band == IdentityCapacityMath.BandWarning ? byPercent : new IdentityBand(IdentityCapacityMath.BandWarning, IdentityCapacityMath.ReasonDays);
+        }
+
+        return graded;
+    }
+
+    /// <summary>The scans the Identity Capacity alert judges: seven days, the window <c>get_identity_capacity</c> reads by default, so a database
+    /// the pass budget has not reached again keeps the answer of its last scan.</summary>
+    internal static readonly TimeSpan IdentityCapacityWindow = TimeSpan.FromHours(168);
+
+    /// <summary>Longest list of columns the alert's detail names before it says how many more there are.</summary>
+    internal const int IdentityCapacityDetailColumns = 10;
+
+    /// <summary>
+    /// The newest scan of each database in the last <see cref="IdentityCapacityWindow"/> (#6875), or null when no database was scanned in it.
+    /// A database is judged by its own newest marker. The narrow read: this runs every sweep per server and judges only the columns, so it
+    /// skips the listing of databases waiting or skipped that <see cref="DarlingIdentityCapacityReader.ReadAsync"/> adds.
+    /// </summary>
+    internal async Task<IdentityCapacityRead?> ReadIdentityCapacityAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
+        var now = _utcNow();
+        var read = await ReadWithOneRetryAsync(
+            token => DarlingIdentityCapacityReader.ReadNewestScansAsync(
+                postgres, serverId, DatabaseFilter.All, now - IdentityCapacityWindow, now, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, logger: _logger, cancellationToken: token),
+            serverId, IdentityCapacityReadName, cancellationToken);
+        /* #10247: a read whose every scanned database was left out (set OFFLINE, or dropped) still judged them, and judged them clean, so an open
+           alert for them clears. A window with no scan at all judges nothing. */
+        return read.HasScan || read.Omitted.Count > 0 ? read : null;
+    }
+
+    /// <summary>
+    /// Edge-applies "Identity Capacity" (#6875) from <see cref="ReadIdentityCapacityAsync"/>. A column is judged by the same percent and the same
+    /// <see cref="IdentityCapacityMath.Grade"/> the tool and the Viewer use, against the percent bars that apply to its server and
+    /// database (a threshold override replaces the global bar for that scope, the critical bar never below the warning bar) and the fixed days-left bars
+    /// (#8818: under 30 days is warning, under 7 critical, the worse grade wins, and no days grade without a rate). Fires once when a column
+    /// reaches a bar, again when the worst band rises from warning to critical, re-fires after the cooldown while one stands, and writes one
+    /// "Identity Capacity Cleared" history row when no column is at a bar any more. A null <paramref name="read"/> judges nothing. Off unless the
+    /// <c>identity_capacity_enabled</c> setting is on, and gated on the master alerts switch. A column an Identity Capacity exclusion covers (#10154) is
+    /// not judged: the read marks it, and the alert skips it.
+    /// </summary>
+    internal async Task ApplyIdentityCapacityAsync(
+        int serverId, string serverName, IdentityCapacityRead? read, CancellationToken cancellationToken, int? sweepGeneration = null)
+    {
+        if (IsStaleSweep(serverId, sweepGeneration) || !_settings.AlertsEnabled || !_identityCapacityEnabled() || read is null)
+        {
+            return;
+        }
+
+        var key = Key(serverId);
+        var now = _utcNow();
+        var globalWarning = Math.Clamp(_identityCapacityWarningPercent(), 1, 100);
+        var globalCritical = Math.Clamp(_identityCapacityCriticalPercent(), globalWarning, 100);
+        var hits = new List<(IdentityColumnFact Column, double Percent, string Band, string? Reason, int Warning, int Critical)>();
+        foreach (var column in read.Columns)
+        {
+            /* #10154: an excluded column is managed by hand (gaps reused with IDENTITY_INSERT, the negative side in use), so its percent does not say
+               the table is running out. It is not judged, so a server whose only column at a bar is excluded clears. */
+            if (column.PercentUsed is not double percent || column.IsExcluded)
+            {
+                continue;
+            }
+
+            var warning = Math.Clamp(_resolveThreshold(DarlingThresholdKeys.IdentityCapacityWarning, key, column.DatabaseName, globalWarning), 1, 100);
+            var critical = Math.Max(warning, Math.Clamp(_resolveThreshold(DarlingThresholdKeys.IdentityCapacityCritical, key, column.DatabaseName, globalCritical), 1, 100));
+            /* #8818: the percent grade against this scope's bars and the days-left grade against the fixed days bars, the worse winning. */
+            var graded = MutedGrade(IdentityCapacityMath.Grade(percent, column.Exhaustion?.DaysLeft, warning, critical), percent, warning, critical);
+            if (graded.Band != IdentityCapacityMath.BandOk)
+            {
+                hits.Add((column, percent, graded.Band, graded.Reason, warning, critical));
+            }
+        }
+
+        if (hits.Count > 0)
+        {
+            /* The worst first: critical before warning, then the fullest. A column banded on days can be less full than one banded on percent. */
+            hits.Sort((a, b) => IdentityCapacityMath.Rank(b.Band).CompareTo(IdentityCapacityMath.Rank(a.Band)) is var byBand and not 0 ? byBand : b.Percent.CompareTo(a.Percent));
+            var isCritical = hits.Any(h => h.Band == IdentityCapacityMath.BandCritical);
+            _activeIdentityCapacity[key] = true;
+            await SeedStandingStateAsync(_lastIdentityCapacityAlert, key, key, key, IdentityCapacityMetric, cancellationToken, ranked: true);
+            var decision = DecideStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key, now, out var refire, severityRank: isCritical ? 2 : 1);
+            if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
+            {
+                _lastIdentityCapacityAlert[key] = now;
+                var worst = hits[0];
+                var worstBar = worst.Band == IdentityCapacityMath.BandCritical ? worst.Critical : worst.Warning;
+                var worstOnDays = worst.Reason == IdentityCapacityMath.ReasonDays && worst.Column.Exhaustion is not null;
+                var worstDays = worstOnDays ? worst.Column.Exhaustion!.Value.DaysLeft : 0;
+                var worstDaysBar = worst.Band == IdentityCapacityMath.BandCritical ? IdentityCapacityMath.CriticalDays : IdentityCapacityMath.WarningDays;
+                var lines = hits.Take(IdentityCapacityDetailColumns).Select(h =>
+                    $"{h.Column.DatabaseName}.{h.Column.SchemaName}.{h.Column.TableName}.{h.Column.ColumnName}: {h.Percent.ToString("F1", CultureInfo.InvariantCulture)}% used ({h.Band}{(h.Reason == IdentityCapacityMath.ReasonDays ? " on days left" : "")}), " +
+                    (h.Column.Exhaustion is { } e
+                        ? $"about {e.DaysLeft.ToString("F0", CultureInfo.InvariantCulture)} days to exhaustion."
+                        : "days to exhaustion unknown."));
+                var more = hits.Count > IdentityCapacityDetailColumns ? $" And {hits.Count - IdentityCapacityDetailColumns} more." : "";
+                var delivery = await FireAsync(
+                    key, serverName, IdentityCapacityMetric,
+                    worstOnDays ? $"{worstDays.ToString("F1", CultureInfo.InvariantCulture)} days" : $"{worst.Percent.ToString("F1", CultureInfo.InvariantCulture)}%",
+                    worstOnDays ? $"{worstDaysBar.ToString("F0", CultureInfo.InvariantCulture)} days" : $"{worstBar.ToString(CultureInfo.InvariantCulture)}%",
+                    detail: StateRepeatNote(decision, refire) +
+                        $"{CountText.Plural(hits.Count, "identity column")} on this server {(hits.Count == 1 ? "is" : "are")} near the end of {(hits.Count == 1 ? "its" : "their")} type. An identity column that runs out stops every insert into its table. " +
+                        string.Join(" ", lines) + more,
+                    severity: isCritical ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning,
+                    shortMessage: $"{CountText.Plural(hits.Count, "identity column")} near the end of {(hits.Count == 1 ? "its" : "their")} type, fullest {worst.Column.DatabaseName}.{worst.Column.TableName}.{worst.Column.ColumnName} at {worst.Percent.ToString("F1", CultureInfo.InvariantCulture)}% used",
+                    numericCurrentValue: worstOnDays ? worstDays : worst.Percent,
+                    numericThresholdValue: worstOnDays ? worstDaysBar : worstBar,
+                    cancellationToken);
+                if (IsStaleSweep(serverId, sweepGeneration))
+                {
+                    return;
+                }
+
+                NoteStateSend(IdentityCapacityMetric, key, delivery);
+            }
+        }
+        else if (SawStateClear(IdentityCapacityMetric, key) && _activeIdentityCapacity.TryRemove(key, out var was) && was)
+        {
+            EndStateAlert(_lastIdentityCapacityAlert, key, IdentityCapacityMetric, key);
+            await RecordResolutionAsync(new AlertResolution(
+                key, serverName, IdentityCapacityMetric,
+                "Identity Capacity Cleared", $"{serverName}: no identity column is at its warning bar"), cancellationToken);
+        }
+    }
+
+    /* ---------------- connection lost / restored (connect-edge driven) ---------------- */
+
+    /// <summary>
+    /// Applies a connect-attempt outcome for one server and fires the connection edge. Called from the
+    /// loop's <see cref="DarlingWorker.TryConnectAsync"/> success (online) and failure (offline) branches.
+    /// The per-server state machine fires "Server Unreachable" only on a genuine online→offline transition
+    /// and "Server Restored" only on offline→online — a repeated failed reconnect (offline→offline) does
+    /// NOT re-fire, and the first-ever outcome (Unknown→online/offline) is a silent baseline, mirroring the
+    /// Dashboard's skip-first-check. Both edges are FULL alerts (email/webhook, Dashboard parity — the
+    /// restore is not a silent resolution). State is tracked even while alerts are disabled so re-enabling
+    /// resumes from the correct baseline; only delivery is gated — on the master switch AND the V20
+    /// connection-change notify toggle (<see cref="DarlingAlertSettings.NotifyConnectionChanges"/>).
+    /// The delivery portion is failure-isolated (a throwing mute-check can't propagate out of the un-guarded
+    /// sweep loop and stop the fleet); the state machine advances first, so isolation never corrupts the edge.
+    /// </summary>
+    public async Task ApplyConnectionOutcomeAsync(
+        int serverId, string serverName, bool online, string? error, CancellationToken cancellationToken)
+    {
+        /* #4795: the server's generation, read before anything else. A send to a dead mail host can take 30
+           seconds to fail, and a removal lands on another thread while it does. The state advanced below went with
+           the removal, and whatever the send's answer would write when it returns (the down stamp, the retry due
+           time) would land on the registration that takes the server's place, which has the same id: it is a hash
+           of the storage name. Both delivery branches check the generation after their send. Removal and add both
+           bump it, so a send that spans either is stale. */
+        var generation = GenerationOf(serverId);
+        var key = Key(serverId);
+        var previous = _connectionState.TryGetValue(key, out var s) ? s : ConnectionState.Unknown;
+        _connectionState[key] = online ? ConnectionState.Online : ConnectionState.Offline;
+
+        /* Record that collection is now possible for this server this run — arms the consecutive-failure arm
+           of the collection-stopped check (tracked regardless of the alerts switch, so re-enabling has a
+           correct baseline). The staleness arm needs no arming: see JudgeCollectionStopped. */
+        if (online)
+        {
+            _hasBeenOnline[key] = true;
+
+            /* #4795: an online observation ends the outage, and with it any retry still pending for a down alert
+               that no channel delivered. Cleared here rather than inside the delivery gate below so a restore
+               seen while alerts were off cannot leave the old outage's due time to fire a StillDown in the next. */
+            _connectionRetries.Clear(key);
+        }
+
+        /* The shared policy (#1659) replaces the inline edge machine: same edge-only semantics by default,
+           plus the two OPT-INs — announce a server already down on its first-ever attempt, and re-announce a
+           standing outage every N minutes. One definition with Lite (ConnectionAlertPolicy), the
+           SqlErrorClassification discipline. */
+        /* #4732: the clock is read once, and that reading is both the policy's "now" and the "now" the retry's due
+           time is clamped against, so a backward clock step cannot leave the still-down retry waiting out the step. */
+        var nowUtc = _utcNow();
+        var decision = ConnectionAlertPolicy.Decide(
+            previousOnline: previous switch
+            {
+                ConnectionState.Online => true,
+                ConnectionState.Offline => false,
+                _ => null,
+            },
+            online,
+            _notifyConnectionDownAtStartup(),
+            _connectionRefireMinutes() is int refire && refire > 0 ? TimeSpan.FromMinutes(refire) : null,
+            /* #4732: a stamp ahead of the clock (it stepped back) is replaced by this reading, not waited out. */
+            LastFiredStamp.TryGet(_lastConnectionDownAlertUtc, key, nowUtc, out var lastDown) ? lastDown : null,
+            nowUtc,
+            _connectionRetries.DueUtc(key, nowUtc));
+
+        /* Delivery is gated on the master switch AND the connection-change notify toggle (V20); the state
+           machine above already advanced, so toggling either off then back on resumes from the correct
+           baseline rather than replaying a stale edge — the same "track always, deliver conditionally"
+           posture the master switch already had. (The re-fire clock is stamped only on DELIVERY, below, so a
+           suppressed decision does not consume the window.) */
+        if (!_settings.AlertsEnabled || !_notifyConnectionChanges())
+        {
+            return;
+        }
+
+        /* Isolate the DELIVERY portion (the state machine already advanced above, so wrapping only the fire can
+           never corrupt the edge). FireAsync's pre-deliver mute-check seam (_isAlertMuted → a mute rule's
+           Matches()) is NOT internally isolated, and this method is called straight from the un-guarded sweep
+           loop (DarlingWorker.TryConnectAsync) — whose OWN catch RE-CALLS this with online:false — so a throwing
+           mute-check here would propagate out of that catch and stop collection for the whole fleet. Same
+           isolation the sibling self-alerts use (EvaluateStoreAlertsAsync / EvaluateDiskPressureAsync).
+           Cancellation still propagates. */
+        try
+        {
+            if (decision == ConnectionAlertDecision.Restored)
+            {
+                /* Severity null → the shared AlertSeverity map renders "Server Restored" green/RESOLVED. */
+                await FireAsync(
+                    key, serverName, "Server Restored", "Online", "Online",
+                    detail: $"{serverName}: connection restored",
+                    severity: null,
+                    shortMessage: "connection restored",
+                    /* "Online" both sides. */
+                    numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                    cancellationToken);
+                /* #4795: the removal already dropped this server's down stamp. Clearing it now would clear the
+                   stamp of a registration that took its place and went down while this notice was sending. */
+                if (IsStaleSweep(serverId, generation))
+                {
+                    return;
+                }
+
+                _lastConnectionDownAlertUtc.TryRemove(key, out _);
+            }
+            else if (decision is ConnectionAlertDecision.Lost
+                     or ConnectionAlertDecision.AlreadyDownAtFirstSight
+                     or ConnectionAlertDecision.StillDown)
+            {
+                /* Every down flavor delivers under the SAME "Server Unreachable" metric name — downstream
+                   automation (the #1659 reporter's webhook-driven auto-heal loop) matches on it, and a
+                   re-fire exists precisely to re-trigger that match. The detail says which flavor. */
+                var reason = string.IsNullOrWhiteSpace(error) ? "Connection failed" : error!;
+                /* #4795: with re-fire off a StillDown can only be the retry of an alert no channel delivered, and
+                   "re-alerting every 0 min" would be false. With re-fire on the text stays as it was. */
+                var detail = decision switch
+                {
+                    ConnectionAlertDecision.AlreadyDownAtFirstSight =>
+                        $"Already unreachable when monitoring started: {reason}",
+                    ConnectionAlertDecision.StillDown when _connectionRefireMinutes() <= 0 =>
+                        $"Still unreachable (the previous alert reached no channel, so it is sent again): {reason}",
+                    ConnectionAlertDecision.StillDown =>
+                        $"Still unreachable (re-alerting every {_connectionRefireMinutes()} min): {reason}",
+                    _ => reason,
+                };
+                var delivery = await FireAsync(
+                    key, serverName, "Server Unreachable", reason, "Online",
+                    detail: detail,
+                    severity: AlertSeverityLevel.Critical,
+                    shortMessage: reason,
+                    /* #1881: the value is the DRIVER'S error message, whose numbers are error codes and
+                       timeouts ("Login timeout expired", "error 10060"). Whatever the parser found in one
+                       was never a measurement of this server's reachability. */
+                    numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                    cancellationToken);
+                /* #4795: the server was removed (or removed and added again) while this was sending. What the
+                   answer would record, the down stamp and a retry due time, belongs to the registration that was
+                   forgotten, and Forget has cleared both already. Written now, they would make the next
+                   registration's still-down pass send "the previous alert reached no channel" for an alert it
+                   never had, or hold back the announcement its re-fire is about to make. */
+                if (IsStaleSweep(serverId, generation))
+                {
+                    return;
+                }
+
+                _lastConnectionDownAlertUtc[key] = _utcNow();
+                NoteRetrySend(_connectionRetries, key, "Server Unreachable", delivery);
+            }
+            /* None → steady state or silent baseline. */
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            /* NOT counted by #3013's swallowed-read counter: the DELIVERY path, not a condition read. */
+            _logger?.LogError(ex, "[{Server}] Connection-change self-alert delivery failed: {Message}", serverName, ex.Message);
+        }
+    }
+
+    /* ---------------- Availability Group health (#991, store-polled) ---------------- */
+
+    /* The readings, the AgSyncJudgement outcome and the pure decisions (IsFailover, DecideConnection,
+       DecideSuspension, JudgeSync) all moved to PerformanceMonitor.Common.AgAlertPolicy so Lite judges by
+       the identical rules (#1696). What stays here is what is genuinely Darling-shaped: the per-grain edge
+       STATE, the store reads, the cooldown, and delivery through the shared deliverer. */
+
+    /// <summary>
+    /// Applies the replica-grain AG conditions: "AG Failover" (role_desc changed) and "AG Replica Disconnected" / "AG Replica
+    /// Reconnected" (connected_state_desc crossed DISCONNECTED). The first sighting of a replica is a silent baseline, and a NULL
+    /// state is skipped so WSFC quorum loss (which nulls the catalog views) cannot alert every replica at once. Gated on the
+    /// master alerts switch and <c>notify_ag_health</c>.
+    /// </summary>
+    /// <param name="sweepGeneration">#4795: the <see cref="GenerationOf"/> the sweep captured before it started
+    /// reading. When it is given and the server has been forgotten since, this claims no group and delivers nothing.
+    /// Null (the default) evaluates whatever it is handed.</param>
+    internal async Task ApplyAgReplicaHealthAsync(
+        int serverId,
+        string serverName,
+        IReadOnlyList<AgReplicaReading> replicas,
+        CancellationToken cancellationToken,
+        int? sweepGeneration = null)
+    {
+        if (!_settings.AlertsEnabled || !_notifyAgHealth())
+        {
+            return;
+        }
+
+        foreach (var replica in replicas)
+        {
+            /* #4795: checked per replica, not once, because the loop waits on each delivery and the removal can
+               land in between; the next replica would otherwise claim the group for a server that is gone. */
+            if (IsStaleSweep(serverId, sweepGeneration))
+            {
+                return;
+            }
+
+            /* #1696 fleet-side de-dup: one monitored server judges each AG, so a fully-monitored 3-node AG
+               reports a failover ONCE instead of once per node that can see it. A server with a strictly
+               better vantage takes over — a secondary yielding to the primary, whose view is the only
+               complete one. The state key drops serverId for the same reason: whoever is authoritative
+               reads and writes the SAME edge state, so authority moving cannot re-baseline and lose an
+               alert, and cannot double-fire one either. */
+            if (!IsAuthoritativeFor(serverId, replica.AgName, replicas))
+            {
+                continue;
+            }
+
+            var key = AgReplicaKey(replica.AgName, replica.ReplicaServerName);
+
+            /* --- 1. Failover: the role changed since we last looked. --- */
+            if (!string.IsNullOrEmpty(replica.RoleDesc))
+            {
+                _agReplicaRole.TryGetValue(key, out var previousRole);
+                bool failover = AgAlertPolicy.IsFailover(previousRole, replica.RoleDesc);
+
+                /* #4795: a failover is an edge, and the role marker moves to the new role before the send. When
+                   every channel failed the marker goes back to the prior role (below), so the next sweep sees the
+                   change again; until the failed-send delay is up the marker is left alone and the edge held back,
+                   so a lasting channel failure is tried at 1, 2, 4 ... minutes rather than on every sweep. */
+                var failoverRetryKey = AgRetryKey(AgFailoverMetric, key);
+                bool failoverHeld = failover && _agRetries.RetryPending(failoverRetryKey, _utcNow());
+                if (!failoverHeld)
+                {
+                    _agReplicaRole[key] = replica.RoleDesc;
+                }
+
+                if (!failover)
+                {
+                    _agRetries.Clear(failoverRetryKey);
+                }
+
+                /* #3653 A5 asked whether this edge should also forget the server's delta baselines
+                   (_deltas.ClearServer), and the answer is no, deliberately. Two reasons, both about WHICH
+                   server. First, this edge fires from the AUTHORITATIVE vantage for the AG (#1696 de-dup above),
+                   which is a monitored connection that can SEE the role change — not necessarily the one whose
+                   counters moved; `serverId` here names the observer. Second, a role change is a fact about a
+                   replica, not about which instance a connection reaches: a registration pointed at a node
+                   directly keeps reading that node's cumulative DMVs through the failover, the counters are
+                   continuous, and forgetting them would throw one honest interval away on every replica of the
+                   AG at the moment the charts matter most. The registration that DOES change instance — one
+                   pointed at the listener — reports a different @@SERVERNAME and sqlserver_start_time after the
+                   failover, and that pair is what the identity-epoch carrier (CpuUtilizationCollector ->
+                   ServerEpoch) compares every minute against the persisted one; the forget happens there, on
+                   the server whose counters actually moved, and this edge stays an alert about a role. */
+                if (failover && !failoverHeld)
+                {
+                    var failoverDelivery = await FireAsync(
+                        Key(serverId), serverName, AgFailoverMetric, replica.RoleDesc, previousRole!,
+                        detail: $"Availability Group '{replica.AgName}': replica {replica.ReplicaServerName} changed " +
+                            $"role from {previousRole} to {replica.RoleDesc}. A role change is either a failover somebody " +
+                            "performed or an automatic one the cluster performed after a health-check timeout. If nobody " +
+                            "initiated it, the previous primary had a problem worth finding. Confirm the new primary is the " +
+                            "node you want serving the workload, check the WSFC cluster log for the failover reason, and " +
+                            "verify that backups, index maintenance and integrity checks run against the new primary.",
+                        severity: AlertSeverityLevel.Warning,
+                        shortMessage: $"{replica.ReplicaServerName} in AG {replica.AgName} changed role from " +
+                            $"{previousRole} to {replica.RoleDesc}",
+                        /* Role descs both sides ("SECONDARY" -> "PRIMARY"). */
+                        numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                        cancellationToken);
+                    if (NoteRetrySend(_agRetries, failoverRetryKey, AgFailoverMetric, failoverDelivery))
+                    {
+                        /* IsFailover is true only with a known prior role, so this puts back a real value. */
+                        _agReplicaRole[key] = previousRole!;
+                    }
+                }
+            }
+
+            /* --- 2. Disconnected / reconnected. --- */
+            if (!string.IsNullOrEmpty(replica.ConnectedStateDesc))
+            {
+                _agReplicaConnectedState.TryGetValue(key, out var previousState);
+
+                /* #1696 (V37): "AG Replica Disconnected" was a pure edge, so a replica that stayed
+                   disconnected for a week announced it ONCE. The #1659 treatment: re-announce every N
+                   minutes while it is still down (0 = off, the shipped default, so nothing starts
+                   re-alerting on upgrade). Re-fires deliver under the SAME metric name, because webhook
+                   automation keyed on it is exactly what a re-fire exists to re-trigger.
+
+                   #2426 moved the combined decision into the shared policy rather than leaving it as an
+                   expression here: Lite grew the same knob, and the parts with sharp corners — a re-fire
+                   must not double up with the edge that just fired, and an unrecognized state string must
+                   not count as down — are precisely the parts that drift when written twice. What stays
+                   here is what is genuinely this app's: the stamp, and the delivery it is stamped on. */
+                int refireMinutes = _agDisconnectRefireMinutes();
+                var disconnectRetryKey = AgRetryKey(AgReplicaDisconnectedMetric, key);
+                /* #4732: one clock reading is the policy's "now" and the "now" the retry's due time is clamped against. */
+                var nowUtc = _utcNow();
+                var connection = AgAlertPolicy.DecideConnection(
+                    previousState,
+                    replica.ConnectedStateDesc,
+                    refireMinutes > 0 ? TimeSpan.FromMinutes(refireMinutes) : null,
+                    /* #4732: a stamp ahead of the clock (it stepped back) is replaced by this reading, not waited out. */
+                    LastFiredStamp.TryGet(_lastAgDisconnectAlert, key, nowUtc, out var lastDown) ? lastDown : (DateTime?)null,
+                    nowUtc,
+                    _agRetries.DueUtc(disconnectRetryKey, nowUtc));
+                _agReplicaConnectedState[key] = replica.ConnectedStateDesc;
+
+                bool stillDisconnected = connection == AgConnectionDecision.StillDisconnected;
+
+                if (connection == AgConnectionDecision.Disconnected || stillDisconnected)
+                {
+                    /* #2426: the re-fire says so in the DETAIL, not only in the short message. ShortMessage is
+                       the interactive toast body and reaches neither the history row nor the email —
+                       DarlingAlertDeliverer forwards DetailText — so an operator opening Alert Detail on the
+                       sixth re-announcement read text byte-identical to the first notice, which is precisely
+                       the "a week-long outage reads like a blip" problem this knob exists to end. The
+                       connection re-fire above already bakes it into detail; this is its AG twin, worded to
+                       match Lite's so the two SKUs' history rows say the same thing. */
+                    /* #4795: with re-fire off a still-disconnected decision can only be the retry of an alert no
+                       channel delivered, and "re-alerting every 0 min" would be false. */
+                    var opening = stillDisconnected
+                        ? refireMinutes <= 0
+                            ? $"Availability Group '{replica.AgName}': replica {replica.ReplicaServerName} is STILL " +
+                                "DISCONNECTED from the primary (the previous alert reached no channel, so it is sent again)."
+                            : $"Availability Group '{replica.AgName}': replica {replica.ReplicaServerName} is STILL " +
+                                $"DISCONNECTED from the primary (re-alerting every {refireMinutes.ToString(CultureInfo.InvariantCulture)} min)."
+                        : $"Availability Group '{replica.AgName}': replica {replica.ReplicaServerName} is DISCONNECTED " +
+                            "from the primary.";
+
+                    var disconnectDelivery = await FireAsync(
+                        Key(serverId), serverName, AgReplicaDisconnectedMetric, replica.ConnectedStateDesc, "CONNECTED",
+                        detail: opening +
+                            " A disconnected replica receives no log at all, so it falls " +
+                            "further behind every second and cannot be failed over to without losing whatever the primary " +
+                            "has committed since. If it is a synchronous-commit replica, the primary also loses its " +
+                            "automatic-failover partner. Check the replica's SQL Server service, the availability endpoint " +
+                            "(TCP 5022 by default) and its firewall rule, the WSFC quorum, and the network between the nodes.",
+                        severity: AlertSeverityLevel.Critical,
+                        shortMessage: stillDisconnected
+                            ? $"{replica.ReplicaServerName} in AG {replica.AgName} is STILL disconnected from the primary"
+                            : $"{replica.ReplicaServerName} in AG {replica.AgName} is disconnected from the primary",
+                        /* Connected-state descs both sides ("DISCONNECTED" against "CONNECTED"). */
+                        numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                        cancellationToken,
+                        /* The pair's incident identity rides BOTH edges, so a PagerDuty resolve lands on the
+                           same per-replica key the firing's trigger opened: a single "AG:replica" member (not
+                           two) so it can't be set half-way. Trailing optional, so every other FireAsync call
+                           site (and the tests that pin them) stays untouched. */
+                        context: new AlertContext { AgReplicaIdentity = $"{replica.AgName}:{replica.ReplicaServerName}" });
+
+                    /* Stamped on DELIVERY, never on the decision: an alert suppressed by the master switch
+                       must not consume the re-fire window (the #1659 discipline). #4795: nor one no channel
+                       delivered — that alert is due again after the failed-send delay (the tracker, which also
+                       holds it back until then), and the window opens on the send that gets through. */
+                    if (!NoteRetrySend(_agRetries, disconnectRetryKey, AgReplicaDisconnectedMetric, disconnectDelivery))
+                    {
+                        _lastAgDisconnectAlert[key] = _utcNow();
+                    }
+                }
+                else if (connection == AgConnectionDecision.Reconnected)
+                {
+                    /* Severity null → the shared AlertSeverity map renders the reconnect green/RESOLVED, the same
+                       treatment "Server Restored" gets on the connect edge. */
+                    await FireAsync(
+                        Key(serverId), serverName, AgReplicaReconnectedMetric, replica.ConnectedStateDesc, "CONNECTED",
+                        detail: $"Availability Group '{replica.AgName}': replica {replica.ReplicaServerName} is connected " +
+                            "to the primary again. It is still behind by whatever accumulated while it was gone. Watch the " +
+                            "send and redo queues until they drain before you count it as a failover target again.",
+                        severity: null,
+                        shortMessage: $"{replica.ReplicaServerName} in AG {replica.AgName} reconnected",
+                        numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                        cancellationToken,
+                        /* Same incident identity as the firing, on both edges: the pair is one incident. */
+                        context: new AlertContext { AgReplicaIdentity = $"{replica.AgName}:{replica.ReplicaServerName}" });
+                    _lastAgDisconnectAlert.TryRemove(key, out _);
+
+                    /* #4795: the notice is not retried, and the outage it closes has nothing left to retry. */
+                    _agRetries.Clear(disconnectRetryKey);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Applies the database-grain AG conditions, per ag+database+replica. "AG Database Suspended" is an <c>is_suspended</c>
+    /// false-to-true transition (first sighting is a silent baseline) and recovery writes "AG Data Movement Resumed". "AG Sync
+    /// Fell Behind" is a standing condition on the active-flag + <see cref="CooldownElapsed"/> idiom, tracked per database, and
+    /// recovery writes "AG Sync Recovered". Recovery fires only for a database this sweep measured as caught up
+    /// (<see cref="AgSyncJudgement"/>), since a suspend or a quorum-loss NULL also stops a breach. State for a replica or
+    /// database absent from the snapshot is left in place (an absent row is no signal), and <see cref="Forget"/> clears it.
+    /// Gated on the master alerts switch and <c>notify_ag_health</c>.
+    /// </summary>
+    /// <param name="sweepGeneration">#4795: as on <see cref="ApplyAgReplicaHealthAsync"/>: given and out of date,
+    /// this claims no group and delivers nothing.</param>
+    internal async Task ApplyAgDatabaseHealthAsync(
+        int serverId,
+        string serverName,
+        IReadOnlyList<AgDatabaseReading> databases,
+        CancellationToken cancellationToken,
+        int? sweepGeneration = null)
+    {
+        if (!_settings.AlertsEnabled || !_notifyAgHealth())
+        {
+            return;
+        }
+
+        var now = _utcNow();
+        int lagThresholdSeconds = _agLagAlertSeconds();
+        long redoThresholdKb = _agRedoQueueAlertKb();
+        var measuredCaughtUp = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var database in databases)
+        {
+            /* #4795: checked per database, for the same reason as the replica grain's loop. */
+            if (IsStaleSweep(serverId, sweepGeneration))
+            {
+                return;
+            }
+
+            /* Same #1696 de-dup as the replica grain: without it a fully-monitored 3-node AG reports the
+               same database's lag once per node. */
+            if (!IsAuthoritativeFor(serverId, database.AgName))
+            {
+                continue;
+            }
+
+            var key = AgDatabaseKey(database.AgName, database.DatabaseName, database.ReplicaServerName);
+
+            /* --- 3. Data movement suspended (edge). --- */
+            if (database.IsSuspended is bool suspended)
+            {
+                bool seen = _agDatabaseSuspended.TryGetValue(key, out var wasSuspended);
+                var suspension = AgAlertPolicy.DecideSuspension(seen ? wasSuspended : null, suspended);
+
+                /* #4795: the same put-back-and-hold as the failover edge above. The suspended marker moves
+                   before the send; when every channel failed it goes back to the prior value, and until the
+                   failed-send delay is up it is left alone and the edge held back. */
+                var suspendedRetryKey = AgRetryKey(AgDatabaseSuspendedMetric, key);
+                bool suspensionHeld = suspension == AgSuspensionDecision.Suspended
+                    && _agRetries.RetryPending(suspendedRetryKey, now);
+                if (!suspensionHeld)
+                {
+                    _agDatabaseSuspended[key] = suspended;
+                }
+
+                if (suspension != AgSuspensionDecision.Suspended)
+                {
+                    _agRetries.Clear(suspendedRetryKey);
+                }
+
+                if (suspension == AgSuspensionDecision.Suspended && !suspensionHeld)
+                {
+                    var suspendReason = string.IsNullOrWhiteSpace(database.SuspendReasonDesc)
+                        ? "no reason reported"
+                        : database.SuspendReasonDesc!;
+                    var suspendedDelivery = await FireAsync(
+                        Key(serverId), serverName, AgDatabaseSuspendedMetric, suspendReason, "SYNCHRONIZING",
+                        detail: $"Availability Group '{database.AgName}': data movement for database " +
+                            $"{database.DatabaseName} on replica {database.ReplicaServerName} is SUSPENDED " +
+                            $"({suspendReason}). While movement is suspended the secondary receives nothing AND the " +
+                            "primary cannot truncate its transaction log, so the primary's log grows until its disk " +
+                            "fills. This is a primary-side outage risk, not just a secondary-side one. Fix the " +
+                            "underlying cause, then resume it with ALTER DATABASE " +
+                            $"[{database.DatabaseName}] SET HADR RESUME.",
+                        severity: AlertSeverityLevel.Warning,
+                        shortMessage: $"Data movement for {database.DatabaseName} in AG {database.AgName} is " +
+                            $"suspended ({suspendReason})",
+                        /* suspend_reason_desc against "SYNCHRONIZING". */
+                        numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                        cancellationToken,
+                        context: AgDatabaseContext(database, ("Suspend Reason", suspendReason)));
+                    if (NoteRetrySend(_agRetries, suspendedRetryKey, AgDatabaseSuspendedMetric, suspendedDelivery))
+                    {
+                        RestoreMarker(_agDatabaseSuspended, key, seen ? wasSuspended : (bool?)null);
+                    }
+                }
+                else if (suspension == AgSuspensionDecision.Resumed)
+                {
+                    await RecordResolutionAsync(new AlertResolution(
+                        Key(serverId), serverName, AgDatabaseSuspendedMetric,
+                        "AG Data Movement Resumed",
+                        $"{serverName}: data movement for {database.DatabaseName} in AG {database.AgName} on replica " +
+                        $"{database.ReplicaServerName} has resumed"), cancellationToken);
+                }
+            }
+
+            /* --- 4. Sync fell behind (standing condition). --- */
+            var judgement = AgAlertPolicy.JudgeSync(database, lagThresholdSeconds, redoThresholdKb, out var behindReason);
+            if (judgement == AgSyncJudgement.CaughtUp)
+            {
+                measuredCaughtUp.Add(key);
+            }
+            else if (judgement == AgSyncJudgement.Behind)
+            {
+                _activeAgSyncBehind[key] = true;
+                /* #7068: seeded from the newest open row whose context names this AG, database and replica, and closed only by a
+                   recovery that names them too: two databases behind on one server each stay quiet from their own row. */
+                await SeedStandingStateAsync(
+                    _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
+                    ownsRow: context => AgAlertContexts.OwnsSyncFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                    ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName));
+                /* #5493: a state alert (see ApplyCaptureDownAsync); the grain's stamp is the AG database's key. */
+                var syncDecision = DecideStateAlert(_lastAgSyncBehindAlert, key, AgSyncFellBehindMetric, key, now, out var syncRefire);
+                if (syncDecision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
+                {
+                    _lastAgSyncBehindAlert[key] = now;
+                    var delivery = await FireAsync(
+                        Key(serverId), serverName, AgSyncFellBehindMetric, behindReason, "caught up",
+                        detail: StateRepeatNote(syncDecision, syncRefire) + behindReason + " A secondary that trails the primary is a data-loss window: an " +
+                            "automatic failover cannot complete until it catches up, and a forced failover throws away " +
+                            "everything still queued. Look at the network throughput between the replicas, the " +
+                            "secondary's redo thread (it is single-threaded per database on older versions and is " +
+                            "easily starved by CPU or storage latency on the secondary), and whether something on the " +
+                            "primary (an index rebuild, a bulk load, a long transaction) is generating log faster " +
+                            "than the secondary can consume it. Read the figures for what they measure: the lag " +
+                            "seconds are how STALE the secondary's last hardened log is, not how much data is queued " +
+                            "behind it, so on a quiet group a large value can simply mean nothing has been written " +
+                            "recently. While data movement is suspended the redo queue is frozen at its last reading, " +
+                            "and log_send_queue_size, the actual backlog measure, reports nothing at all.",
+                        severity: AlertSeverityLevel.Warning,
+                        shortMessage: behindReason,
+                        /* #1881: JudgeSync's reason is prose that breaches on EITHER lag seconds OR redo-queue
+                           KB, so the number the parser lifted out of it meant seconds on some rows and
+                           kilobytes on others — and on an AG or database whose name carries a digit
+                           ("Sales2024"), neither. #1846 already classified this metric state-only for exactly
+                           that reason; this is the write side finally agreeing with it. */
+                        numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                        cancellationToken,
+                        context: AgDatabaseContext(database));
+                    NoteStateSend(AgSyncFellBehindMetric, key, delivery);
+                }
+            }
+        }
+
+        /* Recovery is driven off the databases this sweep MEASURED as caught up — never off "everything tracked
+           that did not breach". Those are different sets, and the difference is the bug: a lagging database that
+           becomes SUSPENDED, or whose columns go NULL under quorum loss, stops breaching without recovering, so
+           the looser rule would announce "has caught up with the primary" in the same sweep that reports it
+           suspended. Iterating the measured set also makes cross-server resolution structurally impossible —
+           every key in it came from THIS server's snapshot — rather than something a prefix check has to catch. */
+        foreach (var key in measuredCaughtUp)
+        {
+            SawStateClear(AgSyncFellBehindMetric, key);
+            EndStateAlert(_lastAgSyncBehindAlert, key, AgSyncFellBehindMetric, key);
+            if (_activeAgSyncBehind.TryRemove(key, out _))
+            {
+                await RecordResolutionAsync(new AlertResolution(
+                    Key(serverId), serverName, AgSyncFellBehindMetric,
+                    "AG Sync Recovered",
+                    $"{serverName}: {DescribeAgDatabaseKey(key)} has caught up with the primary"), cancellationToken);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The link grain of the distributed AG alerts (#12342): "Distributed AG Link Disconnected" and "Distributed AG Link Not
+    /// Healthy", each a standing condition per link (DAG + member AG) with a recovery row. Only the authoritative server judges
+    /// a DAG (<see cref="IsDagAuthoritativeFor(int, string, IReadOnlyList{DagLinkReading})"/>), so each link alerts once. A NULL
+    /// or unrecognized state neither fires nor clears. The disconnect alert repeats on <c>ag_disconnect_refire_minutes</c>
+    /// (0 = once per outage). Gated on the master alerts switch and <c>notify_ag_health</c>.
+    /// </summary>
+    internal async Task ApplyDagLinkHealthAsync(
+        int serverId,
+        string serverName,
+        IReadOnlyList<DagLinkReading> links,
+        CancellationToken cancellationToken,
+        int? sweepGeneration = null)
+    {
+        if (!_settings.AlertsEnabled || !_notifyAgHealth())
+        {
+            return;
+        }
+
+        foreach (var link in links)
+        {
+            if (IsStaleSweep(serverId, sweepGeneration))
+            {
+                return;
+            }
+
+            if (!IsDagAuthoritativeFor(serverId, link.DagName, links))
+            {
+                continue;
+            }
+
+            var key = DagAlertPolicy.LinkKey(link.DagName, link.MemberAgName);
+            var now = _utcNow();
+
+            /* --- 1. Disconnected. --- */
+            if (!string.IsNullOrEmpty(link.ConnectedStateDesc))
+            {
+                if (DagAlertPolicy.IsDisconnected(link.ConnectedStateDesc))
+                {
+                    _activeDagDisconnected[key] = true;
+                    var decision = DecideStateAlert(
+                        _lastDagDisconnectAlert, key, DagLinkDisconnectedMetric, key, now, out var refire,
+                        refireMinutesOverride: Math.Max(0, _agDisconnectRefireMinutes()));
+                    if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
+                    {
+                        _lastDagDisconnectAlert[key] = now;
+                        bool still = decision == ConnectionAlertDecision.StillDown;
+                        var delivery = await FireAsync(
+                            Key(serverId), serverName, DagLinkDisconnectedMetric, link.ConnectedStateDesc!, "CONNECTED",
+                            detail: DagAlertPolicy.DisconnectDetail(link, DagAlertPolicy.DisconnectOpening(link, still, refire)),
+                            severity: AlertSeverityLevel.Critical,
+                            shortMessage: DagAlertPolicy.DisconnectShort(link, still),
+                            numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                            cancellationToken,
+                            context: DagContext(link.DagName, link.MemberAgName));
+                        NoteStateSend(DagLinkDisconnectedMetric, key, delivery);
+                    }
+                }
+                else
+                {
+                    SawStateClear(DagLinkDisconnectedMetric, key);
+                    EndStateAlert(_lastDagDisconnectAlert, key, DagLinkDisconnectedMetric, key);
+                    if (_activeDagDisconnected.TryRemove(key, out _))
+                    {
+                        await RecordResolutionAsync(new AlertResolution(
+                            Key(serverId), serverName, DagLinkDisconnectedMetric,
+                            DagAlertPolicy.LinkReconnectedMetric,
+                            $"{serverName}: {DagAlertPolicy.ReconnectedDetail(key)}"), cancellationToken);
+                    }
+                }
+            }
+
+            /* --- 2. Synchronization health. --- */
+            var health = DagAlertPolicy.JudgeHealth(link.SynchronizationHealthDesc);
+            if (health == DagHealthJudgement.Unhealthy)
+            {
+                _activeDagNotHealthy[key] = true;
+                var decision = DecideStateAlert(_lastDagNotHealthyAlert, key, DagLinkNotHealthyMetric, key, now, out var refire);
+                if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
+                {
+                    _lastDagNotHealthyAlert[key] = now;
+                    var delivery = await FireAsync(
+                        Key(serverId), serverName, DagLinkNotHealthyMetric, link.SynchronizationHealthDesc!, "HEALTHY",
+                        detail: DagAlertPolicy.NotHealthyDetail(link, decision == ConnectionAlertDecision.StillDown, refire),
+                        severity: AlertSeverityLevel.Warning,
+                        shortMessage: DagAlertPolicy.NotHealthyShort(link),
+                        numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                        cancellationToken,
+                        context: DagContext(link.DagName, link.MemberAgName));
+                    NoteStateSend(DagLinkNotHealthyMetric, key, delivery);
+                }
+            }
+            else if (health == DagHealthJudgement.Healthy)
+            {
+                SawStateClear(DagLinkNotHealthyMetric, key);
+                EndStateAlert(_lastDagNotHealthyAlert, key, DagLinkNotHealthyMetric, key);
+                if (_activeDagNotHealthy.TryRemove(key, out _))
+                {
+                    await RecordResolutionAsync(new AlertResolution(
+                        Key(serverId), serverName, DagLinkNotHealthyMetric,
+                        DagAlertPolicy.LinkHealthyMetric,
+                        $"{serverName}: {DagAlertPolicy.HealthyAgainDetail(key)}"), cancellationToken);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// The database grain of the distributed AG alerts (#12342): "Distributed AG Lag" fires when the worst
+    /// <c>secondary_lag_seconds</c> on a link reaches <c>ag_lag_alert_seconds</c> (0 = off) and recovers once the link is measured
+    /// under it. Only the newest snapshot counts. This defers to the incumbent the link grain chose, or claims the group at the
+    /// weakest vantage when nothing has.
+    /// </summary>
+    internal async Task ApplyDagLagAsync(
+        int serverId,
+        string serverName,
+        IReadOnlyList<DagLagReading> databases,
+        CancellationToken cancellationToken,
+        int? sweepGeneration = null)
+    {
+        if (!_settings.AlertsEnabled || !_notifyAgHealth())
+        {
+            return;
+        }
+
+        int threshold = _agLagAlertSeconds();
+        var now = _utcNow();
+        foreach (var group in databases.GroupBy(d => DagAlertPolicy.LinkKey(d.DagName, d.MemberAgName), StringComparer.Ordinal))
+        {
+            if (IsStaleSweep(serverId, sweepGeneration))
+            {
+                return;
+            }
+
+            var first = group.First();
+            if (!IsDagAuthoritativeFor(serverId, first.DagName))
+            {
+                continue;
+            }
+
+            var key = group.Key;
+            var judgement = DagAlertPolicy.JudgeLag(group, threshold, out var worst);
+            if (judgement == AgSyncJudgement.Behind)
+            {
+                _activeDagLag[key] = true;
+                var decision = DecideStateAlert(_lastDagLagAlert, key, DagLagMetric, key, now, out var refire);
+                if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
+                {
+                    _lastDagLagAlert[key] = now;
+                    var reason = DagAlertPolicy.LagReason(worst, threshold);
+                    var delivery = await FireAsync(
+                        Key(serverId), serverName, DagLagMetric, reason, "caught up",
+                        detail: DagAlertPolicy.LagDetail(reason, decision == ConnectionAlertDecision.StillDown, refire),
+                        severity: AlertSeverityLevel.Warning,
+                        shortMessage: reason,
+                        numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                        cancellationToken,
+                        context: DagContext(first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)));
+                    NoteStateSend(DagLagMetric, key, delivery);
+                }
+            }
+            else if (judgement == AgSyncJudgement.CaughtUp)
+            {
+                SawStateClear(DagLagMetric, key);
+                EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
+                if (_activeDagLag.TryRemove(key, out _))
+                {
+                    await RecordResolutionAsync(new AlertResolution(
+                        Key(serverId), serverName, DagLagMetric,
+                        DagAlertPolicy.LagRecoveredMetric,
+                        $"{serverName}: {DagAlertPolicy.LagRecoveredDetail(key)}"), cancellationToken);
+                }
+            }
+        }
+    }
+
+    private static AlertContext DagContext(string dagName, string memberAgName, params (string, string)[] extras)
+    {
+        var fields = new List<(string, string)>
+        {
+            ("Distributed Availability Group", dagName),
+            ("Member Availability Group", memberAgName),
+        };
+        fields.AddRange(extras);
+        var context = new AlertContext();
+        context.Details.Add(new AlertDetailItem { Heading = dagName, Fields = fields });
+        return context;
+    }
+
+    /// <summary>Whether <paramref name="serverId"/> judges <paramref name="dagName"/> right now (#12342): the first server to report it
+    /// claims it, a strictly better vantage (the global primary) takes over, and a tie keeps the incumbent, as for an AG.</summary>
+    private bool IsDagAuthoritativeFor(int serverId, string dagName, IReadOnlyList<DagLinkReading> snapshot)
+    {
+        var vantage = DagAlertPolicy.ClassifyVantage(snapshot, dagName);
+        var claimed = _dagAuthority.AddOrUpdate(
+            dagName,
+            _ => (serverId, vantage),
+            (_, current) => current.ServerId == serverId
+                ? (serverId, vantage)
+                : (vantage > current.Vantage ? (serverId, vantage) : current));
+
+        return claimed.ServerId == serverId;
+    }
+
+    /// <summary>The database-grain check: defers to the incumbent the link grain chose, or claims at the weakest vantage.</summary>
+    private bool IsDagAuthoritativeFor(int serverId, string dagName)
+    {
+        var claimed = _dagAuthority.GetOrAdd(dagName, _ => (serverId, AgVantage.Remote));
+        return claimed.ServerId == serverId;
+    }
+
+    /// <summary>The server's newest <c>dag_link_states</c> snapshot and its time (#12342). Rows with no DAG or member name are dropped, as
+    /// the AG reads drop rows they cannot key.</summary>
+    internal async Task<(DateTime? CollectionTimeUtc, IReadOnlyList<DagLinkReading> Links)> ReadLatestDagLinkStatesAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
+        var rows = await DarlingDagLinkReader.GetLinkStatesAsync(postgres, serverId, _utcNow(), cancellationToken);
+        DateTime? newest = null;
+        var links = new List<DagLinkReading>();
+        foreach (var row in rows)
+        {
+            newest = newest is null || row.CollectionTime > newest ? row.CollectionTime : newest;
+            if (row.DagName is null || row.MemberAgName is null)
+            {
+                continue;
+            }
+
+            links.Add(new DagLinkReading(
+                row.DagName, row.MemberAgName, row.RoleDesc, row.ConnectedStateDesc, row.SynchronizationHealthDesc,
+                row.IsLocal, row.LastConnectErrorDescription));
+        }
+
+        return (newest, links);
+    }
+
+    /// <summary>The server's newest <c>dag_link_db_states</c> snapshot and its time (#12342).</summary>
+    internal async Task<(DateTime? CollectionTimeUtc, IReadOnlyList<DagLagReading> Databases)> ReadLatestDagDatabaseStatesAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
+        var rows = await DarlingDagLinkReader.GetLinkDatabaseStatesAsync(postgres, serverId, _utcNow(), cancellationToken);
+        DateTime? newest = null;
+        var databases = new List<DagLagReading>();
+        foreach (var row in rows)
+        {
+            newest = newest is null || row.CollectionTime > newest ? row.CollectionTime : newest;
+            if (row.DagName is null || row.MemberAgName is null || row.DatabaseName is null)
+            {
+                continue;
+            }
+
+            databases.Add(new DagLagReading(
+                row.DagName, row.MemberAgName, row.DatabaseName, row.SecondaryLagSeconds, row.IsSuspended, row.IsLocal));
+        }
+
+        return (newest, databases);
+    }
+
+    /// <summary>The #2109 discrete-facts context for a database-scoped AG alert — the shared
+    /// builder keyed off the reading, so the fact names cannot drift from Lite's.</summary>
+    private static AlertContext AgDatabaseContext(AgDatabaseReading database, params (string, string)[] extras)
+        => AgAlertContexts.ForDatabase(database.DatabaseName, database.AgName, database.ReplicaServerName, extras);
+
+    /// <summary>The prefix every AG state key for one server starts with — the scope for
+    /// <see cref="Forget"/> and for the per-server recovery sweep.</summary>
+    /* AG edge state is keyed by the AG GRAIN ALONE, deliberately without the serverId (#1696). An AG is one
+       object no matter how many of its nodes we monitor, so whichever server is authoritative reads and
+       writes the same state — which is what makes authority able to move (a secondary yielding to the
+       primary) without re-baselining and losing an alert, or double-firing one. */
+    private static string AgReplicaKey(string agName, string replicaServerName) =>
+        agName + AgKeySeparator + replicaServerName;
+
+    private static string AgDatabaseKey(string agName, string databaseName, string replicaServerName) =>
+        agName + AgKeySeparator + databaseName + AgKeySeparator + replicaServerName;
+
+    /// <summary>
+    /// Whether <paramref name="serverId"/> judges <paramref name="agName"/>. The first server to report claims it and a
+    /// STRICTLY better vantage takes over. Ties keep the incumbent, so authority does not oscillate.
+    /// </summary>
+    private bool IsAuthoritativeFor(int serverId, string agName, IReadOnlyList<AgReplicaReading> snapshot)
+    {
+        var vantage = AgAlertPolicy.ClassifyVantage(snapshot, agName);
+        var claimed = _agAuthority.AddOrUpdate(
+            agName,
+            _ => (serverId, vantage),
+            (_, current) => current.ServerId == serverId
+                ? (serverId, vantage)
+                : (vantage > current.Vantage ? (serverId, vantage) : current));
+
+        return claimed.ServerId == serverId;
+    }
+
+    /// <summary>
+    /// The database-grain check: defers to the incumbent the replica grain chose. When nothing has claimed the AG, the caller
+    /// claims it at the weakest vantage, because judging once from a poor vantage beats silence.
+    /// </summary>
+    private bool IsAuthoritativeFor(int serverId, string agName)
+    {
+        var claimed = _agAuthority.GetOrAdd(agName, _ => (serverId, AgVantage.Remote));
+        return claimed.ServerId == serverId;
+    }
+
+    /// <summary>Renders a database-grain AG key back into prose for a recovery message. The key is built here
+    /// and never escaped, so this is a straight positional split; an unexpected shape degrades to the raw key
+    /// rather than throwing inside a recovery write.</summary>
+    private static string DescribeAgDatabaseKey(string key)
+    {
+        var parts = key.Split(AgKeySeparator);
+        return parts.Length == 3
+            ? $"database {parts[1]} in AG {parts[0]} on replica {parts[2]}"
+            : key;
+    }
+}
