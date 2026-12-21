@@ -143,11 +143,12 @@ const browser = await chromium.launch({ channel, headless: true });
   stub.close();
 }
 
-/* 4. A revisit holds the header band's last height (#12486). The first visit draws a card with chips past the standard six, which keeps the band's height in
-   the page's storage. The second visit's card is held, and the grid below the header must not move by more than 2 px when it is released. */
+/* 4. A revisit holds the header band's last height (#12486). The first visit draws a card with chips past the standard six and a Protection detail past 100
+   characters, which wraps to three lines (a tile count does not hold that), and keeps the band's height in the page's storage. The second visit's card
+   is held, and the grid below the header must not move by more than 2 px when it is released. */
 {
   const extraChips = {
-    database_protection_overdue: [{ kind: "checkdb", database: "Sales", state: "overdue", age_seconds: 1, text: "Sales checkdb" }],
+    database_protection_overdue: [{ kind: "checkdb", database: "Sales", state: "overdue", age_seconds: 1, text: "Sales checkdb, Sales full_backup and Sales log_backup are overdue, and Orders checkdb has never run on this server" }],
     identity_capacity: { worst_band: "critical", columns_at_bar: 1, worst_database: "Sales", worst_table: "dbo.Orders", worst_column: "OrderId", worst_percent_used: 100, worst_values_remaining: "0" },
   };
   const stub = await startStub({ cardExtra: extraChips });

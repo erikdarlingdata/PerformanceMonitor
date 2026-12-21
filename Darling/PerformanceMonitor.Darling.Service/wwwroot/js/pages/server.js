@@ -358,10 +358,10 @@ export function renderServer(main, server, tabId, opts) {
      no card for yet holds their place until the card lands (fillServerHead), so the grid's offset is the same before and after it. */
   /* #12394: the place held is the height of the band the card will draw, so it takes the engine this browser last saw for the server: a card seen before
      named it PostgreSQL, or left an id for a server that is not (SQL Server). A server it has never seen holds the tallest standard band.
-     The reason line is held only for a server whose last card drew one: only a server that needs attention has a reason, so a Healthy server's band has none.
-     #12486: a tile detail that wraps makes a band taller than its tile count, so the height the last band drew is held as the slot's minimum until the band draws. */
+     The reason line is held only for a server whose last card drew one: only a server that needs attention has a reason, so a Healthy server's band has none. */
   const knownEngine = isRememberedPostgres(server) ? "postgres" : rememberedServerId(server) !== null ? "sqlserver" : null;
   const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending(knownEngine, isRememberedReason(server))]);
+  /* #12486: a tile detail that wraps makes the band taller than its tile count, so the slot's minimum is the height the server's last band drew. */
   if (!lastCard.has(server)) holdHeaderHeight(whySlot, rememberedHeaderHeight(server));
   /* The database filter's button (#5245): placed once the card is known, because the card says which engine this is and which
      id the choice is stored under. */
@@ -494,7 +494,7 @@ export function renderServer(main, server, tabId, opts) {
         rememberServerId(server, card.server_id);
       }
       fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason);
-      if (card) rememberHeaderHeight(server, whySlot.offsetHeight);
+      if (card) rememberBandHeight(whySlot, server);
       fillDatabaseFilter(dbSlot, server, card);
 
       /* Repaint only when there is nothing painted yet, when the fresh card chooses a DIFFERENT registry —
@@ -921,7 +921,8 @@ export function fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card,
 /* The header slots holding a height now: a release touches only these. */
 const heldHeaderSlots = new WeakSet();
 
-/** #12486: holds `px` as the header slot's minimum height while the band's card loads, or releases the hold when `px` is null. fillServerHead releases it when the band draws. */
+/** #12486: holds `px` as the slot's minimum height while the band's card loads, or releases the hold for null.
+ *  fillServerHead releases it when the band draws. */
 export function holdHeaderHeight(slot, px) {
   if (px) {
     slot.style.minHeight = px + "px";
@@ -931,8 +932,13 @@ export function holdHeaderHeight(slot, px) {
   }
 }
 
-/** #12486: ends the hold for a card that did not come and forgets the height, so a failing read does not replay it on the next visit. */
-export function dropHeaderHeight(slot, server) {
+/** #12486: ends the hold for a card that did not come and forgets the height, so the next visit holds none. */
+function dropHeaderHeight(slot, server) {
   holdHeaderHeight(slot, null);
   forgetHeaderHeight(server);
+}
+
+/** #12486: remembers the height the band drew, except while a tile is open: its list makes the band taller than the next load draws it. */
+export function rememberBandHeight(slot, server) {
+  if (openTilesFor(server).size === 0) rememberHeaderHeight(server, slot.offsetHeight);
 }

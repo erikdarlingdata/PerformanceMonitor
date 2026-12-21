@@ -94,8 +94,8 @@ public sealed class WebTileTruthsTests
     [Fact]
     public void TheServerPageHeader_HoldsTheBandsLastHeightUntilTheCardDrawsTheBand()
     {
-        // #12486: the placeholder held a tile count, and a tile whose detail wraps (Protection, Restart pending) made the real band taller than that, so the panels below
-        // still moved when the card arrived. The slot now holds the height the server's last band drew, and the real band's draw releases it.
+        // #12486: a tile whose detail wraps (Protection, Restart pending) makes the real band taller than its tile count, so the slot holds the height the server's
+        // last band drew, and the real band's draw releases it.
         var hold = HeaderHeight().GetProperty("hold");
         Assert.Equal("141px", hold.GetProperty("held").GetString());
         Assert.Equal("", hold.GetProperty("unseen").GetString());
@@ -103,13 +103,26 @@ public sealed class WebTileTruthsTests
     }
 
     [Fact]
-    public void TheServerPageHeader_DropsTheHeldHeightWhenTheCardDoesNotCome()
+    public void TheServerPageHeader_DropsTheHeldHeightWhenTheFleetReadNamesNoCard_AndKeepsTheHeightOfABandItDrew()
     {
-        // #12486: a fleet read that gives no card ends the wait, so the slot's minimum goes and the height is forgotten: the next visit does not hold a tall band
-        // for a server whose card keeps failing.
-        var hold = HeaderHeight().GetProperty("hold");
-        Assert.Equal("", hold.GetProperty("failed").GetString());
-        Assert.Equal(JsonValueKind.Null, hold.GetProperty("afterFailure").ValueKind);
+        // #12486: renderServer holds the remembered height while its fleet read is out. A read that names no card for the route ends the wait: the slot's minimum goes
+        // and the height is forgotten, so the next visit holds none. A slot that already drew its band is not the placeholder, so it keeps its height.
+        var x = HeaderHeight().GetProperty("noCard");
+        Assert.Equal("141px", x.GetProperty("whileOut").GetString());
+        Assert.Equal("", x.GetProperty("afterAnswer").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("remembered").ValueKind);
+        Assert.Equal(300, x.GetProperty("drawnKept").GetInt32());
+    }
+
+    [Fact]
+    public void TheServerPageHeader_DoesNotRememberTheBandsHeight_WhileATileIsOpen()
+    {
+        // #12486: an open tile's list is not in the band the next load draws, so the height measured while one is open is not stored. The page then holds a band that
+        // is too tall, and the panels below it jump up when the card draws. Closing the tile lets the next measure through.
+        var t = HeaderHeight().GetProperty("tileOpen");
+        Assert.True(t.GetProperty("clamped").GetInt32() > 0, "the long Protection detail is clamped, so the tile can be opened");
+        Assert.Equal(120, t.GetProperty("whileOpen").GetInt32());
+        Assert.Equal(300, t.GetProperty("afterClose").GetInt32());
     }
 
     [Fact]
