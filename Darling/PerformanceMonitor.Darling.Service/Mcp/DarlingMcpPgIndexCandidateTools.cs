@@ -26,10 +26,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #12277: <c>get_pg_index_candidates</c>, the indexes a PostgreSQL target's workload suggests, ranked. A STORED read through <see cref="DarlingPgIndexCandidateReader"/>,
-/// <see cref="DarlingPgIndexGapsReader"/> and <see cref="PgIndexCandidates"/>, never a monitored server: no candidate is checked against the planner, so every one says
-/// <c>verification.status</c> <c>not_run</c>. Two sources, the sampled single-column predicates of <c>pg_qualstats</c> and the foreign keys with no supporting index. Every source is
-/// listed with the state it read in, and a source that cannot run is never counted clean.
+/// #12277: <c>get_pg_index_candidates</c>, the indexes a PostgreSQL target's workload suggests, ranked. A STORED read through
+/// <see cref="DarlingPgIndexCandidateReader"/>, <see cref="DarlingPgIndexGapsReader"/> and <see cref="PgIndexCandidates"/>. No candidate is checked
+/// against the planner, so each says <c>verification.status</c> <c>not_run</c>. Sources are <c>pg_qualstats</c> predicates and foreign keys with no
+/// supporting index, each listed with its state. A source that cannot run is never counted clean.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgIndexCandidateTools
@@ -172,9 +172,8 @@ public sealed class DarlingMcpPgIndexCandidateTools
     }
 
     /// <summary>
-    /// The state of a source that returned no rows: the engine gate (<c>not_collected</c>) or the collector's named skip (<c>precondition</c>) when one applies, else <c>empty</c> when its
-    /// collector logged a clean run in the window, else <c>unavailable</c>. No clean run is not an all-clear: a new server has not been looked at yet. The two collector names are literals
-    /// because the wiring pins scan the calls for them.
+    /// The state of a source that returned no rows: <c>not_collected</c> or <c>precondition</c> when one applies, else <c>empty</c> if its collector logged
+    /// a clean run in the window, else <c>unavailable</c>. The collector names are literals because the wiring pins scan the calls for them.
     /// </summary>
     private static async Task<PgIndexCandidateComposition.SourceResult> MissAsync(
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, string source, string collector, DateTime start, DateTime end, CancellationToken cancellationToken)

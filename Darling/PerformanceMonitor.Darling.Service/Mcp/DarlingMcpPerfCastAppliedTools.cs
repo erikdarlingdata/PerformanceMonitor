@@ -23,9 +23,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #10536: <c>record_perfcast_applied_change</c>, the user's statement "I applied this change at T" on one server. Nothing is inferred: the
-/// row is what the call says. The hourly applied-change pass chooses its control set once and measures the change's effect in mean cores
-/// used against it, and <c>get_change_watches</c> lists it.
+/// #10536: <c>record_perfcast_applied_change</c>, the user's statement "I applied this change at T" on one server. Nothing is
+/// inferred: the row is what the call says. The hourly applied-change pass measures the change's effect in mean cores used
+/// against a control set, and <c>get_change_watches</c> lists it.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPerfCastAppliedTools
@@ -166,11 +166,9 @@ public sealed class DarlingMcpPerfCastAppliedTools
     }
 
     /// <summary>The note rule, which a remove's reason shares: one line of at most <see cref="PerfCastAppliedChangeStore.MaxNoteLength"/>
-    /// characters with no control characters. The Unicode line and paragraph separators (U+2028, U+2029) and the bidi controls (the
-    /// embeddings and overrides U+202A to U+202E, the isolates U+2066 to U+2069 and the marks U+061C, U+200E and U+200F) count as control
-    /// characters here, so a value written to the service log can neither break the line in a viewer nor show the line reversed. Every
-    /// other format character is accepted (#11179): the zero-width joiner and non-joiner (U+200D, U+200C) that Persian text and emoji
-    /// sequences need, the soft hyphen (U+00AD) and U+FEFF.</summary>
+    /// characters with no control characters. The Unicode line and paragraph separators and the bidi controls count as control
+    /// characters, so a value in the service log can neither break the line nor show it reversed. Every other format character is
+    /// accepted (#11179), such as the zero-width joiner and non-joiner that Persian text and emoji sequences need.</summary>
     internal static bool IsOneLine(string text) => text.Length <= PerfCastAppliedChangeStore.MaxNoteLength && !text.Any(static c =>
         char.IsControl(c) || c is '\u2028' or '\u2029' or '\u061C' or '\u200E' or '\u200F' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069'));
 

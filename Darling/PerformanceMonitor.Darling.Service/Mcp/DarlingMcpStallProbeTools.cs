@@ -21,17 +21,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The read over the out-of-band stall samples (#2880) — the one surface in the product that reports what a
-/// monitored instance was doing INSIDE the window where the sequential sweep records nothing.
-///
-/// <para>A new tool rather than a facet of <c>get_collection_health</c> or <c>get_collection_log</c>, because
-/// those two answer "what did our collectors do" and this answers "what was the TARGET doing while one of
-/// them could not finish". Folding it in would put a target-side sample under a collector-side heading, and
-/// the denominator would be wrong: collection health counts runs, and this counts probes.</para>
-///
-/// <para>Fleet-wide by default and per-server on request. Fleet-wide is the useful default here for the
-/// reason #2880's investigation turned on: abandonment is confined to 2 of 43 servers and the events never
-/// coincide across servers, so the first question of any window is which servers appear in it at all.</para>
+/// The read over the out-of-band stall samples (#2880): what a monitored instance was doing inside a window where the sequential
+/// sweep records nothing. It is its own tool because collection health counts collector runs and this counts target-side probes.
+/// Fleet-wide by default, because abandonment is confined to a few servers and the first question is which servers appear.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStallProbeTools
@@ -57,10 +49,9 @@ public sealed class DarlingMcpStallProbeTools
         GetCollectorStallProbes(postgres, server_name, days_back, limit, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>
-    /// get_collector_stall_probes under an explicit response byte target: the MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>,
-    /// and the sample rows are left off the end whole when they do not fit it; the web viewer's <c>/api/read</c> mirror and the diagnostics
-    /// bundle pass null and keep every row. The read asks for one row past <paramref name="limit"/>, and the extra row is the proof that
-    /// the window held more.
+    /// get_collector_stall_probes under an explicit response byte target. The MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>
+    /// and drops sample rows whole to fit. The web mirror and diagnostics bundle pass null. The read asks for one row past
+    /// <paramref name="limit"/> to prove the window held more.
     /// </summary>
     internal static async Task<string> GetCollectorStallProbes(
         NpgsqlDataSource postgres, string? server_name, int days_back, int limit, int? responseByteBudget, CancellationToken cancellationToken)

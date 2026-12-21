@@ -25,11 +25,10 @@ using PerformanceMonitor.Darling.Storage.FinOps;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #10528: the tenants section of <c>get_headroom_projection</c>, "add N databases like the ones I have". The store read is
-/// <see cref="DarlingPerfCastTenantReader"/> under its own deadline, and the pure <see cref="TenantGrowthEngine"/> picks the tenant (the
-/// median database by CPU, or the template), the busiest tenth's for the band's upper edge, the share of server CPU tied to databases and
-/// the per-server check. The tool applies its CPU multipliers through <see cref="CpuHeadroomEngine"/> and its storage additions through
-/// <see cref="StorageHeadroomProjection"/>. A read that does not finish leaves every other section at today's queries.
+/// #10528: the tenants section of <c>get_headroom_projection</c>, "add N databases like the ones I have". <see cref="DarlingPerfCastTenantReader"/>
+/// reads under its own deadline and the pure <see cref="TenantGrowthEngine"/> picks the tenant (the median database by CPU, or the template).
+/// The tool applies CPU multipliers through <see cref="CpuHeadroomEngine"/> and storage additions through <see cref="StorageHeadroomProjection"/>.
+/// A read that does not finish leaves every other section at today's queries.
 /// </summary>
 internal static class DarlingMcpHeadroomTenants
 {
@@ -60,10 +59,9 @@ internal static class DarlingMcpHeadroomTenants
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
     /// <summary>The tenant read and engine for one server. <see cref="Status"/> is ok with <see cref="Result"/>, else not_collected (a
-    /// PostgreSQL target), empty (the read found no tenant database), unavailable (the workload group unit's window holds only
-    /// resource_governor_stats runs that failed) or failed (the read threw or passed its deadline) with
-    /// <see cref="Note"/> saying why the tenants were not applied, or invalid with <see cref="Refusal"/> set, the answer instead (a
-    /// template that matches no tenant database, on a server that has one).</summary>
+    /// PostgreSQL target), empty (no tenant database), unavailable (the workload group unit's window holds only failed resource_governor_stats
+    /// runs) or failed (the read threw or passed its deadline) with <see cref="Note"/> saying why the tenants were not applied, or invalid
+    /// with <see cref="Refusal"/> set (a template that matches no tenant database, on a server that has one).</summary>
     internal sealed record TenantAnswer(string Status, TenantGrowthResult? Result, PerfCastTenantRead? Read, string? Note, string? Refusal)
     {
         /// <summary>#10539: the unit the tenants are.</summary>
@@ -110,10 +108,10 @@ internal static class DarlingMcpHeadroomTenants
     };
 
     /// <summary>
-    /// Reads the server's databases' hourly CPU and sizes (or, for the schema unit, its schemas' module CPU and index sizes and the
-    /// statement CPU the placement floor divides by) over the lookback ending at <paramref name="windowEnd"/> and runs the engine with
-    /// the server's hourly CPU and CPU counts from <paramref name="cpuRead"/>. A PostgreSQL target is not_collected and nothing is read. A
-    /// read past <paramref name="deadline"/>, or one that fails, is unavailable with a note. A caller's cancel propagates.
+    /// Reads the server's databases' hourly CPU and sizes (for the schema unit, its schemas' module CPU and index sizes and the statement CPU
+    /// the placement floor divides by) over the lookback ending at <paramref name="windowEnd"/> and runs the engine with the hourly CPU and CPU
+    /// counts from <paramref name="cpuRead"/>. A PostgreSQL target is not_collected. A read past <paramref name="deadline"/>, or one that fails,
+    /// is unavailable with a note. A caller's cancel propagates.
     /// </summary>
     internal static async Task<TenantAnswer> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, HeadroomCpuRead cpuRead, DateTime windowEnd, int lookbackDays,
@@ -590,11 +588,10 @@ internal static class DarlingMcpHeadroomTenants
         AllDropped,
     }
 
-    /// <summary>The tenants section, bounded: every list names at most <see cref="NamesShown"/> units and counts the rest, and the section
-    /// takes at most <see cref="SectionBytes"/> (#10539): past it each list names one fewer, down to none, then the storage sentence is
-    /// left out, then (#10942) every name the section carries is cut (<see cref="CutName"/>), then the nearest files' database and file
-    /// names are left out, then every name and every sentence that carries one. Every count and number is kept, and names_note says
-    /// what was cut. When the numbers alone still pass the bytes, the section is a short node of its state and counts.</summary>
+    /// <summary>The tenants section, bounded: every list names at most <see cref="NamesShown"/> units and counts the rest, and the section takes at
+    /// most <see cref="SectionBytes"/> (#10539). Past it each list names one fewer, down to none, then the storage sentence goes, then (#10942) every
+    /// name is cut (<see cref="CutName"/>), then the nearest files' names go, then every name and every sentence that carries one. Counts and
+    /// numbers stay, and names_note says what was cut. When the numbers alone pass the bytes, the section is a short node of its state and counts.</summary>
     internal static object? Node(
         TenantAnswer? answer, int tenantsToAdd, string? template, TenantCpuApplied? applied, string? notOffered,
         StorageHeadroomResult? storageAtTenants, StorageHeadroomResult? storageAtUpper)
