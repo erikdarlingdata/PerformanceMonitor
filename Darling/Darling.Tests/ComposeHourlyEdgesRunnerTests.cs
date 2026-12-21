@@ -31,7 +31,7 @@ public class ComposeHourlyEdgesRunnerTests
         var code = Web();
         var at = code.IndexOf("internal static async Task<ComposeHourlyEdgesVerdict?> ResolveHourlyEdgesVerdictAsync(", StringComparison.Ordinal);
         Assert.True(at >= 0, "ResolveHourlyEdgesVerdictAsync not found");
-        var end = code.IndexOf("/// <summary>Runs a compiled composed query", at, StringComparison.Ordinal);
+        var end = code.IndexOf("internal static async Task<JsonArray> RunComposedQueryAsync(", at, StringComparison.Ordinal);
         Assert.True(end > at);
         return code[at..end];
     }

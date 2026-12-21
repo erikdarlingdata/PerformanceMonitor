@@ -84,6 +84,86 @@ public sealed class WebTileTruthsTests
         Assert.NotEqual(p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("tiles").GetInt32(), p.GetProperty("postgresHealthy").GetProperty("held").GetProperty("tiles").GetInt32());
     }
 
+    private static JsonElement HeaderHeight()
+    {
+        var x = Run().GetProperty("headerHeight");
+        Assert.False(x.TryGetProperty("error", out var error), "the header-height cases of the tile-truths harness failed: " + error);
+        return x;
+    }
+
+    [Fact]
+    public void TheServerPageHeader_HoldsTheBandsLastHeightUntilTheCardDrawsTheBand()
+    {
+        // #12486: a tile whose detail wraps (Protection, Restart pending) makes the real band taller than its tile count, so the slot holds the height the server's
+        // last band drew, and the real band's draw releases it.
+        var hold = HeaderHeight().GetProperty("hold");
+        Assert.Equal("141px", hold.GetProperty("held").GetString());
+        Assert.Equal("", hold.GetProperty("unseen").GetString());
+        Assert.Equal("", hold.GetProperty("drawn").GetString());
+    }
+
+    [Fact]
+    public void TheServerPageHeader_DropsTheHeldHeightWhenTheFleetReadNamesNoCard_AndKeepsTheHeightOfABandItDrew()
+    {
+        // #12486: renderServer holds the remembered height while its fleet read is out. A read that names no card for the route ends the wait: the slot's minimum goes
+        // and the height is forgotten, so the next visit holds none. A slot that already drew its band is not the placeholder, so it keeps its height.
+        var x = HeaderHeight().GetProperty("noCard");
+        Assert.Equal("141px", x.GetProperty("whileOut").GetString());
+        Assert.Equal("", x.GetProperty("afterAnswer").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("remembered").ValueKind);
+        Assert.Equal(300, x.GetProperty("drawnKept").GetInt32());
+    }
+
+    [Fact]
+    public void TheServerPageHeader_KeepsTheStoredHeightWhenTheFleetReadFails_OrHoldsNoCards()
+    {
+        // #12486: a fleet read that failed, or a roll-up with no cards yet, says nothing about the server. The wait for the header tiles ends and the slot's minimum goes,
+        // and the stored height stays, so the next visit holds the band's place again.
+        var failedReads = HeaderHeight().GetProperty("failedReads");
+        foreach (var name in new[] { "srv-failed", "srv-empty-rollup" })
+        {
+            var x = failedReads.GetProperty(name);
+            Assert.Equal("141px", x.GetProperty("whileOut").GetString());
+            Assert.Equal("", x.GetProperty("afterAnswer").GetString());
+            Assert.Equal(JsonValueKind.Number, x.GetProperty("remembered").ValueKind);
+            Assert.Equal(141, x.GetProperty("remembered").GetInt32());
+        }
+    }
+
+    [Fact]
+    public void TheServerPageHeader_DoesNotRememberTheBandsHeight_WhileATileIsOpen()
+    {
+        // #12486: an open tile's list is not in the band the next load draws, so the height measured while one is open is not stored. The page then holds a band that
+        // is too tall, and the panels below it jump up when the card draws. Closing the tile lets the next measure through.
+        var t = HeaderHeight().GetProperty("tileOpen");
+        Assert.True(t.GetProperty("clamped").GetInt32() > 0, "the long Protection detail is clamped, so the tile can be opened");
+        Assert.Equal(120, t.GetProperty("whileOpen").GetInt32());
+        Assert.Equal(300, t.GetProperty("afterClose").GetInt32());
+    }
+
+    [Fact]
+    public void TheRememberedBandHeight_RoundTripsThroughTheBrowserStore_AndGarbageIsNeverStoredOrRead()
+    {
+        // #12486: the height is stored per server name hash in whole pixels. A value that is not a height is never stored, a stored one that is not readable as a
+        // height (older shape, wrong types, out of range, not JSON) reads as nothing remembered, and a server seen again moves to the newest end of the eviction order.
+        var x = HeaderHeight();
+        var round = x.GetProperty("roundTrip");
+        Assert.Equal(141, round.GetProperty("a").GetInt32());
+        Assert.Equal(120, round.GetProperty("b").GetInt32());
+        Assert.Equal(JsonValueKind.Null, round.GetProperty("unseen").ValueKind);
+        Assert.Equal(JsonValueKind.Null, round.GetProperty("notAHeight").ValueKind);
+        Assert.Equal(JsonValueKind.Null, round.GetProperty("forgotten").ValueKind);
+        Assert.Equal(1, round.GetProperty("forgottenStored").GetInt32());
+        Assert.Equal(new[] { 120, 141 }, x.GetProperty("order").EnumerateArray().Select(e => e.GetInt32()).ToArray());
+
+        var variants = x.GetProperty("fallbacks").EnumerateObject().ToList();
+        Assert.NotEmpty(variants);
+        foreach (var v in variants)
+        {
+            Assert.True(v.Value.ValueKind == JsonValueKind.Null, v.Name + " reads as nothing remembered");
+        }
+    }
+
     [Fact]
     public void TheProtectionTile_SaysItemsAndDatabases_NotABareCount()
     {

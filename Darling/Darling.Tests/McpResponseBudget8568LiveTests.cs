@@ -78,7 +78,8 @@ public sealed class McpResponseBudget8568LiveTests
         Assert.Contains("32,768-byte response budget", note, StringComparison.Ordinal);
         Assert.Contains($"{rowsRead:#,0} ", note, StringComparison.Ordinal);
         Assert.Contains($"only {rowsReturned:#,0} fit", note, StringComparison.Ordinal);
-        Assert.Contains($"{rowsRead - rowsReturned:#,0} were left out", note, StringComparison.Ordinal);
+        var leftOut = rowsRead - rowsReturned;
+        Assert.Contains($"{leftOut:#,0} {(leftOut == 1 ? "was" : "were")} left out", note, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -780,14 +781,14 @@ VALUES ($1, $2, $3, $4, 91.5, 80, TRUE, 'email', NULL, FALSE, FALSE, $5, NULL)",
                 Assert.Equal(newestChange.AddMinutes(-(changes.Count - 1)), ParseUtc(changes[0].GetProperty("change_time").GetString()!));
                 Assert.True(root.GetProperty("budget_truncated").GetBoolean());
                 var note = root.GetProperty("budget_note").GetString()!;
-                Assert.Contains($"{leftOut:#,0} of its {total:#,0} changes were left out", note, StringComparison.Ordinal);
+                Assert.Contains($"{leftOut:#,0} of its {total:#,0} changes {CountText.WasOrWere(leftOut)} left out", note, StringComparison.Ordinal);
                 Assert.Contains("32,768-byte response budget", note, StringComparison.Ordinal);
             }
 
             /* With an older watch behind it, the default read says both: one watch fit, and the one that did lost changes. */
             var both = JsonDocument.Parse(await DarlingMcpChangeWatchTools.GetChangeWatches(postgres, ServerName)).RootElement;
             Assert.Contains($"only 1 fit", both.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
-            Assert.Contains("1 were left out", both.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            Assert.Contains("1 was left out", both.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
             Assert.NotEqual(older, both.GetProperty("watches")[0].GetProperty("watch_id").GetGuid());
         });
     }
