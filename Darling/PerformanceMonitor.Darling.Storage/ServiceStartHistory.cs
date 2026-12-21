@@ -83,16 +83,16 @@ public sealed record ServiceStartRecord(ServiceStartRow Start, IReadOnlyList<Ser
 public sealed record ServiceBuildChange(string ServiceHost, DateTime StartedUtc, string FromBuild, string ToBuild);
 
 /// <summary>
-/// The store's record of each service start (V307, #9415): one row per start in <c>collect.service_starts</c>, one row per migration rung that
-/// start tried in <c>collect.service_start_rungs</c>. The objects each rung created, changed or dropped are the child rows in <c>collect.service_start_rung_objects</c> (V311, #9438, <see cref="ServiceStartRungObjects"/>). <c>config.service_version</c> (V174) stays as it is: it holds the version each host last
-/// reported, and this holds every start.
+/// The store's record of each service start (V307, #9415): one row per start in <c>collect.service_starts</c>, one per migration rung
+/// the start tried in <c>collect.service_start_rungs</c>, and the objects each rung created, changed or dropped in
+/// <c>collect.service_start_rung_objects</c> (V311, #9438, <see cref="ServiceStartRungObjects"/>). <c>config.service_version</c> (V174)
+/// holds the version each host last reported, and this holds every start.
 ///
-/// <para><b>Why the rows are written late.</b> The rung rows cannot be written by the runner as it goes, because the migration that creates
-/// these tables is itself a rung. The service keeps what the runner reports in memory and writes it once the table exists.</para>
+/// <para>The rows are written late because the migration that creates these tables is itself a rung, so the runner cannot write
+/// them as it goes. The service keeps what the runner reports in memory and writes it once the table exists.</para>
 ///
-/// <para><b>Retention.</b> <see cref="RetentionDays"/> days, the same as the other store self-metrics tables, so the history covers the longest store
-/// trend window. A start is removed when its last flush is older than that, so the start the service is running is never removed. Its rung rows and
-/// object rows go with it.</para>
+/// <para><see cref="RetentionDays"/> days, the same as the other store self-metrics tables. A start is removed when its last flush
+/// is older than that, so the running start is never removed. Its rung and object rows go with it.</para>
 /// </summary>
 public static class ServiceStartHistory
 {
