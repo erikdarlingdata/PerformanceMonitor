@@ -450,11 +450,10 @@ ORDER BY worker_ratio DESC";
     private readonly record struct PlanKey(string? Database, string? QueryHash, string? QueryPlanHash);
 
     /// <summary>
-    /// The whole text of the parameter-sensitive plans the reader keeps (#5361): each plan's newest row of the window
-    /// with <c>delta_execution_count &gt; 0</c>, the row the ranking read called <c>rn = 1</c>, so a kept plan prints
-    /// the text it printed when the ranking read carried it (two rows on one stamp: the larger collection_id, as the ranking read has it). <c>$1</c> to <c>$3</c> are the server and the window; the
-    /// plans follow as <c>$4</c> upward, three to a plan, and a NULL part matches a NULL part (as the ranking's
-    /// <c>PARTITION BY</c> groups it). <c>{KEYS}</c> is replaced with that plan list.
+    /// The whole text of the parameter-sensitive plans the reader keeps (#5361): each plan's newest row of the window with
+    /// <c>delta_execution_count &gt; 0</c> (the ranking read's <c>rn = 1</c>, ties to the larger collection_id).
+    /// <c>$1</c> to <c>$3</c> are the server and the window. The plans follow from <c>$4</c>, three to a plan, and a NULL part matches a NULL part
+    /// (as the ranking's <c>PARTITION BY</c> groups it). <c>{KEYS}</c> is replaced with that plan list.
     /// </summary>
     private const string ParameterSensitiveTextSql = @"
 SELECT database_name, query_hash, query_plan_hash, query_text
@@ -508,11 +507,9 @@ QUALIFY ROW_NUMBER() OVER
     }
 
     /// <summary>
-    /// Top regressed queries behind a PLAN_REGRESSION finding.
-    /// Re-runs Detector B's detection for the top 5 offenders. Uses the same 14-day
-    /// last_execution_time comparison window as the detector — NOT the standard analysis
-    /// window — so the days-old "best plan" baseline is present. Since #3902 it re-runs it over
-    /// the queries the fact reported this pass (<see cref="AnalysisContext.PlanRegressionOffenders"/>),
+    /// Top regressed queries behind a PLAN_REGRESSION finding. Re-runs Detector B for the top 5 offenders over the same 14-day
+    /// last_execution_time window as the detector, not the standard window, so the days-old best-plan baseline is present.
+    /// It runs over the queries the fact reported this pass (<see cref="AnalysisContext.PlanRegressionOffenders"/>, #3902),
     /// and over every query only when the fact did not run.
     /// </summary>
     private async Task CollectRegressedQueries(AnalysisFinding finding, AnalysisContext context)
@@ -563,9 +560,9 @@ QUALIFY ROW_NUMBER() OVER
     internal readonly record struct RegressedQueryRow(object Item, DuckDbFactCollector.PlanRegressionRankKey Key);
 
     /// <summary>
-    /// #10260: the best plan's force target in the regressed-queries statement, from <c>plan_pick</c>'s group of the best hash: its plan_id when one no other
-    /// hash holds remains, else 0, not forceable, and why (<c>plan_id_reused</c>, or <c>plan_id_unconfirmed</c> when the read has no group for the hash).
-    /// Darling's drill-down gives the same target for the same groups (<c>PgDrillDownCollector.RegressedQueriesBestPlanIdSql</c>).
+    /// #10260: the best plan's force target: <c>plan_pick</c>'s plan_id for the best hash when no other hash holds it, else 0 (not forceable)
+    /// with why (<c>plan_id_reused</c>, or <c>plan_id_unconfirmed</c> when the read has no group for the hash).
+    /// Darling's drill-down gives the same target (<c>PgDrillDownCollector.RegressedQueriesBestPlanIdSql</c>).
     /// </summary>
     internal const string BestPlanIdSql = "COALESCE(pk.plan_id, 0)";
 
@@ -582,8 +579,8 @@ QUALIFY ROW_NUMBER() OVER
 
     /// <summary>
     /// #11246: the regressed-queries statement's first two steps, shared with the narrow parameter-sensitivity read: the server's clock
-    /// (<c>svr</c>) and the (database, query_hash) set that carries the PARAMETER_SENSITIVITY detector's firing signature (<c>psp_signature</c>).
-    /// $1 is the server, $3 and $4 the standard window, $7 the rough compiled-before bound, and <c>/*DB*/</c> the read's database scope.
+    /// (<c>svr</c>) and the (database, query_hash) set carrying the PARAMETER_SENSITIVITY firing signature (<c>psp_signature</c>).
+    /// $1 is the server, $3 and $4 the standard window, $7 the rough compiled-before bound, <c>/*DB*/</c> the database scope.
     /// </summary>
     internal static readonly string PspSignatureCtesSql = @"
 WITH svr AS
@@ -1079,8 +1076,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
 
     /// <summary>
     /// #11246: the top <see cref="RegressedQueriesLimit"/> rows of the fact pass's kept candidates, as the regressed-queries reply. The kept
-    /// candidates are in the cost statement's order, the order the statement here ranks by, over the window the fact scored. The parameter
-    /// sensitivity flag is one narrow read for the five (database, query_hash) pairs: the kept rows carry no standard-window context.
+    /// candidates are already in the order this statement ranks by. The parameter sensitivity flag is one narrow read for the five
+    /// (database, query_hash) pairs, since the kept rows carry no standard-window context.
     /// </summary>
     private async Task<List<object>> RegressedQueriesFromFactAsync(IReadOnlyList<DuckDbFactCollector.PlanRegressionCandidate> kept, AnalysisContext context)
     {
@@ -1111,9 +1108,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     }
 
     /// <summary>
-    /// #11246: the (database, query_hash) pairs among <paramref name="top"/> that carry the PARAMETER_SENSITIVITY detector's firing signature
-    /// and were compiled before the window, by the statement's own CTEs (<see cref="PspSignatureCtesSql"/>) over the standard window, read for
-    /// those hashes alone.
+    /// #11246: the (database, query_hash) pairs among <paramref name="top"/> that carry the PARAMETER_SENSITIVITY firing signature and were
+    /// compiled before the window, read for those hashes alone through <see cref="PspSignatureCtesSql"/> over the standard window.
     /// </summary>
     private async Task<HashSet<(string Database, string QueryHash)>> ReadParameterSensitivityCofiredAsync(
         List<DuckDbFactCollector.PlanRegressionCandidate> top, AnalysisContext context)

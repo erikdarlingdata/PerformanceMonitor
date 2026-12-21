@@ -6,13 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-// Column-filter wiring copied from Lite/Controls/ServerTab.Filters.cs for the copy-parity program
-// (copy-don't-promote: the Darling viewer owns its own copy; Lite/Dashboard are untouched). Byte-
-// identical popup plumbing; the manager set covers the four Configuration sub-grids, the Running Jobs
-// grid (W1h), and the Collection Health + Collection Log grids (W1i) — the filterable viewer grids
-// ported so far — and grows as later waves add their own grids. Also holds LoadConfigurationAsync,
-// the Configuration tab's parallel latest-snapshot load
-// that feeds the config managers (the Running Jobs load lives in ViewerServerTab.RunningJobs.cs).
+// Column-filter wiring copied from Lite/Controls/ServerTab.Filters.cs (the Darling viewer owns its own copy), and
+// LoadConfigurationAsync, the Configuration tab's parallel latest-snapshot load that feeds the config managers.
 
 using System;
 using System.Collections.Generic;
@@ -115,10 +110,8 @@ public partial class ViewerServerTab : UserControl
     }
 
     /// <summary>
-    /// Configuration tab load: fires all five latest-snapshot reads concurrently (NpgsqlDataSource
-    /// pools a connection for each), then hands each result to its filter manager's UpdateData so
-    /// active column filters survive the refresh. Mirrors Lite's RefreshConfigurationAsync
-    /// (Task.WhenAll of the five) — but the reads are genuinely async, so there is no Task.Run wrap.
+    /// Configuration tab load: fires the latest-snapshot reads concurrently, then hands each result to its filter
+    /// manager's UpdateData so active column filters survive the refresh.
     /// LoadInnerTabAsync owns the try/catch that surfaces failures on the status bar.
     /// </summary>
     private async Task LoadConfigurationAsync(ViewerLoadTimer? timer = null)

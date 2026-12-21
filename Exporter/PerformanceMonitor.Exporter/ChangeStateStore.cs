@@ -4,17 +4,12 @@ namespace PerformanceMonitor.Exporter;
 
 /// <summary>
 /// Tracks the previous per-key value hash for change-only export, in a small on-disk DuckDB file at
-/// `&lt;StateDir&gt;/change_state.duckdb`. It is separate from `exported_keys.duckdb` (<see cref="StateStore"/>):
-/// losing one never re-baselines the other, and the two files touch disjoint state. `change_state` is
-/// append-only and stamped with the window it was written in, so re-running any window is deterministic: a re-run
-/// first deletes that window's rows (<see cref="DeleteWindow"/>), then re-records them (<see cref="Record"/>). Store
-/// rows are immutable once complete, so the recomputed rows are identical to the ones deleted. <see
-/// cref="LoadPrevAsOf"/> copies rather than ATTACHes: this store holds its own connection to `change_state.duckdb`
-/// open for the caller's lifetime (read-write, for <see cref="Record"/> and <see cref="DeleteWindow"/>), and
-/// DuckDB.NET 1.5.5 does not let the exporter's separate in-memory connection ATTACH that same file concurrently
-/// without the two connections stepping on each other's transactions. A plain query on this store's own connection,
-/// followed by an appender insert into a temp table on the target connection, avoids that entirely and the row counts
-/// here (one row per tracked key per store/table) are small enough that copying costs nothing worth avoiding.
+/// `&lt;StateDir&gt;/change_state.duckdb`. It is separate from `exported_keys.duckdb` (<see cref="StateStore"/>), so losing one
+/// never re-baselines the other. `change_state` is append-only and stamped with its window, so re-running a window is
+/// deterministic: <see cref="DeleteWindow"/> removes that window's rows, then <see cref="Record"/> re-records them (store rows are
+/// immutable once complete, so they are identical). <see cref="LoadPrevAsOf"/> copies rather than ATTACHes: this store holds a
+/// read-write connection to the file for the caller's lifetime, and DuckDB.NET 1.5.5 does not let a second in-memory connection ATTACH
+/// it concurrently without the two stepping on each other's transactions. The copy is one row per tracked key per store/table.
 /// </summary>
 public sealed class ChangeStateStore : IDisposable
 {
@@ -30,11 +25,10 @@ public sealed class ChangeStateStore : IDisposable
     }
 
     /// <summary>
-    /// Opens (creating if needed) the state file at `&lt;stateDir&gt;/change_state.duckdb` and ensures
-    /// its tables exist. If the existing file is corrupt (see <see cref="IsCorruption"/>), it and its `.wal` are renamed to
-    /// `change_state.duckdb.corrupt-&lt;utc&gt;` and a fresh file is created in its place, with
-    /// <see cref="WasRecreated"/> set to true so callers can force a baseline window. Any other open failure, such as
-    /// a lock held by another process, is rethrown and the file is left in place.
+    /// Opens (creating if needed) `&lt;stateDir&gt;/change_state.duckdb` and ensures its tables exist. A corrupt file
+    /// (<see cref="IsCorruption"/>) and its `.wal` are renamed to `change_state.duckdb.corrupt-&lt;utc&gt;`, a fresh file is created,
+    /// and <see cref="WasRecreated"/> is set so callers force a baseline window. Any other open failure, such as a lock held by
+    /// another process, is rethrown and the file is left in place.
     /// </summary>
     public static ChangeStateStore Open(string stateDir)
     {
@@ -89,9 +83,9 @@ public sealed class ChangeStateStore : IDisposable
     }
 
     /// <summary>
-    /// True only for DuckDB errors that say the file's contents are damaged. A lock conflict ("Could not set lock on
-    /// file ... Conflicting lock is held in ...") is an IO Error too, so the match is on the corruption wording, not on
-    /// the error class. Unknown errors are not corruption: the caller rethrows them.
+    /// True only for DuckDB errors that say the file's contents are damaged. A lock conflict ("Could not set lock on file ...
+    /// Conflicting lock is held in ...") is also an IO Error, so the match is on the corruption wording, not the error class.
+    /// Unknown errors are not corruption and the caller rethrows them.
     /// </summary>
     internal static bool IsCorruption(Exception exception) =>
         exception is DuckDBException && IsCorruptionMessage(exception.Message);
@@ -128,10 +122,9 @@ public sealed class ChangeStateStore : IDisposable
     private string NextTempTableName(string prefix) => $"{prefix}_{Interlocked.Increment(ref _tempTableSeq)}";
 
     /// <summary>
-    /// Loads the previous value hash per key as of window <paramref name="from"/> (i.e. every row
-    /// with `window_to &lt;= from`, collapsed to the latest hash per key via `arg_max`) into a fresh
-    /// temp table on <paramref name="target"/>, and returns that temp table's name. The temp table
-    /// has columns `(key_hash VARCHAR, value_hash VARCHAR)`.
+    /// Loads the previous value hash per key as of window <paramref name="from"/> (every row with `window_to &lt;= from`, collapsed
+    /// to the latest hash per key via `arg_max`) into a fresh temp table on <paramref name="target"/> and returns its name. The
+    /// temp table has columns `(key_hash VARCHAR, value_hash VARCHAR)`.
     /// </summary>
     public string LoadPrevAsOf(string store, string table, DateTime from, DuckDBConnection target)
     {
@@ -240,10 +233,9 @@ public sealed class ChangeStateStore : IDisposable
     }
 
     /// <summary>
-    /// Per (store, table, key), keeps the newest row with `window_to &lt; nowUtc - keepDays` and deletes
-    /// the older rows for that key; every row with `window_to &gt;= nowUtc - keepDays` is kept regardless.
-    /// This bounds the file's growth while leaving the as-of answer (<see cref="LoadPrevAsOf"/>) unchanged
-    /// for any `from` at or after the cutoff.
+    /// Per (store, table, key), keeps the newest row with `window_to &lt; nowUtc - keepDays` and deletes the older rows for that key.
+    /// Every row with `window_to &gt;= nowUtc - keepDays` is kept. The as-of answer (<see cref="LoadPrevAsOf"/>) is unchanged for any
+    /// `from` at or after the cutoff.
     /// </summary>
     public void Prune(DateTime nowUtc, int keepDays = 7)
     {

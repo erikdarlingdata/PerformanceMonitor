@@ -29,11 +29,10 @@ public partial class ViewerServerTab : UserControl
     };
 
     /// <summary>
-    /// Words the Automatic Tuning and Plan Corrections grids' empty states for <paramref name="target"/>. Both grids read the plan_correction
-    /// collector's table, so both take its own sentence when the server's version has no automatic tuning (before SQL Server 2017); the
-    /// sentence is the one the collector and get_plan_corrections give, not a copy. The Automatic Tuning grid is a latest-snapshot read with
-    /// no window, so on any other version an empty grid means no cycle has been stored, which is the collector's other sentence. The Plan
-    /// Corrections grid windows on time, so there an empty grid on a version that has automatic tuning is a quiet window.
+    /// Words the Automatic Tuning and Plan Corrections empty states for <paramref name="target"/>. Both read the plan_correction
+    /// collector's table, so both use the collector's sentence where the version has no automatic tuning (before SQL Server 2017).
+    /// Automatic Tuning is a latest-snapshot read, so elsewhere empty means no cycle is stored. Plan Corrections windows on time,
+    /// so elsewhere empty is a quiet window.
     /// </summary>
     private void ApplyPlanCorrectionEmptyTexts(CollectorTargetInfo target)
     {

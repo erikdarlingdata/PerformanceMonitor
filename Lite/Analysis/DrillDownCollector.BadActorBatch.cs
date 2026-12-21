@@ -38,12 +38,10 @@ public partial class DrillDownCollector
     }
 
     /// <summary>
-    /// What one scan of the window's query statistics says about every bad actor of the pass (#11246): each hash's detail rows (the shared
-    /// <see cref="DrillDownSql.BadActorDetail"/> aggregates, a row per database) and its newest plan handle row per database, with the history
-    /// read once for the hashes that have none in the window. Each of the pass's bad actors read the window once for its detail and once
-    /// for its handle, so the cost grew with their number. Findings run beside each other: the first to ask reads, the others await the
-    /// same read. Null when the pass registered no hashes or the read failed, and a finding then reads for itself as it always did.
-    /// An abandonment ends every finding's await alike.
+    /// One scan of the window's query statistics for every bad actor of the pass (#11246): each hash's detail rows
+    /// (<see cref="DrillDownSql.BadActorDetail"/>) and newest plan handle row per database, with the history read once for hashes with none in the window.
+    /// Findings run beside each other: the first to ask reads and the others await it. Null when the pass registered no hashes or the read failed,
+    /// and a finding then reads for itself. An abandonment ends every finding's await alike.
     /// </summary>
     private async Task<BadActorBatchRows?> BadActorBatchOncePerPassAsync(AnalysisContext context)
     {
@@ -83,10 +81,8 @@ public partial class DrillDownCollector
     }
 
     /// <summary>
-    /// The pass's read for the pairs its findings name (#11246). An on-demand pass has started the read for its facts' hashes beside the fact
-    /// pass (<see cref="StartBadActorReadEarly"/>), and this takes it when it covers every hash a finding names, then reads the whole-history
-    /// handles for the findings' own pairs, which the early read left out. A read that failed, or one that missed a hash a finding names, is
-    /// replaced by the read the pass always made.
+    /// The pass's read for the pairs its findings name (#11246). Takes the early read (<see cref="StartBadActorReadEarly"/>) when it covers
+    /// every hash a finding names, then reads the whole-history handles the early read left out. A failed or short read is replaced by a full one.
     /// </summary>
     private async Task<BadActorBatchRows?> ReadOnceAsync(AnalysisContext context, PassReads reads, List<(string Hash, string Database)> pairs)
     {
@@ -114,11 +110,10 @@ public partial class DrillDownCollector
     }
 
     /// <summary>
-    /// Starts the pass's bad actor read for the hashes of its BAD_ACTOR facts (#11246), beside the fact families still running, so the drill-down
-    /// finds it done. Only an on-demand pass calls it. The read runs on a pool thread of its own, since the store's read lock belongs to the thread
-    /// that took it. It ends with the pass's token or with <see cref="EndBadActorReadEarlyAsync"/>, never faults, and answers null when it fails,
-    /// which sends the drill-down to the read it always made. Findings can name fewer hashes than the facts (the severity gate), and each hash's
-    /// rows are its own, so the extra hashes change no finding's answer.
+    /// Starts the bad actor read for the hashes of the BAD_ACTOR facts (#11246), beside the fact families still running. Only an on-demand pass calls it.
+    /// It runs on its own pool thread because the store's read lock belongs to the thread that took it. It ends with the pass's token or
+    /// <see cref="EndBadActorReadEarlyAsync"/>, never faults, and answers null on failure. Extra hashes change no finding's answer,
+    /// since each hash's rows are its own.
     /// </summary>
     internal void StartBadActorReadEarly(AnalysisContext context, IReadOnlyList<(string Hash, string Database)> facts)
     {
@@ -183,11 +178,9 @@ public partial class DrillDownCollector
     }
 
     /// <summary>
-    /// <paramref name="token"/> ends the read in place of the pass's own token (#11246: the early read is also ended when the pass leaves without a
-    /// drill-down). <paramref name="deferMissing"/> leaves out the last step, the whole-history handle lookup for the pairs with no handle in the
-    /// window: the early read covers every fact's hash, and only the hashes a finding names may widen to the whole history, so the drill-down runs
-    /// <see cref="AddMissingHandlesAsync"/> for its own pairs. Every other step reads each hash on its own, so a hash's rows do not depend on the
-    /// other hashes in the list.
+    /// <paramref name="token"/> ends the read in place of the pass's token (#11246). <paramref name="deferMissing"/> skips the last step,
+    /// the whole-history handle lookup for pairs with no handle in the window, so the early read does not widen for hashes no finding names.
+    /// The drill-down runs <see cref="AddMissingHandlesAsync"/> for its own pairs. Every other step reads each hash on its own.
     /// </summary>
     internal async Task<BadActorBatchRows> ReadBadActorBatchAsync(
         AnalysisContext context, List<(string Hash, string Database)> pairs, System.Threading.CancellationToken? token = null, bool deferMissing = false)

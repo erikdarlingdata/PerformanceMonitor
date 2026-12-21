@@ -17,18 +17,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The System Events inner tab (system_health parity, Stage 2b) — a faithful reproduction of the full
-/// Dashboard's System Events, covering all nine Dashboard categories. Two lead sub-tabs (Corruption Events
-/// + Contention Events) are the SYSTEM-component counter CHARTS — the Dashboard's presentation for those
-/// two — rendered from a single sp_server_diagnostics SYSTEM feed with no significance filter (every
-/// snapshot plotted over time), wired in <see cref="ViewerServerTab.SystemHealthCharts"/>. The remaining
-/// sub-tabs are parse-on-read GRIDS, one per unique warning category (plus Darling's extra Significant
-/// Waits): <see cref="ViewerDataService"/> fetches the raw event_xml for the category over the toolbar's
-/// settable window, the Common <c>SystemHealthParser</c> shreds it, and <c>SystemEventSignificance</c>
-/// keeps the sp_HealthParser-significant rows. Mirrors the FinOps tab's inner sub-tab-strip + DataGrid
-/// conventions (visible-only load, shared column filters, per-sub-tab count indicator + refresh).
-/// Timestamps render machine-local like the deadlock / blocked-process grids (the event's naive-UTC XE
-/// @timestamp via <see cref="ViewerTimeHelper.ForDisplay"/>).
+/// The System Events inner tab (system_health parity). Two chart sub-tabs (Corruption Events, Contention Events)
+/// plot every snapshot of one sp_server_diagnostics SYSTEM feed (<see cref="ViewerServerTab.SystemHealthCharts"/>).
+/// The other sub-tabs are grids that parse raw event_xml on read: <see cref="ViewerDataService"/> fetches it,
+/// <c>SystemHealthParser</c> shreds it and <c>SystemEventSignificance</c> keeps the sp_HealthParser-significant rows.
+/// Timestamps render through <see cref="ViewerTimeHelper.ForDisplay"/> from the event's naive-UTC XE @timestamp.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -60,10 +53,8 @@ public partial class ViewerServerTab
     private DataGridFilterManager<DefaultTraceEventRow>? _seDefaultTraceFilterMgr;
 
     /// <summary>
-    /// Registers the eight System Events grids' column-filter managers into the shared
-    /// <c>_filterManagers</c> map (defined in <c>ViewerServerTab.Filters.cs</c>). Called from the
-    /// constructor after InitializeComponent, alongside the other Initialize* hooks. The Corruption /
-    /// Contention chart sub-tabs have no grids, so they register no filter manager here.
+    /// Registers the eight System Events grids' column-filter managers into <c>_filterManagers</c>
+    /// (<c>ViewerServerTab.Filters.cs</c>). The two chart sub-tabs have no grid and register none.
     /// </summary>
     private void InitializeSystemEventsTab()
     {
@@ -89,10 +80,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// A System Events sub-tab switch reloads through the shell's overlap-guarded
-    /// <see cref="RefreshActiveInnerTabAsync"/> (mirrors the FinOps/Queries sub-tab handlers). Gated on
-    /// <see cref="FrameworkElement.IsLoaded"/> and the sub-TabControl's own selection so build-time and
-    /// bubbled child selections are ignored.
+    /// A sub-tab switch reloads through <see cref="RefreshActiveInnerTabAsync"/>. Ignores build-time and bubbled child
+    /// selections (<see cref="FrameworkElement.IsLoaded"/> and the sub-TabControl's own selection).
     /// </summary>
     private async void SystemEventsSubTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -272,18 +261,16 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// The Default Trace grid's note where the default_trace_events collector cannot run (Azure SQL Database has no
-    /// default trace): the same sentence the PostgreSQL panels' <see cref="PanelNote"/> and the MCP tools'
-    /// <c>not_collected</c> answer give. Null anywhere else, where the grid keeps its "no events in this window" text.
+    /// The Default Trace grid's note where default_trace_events cannot run (Azure SQL Database has no default trace),
+    /// the same sentence the PostgreSQL panels' <see cref="PanelNote"/> and the MCP <c>not_collected</c> answer give.
+    /// Null elsewhere.
     /// </summary>
     internal static string? DefaultTraceGapNote(string serverName, int engineEdition, string? engineKind) =>
         CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, "default_trace_events", awsRdsKind: AwsRdsKind.None);
 
     /// <summary>
-    /// The note every sub-tab the system_health session feeds shows where the system_health_events collector cannot run
-    /// (an Azure SQL Database): the eight grids and the two chart sub-tabs. The same sentence as
-    /// <see cref="DefaultTraceGapNote"/>'s, for this collector. Null anywhere else, where each grid keeps its "no events
-    /// in this window" text and the charts show.
+    /// The note the system_health sub-tabs (eight grids, two charts) show where system_health_events cannot run
+    /// (an Azure SQL Database). Null elsewhere.
     /// </summary>
     internal static string? SystemHealthGapNote(string serverName, int engineEdition, string? engineKind) =>
         CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, "system_health_events", awsRdsKind: AwsRdsKind.None);
