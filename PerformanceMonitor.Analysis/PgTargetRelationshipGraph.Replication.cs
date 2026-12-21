@@ -9,27 +9,18 @@
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The replication chain (filled by lane 12 of #3691, design §3.5 / §3.10): <c>PG_SLOT_XMIN</c> ↔ <c>PG_XMIN_HOLD</c>
-/// (a slot's horizon is one of the causes the vacuum family names — "vacuum cannot advance because a slot holds
-/// xmin", declared as a MESH for the reason the vacuum chain is one: whichever of the two roots first must reach
-/// the other or the one incident becomes two cards), <c>PG_REPLICATION_LAG</c> → <c>PG_SLOT_RETENTION</c> → <c>PG_SLOT_XMIN</c>
-/// (a standby's unreplayed WAL is its slot's retained WAL; a retaining slot may be pinning the horizon too — the
-/// two independent harms of one abandoned slot, walked in the order an operator meets them), and
-/// <c>ANOMALY_PG_REPLICATION_LAG</c> → <c>PG_REPLICATION_LAG</c> (the baseline-relative judgment leads to the fact
-/// that names the standby and the stage).
+/// The replication chain: <c>PG_SLOT_XMIN</c> ↔ <c>PG_XMIN_HOLD</c> (a mesh, so whichever roots first reaches the
+/// other and the incident stays one card), <c>PG_REPLICATION_LAG</c> → <c>PG_SLOT_RETENTION</c> → <c>PG_SLOT_XMIN</c>,
+/// and <c>ANOMALY_PG_REPLICATION_LAG</c> → <c>PG_REPLICATION_LAG</c>.
 ///
-/// <para><b>No WAL-volume edge, and why (#3691 between waves, lane 15's report).</b> Lane 12 declared
-/// <c>PG_WAL_VOLUME_SHIFT</c> → <c>PG_SLOT_RETENTION</c> against the constant, expecting lane 15's fact to fire
-/// it. Lane 15 shipped the shift as a CONTEXT fact — base severity 0 by design, the WAL numbers for the advice to
-/// state — with the judgment in <c>ANOMALY_PG_WAL_VOLUME</c>, and <c>InferenceEngine</c> walks edges only from
-/// facts in the fired set, so the edge could never open. It is gone; the co-fire lives where lane 15 put the
-/// checkpoint family's: an amplifier on the slot-retention fact (<c>PgTargetScorer.Replication.cs</c>) that reads
-/// the anomaly's base severity. No edge from the anomaly either — it folds onto <c>PG_CHECKPOINT_PRESSURE</c>
-/// (<c>PgTargetFactKeys.AnomalyToFamilies</c>) and <c>PgTargetWriteTests</c> pins that it has no edges at all.</para>
+/// <para>No <c>PG_WAL_VOLUME_SHIFT</c> edge: that fact is context at base severity 0, and <c>InferenceEngine</c> walks
+/// edges only from fired facts. The co-fire is an amplifier on the slot-retention fact
+/// (<c>PgTargetScorer.Replication.cs</c>) reading <c>ANOMALY_PG_WAL_VOLUME</c>. The anomaly folds onto
+/// <c>PG_CHECKPOINT_PRESSURE</c> (<c>PgTargetFactKeys.AnomalyToFamilies</c>) and <c>PgTargetWriteTests</c> pins that it
+/// has no edges.</para>
 ///
-/// <para>Predicates read the destination fact's <see cref="Fact.BaseSeverity"/>, never a bar of their own and
-/// never <see cref="Fact.Severity"/> — an edge must not be opened by an amplifier the edge itself would then
-/// corroborate (the write chain's rule). The bars live in <see cref="PgTargetScorer"/> with their lineage.</para>
+/// <para>Predicates read the destination's <see cref="Fact.BaseSeverity"/>, never <see cref="Fact.Severity"/>, so an
+/// amplifier cannot open the edge it would then corroborate. The bars live in <see cref="PgTargetScorer"/>.</para>
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {

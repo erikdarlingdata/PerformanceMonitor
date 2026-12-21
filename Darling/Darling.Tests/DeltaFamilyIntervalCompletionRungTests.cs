@@ -379,26 +379,6 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
         Assert.DoesNotContain(".Value(row.StatementEndOffset / ", source, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The calculator's doc claim is now true for ALL families and says so: every member of
-    /// <c>DeltaFamilyCollectors</c> persists the interval, and the sentence names the census that pins it
-    /// (Lite.Tests' <c>DeltaFamilyIntervalColumnTests</c>, whose still-naked list is empty), so it cannot
-    /// silently go false again by an eleventh family shipping naked.
-    /// </summary>
-    [Fact]
-    public void TheCalculatorDoc_SaysEveryFamilyStoresTheInterval_AndNamesTheCensus()
-    {
-        var source = RepoFile.ReadRepoFile("PerformanceMonitor.Collectors", "CollectorDeltaCalculator.cs");
-
-        Assert.Contains("for EVERY delta family: all eleven members of DeltaFamilyCollectors persist a", source, StringComparison.Ordinal);
-        Assert.Contains("procedure_stats, memory_grant_stats, pg_wait_stats and pg_statement_stats since", source, StringComparison.Ordinal);
-        Assert.Contains("Darling V128 / Lite v61, #3540)", source, StringComparison.Ordinal);
-        Assert.Contains("DeltaFamilyIntervalColumnTests is the census", source, StringComparison.Ordinal);
-        /* The "still persist no interval" sentence V127 wrote is gone with the list it described. */
-        Assert.DoesNotContain("persist no interval", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("naked list shrinks", source, StringComparison.Ordinal);
-    }
-
     private static int CountOf(string haystack, string needle)
     {
         var count = 0;

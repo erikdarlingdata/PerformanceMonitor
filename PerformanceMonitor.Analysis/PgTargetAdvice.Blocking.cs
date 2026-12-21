@@ -13,22 +13,18 @@ using System.Text;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the blocking / active-query family (design §2a). Value-stated from the facts — the root blocker's state, application and role, how many sessions were behind it and in how many captures, the lock-wait event rate, the long-running statement's duration against its bars — and a remedy per ROOT STATE, because an <c>idle in transaction</c> root is an application defect while an <c>active</c> root is a query-tuning problem and the two need opposite responses (the <c>get_pg_blocking</c> tool's own rule). Never a <c>CREATE INDEX</c> statement (D8); the sample caveat is stated on every chain card (filled by lane 17 of #3691).
-///
-/// <para><b>Levers, each with its counter-objective (OtterTune doctrine).</b> <c>lock_timeout</c> makes the WAITER
-/// fail its statement rather than wait — the application must handle the error. <c>idle_in_transaction_session_timeout</c>
-/// ends a parked holder and ROLLS ITS WORK BACK. <c>deadlock_timeout</c> is a logging-versus-detection trade: lower
-/// it and deadlocks are found sooner and more waits are logged, at the cost of more frequent deadlock checks on
-/// every wait. <c>log_lock_waits = on</c> costs one log line per wait past the timeout — cheap on any server that
-/// is not already blocking constantly, and the only way to see waits the one-minute sample misses. The ordering
-/// lever — every code path takes its locks in the same order — is the application's and the only one that removes
-/// the wait instead of moving it. None of these is a performance setting.</para>
-///
-/// <para><b>What the card cannot state.</b> A fact's metadata is doubles; the head's statement text, the
-/// lock-wait line's relation and fingerprint are strings. The head's application and role ride the fact's two
-/// string seams (<see cref="Fact.ObjectName"/> / <see cref="Fact.DatabaseName"/>); the statement text is one
-/// <c>get_pg_blocking</c> call away and the card says so instead of paraphrasing a query it does not have.</para>
+/// Advice for the blocking / active-query family. Value-stated from the facts, with a remedy per ROOT STATE: an
+/// <c>idle in transaction</c> root is an application defect, an <c>active</c> root is query tuning (the
+/// <c>get_pg_blocking</c> tool's rule). Never a <c>CREATE INDEX</c> statement. Every chain card states the sample caveat.
 /// </summary>
+/// <remarks>
+/// Levers, each with its counter-objective: <c>lock_timeout</c> makes the WAITER fail its statement.
+/// <c>idle_in_transaction_session_timeout</c> ends a parked holder and ROLLS ITS WORK BACK. <c>deadlock_timeout</c>
+/// trades detection speed against check frequency. <c>log_lock_waits = on</c> costs one log line per wait. Taking
+/// locks in the same order is the only lever that removes the wait instead of moving it.
+/// Metadata is doubles, so the head's application and role ride <see cref="Fact.ObjectName"/> /
+/// <see cref="Fact.DatabaseName"/>, and the statement text is one <c>get_pg_blocking</c> call away.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     /* filled by lane 17 of #3691 — the family's four composers and their static blocks. The marker stays, as v1's did. */

@@ -9,17 +9,15 @@
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The memory / I-O chain (lane 2): <c>PG_BUFFER_CACHE_PRESSURE</c> → <c>CONFIG_PG_SHARED_BUFFERS</c>; lane 5
-/// adds <c>IO:DataFileRead</c> waits → the composite. <c>PG_TEMP_SPILL</c> → <c>CONFIG_PG_WORK_MEM</c> is lane 6, in
-/// the query chain file, because its leaf is a statement.
+/// The memory chain: <c>PG_BUFFER_CACHE_PRESSURE</c> → <c>CONFIG_PG_SHARED_BUFFERS</c>, and <c>IO:DataFileRead</c> waits
+/// → the composite. <c>PG_TEMP_SPILL</c> → <c>CONFIG_PG_WORK_MEM</c> is in the query chain file, because its leaf is
+/// a statement.
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {
     /// <summary>
-    /// The memory / I-O chain, filled by lane 2: <c>PG_BUFFER_CACHE_PRESSURE → CONFIG_PG_SHARED_BUFFERS</c> —
-    /// the composite's measured shortage leads to the knob, when the knob is at the initdb default. The
-    /// predicate reads the knob's verdict (<c>BaseSeverity &gt; 0</c>), never a size of its own; the bar is
-    /// <c>PgTargetScorer.Config.cs</c>'s with its lineage. Lane 5 adds <c>IO:DataFileRead</c> → the composite.
+    /// <c>PG_BUFFER_CACHE_PRESSURE → CONFIG_PG_SHARED_BUFFERS</c>, when the knob is at the initdb default. The predicate
+    /// reads the knob's verdict (<c>BaseSeverity &gt; 0</c>), the bar is <c>PgTargetScorer.Config.cs</c>'s.
     /// </summary>
     private partial void BuildMemoryEdges()
     {

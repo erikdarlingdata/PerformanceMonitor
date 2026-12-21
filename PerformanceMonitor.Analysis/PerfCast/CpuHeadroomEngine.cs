@@ -15,26 +15,22 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis.PerfCast;
 
 /// <summary>
-/// The PerfCast CPU headroom projection (#10524, part of #10523). Pure: hourly CPU, CPU counts and hourly load in, the
-/// projection out, with no store access. Only Darling feeds it, from its store reader: PerfCast is a Darling feature.
+/// The PerfCast CPU headroom projection (#10524, part of #10523). Pure: hourly CPU, CPU counts and hourly load in, the projection out.
+/// Only Darling feeds it.
 /// <list type="bullet">
-/// <item>CPU is cores used: each hour's CPU percent times that hour's CPU count, shown as a percent of today's CPU count,
-/// the last count sampled before the as-of time. A CPU count change is applied and stated, never read as a workload
-/// change.</item>
-/// <item>Each hour of the week is projected as the median of that hour over the lookback weeks, for the hourly 95th
-/// percentile and the hourly mean. Hours of the week and of the day, and days, are on the server's local clock when its
-/// UTC offset was captured (#10588), so a daylight saving change does not split a local peak over two hours, and on UTC
-/// when it was not. Hours are whole UTC hours, so an offset change by part of an hour (Lord Howe Island's 30 minutes) can
-/// split one, which an assumption states (#10629).</item>
-/// <item>The band comes from predicting each lookback week from the others with the same model: the residuals' 10th and
-/// 90th percentiles (80%) and 2.5th and 97.5th (95%), widened for week k ahead of n lookback weeks by sqrt(1 + k/n).</item>
+/// <item>CPU is cores used: each hour's CPU percent times that hour's CPU count, shown as a percent of the last count sampled before
+/// the as-of time. A CPU count change is applied and stated, never read as a workload change.</item>
+/// <item>Each hour of the week is projected as the median of that hour over the lookback weeks, for the hourly 95th percentile and
+/// the hourly mean. Hours and days are on the server's local clock when its UTC offset was captured (#10588), so a daylight saving
+/// change does not split a local peak, and on UTC when it was not. Hours are whole UTC hours, so an offset change by part of an hour
+/// (Lord Howe Island's 30 minutes) can split one, which an assumption states (#10629).</item>
+/// <item>The band comes from predicting each lookback week from the others with the same model: the residuals' 10th and 90th
+/// percentiles (80%) and 2.5th and 97.5th (95%), widened for week k ahead of n lookback weeks by sqrt(1 + k/n).</item>
 /// <item>A level step is a window of days whose weekday-adjusted level differs from the rest by at least
 /// <see cref="StepMinimumPoints"/> points and <see cref="StepMinimumFraction"/> of the rest's level.</item>
-/// <item>The queries multiplier is offered only where CPU fitted against load on the quieter 80% of hours predicts the
-/// busiest 20% within <see cref="BusyErrorRatioLimit"/> times its in-sample error, and only up to the highest load
-/// shown. No hour is projected past measured load.</item>
-/// <item>History whose last counted hour ends more than <see cref="StaleHistoryDays"/> before the as-of time is low
-/// confidence.</item>
+/// <item>The queries multiplier is offered only where CPU fitted against load on the quieter 80% of hours predicts the busiest 20%
+/// within <see cref="BusyErrorRatioLimit"/> times its in-sample error, and only up to the highest load shown.</item>
+/// <item>History whose last counted hour ends more than <see cref="StaleHistoryDays"/> before the as-of time is low confidence.</item>
 /// </list>
 /// </summary>
 public static class CpuHeadroomEngine
@@ -305,11 +301,8 @@ public static class CpuHeadroomEngine
             assumptions.Add(new("level_step", "No level step was found in the lookback, so the level_shift choice changes nothing."));
         }
 
-        // Model and band.
-        // Weeks count back from the last counted hour, and the window read holds ceil(lookback_days / 7) of them. An as-of
-        // time at half past the hour counts both partial edge hours (30 minutes each), so the counted span is one hour
-        // longer than the window's whole weeks: the oldest week's index is the last one the window holds, and that hour
-        // folds into it instead of standing as a week of its own.
+        // Weeks count back from the last counted hour, and the window holds ceil(lookback_days / 7) of them. An as-of time at half past
+        // the hour counts both partial edge hours, so the oldest hour folds into the last week the window holds instead of standing alone.
         int lastWeek = (Math.Clamp(request.LookbackDays, 1, MaxLookbackDays) + 6) / 7 - 1;
         int WeekOf(DateTime hour) => WeekIndex(hour, lookbackEnd, lastWeek);
         // The two edge halves share one hour of the week, so the fits take them as one vote (OneVoteForEdgeHalves).
@@ -326,12 +319,9 @@ public static class CpuHeadroomEngine
         var weeks = fit.Select(h => WeekOf(h.HourUtc)).Distinct().OrderBy(w => w).ToList();
         int n = weeks.Count;
 
-        // Thin history: fewer than 2 week blocks, or the hours used covering fewer than ThinCoveredDays days with at least
-        // StepMinimumHoursPerDay counted hours (a since_step near the end, an exclude that leaves little, or gaps). It gets
-        // no band and no quiet claim, and is low confidence.
-        // It is also thin when the hours used fall in fewer than ThinHoursOfDay hours of the day (a collector that misses
-        // the same hours every day), so the hours never observed get no confident band or quiet claim.
-        // Days and hours of the day are the server's, on the clock the medians are keyed on (#10588).
+        // Thin history: fewer than 2 week blocks, hours covering fewer than ThinCoveredDays days with at least StepMinimumHoursPerDay
+        // counted hours, or hours falling in fewer than ThinHoursOfDay hours of the day. It gets no band or quiet claim, and is low
+        // confidence. Days and hours are the server's, on the clock the medians are keyed on (#10588).
         int coveredDays = used.GroupBy(h => clock.Local(h.HourUtc).Date).Count(g => g.Count() >= StepMinimumHoursPerDay);
         int hoursOfDay = used.Select(h => clock.Local(h.HourUtc).Hour).Distinct().Count();
         bool thin = n < 2 || coveredDays < ThinCoveredDays || hoursOfDay < ThinHoursOfDay;
@@ -340,11 +330,10 @@ public static class CpuHeadroomEngine
             lowConfidence = true;
         }
 
-        // Each fold splits the hours used, not the fit's one vote, so neither edge half is on both sides of a fold: the
-        // held-out week's hours are predicted as they are, and the other weeks take the two halves as one vote only when
-        // both are among them (a fold that holds out neither edge week). The folds are the weeks of the hours used, so an
-        // oldest week whose only counted hour is the older edge half, which the fit's one vote moves to the newest hour, is
-        // held out like the weeks it trains (#10628). The model, the thin check and the widening count the fit's weeks.
+        // Each fold splits the hours used, not the fit's one vote, so neither edge half is on both sides of a fold. The other weeks take
+        // the two halves as one vote only when both are among them. The folds are the weeks of the hours used, so an oldest week whose
+        // only counted hour is the older edge half is held out like the weeks it trains (#10628). The model, the thin check and the
+        // widening count the fit's weeks.
         var foldWeeks = used.Select(h => WeekOf(h.HourUtc)).Distinct().OrderBy(w => w).ToList();
         var residuals = new List<double>();
         if (!thin)
@@ -491,19 +480,12 @@ public static class CpuHeadroomEngine
         // The weak fit's reason, its slope, its busiest hours or both, in the words the resize sentence uses too (#10852).
         string p95Reason = P95FitFailureWords.Words(check.P95FitFailure, label);
 
-        // Headroom: the multiplier at which the projected peak of the hourly 95th percentile over the lookahead reaches the
-        // limit, up to the highest offered. The projected 95th percentile of an hour and its move at a multiplier depend only
-        // on its local hour of the week (week k ahead widens only the band), so the peak over the lookahead is the weekly
-        // peak. It is taken over every lookahead hour, not the first 168: on the local clock a daylight saving change in the
-        // first week leaves one local hour of the week out of its 168 UTC hours (the hour skipped at a spring-forward, the
-        // hour before the as-of hour at a fall-back), and a weekly peak in that hour would be missed by the peak, the state
-        // and the reach while later weeks' hours show it (#10588). With no change, and always on UTC, the first 168 hours
-        // hold every hour of the week, so the peak is the same. State, date and quiet are judged on the requested lookahead
-        // only, so no date falls past it. State, date and sentence agree: a peak at or over the limit at today's queries is
-        // ReachedAtToday with the first hour over at 1x, a reach with growth carries the first hour over at the multiplier
-        // applied (none while the applied multiplier stays under it), and a limit not reached has no date. The peak and the
-        // first hour over compare the same unrounded value with the limit. The sentence's peak is the peak at the multiplier
-        // applied, the same as ProjectedWeeklyPeak.
+        // Headroom: the multiplier at which the projected peak of the hourly 95th percentile over the lookahead reaches the limit, up to
+        // the highest offered. The peak is taken over every lookahead hour, not the first 168: on the local clock a daylight saving
+        // change in the first week leaves one local hour of the week out of its 168 UTC hours, and a peak in that hour would be missed
+        // (#10588). State, date and quiet are judged on the requested lookahead only. A peak at or over the limit at today's queries is
+        // ReachedAtToday with the first hour over at 1x, a reach with growth carries the first hour over at the multiplier applied, and a
+        // limit not reached has no date. The peak and the first hour over compare the same unrounded value with the limit.
         var peakHours = Enumerable.Range(0, lookaheadHours).Select(i => start.AddHours(i)).ToList();
         double peakToday = peakHours.Max(h => p95Model.Predict(h));
         double peakAtMultiplier = peakHours.Max(h => ProjectHour(h, multiplier).ProjectedP95);
@@ -724,14 +706,12 @@ public static class CpuHeadroomEngine
     private static int WeekIndex(DateTime hour, DateTime lookbackEnd, int lastWeek) =>
         Math.Min((int)Math.Floor((lookbackEnd - hour).TotalHours - 1e-9) / HoursPerWeek, lastWeek);
 
-    /// <summary>The hours a fit takes, with the two partial edge hours of the lookback as one sample when they share an
-    /// hour of the week (#10524). At an as-of time at half past the hour both edges count (30 minutes each), and the
-    /// oldest is past the window's whole weeks and folds into the oldest week, so that hour of the week would hold one more
-    /// input than it has lookback weeks. The two halves become one sample at the newest hour, its mean and 95th percentile
-    /// the averages of the two weighted by sampled minutes. The mean is exact, the mean over both halves' minutes. The 95th
-    /// percentile is the minute-weighted average of the two halves' continuous 95th percentiles (percentile_cont, as the
-    /// store reader and <see cref="CpuHourSample.FromMinutes"/> compute them), an approximation of the whole hour's.
-    /// <paramref name="hours"/> is in time order, and any other list is returned as it is.</summary>
+    /// <summary>The hours a fit takes, with the two partial edge hours of the lookback as one sample when they share an hour of the
+    /// week (#10524). At an as-of time at half past the hour the oldest edge is past the window's whole weeks and folds into the oldest
+    /// week, so that hour of the week would hold one more input than it has lookback weeks. The two halves become one sample at the
+    /// newest hour, weighted by sampled minutes. The mean is exact. The 95th percentile is the minute-weighted average of the halves'
+    /// continuous 95th percentiles (percentile_cont, as the store reader and <see cref="CpuHourSample.FromMinutes"/> compute them), an
+    /// approximation of the whole hour's. <paramref name="hours"/> is in time order, and any other list is returned as it is.</summary>
     private static IReadOnlyList<ScaledHour> OneVoteForEdgeHalves(IReadOnlyList<ScaledHour> hours, DateTime lookbackEnd, int lastWeek, HeadroomClock clock)
     {
         if (hours.Count < 2)
@@ -762,13 +742,12 @@ public static class CpuHeadroomEngine
         return oneVote;
     }
 
-    /// <summary>The load samples the hour-of-the-week load medians take, the load fit and the multiplier check's typical peak:
-    /// one per hour in <paramref name="hours"/> with a load row, and when the CPU fits take the two partial edge hours as one
-    /// vote (<paramref name="edgeVote"/>, <see cref="OneVoteForEdgeHalves"/>), those two as one vote too (#10524). The store
-    /// reads each load hour over the collections inside the window, so an edge hour's batch requests/sec is the rate over the
-    /// part of the hour the window holds, the part its CPU minutes were sampled in. A load row carries no minutes of its own,
-    /// so the vote is the two rates averaged, weighted by their hours' sampled CPU minutes, which stand for the time each rate
-    /// covers. When only one of the two has a load row, its rate is the vote. <paramref name="hours"/> is in time order.</summary>
+    /// <summary>The load samples the hour-of-the-week load medians take, the load fit and the multiplier check's typical peak: one per
+    /// hour in <paramref name="hours"/> with a load row, and when the CPU fits take the edge hours as one vote
+    /// (<paramref name="edgeVote"/>, <see cref="OneVoteForEdgeHalves"/>), those two as one vote too (#10524). An edge hour's batch
+    /// requests/sec is the rate over the part of the hour the window holds. A load row carries no minutes of its own, so the vote is the
+    /// two rates averaged, weighted by their hours' sampled CPU minutes. When only one has a load row, its rate is the vote.
+    /// <paramref name="hours"/> is in time order.</summary>
     private static List<(DateTime HourUtc, double Value)> LoadVotes(IReadOnlyList<ScaledHour> hours, Dictionary<DateTime, double> loadByHour, bool edgeVote)
     {
         var votes = hours
@@ -919,16 +898,13 @@ public static class CpuHeadroomEngine
 
     /// <summary>
     /// The level step rule: the daily level is the mean of a day's counted hours (days with at least
-    /// <see cref="StepMinimumHoursPerDay"/>), adjusted for its weekday by subtracting that weekday's median level and adding
-    /// back the overall median, so a weekly pattern is not a step. The window of at least <see cref="StepMinimumDays"/>
-    /// days, starting after at least as many baseline days, whose two-level fit leaves the least squared error is the
-    /// candidate. It runs to the end of the lookback (a new level) or ends earlier (an event the level came back from).
-    /// It is a step when the inside and outside means differ by at least <see cref="StepMinimumPoints"/> points and
-    /// <see cref="StepMinimumFraction"/> of the outside mean. A window edge within a day of a CPU count change is skipped.
-    /// The adjusted levels only choose and judge the window: the step reports the mean daily level of the counted days
-    /// inside and outside it, as measured.
-    /// Days and weekdays are the server's on <paramref name="clock"/> (#10588), and each day's <c>Day</c> is the UTC time
-    /// its midnight falls at, so the window's bounds compare with UTC hours.
+    /// <see cref="StepMinimumHoursPerDay"/>), adjusted for its weekday by subtracting that weekday's median level and adding back the
+    /// overall median, so a weekly pattern is not a step. The candidate is the window of at least <see cref="StepMinimumDays"/> days,
+    /// after at least as many baseline days, whose two-level fit leaves the least squared error. It is a step when the inside and
+    /// outside means differ by at least <see cref="StepMinimumPoints"/> points and <see cref="StepMinimumFraction"/> of the outside
+    /// mean. A window edge within a day of a CPU count change is skipped. The adjusted levels only choose and judge the window: the
+    /// step reports the measured mean daily levels. Days are the server's on <paramref name="clock"/> (#10588), and each day's
+    /// <c>Day</c> is the UTC time of its midnight.
     /// </summary>
     private static StepWindow? FindLevelStep(List<ScaledHour> hours, List<CpuCountChange> changes, HeadroomClock clock)
     {
@@ -1194,12 +1170,11 @@ public static class CpuHeadroomEngine
     }
 
     /// <summary>
-    /// The server's clock (#10588), from its <see cref="ServerClockCapture"/>s. With no captured UTC offset it is UTC and
-    /// <see cref="Local"/> returns the UTC time. Otherwise each UTC time takes the offset of the capture in effect at it (the
-    /// newest at or before it, else the oldest), and when that capture's time zone id resolves on this host and gives the
-    /// captured offset at the capture's own time, the offset that zone has at that time: so a daylight saving change between
-    /// two captures or after the newest one (inside the lookahead) is applied where it falls. A zone id that resolves to a
-    /// different offset than the one captured is not the server's zone here, and the captured offset stands.
+    /// The server's clock (#10588), from its <see cref="ServerClockCapture"/>s. With no captured UTC offset it is UTC. Otherwise each UTC
+    /// time takes the offset of the capture in effect at it (the newest at or before it, else the oldest). When that capture's time zone
+    /// id resolves on this host and gives the captured offset at the capture's own time, the zone's offset at the time is used, so a
+    /// daylight saving change between captures or after the newest one is applied where it falls. A zone that gives a different offset
+    /// is not the server's zone, and the captured offset stands.
     /// </summary>
     private sealed class HeadroomClock
     {
@@ -1294,11 +1269,10 @@ public static class CpuHeadroomEngine
             return DateTime.SpecifyKind(at.AddMinutes(OffsetAt(at)), DateTimeKind.Unspecified);
         }
 
-        /// <summary>The first UTC time at which the server's clock reads <paramref name="localDay"/>: its midnight, or on a day
-        /// whose clock skips midnight (a spring-forward at 00:00, as in Cuba or Paraguay) the end of the skipped span. On a
-        /// day whose clock falls back across midnight, so midnight is read twice, it is the first of the two. The offsets 15
-        /// hours either side of the day's UTC midnight bound where any offset puts local midnight, and at most one offset
-        /// change falls between them.</summary>
+        /// <summary>The first UTC time at which the server's clock reads <paramref name="localDay"/>: its midnight, the end of the
+        /// skipped span on a day whose clock skips midnight (as in Cuba or Paraguay), or the first of two reads when the clock falls
+        /// back across midnight. The offsets 15 hours either side of the day's UTC midnight bound any offset, and at most one change
+        /// falls between them.</summary>
         public DateTime MidnightUtc(DateTime localDay)
         {
             DateTime guess = DateTime.SpecifyKind(localDay.Date, DateTimeKind.Utc);

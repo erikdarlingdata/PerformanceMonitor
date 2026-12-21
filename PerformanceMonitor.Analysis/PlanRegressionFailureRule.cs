@@ -13,17 +13,11 @@ namespace PerformanceMonitor.Analysis;
 
 /// <summary>
 /// The failure half of the PLAN_REGRESSION fact (#6267), shared by Lite's and Darling's collectors: a query whose Aborted
-/// (timeout) or Exception (error) runs rose. The cost read counts Regular runs only, so a plan that regresses into timeouts
-/// or errors was invisible to it, and its successful runs can even look cheaper because the slow runs that hit the timeout
-/// drop out (Erik, 2026-10-21: "not counting failures and not showing timeout metrics misses very important query
-/// characteristics and i would call it downright misleading").
-///
-/// <para>The rule is #6260's, for the regressions read. A group rises when its per-hour rate in the recent window is at
-/// least <see cref="RateMultiple"/> times the baseline's (or any at all where the baseline had none) with at least
-/// <see cref="MinRecentRuns"/> runs in the recent window. The recent window is the last <see cref="RecentHours"/> hours of
-/// the pass, the baseline the rest of the 14-day window. The three gate constants take their values from
-/// <c>PerformanceMonitor.Common.QueryStoreRegressionRules</c>, the one home Darling's <c>QueryStoreRegressionBaseline</c> and Lite's
-/// regressions read also use, so the regressions reads and the fact cannot drift.</para>
+/// (timeout) or Exception (error) runs rose. The cost read counts Regular runs only, so it misses plans that regress into failures.
+/// <para>A group rises when its per-hour rate in the recent window is at least <see cref="RateMultiple"/> times the baseline's
+/// (or any at all where the baseline had none) with at least <see cref="MinRecentRuns"/> runs in the recent window.
+/// The recent window is the last <see cref="RecentHours"/> hours of the pass, the baseline the rest. The gate constants come from
+/// <c>PerformanceMonitor.Common.QueryStoreRegressionRules</c> (#6260), shared with the regressions reads.</para>
 /// </summary>
 public static class PlanRegressionFailureRule
 {
@@ -72,17 +66,15 @@ public static class PlanRegressionFailureRule
         bool ErrorsHigh);
 
     /// <summary>
-    /// True when the fact the pass raised came from failures alone: it has failing queries and no cost offender. The
-    /// regressed-queries (cost) drill-down reads an empty offender list as "every query", which here would list cost rows
-    /// the fact never reported, so it is skipped for such a pass (#6267).
+    /// True when the fact came from failures alone (failing queries, no cost offender). The cost drill-down reads an empty
+    /// offender list as "every query", so it is skipped then (#6267).
     /// </summary>
     public static bool RaisedByFailuresAlone(AnalysisContext context) =>
         context.PlanRegressionFailures is { Count: > 0 } && context.PlanRegressionOffenders is not { Count: > 0 };
 
     /// <summary>
-    /// Adds the <see cref="DrillDownKey"/> rows to a PLAN_REGRESSION finding's drill-down: the queries whose timeouts or
-    /// errors rose, as the fact read them this pass, with their recent and baseline counts of each (#6267). Nothing is
-    /// added when the fact found none or its failure read failed. The counts are runs, never logical reads.
+    /// Adds the <see cref="DrillDownKey"/> rows to a PLAN_REGRESSION drill-down: the queries whose timeouts or errors rose, with
+    /// recent and baseline run counts (#6267). Adds nothing when the fact found none or its failure read failed.
     /// </summary>
     public static void AddDrillDown(Dictionary<string, object> drillDown, AnalysisContext context)
     {
@@ -112,9 +104,8 @@ public static class PlanRegressionFailureRule
     }
 
     /// <summary>
-    /// Writes the failure figures onto the PLAN_REGRESSION fact's metadata and returns the value the failures alone would
-    /// score (0 when none): <see cref="ValueHigh"/> when any rise is HIGH, else <see cref="ValueMedium"/>. The fact keeps the
-    /// larger of that and the cost factor.
+    /// Writes the failure figures onto the fact's metadata and returns the value the failures alone score (0 when none):
+    /// <see cref="ValueHigh"/> when any rise is HIGH, else <see cref="ValueMedium"/>.
     /// </summary>
     public static double AddMetadata(Dictionary<string, double> metadata, IReadOnlyList<Failure> failures)
     {

@@ -14,22 +14,16 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The pure state logic behind judging CHECKDB from a replica's own SQL Server error log (#8865): which check
-/// is remembered per database, which error log archives to read this cycle, how many times an archive has
-/// failed, and whether the remembered state still belongs to this instance. No I/O: the collector loads
-/// <c>collect.collector_state</c> into a dictionary, calls this, and stages the changes itself.
-///
-/// <para>Every date held here is naive UTC (<see cref="DateTimeKind.Unspecified"/>, like the rest of the
-/// collector) and is written in one invariant, round-trippable format, so a value read back compares equal to
-/// the one stored.</para>
+/// The pure state logic behind judging CHECKDB from a replica's own SQL Server error log (#8865): the check remembered
+/// per database, the archives to read this cycle, per-archive failure counts, and whether the state belongs to this
+/// instance. No I/O: the collector loads <c>collect.collector_state</c> into a dictionary and stages changes itself.
+/// Every date is naive UTC (<see cref="DateTimeKind.Unspecified"/>) in one invariant round-trippable format.
 /// </summary>
 public static class DatabaseProtectionErrorLogState
 {
     /// <summary>
-    /// Prefix of the per-database key holding the newest CHECKDB seen for that database
-    /// (<c>checkdb:&lt;database&gt;</c>). Keyed by database name, which is what lets the shared per-database
-    /// prune retire it when the database goes away. The name ends in <c>KeyPrefix</c> because the contract census
-    /// looks for that suffix.
+    /// Prefix of the per-database key holding the newest CHECKDB seen (<c>checkdb:&lt;database&gt;</c>), so the shared
+    /// per-database prune retires it with the database. The name ends in <c>KeyPrefix</c> because a contract test looks for that suffix.
     /// </summary>
     public const string CheckKeyPrefix = "checkdb:";
 
@@ -37,9 +31,8 @@ public static class DatabaseProtectionErrorLogState
     public const string InstanceKey = "errorlog_instance";
 
     /// <summary>
-    /// Server-scoped: log date of the newest archive already read (the steady-state marker), with how many listed archives carried that
-    /// date when it was read, as <c>date=count</c>. #8865: the list dates an archive to the minute only, so several archives can share
-    /// the marker's date, and a new one closed in that same minute is told apart by the count going up.
+    /// Server-scoped: log date of the newest archive already read, with how many listed archives carried that date, as
+    /// <c>date=count</c> (#8865). The list dates an archive to the minute, so a new archive closed in the same minute shows as a higher count.
     /// </summary>
     public const string NewestArchiveKey = "errorlog_newest_archive";
 
@@ -56,16 +49,14 @@ public static class DatabaseProtectionErrorLogState
     public const string SkippedKey = "errorlog_skipped";
 
     /// <summary>
-    /// Server-scoped: how many CHECKDB lines the newest read that found any could not parse, kept until a read parses a line and finds
-    /// none it cannot read. #8865: on an instance whose error log is not English no line ever parses, and a cycle that happens to read
-    /// no CHECKDB line (the current log just rolled over) must not make every Availability Group database read as never checked.
+    /// Server-scoped: how many CHECKDB lines the newest read that found any could not parse (#8865). A non-English log never
+    /// parses, and a cycle that reads no CHECKDB line must not make every Availability Group database read as never checked.
     /// </summary>
     public const string UnparsedKey = "errorlog_unparsed";
 
     /// <summary>
-    /// Archives (besides the current log) read per cycle, so a long backlog never makes one cycle slow. Measured (#8865, SQL Server 2022 on
-    /// Linux): <c>sp_readerrorlog</c> with both search strings reads a 228 MB log in under 1 s, so three archives plus the current log are
-    /// a few seconds, far under half of the 60 s supplemental timeout; the number stays at three.
+    /// Archives (besides the current log) read per cycle. #8865: <c>sp_readerrorlog</c> reads a 228 MB log in under 1 s,
+    /// so three archives stay far under half of the 60 s supplemental timeout.
     /// </summary>
     public const int ArchivesPerCycle = 3;
 
@@ -133,10 +124,9 @@ public static class DatabaseProtectionErrorLogState
 
     /// <summary>
     /// What to read this cycle, what was newly given up on, and the state the plan was made from.
-    /// <see cref="Enumerated"/> is every archive the instance listed (not only those read), kept so the markers can be
-    /// recomputed after the read: <see cref="MarkersAfter"/> needs the whole list to know whether the backfill finished.
-    /// <see cref="EnumerateError"/> is the error number the list raised when it could not be read (null when it was read, or when
-    /// it came back with a date that could not be parsed).
+    /// <see cref="Enumerated"/> is every archive the instance listed, kept because <see cref="MarkersAfter"/> needs the
+    /// whole list to know whether the backfill finished. <see cref="EnumerateError"/> is the error number the list raised
+    /// (null when it was read, or came back with an unparseable date).
     /// </summary>
     public sealed record ErrorLogPlan(
         IReadOnlyList<ArchiveInfo> Read,
@@ -147,10 +137,9 @@ public static class DatabaseProtectionErrorLogState
         int? EnumerateError = null);
 
     /// <summary>
-    /// Loads the markers, attempts and skips. A stored <see cref="InstanceKey"/> that differs from
-    /// <paramref name="instance"/> means the state was written by another instance (a restored or re-pointed
-    /// server): everything loads empty and <see cref="LoadedState.Reset"/> is true. An absent key is a first
-    /// run, not a reset.
+    /// Loads the markers, attempts and skips. A stored <see cref="InstanceKey"/> that differs from <paramref name="instance"/>
+    /// means another instance wrote the state: everything loads empty and <see cref="LoadedState.Reset"/> is true.
+    /// An absent key is a first run, not a reset.
     /// </summary>
     public static LoadedState Load(IReadOnlyDictionary<string, string> state, string instance)
     {
@@ -212,22 +201,18 @@ public static class DatabaseProtectionErrorLogState
     }
 
     /// <summary>
-    /// Picks the archives to read. The current log is always read. Then, up to <paramref name="perCycle"/>
-    /// archives: new ones past the steady marker oldest first, then the backfill below its marker newest first.
-    /// An archive at <see cref="MaxArchiveAttempts"/> is skipped instead.
+    /// Picks the archives to read. The current log is always read, then up to <paramref name="perCycle"/> archives: new ones
+    /// past the steady marker oldest first, then the backfill below its marker newest first. An archive at
+    /// <see cref="MaxArchiveAttempts"/> is skipped.
     ///
-    /// <para>#8865: archives are taken a date at a time. The list dates an archive to the minute, so logs cycled within one minute share
-    /// a date, and a date is planned, read, counted and skipped whole: reading part of a date and marking the date read would mark the
-    /// rest of it read too. A date holding more archives than <paramref name="perCycle"/> is read whole in a cycle of its own, because
-    /// splitting it is the same fault; that costs one longer read on a server that cycled its log more than three times in one minute. A date
-    /// whose archive numbers do not fit in <see cref="MaxArchiveListLength"/> characters is read in part and skipped in that
-    /// same cycle, so the markers move past it.</para>
+    /// <para>#8865: archives are taken a date at a time, because the list dates to the minute and reading part of a date
+    /// would mark the rest read. A date with more archives than <paramref name="perCycle"/> is read whole in a cycle of its
+    /// own. A date whose archive numbers exceed <see cref="MaxArchiveListLength"/> characters is read in part and skipped
+    /// in that same cycle.</para>
     ///
     /// <para>#8865: a list that was refused or failed (<paramref name="enumerateOk"/> false) reads the current log only and
-    /// leaves the loaded state exactly as it was. It says nothing about which archives exist, so it must not move a marker:
-    /// marking the backfill done here would make the first list that works set the steady marker to its newest archive with the
-    /// backfill already finished, and no retained archive would ever be read. Whether the rows wait on the backfill meanwhile is
-    /// the collector's call (they do not: nothing older can be read in that cycle).</para>
+    /// leaves the loaded state as it was. Marking the backfill done here would make the next working list set the steady
+    /// marker to its newest archive, and no retained archive would ever be read.</para>
     /// </summary>
     public static ErrorLogPlan PlanArchives(
         LoadedState loaded, IReadOnlyList<ArchiveInfo> enumerated, bool enumerateOk, int perCycle, int? enumerateError = null)
@@ -327,9 +312,8 @@ public static class DatabaseProtectionErrorLogState
         string.Join(',', read.Select(a => a.Archive.ToString(CultureInfo.InvariantCulture)));
 
     /// <summary>
-    /// The dates read whole this cycle: every archive the list gave that date was in the plan and <paramref name="archiveOk"/> says it
-    /// read fine. #8865: one archive of a date reading fine says nothing about another archive with the same date, so a date with any
-    /// archive unread or failed is not read.
+    /// The dates read whole this cycle: every archive the list gave that date was planned and <paramref name="archiveOk"/>
+    /// says it read fine (#8865). One archive reading fine says nothing about another with the same date.
     /// </summary>
     public static List<DateTime> DatesReadWhole(ErrorLogPlan plan, Func<int, bool> archiveOk)
     {
@@ -352,9 +336,9 @@ public static class DatabaseProtectionErrorLogState
     }
 
     /// <summary>
-    /// The markers after a cycle. Each marker moves over the contiguous run, in walk order, of dates that
-    /// are done (read whole, or skipped) and stops at the first that is neither, so an archive that failed in the
-    /// middle is retried next cycle and never jumped over. A list that was not read moves nothing (#8865).
+    /// The markers after a cycle. Each moves over the contiguous run, in walk order, of dates that are done (read whole or
+    /// skipped) and stops at the first that is not, so a failed archive is retried and never jumped over. A list that
+    /// was not read moves nothing (#8865).
     /// </summary>
     public static Markers MarkersAfter(
         ErrorLogPlan plan, IReadOnlyCollection<DateTime> readOk, IReadOnlyList<ArchiveInfo> enumerated)

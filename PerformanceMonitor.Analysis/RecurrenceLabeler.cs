@@ -15,36 +15,26 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// One PRIOR persisted occurrence of a diagnostic chain, as the finding stores return it for
-/// <see cref="RecurrenceLabeler"/> — collapsed to one row per (chain, root key, local hour bucket), because
-/// the engine re-persists the same story every analysis cycle (<see cref="FindingOccurrences"/> measured
-/// 27.9x mean duplication) and "the chain fired in that hour" is a fact about the hour, not about how many
-/// passes ran inside it. <see cref="LocalBucket"/> is the persisted <c>analysis_time</c> shifted onto the
-/// target's clock by the store and truncated to the hour, so its <see cref="DateTime.Hour"/>,
-/// <see cref="DateTime.DayOfWeek"/> and <see cref="DateTime.Date"/> ARE the hour×weekday slot and the
-/// calendar day it fell on; its Kind is Unspecified on purpose — it is not UTC and must not be tagged as
-/// such. <see cref="StoryText"/> is carried ONLY for <c>RUNNING_JOBS</c>-rooted rows (the store reads it
-/// through <c>MAX(CASE WHEN root_fact_key = 'RUNNING_JOBS' …)</c>) and is null otherwise: the frozen job
-/// card is the one place a prior week's job NAME survives, since <see cref="Fact.ObjectName"/> is not a
-/// finding-row column. <see cref="ChainFiredHours"/> (#7450) is how many distinct hours of the read window the chain
-/// has a saved row in, and <see cref="ChainSpanHours"/> the hours from its first saved row in the window to its last,
-/// both ends counted. Both are the same for every row of one chain, and 0 when the store did not say.
+/// One prior persisted occurrence of a diagnostic chain, as the finding stores return it for <see cref="RecurrenceLabeler"/>,
+/// collapsed to one row per (chain, root key, local hour bucket) because the engine re-persists the same story every cycle
+/// (<see cref="FindingOccurrences"/>). <see cref="LocalBucket"/> is the persisted <c>analysis_time</c> shifted onto the target's
+/// clock and truncated to the hour, so its Hour, DayOfWeek and Date are the slot. Its Kind is Unspecified on purpose: it is not
+/// UTC. <see cref="StoryText"/> is carried only for <c>RUNNING_JOBS</c>-rooted rows and is null otherwise, since a prior week's
+/// job name survives only in the frozen job card (<see cref="Fact.ObjectName"/> is not a finding-row column).
+/// <see cref="ChainFiredHours"/> (#7450) is the distinct hours of the read window the chain has a saved row in and
+/// <see cref="ChainSpanHours"/> the hours from its first to its last saved row, both ends counted. Both are the same for every
+/// row of one chain, and 0 when the store did not say.
 /// </summary>
 public sealed record PriorOccurrence(string StoryPathHash, string RootFactKey, DateTime LocalBucket, string? StoryText, int ChainFiredHours = 0, int ChainSpanHours = 0);
 
 /// <summary>
 /// What one finding-store read of the prior weeks returns to <see cref="RecurrenceLabeler.Label"/>.
-/// <see cref="UtcOffsetMinutes"/> is the target's UTC offset the store found on
-/// <c>server_properties.utc_offset_minutes</c> — the same column and the same latest-row read the
-/// parameter-sensitivity SQL in both fact collectors use — or null when the store carries none (a server
-/// whose on-load collector has not run, or a PostgreSQL target, which has no <c>server_properties</c>
-/// row at all). Null means every <see cref="PriorOccurrence.LocalBucket"/> is UTC, and the labeler SAYS so
-/// in the sentence it writes rather than presenting a UTC hour as the server's.
-///
-/// <para><see cref="ReferenceLocal"/> is the pass's reference instant on the target's clock, worked out by the
-/// store from the SAME <c>LocalClockWindow</c> that shifted every <see cref="PriorOccurrence.LocalBucket"/> (#4737),
-/// so the reference and the rows it is compared with can never sit on different offsets. Kind Unspecified, like
-/// the buckets. The labeler does no offset arithmetic of its own: every time it compares is already local.</para>
+/// <see cref="UtcOffsetMinutes"/> is the target's offset from <c>server_properties.utc_offset_minutes</c>, or null when the store
+/// has none (the on-load collector has not run, or a PostgreSQL target). Null means every
+/// <see cref="PriorOccurrence.LocalBucket"/> is UTC, and the labeler says so in its sentence.
+/// <para><see cref="ReferenceLocal"/> is the pass's reference instant on the target's clock, from the same
+/// <c>LocalClockWindow</c> that shifted every LocalBucket (#4737), so both sit on one offset. Kind Unspecified. The labeler does
+/// no offset arithmetic of its own.</para>
 /// </summary>
 public sealed record PriorOccurrenceRead(int? UtcOffsetMinutes, DateTime ReferenceLocal, IReadOnlyList<PriorOccurrence> Occurrences)
 {
@@ -53,11 +43,10 @@ public sealed record PriorOccurrenceRead(int? UtcOffsetMinutes, DateTime Referen
 }
 
 /// <summary>
-/// The recurrence label a finding carries, read back off its frozen story text by
-/// <see cref="RecurrenceLabeler.TryReadLabel"/> so the read surfaces (the MCP <c>get_analysis_findings</c>
-/// twins) can publish it as fields. <see cref="RecurrenceWeeks"/> is the consecutive-week count the
-/// sentence states (null when the chain was not labelled recurring); <see cref="MaintenanceWindowMoved"/>
-/// is whether the moved-window sentence is present. Both false/null is the ordinary unlabelled finding.
+/// The recurrence label a finding carries, read back off its frozen story text by <see cref="RecurrenceLabeler.TryReadLabel"/>
+/// so the MCP <c>get_analysis_findings</c> twins can publish it as fields. <see cref="RecurrenceWeeks"/> is the
+/// consecutive-week count the sentence states (null when not labelled recurring). <see cref="MaintenanceWindowMoved"/> is
+/// whether the moved-window sentence is present.
 /// </summary>
 public sealed record RecurrenceLabel(int? RecurrenceWeeks, bool MaintenanceWindowMoved)
 {
@@ -66,82 +55,46 @@ public sealed record RecurrenceLabel(int? RecurrenceWeeks, bool MaintenanceWindo
 }
 
 /// <summary>
-/// Labels — and ONLY labels — the stories of one analysis pass whose diagnostic chain keeps a weekly
-/// schedule (#3653 item 3, the A9 structural half; ruling Q3). Two labels, each one sentence appended to
-/// the story's frozen advice plus a few metadata keys, and neither touches <see cref="AnalysisStory.Severity"/>.
+/// Labels, and only labels, the stories of one analysis pass whose diagnostic chain keeps a weekly schedule (#3653 item 3).
+/// Two labels, each one sentence appended to the story's frozen advice plus a few metadata keys. Neither touches
+/// <see cref="AnalysisStory.Severity"/>: a weekly problem is still a problem, so the label is not a discount (#3538 A9 proposed
+/// scoring and was ruled out). A test pins a labelled story's Severity byte-identical to the unlabelled one.
 ///
-/// <para><b>The ruling.</b> #3538 A9 proposed recurrence-AWARE SCORING: a finding that fires at the same
-/// hour×weekday for three consecutive weeks is "expected" and its severity should be discounted. Erik
-/// ruled the other way (Q3, verbatim: <i>"Label, not discount: 'recurring at this hour' at unchanged
-/// severity. A weekly problem is still a problem."</i>). So the chain that fires every Tuesday at 14:00 is
-/// still rated by what it did this Tuesday; what changes is that the card now SAYS it is the third Tuesday
-/// running, which is the fact an operator needs to go looking for the schedule behind it (a job, a report,
-/// a batch) instead of treating each week as a fresh incident. A test pins that a labelled story's Severity
-/// is byte-identical to the same story unlabelled, because "unchanged" is the load-bearing half of the
-/// ruling and the half a later "small discount" would erode first.</para>
+/// <para><b>Recurring at this hour.</b> The chain is <see cref="AnalysisStory.StoryPathHash"/>. The slot is the hour x weekday
+/// of the pass's reference instant (the window's end) on the target's clock: UTC plus <c>server_properties.utc_offset_minutes</c>
+/// when the store carries it, else UTC with the sentence saying so. Where the target reports a zone id (SQL Server 2022 and
+/// later, Azure SQL) each row is shifted by the offset in force at its own <c>analysis_time</c> (#4737), else the one reported
+/// offset applies to every row. "Fired in week W's slot" is at least one persisted row for the chain whose shifted
+/// <c>analysis_time</c> falls in that slot W weeks back. The store collapses per-cycle duplication
+/// (<see cref="FindingOccurrences"/>). The label needs <see cref="MinimumConsecutiveWeeks"/> consecutive weeks counting this
+/// one, and a gap resets the run. The read spans <see cref="LookbackDays"/>, so the stated count tops out at four: a floor,
+/// not a measurement.</para>
 ///
-/// <para><b>What "recurring at this hour" means, exactly.</b> The chain is <see cref="AnalysisStory.StoryPathHash"/>
-/// — the identity muting keys on, a function of the path alone. The slot is the hour×weekday of the pass's
-/// reference instant (the analysis window's end, which is "now" for a scheduled pass and the anchor for an
-/// as-of one) on the TARGET's clock: the pass's UTC instant plus <c>server_properties.utc_offset_minutes</c>
-/// when the store carries it, else UTC with the sentence saying so. Q6 ruled hour-of-week buckets key on the
-/// target's local clock and that lane re-buckets the baselines. The stores resolve the clock the way the
-/// baselines do (#4737): where the target reports a zone id (SQL Server 2022 and later, Azure SQL) each row is
-/// shifted by the offset in force at that row's own <c>analysis_time</c>, so a clock change inside the 21 days no
-/// longer moves the older weeks an hour off the slot; where it does not (SQL Server before 2022, a PostgreSQL
-/// target with no offset) the one offset the target reports applies to every row, as it always did. "Fired in
-/// week W's slot" is at least ONE
-/// persisted row for the chain whose shifted <c>analysis_time</c> falls in that hour×weekday W weeks back;
-/// the store collapses the per-cycle duplication (<see cref="FindingOccurrences"/>) so a chain that fired
-/// once and one that fired in all sixteen passes of the hour count the same. The label needs
-/// <see cref="MinimumConsecutiveWeeks"/> CONSECUTIVE weeks counting this one — this pass plus the two
-/// immediately prior; a week with a gap resets the run (three hits over four weeks with a hole is two
-/// consecutive, not three). The read spans <see cref="LookbackDays"/>, so the stated count tops out at
-/// four; "for 4 consecutive weeks" on a chain that has fired every week for a year is a floor stated
-/// honestly, not a measurement of the year.</para>
+/// <para><b>Maintenance window moved.</b> A weekly Agent job that slides (Thursday 02:00 last week, Tuesday 03:00 this week)
+/// defeats the recurrence label by construction. When this pass carries the fired job by name (#3632, #3709, #3693), and last
+/// week's persisted <c>RUNNING_JOBS</c>-rooted card names the same job in a different slot and not in this one, every story this
+/// pass ties to the job (its path carries <c>RUNNING_JOBS</c>, or its frozen text carries <see cref="JobLinkMarker"/>) gets one
+/// sentence naming the job and both slots. Last week only: a job that moved twice is two moves, each said in its own week. The
+/// prior name is read off the frozen job card (<see cref="TryReadJobName"/>) because the finding row has no object-name
+/// column, so a row with no job name labels nothing.</para>
 ///
-/// <para><b>What "maintenance window moved" means.</b> The maintenance edges (#3632) and the anomaly fold
-/// (#3709) put a long-running Agent job's symptoms on one incident and name the job (#3693,
-/// <see cref="Fact.ObjectName"/> on <c>RUNNING_JOBS</c>). A job that runs weekly but SLIDES — Thursday 02:00
-/// last week, Tuesday 03:00 this week — defeats the recurrence label by construction (different slot), and
-/// defeats the operator the same way: last week's symptom "went away" at the old hour and a new one appeared
-/// at the new one. So when this pass carries the fired job by name, and LAST week's persisted
-/// <c>RUNNING_JOBS</c>-rooted card names the SAME job in a different slot and not in this one, every story
-/// this pass ties to the job — its path carries <c>RUNNING_JOBS</c>, or its frozen text carries the job link
-/// <see cref="JobLinkMarker"/> that <c>FactAdvice.LinkedJobClause</c> and the #3709 fold write — gets one
-/// sentence naming the job and both slots. Last week only, by design: the sentence compares two weeks and a
-/// job that has moved twice is two moves, each said in its own week. The prior week's name is read back off
-/// the frozen job card (<see cref="TryReadJobName"/>) because the finding row has no object-name column and a
-/// rung for one is not this lane's; a pre-#3693 row carries no name, matches nothing, and labels nothing —
-/// the honest outcome for a week whose job the store cannot name.</para>
+/// <para><b>Where it runs.</b> After <c>FactAdvice.PopulateStoryText</c>, <c>InferenceEngine.ClusterIntoIncidents</c> /
+/// <c>IncidentId.StampClusters</c> and <c>AnomalyIncidentReconciler.Reconcile</c>, and before the finding store copies
+/// StoryText onto the persisted finding, so every card, email and MCP read renders the sentence (read back with
+/// <see cref="FactAdvice.TryReadStoryText"/>, re-frozen with <see cref="FactAdvice.SerializeForStoryText"/>). It is its own step
+/// because it needs a store read the story pipeline lacks, the prior weeks, one statement per pass
+/// (<c>PgFindingStore.GetPriorOccurrencesAsync</c> / Lite <c>FindingStore.GetPriorOccurrencesAsync</c>). The class is pure over
+/// the result. A store that could not read returns <see cref="PriorOccurrenceRead.Empty"/> and the pass labels nothing.</para>
 ///
-/// <para><b>Where it runs and why here.</b> After <c>FactAdvice.PopulateStoryText</c> has frozen each story's
-/// advice, after <c>InferenceEngine.ClusterIntoIncidents</c> / <c>IncidentId.StampClusters</c> and after
-/// <c>AnomalyIncidentReconciler.Reconcile</c> — and BEFORE the finding store copies StoryText onto the
-/// persisted finding, so the sentence is on the row every card, e-mail and MCP read renders (the #3709
-/// pattern: read back with <see cref="FactAdvice.TryReadStoryText"/>, re-freeze with
-/// <see cref="FactAdvice.SerializeForStoryText"/> — the same <c>{h,i,r}</c> blob, so no renderer changes).
-/// It is a step of its own rather than an arm of the reconciler or the scorer because it needs a STORE read
-/// the rest of the story pipeline does not have — the prior weeks — and because the scorer is precisely the
-/// thing the ruling said not to involve. The read is one statement per pass, not per story
-/// (<c>PgFindingStore.GetPriorOccurrencesAsync</c> / Lite <c>FindingStore.GetPriorOccurrencesAsync</c>),
-/// and this class is pure over its result, so it is testable without a store. A store that could not read
-/// returns <see cref="PriorOccurrenceRead.Empty"/> and the pass labels nothing — a label is presentation,
-/// and an unreadable history must not cost the pass its findings.</para>
-///
-/// <para><b>Metadata rides on the story's root-fact metadata</b> (<see cref="AnalysisStory.RootFactMetadata"/>),
-/// which the stores copy onto the in-memory finding for the notification layer — a COPY of the dictionary,
-/// because the engine hands the story the root FACT's own dictionary by reference and the fact is not this
-/// class's to mutate. Nothing here is persisted except through the sentence; the finding row has no metadata
-/// column and the MCP twins recover the flag from the sentence with <see cref="TryReadLabel"/>.</para>
+/// <para>Metadata rides on <see cref="AnalysisStory.RootFactMetadata"/> as a copy of the dictionary, because the engine hands
+/// the story the root fact's own dictionary by reference. Only the sentence is persisted, and the MCP twins recover the flag
+/// with <see cref="TryReadLabel"/>.</para>
 /// </summary>
 public static class RecurrenceLabeler
 {
     /// <summary>
-    /// How far back the store reads, in days: three weeks, so the slot three weeks ago is the oldest one
-    /// examined and the stated count can reach four. Well inside the findings retention default (30 days,
-    /// <c>AnalysisRetentionDefaults.FindingsRetentionDays</c>); a shorter retention truncates the count
-    /// honestly rather than inventing weeks.
+    /// How far back the store reads, in days: three weeks, so the oldest slot examined is three weeks ago and the stated count can
+    /// reach four. A findings retention shorter than this (<c>AnalysisRetentionDefaults.FindingsRetentionDays</c>) truncates the count.
     /// </summary>
     public const int LookbackDays = 21;
 
@@ -152,14 +105,10 @@ public static class RecurrenceLabeler
     public const int MinimumConsecutiveWeeks = 3;
 
     /// <summary>
-    /// The largest share of its own span a chain may fire in and still be called recurring at ONE hour (#7450). A chain
-    /// that fired in more than this share of the hours between its first and last saved row in the window fires nearly
-    /// all the time, so its same-slot weeks say nothing about a schedule and the label would send the reader looking
-    /// for a job that does not exist. The span is the chain's own because the store keeps no record of an analysis pass
-    /// that saved nothing: counting "hours the server was watched" from saved rows drops a healthy server whose only
-    /// finding is a weekly job. One half is a JUDGMENT, not a measurement: nobody has measured where a weekly job ends
-    /// and an always-on condition begins. A weekly job fires in a handful of the hundreds of hours its three weeks
-    /// span, so any value from about 0.1 to 0.9 separates the two cases seen so far, and half is the plainest of them.
+    /// The largest share of its own span a chain may fire in and still be called recurring at one hour (#7450). A chain that fired in
+    /// more of the hours between its first and last saved row fires nearly all the time, so its same-slot weeks say nothing about a
+    /// schedule. The span is the chain's own because the store keeps no record of a pass that saved nothing. One half is a judgment:
+    /// any value from about 0.1 to 0.9 separates the cases seen so far.
     /// </summary>
     public const double MaximumFiredHourShare = 0.5;
 
@@ -167,13 +116,10 @@ public static class RecurrenceLabeler
     public const string JobKey = "RUNNING_JOBS";
 
     /// <summary>
-    /// The leading text of the sentence that ties a card to the fired job — written by
-    /// <c>FactAdvice.LinkedJobClause</c> onto the SCH_M / IO_WRITE_LATENCY_MS / WRITELOG cards and by
-    /// <c>AnomalyIncidentReconciler.JobSentenceMarker</c> onto a folded maintenance-family anomaly (#3709).
-    /// A story whose frozen Investigation carries it is one the engine linked to the job even when its path
-    /// does not (the job was consumed by another story first), so the moved-window sentence belongs on it too.
-    /// Restated here rather than referenced so this file depends on no other lane's constant; a test pins the
-    /// two spellings equal.
+    /// The leading text of the sentence that ties a card to the fired job, written by <c>FactAdvice.LinkedJobClause</c> and
+    /// <c>AnomalyIncidentReconciler.JobSentenceMarker</c> (#3709). A story whose frozen Investigation carries it is linked to the job
+    /// even when its path is not (another story consumed the job first). Restated here so this file depends on no other constant, and
+    /// a test pins the two spellings equal.
     /// </summary>
     public const string JobLinkMarker = "RUNNING_JOBS fired in the same window";
 
@@ -205,29 +151,22 @@ public static class RecurrenceLabeler
     public const string MovedFromDayOfWeekMetadataKey = "maintenance_window_last_week_dow";
 
     /// <summary>
-    /// The LOWER bound of the store read for a pass anchored at <paramref name="referenceUtc"/>: the lookback
-    /// plus one hour of slack, because the slot three weeks ago STARTS up to an hour before
-    /// <c>referenceUtc − 21 days</c> (the reference sits somewhere inside its own hour) and a bound at the
-    /// instant would cut that slot's earliest passes. The store applies the hour×weekday filter, so the slack
-    /// admits no wrong-slot row; it only completes the oldest right one. The upper bound is the reference
-    /// itself — this pass has not persisted yet, and earlier passes inside the same hour today are the same
-    /// week's slot, which the labeler ignores (a chain fired an hour ago is not "recurring").
+    /// The lower bound of the store read for a pass anchored at <paramref name="referenceUtc"/>: the lookback plus one hour of
+    /// slack, because the slot three weeks ago starts up to an hour before <c>referenceUtc - 21 days</c>. The store applies the
+    /// hour x weekday filter, so the slack admits no wrong-slot row. The upper bound is the reference itself: earlier passes inside
+    /// the same hour are the same week's slot, which the labeler ignores.
     /// </summary>
     public static DateTime ReadLowerBoundUtc(DateTime referenceUtc) =>
         referenceUtc.AddDays(-LookbackDays).AddHours(-1);
 
     /// <summary>
-    /// Labels this pass's <paramref name="stories"/> from the prior weeks the store read. Pure over its
-    /// arguments; mutates only <see cref="AnalysisStory.StoryText"/> and <see cref="AnalysisStory.RootFactMetadata"/>
-    /// (replaced with a copy) on the stories it labels, and never <see cref="AnalysisStory.Severity"/>.
-    /// Absolution stories and stories at severity 0 are skipped — the stores drop them before they become
-    /// findings, so a label on one would be written to nothing. <paramref name="facts"/> is the run's FULL
-    /// scored fact list, read only for the fired <c>RUNNING_JOBS</c> fact's <see cref="Fact.ObjectName"/>
-    /// (the #3709 predicate: base severity above zero); null skips the moved-window arm and nothing else.
-    /// The pass's reference instant — <c>AnalysisContext.TimeRangeEnd</c>, the persisted <c>analysis_time</c>'s hour
-    /// in every pass that does not straddle an hour boundary and the anchor for an as-of pass — arrives already
-    /// on the target's clock as <see cref="PriorOccurrenceRead.ReferenceLocal"/>. A null or empty
-    /// <paramref name="prior"/> labels nothing.
+    /// Labels this pass's <paramref name="stories"/> from the prior weeks the store read. Mutates only
+    /// <see cref="AnalysisStory.StoryText"/> and <see cref="AnalysisStory.RootFactMetadata"/> (replaced with a copy) on the stories it
+    /// labels, never <see cref="AnalysisStory.Severity"/>. Absolution stories and stories at severity 0 are skipped because the
+    /// stores drop them before they become findings. <paramref name="facts"/> is the run's full scored fact list, read only for the
+    /// fired <c>RUNNING_JOBS</c> fact's <see cref="Fact.ObjectName"/> (the #3709 predicate: base severity above zero), and null
+    /// skips only the moved-window arm. The reference instant (<c>AnalysisContext.TimeRangeEnd</c>) arrives on the target's clock as
+    /// <see cref="PriorOccurrenceRead.ReferenceLocal"/>. A null or empty <paramref name="prior"/> labels nothing.
     /// </summary>
     public static void Label(
         IReadOnlyList<AnalysisStory> stories,
@@ -275,11 +214,9 @@ public static class RecurrenceLabeler
         var jobFact = facts?.FirstOrDefault(f => f is not null && string.Equals(f.Key, JobKey, StringComparison.Ordinal) && f.BaseSeverity > 0);
         var jobName = string.IsNullOrEmpty(jobFact?.ObjectName) ? null : jobFact!.ObjectName;
 
-        // Last week's slots for THIS job, by name. "Moved" needs at least one, and none of them in this
-        // pass's slot — a job in the same slot last week is recurring, not moved, and the recurrence arm
-        // above is the one that speaks to it. Rows on two or more dates that are not next to each other are
-        // not one weekly slot at all (#4737): a nightly job has a row every night, none of them "the" slot,
-        // and naming its oldest hour as where it "was" would say a job moved that never did.
+        // Last week's slots for this job, by name. "Moved" needs at least one and none in this pass's slot (the same slot is
+        // recurring, which the arm above covers). Rows on two or more non-adjacent dates are not one weekly slot (#4737): a nightly
+        // job has a row every night, and naming its oldest hour would say a job moved that never did.
         List<DateTime>? lastWeekSlotsForJob = null;
         if (jobName is not null)
         {
@@ -324,9 +261,8 @@ public static class RecurrenceLabeler
     }
 
     /// <summary>
-    /// A chain rooted in a configuration fact (#7450): <c>DB_CONFIG</c> and the rest of the engine's config advisory
-    /// roots, and any <c>CONFIG_PG_*</c> key. A setting holds its value at every hour, so "the cause keeps a
-    /// schedule" cannot be true of it however often a pass finds it.
+    /// A chain rooted in a configuration fact (#7450): <c>DB_CONFIG</c> and the other config advisory roots, and any
+    /// <c>CONFIG_PG_*</c> key. A setting holds its value at every hour, so it cannot keep a schedule.
     /// </summary>
     private static bool IsConfigRoot(string? rootFactKey) =>
         !string.IsNullOrEmpty(rootFactKey)
@@ -334,9 +270,8 @@ public static class RecurrenceLabeler
             || rootFactKey.StartsWith("CONFIG_PG_", StringComparison.Ordinal));
 
     /// <summary>
-    /// True when the chain fired in more than <see cref="MaximumFiredHourShare"/> of the hours from its first saved row
-    /// in the read window to its last (#7450). Both counts come from the one store read. Either one unknown (0) says
-    /// nothing, so a store that does not report them labels as it did before.
+    /// True when the chain fired in more than <see cref="MaximumFiredHourShare"/> of the hours from its first saved row in the read
+    /// window to its last (#7450). Either count unknown (0) says nothing.
     /// </summary>
     private static bool FiresMostOfTheTime((int Fired, int Span) hours) =>
         hours.Fired > 0
@@ -366,12 +301,10 @@ public static class RecurrenceLabeler
     }
 
     /// <summary>
-    /// True when the story's ROOT fact is a standing state: a setting or a free-space level
-    /// (<see cref="FactKinds.IsStandingStateSource"/>), or a key the engine roots as a standing advisory at any
-    /// severity (<see cref="InferenceEngine.IsConfigAdvisoryRoot"/>: a missing index, a plan warning, plan-cache
-    /// bloat). Such a story has no time series behind its root to recur, whatever symptom the chain ends in.
-    /// A root with no fact in the pass and no advisory key cannot be classified, so the story stays eligible,
-    /// which is what the labeler did before.
+    /// True when the story's root fact is a standing state: a setting or free-space level (<see cref="FactKinds.IsStandingStateSource"/>),
+    /// or a key the engine roots as a standing advisory at any severity (<see cref="InferenceEngine.IsConfigAdvisoryRoot"/>: missing
+    /// index, plan warning, plan-cache bloat). Such a story has no time series to recur. A root with no fact in the pass and no
+    /// advisory key cannot be classified and stays eligible.
     /// </summary>
     private static bool IsRootedInStandingState(AnalysisStory story, Dictionary<string, bool> standingByKey)
     {
@@ -384,11 +317,9 @@ public static class RecurrenceLabeler
     }
 
     /// <summary>
-    /// Reads the recurrence label back off a finding's frozen story text — for the read surfaces, which hold
-    /// the persisted row and nothing else. Null for empty, legacy (non-JSON) or unlabelled text. The weeks
-    /// count is parsed from the sentence this class wrote, off its own marker and its own fixed phrasing
-    /// (<c>for N consecutive weeks.</c>), which is why the phrasing is fixed: this is the sentence reading
-    /// itself, not a renderer parsing prose it does not own.
+    /// Reads the recurrence label back off a finding's frozen story text, for read surfaces that hold only the persisted row. Null
+    /// for empty, legacy (non-JSON) or unlabelled text. The weeks count is parsed from this class's own marker and fixed phrasing
+    /// (<c>for N consecutive weeks.</c>).
     /// </summary>
     public static RecurrenceLabel? TryReadLabel(string? storyText)
     {
@@ -410,13 +341,10 @@ public static class RecurrenceLabeler
     }
 
     /// <summary>
-    /// The job name a frozen <c>RUNNING_JOBS</c> card carries, or null. <c>FactAdvice.ComposeRunningJobs</c>
-    /// (#3693) opens the headline with <c>Agent job `name`</c> whenever the collector put a name on the fact;
-    /// the backticked token after that phrase is the name, read off the HEADLINE because it is the shortest
-    /// and most stable of the three fields (the Investigation restates it inside a longer sentence whose
-    /// shape varies with the count). A card with no name — pre-#3693 rows, or a window where jobs ran but none
-    /// ran long — returns null and matches nothing. A test pins this reader against the composer's live output
-    /// so the two cannot drift apart silently.
+    /// The job name a frozen <c>RUNNING_JOBS</c> card carries, or null. <c>FactAdvice.ComposeRunningJobs</c> (#3693) opens the
+    /// headline with <c>Agent job `name`</c> when the collector named the fact, and the backticked token is read off the headline
+    /// because it is the most stable of the three fields. A card with no name returns null and matches nothing. A test pins this
+    /// reader against the composer's live output.
     /// </summary>
     public static string? TryReadJobName(string? storyText)
     {
@@ -429,11 +357,9 @@ public static class RecurrenceLabeler
     }
 
     /// <summary>
-    /// Whole weeks between two calendar days, nearest: 7 days is 1, 14 is 2, and a job row four to ten days
-    /// back is "last week" (a weekly job that slid a day or two is still the weekly job). For two rows in the
-    /// SAME hour×weekday slot the difference is an exact multiple of seven and the rounding is inert — the
-    /// recurrence arm never depends on it; only the moved-window arm, whose rows are in other slots, does.
-    /// Days 0–3 round to 0, which both arms drop as "this week".
+    /// Whole weeks between two calendar days, nearest: 7 days is 1, 14 is 2, and a job row four to ten days back is "last week" (a
+    /// weekly job that slid a day or two is still the weekly job). Rows in the same hour x weekday slot differ by a multiple of seven
+    /// days, so the rounding matters only to the moved-window arm. Days 0 to 3 round to 0, which both arms drop as this week.
     /// </summary>
     internal static int WeeksAgo(DateTime referenceDate, DateTime occurrenceDate) =>
         (int)Math.Round((referenceDate.Date - occurrenceDate.Date).TotalDays / 7.0, MidpointRounding.AwayFromZero);
@@ -442,9 +368,9 @@ public static class RecurrenceLabeler
         a.Hour == b.Hour && a.DayOfWeek == b.DayOfWeek;
 
     /// <summary>
-    /// Whether the buckets cover two or more calendar dates that are not next to each other (#4737). A run that
-    /// crosses midnight covers two adjacent dates and is still one run; a job with a row on every night of the
-    /// week, or on two separate days, is not a single weekly slot that could have slid.
+    /// Whether the buckets cover two or more calendar dates that are not adjacent (#4737). A run that crosses midnight covers two
+    /// adjacent dates and is one run. A job with a row on every night, or on two separate days, is not a single weekly slot that
+    /// could have slid.
     /// </summary>
     private static bool SpansSeparateDates(List<DateTime> buckets) =>
         (buckets.Max(b => b.Date) - buckets.Min(b => b.Date)).TotalDays > 1;
@@ -454,9 +380,8 @@ public static class RecurrenceLabeler
         new(value.Year, value.Month, value.Day, value.Hour, 0, 0, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// A story this pass ties to the fired job: its path consumed <c>RUNNING_JOBS</c> (the job-rooted story,
-    /// or a symptom story that reached the job through a #3632 edge), or its frozen Investigation carries the
-    /// job link (<see cref="JobLinkMarker"/>) — the SCH_M/write/log cards' clause and the #3709 fold sentence.
+    /// A story this pass ties to the fired job: its path consumed <c>RUNNING_JOBS</c> (the job-rooted story, or a symptom story that
+    /// reached it through a #3632 edge), or its frozen Investigation carries the job link (<see cref="JobLinkMarker"/>).
     /// </summary>
     private static bool CarriesTheJob(AnalysisStory story)
     {

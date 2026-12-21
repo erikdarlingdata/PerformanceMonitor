@@ -15,30 +15,23 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the vacuum family (filled by lane 4 of #3542): dead/threshold ratio and slope per table, the
-/// wraparound counter's position against its own setting with the time-to-wall arithmetic and its "not
-/// computable" branch, and the xmin holder named per <c>holder_source</c> — because the four causes of a held
-/// horizon look identical by symptom and need completely different fixes (<c>pg_xmin_horizon</c>'s own
-/// reason for existing).
-///
-/// <para><b>House rules this file keeps.</b> Every number in the prose is read from the fact — the table's
-/// own threshold, the server's own <c>autovacuum_freeze_max_age</c>, the holder's own age — never assumed.
-/// Every recommendation names its counter-objective (more autovacuum I/O, a killed session, a dropped slot's
-/// consumer). Autovacuum is never to be switched off, and the text says so where an operator might reach for
-/// it. The wraparound block states the routine-versus-emergency distinction explicitly: past
-/// <c>autovacuum_freeze_max_age</c> the engine is already defending itself and the job is to confirm the
-/// defence is winning; past <c>vacuum_failsafe_age</c> or twice the setting it is a manual VACUUM now. No
-/// <c>CREATE INDEX</c>, and the per-table <c>ALTER TABLE … SET (…)</c> statements ride in the prose with the
-/// table's own figures rather than in <see cref="AdviceBlock.RemediationTsql"/>, which the viewer renders as
-/// a copy-paste T-SQL remediation.</para>
+/// Advice for the vacuum family: dead/threshold ratio and slope per table, the wraparound counter against its own
+/// setting with the time-to-wall arithmetic and its "not computable" branch, and the xmin holder named per
+/// <c>holder_source</c>. The four causes of a held horizon look identical by symptom and need different fixes.
 /// </summary>
+/// <remarks>
+/// Every number is read from the fact and every recommendation names its counter-objective. Autovacuum is never to be
+/// switched off, and the text says so. The wraparound block separates routine from emergency: past
+/// <c>autovacuum_freeze_max_age</c> the engine is already defending itself, and past <c>vacuum_failsafe_age</c> or twice
+/// the setting it is a manual VACUUM now. No <c>CREATE INDEX</c>. The per-table <c>ALTER TABLE … SET (…)</c> statements
+/// ride in the prose, not in <see cref="AdviceBlock.RemediationTsql"/>, which the viewer renders as copy-paste T-SQL.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     /// <summary>
-    /// The <c>pg_xmin_horizon.source</c> vocabulary as numbers, because <see cref="Fact.Metadata"/> is doubles.
-    /// The collector encodes with <see cref="HolderSourceCode"/>, the advice decodes with
-    /// <see cref="HolderSourceName"/>; the fact's <see cref="Fact.ObjectName"/> carries the text form too.
-    /// Order is arbitrary and persisted only in metadata (never in a key or a story path), so it may grow.
+    /// The <c>pg_xmin_horizon.source</c> vocabulary as numbers, because <see cref="Fact.Metadata"/> is doubles. The
+    /// collector encodes with <see cref="HolderSourceCode"/> and the advice decodes with <see cref="HolderSourceName"/>.
+    /// Order is persisted only in metadata, never in a key or story path, so it may grow.
     /// </summary>
     private static readonly string[] s_holderSources =
     [
@@ -241,11 +234,10 @@ public static partial class PgTargetAdvice
 
     /// <summary>The engine defaults of the three fixed bases a trigger line starts from
     /// (<c>autovacuum_vacuum_threshold</c>, <c>autovacuum_analyze_threshold</c>, <c>autovacuum_vacuum_insert_threshold</c>).
-    /// The store keeps only each table's effective line (base + scale × rows, reloptions honoured), not the two
-    /// settings, so the scale factor is worked out from the line less the base (#12135). The base is the server's own
-    /// setting from the config snapshot when the fact carries it (#12154), these defaults when it does not. A table
-    /// that overrides the base with a reloption cannot be seen in the stored line and reads a little off, and the text
-    /// names the base it used.</summary>
+    /// The store keeps only each table's effective line (base + scale × rows, reloptions honoured), so the scale factor
+    /// is the line less the base (#12135). The base is the config snapshot's value when the fact carries it (#12154),
+    /// else these defaults. A reloption override of the base is invisible in the stored line and reads a little off, and
+    /// the text names the base it used.</summary>
     private const double DefaultVacuumBase = 50, DefaultAnalyzeBase = 50, DefaultInsertBase = 1000;
 
     /// <summary>A fixed base above this share of the line means the line is mostly the base, not the scale
