@@ -23,10 +23,8 @@ namespace Darling.Tests;
 /// file is the comparison that was missing: the registry against the XAML that renders the panels, and the
 /// registry against the load path that fills them (#3062).
 ///
-/// <para><b>Three artifacts describe one fact, and only one pairing was pinned.</b>
-/// <c>ViewerPostgresTabsTests</c> holds the registry to the catalog and to the XAML's tab STRIP — indices,
-/// headers, order — but never to the panels inside a tab. <c>PgPanelTabOwnershipTests</c> holds the load path
-/// to the XAML. Nothing consulted the registry about a panel, so when the load path and the XAML disagreed
+/// <para><b>Three artifacts describe one fact: the registry, the XAML and the load path.</b> Nothing consulted
+/// the registry about a panel, so when the load path and the XAML disagreed
 /// there was no third opinion to say which of them was wrong, and three placement defects landed:
 /// #3048 (the deadlock pair declared inside <c>PgVacuumTab</c> while the registry's Activity entry named
 /// <c>pg_deadlocks</c>) and both of #3050's pairs (<c>pg_wait_sampling</c> registered on Waits and
@@ -40,13 +38,9 @@ namespace Darling.Tests;
 /// path, a doc comment in another file, subject matter, a spacer-row convention, a XAML comment — which
 /// reached the right answer the long way while the authoritative source sat unread.</para>
 ///
-/// <para><b>The class nothing else can see, measured rather than argued.</b>
-/// <c>PgPanelTabOwnershipTests</c> reds on all three of those historical defects, because in each of them
-/// the two implementations disagreed with EACH OTHER. Move the deadlock pair onto Vacuum in the XAML AND
-/// move the <c>LoadPgDeadlocksAsync</c> call into the Vacuum load path, and it goes green: the two agree,
-/// and they are both wrong. That mutation reds only the two rules here, naming <c>pg_deadlocks</c>, the tab
-/// the registry gives it and the tab it moved to. A panel can be consistently in the wrong place, and
-/// consistency is exactly what the other pin measures.</para>
+/// <para><b>Agreement is not correctness.</b> Move the deadlock pair onto Vacuum in the XAML AND move the
+/// <c>LoadPgDeadlocksAsync</c> call into the Vacuum load path: the two agree, and they are both wrong. The two
+/// rules here name <c>pg_deadlocks</c>, the tab the registry gives it and the tab it moved to.</para>
 ///
 /// <para><b>Collector to panel, and why not by name.</b> Each panel block is loaded by a
 /// <c>LoadPg…Async</c> method that names its own collector — <c>PgCollectorIsGatedOff("pg_deadlocks")</c> to
@@ -64,8 +58,8 @@ namespace Darling.Tests;
 /// only through <c>PanelNote</c>. Reading just the gate call would have covered 21 and skipped six SILENTLY,
 /// which is worse than it sounds: the skipped six include the entire Vacuum causal chain and both halves of
 /// Replication. <c>PanelNote</c> is not a fallback but the better link of the two — every panel has one by
-/// construction (<c>ViewerPostgresTabsTests.EveryPostgresPanel_ExplainsItsOwnEmptyState</c> already refuses
-/// a panel without one), and its first argument is keyed on the same collector name the capability sentence
+/// construction,
+/// and its first argument is keyed on the same collector name the capability sentence
 /// takes. Together they resolve 27 of 27, so
 /// <see cref="EveryRegistryCollector_ResolvesToAPanel_OrIsNamedAsUnresolved"/> asserts the unresolved set is
 /// EMPTY rather than carrying an exemption list — and it names whatever it could not resolve instead of
@@ -101,7 +95,7 @@ public sealed class PgRegistryPanelPlacementTests
     private static readonly Regex CollectorNamingCall = new(
         @"\b(?:PgCollectorIsGatedOff|PanelNote|PanelNoteParts)\(", RegexOptions.Compiled);
 
-    /// <summary>A control this method assigns. Same shape as <c>PgPanelTabOwnershipTests</c>' detector.</summary>
+    /// <summary>A control this method assigns.</summary>
     private static readonly Regex ControlAssignment = new(
         @"\b(?<name>Pg[A-Za-z]+(?:Grid|Note|Expander))\s*(?:\.\w+)?\s*=(?!=)|\bShowNote\((?<name>Pg[A-Za-z]+Note)\b", RegexOptions.Compiled);
 
@@ -169,10 +163,6 @@ public sealed class PgRegistryPanelPlacementTests
     /// on. Both of #3050's pairs in one assertion — <c>pg_wait_sampling</c> and <c>pg_predicate_stats</c>
     /// rendered on Waits and Storage exactly as registered, and were populated only once Activity had been
     /// visited.
-    ///
-    /// <para>Distinct from <c>PgPanelTabOwnershipTests</c>, which compares the load path against the XAML.
-    /// That pin can only report that two artifacts disagree; this one reports which of them left the
-    /// declared intent, which is the question a fix has to answer.</para>
     /// </summary>
     [Fact]
     public void EveryRegistryCollector_IsFilledByTheLoadPathOfTheTabTheRegistryPlacesItOn()

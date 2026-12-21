@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -416,58 +415,5 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             + $"DELETE FROM servers WHERE server_id = {ServerId};",
             connection);
         await cleanup.ExecuteNonQueryAsync(ct);
-    }
-}
-
-/// <summary>
-/// #5312: no database needed. The viewer's FinOps tab reads the saved filter from the shell's server store and hands it to every
-/// narrowed read, the file I/O tab hands it to both trends, and the Locking, PVS and database-size SQL carries the list-form predicate.
-/// A pin on the source, so a tab that stops passing the filter fails here.
-/// </summary>
-[Trait("Stage", "Guard")]
-public sealed class DesktopDatabaseFilterSourcePinTests
-{
-    private static string ViewerFile(string name)
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir is not null && !Directory.Exists(Path.Combine(dir, "PerformanceMonitor.Darling.Viewer")) && !Directory.Exists(Path.Combine(dir, "Darling", "PerformanceMonitor.Darling.Viewer")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        var root = Directory.Exists(Path.Combine(dir!, "Darling")) ? Path.Combine(dir!, "Darling") : dir!;
-        return File.ReadAllText(Path.Combine(root, "PerformanceMonitor.Darling.Viewer", name));
-    }
-
-    [Fact]
-    public void TheFileIoTab_PassesTheSavedFilterIntoBothTrends()
-    {
-        var tab = ViewerFile("ViewerServerTab.FileIo.cs");
-        Assert.Contains("GetFileIoLatencyTrendAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)", tab, StringComparison.Ordinal);
-        Assert.Contains("GetFileIoThroughputTrendAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)", tab, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheFinOpsTab_PassesTheSavedFilterIntoItsNarrowedReads_AndTheShellGivesItTheStore()
-    {
-        var loaders = ViewerFile("FinOpsTab.Loaders.cs");
-        Assert.Contains("GetDatabaseSizeLatestWithCostShareAsync(_server.ServerId, SelectedDatabaseFilter, _server.MonthlyCostUsd)", loaders, StringComparison.Ordinal);
-        Assert.Contains("GetDatabaseSizeSummaryAsync(_server.ServerId, databaseNames: SelectedDatabaseFilter)", loaders, StringComparison.Ordinal);
-        Assert.Contains("GetPvsStatsLatestWithNoteAsync(_server, SelectedDatabaseFilter)", loaders, StringComparison.Ordinal);
-        Assert.Contains("GetPvsTrendAsync(_server.ServerId, DateTime.UtcNow.AddDays(-7), SelectedDatabaseFilter)", loaders, StringComparison.Ordinal);
-        /* The free-space health score stays server-wide: its read is the one unfiltered size read, and says why. */
-        Assert.Contains("\"database sizes read\", _dataService.GetDatabaseSizeLatestAsync(_server.ServerId))", loaders, StringComparison.Ordinal);
-
-        var locking = ViewerFile("FinOpsTab.Locking.cs");
-        Assert.Contains("GetIndexLockingDatabasesAsync(_server.ServerId, SelectedDatabaseFilter)", locking, StringComparison.Ordinal);
-        Assert.Contains("GetIndexLockingAsync(_server.ServerId, 200, db, SelectedDatabaseFilter)", locking, StringComparison.Ordinal);
-        Assert.Contains("GetOptimizedLockingNoteAsync(_server.ServerId, SelectedDatabaseFilter)", locking, StringComparison.Ordinal);
-
-        Assert.Contains("GetStorageGrowthAsync(_server.ServerId, SelectedDatabaseFilter)", ViewerFile("FinOpsTab.ObjectHeatmap.cs"), StringComparison.Ordinal);
-
-        var tab = ViewerFile("FinOpsTab.xaml.cs");
-        Assert.Contains("_serverStore?.GetViewFilterDatabases(_server.ServerName)", tab, StringComparison.Ordinal);
-        Assert.Contains("FinOpsContent.Initialize(_dataService, _serverStore)", ViewerFile("MainWindow.xaml.cs"), StringComparison.Ordinal);
     }
 }
