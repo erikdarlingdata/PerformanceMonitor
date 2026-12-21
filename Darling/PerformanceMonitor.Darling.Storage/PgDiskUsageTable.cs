@@ -9,9 +9,8 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V373 (#12096, #12097): <c>collect.pg_disk_usage</c>, one row per PostgreSQL server per five-minute snapshot with the WAL archiver's
-/// counters and backlog and the size of what PostgreSQL keeps on disk (<c>pg_wal</c>, temp files, the log directory, tablespaces). A new
-/// empty table, so an older build never reads it. The CREATE text is what <c>PgSchemaGenerator</c> emits, which
+/// V373 (#12096, #12097): <c>collect.pg_disk_usage</c>, one row per PostgreSQL server per five-minute snapshot. The CREATE
+/// text is what <c>PgSchemaGenerator</c> emits, which
 /// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
 /// </summary>
 public static class PgDiskUsageTable

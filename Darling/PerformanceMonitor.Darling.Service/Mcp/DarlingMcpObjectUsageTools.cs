@@ -22,11 +22,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_object_usage</c> over Darling's store (#8784): which tables, views, procedures and functions in one database were
-/// used over a long window, for a decommissioning decision. Same name and reply shape as Lite's
-/// (<see cref="ObjectUsageReport"/> builds both). Darling adds the object list (so a procedure that never ran is listed) and
-/// reads the ReadOnlyIntent partner (<c>X:RO</c>) beside it, because index usage counters are per instance. Query Store is
-/// one per database, so module executions are not summed across the two.
+/// <c>get_object_usage</c> over Darling's store (#8784), the same name and reply shape as Lite's (<see cref="ObjectUsageReport"/>
+/// builds both). Darling also lists the objects and reads the ReadOnlyIntent partner (<c>X:RO</c>), because index usage counters
+/// are per instance. Query Store is per database, so module executions are not summed across the two.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpObjectUsageTools

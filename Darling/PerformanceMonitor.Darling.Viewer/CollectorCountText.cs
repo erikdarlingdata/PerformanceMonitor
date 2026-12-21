@@ -12,8 +12,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// The status bar's collector count line. The count behind "need setup" is NO_PERMISSIONS plus EXTENSION_MISSING (#6932):
-/// one band is fixed by a grant and the other by installing an extension. "No permission" named only the first and sent a
-/// person looking for a GRANT that would not help an extension (#7384). The Collection Health tab badge keeps "no
+/// one band is fixed by a grant and the other by installing an extension (#7384). The Collection Health tab badge says "no
 /// permission" because it counts only refused runs.
 /// </summary>
 internal static class CollectorCountText

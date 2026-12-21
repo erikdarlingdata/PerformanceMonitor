@@ -12,9 +12,9 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The viewer side of <see cref="CallerPlanXml"/>: the open, drop and paste paths call it on text a person
-/// supplied, before anything loads. It shows the reason and tells the caller to stop. Plans the collectors
-/// stored reach the viewer through <c>LoadPlan</c> and never come here.
+/// The viewer side of <see cref="CallerPlanXml"/>: the open, drop and paste paths call it on text a person supplied, before
+/// anything loads. It shows the reason and tells the caller to stop. Plans the collectors stored reach the viewer through
+/// <c>LoadPlan</c> and never come here.
 /// </summary>
 internal static class CallerPlanXmlPrompt
 {

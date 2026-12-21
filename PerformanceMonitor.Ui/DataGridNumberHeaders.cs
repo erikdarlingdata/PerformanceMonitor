@@ -15,11 +15,10 @@ namespace PerformanceMonitor.Ui;
 /// <summary>
 /// #8223: puts a number column's header on the same edge as its values. A column whose cells are right-aligned (its element
 /// style sets <c>TextAlignment</c> or <c>HorizontalAlignment</c> to Right, as the themes' <c>NumericCell</c> does) otherwise gets
-/// a left-aligned header a column's width from its figures. Called once by a tab after its markup loads, for every grid under it.
-/// A column with its own header style, or whose cells are not right-aligned, is left alone. A template column has no element
-/// style to read, so it says it is a number column with <see cref="IsNumberColumnProperty"/>. The header style is based on the
-/// one the grid's text headers use (its <c>ColumnHeaderStyle</c>, or the theme's), changes only the alignment, and is rebuilt
-/// after a live theme switch.
+/// a left-aligned header. Called once by a tab after its markup loads, for every grid under it. A column with its own header
+/// style, or whose cells are not right-aligned, is left alone. A template column has no element style to read, so it sets
+/// <see cref="IsNumberColumnProperty"/>. The header style is based on the grid's text header style, changes only the alignment,
+/// and is rebuilt after a live theme switch.
 /// </summary>
 public static class DataGridNumberHeaders
 {

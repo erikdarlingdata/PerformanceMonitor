@@ -152,9 +152,9 @@ public partial class AlertDetailWindow : Window
     }
 
     /// <summary>
-    /// #7554: the link's action, held back until the dialog is gone. Run right after <c>Close()</c> inside the click handler,
-    /// it selected the server tab and then lost the selection to the Alert History grid regaining keyboard focus. The caller
-    /// runs it once <c>ShowDialog</c> has returned.
+    /// #7554: the link's action, held back until the dialog is gone. Run right after <c>Close()</c> in the click handler, it
+    /// selected the server tab and then lost the selection to the Alert History grid regaining focus. The caller runs it once
+    /// <c>ShowDialog</c> has returned.
     /// </summary>
     internal Action? DeferredOpen { get; private set; }
 

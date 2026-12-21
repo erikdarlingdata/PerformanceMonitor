@@ -19,9 +19,8 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The queries family (#12054, #12050): its own facts, then the JIT share, then the slower-database read. Both later reads hit
-    /// the same heavy tables as the family's own, so they run under the family deadline an on-demand pass gives
-    /// (<see cref="RunUnderTheFamilyDeadlineAsync"/>): a cut pass leaves them out with the family and removes their facts.
+    /// The queries family (#12054, #12050): its own facts, then the JIT share, then the slower-database read. Both later reads hit the same
+    /// heavy tables, so they run under the family deadline an on-demand pass gives (<see cref="RunUnderTheFamilyDeadlineAsync"/>).
     /// </summary>
     private async Task ReadQueriesFamilyWithJitShareAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -32,12 +31,10 @@ public sealed partial class PgTargetFactCollector
 
     /// <summary>
     /// #12054: <c>PG_JIT_SHARE</c>. Reads the window's top statements through <see cref="DarlingPgStatementReader"/>, the read
-    /// <c>get_pg_top_queries</c> serves, so the JIT time is the one the tool shows (cumulative counters differenced over the
-    /// window, NULL where the target reports none). The service's own statements are left out.
-    /// <see cref="JitShareFinding.Decide"/> picks the statements whose JIT time is a large share of their execution time, and the
-    /// fact carries the worst one's share as its value and its queryid as its object. The share is set against the execution time
-    /// of the intervals the JIT time was differenced over (<c>JitMeasuredExecTimeMs</c>), so a window straddling V369 is not
-    /// diluted by intervals that reported no JIT. A window with no JIT figure (below PostgreSQL 15, or rows stored before V369)
+    /// <c>get_pg_top_queries</c> serves, so the JIT time is the one the tool shows. The service's own statements are left out.
+    /// <see cref="JitShareFinding.Decide"/> picks the statements whose JIT time is a large share of their execution time. The share is set
+    /// against the execution time of the intervals the JIT time was differenced over (<c>JitMeasuredExecTimeMs</c>), so a window straddling
+    /// V369 is not diluted by intervals that reported no JIT. A window with no JIT figure (below PostgreSQL 15, or rows stored before V369)
     /// emits nothing.
     /// </summary>
     private async Task ReadJitShareFactAsync(AnalysisContext context, List<Fact> facts)

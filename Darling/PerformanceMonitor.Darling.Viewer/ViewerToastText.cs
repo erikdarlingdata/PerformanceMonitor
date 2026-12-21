@@ -3,9 +3,8 @@ using System;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #8115: a tray toast body names its server once. The alert engine writes every resolution message with the server in front
-/// ("SERVER-A: Client timeouts ... are back below threshold"), because that text is also the email and chat body, and a firing
-/// alert's short message carries no name. The toast adds the name only when the body does not already open with it.
+/// #8115: a tray toast body names its server once. The alert engine writes every resolution message with the server in front,
+/// because that text is also the email and chat body. The toast adds the name only when the body does not already open with it.
 /// </summary>
 public static class ViewerToastText
 {

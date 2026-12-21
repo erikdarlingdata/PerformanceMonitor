@@ -49,12 +49,11 @@ internal sealed class CredentialManagerPseudonymKeyVault : IPseudonymKeyVault
 
 /// <summary>
 /// Lite's pseudonym key (#6066): 32 random bytes in Windows Credential Manager under
-/// <c>PerformanceMonitorLite_PseudonymKey</c>, made when no entry exists. An entry it cannot read or parse is never
-/// replaced, because that would change every pseudonym an agent has seen. Then it answers null, the masker numbers per
-/// answer (<c>login#1</c>), and the reason is logged once without the key. Settings export and import never carry the
-/// entry. It is asked again at most every <see cref="RetryAfterMilliseconds"/> after a failure. It is not
-/// <c>store_identity</c> (a collection reset replaces it) and not <c>InstallIdStore</c>'s rebuild-on-mismatch (that
-/// would rotate the key).
+/// <c>PerformanceMonitorLite_PseudonymKey</c>, made when no entry exists. An entry it cannot read or parse is never replaced,
+/// because that would change every pseudonym an agent has seen. It then answers null, the masker numbers per answer
+/// (<c>login#1</c>), and the reason is logged once without the key. Settings export and import never carry the entry. A failed
+/// read is retried after <see cref="RetryAfterMilliseconds"/>. It is not <c>store_identity</c> (a collection reset replaces it)
+/// and not <c>InstallIdStore</c>'s rebuild-on-mismatch (that would rotate the key).
 /// </summary>
 internal sealed class LitePseudonymKeySource : IPseudonymKeySource
 {

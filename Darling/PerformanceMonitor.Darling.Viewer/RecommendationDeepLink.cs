@@ -33,9 +33,8 @@ public enum RecommendationLinkTarget
 public static class RecommendationDeepLink
 {
     /// <summary>
-    /// The target for a finding on a server of the given engine. SQL Server is always Active Queries. PostgreSQL goes to Activity
-    /// (Blocking for blocking and deadlock findings, Query Shapes otherwise), except findings about SQL Server only features
-    /// (Agent jobs, trace flags, plan cache, memory grants), which get no link.
+    /// The target for a finding on a server of the given engine. SQL Server is always Active Queries. PostgreSQL goes to Activity,
+    /// except findings about SQL Server only features, which get no link.
     /// </summary>
     public static RecommendationLinkTarget Resolve(bool isPostgres, string? rootFactKey)
     {

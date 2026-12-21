@@ -24,9 +24,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #12101: <c>get_pg_subscriptions</c>, the state of each logical replication subscription on a PostgreSQL target, the subscriber half of what
-/// <c>get_pg_replication_slots</c> and <c>get_pg_replication_stats</c> show from the publisher. A STORED read of the <c>pg_subscription_stats</c> collector
-/// through <see cref="DarlingPgSubscriptionReader"/>. A server with no subscriptions answers <c>empty</c>.
+/// #12101: <c>get_pg_subscriptions</c>, the subscriber half of what <c>get_pg_replication_slots</c> and <c>get_pg_replication_stats</c>
+/// show from the publisher, through <see cref="DarlingPgSubscriptionReader"/>. No subscriptions answers <c>empty</c>.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgSubscriptionTools

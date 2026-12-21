@@ -14,8 +14,8 @@ namespace PerformanceMonitor.Common;
 /// <summary>
 /// #6143: the ONE rule for whether a PostgreSQL session has the search_path this product sends at sign-in
 /// (<c>-c search_path=pg_catalog,pg_temp</c>), asked by both the monitoring connections and the kill connection. Only the
-/// whitespace PostgreSQL itself skips between schema names (<see cref="IsPgListSpace"/>) is ignored: other Unicode spaces
-/// are part of a schema name to PostgreSQL, so they are not accepted.
+/// whitespace PostgreSQL skips between schema names (<see cref="IsPgListSpace"/>) is ignored. Other Unicode spaces are part of
+/// a schema name to PostgreSQL.
 /// </summary>
 public static class PostgresSearchPathPin
 {

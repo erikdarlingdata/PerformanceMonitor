@@ -19,9 +19,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 public sealed partial class ViewerPasswordSealer
 {
     /// <summary>
-    /// Seals the SMTP password for the settings it is stored with. The four values must be exactly the ones written to
-    /// the notification row. Throws <see cref="ViewerPasswordRefusedException"/> when the password or a bound field is
-    /// not valid text; the sentence never carries a value.
+    /// Seals the SMTP password for the settings it is stored with. The four values must be exactly the ones written to the
+    /// notification row. Throws <see cref="ViewerPasswordRefusedException"/> when the password or a bound field is not valid text.
     /// </summary>
     public string SealSmtp(string plaintext, string? host, int port, bool useSsl, string? username)
     {
@@ -90,10 +89,9 @@ public static class ViewerSmtpSeal
     }
 
     /// <summary>
-    /// What to do with the SMTP password on a save. <paramref name="stored"/> is the row the window loaded;
-    /// <paramref name="storedPlain"/> is the password the box was pre-filled with (only for a value this machine could read),
-    /// or null. A typed password is sealed; a blank one keeps the stored value, unless the host, port, SSL flag or user
-    /// name changed, which needs the password again.
+    /// What to do with the SMTP password on a save. <paramref name="stored"/> is the row the window loaded and
+    /// <paramref name="storedPlain"/> the password the box was pre-filled with (only for a value this machine could read), or null.
+    /// A typed password is sealed. A blank one keeps the stored value, unless the host, port, SSL flag or user name changed.
     /// </summary>
     public static ViewerSmtpPasswordAction Decide(
         NotificationRow stored, string? storedPlain, NotificationRow edited, string? typed)

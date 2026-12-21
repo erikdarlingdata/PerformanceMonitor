@@ -13,70 +13,36 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Baselines for a PostgreSQL-target pass (#3542): <see cref="PgBaselineProvider"/> with FOUR things swapped —
-/// which SQL computes a metric's hour×day-of-week buckets, where the target's clock is read from (#3691,
-/// <c>PgTargetBaselineProvider.Clock.cs</c>), which SQL computes a metric's buckets for the MEMBERS of a
-/// population the caller passes keys for — one read for the whole set since #3901 (#3691 lane 33,
-/// <c>PgTargetBaselineProvider.Statements.cs</c>) — and, since #4298, whether an arm belongs in the daily cache
-/// tier: EVERY arm here does, because every one reads a raw PostgreSQL-target hypertable at full grain over the
-/// 30-day window, so an hourly recompute bought nothing a once-a-day one does not (measured up to 2.45 s and
-/// 262 MB of temp, <c>pg_statement_mean_ms</c> keyed).
-/// Everything else is inherited by construction rather than copied:
-/// the bucket cache, the naive-UTC parameter binding, the eight-column robust reader, the timeout
-/// classification (<see cref="PgBaselineProvider.IsCommandTimeout"/> — one definition,
-/// <c>BaselineTimeoutIsNamedTests</c>) and the degrade-to-<c>BaselineBucket.Empty</c> posture. The base
-/// class's <see cref="PgBaselineProvider.ResolveBaselineQuery"/>, <see cref="PgBaselineProvider.ReadServerClockAsync"/>,
-/// <see cref="PgBaselineProvider.ResolveKeyedBaselineQuery"/> and <see cref="PgBaselineProvider.IsDailyCacheArm"/> are
-/// the seams.
+/// Baselines for a PostgreSQL-target pass (#3542): <see cref="PgBaselineProvider"/> with four seams swapped: the SQL that computes a metric's
+/// hour x day-of-week buckets, where the target's clock is read from (#3691, <c>PgTargetBaselineProvider.Clock.cs</c>), the SQL for the
+/// members of a population (one read for the whole set, #3901, <c>PgTargetBaselineProvider.Statements.cs</c>), and the daily cache tier
+/// (#4298): every arm belongs there because each reads a raw PostgreSQL-target hypertable at full grain over the 30-day window.
+/// Everything else is inherited: the bucket cache, the naive-UTC parameter binding, the eight-column robust reader, the timeout
+/// classification (<see cref="PgBaselineProvider.IsCommandTimeout"/>, <c>BaselineTimeoutIsNamedTests</c>) and the degrade to
+/// <c>BaselineBucket.Empty</c>.
 ///
-/// <para><b>The clock the buckets key on (#3749 Q6, then #3691).</b> Since #3749 the base binds six parameters, not
-/// three: <c>$1</c> server_id, <c>$2</c> window start and <c>$3</c> analysis time as before, then <c>$4..$6</c> —
-/// the one offset transition inside the window and the offset minutes before/after it — and the shared
-/// <see cref="PgBaselineProvider.RobustTierScaffold"/> keys hour, day-of-week and the distinct-day date on
-/// <c>BaselineLocalClock.LocalCollectionTimeSql</c> rather than bare <c>collection_time</c>, so every arm below
-/// inherits the target-local key without naming it (the census in <c>LocalClockBucketKeyTests</c> is what forbids
-/// an arm from keying on anything else). PostgreSQL targets resolve their clock from the <c>TimeZone</c> setting in
-/// the latest <c>pg_server_config</c> snapshot at or before the window end; UTC only when no snapshot carries a
-/// server-scoped one. Before #3691 UTC was the RULE for this engine — the base read the clock from
-/// <c>server_properties</c>, a table no PostgreSQL collector writes, so every PostgreSQL bucket was UTC hour-of-week
-/// while the SQL Server side was local; it is now the FALLBACK, and a target that keeps <c>UTC</c> keys exactly as it
-/// did.</para>
+/// <para><b>Clock.</b> The base binds six parameters: <c>$1</c> server_id, <c>$2</c> window start, <c>$3</c> analysis time, then <c>$4..$6</c>
+/// (the one offset transition inside the window and the offset minutes before and after it). <see cref="PgBaselineProvider.RobustTierScaffold"/>
+/// keys hour, day-of-week and date on <c>BaselineLocalClock.LocalCollectionTimeSql</c>, so every arm inherits the target-local key
+/// (<c>LocalClockBucketKeyTests</c> forbids any other key). The clock is the <c>TimeZone</c> setting in the latest <c>pg_server_config</c>
+/// snapshot at or before the window end (#3691), UTC when no snapshot carries a server-scoped one.</para>
 ///
-/// <para>Each metric's SQL is one <c>WITH clean AS (SELECT collection_time, &lt;value&gt; AS v FROM &lt;raw
-/// table&gt; WHERE server_id = $1 AND collection_time &gt;= $2 AND collection_time &lt; $3 …)</c> CTE followed
-/// by <see cref="PgBaselineProvider.RobustTierScaffold"/> — the cheapest possible port shape, and the same
-/// raw-hypertable precedent the SQL Server CPU and I/O metrics already argue for in-code. The PostgreSQL raw
-/// tables carry 30-day retention, which exactly covers the 30-day baseline window (D10): if those tables are
-/// ever enrolled in the 4-day-raw CAGG tiering, PostgreSQL baseline CAGGs become a prerequisite and this
-/// comment is where that dependency is written down.</para>
+/// <para>Each metric's SQL is one <c>WITH clean AS (SELECT collection_time, &lt;value&gt; AS v FROM &lt;raw table&gt; WHERE server_id = $1
+/// AND collection_time &gt;= $2 AND collection_time &lt; $3 ...)</c> CTE followed by <see cref="PgBaselineProvider.RobustTierScaffold"/>.</para>
 ///
-/// <para><b>The retention dependency, stated (D10).</b> Every table the arms read is purged service-side at
-/// <c>CollectorScheduleDefaults.All[table].RetentionDays</c> — the v1 four (<c>pg_database_stats</c>,
-/// <c>pg_session_states</c>, <c>pg_wait_stats</c>, <c>pg_cpu_utilization</c>), the v2 three (<c>pg_io_stats</c>,
-/// lane 11; <c>pg_replication_stats</c>, lane 12; <c>pg_write_stats</c>, lane 15) and <c>pg_wait_sampling</c>
-/// (lane 24) — and NONE is in
-/// <c>TimescaleSupport.RawTierCoverage</c>, the 4-day raw tier that #1757 found under the SQL Server baselines —
-/// <c>PgTargetAnomalyTests</c> pins both halves. So the supply is exactly the window: a 30-day question over 30
-/// days of rows, with the purge grain eating the oldest sliver. Retention is user-editable per collector, and
-/// <c>DarlingRetentionHorizons.BaselineServingRawCollectors</c> floors the purge horizon at the baseline window
-/// for every one of these exactly as it does for the SQL Server raw-reading arms (<c>cpu_utilization</c>,
-/// <c>file_io_stats</c>) — the v1 four since #3711, lane 12's table with its lane, lanes 11 and 15's with the
-/// #3691 between-waves batch; <c>BaselineSupplyTests</c> derives the floored set from the arms' own query text,
-/// so an arm added here without a floor fails there. If these tables are ever tiered to 4-day raw, PostgreSQL
-/// baseline CAGGs become a prerequisite and this comment is where that is written down.</para>
+/// <para><b>Retention dependency (D10).</b> Every table the arms read is purged at <c>CollectorScheduleDefaults.All[table].RetentionDays</c> and
+/// none is in <c>TimescaleSupport.RawTierCoverage</c>, the 4-day raw tier (#1757). <c>PgTargetAnomalyTests</c> pins both halves. The 30-day
+/// retention exactly covers the 30-day baseline window, so if these tables are ever tiered to 4-day raw, PostgreSQL baseline CAGGs become a
+/// prerequisite. Retention is user-editable, and <c>DarlingRetentionHorizons.BaselineServingRawCollectors</c> floors the purge horizon at the
+/// baseline window for every one of them. <c>BaselineSupplyTests</c> derives the floored set from the arms' own query text, so an arm added
+/// here without a floor fails there.</para>
 ///
-/// <para><b>What each metric is, in one line</b> (the arms below carry the rest): <c>pg_tps</c> — transactions
-/// per second per collection, the reset-aware per-database difference the <c>PG_TPS</c> fact takes, summed and
-/// rated over the collection's own gap; <c>pg_session_count</c> — the denormalised <c>total_sessions</c> of
-/// each capture; <c>pg_deadlock_rate</c> — deadlocks per HOUR per collection off the same difference;
-/// <c>pg_wait_ms_per_sec</c> — the Aurora all-types wait rate under the three-state interval, CPU excluded;
-/// <c>pg_cpu</c> — percent of the configured capacity ceiling (Aurora only); <c>pg_sampled_wait_ms_per_sec</c>
-/// (lane 24, #3691) — stock PostgreSQL's SAMPLED wait rate over the time the sampler was watching
-/// (<c>sampled_ms</c>, V133). v1 gave the sampled estimate NO baseline because a per-backend-sample count
-/// quantised at <c>profile_period</c> has a different noise distribution from a measured microsecond sum, and a
-/// bucket that mixed the two (or a threshold tuned on one applied to the other) would be the unit error
-/// adversarial item A names; the arm that arrived is its own metric name, never <c>pg_wait_ms_per_sec</c>, and
-/// <c>pg_wait_sampling</c> joined the floored set with it.</para>
+/// <para><b>Metrics.</b> <c>pg_tps</c>: transactions per second per collection, the reset-aware per-database difference the <c>PG_TPS</c> fact
+/// takes. <c>pg_session_count</c>: the denormalised <c>total_sessions</c> of each capture. <c>pg_deadlock_rate</c>: deadlocks per hour per
+/// collection. <c>pg_wait_ms_per_sec</c>: the Aurora all-types wait rate, CPU excluded. <c>pg_cpu</c>: percent of the configured capacity
+/// ceiling (Aurora only). <c>pg_sampled_wait_ms_per_sec</c> (#3691): stock PostgreSQL's sampled wait rate over <c>sampled_ms</c> (V133). It is
+/// its own metric name, never <c>pg_wait_ms_per_sec</c>, because a per-backend-sample count has a different noise distribution from a measured
+/// microsecond sum and mixing them in one bucket is a unit error.</para>
 /// </summary>
 public sealed partial class PgTargetBaselineProvider : PgBaselineProvider
 {
@@ -122,18 +88,12 @@ per_collection AS (
 ),";
 
     /// <summary>
-    /// The PostgreSQL-target metric → SQL map. Internal so Darling.Tests can pin every query's table and shape
-    /// ungated, as <c>PgBaselineProvider.GetBaselineQuery</c> is pinned. One arm per metric name, each a CTE chain
-    /// ending in <c>clean(collection_time, v)</c> followed by the ONE <see cref="PgBaselineProvider.RobustTierScaffold"/>,
-    /// so every PostgreSQL bucket carries the eight robust columns and the sentinel tiers. Window bounds are
-    /// <c>&gt;= $2 AND &lt; $3</c>, the SQL Server arms' half-open shape, and every bound is a parameter — the base
-    /// class binds <c>analysisTime.AddDays(-BaselineWindowDays)</c> and <c>analysisTime</c> naive-UTC, never a bare
-    /// <c>now()</c>, so an anchored pass (#2506) baselines the 30 days before ITS window — and, since #3749, the
-    /// three clock parameters <c>$4..$6</c> the scaffold's key consumes (class summary), which an arm never names.
-    /// An arm's own text references only <c>$1..$3</c>; neither PostgreSQL nor Npgsql objects to the three it does
-    /// not use (measured in #3749), and the scaffold appended to it is where they are read. An arm HERE never names
-    /// <c>$7</c> — that is the member key the keyed map's arms take (<see cref="GetPgTargetKeyedBaselineQuery"/>), and
-    /// the base binds it only on a keyed compute.
+    /// The PostgreSQL-target metric to SQL map. Internal so Darling.Tests can pin every query's table and shape ungated. One arm per metric,
+    /// each a CTE chain ending in <c>clean(collection_time, v)</c> followed by the one <see cref="PgBaselineProvider.RobustTierScaffold"/>.
+    /// Window bounds are <c>&gt;= $2 AND &lt; $3</c>, and every bound is a parameter (never a bare <c>now()</c>) so an anchored pass (#2506)
+    /// baselines the 30 days before its window. An arm references only <c>$1..$3</c>: neither PostgreSQL nor Npgsql objects to the unused
+    /// clock parameters <c>$4..$6</c> the scaffold reads (#3749). An arm here never names <c>$7</c>, the member key of
+    /// <see cref="GetPgTargetKeyedBaselineQuery"/>.
     /// </summary>
     internal static string? GetPgTargetBaselineQuery(string metricName) => metricName switch
     {
@@ -266,21 +226,12 @@ WITH clean AS (
     private static partial string? AutovacuumWorkersShareBaselineQuery();
 
     /// <summary>
-    /// The KEYED metric → SQL map (#3691 lane 33): the arms <see cref="PgBaselineProvider.GetBaselinesAsync"/> (and the
-    /// five-argument <see cref="PgBaselineProvider.GetBaselineAsync(int, string, string?, DateTime, CancellationToken)"/>,
-    /// a set of one) resolves through <see cref="PgBaselineProvider.ResolveKeyedBaselineQuery"/>, one per metric that
-    /// has a per-member shape. Internal so Darling.Tests can pin every keyed query's table and shape ungated, as the
-    /// unkeyed map is pinned. Each arm is the unkeyed contract plus the member set: its keys are <c>$7</c>, a
-    /// <c>text[]</c> whose keys it casts to the column's type (<c>($7::BIGINT[])[slot]</c>, one slot per member), its
-    /// table is read ONCE for all of them, and it ends in <see cref="PgBaselineProvider.PerMemberScaffold"/> (#3901) —
-    /// so a keyed arm references exactly
-    /// <c>$1..$7</c> where an unkeyed one references exactly <c>$1..$6</c>, and the two-armed census in
-    /// <c>LocalClockBucketKeyTests</c> holds both. Today the family is statements, keyed by <c>queryid</c> (<c>PgTargetBaselineProvider.Statements.cs</c>):
-    /// <c>pg_statement_share</c>, the statement's share of the collection's total execution time (no unkeyed arm — the
-    /// server's share of itself is 1.0), and <c>pg_statement_mean_ms</c>, the statement's per-call mean beside lane
-    /// 27's server-wide unkeyed arm of the same name, so lane 27's detector can switch to the statement's own series
-    /// without a new name. A metric with no keyed shape answers null — "no baseline", as the base does for every
-    /// metric — never the unkeyed arm under a member's key.
+    /// The keyed metric to SQL map (#3691): the arms <see cref="PgBaselineProvider.GetBaselinesAsync"/> resolves through
+    /// <see cref="PgBaselineProvider.ResolveKeyedBaselineQuery"/>. Each arm is the unkeyed contract plus the member set: its keys are
+    /// <c>$7</c>, a <c>text[]</c> it casts to the column's type (<c>($7::BIGINT[])[slot]</c>), its table is read once for all members, and it
+    /// ends in <see cref="PgBaselineProvider.PerMemberScaffold"/> (#3901). A keyed arm references exactly <c>$1..$7</c> and an unkeyed one
+    /// <c>$1..$6</c>, which the two-armed census in <c>LocalClockBucketKeyTests</c> holds. The family is statements, keyed by <c>queryid</c>
+    /// (<c>PgTargetBaselineProvider.Statements.cs</c>). A metric with no keyed shape answers null, never the unkeyed arm under a member's key.
     /// </summary>
     internal static string? GetPgTargetKeyedBaselineQuery(string metricName) => metricName switch
     {
@@ -297,10 +248,7 @@ WITH clean AS (
 
     protected override string? ResolveKeyedBaselineQuery(string metricName) => GetPgTargetKeyedBaselineQuery(metricName);
 
-    /// <summary>The fourth seam (#4298): every arm declared above — keyed or not — reads a raw PostgreSQL-target
-    /// hypertable at full grain over the 30-day window (the class doc's retention-dependency paragraph), so unlike
-    /// the base class (where only Cpu and IoLatency earn the day-grain key) EVERY metric name here does, without
-    /// needing to name them: an arm added to either switch above is a daily-cache arm from its first commit, not
-    /// an opt-in a later lane has to remember.</summary>
+    /// <summary>The fourth seam (#4298): every arm reads a raw PostgreSQL-target hypertable at full grain over the 30-day window, so every
+    /// metric name is a daily-cache arm without being named, unlike the base class where only Cpu and IoLatency are.</summary>
     protected override bool IsDailyCacheArm(string metricName) => true;
 }

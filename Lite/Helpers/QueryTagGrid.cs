@@ -21,8 +21,7 @@ public sealed record QueryTagAssignTarget(QueryTagKeyKind Kind, string? Hash, st
 
 /// <summary>
 /// #5993 part B: the pure side of the Queries grids' tag column, tag filter and "Assign query tag..." menu item.
-/// The grids read through the #5992 readers (<see cref="QueryTagReadScope"/>), which apply the filter before the top-N cut and name each row's tag,
-/// so nothing here resolves a rule.
+/// The grids read through the #5992 readers (<see cref="QueryTagReadScope"/>), which apply the filter before the top-N cut.
 /// </summary>
 public static class QueryTagGrid
 {

@@ -18,15 +18,12 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// The not-collected answer for a PostgreSQL collector gated on <c>IsAurora || IsAwsRds</c> when a stock PostgreSQL server reads it
-/// (#12056, #12289). The store holds the kind (<c>aurora-postgres</c>) but not <c>IsAwsRds</c>, which comes from the endpoint host at
-/// connect and is never stored (V225 is SQL Server only). What it does hold is whether the collector ever ran: the worker dispatches
-/// it on an RDS endpoint only, so a <c>postgres</c> target with no run on record was shut out by the gate. Answered as not collected,
-/// naming the engine, never as an empty read.
+/// (#12056, #12289). <c>IsAwsRds</c> comes from the endpoint host at connect and is never stored, so the store cannot tell the kind.
+/// It does hold whether the collector ever ran: a <c>postgres</c> target with no run on record was shut out by the gate.
 ///
-/// <para>The look is anchored to the read's window end (as_of, or now), never the clock, and bounded to
-/// <see cref="DarlingWorker.WatermarkFloorLookback"/> on the server's own rows, a keyed probe on <c>idx_collection_log_watermark</c>
-/// with chunk exclusion. A target whose collector last ran longer ago answers as not collected too, and the text says "in the last
-/// two days", never "never".</para>
+/// <para>The look is anchored to the read's window end and bounded to <see cref="DarlingWorker.WatermarkFloorLookback"/>, a keyed probe
+/// on <c>idx_collection_log_watermark</c>. A target whose collector last ran longer ago answers the same, and the text says
+/// "in the last two days", never "never".</para>
 /// </summary>
 internal static class DarlingPgRdsOnlyStatus
 {
@@ -45,10 +42,9 @@ internal static class DarlingPgRdsOnlyStatus
     }
 
     /// <summary>
-    /// #12055: the sentence for one collector of a multi-part read (the query detail), or null when it makes no claim. A collector with the RDS-endpoint gate
-    /// (<see cref="CollectorEngineCapability.NeedsAwsRdsEndpoint"/>) on a PostgreSQL target of the stock kind that has no run of it in the two days before
-    /// <paramref name="windowEnd"/> is shut out of a self-hosted server, which the kind axis cannot see. Reads the registry only for a collector that has the gate.
-    /// The text is <see cref="CollectorEngineCapability.RdsEndpointGapMessage"/>, the one the Viewer and collection health print.
+    /// #12055: the sentence for one collector of a multi-part read, or null when it makes no claim. A collector gated on the RDS endpoint
+    /// (<see cref="CollectorEngineCapability.NeedsAwsRdsEndpoint"/>) with no run in the two days before <paramref name="windowEnd"/> on a stock
+    /// PostgreSQL target is shut out, which the kind axis cannot see. The text is <see cref="CollectorEngineCapability.RdsEndpointGapMessage"/>.
     /// </summary>
     internal static async Task<string?> GapMessageAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, string collectorName, CancellationToken cancellationToken)

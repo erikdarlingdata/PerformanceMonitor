@@ -9,8 +9,8 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V372 (#12103): <c>collect.pg_cron_job_runs</c>, the pg_cron job list and the finished runs of each job, with the (server, time) index. A
-/// new empty table, so an older build never reads it. The CREATE text is what <c>PgSchemaGenerator</c> emits, which
+/// V372 (#12103): <c>collect.pg_cron_job_runs</c>, the pg_cron job list and the finished runs of each job. The CREATE text is
+/// what <c>PgSchemaGenerator</c> emits, which
 /// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
 /// </summary>
 public static class PgCronJobRunsTable
