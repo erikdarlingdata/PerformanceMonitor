@@ -16,19 +16,13 @@ namespace PerformanceMonitor.Alerting;
 /// Tracks the failure streaks of a step that runs on every tick for every server, so the exception is written once per
 /// streak rather than on every repeat.
 ///
-/// <para>A logger given the exception writes its type and message and, in the sinks that render it in full (Lite's
-/// AppLogger, the service's console), the stack and every inner exception: twenty to forty lines for a store fault. A
-/// fault that persists (a damaged table, a schema mismatch) makes the alert engine's per-check reads, the alert history
-/// store's reads and writes, Lite's alert sweep and its analysis pass fail for every server on every tick, and every
-/// tick's stack is the same one. So the first failure of a streak carries the exception, each later failure writes the
-/// message only, and every <see cref="FailureStreakLine.CountEvery"/>th says how long the streak is. A success ends the
-/// streak, and the next failure carries the exception again.</para>
+/// <para>A persistent store fault fails every server on every tick with the same stack, twenty to forty lines in
+/// sinks that render it in full. The first failure of a streak carries the exception, each later one the message only,
+/// and every <see cref="FailureStreakLine.CountEvery"/>th says how long the streak is. A success ends the streak.</para>
 ///
-/// <para>The key names the step and what it ran for: a server id for a per-server step, a (server, check) pair for one
-/// check inside a sweep. The same shape as the collector's throttle on its own logging failures (Lite's
-/// <c>RemoteCollectorService.LogCollectionAsync</c>), with the exception on the first failure only. <see cref="Failed"/>
-/// only decides what the line carries; the caller writes it through <see cref="FailureStreakLogging.LogFailure"/> (an
-/// <see cref="ILogger"/>) or Lite's AppLogger extension, so one streak rule serves both sinks.</para>
+/// <para>The key names the step and what it ran for. <see cref="Failed"/> only decides what the line carries. The
+/// caller writes it through <see cref="FailureStreakLogging.LogFailure"/> (an <see cref="ILogger"/>) or Lite's AppLogger
+/// extension.</para>
 /// </summary>
 public sealed class FailureStreakLog<TKey> where TKey : notnull
 {
@@ -82,9 +76,9 @@ public readonly record struct FailureStreakLine(int Count)
 public static class FailureStreakLogging
 {
     /// <summary>
-    /// Writes the failure at Error as its <paramref name="line"/> says: with <paramref name="ex"/> on the first failure of
-    /// a streak, the message alone after that, and the streak's length appended on every
-    /// <see cref="FailureStreakLine.CountEvery"/>th. The message template and its arguments are the caller's, unchanged.
+    /// Writes the failure at Error as its <paramref name="line"/> says: with <paramref name="ex"/> on the first failure
+    /// of a streak, the message alone after that, and the streak's length on every
+    /// <see cref="FailureStreakLine.CountEvery"/>th.
     /// </summary>
     public static void LogFailure(this ILogger? logger, FailureStreakLine line, Exception ex, string message, params object?[] args)
     {

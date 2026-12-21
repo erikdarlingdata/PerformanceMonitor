@@ -21,45 +21,29 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The Phase-5 shared alert engine (slice D): Lite's <c>MainWindow.CheckPerformanceAlerts</c>
-/// TRANSPLANTED behind the three seams — <see cref="IAlertEngineSettings"/> (thresholds),
-/// <see cref="IAlertReadAdapter"/> (collected feeds), <see cref="IAlertStateStore"/>
-/// (restart-surviving watermarks) — with every fired alert emitted through
-/// <see cref="IAlertDeliverer"/>. Same alert order, same gating order per alert
-/// (enabled flag → data fetch → threshold compare → edge-trigger state → mute check → cooldown →
-/// deliver → record state), same edge-trigger/cooldown/mute semantics, line-cited per check.
-/// The headless Darling service is the first consumer; Lite forwards in a later slice.
+/// The shared alert engine: Lite's <c>MainWindow.CheckPerformanceAlerts</c> behind three seams,
+/// <see cref="IAlertEngineSettings"/> (thresholds), <see cref="IAlertReadAdapter"/> (collected feeds) and
+/// <see cref="IAlertStateStore"/> (restart-surviving watermarks), with every fired alert emitted through
+/// <see cref="IAlertDeliverer"/>. Per alert the gating order is: enabled flag, data fetch, threshold compare, edge-trigger
+/// state, mute check, cooldown, deliver, record state.
 /// <para>
-/// Deliberate NON-transplants (UI-coupled Lite behavior that stays app-side):
-/// tray toast RENDERING and the <c>_trayService</c> null gate (the per-metric toast BODY ships as
-/// <see cref="AlertOutcome.ShortMessage"/> because it needs per-row data the other display fields
-/// don't carry); the server-tab badge flags (#754/#749 <c>_badgeLowDisk</c>/<c>_badgeFailedJob</c>
-/// + acknowledgement clearing — the two standing conditions they derive from are surfaced on the
-/// returned <see cref="AlertSweepResult"/>); the #1141 Summary-vs-Per-event delivery split (an
-/// <see cref="IAlertDeliverer"/> concern per its contract); and the #1236 per-server delivery-mode
-/// override (same seam). Lite's tray-only "Resolved"/"Cleared" toasts surface through the optional
-/// resolution callback (<see cref="AlertResolution"/>) with Lite's exact strings — they never
-/// touch the deliverer because Lite records no history row for them. Line citations per check
-/// refer to the pre-forwarding Lite loop (the transplant source, retrievable from git history).
+/// UI-coupled Lite behavior stays app-side: tray toast rendering and the <c>_trayService</c> null gate (the per-metric toast
+/// body ships as <see cref="AlertOutcome.ShortMessage"/>), the server-tab badge flags (#754/#749, whose two standing
+/// conditions are surfaced on <see cref="AlertSweepResult"/>), the #1141 Summary-vs-Per-event delivery split and the #1236
+/// per-server delivery-mode override (both <see cref="IAlertDeliverer"/> concerns). Lite's tray-only "Resolved"/"Cleared"
+/// toasts surface through the optional resolution callback (<see cref="AlertResolution"/>) and never touch the deliverer.
 /// </para>
 /// <para>
-/// Two documented adaptations of the store reads: (1) Lite's loop received precomputed rolling
-/// blocking/deadlock counts from its overview summary query; the engine derives them from ONE
-/// adapter fetch instead (blocking keeps Lite's XE-preferred count semantics — the XE row count,
-/// falling back to the merged count when zero XE rows — and the fetched rows then serve the
-/// excluded-database recount and the fired alert's context, so the numbers can't disagree within
-/// a sweep). Counts therefore inherit the adapter caps (200/50) and the deadlock read's
-/// collection-time window. (2) When the blocking/deadlock fetch itself fails, the engine skips
-/// that check for the sweep (state untouched) — mirroring the try/catch-and-move-on shape of
-/// Lite's other checks — rather than running the gate against a fabricated zero count, which
-/// would reset the watermark and later re-fire.
+/// Store reads: the engine derives the rolling blocking and deadlock counts from one adapter fetch. Blocking keeps the
+/// XE-preferred count (the XE row count, or the merged count when zero XE rows), and the fetched rows serve the
+/// excluded-database recount and the fired alert's context, so the numbers agree within a sweep. Counts inherit the adapter
+/// caps (200/50) and the deadlock read's collection-time window. When that fetch fails, the engine skips the check for the
+/// sweep with state untouched, because running the gate on a fabricated zero would reset the watermark and later re-fire.
 /// </para>
 /// <para>
-/// THREAD-SAFETY: the engine is a long-lived singleton per host. Evaluations for the SAME server
-/// are serialized internally (per-key gate), so a host that overlaps sweeps cannot interleave one
-/// server's state updates; DIFFERENT servers may evaluate concurrently (all state lives in
-/// concurrent dictionaries). Hosts should still call sequentially per server — the gate is a
-/// guarantee, not an invitation.
+/// THREAD-SAFETY: the engine is a long-lived singleton per host. Evaluations for the same server are serialized internally
+/// (per-key gate), and different servers may evaluate concurrently (state lives in concurrent dictionaries). Hosts should
+/// still call sequentially per server.
 /// </para>
 /// </summary>
 public sealed class AlertEngine
@@ -81,12 +65,8 @@ public sealed class AlertEngine
     public const string FailedJobWatermarkMetric = "Failed Agent Job";
 
     /// <summary>
-    /// The rolling window both count gates read, in hours (#1091's "in the last hour"). Named because
-    /// #2216's occurrence accumulator has to agree with it: its staleness horizon is what stops a row
-    /// stranded by a crash from being trusted on the same fingerprint's NEXT incident, and the only value
-    /// that makes that judgement correct is the window itself — inside the window a persisted row is
-    /// describing the very events the gauge is still counting, outside it the row cannot be. Two literals
-    /// that must match are two literals that will eventually not.
+    /// The rolling window both count gates read, in hours (#1091). #2216's occurrence accumulator uses it as its staleness
+    /// horizon: inside the window a persisted row describes events the gauge still counts, outside it the row cannot.
     /// </summary>
     public const int RollingCountWindowHours = 1;
 
@@ -108,10 +88,8 @@ public sealed class AlertEngine
     private readonly Func<AlertResolution, CancellationToken, Task>? _resolutionCallback;
 
     /// <summary>
-    /// The #3497 degrade arm's value: a resolver that THREW gets this instead of null, because the two
-    /// mean different things to the card — null says "no resolution was attempted" (render exactly as
-    /// before #3497), empty says "a resolution ran and answered nothing" (render the unresolved form,
-    /// which still states the Agent-job fact the parse alone establishes and carries the raw marker).
+    /// The #3497 degrade value: a resolver that threw gets this instead of null. Null means no resolution was attempted, empty
+    /// means a resolution ran and answered nothing, so the card renders the unresolved form.
     /// </summary>
     private static readonly IReadOnlyDictionary<AgentJobStepKey, AgentJobStepNames> s_noAgentJobNames =
         new Dictionary<AgentJobStepKey, AgentJobStepNames>();
@@ -119,10 +97,9 @@ public sealed class AlertEngine
     private readonly Func<DateTime> _utcNow;
 
     /// <summary>
-    /// Per-(server, check) failure streaks of the log-and-skip arms below, so a store fault that persists writes its stack
-    /// once per streak rather than for every check of every server on every sweep (<see cref="FailureStreakLog{TKey}"/>).
-    /// The check is named as the read-failure counter names it. A check that runs to the end of its try ends its streak;
-    /// a check that skips the sweep (disabled, no row, waiting out a back-off) leaves it as it is.
+    /// Per-(server, check) failure streaks of the log-and-skip arms below, so a persistent store fault writes its stack once per
+    /// streak, not on every check of every server on every sweep (<see cref="FailureStreakLog{TKey}"/>). A check that runs to the
+    /// end of its try ends its streak, and one that skips the sweep (disabled, no row, waiting out a back-off) leaves it.
     /// </summary>
     private readonly FailureStreakLog<(string Key, string Check)> _checkFailures = new();
 
@@ -423,9 +400,8 @@ public sealed class AlertEngine
     private readonly ConcurrentDictionary<string, DateTime> _forcePlanFirstFailure = new();
 
     /// <summary>
-    /// One forced plan the engine currently holds active (#2157), with the #3579 observation memory. Mutable
-    /// by design: the pass updates it in place under the per-server evaluation gate, the same way the
-    /// database-state family mutates its per-server HashSet.
+    /// One forced plan the engine currently holds active (#2157), with the #3579 observation memory. Mutable: the pass updates it
+    /// in place under the per-server evaluation gate.
     /// </summary>
     private sealed class ForcePlanActivePlan
     {
@@ -458,14 +434,13 @@ public sealed class AlertEngine
         public bool IsRepeat { get; set; }
     }
 
-    /// <param name="settings">Live threshold surface — read every sweep, never cached.</param>
+    /// <param name="settings">Live threshold surface, read every sweep, never cached.</param>
     /// <param name="readAdapter">The collected alert feeds (slice B seam).</param>
     /// <param name="stateStore">Restart-surviving watermark persistence (#1145).</param>
-    /// <param name="deliverer">Record-and-send seam — the engine never touches SMTP/history itself.</param>
+    /// <param name="deliverer">Record-and-send seam. The engine never touches SMTP or history itself.</param>
     /// <param name="isAlertMuted">
-    /// Mute check — Lite/Darling pass <c>MuteRuleService.IsAlertMuted</c>. A muted alert is still
-    /// delivered to the deliverer (flagged <see cref="AlertOutcome.Muted"/>) so the host records
-    /// it without sending, exactly Lite's flow.
+    /// Mute check, <c>MuteRuleService.IsAlertMuted</c> in Lite and Darling. A muted alert is still delivered to the deliverer
+    /// (flagged <see cref="AlertOutcome.Muted"/>) so the host records it without sending.
     /// </param>
     /// <param name="digestWindowReason">
     /// #7083: Darling passes <c>MuteRuleService.DigestWindowReason</c>. When a digest rule's window is open for the fire and no
@@ -473,45 +448,37 @@ public sealed class AlertEngine
     /// row instead of paging. Null (Lite, whose mute rules have no schedule) never holds.
     /// </param>
     /// <param name="failedJobsFetcher">
-    /// The live msdb failed-jobs feed (serverKey, lookbackMinutes, ct) — NOT a collected read, so
-    /// it stays host-supplied: hosts run <see cref="FailedJobsQuery"/> on their own connections
-    /// and degrade failures to an empty list. Null disables the failed-jobs check entirely.
+    /// The live msdb failed-jobs feed (serverKey, lookbackMinutes, ct). Not a collected read, so hosts supply it by running
+    /// <see cref="FailedJobsQuery"/> on their own connections and degrading failures to an empty list. Null disables the
+    /// failed-jobs check.
     /// </param>
     /// <param name="agentJobStepResolver">
-    /// #3497's live msdb job-name lookup (serverKey, parsed job/step keys, ct) — host-supplied for the
-    /// same reason as <paramref name="failedJobsFetcher"/>: job names live in the monitored server's
-    /// msdb, not in any collected table. Hosts run <see cref="AgentJobStepQuery.BuildSql"/> on their own
-    /// connections and degrade every failure (permission denied, transient, deleted job) to an empty
-    /// map. Called only inside the Long-Running Query FIRE branch — one msdb round trip per delivered
-    /// card, never per sweep — and only for sessions whose program_name parses as an Agent job step.
-    /// Null disables the annotation entirely: the card renders byte-identically to before #3497.
+    /// #3497's live msdb job-name lookup (serverKey, parsed job/step keys, ct), host-supplied like
+    /// <paramref name="failedJobsFetcher"/>. Hosts run <see cref="AgentJobStepQuery.BuildSql"/> and degrade every failure to an
+    /// empty map. Called only inside the Long-Running Query fire branch, one msdb round trip per delivered card, and only for
+    /// sessions whose program_name parses as an Agent job step. Null disables the annotation.
     /// </param>
     /// <param name="resolutionCallback">
-    /// Optional condition-recovered hook (see <see cref="AlertResolution"/>). Null = resolutions
-    /// are tracked but not reported (state transitions still occur).
+    /// Optional condition-recovered hook (see <see cref="AlertResolution"/>). Null = resolutions are tracked but not reported.
     /// </param>
     /// <param name="logger">Optional diagnostics logger.</param>
     /// <param name="utcNow">Test seam for the cooldown clock; production leaves it null (UtcNow).</param>
     /// <param name="readFailures">
-    /// Where a SWALLOWED condition read is counted (#3013). Every per-check catch below logs and skips —
-    /// correctly, because firing on absent evidence fabricates an alert and resolving on it fabricates a
-    /// recovery — but the skip reached no surface a person reads, so the alert pass could go blind one
-    /// condition at a time behind a green health read. Null leaves the counting off and changes nothing
-    /// else; production passes <see cref="AlertReadFailureCounter.Shared"/>, and tests that want to
-    /// observe the counting pass their own instance rather than touching that one.
+    /// Where a swallowed condition read is counted (#3013). Every per-check catch logs and skips, because firing on absent
+    /// evidence fabricates an alert and resolving on it fabricates a recovery. Null leaves the counting off. Production passes
+    /// <see cref="AlertReadFailureCounter.Shared"/>, and tests pass their own instance.
     /// </param>
     /// <param name="escalationSeedReader">
     /// #5715 part B: the alert-history read that seeds the six <see cref="TierEscalation"/> instances across a restart
     /// (<see cref="EscalationSeed.ReaderFor"/> over the host's <see cref="IAlertHistoryStore"/>). Called once per server key
     /// and family per process, at the start of that server's sweep. A throw is logged and counted, seeds nothing and is
     /// retried on the next sweep until the seed ends (a read succeeds, the process touches the key, or one cooldown passes
-    /// since the engine was built); null leaves the tier in memory only.
+    /// since the engine was built). Null leaves the tier in memory only.
     /// </param>
     /// <param name="overrides">
     /// #5910: per-server and per-database threshold overrides. Every <see cref="AlertThresholdKey"/> member of
-    /// <paramref name="settings"/> is read through <see cref="IAlertThresholdOverrides.Resolve"/>, with the database
-    /// passed only for a key whose scope allows one. Null (Lite, which stays advise-only) is the engine before #5910:
-    /// every threshold is the global setting.
+    /// <paramref name="settings"/> is read through <see cref="IAlertThresholdOverrides.Resolve"/>, with the database passed only
+    /// for a key whose scope allows one. Null (Lite, which stays advise-only) means every threshold is the global setting.
     /// </param>
     public AlertEngine(
         IAlertEngineSettings settings,
@@ -567,13 +534,11 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// #5910: the value of a tunable threshold for <paramref name="serverKey"/>, or for <paramref name="database"/> on
-    /// that server. Every read of an <see cref="AlertThresholdKey"/> member goes through here. With no overrides it is
-    /// the global setting, exactly as before. With overrides it is what <see cref="IAlertThresholdOverrides.Resolve"/>
-    /// answers, and the database is passed on only for a key whose scope allows one, so a database-level override
-    /// can never move a server-scoped check. A throwing override is logged and the global value applies: losing the
-    /// whole check, or the whole sweep for a read outside a check's catch, to one bad override would hide more than
-    /// it protects.
+    /// #5910: the value of a tunable threshold for <paramref name="serverKey"/>, or for <paramref name="database"/> on that
+    /// server. Every read of an <see cref="AlertThresholdKey"/> member goes through here. With no overrides it is the global
+    /// setting, otherwise what <see cref="IAlertThresholdOverrides.Resolve"/> answers. The database is passed only for a key whose
+    /// scope allows one, so a database override cannot move a server-scoped check. A throwing override is logged and the global
+    /// value applies, because losing the whole check or sweep to one bad override would hide more than it protects.
     /// </summary>
     private int Threshold(AlertThresholdKey thresholdKey, string serverKey, string? database = null)
     {
@@ -611,13 +576,12 @@ public sealed class AlertEngine
     private readonly Func<OpenFireQuery, CancellationToken, Task<AlertHistoryStanding>>? _openFireReader;
 
     /// <summary>
-    /// #7068: the fire row of an incident that was open when this engine started, for the first sweep that finds the
-    /// condition. The worsening gate's last-alerted level, its cooldown stamp and (Volume Free Space) its tier are all
-    /// in memory, so a service restart in the middle of a standing condition read it as new and wrote a fresh history row,
-    /// logged a fresh trigger and sent it again. Returns null when no reader is wired, when the history holds no open fire,
-    /// or when the read failed (logged and counted: an annotation, never a suppression). The caller applies the row only when
-    /// it names the volume or database now being judged, and runs this only on the first sweep of the process that sees the
-    /// condition, so a fire this process made, or a clear it saw, always wins.
+    /// #7068: the fire row of an incident that was open when this engine started, for the first sweep that finds the condition.
+    /// The worsening gate's last-alerted level, cooldown stamp and (Volume Free Space) tier are in memory, so without this a
+    /// restart mid-condition would write a fresh history row and send again. Returns null when no reader is wired, the history
+    /// holds no open fire, or the read failed (logged and counted). The caller applies the row only when it names the volume or
+    /// database now being judged, and only on the first sweep of the process that sees the condition, so a fire this process
+    /// made, or a clear it saw, wins.
     /// </summary>
     private async Task<AlertHistoryFire?> ReadStandingFireAsync(string key, string metric, string resolutionTitle, CancellationToken ct) =>
         (await ReadStandingAsync(key, metric, resolutionTitle, ct))?.NewestOpen();
@@ -653,11 +617,11 @@ public sealed class AlertEngine
     private readonly ConcurrentDictionary<string, bool> _observationGuardSeeded = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #7068: the open fire of a per-observation alert (Force Plan Failures, Database File Growth) for the FIRST sweep of this
-    /// process that finds the condition, or null on every later one. The guard that keeps a standing condition from firing again
-    /// (the observation each plan or file last fired on) and the cooldown stamp are in memory, so a restart read every standing
-    /// plan or file as news. One read per server and metric, of every fire and clear row: each plan or file is judged by the
-    /// newest open row that names it (<see cref="AlertHistoryStanding.OpenFor"/>), and one the history does not name is news.
+    /// #7068: the open fire of a per-observation alert (Force Plan Failures, Database File Growth) for the first sweep of this
+    /// process that finds the condition, or null on every later one. The observation guard and cooldown stamp are in memory, so
+    /// without this a restart reads every standing plan or file as news. One read per server and metric, of every fire and clear
+    /// row: each plan or file is judged by the newest open row that names it (<see cref="AlertHistoryStanding.OpenFor"/>), and one
+    /// the history does not name is news.
     /// </summary>
     private async Task<AlertHistoryStanding?> ReadFirstStandingAsync(string key, string metric, string resolutionTitle, CancellationToken ct) =>
         _observationGuardSeeded.TryAdd(metric + "|" + key, true)
@@ -687,12 +651,10 @@ public sealed class AlertEngine
     private readonly AlertReadFailureCounter? _readFailures;
 
     /// <summary>
-    /// Runs one full alert sweep for one server — Lite's <c>CheckPerformanceAlerts(summary)</c>.
-    /// Per-server serialized (see class remarks). Channel/store failures never escape (the
-    /// deliverer and state store contracts absorb them; per-check fetch failures are logged and
-    /// skip that check for the sweep); only cancellation propagates. Returns what the sweep
-    /// OBSERVED (see <see cref="AlertSweepResult"/>) so interactive hosts can drive their
-    /// standing-condition badges; headless hosts ignore the result.
+    /// Runs one full alert sweep for one server. Per-server serialized. Channel and store failures never escape (the deliverer and
+    /// state store contracts absorb them, and a per-check fetch failure is logged and skips that check for the sweep). Only
+    /// cancellation propagates. Returns what the sweep observed (<see cref="AlertSweepResult"/>) so interactive hosts can drive
+    /// their standing-condition badges.
     /// </summary>
     public async Task<AlertSweepResult> EvaluateServerAsync(AlertServerSnapshot snapshot, CancellationToken cancellationToken = default)
     {
@@ -768,13 +730,10 @@ public sealed class AlertEngine
     /* ---------------- watermark seeding (#1145) ---------------- */
 
     /// <summary>
-    /// Per-key twin of Lite's startup <c>SeedEdgeTriggerWatermarksAsync</c>
-    /// (MainWindow.xaml.cs:1563-1594): loads the persisted blocking/deadlock count watermarks and
-    /// the failed-job time watermark before this server's first sweep, so a host restart doesn't
-    /// re-fire (and re-post webhooks for) events still lingering in the rolling window. Seeded
-    /// once per key. A failure of the failed-job and persistence reads logs and proceeds unseeded, exactly like Lite. The blocking
-    /// and deadlock count watermarks are the exception (#7295): they are seeded by <see cref="EnsureCountWatermarksSeededAsync"/>,
-    /// which does not give up on a failed read.
+    /// Per-key twin of Lite's startup <c>SeedEdgeTriggerWatermarksAsync</c>: loads the persisted failed-job time watermark before
+    /// this server's first sweep, so a host restart does not re-fire events still in the rolling window. Seeded once per key. A
+    /// failed read logs and proceeds unseeded. The blocking and deadlock count watermarks are seeded by
+    /// <see cref="EnsureCountWatermarksSeededAsync"/>, which retries a failed read (#7295).
     /// </summary>
     private async Task EnsureWatermarksSeededAsync(string key, CancellationToken ct)
     {
@@ -910,10 +869,10 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// #7295: runs one seed load and marks the step done for the key only when it worked. A store that cannot be read is logged and
-    /// counted, leaves the step open, and the check that depends on it skips the sweep (<see cref="IsSeeded"/>). The
-    /// <see cref="SeedLoadCap.MaxFailedLoads"/>th failed read in a row for the step marks it done with nothing loaded, so the check
-    /// runs from an empty seed (at worst one duplicate page) instead of waiting out the failure. Only cancellation propagates.
+    /// #7295: runs one seed load and marks the step done for the key only when it worked. An unreadable store is logged and
+    /// counted, leaves the step open, and the dependent check skips the sweep (<see cref="IsSeeded"/>). The
+    /// <see cref="SeedLoadCap.MaxFailedLoads"/>th failed read in a row marks it done with nothing loaded, so the check runs from
+    /// an empty seed (at worst one duplicate page). Only cancellation propagates.
     /// </summary>
     private async Task SeedStepAsync(string key, string step, string what, Func<Task> load, CancellationToken ct)
     {
@@ -947,13 +906,11 @@ public sealed class AlertEngine
 
     /// <summary>
     /// #7295: loads the saved blocking and deadlock count watermarks, both before either is applied, and marks the key seeded
-    /// only when both reads worked (a row or no row). A store that cannot be read throws, and an empty store answers null; the two
-    /// used to look the same, so the key was marked seeded with a watermark of 0 and counts a page had carried were paged again once
-    /// the cooldown ran out. A failed read is logged and counted, leaves the key unseeded, and the sweep skips this server's blocking
-    /// and deadlock checks (<see cref="CheckBlockingAsync"/>, <see cref="CheckDeadlocksAsync"/>) until a later sweep reads them. The
-    /// <see cref="SeedLoadCap.MaxFailedLoads"/>th failed sweep in a row marks the key seeded with both watermarks left empty, so the two
-    /// checks run (at worst one duplicate page) instead of waiting out a standing failure.
-    /// Nothing else is held back: the other checks do not depend on these two values. Only cancellation propagates.
+    /// only when both reads worked (a row or no row). An unreadable store throws while an empty one answers null, and treating the
+    /// throw as 0 would re-page counts already paged. A failed read is logged and counted, leaves the key unseeded, and skips this
+    /// server's blocking and deadlock checks (<see cref="CheckBlockingAsync"/>, <see cref="CheckDeadlocksAsync"/>) until a later
+    /// sweep. The <see cref="SeedLoadCap.MaxFailedLoads"/>th failed sweep in a row marks the key seeded with both watermarks empty
+    /// (at worst one duplicate page). Other checks do not depend on these values. Only cancellation propagates.
     /// </summary>
     private async Task EnsureCountWatermarksSeededAsync(string key, CancellationToken ct)
     {
@@ -996,16 +953,14 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// #5715 part B: seeds the six <see cref="TierEscalation"/> instances from the alert history, once per server key
-    /// per process, at the start of that server's sweep and before any family evaluates. After a restart in the middle
-    /// of an incident the engine would otherwise not know a Warning was delivered, and the email and webhook cooldowns
-    /// (seeded from the same history) would hold the first Critical for the rest of the Warning's window.
-    /// <para>The window is the family's cooldown: older than that the bypass changes nothing, so nothing older is read.
-    /// Only rows from before the engine started count (<c>_engineStartUtc</c>, exclusive), only a Warning seeds, and the
-    /// seed for a key ends when a read succeeds, when this process has touched the key (<see cref="TierEscalation.IsTouched"/>),
-    /// or one cooldown after the engine started. A fire this process already made therefore always wins.</para>
-    /// <para>A failed read is an annotation, never a suppression: it is logged and counted, seeds nothing, and does not
-    /// stop the sweep; that family is read again on the next sweep. Only cancellation propagates.</para>
+    /// #5715 part B: seeds the six <see cref="TierEscalation"/> instances from the alert history, once per server key per process,
+    /// at the start of that server's sweep. Without it, a restart mid-incident loses that a Warning was delivered, and the email
+    /// and webhook cooldowns (seeded from the same history) would hold the first Critical for the rest of the Warning's window.
+    /// <para>The window is the family's cooldown. Only rows older than the engine start count (<c>_engineStartUtc</c>,
+    /// exclusive) and only a Warning seeds. The seed for a key ends when a read succeeds, when this process has touched the key
+    /// (<see cref="TierEscalation.IsTouched"/>), or one cooldown after the engine started, so a fire this process made wins.</para>
+    /// <para>A failed read is logged and counted, seeds nothing, and does not stop the sweep. The family is read again next sweep.
+    /// Only cancellation propagates.</para>
     /// </summary>
     private async Task EnsureEscalationSeededAsync(string key, DateTime now, TimeSpan alertCooldown, CancellationToken ct)
     {
@@ -1068,57 +1023,38 @@ public sealed class AlertEngine
     /* ---------------- CPU (Lite AlertEngine.cs:62-114) ---------------- */
 
     /// <summary>
-    /// Consecutive breaching CPU SAMPLES required before High CPU is an incident (#3282). Three, which is
-    /// about three minutes: the SQL Server figure comes off the SCHEDULER_MONITOR ring buffer, whose
-    /// entries are about a minute apart (<c>CpuUtilizationCollector</c>'s own #2749 note measures "a real
-    /// ~60s gap to the next"), and the <c>cpu_utilization</c> collector is scheduled every minute.
+    /// Consecutive breaching CPU samples required before High CPU is an incident (#3282). Three is about three minutes: the
+    /// SQL Server figure comes off the SCHEDULER_MONITOR ring buffer, whose entries are about a minute apart, and the
+    /// <c>cpu_utilization</c> collector runs every minute. Three samples is the first bar above the excursion lengths #3282
+    /// measured, and the shortest excursion still true when a human opens the message.
     ///
-    /// <para><b>Derived from the measured excursion lengths, not picked.</b> Every High CPU / CPU Resolved
-    /// pair delivered on a 42-server fleet in the 24 hours to 2026-09-11 was between 42 and 147 seconds
-    /// long, median 87 s; the worst of them held at or above the 80% bar for exactly two consecutive
-    /// one-minute samples before falling back to a 20% baseline. #3282 measured the same shape
-    /// independently (55 s and 87 s on SQL Server, a 30-second pair, and one target at 99% back to 23%
-    /// inside two minutes). Three samples is therefore the first bar above all of it, and the shortest
-    /// excursion that could still be TRUE when a human opens the message — which is the only thing that
-    /// makes a CPU page actionable rather than archaeology.</para>
-    ///
-    /// <para>Deliberately a constant rather than a setting, following <c>PostgresAlertEvaluator</c>'s
-    /// stated position for its own thresholds: the product adds configuration when someone wants a
-    /// different number, not speculatively, and a knob here means a new <c>config_alert_settings</c>
-    /// column, a migration, a required <see cref="IAlertEngineSettings"/> member, Settings-window work and
-    /// MCP plumbing. Half of that is worse than none: #3314 is open precisely because a
-    /// delivery-governing number exists in the store and is unreachable from
-    /// <c>get_alert_settings</c>/<c>update_alert_settings</c>, and adding a second such number is the one
-    /// outcome to avoid. Public so it can be cited and pinned, and so raising it is a one-line diff.</para>
+    /// <para>A constant, not a setting, following <c>PostgresAlertEvaluator</c>: a knob needs a <c>config_alert_settings</c>
+    /// column, a migration, an <see cref="IAlertEngineSettings"/> member, Settings-window work and MCP plumbing, and #3314
+    /// shows the cost of a delivery-governing number unreachable from <c>get_alert_settings</c>/<c>update_alert_settings</c>.
+    /// Public so it can be cited and pinned.</para>
     /// </summary>
     public const int CpuBreachSamples = 3;
 
     /// <summary>
-    /// Consecutive clearing CPU samples required to resolve an open High CPU incident (#3282). Two, and
-    /// deliberately fewer than <see cref="CpuBreachSamples"/>: the two costs are not symmetric. A late
-    /// resolve leaves a stale open incident, which is mildly annoying; an early resolve announces a
-    /// recovery that the next sample contradicts, and a resolve/fire pair is exactly the noise this issue
-    /// exists to remove. Two is the smallest value that survives one sample dipping under the bar during a
-    /// real saturation event (#3282's "fired at 99% and resolved to 23% within two minutes" is that shape);
-    /// three would hold incidents open a further minute and buy nothing.
+    /// Consecutive clearing CPU samples required to resolve an open High CPU incident (#3282). Fewer than
+    /// <see cref="CpuBreachSamples"/> because the costs are asymmetric: a late resolve leaves a stale open incident, while an early
+    /// one announces a recovery the next sample contradicts. Two survives one sample dipping under the bar during a real
+    /// saturation event.
     /// </summary>
     public const int CpuClearSamples = 2;
 
     /// <summary>
-    /// Consecutive breaching samples that open a SQL Server High CPU incident (#7085): five, which at the
-    /// one-minute CPU sample cadence is five minutes of CPU at or over the bar. Three (<see cref="CpuBreachSamples"/>)
-    /// still paged on isolated spikes of one to six minutes that ended on their own: 19 of the 58 High CPU
-    /// pages in a 14-day field review of one store. <see cref="CpuBreachSamples"/> keeps its 3 for the
-    /// PostgreSQL target gate, which has its own cadence and its own issue.
+    /// Consecutive breaching samples that open a SQL Server High CPU incident (#7085): five, which at the one-minute cadence is
+    /// five minutes at or over the bar. Three (<see cref="CpuBreachSamples"/>) paged on isolated spikes that ended on their own.
+    /// <see cref="CpuBreachSamples"/> keeps 3 for the PostgreSQL target gate, which has its own cadence and issue.
     /// </summary>
     public const int SqlCpuBreachSamples = 5;
 
     /// <summary>
     /// Consecutive samples with capacity at or over the bar and instance CPU under it that open a "Capacity at ceiling" incident
-    /// on a serverless PostgreSQL target (#9501). Five, like <see cref="SqlCpuBreachSamples"/>: a touch of one or two minutes
-    /// is how the platform scales and is not worth an alert, a ceiling held for five is. It clears after
-    /// <see cref="CpuClearSamples"/>. The High CPU gate keeps <see cref="CpuBreachSamples"/> for the case where instance CPU is
-    /// also at the bar.
+    /// on a serverless PostgreSQL target (#9501). Five, like <see cref="SqlCpuBreachSamples"/>: a touch of one or two minutes is
+    /// how the platform scales, and a ceiling held for five is not. It clears after <see cref="CpuClearSamples"/>. The High CPU
+    /// gate keeps <see cref="CpuBreachSamples"/> for when instance CPU is also at the bar.
     /// </summary>
     public const int PgCapacityCeilingSamples = 5;
 
@@ -1127,77 +1063,52 @@ public sealed class AlertEngine
     public const string PgCapacityCeilingMetric = AlertFamily.CapacityAtCeilingMetric;
 
     /// <summary>
-    /// How long CPU must stay under the bar, in sample time, before an open SQL Server High CPU incident
-    /// clears and CPU Resolved goes out (#7085). Time, not a sample count, so it does not depend on the
-    /// collector's cadence. Measured from the first sample under the bar to the sample that completes the
-    /// span, so at a one-minute cadence it is sixteen samples in a row. One server paged 22 times in three
-    /// mornings because two clear samples closed the incident and the next three breaching samples
-    /// opened it again. While the incident is held open, a new run over the bar does not page; only a rise to
-    /// a higher tier does (see <c>FireCpuAsync</c>).
+    /// How long CPU must stay under the bar, in sample time, before an open SQL Server High CPU incident clears and CPU Resolved
+    /// goes out (#7085). Time, not a sample count, so it does not depend on the collector's cadence. Measured from the first
+    /// sample under the bar to the sample that completes the span (sixteen samples at a one-minute cadence). A short clear count
+    /// would close an incident that the next breaching samples reopen, and page again. While the incident is held open, a new run over
+    /// the bar does not page, and only a rise to a higher tier does (see <c>FireCpuAsync</c>).
     /// </summary>
     public static readonly TimeSpan SqlCpuClearHold = TimeSpan.FromMinutes(15);
 
     /// <summary>
-    /// The (server, metric) key the CPU gate's state is persisted under. The SAME string the mute context,
-    /// the history row and the resolve all use, so an operator reading <c>config_alert_log</c> and an
-    /// operator reading the persistence table are looking at one metric, not two spellings of it.
+    /// The (server, metric) key the CPU gate's state is persisted under, the same string the mute context, the history row and
+    /// the resolve use.
     /// </summary>
     public const string CpuPersistenceMetric = OpenEngineAlerts.HighCpuMetric;
 
     /// <summary>
-    /// #7085: the edge-trigger watermark row that holds when the open High CPU incident began, as whole minutes since the Unix epoch
-    /// (an int, so no column or rung is needed). Written at the incident's rising edge and read after a restart, so the restart seed
-    /// counts only the delivered rows of the incident that is open, not an older one that closed without a clear row.
+    /// #7085: the edge-trigger watermark row that holds when the open High CPU incident began, as whole minutes since the Unix
+    /// epoch (an int, so no column or rung is needed). Written at the rising edge and read after a restart, so the restart seed
+    /// counts only the delivered rows of the open incident, not an older one that closed without a clear row.
     /// </summary>
     public const string CpuIncidentOpenedMetric = "High CPU incident opened";
 
     /// <summary>
-    /// Consecutive breaching tempdb Space SAMPLES required before the reserved percentage is an incident
-    /// (#3653 A5). Three collected samples: at the shipped <c>tempdb_stats</c> cadence of one minute that is
-    /// about three minutes, and at the light tier's five-minute cadence about fifteen — the count is per
-    /// COLLECTION, never per 30 s alert sweep, because <see cref="TempDbSpaceInfo.CollectionTimeUtc"/>
-    /// keeps a re-read of the last row from counting twice (the same fresh-sample rule the CPU gate uses).
+    /// Consecutive breaching tempdb Space samples required before the reserved percentage is an incident (#3653 A5). Per
+    /// collection, never per 30 s alert sweep, because <see cref="TempDbSpaceInfo.CollectionTimeUtc"/> keeps a re-read of the last
+    /// row from counting twice. Three is about three minutes at the one-minute <c>tempdb_stats</c> cadence and about fifteen at the
+    /// light tier's five-minute cadence.
     ///
-    /// <para><b>Derived from the measured flap, not picked.</b> Measured on one production store class —
-    /// 43 servers over 14 days: one server fired tempdb Space at or above the 80% bar 22 times, and EVERY
-    /// run was 1–4 breaching samples spanning at most 206 seconds before the percentage fell back under the
-    /// bar. Twenty-two pages and twenty-two resolves in two weeks about a tempdb that was never in trouble
-    /// for longer than three and a half minutes. K = 3 keeps 2 of those 22: the two runs that held for
-    /// three or more consecutive collections, which are the only two an operator could still have seen
-    /// as TRUE when the message arrived. K = 2 would have kept the two-sample runs too, which is most of
-    /// the noise; K = 4 would have dropped both real ones and bought nothing the measurement asked for.</para>
-    ///
-    /// <para>The pre-gate arm fired on the FIRST breaching read and resolved on the first clear one, which
-    /// is precisely the shape the 22 fire/resolve pairs describe. Same reasoning as
-    /// <see cref="CpuBreachSamples"/> for why this is a constant and not a knob: the number is a
-    /// measurement, not a preference, and a setting here is a store column, a rung, a settings member and
-    /// MCP plumbing that #3314 already shows the cost of doing by halves.</para>
+    /// <para>Derived from the breach-run lengths measured on #3653: most runs were 1 to 4 samples, so K = 3 keeps only runs an
+    /// operator could still see as true on arrival. A constant for the reason <see cref="CpuBreachSamples"/> gives.</para>
     /// </summary>
     public const int TempDbSpaceBreachSamples = 3;
 
     /// <summary>
-    /// Consecutive clearing tempdb Space samples required to resolve an open incident (#3653 A5). ONE,
-    /// which is the pre-gate behaviour kept on purpose: the arm has always announced the resolve on the
-    /// first read under the bar, and this change touches only the rising edge.
+    /// Consecutive clearing tempdb Space samples required to resolve an open incident (#3653 A5). One: the arm resolves on the
+    /// first read under the bar.
     ///
-    /// <para><b>Why not the CPU gate's two.</b> <see cref="CpuClearSamples"/> is 2 because #3282 MEASURED the
-    /// shape it guards against — a 99% sample followed one minute later by 23% inside a real saturation
-    /// event, i.e. one sample dipping under the bar mid-incident. No such measurement exists for tempdb:
-    /// the #3653 read counted breach RUNS (1–4 consecutive breaching samples, 22 of them) and said
-    /// nothing about dips inside a run, so there is no evidence that a resolve here is ever contradicted
-    /// by the next sample. Reserved tempdb is also a slower gauge than scheduler CPU — it moves when
-    /// allocation units are freed, not per ring-buffer tick — which is a reason to expect fewer mid-incident
-    /// dips, not more. Picking 2 anyway would be the folklore constant the lineage rule exists to refuse.
-    /// If the fleet shows resolve/re-fire pairs inside one tempdb event, this is the number that moves,
-    /// with the measurement beside it.</para>
+    /// <para>Not the CPU gate's two: #3282 measured a mid-incident dip for CPU, while #3653 counted only breach runs and shows no
+    /// resolve contradicted by the next sample. Reserved tempdb moves when allocation units are freed, not per ring-buffer tick.
+    /// If resolve/re-fire pairs show up inside one tempdb event, this is the number that moves.</para>
     /// </summary>
     public const int TempDbSpaceClearSamples = 1;
 
     /// <summary>
-    /// The (server, metric) key the tempdb Space gate's state is persisted under — the same string the mute
-    /// context, the history row and the resolve use, for the reason <see cref="CpuPersistenceMetric"/>
-    /// gives. A second metric name is a second row in the existing persistence table (V118 keyed it
-    /// <c>(server_id, metric_name)</c> for exactly this), so the rollout needed no rung.
+    /// The (server, metric) key the tempdb Space gate's state is persisted under, the same string the mute context, the history
+    /// row and the resolve use (see <see cref="CpuPersistenceMetric"/>). A second metric name is a second row in the existing
+    /// persistence table (V118 keys it <c>(server_id, metric_name)</c>), so it needs no rung.
     /// </summary>
     public const string TempDbSpacePersistenceMetric = "tempdb Space";
 
@@ -1222,103 +1133,73 @@ public sealed class AlertEngine
     public const string TempDbGrowthFitPersistenceMetric = "tempdb Growth Fit";
 
     /// <summary>
-    /// Consecutive breaching blocking SNAPSHOTS required before a total blocked wait at or above
-    /// <see cref="IAlertEngineSettings.BlockingWaitSecondsThreshold"/> is an incident — unless one snapshot
-    /// alone clears <see cref="BlockingWaitSingleSnapshotMultiplier"/> times the bar, which fires at once
-    /// (#3653 A5, ruling Q4). Three collected snapshots at the shipped one-minute <c>dmv_blocking_snapshot</c>
-    /// cadence is about three minutes of blocking; the count is per COLLECTION (the snapshot's
-    /// <c>collection_time</c> is the observation identity), never per 30 s alert sweep.
+    /// Consecutive breaching blocking snapshots required before a total blocked wait at or above
+    /// <see cref="IAlertEngineSettings.BlockingWaitSecondsThreshold"/> is an incident, unless one snapshot alone clears
+    /// <see cref="BlockingWaitSingleSnapshotMultiplier"/> times the bar, which fires at once (#3653 A5). Per collection (the
+    /// snapshot's <c>collection_time</c>), never per 30 s alert sweep. Neither number is a knob, for the reason
+    /// <see cref="CpuBreachSamples"/> gives.
     ///
-    /// <para><b>Why a disjunction and not the tempdb gate's plain K.</b> Measured on one production store
-    /// class — 43 servers: 102 Blocking Wait Time episodes, and 97 of them were a SINGLE snapshot at the
-    /// collector's ~72 s cadence, including the p99 event: 1,509 s of summed blocked wait across 145
-    /// sessions, gone by the next collection. A pure consecutive gate keeps only whichever of the remaining
-    /// five ran three collections or more and drops exactly the episodes an operator most needs to hear
-    /// about — the short, severe pile-ups. The
-    /// twin fleet's hour-quantised arcs DO run consecutive, so K = 3 is right for them and wrong for the
-    /// severe singles; the single-snapshot arm at 3× the bar is what admits those. Erik ruled N = 3× and
-    /// K = 3 on #3653; neither is a knob, for the reason <see cref="CpuBreachSamples"/> gives.</para>
+    /// <para>A disjunction because most episodes measured on #3653 were a single snapshot, including the severe ones, and a pure
+    /// consecutive gate would drop the short, severe pile-ups an operator most needs to hear about.</para>
     ///
-    /// <para><b>Consecutive means adjacent collections, and the collector makes that harder here than for
-    /// tempdb.</b> <c>dmv_blocking_snapshot</c> writes rows only while something is blocked, so a quiet
-    /// cycle writes nothing and the store's "latest snapshot" simply stops advancing. Two breaching snapshots
-    /// with a quiet cycle between them are two episodes, and counting them as consecutive would re-create
-    /// the single-snapshot flap three episodes at a time. The arm therefore restarts a partial streak when a
-    /// breaching snapshot lands more than <see cref="BlockingWaitEpisodeGapFactor"/> cadences after the last
-    /// one it counted (<see cref="CurrentBlockingWaitResult.CadenceMinutes"/>); an OPEN incident is not
-    /// restarted by a short gap — it holds, as the level-triggered arm always held, until a fresh snapshot
-    /// under the bar or a stale one resolves it.</para>
+    /// <para>Consecutive means adjacent collections. <c>dmv_blocking_snapshot</c> writes rows only while something is blocked, so
+    /// a quiet cycle leaves the latest snapshot unchanged, and two breaching snapshots around it are two episodes. The arm
+    /// restarts a partial streak when a breaching snapshot lands more than <see cref="BlockingWaitEpisodeGapFactor"/> cadences
+    /// after the last one counted (<see cref="CurrentBlockingWaitResult.CadenceMinutes"/>). An open incident is not restarted by a
+    /// short gap. It holds until a fresh snapshot under the bar or a stale one resolves it.</para>
     /// </summary>
     public const int BlockingWaitBreachSamples = 3;
 
     /// <summary>
-    /// Consecutive clearing blocking observations required to resolve an open Blocking Wait Time incident
-    /// (#3653 A5). ONE, the pre-gate behaviour kept on purpose and for the same reason
-    /// <see cref="TempDbSpaceClearSamples"/> gives: the #3653 read counted breach episodes and said nothing
-    /// about mid-incident dips, so a larger number here would be a constant without a measurement. A clear
-    /// is EITHER a fresh snapshot under the bar OR a stale snapshot — the #1812 rule this arm has always
-    /// had (see <see cref="CurrentBlockingWaitResult"/>): rows exist only while blocking exists, so a
-    /// snapshot that has aged past three cycles is the collector saying the blocking ended, not an absence
-    /// of evidence. A stale clear has no collection time of its own to be keyed on (the stale row's is the
-    /// one already counted), so it is observed per sweep — which with a clear count of one is the same
-    /// instant the arm resolved at before the gate.
+    /// Consecutive clearing blocking observations required to resolve an open Blocking Wait Time incident (#3653 A5). One, for the
+    /// reason <see cref="TempDbSpaceClearSamples"/> gives. A clear is either a fresh snapshot under the bar or a stale snapshot
+    /// (the #1812 rule, see <see cref="CurrentBlockingWaitResult"/>): rows exist only while blocking exists, so an aged snapshot
+    /// means the blocking ended. A stale clear has no collection time of its own to key on, so it is observed per sweep.
     /// </summary>
     public const int BlockingWaitClearSamples = 1;
 
     /// <summary>
-    /// The single-snapshot arm's multiplier (#3653 A5, ruling Q4): ONE fresh snapshot whose total blocked
-    /// wait is at or above this many times <see cref="IAlertEngineSettings.BlockingWaitSecondsThreshold"/>
-    /// fires immediately, without waiting for <see cref="BlockingWaitBreachSamples"/>. It still goes
-    /// THROUGH the gate — as an observation whose bar is one sample — so the record opens the incident the
-    /// same way the consecutive arm would, and the subsequent clear is honest: the operator gets one
-    /// Cleared for one page, whichever arm produced it.
+    /// The single-snapshot arm's multiplier (#3653 A5): one fresh snapshot whose total blocked wait is at or above this many times
+    /// <see cref="IAlertEngineSettings.BlockingWaitSecondsThreshold"/> fires immediately. It still goes through the gate as an
+    /// observation whose bar is one sample, so the record opens the incident like the consecutive arm and the clear is honest:
+    /// one Cleared for one page.
     /// </summary>
     public const int BlockingWaitSingleSnapshotMultiplier = 3;
 
     /// <summary>
-    /// How many collector cadences may separate two breaching snapshots before the second is a NEW episode
-    /// rather than the next consecutive collection (#3653 A5) — see <see cref="BlockingWaitBreachSamples"/>
-    /// for why this arm needs the rule at all. 1.5: a skipped quiet cycle puts the next snapshot at least two
-    /// cadences out (2.0 ×), and the measured collector ran at ~72 s against a 60 s schedule (1.2 ×), so the
-    /// bar sits between the two shapes it has to separate. A collector that overruns past 1.5 × restarts a
-    /// streak that was in fact consecutive, which UNDER-fires — the direction every gate in this class
-    /// chooses when it must choose, and the single-snapshot arm still covers the severe case regardless.
+    /// How many collector cadences may separate two breaching snapshots before the second is a new episode (#3653 A5, see
+    /// <see cref="BlockingWaitBreachSamples"/>). 1.5 sits between a skipped quiet cycle (2.0 x) and a slow collector (about 1.2 x).
+    /// A collector that overruns past 1.5 x restarts a consecutive streak, which under-fires, and the single-snapshot arm still
+    /// covers the severe case.
     /// </summary>
     public const double BlockingWaitEpisodeGapFactor = 1.5;
 
     /// <summary>
-    /// The (server, metric) key the Blocking Wait Time gate's state is persisted under — the alert's own
-    /// metric name, the spelling its mute context, history row and resolve already use, for the reason
-    /// <see cref="CpuPersistenceMetric"/> gives. A third metric name is a third row in the existing
-    /// persistence table (V118 keyed it <c>(server_id, metric_name)</c>), so the rollout needed no rung.
+    /// The (server, metric) key the Blocking Wait Time gate's state is persisted under, the alert's own metric name, as in
+    /// <see cref="CpuPersistenceMetric"/>. A third metric name is a third row in the existing persistence table (V118), so it
+    /// needs no rung.
     /// </summary>
     public const string BlockingWaitPersistenceMetric = OpenEngineAlerts.BlockingWaitTimeMetric;
 
     /// <summary>
     /// The <c>Fired By</c> detail value when the delivered snapshot alone is at or above
-    /// <see cref="BlockingWaitSingleSnapshotMultiplier"/> × the bar (#3653 A5). Built from the constant so the
-    /// token cannot say <c>3x</c> after the multiplier moves; pinned to the literal Erik ruled on in the tests.
+    /// <see cref="BlockingWaitSingleSnapshotMultiplier"/> x the bar (#3653 A5). Built from the constant so the token cannot say
+    /// <c>3x</c> after the multiplier moves.
     /// </summary>
     public static readonly string BlockingWaitFiredBySingleSnapshot = $"single_snapshot_{BlockingWaitSingleSnapshotMultiplier}x";
 
     /// <summary>
-    /// The <c>Fired By</c> detail value when the delivered snapshot is over the bar but under the single-snapshot
-    /// multiple, so the incident is open through the K-consecutive arm (#3653 A5). On the opening edge this is
-    /// exact — the bar the gate was handed was <see cref="BlockingWaitBreachSamples"/>. On a cooldown reminder it
-    /// describes the snapshot being delivered: an incident that opened at 3× and is now continuing at 1.5× is
-    /// being HELD by the gate on a breaching sample, which is the consecutive arm's rule, so the token names
-    /// the rule that admitted this delivery rather than a history the record does not keep.
+    /// The <c>Fired By</c> detail value when the delivered snapshot is over the bar but under the single-snapshot multiple, so
+    /// the incident is open through the consecutive arm (#3653 A5). On a cooldown reminder it describes the snapshot delivered:
+    /// an incident that opened at 3x and continues at 1.5x is held by the gate on a breaching sample, which is the consecutive
+    /// arm's rule.
     /// </summary>
     public static readonly string BlockingWaitFiredByConsecutive = $"consecutive_k{BlockingWaitBreachSamples}";
 
     /// <summary>
-    /// Row budget for the #3495 fire-time active-session probe. The read orders by elapsed DESC and the
-    /// maintenance shapes are long-running by nature — a backup or rebuild burning enough CPU to matter
-    /// has been at it for minutes while an OLTP session's elapsed is milliseconds — so the sessions this
-    /// probe exists to find sort to the FRONT and fifty rows is generous headroom over any plausible
-    /// concurrent-maintenance count, not a coverage bet. Bounded at all because the probe runs inside
-    /// the fire branch of a paging alert: the page must never wait on an unbounded read of a busy
-    /// server's whole session list.
+    /// Row budget for the #3495 fire-time active-session probe. The read orders by elapsed DESC and maintenance shapes are
+    /// long-running, so they sort to the front and fifty rows is ample. Bounded because the probe runs inside the fire branch of
+    /// a paging alert, which must not wait on an unbounded read of a busy server's session list.
     /// </summary>
     public const int ActiveMaintenanceProbeMaxRows = 50;
 
@@ -1506,17 +1387,14 @@ public sealed class AlertEngine
     private readonly record struct CpuObservation(double? Sql, double? Total, DateTime? Instant, DateTime? UtcInstant);
 
     /// <summary>
-    /// The observations the CPU gate sees this sweep (#5642), oldest first. Every sample of the host's recent
-    /// list that was collected while we were watching (at or after <see cref="AlertServerSnapshot.WatchingSinceUtc"/>)
-    /// and is newer than the persisted watermark goes through the gate one by one, so three readings over the
-    /// line fire as soon as the third lands, however the collector batched them. Bounded to
-    /// <see cref="CpuSampleLookback"/> and <see cref="CpuSampleBatchLimit"/>; a sample later than now is ignored.
-    /// NO REPLAY: older, backfilled samples are never judged one by one (a spike that ended before a restart
-    /// or reconnect must not alert, an episode already announced must not be announced again), and a snapshot
-    /// with no <see cref="AlertServerSnapshot.WatchingSinceUtc"/> has no sample that is individually eligible; they collapse
-    /// to the single latest sample, which is today's path with today's equality reasoning (see
-    /// <see cref="ObservePersistenceAsync"/>). A persisted watermark LATER than the newest sample (a frame or
-    /// clock skew, or a pre-V134 local stamp east of UTC) takes that path too, which re-anchors it once.
+    /// The observations the CPU gate sees this sweep (#5642), oldest first. Every sample of the host's recent list collected at or
+    /// after <see cref="AlertServerSnapshot.WatchingSinceUtc"/> and newer than the persisted watermark goes through the gate one
+    /// by one, so three readings over the line fire when the third lands however the collector batched them. Bounded to
+    /// <see cref="CpuSampleLookback"/> and <see cref="CpuSampleBatchLimit"/>. A sample later than now is ignored.
+    /// No replay: older, backfilled samples are never judged one by one (a spike that ended before a restart must not alert, and
+    /// an announced episode must not be announced again). A snapshot with no <see cref="AlertServerSnapshot.WatchingSinceUtc"/>
+    /// collapses to the single latest sample (see <see cref="ObservePersistenceAsync"/>). A persisted watermark later than the
+    /// newest sample (clock skew, or a local stamp east of UTC) takes that path too and re-anchors once.
     /// </summary>
     private IReadOnlyList<CpuObservation> SelectCpuObservations(AlertServerSnapshot snapshot, string key, DateTime now)
     {
@@ -1571,19 +1449,18 @@ public sealed class AlertEngine
     private MuteJudgment JudgeMute(AlertMuteContext context) => MuteJudgment.Judge(_isAlertMuted, _digestWindowReason, context);
 
     /// <summary>
-    /// #7085: decides, from the alert history, whether the High CPU incident that was open when this process started was ever PAGED,
-    /// at the first unsuppressed fire after the restart. "Did I send" is not "was it delivered" (#3633): the persisted Firing bit is set
-    /// under suppression and after an every-channel-failed send, and neither wrote a delivered row. The rows are the ones
-    /// <see cref="IAlertHistoryStore.GetStandingAsync"/> answers (a fire whose every channel failed left out, a muted fire left out because a mute
-    /// is not a page, and nothing older than the instant the open incident began when the store holds one), read the way the standing-incident
-    /// seeds of #7068 read them:
+    /// #7085: decides from the alert history whether the High CPU incident open when this process started was ever paged, at the
+    /// first unsuppressed fire after the restart. "Did I send" is not "was it delivered" (#3633): the persisted Firing bit is set
+    /// under suppression and after an every-channel-failed send. The rows are the ones <see cref="IAlertHistoryStore.GetStandingAsync"/>
+    /// answers (no fire whose every channel failed, no muted fire, nothing older than the instant the open incident began), read as
+    /// the standing-incident seeds of #7068 read them:
     /// <list type="bullet">
-    /// <item>An open delivered fire exists: the incident paged. The highest tier among the incident's open fire rows, however old, is
-    /// restored (a tierless legacy row counts as Warning), so only a rise above it pages. The one-cooldown window seed
-    /// (<see cref="EnsureEscalationSeededAsync"/>) misses a Warning older than the cooldown, which lost a later Critical.</item>
-    /// <item>No open delivered fire: nothing paged. The restart's cooldown stamp is dropped, and the fire falls through as an opening page.</item>
-    /// <item>No reader, or the read failed (logged and counted, an annotation never a suppression): unknown. The stamp stays, so the
-    /// opening page comes one cooldown after the restart rather than never.</item>
+    /// <item>An open delivered fire exists: the incident paged. The highest tier among its open fire rows, however old, is restored
+    /// (a tierless legacy row counts as Warning), so only a rise above it pages. The one-cooldown window seed
+    /// (<see cref="EnsureEscalationSeededAsync"/>) misses a Warning older than the cooldown.</item>
+    /// <item>No open delivered fire: nothing paged. The restart's cooldown stamp is dropped, and the fire is an opening page.</item>
+    /// <item>No reader, or the read failed (logged and counted): unknown. The stamp stays, so the opening page comes one cooldown
+    /// after the restart rather than never.</item>
     /// </list>
     /// </summary>
     private async Task SeedRestoredCpuIncidentAsync(string key, CancellationToken ct)
@@ -1794,81 +1671,51 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// Advances one gated metric's persistence record by one observation and returns the edge it produced
-    /// plus whether an incident is open afterwards. The ONE consumer-side mechanism over
-    /// <see cref="AlertPersistenceGate"/> for every built-in arm this engine gates — High CPU (#3282), tempdb
-    /// Space (#3653 A5) and Blocking Wait Time (#3653 A5, Q4) today — so the rules below are stated once and
-    /// cannot drift between arms. The bar is a PARAMETER per observation, not per arm: the blocking arm hands
-    /// in a bar of one sample for a snapshot that clears its single-snapshot multiple and its K otherwise, which
-    /// is how a disjunction rides one gate without the gate learning a second rule.
+    /// Advances one gated metric's persistence record by one observation and returns the edge it produced plus whether an incident
+    /// is open afterwards. The one consumer-side mechanism over <see cref="AlertPersistenceGate"/> for every gated arm (High CPU
+    /// #3282, tempdb Space and Blocking Wait Time #3653 A5), so the rules below are stated once. The bar is a parameter per
+    /// observation, so the blocking arm's disjunction rides one gate: a bar of one sample for a snapshot that clears the
+    /// single-snapshot multiple, and K otherwise.
     ///
-    /// <para><b>An observation counts only when it is a sample this subject has not counted yet.</b> The
-    /// gate counts consecutive breaching SAMPLES, the sweep runs on <c>s_alertSweepInterval</c> (30 s), and
-    /// every gated reading here comes off a collected row that advances at the collector's cadence (CPU's
-    /// ring-buffer sample about once a minute; <c>tempdb_stats</c> once a minute at the shipped default,
-    /// every five at the light tier). Without <paramref name="sampleUtc"/> the SAME row would advance the
-    /// streak on consecutive sweeps and a K-sample bar would be reached inside K × 30 s of wall clock
-    /// regardless of how many samples were actually taken — the measured flap intact behind a gate that
-    /// looked like it fixed it. A sample instant EQUAL to
-    /// <see cref="AlertPersistenceRecord.LastObservedSampleUtc"/> is therefore not an observation at all:
-    /// the streak holds, nothing is written, and the caller still learns whether an incident is open so the
-    /// standing-condition reminder can run on a sweep that brought no new sample.</para>
+    /// <para>An observation counts only when it is a sample this subject has not counted yet. The sweep runs every 30 s
+    /// (<c>s_alertSweepInterval</c>) but every gated reading comes off a collected row that advances at the collector's cadence, so
+    /// without <paramref name="sampleUtc"/> the same row would advance the streak on consecutive sweeps and a K-sample bar would be
+    /// reached in K x 30 s. A sample instant equal to <see cref="AlertPersistenceRecord.LastObservedSampleUtc"/> is not an
+    /// observation: the streak holds, nothing is written, and the caller still learns whether an incident is open so the
+    /// standing-condition reminder can run.</para>
     ///
-    /// <para><b>"Not counted yet" is decided by EQUALITY, not by order (#3744).</b> Until #3744 the rule was
-    /// <c>sampleUtc &gt; LastObservedSampleUtc</c>, and the difference between the two predicates is exactly
-    /// the set of observations whose instant reads OLDER than the one recorded. Every caller hands this method
-    /// the identity of the NEWEST stored row (each read is an <c>ORDER BY … DESC LIMIT 1</c> or a
-    /// <c>MAX(collection_time)</c> over a table its collector only ever appends to — at the store's clock, or
-    /// above its watermark), so between two sweeps that identity can stay equal
-    /// (the same row — not fresh) or change to a different row's; the only way it can change to an EARLIER
-    /// value is a clock running backwards behind the stamp, and both real cases of that are new samples that
-    /// MUST count. The first is the autumn fall-back: <c>cpu_utilization_stats.sample_time</c> is the monitored
-    /// server's LOCAL wall clock, which repeats an hour once a year, so under <c>&gt;</c> every sample in the
-    /// repeated hour read as stale and the CPU gate neither advanced a streak nor cleared an incident for that
-    /// hour on every non-UTC server — at the one instant nobody is watching. The second is the frame change at
-    /// the V134 upgrade (#3730): the CPU reads now prefer the row's UTC twin (<c>sample_time_utc</c>) as the
-    /// identity, so a record persisted by a pre-#3744 build holds a LOCAL instant and the first post-upgrade
-    /// sweep hands over a UTC one — east of UTC that reads older by the offset, and <c>&gt;</c> would have frozen
-    /// the gate for one offset's worth of hours on the half of the world where it is morning, which is why
-    /// #3730 left the identity on the local stamp and wrote the trap down. Equality is frame-blind: a
-    /// different instant is a different observation whichever clock stamped it, so the frame switch costs at
-    /// most ONE extra count of one sample per server, once (the same sample read as local 12:00 and then as
-    /// UTC 17:00 is two identities — the accepted one-time re-anchor), and a fall-back costs nothing at all.
-    /// No persisted frame tag was needed for that, which matters because
-    /// <c>config.alert_persistence_state</c> cannot grow a column without a rung. The residual failure was
-    /// weighed and is stated: should a NEWEST row ever be deleted from under the gate (nothing does that —
-    /// retention removes the oldest), the read would fall back to an older row, equality would count it once,
-    /// and the streak would run ONE sample ahead, where <c>&gt;</c> would have held it until a newer row landed.
-    /// One extra count in a path that does not exist against an hour of silence in one that runs every year is
-    /// not a close call. Pinned in both directions by <c>AlertEngineTests</c>' fall-back and upgrade fixtures
-    /// (fresh) and its repeated-instant fixture (not fresh).</para>
+    /// <para>"Not counted yet" is decided by equality, not order (#3744). Every caller hands over the identity of the newest
+    /// stored row, so the identity either stays equal (not fresh) or changes to another row's. It can only move earlier when a
+    /// clock runs backwards, and both real cases are new samples that must count: the autumn fall-back (the CPU sample_time is the
+    /// monitored server's local wall clock, which repeats an hour, so <c>&gt;</c> would freeze the gate for that hour on every
+    /// non-UTC server) and the V134 frame change (#3730), where the CPU reads switch to the row's UTC twin
+    /// (<c>sample_time_utc</c>) and a record persisted with a local instant reads older east of UTC. Equality is frame-blind, so
+    /// the switch costs at most one extra count of one sample per server, and no persisted frame tag (which would need a column and
+    /// a rung) is needed. Should the newest row be deleted from under the gate (retention removes the oldest, so nothing does),
+    /// equality would count the older row once and the streak would run one sample ahead. Pinned by <c>AlertEngineTests</c>'
+    /// fall-back and upgrade fixtures (fresh) and its repeated-instant fixture (not fresh).</para>
     ///
-    /// <para><b>A null sample instant counts every sweep instead</b> (see
-    /// <see cref="AlertServerSnapshot.CpuSampleTimeUtc"/> and <see cref="TempDbSpaceInfo.CollectionTimeUtc"/>
-    /// for which hosts supply none): the persistence is then weaker, but the alert still fires, and silence
-    /// is the one failure a monitoring product cannot distinguish from health.</para>
+    /// <para>A null sample instant counts every sweep: the persistence is weaker but the alert still fires, and silence is the one
+    /// failure a monitoring product cannot tell from health (see <see cref="AlertServerSnapshot.CpuSampleTimeUtc"/> and
+    /// <see cref="TempDbSpaceInfo.CollectionTimeUtc"/> for hosts that supply none).</para>
     ///
-    /// <para><b>Where two samples land between sweeps, the CPU arm feeds BOTH (#5642).</b> The collector lands
-    /// its samples in batches, so counting only the newest row of a batch made "three samples" mean three
-    /// collection passes, and an excursion of five minutes could page ten minutes late. The CPU check now hands
-    /// this method every new sample of the host's recent list, oldest first (<c>SelectCpuObservations</c>), so
-    /// the bar is K consecutive SAMPLES again. Equality still decides what is fresh; the order of the list is
-    /// the only order the gate relies on. Samples collected before the connection began (a restart or
-    /// reconnect backfill) are never fed one by one, so nothing is judged twice.</para>
+    /// <para>Where two samples land between sweeps, the CPU arm feeds both (#5642): the collector lands samples in batches, so
+    /// counting only the newest of a batch made "three samples" mean three collection passes. The CPU check hands over every new
+    /// sample of the host's recent list, oldest first (<c>SelectCpuObservations</c>), and the order of that list is the only order
+    /// the gate relies on. Samples collected before the connection began are never fed one by one.</para>
     ///
-    /// <para><b>The write is skipped when nothing moved.</b> Value equality on the record is what makes
-    /// that safe: on the vast majority of sweeps nothing about the subject changes, and a store write per
-    /// server per gated metric per sweep would be 84 pointless upserts a minute on the measured fleet.</para>
+    /// <para>The write is skipped when nothing moved (value equality on the record), because most sweeps change nothing and a
+    /// store write per server per gated metric per sweep is pointless load.</para>
     ///
-    /// <para>NOT the gate for absent data. A caller with no reading must return BEFORE calling this — a
-    /// null is neither a breach nor a clear, and both arms say so at their own null check.</para>
+    /// <para>Not the gate for absent data: a caller with no reading must return before calling this, because a null is neither a
+    /// breach nor a clear.</para>
     /// </summary>
     /// <param name="records">The per-server record cache for this metric, seeded from the store at startup.</param>
     /// <param name="metricName">The <c>(server, metric)</c> key the record is persisted under.</param>
     /// <param name="sampleUtc">
-    /// The observation's sample instant — the NEWEST stored row's identity, compared for equality only — or
-    /// null for a host that has none. Naive UTC for every arm today, except the CPU arm on a row written before
-    /// V134 (the target's local clock; see <see cref="AlertServerSnapshot.CpuSampleTimeUtc"/>).
+    /// The observation's sample instant, the newest stored row's identity, compared for equality only, or null for a host that has
+    /// none. Naive UTC for every arm, except the CPU arm on a row written before V134 (the target's local clock, see
+    /// <see cref="AlertServerSnapshot.CpuSampleTimeUtc"/>).
     /// </param>
     /// <returns>The edge this observation produced, and whether the subject is firing after it.</returns>
     private async Task<(PersistenceOutcome Outcome, bool IncidentOpen)> ObservePersistenceAsync(
@@ -1901,10 +1748,9 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// Persists one server's gate record for one metric (#3282; generalised over the metric for #3653 A5),
-    /// absorbing store failures the way every other state write in this class does: the gate has already
-    /// decided this observation from the in-memory record, so a dropped write costs the streak across a
-    /// restart and never an alert.
+    /// Persists one server's gate record for one metric (#3282, #3653 A5), absorbing store failures like every other state write
+    /// here: the gate has already decided from the in-memory record, so a dropped write costs the streak across a restart and
+    /// never an alert.
     /// </summary>
     private async Task SavePersistenceAsync(string key, string metricName, AlertPersistenceRecord record)
     {
@@ -2122,21 +1968,16 @@ public sealed class AlertEngine
     /* ---------------- per-fingerprint occurrence counters (#2216) ---------------- */
 
     /// <summary>
-    /// Observes one sweep's incidents for a metric: loads the persisted per-fingerprint state, accumulates
-    /// this sweep's window counts into it, persists when there is something to write, and returns the totals
-    /// for the fired alert to attach.
+    /// Observes one sweep's incidents for a metric: loads the persisted per-fingerprint state, accumulates this sweep's window
+    /// counts into it, persists when there is something to write, and returns the totals for the fired alert to attach.
     ///
-    /// <para>Called on EVERY sweep that successfully fetched rows — NOT only the sweeps that deliver. That is
-    /// the whole reason the accumulator keeps a mark separate from
-    /// <see cref="RollingCountAlertGate"/>'s: observing only at delivery time makes the two marks advance at
-    /// the same cadence, and then every event that ages out of the window during a cooldown masks an arrival
-    /// and the total silently undercounts. A sweep's grouping is UNCAPPED for the same reason the observation
-    /// is unconditional — the render path's top-N cap is a display budget, and a fingerprint outside it still
-    /// has a live incident whose state must not be dropped.</para>
+    /// <para>Called on every sweep that fetched rows, not only the sweeps that deliver. The accumulator keeps a mark separate from
+    /// <see cref="RollingCountAlertGate"/>'s, and observing only at delivery would advance the two at the same cadence, so every
+    /// event that ages out of the window during a cooldown would mask an arrival and the total would undercount. The grouping is
+    /// uncapped, because the render cap is a display budget and a fingerprint outside it still has a live incident.</para>
     ///
-    /// <para>Failure-isolated at both ends: a store that cannot answer yields an empty map, which the
-    /// accumulator treats as first contact — every total equals its window count, exactly the pre-#2216
-    /// information. An alert that is already firing must never be lost to bookkeeping.</para>
+    /// <para>A store that cannot answer yields an empty map, which the accumulator treats as first contact (every total equals its
+    /// window count). A firing alert is never lost to bookkeeping.</para>
     /// </summary>
     private async Task<OccurrenceTotals> ObserveOccurrencesAsync(
         string key, string metricName, IReadOnlyList<AlertIncident> incidents, DateTime now)
@@ -2167,9 +2008,8 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// Records the falling edge: the metric has no incidents left, so its counters are cleared and the next
-    /// incident starts from 1 with a fresh start time. An empty set IS the clear — see
-    /// <see cref="IAlertStateStore.SaveIncidentOccurrencesAsync"/>.
+    /// Records the falling edge: the metric has no incidents left, so its counters are cleared and the next incident starts from 1
+    /// with a fresh start time. An empty set is the clear (see <see cref="IAlertStateStore.SaveIncidentOccurrencesAsync"/>).
     /// </summary>
     private Task ClearOccurrencesAsync(string key, string metricName) =>
         SaveOccurrencesAsync(key, metricName, EmptyOccurrenceStates);
@@ -2195,13 +2035,9 @@ public sealed class AlertEngine
         new Dictionary<string, IncidentOccurrenceState>(StringComparer.Ordinal);
 
     /// <summary>
-    /// This sweep's per-fingerprint totals, ready for the fired alert's incidents to pick up.
-    ///
-    /// <para>The accounting is already DONE by the time this exists — <see cref="Decorate"/> is a pure
-    /// lookup, not a second accumulation. That split is what keeps the arithmetic honest: the counting
-    /// happens once per sweep against the store, and the render path merely reads it. An earlier shape had
-    /// the builder's decorator do the accumulating, which meant it only ran on the sweeps that delivered an
-    /// alert and only for the incidents that survived the render cap.</para>
+    /// This sweep's per-fingerprint totals, ready for the fired alert's incidents to pick up. The accounting is done before this
+    /// exists, once per sweep against the store, and <see cref="Decorate"/> is a pure lookup, so it runs on every delivered alert
+    /// for every incident, not only those that survive the render cap.
     /// </summary>
     private readonly struct OccurrenceTotals
     {
@@ -2211,10 +2047,8 @@ public sealed class AlertEngine
             _states = states;
 
         /// <summary>
-        /// The builder's pre-render hook. Attaches each incident's total; an incident with no state (a blank
-        /// fingerprint, or the vanishingly unlikely case of the render path grouping to a key the sweep's
-        /// grouping did not produce) is passed through carrying null, which reads as "no total available"
-        /// rather than a fabricated zero.
+        /// The builder's pre-render hook. Attaches each incident's total. An incident with no state (a blank fingerprint, or a render
+        /// grouping key the sweep did not produce) passes through carrying null, which reads as "no total available", not zero.
         /// </summary>
         internal IReadOnlyList<AlertIncident> Decorate(IReadOnlyList<AlertIncident> incidents)
         {
@@ -2250,26 +2084,20 @@ public sealed class AlertEngine
     /* ---------------- blocking wait time (#1839) ---------------- */
 
     /// <summary>
-    /// The total-blocked-wait gate: LEVEL-triggered on the sum of <c>wait_time_ms</c> in the latest
-    /// blocking snapshot, mirroring the High CPU mechanism above (incident open → cooldown re-fire while
-    /// still above → resolve on the way down) rather than the count gate's rolling-window edge trigger.
-    /// The two answer different questions — a count cannot distinguish one session blocked for an hour
-    /// from one blocked for a second — so this reports under its OWN metric name, keeping mute rules,
-    /// history rows and cooldown state from tangling with "Blocking Detected".
+    /// The total-blocked-wait gate: level-triggered on the sum of <c>wait_time_ms</c> in the latest blocking snapshot, like the
+    /// High CPU mechanism above (incident open, cooldown re-fire while above, resolve on the way down) and unlike the count gate's
+    /// rolling-window edge trigger. A count cannot tell one session blocked for an hour from one blocked for a second, so this
+    /// reports under its own metric name and keeps mute rules, history rows and cooldown state apart from "Blocking Detected".
     /// <para>
-    /// Both gates sit under <see cref="IAlertEngineSettings.BlockingEnabled"/>: turning blocking alerts
-    /// off must silence both, exactly as a user reading one toggle would expect. With the threshold at
-    /// its shipped 0 the adapter read never happens at all.
+    /// Both gates sit under <see cref="IAlertEngineSettings.BlockingEnabled"/>. With the threshold at its shipped 0 the adapter
+    /// read never happens.
     /// </para>
     /// <para>
-    /// Since #3653 (A5, ruling Q4) the FIRE decision sits behind the shared <see cref="AlertPersistenceGate"/>
-    /// as a DISJUNCTION: one fresh snapshot at or above <see cref="BlockingWaitSingleSnapshotMultiplier"/> × the
-    /// bar fires at once; anything between the bar and that multiple must hold for
-    /// <see cref="BlockingWaitBreachSamples"/> consecutive collections. The pre-gate arm fired on the first
-    /// snapshot over the bar and resolved on the first under it, which on the measured store class was 102
-    /// episodes, 97 of them one snapshot long — a page and a Cleared per collector cycle. The fire names the
-    /// arm that admitted it (<c>Fired By</c>) so a reader of the card, the history row or
-    /// <c>get_alert_history</c> can tell a severe pile-up from a sustained one.
+    /// The fire decision sits behind the shared <see cref="AlertPersistenceGate"/> as a disjunction (#3653 A5): one fresh snapshot
+    /// at or above <see cref="BlockingWaitSingleSnapshotMultiplier"/> x the bar fires at once, and anything between the bar and
+    /// that multiple must hold for <see cref="BlockingWaitBreachSamples"/> consecutive collections. The fire names the arm that
+    /// admitted it (<c>Fired By</c>) so a reader of the card, the history row or <c>get_alert_history</c> can tell a severe
+    /// pile-up from a sustained one.
     /// </para>
     /// </summary>
     private async Task CheckBlockingWaitAsync(
@@ -2655,29 +2483,19 @@ public sealed class AlertEngine
     /* ---------------- poison waits (Lite AlertEngine.cs:273-339; reshaped by #3539 A4) ---------------- */
 
     /// <summary>
-    /// The SQL Server Poison Wait alert, since #3539 A4 the accumulation shape its PostgreSQL twin
-    /// (<c>DarlingWorker.EvaluatePgPoisonWaitAsync</c>) has fired on since #2711: the read sums every
-    /// collector delta inside <see cref="PoisonWaitEvaluator.WindowMinutes"/> per poison wait type, and
-    /// <see cref="PoisonWaitEvaluator.EvaluateSqlServer(IReadOnlyList{PoisonWaitAccumulation})"/> grades the
-    /// sum against the shared bars — Warning at one task continuously starved across the window, Critical at
-    /// ten. The retired shape judged ONE collector row's avg-ms-per-wait against
-    /// <see cref="IAlertEngineSettings.PoisonWaitThresholdMs"/>, presence-flat CRITICAL: a single 600 ms wait
-    /// paged and a storm of thousands of 8 ms THREADPOOL waits slept. The measured basis is on the evaluator.
+    /// The SQL Server Poison Wait alert (#3539 A4), the accumulation shape of its PostgreSQL twin
+    /// (<c>DarlingWorker.EvaluatePgPoisonWaitAsync</c>): the read sums every collector delta inside
+    /// <see cref="PoisonWaitEvaluator.WindowMinutes"/> per poison wait type and
+    /// <see cref="PoisonWaitEvaluator.EvaluateSqlServer(IReadOnlyList{PoisonWaitAccumulation})"/> grades the sum against the
+    /// shared bars. The measured basis is on the evaluator.
     ///
-    /// <para><b>One alert per server, as before</b>, not one per wait type like the PostgreSQL host: the
-    /// delivery shape (metric-level cooldown fallback, detail items with no incidents, mute keyed on the worst
-    /// wait type — Lite's documented limitation) is what every downstream reader of this alert already
-    /// understands, and the graded severity is the worst wait type's. Changing the per-server contract is a
-    /// separate decision from changing what the number means.</para>
+    /// <para>One alert per server, not one per wait type like the PostgreSQL host, because the delivery shape (metric-level
+    /// cooldown fallback, mute keyed on the worst wait type) is what downstream readers understand. Severity is the worst wait type's.</para>
     ///
-    /// <para><b>The clear arm requires an observation.</b> A standing alert clears when the window holds at
-    /// least one poison-type collector row AND no type is over the bar — which, because the sum is rolling,
-    /// happens only once enough of the wait has aged out, up to a full window late (the PostgreSQL twin
-    /// accepts the same lateness). An EMPTY read — no wait_stats rows for any poison type in ten minutes — is
-    /// the collector not delivering, not the server going quiet: THREADPOOL has lifetime wait on any server
-    /// that has been up long enough to fire this alert, so its row is written every cycle. An absent
-    /// measurement holds the flag where it is (the #3282 rule for a CPU reading that stops arriving); the
-    /// retired shape announced "Cleared" on that same silence.</para>
+    /// <para>The clear arm requires an observation: a standing alert clears when the window holds at least one poison-type
+    /// collector row and no type is over the bar, so with the rolling sum it can clear up to a full window late. An empty read
+    /// is the collector not delivering (THREADPOOL has lifetime wait on any server old enough to fire), so it holds the flag
+    /// where it is (the #3282 rule for a CPU reading that stops arriving).</para>
     /// </summary>
     private async Task CheckPoisonWaitsAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -2814,23 +2632,18 @@ public sealed class AlertEngine
     /* ---------------- runnable queue (#5641) ---------------- */
 
     /// <summary>
-    /// The Runnable Queue alert (#5641): runnable tasks per visible online scheduler, the AVERAGE of the stored
-    /// <c>cpu_scheduler_stats</c> collections, graded like Poison Wait: Warning at or above the
-    /// Warning bar (8 by default), Critical at or above the Critical bar (16). No alert read scheduler queue depth
-    /// before this one: on 2026-10-09 a 4-vCPU read replica sat at about 57 runnable tasks per scheduler and client
-    /// timeouts began about six minutes before the first (High CPU) alert. The bars and their measurement are on
-    /// <see cref="RunnableQueueEvaluator"/>.
+    /// The Runnable Queue alert (#5641): runnable tasks per visible online scheduler, the average of the stored
+    /// <c>cpu_scheduler_stats</c> collections, graded like Poison Wait (Warning bar 8 and Critical bar 16 by default).
+    /// The bars and their measurement are on <see cref="RunnableQueueEvaluator"/>.
     ///
-    /// <para><b>The window rule</b> is <see cref="RunnableQueueEvaluator.Read"/>'s: 3 or more collections in the last
-    /// 5 minutes, else the newest 3 if all are inside the cadence-scaled fallback window (10 minutes, or 4 times the median of the newest 5 collection gaps when that is longer: the Low-Impact preset collects every 5 minutes, and the cadence is read from the newest gaps so a switch to it registers within three collections). Anything else is not an observation. The check does
-    /// not evaluate: it fires nothing and clears nothing, so a collection gap cannot page on one busy sample and
-    /// cannot announce "Cleared" on silence (the #3282 rule Poison Wait applies to an empty read). A standing alert
-    /// clears only when an evaluated reading sits under the Warning bar, or after 30 minutes with no evaluation, when it resolves with that reason stated. The 30-minute clock runs from the last evaluated reading (a null reading never restarts it), not from the last fire or from the first null.</para>
+    /// <para>The window rule is <see cref="RunnableQueueEvaluator.Read"/>'s. A window that is not an observation neither fires
+    /// nor clears, so a collection gap cannot page on one busy sample or announce "Cleared" on silence (#3282). A standing
+    /// alert clears when an evaluated reading sits under the Warning bar, or resolves with the reason stated after 30 minutes
+    /// with no evaluation. That clock runs from the last evaluated reading, a null reading never restarts it.</para>
     ///
-    /// <para>Cooldown, mute, the fresh-sample guard and the resolution notice are Poison Wait's, with one addition:
-    /// a Warning that worsens to Critical is delivered at once, past the cooldown (<see cref="TierEscalation"/>,
-    /// this alert's opt-in; the email and webhook cooldowns let it through on the context's flag). The alert
-    /// is one per server; its mute context carries no wait type.</para>
+    /// <para>Cooldown, mute, the fresh-sample guard and the resolution notice are Poison Wait's, plus one addition: a Warning
+    /// that worsens to Critical is delivered past the cooldown (<see cref="TierEscalation"/>, this alert's opt-in). One alert per
+    /// server, and its mute context carries no wait type.</para>
     /// </summary>
     private async Task CheckRunnableQueueAsync(
         AlertServerSnapshot snapshot, string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -3041,20 +2854,17 @@ public sealed class AlertEngine
     /* ---------------- wait pile-up (#10153) ---------------- */
 
     /// <summary>
-    /// The Wait Pile-up alert (#10153): many active requests waiting on the same wait type in every <c>query_snapshots</c> collection over the
-    /// window, Warning at the Warning bar (10 by default) and Critical at the Critical bar (20). OFF by default. The rule and the
-    /// reason for it are on <see cref="WaitPileupEvaluator"/>.
+    /// The Wait Pile-up alert (#10153): many active requests waiting on the same wait type in every <c>query_snapshots</c>
+    /// collection over the window. Off by default. The rule and its reason are on <see cref="WaitPileupEvaluator"/>.
     ///
-    /// <para><b>Shape.</b> One alert per server, like Poison Wait: one detail item per firing wait type, the outcome's severity the worst
-    /// one's, the mute keyed on the worst wait type, and a Warning pages like a Poison Wait Warning does. The window rules are Runnable Queue's: a
-    /// window that is not an observation neither fires nor clears, a standing alert unevaluated for <see cref="WaitPileupEvaluator.StaleIncidentMinutes"/>
-    /// resolves with the reason stated, and a fire waits for a collector run newer than the one last fired on. Two of Runnable Queue's later
-    /// additions are left out on purpose, for a first version with no field data to tune them on: Warnings are not held (#7086 held Runnable
-    /// Queue's on field rows that sat inside High CPU incidents; a pile-up on one wait type has no such companion alert), and there is no
+    /// <para>One alert per server, like Poison Wait: one detail item per firing wait type, severity the worst one's, mute keyed
+    /// on the worst wait type. The window rules are Runnable Queue's: a window that is not an observation neither fires nor clears,
+    /// a standing alert unevaluated for <see cref="WaitPileupEvaluator.StaleIncidentMinutes"/> resolves with the reason stated,
+    /// and a fire waits for a collector run newer than the one last fired on. Warnings are not held (#7086) and there is no
     /// <see cref="TierEscalation"/> opt-in (#5641, #5715), so a Warning that worsens to Critical waits for the cooldown.</para>
     ///
-    /// <para><b>Off.</b> Turning the alert off forgets whether an alert stands, the last evaluation and the run last fired on, so turning it on
-    /// again cannot announce a resolution for an incident it stopped watching. The cooldown stamp is kept, as every alert keeps it.</para>
+    /// <para>Turning the alert off forgets whether an alert stands, the last evaluation and the run last fired on, so turning it
+    /// on again cannot announce a resolution for an incident it stopped watching. The cooldown stamp is kept.</para>
     /// </summary>
     private async Task CheckWaitPileupAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -3184,10 +2994,9 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// The Wait Pile-up card's requests (#10153): the requests on the firing wait types in the snapshot collection matched to the newest judged run
-    /// (<see cref="WaitPileupReading.NewestCollectionTime"/>). Annotation, never suppression: the fire
-    /// is decided before this read, and a failed read costs the card its lists and nothing else (logged as a Warning and counted on the #3013 surface,
-    /// like the Runnable Queue card's top requests). Null when the read failed.
+    /// The Wait Pile-up card's requests (#10153): the requests on the firing wait types in the snapshot collection matched to
+    /// the newest judged run (<see cref="WaitPileupReading.NewestCollectionTime"/>). Annotation only: a failed read is logged as
+    /// a Warning, counted on the #3013 surface, and costs the card its lists. Null when the read failed.
     /// </summary>
     private async Task<IReadOnlyList<WaitPileupRequest>?> ReadWaitPileupRequestsAsync(
         string key, string serverName, WaitPileupReading reading, IReadOnlyList<WaitPileupEvaluator.Finding> findings, CancellationToken ct)
@@ -3220,26 +3029,23 @@ public sealed class AlertEngine
     /* ---------------- client timeouts (#5640) ---------------- */
 
     /// <summary>
-    /// The Client Timeouts alert (#5640): client attentions (a client cancelled or timed out a query) per minute, from the
-    /// attention collector's <c>attention_events</c>, graded Warning at the Warning bar (the higher of the 10 per minute floor and 3 times the baseline by default) and Critical
-    /// at the Critical bar (60), where each bar is the higher of its floor and a multiple of the server's own baseline (#5736). ON by default since #5736. The count model, the rate rule, the not-observed rule and the proportional
-    /// mute are on <see cref="AttentionEvaluator"/>.
+    /// The Client Timeouts alert (#5640): client attentions per minute from the attention collector's <c>attention_events</c>,
+    /// where each bar is the higher of its floor and a multiple of the server's own baseline (#5736). The count model, the rate
+    /// rule, the not-observed rule and the proportional mute are on <see cref="AttentionEvaluator"/>.
     ///
-    /// <para>Everything around the grade is Runnable Queue's: a window that is not an observation neither fires nor clears
-    /// (a collector gap cannot announce "Cleared" on silence), a standing alert unevaluated for
-    /// <see cref="AttentionEvaluator.StaleIncidentMinutes"/> resolves with that reason stated, a fire waits for a collector run
-    /// newer than the one last fired on, and a Warning that worsens to Critical is delivered past the cooldown
+    /// <para>Around the grade it is Runnable Queue's: a window that is not an observation neither fires nor clears, a standing
+    /// alert unevaluated for <see cref="AttentionEvaluator.StaleIncidentMinutes"/> resolves with that reason stated, a fire waits
+    /// for a collector run newer than the one last fired on, and Warning to Critical is delivered past the cooldown
     /// (<see cref="TierEscalation"/>).</para>
     ///
-    /// <para><b>Mute.</b> The mute check runs per sampled (database, client application) group, inside the evaluation
-    /// (<see cref="AttentionEvaluator.Evaluate"/>), because the judged count depends on which groups are muted. A fire whose
-    /// rate after the built-in filters crossed a bar but whose unmuted share did not is recorded Muted, like any muted fire. A Muted finding is not
-    /// a delivery: it neither starts the delivery cooldown nor records an escalation tier, and it is throttled by a cooldown of
-    /// its own (round 2 of #5714).</para>
+    /// <para>The mute check runs per sampled (database, client application) group inside <see cref="AttentionEvaluator.Evaluate"/>,
+    /// because the judged count depends on which groups are muted. A fire whose unmuted share did not cross a bar is recorded
+    /// Muted. A Muted finding neither starts the delivery cooldown nor records an escalation tier, and has a cooldown of its own
+    /// (#5714).</para>
     ///
-    /// <para><b>Filtered.</b> A crossing that the built-in filters alone (SSMS IntelliSense, VS Code mssql metadata, events under 1 s,
-    /// Azure Data Studio and dbatools metadata) take under the Warning bar is a Filtered finding (#8971). It is handled as a reading under the bar:
-    /// nothing is recorded, no alert stands, and a standing alert resolves. A storm of filtered noise therefore writes no alert-log rows.</para>
+    /// <para>A crossing that only the built-in filters (SSMS IntelliSense, VS Code mssql metadata, events under 1 s, Azure Data Studio
+    /// and dbatools metadata) take under the Warning bar is a Filtered finding (#8971), handled as a reading under the bar:
+    /// nothing is recorded and a standing alert resolves.</para>
     /// </summary>
     private async Task CheckAttentionAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -3438,13 +3244,11 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// The server's Client Timeouts baseline (#5736), from the in-memory cache while it is under <see cref="AttentionBaselineMath.RefreshHours"/> old,
-    /// else read once through <see cref="IAlertReadAdapter.GetAttentionBaselineAsync"/>. Null is a server without a baseline yet (the floors
-    /// alone grade it), and that answer is kept only <see cref="AttentionBaselineMath.NoBaselineRefreshMinutes"/> minutes, so a server that crosses
-    /// the capture minimum is graded on its baseline within the hour. A failed read throws, so the sweep records a read failure and fires nothing
-    /// for the server (a noisy server must not be graded on the floors because a read failed). It is not retried for
-    /// <see cref="AttentionBaselineMath.RetryAfterFailureMinutes"/>, and while it waits the answer is the skip sentinel: no read happened, so no
-    /// further failure is recorded.
+    /// The server's Client Timeouts baseline (#5736), from the in-memory cache while it is under
+    /// <see cref="AttentionBaselineMath.RefreshHours"/> old, else read through <see cref="IAlertReadAdapter.GetAttentionBaselineAsync"/>.
+    /// Null (no baseline yet, the floors alone grade it) is kept only <see cref="AttentionBaselineMath.NoBaselineRefreshMinutes"/>
+    /// minutes. A failed read throws, so the sweep records a failure and fires nothing for the server. It is not retried for
+    /// <see cref="AttentionBaselineMath.RetryAfterFailureMinutes"/>, and meanwhile the answer is the skip sentinel with no new failure recorded.
     /// </summary>
     private async Task<(bool SkipEvaluation, AttentionBaseline? Baseline)> GetAttentionBaselineAsync(string key, DateTime now, CancellationToken ct)
     {
@@ -3482,14 +3286,12 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// Adds the Runnable Queue card's top-request items (#5641) from the newest query snapshot: the unfiltered,
-    /// threshold-zero active-session read the High CPU card's maintenance probe uses, ranked by CPU time in
-    /// <see cref="AlertContextBuilders.BuildRunnableQueueRequestItems"/>. Its own method with its own clock, like the
-    /// High CPU probe, so a fault here records the time THIS read ran and not the window read's.
+    /// Adds the Runnable Queue card's top-request items (#5641) from the newest query snapshot (the unfiltered, threshold-zero
+    /// active-session read the High CPU maintenance probe uses), ranked in <see cref="AlertContextBuilders.BuildRunnableQueueRequestItems"/>.
+    /// It has its own clock so a fault records the time this read ran.
     ///
-    /// <para>Log-and-degrade, never suppress: a failed read costs the card its request items and nothing else. The
-    /// condition was evaluated correctly and the fire has been decided, so Warning rather than Error, counted on the
-    /// #3013 surface because it IS a store read the alert pass swallowed.</para>
+    /// <para>Log-and-degrade, never suppress: the fire is already decided, so a failed read is a Warning, counted on the #3013
+    /// surface, and costs the card its request items.</para>
     /// </summary>
     private async Task AddRunnableQueueRequestItemsAsync(
         AlertContext queueContext, string key, string serverName, CancellationToken ct)
@@ -3867,19 +3669,15 @@ public sealed class AlertEngine
         && tempDb.HolderSessionId is null && tempDb.HolderBeginTimeUtc is null && tempDb.HolderLogBytesUsed is null;
 
     /// <summary>
-    /// The TempDB Log Space alert (#8881): a sibling of tempdb Space for the tempdb LOG. A full tempdb log stops every session that writes
-    /// to tempdb, and until this alert the first sign was error 9002. It reads the same latest tempdb snapshot as the data-file check
-    /// through the same adapter call, judges <see cref="TempDbSpaceInfo.LogUsedPercent"/> against its own threshold, and sits behind the
-    /// same persistence gate (three consecutive collected samples to fire, one to resolve).
+    /// The TempDB Log Space alert (#8881): tempdb Space for the tempdb log. It reads the same latest tempdb snapshot through the
+    /// same adapter call, judges <see cref="TempDbSpaceInfo.LogUsedPercent"/> against its own threshold, and sits behind the same
+    /// persistence gate (three consecutive collected samples to fire, one to resolve).
     ///
-    /// <para>A NULL used percent is no measurement (an engine without the view, a row stored before the log columns existed). It freezes
-    /// the gate, exactly as a missing row does for the data-file alert: it is never a breach and never a clear.</para>
+    /// <para>A null used percent is no measurement (an engine without the view, a row stored before the log columns): it freezes
+    /// the gate, never a breach and never a clear.</para>
     ///
-    /// <para>#9247: a sample whose Log Reuse Wait is NOTHING with no captured holder is not a breach at any used percent (the percent is
-    /// then only the active VLF of a small log). It counts as a clearing sample. An unknown wait is judged on the percent alone.</para>
-    ///
-    /// <para>The message names the used percent, the truncation holdup reason and, when the collector captured one, the holder: the
-    /// oldest active tempdb transaction, with its session, login, program, age and log bytes.</para>
+    /// <para>#9247: a sample whose Log Reuse Wait is NOTHING with no captured holder is not a breach at any used percent (the percent
+    /// is then only the active VLF of a small log) and counts as a clearing sample. An unknown wait is judged on the percent alone.</para>
     /// </summary>
     private async Task CheckTempDbLogSpaceAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -3974,18 +3772,16 @@ public sealed class AlertEngine
     /* ---------------- tempdb growth fit (#8882) ---------------- */
 
     /// <summary>
-    /// The TempDB Growth Won't Fit alert (#8882): fires when a tempdb file's next autogrowth, as configured, is larger than the free space
-    /// on its volume. Judged on the newest <c>database_size_stats</c> collection only (<see cref="TempDbGrowthFit"/> holds the arithmetic).
+    /// The TempDB Growth Won't Fit alert (#8882): fires when a tempdb file's next autogrowth, as configured, is larger than the free
+    /// space on its volume. Judged on the newest <c>database_size_stats</c> collection only (<see cref="TempDbGrowthFit"/> holds the arithmetic).
     ///
-    /// <para><b>Files that cannot grow do not fire.</b> A fixed-size, pre-sized tempdb is a deliberate setup, and TempDB Space already
-    /// alerts when it fills. The count, and "no data file can grow", go into this alert's context and into TempDB Space's.</para>
+    /// <para>Files that cannot grow do not fire: a fixed-size, pre-sized tempdb is deliberate and TempDB Space already alerts when it fills.</para>
     ///
-    /// <para><b>Gate.</b> One breaching collection opens an incident and one clearing collection resolves it. The collection runs hourly,
-    /// so a longer streak would take hours to page about a condition that is already true. The row's <c>collection_time</c> is the
-    /// observation identity, so a sweep that re-reads the last collection is not a second observation.</para>
+    /// <para>One breaching collection opens an incident and one clearing collection resolves it, because the collection runs hourly.
+    /// The row's <c>collection_time</c> is the observation identity, so a sweep that re-reads the last collection is not a second observation.</para>
     ///
-    /// <para>No rows, or rows with no readable volume or no growth figure, are no measurement: the gate holds, never a breach and never a
-    /// clear (Azure SQL Database, a login without the volume permission, a row stored before the growth columns were read).</para>
+    /// <para>No rows, or rows with no readable volume or growth figure (Azure SQL Database, a login without the volume permission),
+    /// are no measurement: the gate holds.</para>
     /// </summary>
     private async Task CheckTempDbGrowthFitAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -4138,9 +3934,8 @@ public sealed class AlertEngine
     /* ---------------- volume free space (Lite AlertEngine.cs:475-555) ---------------- */
 
     /// <returns>
-    /// True when at least one volume is breached this sweep — the standing condition Lite's #754
-    /// tab badge derives from (:487 <c>curBadgeLowDisk</c>), computed BEFORE the worsening/cooldown/
-    /// suppression gates. False when the check is disabled or the read failed.
+    /// True when at least one volume is breached this sweep (the standing condition Lite's #754 tab badge derives from),
+    /// computed before the worsening, cooldown and suppression gates. False when the check is disabled or the read failed.
     /// </returns>
     private async Task<bool> CheckLowDiskAsync(
         string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -4295,14 +4090,10 @@ public sealed class AlertEngine
     /* ---------------- persistent version store (#1984) ---------------- */
 
     /// <summary>
-    /// The ADR persistent-version-store twin of <see cref="CheckLowDiskAsync"/>: reads the newest
-    /// pvs_stats snapshot's ADR databases, breaches on PVS percent-of-database AND the GB floor
-    /// (<see cref="AlertContextBuilders.GetBreachedPvsDatabases"/>), names the worst database with
-    /// up to five breaching in the context, and re-fires only on a fresh or worsening breach
-    /// (<see cref="PvsAlertGate"/>) — a large PVS stays allocated even after its cause clears, so
-    /// without the gate a recovered incident would re-notify every cooldown for hours. No severity
-    /// tier: MS documents no "critical" PVS level, and inventing one is the folklore the collector
-    /// deliberately avoided. Level-triggered with a resolved transition when no database breaches.
+    /// The ADR persistent-version-store twin of <see cref="CheckLowDiskAsync"/>: breaches on PVS percent-of-database and the GB
+    /// floor (<see cref="AlertContextBuilders.GetBreachedPvsDatabases"/>), and re-fires only on a fresh or worsening breach
+    /// (<see cref="PvsAlertGate"/>), because a large PVS stays allocated after its cause clears. No severity tier, as Microsoft
+    /// documents no critical PVS level. Resolves when no database breaches.
     /// </summary>
     private async Task CheckPvsPressureAsync(
         string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -4419,40 +4210,24 @@ public sealed class AlertEngine
     /* ---------------- database file growth (#2349) ---------------- */
 
     /// <summary>
-    /// The gap between <c>tempdb Space</c> and <c>Volume Free Space</c>: a file that has grown large but has
-    /// not yet filled its disk.
+    /// The gap between <c>tempdb Space</c> and <c>Volume Free Space</c>: a file that has grown large but has not yet filled its disk.
     ///
-    /// <para><b>Why neither existing alert can express it.</b> <c>tempdb Space</c> fires on
-    /// reserved ÷ (reserved + unallocated) — autogrowth adds unallocated extents, so the denominator grows with
-    /// the file and the percentage FALLS as tempdb balloons. It answers "is tempdb internally full right now",
-    /// which is a real question and structurally not this one. <c>Volume Free Space</c> fires on the
-    /// consequence, by which point a restart is already overdue, and cannot attribute the space to one file.</para>
+    /// <para>tempdb Space fires on reserved / (reserved + unallocated), and autogrowth adds unallocated extents, so the percentage
+    /// falls as tempdb balloons. Volume Free Space fires on the consequence and cannot attribute the space to one file.</para>
     ///
-    /// <para><b>Two gates, both graded per server.</b> <c>config_alert_settings</c> is a single global row, so
-    /// an absolute MB threshold is unusable across a fleet whose normal tempdb sizes differ by an order of
-    /// magnitude. The RISE gate is the event (#2157's reasoning: a level alone re-pages every cooldown about a
-    /// size that has been true since Tuesday, which trains people to mute it); the LEVEL gate is the file as a
-    /// share of its volume, which self-scales to each server's disk layout.</para>
+    /// <para>Both gates are graded per server, because <c>config_alert_settings</c> is one global row and an absolute MB threshold
+    /// does not fit a fleet. The rise gate is the event (#2157: a level alone re-pages every cooldown), the level gate is the
+    /// file as a share of its volume.</para>
     ///
-    /// <para>Observation sits OUTSIDE the fire branch, like blocking's (#2216/#2362): counting only at delivery
-    /// lets a file that stops breaching during a cooldown mask the next one.</para>
+    /// <para>Observation sits outside the fire branch, like blocking's (#2216/#2362): counting only at delivery lets a file that
+    /// stops breaching during a cooldown mask the next one.</para>
     ///
-    /// <para><b>The RISE gate fires once per OBSERVATION, not once per cooldown (#3636).</b> The rise is a stored
-    /// fact about two collections — the newest sample and the oldest inside the window — and the
-    /// <c>database_size_stats</c> collector lands one per HOUR, while this check runs every ~30 s and the
-    /// cooldown is 5 minutes: at pass granularity "still growing" and "no new data yet" are indistinguishable,
-    /// so the pre-#3636 loop re-fired on every cooldown expiry against the SAME two rows — up to twelve cards
-    /// for one growth event before the next collection replaced the observation. #3579 found this mechanism
-    /// first in the forced-plan alert (5-minute cadence, six cards measured on one production store) and its
-    /// <c>CheckForcePlanFailuresAsync</c> remarks carry the fuller explanation; this is that guard one
-    /// condition over. The contract now: <b>a file whose only breach is the rise gate fires once per new
-    /// <see cref="DatabaseFileGrowthInfo.ObservedAtUtc"/></b> — the engine remembers, per (server, database,
-    /// file), the stamp it last fired on and declines to fire the same stamp again regardless of cooldown; a
-    /// newer stamp with a rise fires (a file growing across successive hourly collections still re-fires, each
-    /// collection being a new observation), the cooldown still rate-limits those, and recovery is unchanged.
-    /// A file breaching the LEVEL gate is a standing level and re-fires on the cooldown exactly as before — the
-    /// guard never consults it. A row without a stamp falls back to the pre-#3636 cooldown-repeat rather than to
-    /// silence.</para>
+    /// <para>The rise gate fires once per observation, not once per cooldown (#3636). The rise is a fact about two collections
+    /// and <c>database_size_stats</c> lands one per hour, while this check runs every ~30 s, so "still growing" and "no new data yet"
+    /// look the same. The engine remembers per (server, database, file) the <see cref="DatabaseFileGrowthInfo.ObservedAtUtc"/> it last
+    /// fired on and declines the same stamp regardless of cooldown. A newer stamp with a rise fires, rate-limited by the cooldown.
+    /// A file breaching the level gate is a standing level and re-fires on the cooldown. A row without a stamp falls back to
+    /// cooldown-repeat. <c>CheckForcePlanFailuresAsync</c> (#3579) holds the fuller explanation.</para>
     /// </summary>
     private async Task CheckFileGrowthAsync(
         string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -4813,10 +4588,9 @@ public sealed class AlertEngine
     /* ---------------- failed Agent jobs (Lite AlertEngine.cs:634-717) ---------------- */
 
     /// <returns>
-    /// True when the fetcher returned at least one failure in the lookback window — the standing
-    /// condition Lite's #749 tab badge derives from (:663 <c>curBadgeFailedJob</c>), computed
-    /// BEFORE the watermark/cooldown/suppression gates. False when the check is disabled, the
-    /// server is offline/Azure SQL DB, or the fetch failed.
+    /// True when the fetcher returned at least one failure in the lookback window (the standing condition Lite's #749 tab badge
+    /// derives from), computed before the watermark, cooldown and suppression gates. False when the check is disabled, the
+    /// server is offline or Azure SQL DB, or the fetch failed.
     /// </returns>
     private async Task<bool> CheckFailedJobsAsync(
         AlertServerSnapshot snapshot, string key, string serverName, int? serverId, string fingerprintServer,
@@ -4973,18 +4747,13 @@ public sealed class AlertEngine
     /* ---------------- database state (offline / unhealthy) ---------------- */
 
     /// <summary>
-    /// Fires when a monitored database's current state DEVIATES from its expected state — the
-    /// expected state being the auto-seeded first-observation baseline or the operator's per-database
-    /// override (a log-shipping secondary baselines at STANDBY and so never alerts; an "ignore"
-    /// override opts a database out entirely). The store computes the deviating set (a two-sample rule)
-    /// and does the baseline/ignore comparison (see <see cref="IAlertReadAdapter.GetDatabaseStatesAsync"/>); this
-    /// method owns the per-database fire/cooldown/resolution and mute gating. PER-DATABASE: each
-    /// deviating database fires and cools down independently, and emits a "recovered" resolution when
-    /// its state returns to expected. Severity is graded at the fire site
-    /// (<see cref="DatabaseStateTokens.SeverityFor"/>): CRITICAL for the integrity-failure states,
-    /// WARNING otherwise. The shared <see cref="IAlertEngineSettings.ExcludedDatabases"/> list is
-    /// honoured (parity with the other database-scoped alerts). A null read is "no verdict" and changes
-    /// nothing here (no fire, no resolve); otherwise the read has no freshness limit (a standing condition).
+    /// Fires when a monitored database's current state deviates from its expected state: the auto-seeded first-observation
+    /// baseline or the operator's per-database override (a log-shipping secondary baselines at STANDBY and never alerts, an
+    /// "ignore" override opts a database out). The store computes the deviating set and the baseline comparison
+    /// (<see cref="IAlertReadAdapter.GetDatabaseStatesAsync"/>), and this method owns the per-database fire, cooldown,
+    /// resolution and mute gating. Severity is graded at the fire site (<see cref="DatabaseStateTokens.SeverityFor"/>): Critical for
+    /// integrity-failure states, Warning otherwise. <see cref="IAlertEngineSettings.ExcludedDatabases"/> is honoured. A null read is
+    /// no verdict (no fire, no resolve), and the read has no freshness limit.
     /// </summary>
     private async Task CheckDatabaseStateAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -5240,18 +5009,16 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// The Instance Restarted and Memory Dumps alerts (#8884). Both are EVENTS the collectors already recorded in <c>collector_state</c>: the instance identity
-    /// pair <c>wait_stats</c> and <c>cpu_utilization</c> keep (a start time that moved later, the name unchanged, is a restart), and the memory dump stamp
-    /// <c>cpu_utilization</c> keeps (a newest dump time that moved later is a dump). The adapter reads the rows and says what they hold. This check decides, for
-    /// both hosts alike:
+    /// The Instance Restarted and Memory Dumps alerts (#8884). Both are events the collectors recorded in <c>collector_state</c>:
+    /// the instance identity pair that <c>wait_stats</c> and <c>cpu_utilization</c> keep (a start time that moved later, name
+    /// unchanged, is a restart) and the dump stamp <c>cpu_utilization</c> keeps. This check, for both hosts alike:
     /// <list type="bullet">
-    /// <item>the record must be no older than <see cref="InstanceEventFreshMinutes"/>, so a late switch-on or a host restart never fires an old event;</item>
-    /// <item>it fires once per new start time and once per new newest dump time. The mark of what fired is saved through <see cref="IAlertStateStore"/>, so a host
-    /// restart inside the window does not repeat it;</item>
-    /// <item>a failover or rename never reaches here (the adapter does not call it a restart), and the first observation has no previous record, so it never fires.</item>
+    /// <item>fires only for a record no older than <see cref="InstanceEventFreshMinutes"/>, so a late switch-on never fires an old event;</item>
+    /// <item>fires once per new start time and once per new newest dump time, with the mark saved through <see cref="IAlertStateStore"/>;</item>
+    /// <item>never fires on a failover, a rename or the first observation (no previous record).</item>
     /// </list>
-    /// There is no standing condition, so no resolution and no cooldown. A muted event is still recorded as muted, like every other family. Azure SQL Database is
-    /// skipped. A failed read, or a failed seed read, logs and skips the pass, and the next pass judges the same record.
+    /// There is no standing condition, so no resolution and no cooldown. Azure SQL Database is skipped. A failed read or seed read
+    /// logs and skips the pass, and the next pass judges the same record.
     /// </summary>
     private async Task CheckInstanceEventsAsync(
         AlertServerSnapshot snapshot, string key, string serverName, int? serverId, bool suppressed, CancellationToken ct)
@@ -5470,23 +5237,20 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// The Severe Error alert (#8890), off by default. The system_health session records every error of severity 20 or higher, which includes 823 and 824
-    /// (severity 24), and the system_health collector stores them. This check pages on them through the normal channels, so a server with no Database Mail
-    /// still hears about a corruption or a fatal error:
+    /// The Severe Error alert (#8890), off by default. It pages through the normal channels on the severity 20 or higher errors
+    /// (including 823 and 824) that the system_health collector stores, so a server with no Database Mail still hears about them:
     /// <list type="bullet">
-    /// <item>each pass reads the errors stored in the last <see cref="SevereErrorLookbackMinutes"/> and keeps the ones the collector stored after the newest
-    /// collection it already judged. The mark is saved through <see cref="IAlertStateStore"/>, so a host restart does not repeat an error;</item>
-    /// <item>new errors are grouped by error number: one message per number, with the count, the first and last time, the databases and the newest message
-    /// text. A number inside its alert cooldown is not sent again: its errors are held, and the next message for the number carries them, or they go out on
-    /// their own when the cooldown ends. Held errors live in memory only, so a host restart drops them;</item>
+    /// <item>each pass reads the errors stored in the last <see cref="SevereErrorLookbackMinutes"/> and keeps those stored after the newest
+    /// collection already judged. The mark is saved through <see cref="IAlertStateStore"/>, so a host restart does not repeat an error;</item>
+    /// <item>new errors are grouped by error number into one message per number (count, first and last time, databases, newest text).
+    /// A number inside its cooldown is held in memory, and its errors go out with the next message for the number or when the cooldown ends;</item>
     /// <item>823, 824 and severity 22 or higher are Critical, the rest Warning;</item>
-    /// <item>a send that reaches no channel is tried again like every other family (#10179, <see cref="AfterFire"/>): the errors stay held. Errors held for a
-    /// cooldown stay held too. For both, the saved mark stays below them until a send for the number reaches a channel, so a host restart reads them again (a
-    /// restart in a cooldown sends them at once, as the cooldown is in memory). The mark is saved whenever the value to save changes. A switched-off alert or
-    /// a suppressed server drops the held errors and the floors, and saves the mark, so they never go out late.</item>
+    /// <item>a send that reaches no channel is retried like every other family (#10179, <see cref="AfterFire"/>), and the saved mark
+    /// stays below held errors until a send for the number reaches a channel, so a host restart reads them again. A switched-off alert
+    /// or a suppressed server drops the held errors and saves the mark, so they never go out late.</item>
     /// </list>
-    /// An error is an event, not a standing condition, so there is no resolution. A muted error is still recorded as muted, like every other family. Azure SQL
-    /// Database is skipped. A failed read, or a failed seed read, logs and skips the pass, and the next pass reads the same window again.
+    /// An error is an event, so there is no resolution. Azure SQL Database is skipped. A failed read or seed read logs and skips the
+    /// pass, and the next pass reads the same window again.
     /// </summary>
     private async Task CheckSevereErrorsAsync(
         AlertServerSnapshot snapshot, string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -5670,38 +5434,18 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// Forced Query Store plans the engine is currently failing to reproduce (#2157). The adapter returns
-    /// only plans whose <c>force_failure_count</c> ROSE since the previous collection, so every row here is
-    /// a live failure rather than accumulated history — see
-    /// <see cref="IAlertReadAdapter.GetForcePlanFailuresAsync"/> for why a level would be wrong.
+    /// Forced Query Store plans the engine is currently failing to reproduce (#2157). The adapter returns only plans whose
+    /// <c>force_failure_count</c> rose since the previous collection (see <see cref="IAlertReadAdapter.GetForcePlanFailuresAsync"/>).
     ///
-    /// <para>Why it deserves an alert at all: when a force fails, the query keeps running on whatever plan
-    /// the optimizer picks. Nothing else in the product witnesses that — the operator's mitigation is
-    /// silently not in effect, and the only trace is a counter climbing inside Query Store.</para>
+    /// <para>When a force fails the query runs on whatever plan the optimizer picks, and nothing else in the product witnesses it.</para>
     ///
-    /// <para><b>Standing condition with per-plan resolution, firing once per OBSERVATION (#3579).</b> The
-    /// original contract read "while a plan keeps failing it re-fires on the cooldown, mirroring the
-    /// database-state family", and that is the right contract for a condition whose input is re-measured
-    /// every pass. This condition's input is not: it is a stored delta between the two newest COLLECTIONS,
-    /// which changes only when the collector lands a row (the query_store cadence, 5 minutes by default and
-    /// ~15 on the store that found this), while the engine re-asks every ~30 s and the cooldown is 5 minutes.
-    /// Cooldown shorter than cadence means the cooldown expires several times against the SAME two rows, and
-    /// at pass granularity "still failing" and "no new data yet" are indistinguishable — the pre-#3579 loop
-    /// took the second for the first. Measured on one production store, one plan: the raw series was
-    /// 0, 0, 1 (forced AUTO), 0, 0 across five collections at 03:47 / 04:02 / 04:18 / 04:50 / 05:01, and the
-    /// engine fired SIX times between the 04:18 and 04:50 collections — 04:18:53, 04:24:31, 04:30:04,
-    /// 04:35:33, 04:40:49, 04:46:03, one per cooldown — every card honestly reading New 1 / Total 1, because
-    /// every pass re-read the same 04:02→04:18 rise. The arithmetic was right; the repetition was the defect.
-    /// The channel saw two of the six only because webhook-side throttling ate the rest.</para>
-    ///
-    /// <para>The contract now: <b>a plan fires once per new observation that shows a rise</b> — the engine
-    /// remembers, per plan, the <see cref="ForcePlanFailureInfo.ObservedAtUtc"/> it last fired on and
-    /// declines to fire the same stamp again regardless of cooldown; a newer stamp with a rise fires (a plan
-    /// failing across successive collections still re-fires, each collection being a new observation), the
-    /// cooldown still rate-limits those, and a plan that stops appearing announces a recovery exactly as
-    /// before. The poison-wait family took the same guard for the same shape under #2704; this is that
-    /// guard at plan grain. A row without a stamp falls back to the pre-#3579 cooldown-repeat rather than
-    /// to silence.</para>
+    /// <para>A plan fires once per new observation that shows a rise (#3579). The input is a stored delta between the two newest
+    /// collections, which changes only when the collector lands a row (every 5 minutes by default), while the engine re-asks every
+    /// ~30 s and the cooldown is 5 minutes. The cooldown therefore expires several times against the same two rows, and "still
+    /// failing" cannot be told from "no new data yet". The engine remembers per plan the <see cref="ForcePlanFailureInfo.ObservedAtUtc"/>
+    /// it last fired on and declines the same stamp regardless of cooldown. A newer stamp with a rise fires, rate-limited by the
+    /// cooldown, and a plan that stops appearing announces a recovery. A row without a stamp falls back to cooldown-repeat. Poison
+    /// Wait has the same guard (#2704).</para>
     /// </summary>
     private async Task CheckForcePlanFailuresAsync(
         string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -5978,15 +5722,13 @@ public sealed class AlertEngine
     /// <summary>
     /// Lite's per-check cooldown test: no prior fire, or the cooldown has elapsed.
     ///
-    /// <para>Generic in the KEY type only (#2166) so a family whose cooldown is scoped by more than one thing
-    /// can key it structurally instead of concatenating a string. Every existing caller is string-keyed and
-    /// infers unchanged; the database-state family keys by (server, database, state), where a string key
-    /// would need a delimiter no <c>sysname</c> can contain — and SQL Server permits <c>|</c>.</para>
+    /// <para>Generic in the key type (#2166) so a family whose cooldown is scoped by more than one thing keys it structurally.
+    /// The database-state family keys by (server, database, state), where a string key would need a delimiter no <c>sysname</c>
+    /// can contain, and SQL Server permits <c>|</c>.</para>
     ///
-    /// <para>#4732: a stamp AHEAD of <paramref name="now"/> (the wall clock stepped back since it was written) is
-    /// replaced by <paramref name="now"/> in <paramref name="lastFired"/> and counted from there, by
-    /// <see cref="LastFiredStamp.TryGet"/>, so the repeat is due one cooldown after the first check that sees the
-    /// step, not the step plus the cooldown. A cooldown of zero or less still never holds.</para>
+    /// <para>#4732: a stamp ahead of <paramref name="now"/> (the wall clock stepped back) is replaced by <paramref name="now"/> in
+    /// <paramref name="lastFired"/> by <see cref="LastFiredStamp.TryGet"/>, so the repeat is due one cooldown after the first check
+    /// that sees the step. A cooldown of zero or less never holds.</para>
     /// </summary>
     private static bool CooldownElapsed<TKey>(
         ConcurrentDictionary<TKey, DateTime> lastFired, TKey key, DateTime now, TimeSpan cooldown)
@@ -5994,14 +5736,10 @@ public sealed class AlertEngine
         !LastFiredStamp.TryGet(lastFired, key, now, out var last) || now - last >= cooldown;
 
     /// <summary>
-    /// The tier a "Deadlocks Detected" fire wears (#3653, A8e): Critical when the window's deadlock RATE
-    /// reaches the deadlock health band's Critical tier, Warning otherwise. The band's own classifier,
-    /// over the engine's own window — <see cref="RollingCountWindowHours"/> is one hour, so the count IS
-    /// the hourly rate and the band's one-hour minimum window is met — and the same store-tunable pair the
-    /// fleet card and calendar band on (<see cref="IAlertEngineSettings.DeadlockRateThresholds"/>). The
-    /// band's Healthy and Warning both map to Warning here: the count knob already decided this fire was
-    /// asked for, and a delivered alert is never rendered as nothing. Its Unknown arm is unreachable on a
-    /// non-null count over a window at the minimum, and would map to Warning too.
+    /// The tier a "Deadlocks Detected" fire wears (#3653): Critical when the window's deadlock rate reaches the deadlock health band's
+    /// Critical tier, Warning otherwise. <see cref="RollingCountWindowHours"/> is one hour, so the count is the hourly rate, and the
+    /// tiers are the store-tunable pair the fleet card and calendar use (<see cref="IAlertEngineSettings.DeadlockRateThresholds"/>).
+    /// The band's Healthy and Warning both map to Warning, because the count knob already decided this fire was asked for.
     /// </summary>
     public static AlertSeverityLevel GradeDeadlockFire(int deadlockCount, DeadlockRateThresholds tiers) =>
         ServerHealthClassifier.DeadlockSeverity(deadlockCount, TimeSpan.FromHours(RollingCountWindowHours), tiers)
@@ -6010,26 +5748,16 @@ public sealed class AlertEngine
             : AlertSeverityLevel.Warning;
 
     /// <summary>
-    /// The tier a "High CPU" fire wears (#3653, A8e): Critical at the CPU health band's Critical bar
-    /// (<see cref="ServerHealthThresholds.CpuCriticalPercent"/>, 95% of a fixed host), Warning otherwise.
+    /// The tier a "High CPU" fire wears (#3653): Critical at the CPU health band's Critical bar
+    /// (<see cref="ServerHealthThresholds.CpuCriticalPercent"/>), Warning otherwise.
     ///
-    /// <para><b>Which bar, and what its lineage is.</b> The product has two CPU ladders: the analysis
-    /// scorer's <c>CPU_SQL_PERCENT</c> pair (75, 95), a scoring formula with no stated measurement, and the
-    /// health band's (80, 95), the ONE ladder the fleet card, <c>get_fleet_overview</c>, <c>/api/fleet</c>
-    /// and the Performance Calendar's high-CPU day count all band on, pinned across both SKUs by #3539 A2 so
-    /// "high CPU" means one thing on the card and the day cell. Neither pair is a fleet percentile the way the
-    /// deadlock tiers are (#3368) — the band's own doc states its cutoffs against a quantity, not a
-    /// distribution — so this is not a claim that 95% is measured; it is the claim that the alert row and
-    /// the card must not disagree about the colour of the same minute. Before #3653 a 100% fire rendered the
-    /// same amber as an 80% one while the card beside it was red. If a measured CPU Critical bar is ever
-    /// established, the band's constant is where it lands, and this follows it.</para>
+    /// <para>The band's (80, 95) ladder is the one the fleet card, <c>get_fleet_overview</c>, <c>/api/fleet</c> and the Performance
+    /// Calendar band on (#3539 A2), so the alert row and the card agree on the colour of the same minute. It is not a measured
+    /// percentile, and the band's constant is where a measured Critical bar would land.</para>
     ///
-    /// <para>The quantity is the engine's <c>alertCpuValue</c> — SQL Server's ring-buffer percent of a FIXED
-    /// host (this arm never sees a PostgreSQL target: the PI/ACU reading is banded by the Darling host's own
-    /// CPU arm, and <c>cpu_utilization</c> has no row for one). The operator's <c>CpuThresholdPercent</c>
-    /// still decides WHETHER it fires — an operator who set 97 sees every fire Critical, which is a coherent
-    /// reading of a threshold above the Critical bar, the same way the deadlock record's Critical tier is
-    /// not floored at its Warning tier.</para>
+    /// <para>The quantity is <c>alertCpuValue</c>, SQL Server's ring-buffer percent of a fixed host. This arm never sees a PostgreSQL
+    /// target (the PI/ACU reading is banded by the Darling host's own CPU arm). <c>CpuThresholdPercent</c> still decides whether it
+    /// fires, so an operator who set 97 sees every fire Critical.</para>
     /// </summary>
     public static AlertSeverityLevel GradeCpuFire(double cpuPercent) =>
         cpuPercent >= ServerHealthThresholds.CpuCriticalPercent
@@ -6037,25 +5765,19 @@ public sealed class AlertEngine
             : AlertSeverityLevel.Warning;
 
     /// <summary>
-    /// Delivers one fired alert AND logs it (#1681). Every family routes through here rather than calling
-    /// the deliverer directly, so a tenth family cannot be added that silently skips the log — which is
-    /// exactly how the nine below ended up firing silently while their RESOLUTIONS were logged, leaving an
-    /// operator's log showing "… Cleared" with nothing before it.
+    /// Delivers one fired alert and logs it (#1681). Every family routes through here, so no family can fire without a log line
+    /// while its resolution is logged.
     ///
-    /// <para>Logged at Warning: a fired alert is by definition something wrong on a monitored server, and it
-    /// has to stand out from the Information-level resolution it will eventually pair with. The wording comes
-    /// from the shared <see cref="AlertFiringLog"/> so the engine, Darling's self-alerts and Lite's direct
-    /// senders all read identically.</para>
+    /// <para>Logged at Warning, so it stands out from the Information-level resolution it pairs with. The wording comes from the
+    /// shared <see cref="AlertFiringLog"/>.</para>
     ///
-    /// <para>The log happens BEFORE delivery on purpose. Delivery does I/O (SMTP, webhooks, a history-row
-    /// write) and swallows its own failures, so logging afterwards would lose the record of an alert whose
-    /// delivery hung or failed — and that alert is precisely the one an operator later goes looking for.</para>
+    /// <para>The log happens before delivery, because delivery does I/O and swallows its own failures, and an alert whose delivery
+    /// hung or failed is the one an operator goes looking for.</para>
     ///
-    /// <para>Returns what the channels did (#4752): the deliverer's <see cref="IAlertDeliverer.DeliverAndReportAsync"/>
-    /// answer, so a family can tell "every channel failed" from "delivered" and retry the first
-    /// (<see cref="AfterFire"/>). Delivery itself is unchanged. A per-event split reports the one delivery
-    /// <see cref="FailedSendBackoff.ReportForSplit"/> picks (#4822). <c>null</c> — a split in which no send was
-    /// attempted, a throw outside the channels — is "unreported" and reads as delivered.</para>
+    /// <para>Returns what the channels did (#4752): the deliverer's <see cref="IAlertDeliverer.DeliverAndReportAsync"/> answer, so a
+    /// family can retry when every channel failed (<see cref="AfterFire"/>). A per-event split reports the one delivery
+    /// <see cref="FailedSendBackoff.ReportForSplit"/> picks (#4822). <c>null</c> (no send attempted in a split, or a throw outside
+    /// the channels) is "unreported" and reads as delivered.</para>
     /// </summary>
     private async Task<AlertDelivery?> FireAsync(AlertOutcome outcome, CancellationToken ct)
     {
@@ -6091,19 +5813,16 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// True when the send was attempted and NOTHING reached an operator (#4752). The rule lives in
-    /// <see cref="FailedSendBackoff.EveryChannelFailed"/>, so the engine's fire sites and every other caller of
-    /// that class read a delivery the same way; this is its short name here.
+    /// True when the send was attempted and nothing reached an operator (#4752). The rule is in
+    /// <see cref="FailedSendBackoff.EveryChannelFailed"/>, shared with every other caller.
     /// </summary>
     private static bool EveryChannelFailed(AlertDelivery? delivery) =>
         FailedSendBackoff.EveryChannelFailed(delivery);
 
     /// <summary>
-    /// How long to wait before the alert whose <paramref name="consecutiveFailures"/>-th consecutive send
-    /// failed is tried again (#4752): a minute, doubling with each further failure (1, 2, 4, 8 ... minutes),
-    /// never longer than the family's own <paramref name="cooldown"/> — the wait a failed alert used to get
-    /// in every case. The exponent is bounded so a channel that stays down for days cannot overflow the
-    /// arithmetic.
+    /// How long to wait before the alert whose <paramref name="consecutiveFailures"/>-th consecutive send failed is tried again
+    /// (#4752): a minute, doubling with each failure (1, 2, 4, 8 ... minutes), never longer than <paramref name="cooldown"/>.
+    /// The exponent is bounded so a channel down for days cannot overflow.
     /// </summary>
     public static TimeSpan ChannelFailureRetryDelay(int consecutiveFailures, TimeSpan cooldown)
     {
@@ -6113,14 +5832,12 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// The cooldown gate of a family that lets a Warning-to-Critical escalation (#5715) skip the cooldown, written
-    /// once for every such site. An escalation opens the gate at once only while the family and key have NO open
-    /// failure streak in <c>_failedSends</c>. While a streak is open (the escalation's last send reached no
-    /// channel, #4752), the gate waits for <see cref="CooldownElapsed"/>: <see cref="AfterFire"/> back-dated the
-    /// stamp, so that is the retry delay (1, 2, 4, 8 ... minutes). Without this, <c>Restore</c> keeps the next
-    /// evaluation an escalation and a Critical retried at every evaluation while every channel was down. The fire
-    /// that goes after the wait still carries <c>EscalationBypassesCooldown</c>, so the email and webhook cooldowns
-    /// let it through. <paramref name="family"/> is the string the site passes to <see cref="AfterFire"/>.
+    /// The cooldown gate of a family that lets a Warning-to-Critical escalation (#5715) skip the cooldown. An escalation opens the
+    /// gate at once only while the family and key have no open failure streak in <c>_failedSends</c>. While a streak is open (the last
+    /// send reached no channel, #4752), the gate waits for <see cref="CooldownElapsed"/>, since <see cref="AfterFire"/> back-dated
+    /// the stamp to the retry delay. Without it, <c>Restore</c> keeps the next evaluation an escalation and a Critical retries on
+    /// every evaluation while every channel is down. The fire after the wait still carries <c>EscalationBypassesCooldown</c>.
+    /// <paramref name="family"/> is the string the site passes to <see cref="AfterFire"/>.
     /// </summary>
     private bool EscalationOpensGate<TKey>(
         string family, TKey key, bool escalation, ConcurrentDictionary<TKey, DateTime> stamps, DateTime now,
@@ -6137,14 +5854,11 @@ public sealed class AlertEngine
     }
 
     /// <summary>
-    /// Runs after a family's fire (#4752), and every fire site in this engine calls it. The families stamp
-    /// their cooldown BEFORE delivery, so an alert whose every channel failed (an HTTP 429 or 5xx, a timeout,
-    /// an unreachable mail server) used to be silent for the whole cooldown. When <see cref="EveryChannelFailed"/>,
-    /// this counts the failure in <c>_failedSends</c> and back-dates the stamp so the cooldown opens again after
-    /// <see cref="ChannelFailureRetryDelay"/>: <c>CooldownElapsed</c> is <c>now - last &gt;= cooldown</c>, so
-    /// <c>last = now - cooldown + delay</c> opens exactly <c>delay</c> after this fire. The next sweep that still
-    /// sees the condition fires it again. Any other result — delivered, muted, unreported — ends the failure
-    /// streak.
+    /// Runs after a family's fire (#4752), and every fire site calls it. Families stamp their cooldown before delivery, so an alert
+    /// whose every channel failed (HTTP 429 or 5xx, timeout, unreachable mail server) would be silent for the whole cooldown. When
+    /// <see cref="EveryChannelFailed"/>, this counts the failure in <c>_failedSends</c> and back-dates the stamp so the cooldown
+    /// opens <see cref="ChannelFailureRetryDelay"/> after this fire: <c>CooldownElapsed</c> is <c>now - last &gt;= cooldown</c>, so
+    /// <c>last = now - cooldown + delay</c>. Any other result (delivered, muted, unreported) ends the failure streak.
     /// </summary>
     private void AfterFire<TKey>(
         string family, ConcurrentDictionary<TKey, DateTime> stamps, TKey key, DateTime now,

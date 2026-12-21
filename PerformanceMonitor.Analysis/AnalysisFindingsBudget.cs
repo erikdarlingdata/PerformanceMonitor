@@ -20,8 +20,8 @@ namespace PerformanceMonitor.Analysis;
 public sealed record FindingLabel(string Category, string Headline, string? StoryPath = null, string? StoryPathHash = null);
 
 /// <summary>
-/// What a packed reply carries: the findings it holds (in severity order, trimmed ones flagged on the finding itself),
-/// the ones it left out, and how many it trimmed. <see cref="FindingsArray"/> hands out a fresh copy each call because a
+/// What a packed reply carries: the findings it holds (severity order, trimmed ones flagged on the finding), the ones left
+/// out, and how many were trimmed. <see cref="FindingsArray"/> hands out a fresh copy each call because a
 /// <see cref="JsonNode"/> can sit under one parent only and the packer measures many candidate replies.
 /// </summary>
 public sealed class PackedFindings
@@ -83,17 +83,12 @@ public sealed class PackedFindings
 }
 
 /// <summary>
-/// #8081, #8569: the one packer and the one sentence both products' <c>analyze_server</c> use when the findings did not
-/// all fit <see cref="McpResponseBudget.DefaultBytes"/>. The findings ride severity-first. #8081 cut the reply at the first
-/// finding that did not fit, so one large second finding left out every smaller one behind it, however much room was
-/// left (one reply of 7,892 bytes said only 1 of 7 findings fit the 32,768-byte budget). The packer now keeps going past a
-/// finding that does not fit, so every smaller finding that fits is returned, still in severity order. A finding that does
-/// not fit the room left is trimmed to fit that room rather than dropped, because a run anchored with as_of persists
-/// nothing and a headline alone would leave the reader no way to see the finding: its bulky parts are set to null, the
-/// drill-down rows and side cards first and largest first, then the remediation commands together with the risk text
-/// that goes with them, and the finding carries <c>trimmed</c> naming what was cut. Only a finding that does not fit even
-/// fully trimmed is left out, and every finding left out is listed, by category and headline, in
-/// <c>findings_left_out</c>. Shared so the two tools cannot drift on the wording or the order.
+/// #8081, #8569: the one packer and sentence both products' <c>analyze_server</c> use when the findings do not all fit
+/// <see cref="McpResponseBudget.DefaultBytes"/>. Findings go severity-first, and the packer keeps going past one that does
+/// not fit so every smaller one that fits is returned. A finding that does not fit the room left is trimmed rather than
+/// dropped, because a run anchored with as_of persists nothing: bulky parts are set to null (drill-down rows and side cards
+/// first, largest first, then the remediation commands with their risk text) and <c>trimmed</c> names what was cut. Only a
+/// finding that does not fit even fully trimmed is left out, listed by category and headline in <c>findings_left_out</c>.
 /// </summary>
 public static class AnalysisFindingsBudget
 {
@@ -120,9 +115,8 @@ public static class AnalysisFindingsBudget
 
     /// <summary>
     /// Packs <paramref name="findings"/> (serialized, severity-first, one label each) into the largest reply that fits
-    /// <paramref name="budgetBytes"/>. <paramref name="build"/> writes the whole reply for a candidate set and measures
-    /// nothing itself; the packer measures it. While measuring a candidate, every finding not in it counts as left out,
-    /// so the final reply (which lists only the ones actually left out) is never larger than the last one measured.
+    /// <paramref name="budgetBytes"/>. <paramref name="build"/> writes the whole reply for a candidate set and the packer
+    /// measures it. Every finding not in the candidate counts as left out, so the final reply is never larger than the last measured.
     /// </summary>
     public static (PackedFindings Packed, string Json) Pack(
         IReadOnlyList<JsonNode> findings,
