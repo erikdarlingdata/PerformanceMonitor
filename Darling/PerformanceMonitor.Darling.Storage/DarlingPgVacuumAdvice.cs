@@ -79,10 +79,10 @@ WHERE server_id = $1";
         var runsByTable = new Dictionary<(string? Database, string Relation), List<PgVacuumRecommendations.LogRun>>();
         try
         {
-            var runs = await DarlingPgLogEventReader.GetAutovacuumRunsAsync(
+            var runs = await DarlingPgLogEventReader.GetAutovacuumVacuumRunsAsync(
                 postgres, serverId, start, end,
                 named.Select(r => $"{r.SchemaName}.{r.TableName}").Distinct(StringComparer.Ordinal).ToList(),
-                PgVacuumRecommendations.LogRunsReadPerTable + 1, cancellationToken, vacuumOnly: true);
+                PgVacuumRecommendations.LogRunsReadPerTable + 1, cancellationToken);
             foreach (var run in runs)
             {
                 var key = (run.DatabaseName, run.RelationName);

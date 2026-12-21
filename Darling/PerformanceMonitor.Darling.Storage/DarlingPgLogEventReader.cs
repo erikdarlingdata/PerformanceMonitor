@@ -290,15 +290,36 @@ public static class DarlingPgLogEventReader
         ORDER BY relation_name, occurred_at DESC
         """;
 
-    public static async Task<IReadOnlyList<PgAutovacuumRunRow>> GetAutovacuumRunsAsync(
+    public static Task<IReadOnlyList<PgAutovacuumRunRow>> GetAutovacuumRunsAsync(
         NpgsqlDataSource dataSource,
         int serverId,
         DateTime startUtc,
         DateTime endUtc,
         IReadOnlyList<string> relationNames,
         int runsPerRelation,
-        CancellationToken cancellationToken = default,
-        bool vacuumOnly = false)
+        CancellationToken cancellationToken = default) =>
+        ReadAutovacuumRunsAsync(dataSource, serverId, startUtc, endUtc, relationNames, runsPerRelation, vacuumOnly: false, cancellationToken);
+
+    /// <summary>The same read as <see cref="GetAutovacuumRunsAsync"/> with the analyze runs left out before the per-relation cap (#12362).</summary>
+    public static Task<IReadOnlyList<PgAutovacuumRunRow>> GetAutovacuumVacuumRunsAsync(
+        NpgsqlDataSource dataSource,
+        int serverId,
+        DateTime startUtc,
+        DateTime endUtc,
+        IReadOnlyList<string> relationNames,
+        int runsPerRelation,
+        CancellationToken cancellationToken = default) =>
+        ReadAutovacuumRunsAsync(dataSource, serverId, startUtc, endUtc, relationNames, runsPerRelation, vacuumOnly: true, cancellationToken);
+
+    private static async Task<IReadOnlyList<PgAutovacuumRunRow>> ReadAutovacuumRunsAsync(
+        NpgsqlDataSource dataSource,
+        int serverId,
+        DateTime startUtc,
+        DateTime endUtc,
+        IReadOnlyList<string> relationNames,
+        int runsPerRelation,
+        bool vacuumOnly,
+        CancellationToken cancellationToken)
     {
         var rows = new List<PgAutovacuumRunRow>();
 
