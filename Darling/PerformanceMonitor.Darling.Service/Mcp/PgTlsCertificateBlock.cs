@@ -17,10 +17,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #12189: the <c>tls_certificate</c> block of <c>get_pg_server_config</c>, the TLS certificate the target last presented to the collector, read from
-/// <c>config.pg_server_certificate</c>. <c>status</c> is <c>ok</c>, <c>stale</c> (the newest certificate was seen more than two days ago, so it may
-/// no longer be the one the server presents), <c>not_collected</c> (the server is reached without TLS) or <c>unavailable</c> (nothing recorded yet, a server whose connection
-/// verifies the certificate is probed once a day). <c>expiry</c> is <c>not_yet_valid</c> when the start date is ahead.
+/// #12189: the <c>tls_certificate</c> block of <c>get_pg_server_config</c>, read from <c>config.pg_server_certificate</c>. <c>status</c> is
+/// <c>ok</c>, <c>stale</c> (newest certificate seen over two days ago), <c>not_collected</c> (the server is reached without TLS) or
+/// <c>unavailable</c> (nothing recorded yet). <c>expiry</c> is <c>not_yet_valid</c> when the start date is ahead.
 /// </summary>
 internal static class PgTlsCertificateBlock
 {

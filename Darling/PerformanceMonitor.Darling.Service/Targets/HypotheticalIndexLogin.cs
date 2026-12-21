@@ -14,12 +14,11 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
 /// The login the PostgreSQL hypothetical-index check runs under (#6170), and the connection it signs in with.
-///
-/// <para>The check plans statements taken from <c>pg_stat_statements</c>. Planning can evaluate a function a database role created
-/// when its arguments are constants, under the roles of the login that plans. The monitoring login usually holds
-/// <c>pg_monitor</c> or <c>pg_read_all_stats</c>, so the check does not use it. It uses this login, set up the way the remediation
-/// login is: a login name and an <c>env:</c> or <c>file:</c> reference to its password, per server. With neither set, the check is
-/// refused and says what to set up. There is no fallback to the monitoring login.</para>
+/// <para>The check plans statements from <c>pg_stat_statements</c>, and planning can evaluate a function a database role created when its
+/// arguments are constants, under the planning login's roles. The monitoring login usually holds <c>pg_monitor</c> or
+/// <c>pg_read_all_stats</c>, so the check uses this login instead, set up like the remediation login: a login name and an <c>env:</c> or
+/// <c>file:</c> password reference per server. With neither set the check is refused and says what to set up. There is no fallback to the
+/// monitoring login.</para>
 /// </summary>
 internal static class HypotheticalIndexLogin
 {
@@ -37,33 +36,25 @@ internal static class HypotheticalIndexLogin
         + "(encryption not Optional and Trust server certificate off), the sign-in also needs SCRAM channel binding.";
 
     /// <summary>
-    /// The TLS mode of the check's sign-in: the monitoring connection's, except that <see cref="SslMode.Prefer"/>, <see cref="SslMode.Allow"/> and
-    /// <see cref="SslMode.Disable"/> become Require, so the check always signs in over TLS. The check requires SCRAM channel binding unless the
-    /// certificate is verified in full, and both channel binding and a verified certificate exist only on TLS, so a sign-in without TLS can only end
-    /// in the channel binding refusal, and that refusal replaces the reason TLS failed (#10242). Prefer signs in without TLS on one of its attempts,
-    /// Allow starts without TLS and Disable never uses it, so all three are raised. Require, VerifyCA and VerifyFull are kept.
-    /// A PostgreSQL target's connection string is built by <c>MonitoredServerConnection.BuildPostgresConnectionString</c>, which sets Prefer
-    /// (encryption Optional), Require (the server certificate is trusted) or VerifyFull and nothing else, so neither Allow nor Disable arrives from
-    /// that builder, and a string that carried either is handled as above.
+    /// The TLS mode of the check's sign-in: the monitoring connection's, except <see cref="SslMode.Prefer"/>, <see cref="SslMode.Allow"/> and
+    /// <see cref="SslMode.Disable"/> become Require. The check requires SCRAM channel binding unless the certificate is verified in full, and
+    /// both exist only on TLS, so a sign-in without TLS ends in the channel binding refusal, which replaces the reason TLS failed (#10242).
+    /// Require, VerifyCA and VerifyFull are kept.
     /// </summary>
     public static SslMode CheckSslMode(SslMode monitoringSslMode) =>
         (monitoringSslMode is SslMode.Prefer or SslMode.Allow or SslMode.Disable) ? SslMode.Require : monitoringSslMode;
 
     /// <summary>
-    /// The connection string for the check, or the one sentence that says why there is none. The host, port, database, TLS mode (see
-    /// <see cref="CheckSslMode"/>), timeouts and the search_path pin are the monitoring connection's; the login and password are this login's.
+    /// The connection string for the check, or the one sentence that says why there is none. Host, port, database, TLS mode
+    /// (<see cref="CheckSslMode"/>), timeouts and the search_path pin are the monitoring connection's. The login and password are this login's.
     /// The password is resolved here, on the Darling host, through <see cref="DarlingSecrets.ResolveHypotheticalIndexPassword"/> (a reference to
     /// one of the service's own secrets is refused), and is never put in a message.
-    ///
-    /// <para>Built explicitly, the way <c>RemediationConnection.BuildPostgresConnectionString</c> builds the remediation connection, so a
-    /// setting the monitoring string happens to carry cannot reach the check's sign-in: SCRAM-SHA-256 only (<c>RequireAuth</c>), and SCRAM
-    /// channel binding unless the certificate is verified in full. The server is then refused before the password is sent when it asks for
-    /// a password in clear text or MD5, or for none.</para>
-    ///
-    /// <para><paramref name="databaseName"/> is the database the candidate's table lives in (#12307): the check signs in to it, and to the
-    /// monitoring connection's database when it is null or blank. A table in another database does not exist in the monitoring one, so the
-    /// check would plan against the wrong catalog. The name is set through the builder, which quotes it, and the check's own login CONNECT
-    /// grants decide whether the sign-in is allowed.</para>
+    /// <para>Built explicitly, like <c>RemediationConnection.BuildPostgresConnectionString</c>, so a setting the monitoring string carries cannot
+    /// reach the sign-in: SCRAM-SHA-256 only (<c>RequireAuth</c>), and channel binding unless the certificate is verified in full. The server is
+    /// refused before the password is sent when it asks for clear text, MD5 or no password.</para>
+    /// <para><paramref name="databaseName"/> is the database the candidate's table lives in (#12307), or the monitoring connection's when null or
+    /// blank, since the table does not exist in the monitoring one. The builder quotes it, and the login's CONNECT grants decide whether the
+    /// sign-in is allowed.</para>
     /// </summary>
     public static (string? ConnectionString, string? Refusal) Resolve(
         MonitoredServer server, string monitoringConnectionString, string? databaseName = null)

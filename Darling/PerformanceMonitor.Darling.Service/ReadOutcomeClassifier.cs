@@ -14,16 +14,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Classifies a finished read into a <see cref="ReadOutcome"/> (#4442 scope 2), reusing
-/// <see cref="CollectorFaultCancelOrigin"/>'s own SQLSTATE-plus-wording rule rather than re-deriving it: a
-/// 57014 whose message names the store's own <c>statement_timeout</c> is <see cref="ReadOutcome.Timeout"/>,
-/// any OTHER 57014 (an external <c>pg_cancel_backend()</c>, or the wording unproven) is
-/// <see cref="ReadOutcome.Cancelled"/> — a user/operator cancel, not our own store's ceiling — a 53400
-/// <c>configuration_limit_exceeded</c> (#4605, the viewer/mcp role's <c>temp_file_limit</c> refusing a read's
-/// on-disk spill) is <see cref="ReadOutcome.Limit"/> — the store refusing the read on purpose, a distinct
-/// answer from a wall-clock cancel — and the caller's own token going away is <see
-/// cref="ReadOutcome.Cancelled"/> whatever the exception looked like, since that is not a store answer at
-/// all.
+/// Classifies a finished read into a <see cref="ReadOutcome"/> (#4442 scope 2) with <see cref="CollectorFaultCancelOrigin"/>'s
+/// SQLSTATE-plus-wording rule. A 57014 naming the store's own <c>statement_timeout</c> is <see cref="ReadOutcome.Timeout"/>.
+/// Any other 57014 (an external <c>pg_cancel_backend()</c>, or unproven wording) is <see cref="ReadOutcome.Cancelled"/>. A 53400
+/// <c>configuration_limit_exceeded</c> (#4605, the viewer/mcp role's <c>temp_file_limit</c> refusing an on-disk spill) is
+/// <see cref="ReadOutcome.Limit"/>, a deliberate refusal. The caller's own token going away is
+/// <see cref="ReadOutcome.Cancelled"/> whatever the exception looked like.
 /// </summary>
 public static class ReadOutcomeClassifier
 {
@@ -66,16 +62,12 @@ public static class ReadOutcomeClassifier
         return ReadOutcome.Error;
     }
 
-    /// <summary>The web path's twin: <see cref="Classify(Exception, CancellationToken)"/> applied to a
-    /// TOOL-CAUGHT failure's sentence text rather than a live exception (the shape <c>ToHttpResult</c> already
-    /// classifies for its 503-vs-500 split), so a 57014 surfaced through a tool's own
-    /// <c>McpHelpers.FormatError</c> envelope counts the same way a raw exception would. Reuses
-    /// <see cref="Hosting.DarlingWebFailureLog.IsStatementTimeoutSentence"/> — the web surface's own sentence
-    /// matcher — rather than a second regex, so a 503-for-57014 on the wire and a <see cref="ReadOutcome.Timeout"/>
-    /// sample can never disagree about which sentences count. A 53400 sentence (#7938, the store's
-    /// <c>temp_file_limit</c> refusing the read's spill) is <see cref="ReadOutcome.Limit"/> through the same anchored
-    /// shape, <see cref="Hosting.DarlingWebFailureLog.IsConfigurationLimitSentence"/>, so the web's read health
-    /// records it as the limit the live exception would be, not as an error.</summary>
+    /// <summary>The web path's twin: <see cref="Classify(Exception, CancellationToken)"/> applied to a tool-caught failure's
+    /// sentence (the shape <c>ToHttpResult</c> classifies for its 503-vs-500 split), so a 57014 surfaced through
+    /// <c>McpHelpers.FormatError</c> counts as a raw exception would. It reuses
+    /// <see cref="Hosting.DarlingWebFailureLog.IsStatementTimeoutSentence"/>, so a 503-for-57014 on the wire and a
+    /// <see cref="ReadOutcome.Timeout"/> sample cannot disagree. A 53400 sentence (#7938) is <see cref="ReadOutcome.Limit"/> through
+    /// <see cref="Hosting.DarlingWebFailureLog.IsConfigurationLimitSentence"/>.</summary>
     public static ReadOutcome ClassifySentence(string sentence, CancellationToken requestToken)
     {
         if (requestToken.IsCancellationRequested)

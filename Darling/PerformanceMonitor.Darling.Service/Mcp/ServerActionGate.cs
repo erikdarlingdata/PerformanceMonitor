@@ -18,24 +18,21 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The one entry point every SERVER action will call (#5632, step 5), beside <see cref="DarlingAgentActionGate"/>, which answers for
-/// Level 2 changes to the monitoring store. An action may run only when all four conditions hold: the service's
-/// <c>agent_actions_enabled</c>, a Level 3 request, that server's switch for that action, and that server's remediation login given
-/// as an <c>env:</c> or <c>file:</c> reference. A call that lacks one is refused with its own reason, and the refusal is journaled.
-/// <para><b>It takes no <c>DarlingMcpWritePolicy</c>.</b> <c>mcp.allowWrites</c> never bypasses it, and there is no flag that skips a
-/// check. Force, unforce, evict and kill call it. Every switch in <c>config.config_server_actions</c> reads off until it is turned on: by a
-/// person in the Viewer, or over MCP by <c>set_server_action</c> for an operator-class token when <c>mcp.allowWrites</c> and
-/// <c>mcp.allowServerAdmin</c> are both on (it is in NeverAgentTools, so no agent token reaches it). The remediation login is the
-/// person-only condition: it must be an <c>env:</c> or <c>file:</c> reference, which only the configuration file sets (the store's
-/// trigger refuses a reference from any role but the owner, and <c>edit_server</c> refuses every <c>remediation_*</c> key).</para>
+/// The one entry point every SERVER action will call (#5632), beside <see cref="DarlingAgentActionGate"/>, which answers for Level 2 changes
+/// to the monitoring store. An action runs only when the service's <c>agent_actions_enabled</c>, a Level 3 request, that server's switch for the
+/// action, and that server's remediation login given as an <c>env:</c> or <c>file:</c> reference all hold. A call that lacks one is refused with its own
+/// reason, and the refusal is journaled.
+/// <para>It takes no <c>DarlingMcpWritePolicy</c>: <c>mcp.allowWrites</c> never bypasses it. Every switch in <c>config.config_server_actions</c> reads off
+/// until a person turns it on in the Viewer, or <c>set_server_action</c> does for an operator-class token (it is in NeverAgentTools). Only the configuration
+/// file sets the remediation login: the store's trigger refuses a reference from any role but the owner, and <c>edit_server</c> refuses every
+/// <c>remediation_*</c> key.</para>
 /// </summary>
 internal static class ServerActionGate
 {
     /// <summary>
-    /// Checks one action on one server and answers with the <see cref="ServerActionPermit"/> when every condition holds (#5632, step 7):
-    /// the one value a server write takes as its first argument. <paramref name="ownerSource"/> is the store owner's data source: the
-    /// remediation secret column is not readable by the <c>mcp</c> role, and the gate only classifies the slot by its prefix, never
-    /// resolving it. A refusal is already journaled.
+    /// Checks one action on one server and answers with the <see cref="ServerActionPermit"/> when every condition holds (#5632), the one value
+    /// a server write takes as its first argument. <paramref name="ownerSource"/> is the store owner's data source, because the <c>mcp</c> role
+    /// cannot read the remediation secret column. The gate classifies the slot by its prefix and never resolves it. A refusal is already journaled.
     /// </summary>
     internal static async Task<ServerActionDecision> AuthorizeAsync(
         InvestigationRequestStore store,
