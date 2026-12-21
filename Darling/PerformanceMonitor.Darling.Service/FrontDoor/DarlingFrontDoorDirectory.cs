@@ -23,15 +23,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.FrontDoor;
 
 /// <summary>
-/// The front door's view of which store holds which server (#6840). It reads <c>list_servers</c> from every store on a timer and
-/// keeps the last good answer of each, so a store that goes quiet is still routable by its last known list and says so
-/// (<see cref="FrontDoorStoreHealth.Stale"/>), and a store that has never answered says that instead
-/// (<see cref="FrontDoorStoreHealth.Unreachable"/>).
+/// The front door's view of which store holds which server (#6840). It keeps each store's last good <c>list_servers</c> answer
+/// (<see cref="FrontDoorStoreHealth.Stale"/>, or <see cref="FrontDoorStoreHealth.Unreachable"/> if it never answered).
 ///
-/// <para>A store that refuses its token (401 or 403) or answers 429 is held: no call goes to it until the hold ends. A store's
-/// bearer check counts every wrong token toward a hold that also locks out that store's other clients, so a wrong token sent on
-/// every call would cost the store its other callers. The hold is at least <see cref="MinimumHold"/>, longer when the store's
-/// Retry-After says so.</para>
+/// <para>A store that refuses its token (401 or 403) or answers 429 is held and gets no calls until the hold ends, because every
+/// wrong token counts toward a lockout that also hits the store's other clients. The hold is at least <see cref="MinimumHold"/>,
+/// longer when the store's Retry-After says so.</para>
 /// </summary>
 internal sealed class DarlingFrontDoorDirectory : IFrontDoorDirectory, IDisposable
 {

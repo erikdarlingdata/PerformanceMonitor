@@ -35,30 +35,21 @@ public enum XeSessionScope
 /// and only then.</summary>
 public sealed record ExistingXeSession(string Name, XeSessionScope Scope, string? Database = null);
 
-/// <summary>
-/// One planned DROP. It is built from a session and nothing else: <see cref="Statement"/> is derived on demand through
-/// <see cref="DarlingXeSessionCleanup.DropStatement"/>, which accepts only Darling's own session names, so no code path can
-/// hand the executor a statement that did not come from the allow-list.
-/// </summary>
+/// <summary>One planned DROP. <see cref="Statement"/> comes only from <see cref="DarlingXeSessionCleanup.DropStatement"/>,
+/// which accepts Darling's own session names.</summary>
 public sealed record XeSessionDrop(ExistingXeSession Session, string? InstallId = null)
 {
     /// <summary>The single statement that drops <see cref="Session"/>, bracket-quoted.</summary>
     public string Statement => DarlingXeSessionCleanup.DropStatement(Session.Name, Session.Scope, InstallId);
 }
 
-/// <summary>What a search of one target found: the Darling sessions that exist, and a sentence for every monitored place
-/// that could not be searched (an Azure SQL Database database that refused the connection, say), each of which fails the
-/// run. <see cref="Notes"/> holds the sentences for a place the registration excludes, which the search opened only for the
-/// long-query session and could not search: it says where a session may be left and does not fail the run. It also holds the
-/// sentence for this install's long-query session that the search left out of <see cref="Sessions"/> because another
-/// registration of this install keeps it on the same instance.</summary>
+/// <summary>What a search of one target found: the Darling sessions that exist, and a sentence for each monitored place
+/// that could not be searched, each of which fails the run. <see cref="Notes"/> holds the non-failing sentences.</summary>
 public sealed record XeSessionSearch(IReadOnlyList<ExistingXeSession> Sessions, IReadOnlyList<string> Problems)
 {
     /// <summary>A sentence for each excluded database that could not be searched for the long-query session, and one for this
-    /// install's long-query session left in place on an instance because another registration of this install keeps it. The
-    /// verb prints each on stderr and does not change its exit code for it: before the search reached excluded databases, the
-    /// verb never opened one, so an excluded database the login cannot open is not a reason to stop a script that removes the
-    /// server next. A session left in such a database needs a manual drop.</summary>
+    /// install's long-query session left in place because another registration keeps it. The verb prints each on stderr and
+    /// does not change its exit code. A session left in such a database needs a manual drop.</summary>
     public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
 
     /// <summary>The sessions of other installs the search found (<see cref="DarlingXeSessionCleanup.ComposeFindOthersSql"/>).
@@ -66,10 +57,8 @@ public sealed record XeSessionSearch(IReadOnlyList<ExistingXeSession> Sessions, 
     public IReadOnlyList<ExistingXeSession> Others { get; init; } = Array.Empty<ExistingXeSession>();
 }
 
-/// <summary>What the verb reads from the Darling store before it connects to the server: this install's id, every schedule
-/// override (so another registration's long-query setting is its effective one: its own override, else the install's
-/// default), and each registration's last-known instance name
-/// (<see cref="PerformanceMonitor.Collectors.ServerEpoch.LastKnownName"/>).</summary>
+/// <summary>What the verb reads from the store before it connects: this install's id, every schedule override, and each
+/// registration's last-known instance name (<see cref="PerformanceMonitor.Collectors.ServerEpoch.LastKnownName"/>).</summary>
 /// <param name="InstallId">This install's id, or null when the store has none yet or could not be read.</param>
 /// <param name="ScheduleOverrides">Every row of the store's collector schedules, or null when they could not be read. With
 /// none read, every other registration counts as having its long-query trace on.</param>
@@ -106,30 +95,16 @@ public interface IXeSessionCleanupTarget
 /// The <c>--drop-xe-sessions</c> verb's plan and executor (#4732, #4961): drops the Extended Events sessions Darling can
 /// leave on a server, and lists the sessions of other installs for the operator to drop.
 ///
-/// <para><b>What removal drops, and what is left for this verb.</b> Removing a server drops this install's own sessions on it
-/// (<see cref="DarlingRemovedServerSessions"/>): one attempt within 15 seconds, except a session another registration of this
-/// install keeps. This verb is for what removal could not drop, such as a server that was unreachable at removal or a drop
-/// that timed out. It also drops the old shared long-query session, which the service tries to drop only once, and the shared
-/// deadlock and blocked-process sessions. Those names are shared with Lite and with any other Darling service that monitors
-/// the same server, so the service never drops them (dropping them under a monitor that is still running blinds it until its
-/// next connect or cycle). And it lists the sessions of other installs, each with a guarded DROP the operator runs when that
-/// install no longer monitors the server. The named form finds a server only while it is still registered, so after a
-/// removal the <c>--print-sql</c> script is the way. The deadlock and blocked-process sessions cost a 4 MB ring buffer each;
-/// the long-query completion session has a 4 MB ring buffer too and also tests every completed statement and batch against
-/// its duration filter, which is why it is opt-in.</para>
+/// <para>Removing a server drops this install's own sessions (<see cref="DarlingRemovedServerSessions"/>). This verb is for
+/// what removal could not drop. It also drops the old shared long-query session and the shared deadlock and
+/// blocked-process sessions, which the service never drops because Lite and other Darling services share those names.
+/// The named form finds a server only while it is registered, so after a removal use the <c>--print-sql</c> script.</para>
 ///
-/// <para><b>Only Darling's own names, never one from input.</b> <see cref="SessionNames"/> is the deadlock and
-/// blocked-process sessions the ensure lifecycle in <see cref="DarlingXeSessions"/> creates, and the old shared long-query
-/// completion session that older versions made; <see cref="InstallSessionNames"/> adds this install's own, named from its id.
-/// All of them are taken from the same constants and builders the collectors use. <see cref="DropStatement"/> refuses any
-/// other name, and <see cref="PlanDrops"/> rewrites a matching name to the constant before it builds a statement, so what
-/// reaches a server is always Darling's own spelling, bracket-quoted. The old shared long-query session is in the list
-/// because the service drops it only once and then leaves it (<see cref="DarlingLegacyLongQuerySession"/>), and removing a
-/// server does not drop it.</para>
+/// <para>Only Darling's own names, never one from input: <see cref="DropStatement"/> refuses any other name, and
+/// <see cref="PlanDrops"/> rewrites a matching name to the constant before it builds a statement.</para>
 ///
-/// <para><b>Plan and executor are separate.</b> <see cref="PlanDrops"/> and <see cref="GuardedDropScript"/> are pure and
-/// pin as text. <see cref="RunAsync"/> is the thin executor over <see cref="IXeSessionCleanupTarget"/>, so tests drive the
-/// find-print-drop path with a fake target.</para>
+/// <para><see cref="PlanDrops"/> and <see cref="GuardedDropScript"/> are pure. <see cref="RunAsync"/> is the thin executor
+/// over <see cref="IXeSessionCleanupTarget"/>.</para>
 /// </summary>
 public static class DarlingXeSessionCleanup
 {
@@ -146,9 +121,8 @@ public static class DarlingXeSessionCleanup
     };
 
     /// <summary>
-    /// This install's own sessions (#4961), made by the builders the collectors use, never by hand: its long-query session and,
-    /// on Azure SQL Database, the deadlock and blocked-process fallbacks it makes when a shared session is unusable. Empty when
-    /// <paramref name="installId"/> is not an install id, because an install with no id has made none of them.
+    /// This install's own sessions (#4961), made by the builders the collectors use. Empty when
+    /// <paramref name="installId"/> is not an install id.
     /// </summary>
     public static IReadOnlyList<string> InstallSessionNames(string? installId)
     {
@@ -184,11 +158,10 @@ public static class DarlingXeSessionCleanup
     private static readonly string SchemaChangesPattern = "PerformanceMonitor[_]%[_]" + SchemaChangesXeSession.SessionSuffix.Substring(1);
 
     /// <summary>
-    /// True when <paramref name="name"/> is the exact shape of another install's session (<c>PerformanceMonitor_{Lite|Darling}_{id}_</c>
-    /// and a long-query, deadlock or blocked-process suffix) and is not one of this install's own. False for every name when
-    /// <paramref name="installId"/> is not an id: with no id the verb cannot tell this install's sessions from another's, so it
-    /// lists none. The exact shape, not the LIKE match, decides, so a name is never printed into a statement unless it is made of
-    /// the product, a hex id and a fixed suffix.
+    /// True when <paramref name="name"/> is the exact shape of another install's session
+    /// (<c>PerformanceMonitor_{Lite|Darling}_{id}_</c> plus a known suffix) and not one of this install's own. False for every
+    /// name when <paramref name="installId"/> is not an id. The exact shape, not the LIKE match, decides, so a name is never
+    /// printed into a statement unless it is the product, a hex id and a fixed suffix.
     /// </summary>
     public static bool IsOtherInstallSessionName(string? name, string? installId)
     {
@@ -206,9 +179,8 @@ public static class DarlingXeSessionCleanup
     }
 
     /// <summary>
-    /// The query that lists the sessions of every install, this one's included, in the catalog of <paramref name="scope"/>: the
-    /// three per-install shapes as LIKE patterns. The caller drops this install's own names from the result and lists the rest
-    /// (<see cref="IsOtherInstallSessionName"/>). The patterns are fixed text, never input.
+    /// The query that lists the sessions of every install in the catalog of <paramref name="scope"/>. The caller drops this
+    /// install's own names from the result (<see cref="IsOtherInstallSessionName"/>). The patterns are fixed text, never input.
     /// </summary>
     internal static string ComposeFindOthersSql(XeSessionScope scope)
     {
@@ -284,15 +256,9 @@ WHERE {conditions};";
             : string.Join(", ", items.Take(items.Count - 1)) + " and " + items[^1];
 
     /// <summary>
-    /// The one warning both modes print, without its prefix. It says only what the code does: Lite ensures a missing
-    /// session on every collection cycle, and <see cref="DarlingXeSessions.EnsureAllAsync"/> creates a missing session
-    /// (server-scoped, or in each database on Azure SQL Database) when a Darling service next connects to the server.
-    /// While its long-query trace is on, a Darling service also creates a missing long-query completion session within an
-    /// hour (<c>DarlingWorker.ReconcileLongQueryTraceAsync</c>). Both apps create the long-query completion session only for
-    /// a server whose collector is turned on. The deprecated Full
-    /// Dashboard installer names the same deadlock and blocked-process sessions, and the collection procedures it installs
-    /// (<c>install/22_collect_blocked_processes.sql</c>, <c>install/24_collect_deadlock_xml.sql</c>) create a missing one at
-    /// the top of every run; it has no long-query completion session (#4732).
+    /// The one warning both modes print, without its prefix. Lite, a Darling service and the deprecated Full Dashboard
+    /// installer (<c>install/22_collect_blocked_processes.sql</c>, <c>install/24_collect_deadlock_xml.sql</c>) each create a
+    /// missing session again. Only Lite and Darling create the long-query completion session (#4732).
     /// </summary>
     public const string SharedNamesWarning =
         "a Lite app, a deprecated Full Dashboard install or another Darling service that still monitors this server uses "
@@ -313,12 +279,9 @@ WHERE {conditions};";
         : null;
 
     /// <summary>
-    /// The one line a run that dropped at least one session prints after its results, or null when nothing was dropped (a
-    /// dry run, a search that found nothing, or every drop refused) (#4732). The named form reaches only a server this service
-    /// still monitors, and a session dropped there is created again only when the service next connects to that server
-    /// (<see cref="DarlingXeSessions.EnsureAllAsync"/>, and the long-query reconcile that resets on connect), so until then the
-    /// service captures none of what those sessions capture. What stops is read from the sessions that were dropped, in the
-    /// order of <see cref="SessionNames"/>, so the note never claims a capture whose session is still there.
+    /// The line a run that dropped at least one session prints after its results, or null when nothing was dropped (#4732).
+    /// A dropped session is created again only when the service next connects, so until then it captures nothing. The note is
+    /// read from the dropped sessions, so it never claims a capture whose session is still there.
     /// </summary>
     internal static string? CaptureStopsNote(IEnumerable<ExistingXeSession> dropped)
     {
@@ -336,11 +299,9 @@ WHERE {conditions};";
             : "NOTE: capture of " + JoinAsPhrase(captures) + " on that server stops until this service reconnects to it, so remove the server next.";
     }
 
-    /// <summary>Server-scoped sessions of Darling's names. Composed from <see cref="SessionNames"/> by
-    /// <see cref="ComposeFindSql"/>, the one place find text is composed, so no input reaches it and the search can never
-    /// look for fewer names than the plan accepts. A cleanup target composes its own find text through the same method, so a
-    /// target given a copy of <see cref="SessionNames"/> sends exactly this text, byte for byte (#4732). It reads
-    /// <see cref="SessionNames"/> during static initialization, so that property stays declared above it.</summary>
+    /// <summary>Server-scoped sessions of Darling's names, composed by <see cref="ComposeFindSql"/> so the search can never look
+    /// for fewer names than the plan accepts (#4732). It reads <see cref="SessionNames"/> during static initialization, so that
+    /// property stays declared above it.</summary>
     internal static readonly string FindServerSessionsSql = ComposeFindSql(XeSessionScope.Server, SessionNames);
 
     /// <summary>Database-scoped sessions of Darling's names, read inside one Azure SQL Database database. Composed as
@@ -349,10 +310,8 @@ WHERE {conditions};";
 
     /// <summary>
     /// The query that lists which of <paramref name="names"/> exist as Extended Events sessions in the catalog of
-    /// <paramref name="scope"/> (<c>sys.server_event_sessions</c>, or <c>sys.database_event_sessions</c> inside one Azure SQL
-    /// Database database). The names are the caller's constants, never input; quotes in them are doubled all the same, a
-    /// guard against a future rename like <see cref="BracketQuote"/>'s. Both find constants above and every cleanup target
-    /// compose through here, so the text a test runs against a server is the text the product sends (#4732).
+    /// <paramref name="scope"/>. The names are the caller's constants, never input. Quotes in them are doubled anyway, a guard
+    /// against a future rename. Every cleanup target composes through here, so tests run the text the product sends (#4732).
     /// </summary>
     internal static string ComposeFindSql(XeSessionScope scope, IReadOnlyList<string> names)
     {
@@ -397,12 +356,10 @@ WHERE {alias}.name IN ({literals});";
     }
 
     /// <summary>
-    /// The STOP of one session in a database, for a session that runs on a read-only replica (#4961). Run state is per replica,
-    /// so a registration with read-only intent stops the session over its own connection, which reaches that replica, and only
-    /// then drops it over a connection without the intent. It takes exactly the names <see cref="DropStatement"/> takes, spelled
-    /// exactly, and throws <see cref="ArgumentException"/> for any other. The text is guarded on
-    /// <c>sys.dm_xe_database_sessions</c>, which lists the sessions that run there, so a replica where the session does not run
-    /// is a clean no-op.
+    /// The STOP of one session in a database, for a session on a read-only replica (#4961). Run state is per replica, so a
+    /// registration with read-only intent stops the session over its own connection and then drops it over one without the
+    /// intent. It throws <see cref="ArgumentException"/> for any name <see cref="DropStatement"/> refuses. It is guarded on
+    /// <c>sys.dm_xe_database_sessions</c>, so a replica where the session does not run is a no-op.
     /// </summary>
     public static string StopStatement(string sessionName, string? installId = null)
     {
@@ -418,10 +375,7 @@ WHERE {alias}.name IN ({literals});";
 
     /// <summary>
     /// The STOP for a name the caller has already limited to a list it owns, as <see cref="ComposeDropStatement"/> is for the
-    /// drop. A long-query name (this install's own, or the old shared one) and this install's own deadlock or blocked-process
-    /// fallback are stopped by the builders the collectors use
-    /// (<see cref="LongQueryCompletionsCollector.BuildStopSessionSql"/>, <see cref="AlwaysOnXeSessions.BuildAzureStopSql"/>). The
-    /// two shared names are ones no builder takes, so they get the long-query builder's guard around one STOP.
+    /// drop. The two shared names have no builder, so they get the long-query builder's guard around one STOP.
     /// </summary>
     internal static string ComposeStopStatement(string sessionName)
     {
@@ -459,9 +413,7 @@ END;";
 
     /// <summary>
     /// <c>DROP EVENT SESSION [name] ON SERVER;</c> or <c>... ON DATABASE;</c>, with no check on the name: the caller has
-    /// already limited it to a list it owns. <see cref="DropStatement"/> limits it to <see cref="SessionNames"/> and the plan
-    /// builds its statements through that; a cleanup target limits it to the names it was given. Both compose here, so the
-    /// statement a test drops with is the statement the product sends (#4732).
+    /// already limited it. The plan and every cleanup target compose here, so tests drop with the product's text (#4732).
     /// </summary>
     internal static string ComposeDropStatement(string sessionName, XeSessionScope scope) => scope switch
     {
@@ -475,11 +427,9 @@ END;";
         NamesToDrop(installId).FirstOrDefault(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// The drops for the sessions that were found: pure, so "which statements for these existing sessions" pins without a
-    /// server. Anything that is not one of <see cref="SessionNames"/> is ignored (a server can hold any number of other
-    /// sessions); a name that differs from the constant only by case is planned under the constant. The order is fixed:
-    /// server scope before database scope, databases by name, then the order of <see cref="SessionNames"/> (deadlock,
-    /// blocked-process, long-query completions). Duplicates collapse.
+    /// The drops for the sessions that were found. Anything not in <see cref="SessionNames"/> is ignored. A name that differs
+    /// from the constant only by case is planned under the constant. The order is server scope, then databases by name, then
+    /// the order of <see cref="SessionNames"/>. Duplicates collapse.
     /// </summary>
     public static IReadOnlyList<XeSessionDrop> PlanDrops(IEnumerable<ExistingXeSession> existing, string? installId = null)
     {
@@ -538,10 +488,9 @@ END;";
             : $"{session.Name} (database scope, in database {session.Database})";
 
     /// <summary>
-    /// The <c>--print-sql</c> script: no connection, no input. Every DROP sits behind an <c>IF EXISTS</c> against the
-    /// catalog view of its scope, so running it twice, or on a server that never had the sessions, changes nothing. Part 1
-    /// is the server scope (run it once on the instance); part 2 is the database scope (run it in each monitored database on
-    /// Azure SQL Database, where <c>sys.server_event_sessions</c> does not exist and a session cannot live in master).
+    /// The <c>--print-sql</c> script: no connection, no input. Every DROP sits behind an <c>IF EXISTS</c> against the catalog
+    /// view of its scope, so a second run changes nothing. Part 1 is the server scope. Part 2 is the database scope, run in each
+    /// monitored database on Azure SQL Database, where <c>sys.server_event_sessions</c> does not exist.
     /// </summary>
     public static string GuardedDropScript()
     {
@@ -585,10 +534,8 @@ END;";
     }
 
     /// <summary>
-    /// The script's part for the sessions named for an install: a query that lists each one in the catalog of
-    /// <paramref name="scope"/> with its DROP statement as a column. The script connects to nothing, so it cannot know this
-    /// install's id; the operator reads it from the store and runs the statements that carry it. A session with another id
-    /// belongs to another install.
+    /// The script's part for sessions named for an install: a query that lists each in the catalog of <paramref name="scope"/>
+    /// with its DROP statement as a column. The script cannot know this install's id, so the operator reads it from the store.
     /// </summary>
     private static IEnumerable<string> PerInstallListing(XeSessionScope scope)
     {
@@ -619,14 +566,12 @@ END;";
     }
 
     /// <summary>
-    /// The connected half of the verb, over an <see cref="IXeSessionCleanupTarget"/>: find the sessions, print the shared-names
-    /// warning (before anything is dropped, so the operator reads it first), print each session, drop each unless
-    /// <paramref name="dryRun"/>, and print what the drops stop (<see cref="CaptureStopsNote"/>, only when one was dropped). Returns
-    /// <see cref="DarlingCliCommands.DropXeSessionsExitCode.Success"/> when everything found was dropped (or listed, in a dry
-    /// run) or nothing was there, and <see cref="DarlingCliCommands.DropXeSessionsExitCode.TargetUnavailable"/> when the target
-    /// could not be searched, a monitored part of it could not be searched, or a drop was refused. A refused drop does not
-    /// stop the ones after it. An excluded database that could not be searched for the long-query session is printed on
-    /// stderr as a note (<see cref="XeSessionSearch.Notes"/>) and does not change the exit code.
+    /// The connected half of the verb over an <see cref="IXeSessionCleanupTarget"/>: find the sessions, print the shared-names
+    /// warning before anything is dropped, print each session, drop each unless <paramref name="dryRun"/>, and print what the
+    /// drops stop (<see cref="CaptureStopsNote"/>). Returns <see cref="DarlingCliCommands.DropXeSessionsExitCode.Success"/> when
+    /// everything found was dropped or listed, or nothing was there, and
+    /// <see cref="DarlingCliCommands.DropXeSessionsExitCode.TargetUnavailable"/> when a search or a drop failed. A refused drop
+    /// does not stop the ones after it. A note (<see cref="XeSessionSearch.Notes"/>) does not change the exit code.
     /// </summary>
     internal static async Task<int> RunAsync(
         string serverLabel,
@@ -747,15 +692,12 @@ END;";
 }
 
 /// <summary>
-/// <see cref="IXeSessionCleanupTarget"/> over a connected SQL Server target: the ServerRuntime the shared connector produced
-/// (#4732). On Azure SQL Database it visits two sets, and skips master, which cannot host a session. For the deadlock and
-/// blocked-process sessions it visits the same databases <see cref="DarlingXeSessions.EnsureAllAsync"/> would, by the same rule
-/// (a registration that names a database is that database alone; one that names none enumerates master through the provider's
-/// own plan, honoring the server's excluded databases). For the long-query completion session it visits every online database,
-/// the exclusions not applied, as the trace's off-side reconcile does, except a database monitored as its own server and a
-/// database where another registration of the logical server keeps the session (<see cref="PlanAzureSearch"/>). A database the
-/// search cannot open is a problem when the registration monitors it and a note when only the long-query search reaches it
-/// (<see cref="AzureSearchPlan.Unsearched"/>), because the verb never opened an excluded database before that search did.
+/// <see cref="IXeSessionCleanupTarget"/> over a connected SQL Server target (#4732). On Azure SQL Database it skips master,
+/// which cannot host a session. The deadlock and blocked-process sessions are searched where
+/// <see cref="DarlingXeSessions.EnsureAllAsync"/> would ensure them. The long-query session is searched in every online
+/// database with exclusions not applied, except a database monitored as its own server or kept by another registration
+/// (<see cref="PlanAzureSearch"/>). A database the search cannot open is a problem when the registration monitors it and a
+/// note otherwise (<see cref="AzureSearchPlan.Unsearched"/>).
 /// </summary>
 internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
 {
@@ -774,16 +716,13 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
     private readonly IReadOnlyDictionary<int, string>? _instanceNames;
 
     /// <param name="server">The connected server.</param>
-    /// <param name="sessionNames">The names to search for and to drop, copied here. Every product caller leaves this null, which
-    /// is <see cref="DarlingXeSessionCleanup.SessionNames"/>. The live test passes a test-only name so the real find and drop
-    /// run against a real server without ever naming one of Darling's own sessions. Either way the target composes its find
-    /// and drop text through the same methods the plan's constants and statements are built with, so the live test sends the
-    /// text the product sends, and a test pins that a copy of Darling's names sends exactly the plan's text (#4732).</param>
-    /// <param name="registry">The servers this service monitors, from the same list the verb resolved the target in. On Azure SQL
-    /// Database it says which databases belong to another registration of the same logical server.</param>
-    /// <param name="facts">What the verb read from the store: this install's id, which adds this install's own session names to the
-    /// names a product target (no <paramref name="sessionNames"/>) searches for and may drop, and makes it list the sessions of other
-    /// installs. A target given names of its own searches for those alone.</param>
+    /// <param name="sessionNames">The names to search for and to drop, copied here. Product callers leave this null, which is
+    /// <see cref="DarlingXeSessionCleanup.SessionNames"/>. The live test passes a test-only name so it never names a real
+    /// Darling session (#4732).</param>
+    /// <param name="registry">The servers this service monitors. On Azure SQL Database it says which databases belong to
+    /// another registration of the same logical server.</param>
+    /// <param name="facts">What the verb read from the store: this install's id, which adds this install's own session names
+    /// to a product target's search and makes it list the sessions of other installs.</param>
     internal SqlServerXeSessionCleanupTarget(
         ServerRuntime server,
         IReadOnlyList<string>? sessionNames = null,
@@ -865,12 +804,9 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
                 : AlwaysOnDatabases).Contains(database, StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
-        /// The sentence for a database the search could not open, and whether it fails the run. A monitored database is
-        /// searched for every session, so one that cannot be opened is a problem (<see cref="XeSessionSearch.Problems"/>, exit
-        /// 2). A database in <see cref="LongQueryDatabases"/> and not in <see cref="AlwaysOnDatabases"/> is one the
-        /// registration excludes, opened only because a long-query session created before the exclusion stays there; the verb
-        /// never opened it before that search, so a login with no user in it, or a paused serverless database, is a note
-        /// (<see cref="XeSessionSearch.Notes"/>) that does not change the exit code.
+        /// The sentence for a database the search could not open, and whether it fails the run. A monitored database that cannot
+        /// be opened is a problem (<see cref="XeSessionSearch.Problems"/>). A database only in <see cref="LongQueryDatabases"/> is
+        /// excluded from monitoring, so a failure to open it is a note (<see cref="XeSessionSearch.Notes"/>).
         /// </summary>
         public (string Text, bool IsProblem) Unsearched(string database, string reason) =>
             AlwaysOnDatabases.Contains(database, StringComparer.OrdinalIgnoreCase)
@@ -911,18 +847,16 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
     }
 
     /// <summary>
-    /// Whether another registration's long-query trace is on, by its effective setting: its own override, else the install's
-    /// default (<see cref="StoreConfigProvider.ResolveSchedule"/>), the same rule the service applies. With no schedule rows
-    /// read the verb has nothing to go by, so every other registration counts as having it on.
+    /// Whether another registration's long-query trace is on, by its effective setting
+    /// (<see cref="StoreConfigProvider.ResolveSchedule"/>). With no schedule rows read, every other registration counts as on.
     /// </summary>
     private bool TraceOn(int registrationId) =>
         _scheduleOverrides is null
         || StoreConfigProvider.ResolveSchedule(LongQueryCompletionsCollector.Instance.Name, registrationId, _scheduleOverrides).Enabled;
 
     /// <summary>
-    /// The identity row of one registration, in the form the service's guard reads it (<see cref="ServerEpoch.LastKnownNameAsync"/>):
-    /// the verb read each registration's last-known instance name from the store already, so it hands that name back as the
-    /// row. No name is no row.
+    /// The identity row of one registration, in the form the service's guard reads it (<see cref="ServerEpoch.LastKnownNameAsync"/>).
+    /// No name is no row.
     /// </summary>
     private Task<Dictionary<string, string>> IdentityRowAsync(int registrationId, string carrier)
     {
@@ -936,16 +870,13 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
     }
 
     /// <summary>
-    /// The result of the server-scope search (every engine but Azure SQL Database) for the names the catalog gave: the sessions of
-    /// this install and the shared ones, and the sessions of other installs. Split from the connection so a test drives it
-    /// without a server.
+    /// The server-scope search (every engine but Azure SQL Database) for the names the catalog gave: this install's sessions,
+    /// the shared ones, and those of other installs.
     ///
-    /// <para>#4961: the long-query session of this install is the instance's own, so it is left out of the sessions to drop,
-    /// with a note that says why, when <see cref="LongQueryTraceInstanceGuard.Kept"/> finds another registration of this
-    /// install on the same instance with its long-query trace on. That is the guard the service builds
-    /// (<see cref="DarlingWorker.LongQueryTraceInstanceGuardFor"/>), fed from the facts the verb read. A name that is not
-    /// known matches nothing, so the session is dropped, as the service drops it when its trace turns off. The old shared
-    /// long-query session and the shared sessions belong to no registration of this install, so they are never left.</para>
+    /// <para>#4961: this install's long-query session is left out of the sessions to drop, with a note, when
+    /// <see cref="LongQueryTraceInstanceGuard.Kept"/> finds another registration of this install on the same instance with its
+    /// trace on (<see cref="DarlingWorker.LongQueryTraceInstanceGuardFor"/>). An unknown name matches nothing, so the session is
+    /// dropped. The old shared long-query session and the shared sessions are never left.</para>
     /// </summary>
     internal async Task<XeSessionSearch> ServerScopeSearchAsync(IReadOnlyList<string> foundNames, IReadOnlyList<string> otherNames)
     {
@@ -995,9 +926,8 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
     }
 
     /// <summary>
-    /// The Azure SQL Database search over the plan's databases, with the read of one database passed in so a test can make one
-    /// refuse the connection without a server. A database that cannot be searched is filed by <see cref="AzureSearchPlan.Unsearched"/>:
-    /// a monitored one as a problem, an excluded one as a note.
+    /// The Azure SQL Database search over the plan's databases, with the read of one database passed in. A database that
+    /// cannot be searched is filed by <see cref="AzureSearchPlan.Unsearched"/>.
     /// </summary>
     internal static async Task<XeSessionSearch> SearchAzureDatabasesAsync(
         AzureSearchPlan plan,
@@ -1061,11 +991,9 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
     /// the database the drop's statements run through. Null in production, which opens a SQL connection.</summary>
     internal Func<string, CancellationToken, Task<IAlwaysOnXeDatabase>>? OpenDatabaseForTests { get; set; }
 
-    /// <summary>The STOP that goes before the DROP of one found session over a registration with read-only intent (#4961). It is
-    /// refused unless the name is one of the names this target was given, spelled exactly, as <see cref="StatementFor"/> is, and
-    /// it is for a database-scoped session only: the stop exists for the read-only replicas of Azure SQL Database. Otherwise it is
-    /// the statement <see cref="DarlingXeSessionCleanup.ComposeStopStatement"/> builds, which is also what
-    /// <see cref="DarlingXeSessionCleanup.StopStatement"/> is for Darling's own names.</summary>
+    /// <summary>The STOP that goes before the DROP of one found session over a registration with read-only intent (#4961). It
+    /// is refused unless the name is one this target was given, as <see cref="StatementFor"/> is, and it is for a
+    /// database-scoped session only, because only Azure SQL Database has read-only replicas.</summary>
     internal string StopStatementFor(XeSessionDrop drop)
     {
         ArgumentNullException.ThrowIfNull(drop);
@@ -1085,11 +1013,9 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
     }
 
     /// <summary>
-    /// Drops one found session. On Azure SQL Database a session cannot be dropped over a read-only connection, so for a
-    /// registration with read-only intent the drop goes in the order the engine documents for a session that runs on a read-only
-    /// replica (#4961): the session is stopped over the registration's own connection, only when it runs there, and then dropped
-    /// over a connection with the intent forced off, which reaches the primary. Every other target, and every server-scoped one, sends
-    /// the one DROP over its own connection.
+    /// Drops one found session. On Azure SQL Database a session cannot be dropped over a read-only connection. For a
+    /// registration with read-only intent the session is stopped over its own connection when it runs there, then dropped over a
+    /// connection with the intent forced off (#4961). Every other drop is one DROP over the target's own connection.
     /// </summary>
     public async Task DropAsync(XeSessionDrop drop, CancellationToken cancellationToken)
     {
@@ -1171,13 +1097,11 @@ internal sealed class SqlServerXeSessionCleanupTarget : IXeSessionCleanupTarget
     }
 
     /// <summary>
-    /// The databases the search lists on Azure SQL Database, by the collector runner's rule (see its
-    /// <c>GetAzureDatabaseListAsync</c>): a registration that names a database sweeps that database alone (#2220), and one
-    /// that names none enumerates master through the provider's own plan. With <paramref name="applyExclusions"/> the list is
-    /// the one <see cref="DarlingXeSessions.EnsureAllAsync"/> visits, minus the registration's excluded databases; without it,
-    /// every online database, as the long-query trace's off-side reconcile lists them. Unlike the runner there is no fallback
-    /// when master cannot be read (a registration that names no database has nothing to fall back to), so the failure
-    /// propagates and the verb reports the server as unavailable.
+    /// The databases the search lists on Azure SQL Database, by the collector runner's rule (<c>GetAzureDatabaseListAsync</c>):
+    /// a registration that names a database sweeps that database alone (#2220), and one that names none enumerates master. With
+    /// <paramref name="applyExclusions"/> the list is the one <see cref="DarlingXeSessions.EnsureAllAsync"/> visits, minus the
+    /// excluded databases. Without it, every online database. A failure to read master propagates, because a registration
+    /// that names no database has nothing to fall back to.
     /// </summary>
     private async Task<IReadOnlyList<string>> ListAzureDatabasesAsync(bool applyExclusions, CancellationToken cancellationToken)
     {

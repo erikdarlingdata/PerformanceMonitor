@@ -41,9 +41,9 @@ internal enum FrontDoorPeerFailure
 }
 
 /// <summary>
-/// A store that cannot be asked (#6840). <see cref="Exception.Message"/> says which store and why in words safe to show a caller:
-/// it never carries a token, a header or an address. A caller that cancels gets <see cref="OperationCanceledException"/> instead,
-/// and a store that answers with a protocol error (an unknown tool, say) gets that error passed through unchanged.
+/// A store that cannot be asked (#6840). <see cref="Exception.Message"/> names the store and why, and never carries a token,
+/// a header or an address. A caller that cancels gets <see cref="OperationCanceledException"/> instead, and a protocol error
+/// from the store (an unknown tool, say) passes through unchanged.
 /// </summary>
 internal sealed class FrontDoorPeerException : Exception
 {
@@ -63,13 +63,11 @@ internal sealed class FrontDoorPeerException : Exception
 
 /// <summary>
 /// The front door's calls to its stores' MCP endpoints (#6840): one long-lived <see cref="McpClient"/> per store and role over
-/// Streamable HTTP, carrying that role's bearer token. A call goes out with the caller's cancellation linked to
-/// <c>peerTimeoutSeconds</c>, so a caller that disconnects cancels the HTTP request to the store and the store's read stops.
+/// Streamable HTTP. The caller's cancellation is linked to <c>peerTimeoutSeconds</c>, so a disconnect stops the store's read.
 ///
-/// <para>A busy answer is a tool result like any other and is passed back: nothing here waits or retries on it. A 401, 403 or
-/// 429 at the HTTP level puts the store on hold in the directory and is thrown as <see cref="FrontDoorPeerFailure.AuthFailed"/>;
-/// while a store is held no call goes out. A call is retried once on a rebuilt connection only when the failure happened before
-/// anything reached the store (the connection was refused or could not be made), so a read or a write never runs twice.</para>
+/// <para>A busy answer is passed back with no wait or retry. A 401, 403 or 429 puts the store on hold in the directory and throws
+/// <see cref="FrontDoorPeerFailure.AuthFailed"/>. A call is retried once on a rebuilt connection only when it failed before
+/// anything reached the store, so a read or a write never runs twice.</para>
 /// </summary>
 internal sealed class DarlingFrontDoorMcpPeers : IFrontDoorMcpPeers, IAsyncDisposable
 {
