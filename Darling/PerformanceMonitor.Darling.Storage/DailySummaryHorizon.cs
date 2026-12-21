@@ -17,10 +17,7 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The retention facts the daily-summary readers and the purge share: the two log horizons, the baseline-serving floor set, and the
-/// fleet-retention rule (#3653). In Storage because the service's purge (<c>DarlingRetention</c>), the MCP health reader
-/// (<c>DarlingHealthReader</c>) and the Viewer's Performance Calendar (<c>ViewerDataService.DailySummary</c>) all need them, and the
-/// Viewer cannot see the service. The service's names are aliases of these, so the purge horizon and a calendar cell's horizon are one
-/// constant.
+/// fleet-retention rule (#3653). In Storage because the Viewer cannot see the service. The service's names alias these constants.
 /// </summary>
 public static class DarlingRetentionHorizons
 {
@@ -54,17 +51,12 @@ public static class DarlingRetentionHorizons
     public const int AlertHistoryRetentionDays = 90;
 
     /// <summary>
-    /// #1743: the raw collectors whose hypertables serve baselines directly (their retired sum/sumsq rollups could not produce a median).
-    /// Their purge horizon is floored at the baseline window regardless of the user-editable schedule.
-    /// <c>BaselineSupplyTests</c> derives the expected membership from the provider's own query text, so a new arm without a floor fails
-    /// there.
-    /// <para>#3691: the <c>pg_*</c> raw hypertables <c>PgTargetBaselineProvider</c> reads directly have no rollup, so their 30-day schedule
-    /// default is the only thing covering the 30-day baseline window, and an operator shortening PostgreSQL retention would silently starve
-    /// the PostgreSQL anomaly detectors (<c>PgTargetAnomalyDetector.HasBaselineDataSql</c>). The purge floors them at
-    /// <c>BaselineMath.BaselineWindowDays</c>. The set is engine-agnostic because a store purges shared tables once for the whole fleet.</para>
-    /// <para><c>pg_blocking</c> is the collector name the purge resolves by, for the table <c>pg_blocking_edges</c> its
-    /// <c>pg_blocked_sessions</c> arm reads: the one member whose schedule name and table name differ. <c>pg_database_size_stats</c>
-    /// (<c>ANOMALY_PG_DATABASE_GROWTH</c>) has a one year schedule default, so its floor is a no-op until retention is shortened.</para>
+    /// The raw collectors whose hypertables serve baselines directly (no rollup). The purge floors their horizon at the baseline window
+    /// regardless of the user-editable schedule (#1743, #3691). <c>BaselineSupplyTests</c> derives the expected membership from the
+    /// provider's query text, so a new arm without a floor fails there.
+    /// <para><c>pg_blocking</c> is the collector name the purge resolves by, for the table <c>pg_blocking_edges</c>: the one member whose
+    /// schedule and table names differ. <c>pg_database_size_stats</c> has a one year default, so its floor is a no-op until retention is
+    /// shortened. The set is engine-agnostic because a store purges shared tables once for the whole fleet.</para>
     /// </summary>
     public static readonly IReadOnlySet<string> BaselineServingRawCollectors =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -124,10 +116,9 @@ public static class DarlingRetentionHorizons
 
     /// <summary>
     /// The successful trace_flags runs that stored ZERO rows (#5633 item 19): a run that finds no flag enabled stores nothing, so without
-    /// these the last flag being turned off never shows. Bounded like the change read: the runs inside the window $2..$3 (naive UTC), plus
-    /// the newest run at or before $2, no older than <see cref="TraceFlagsBaselineFloorSql"/>. SUCCESS only (a failed run did not look) and
-    /// <c>rows_collected = 0</c> only (NULL is "not recorded"). $1 server_id. The MCP config-history tool and the viewer's config-changes
-    /// read both run this text. A <c>static readonly</c> because the floor is built by a method. Lite's DuckDB copy
+    /// these the last flag being turned off never shows. Bounded to the window $2..$3 (naive UTC) plus the newest run at or before $2, no
+    /// older than <see cref="TraceFlagsBaselineFloorSql"/>. SUCCESS only, and <c>rows_collected = 0</c> only (NULL is "not recorded").
+    /// $1 server_id. A <c>static readonly</c> because the floor is built by a method. Lite's DuckDB copy
     /// (<c>LocalDataService.EmptyTraceFlagRunsSql</c>) is in another project and dialect.
     /// </summary>
     public static readonly string EmptyTraceFlagRunsSql = $"""
@@ -153,12 +144,11 @@ public static class DarlingRetentionHorizons
         """;
 
     /// <summary>
-    /// The successful server_config runs that stored ZERO rows (#11030). The collector checks hourly and stores a capture only on a change
-    /// or once a day, so such a run proves the old value was still in place. The change diff starts a change's observation gap at the
-    /// newest of them before the change's capture. Bounded like <see cref="EmptyTraceFlagRunsSql"/> (window $2..$3 plus the newest run at or
-    /// before $2), with no retention floor. SUCCESS only and <c>rows_collected = 0</c> only. Each row is the run's START (the log time minus
-    /// <c>duration_ms</c>): the log row is stamped when the run ends, and a change that landed during the run sits before that stamp, so
-    /// the gap errs wide and never drops a change's sp_configure line. The bounds stay on the stored log time. $1 server_id.
+    /// The successful server_config runs that stored ZERO rows (#11030). The collector stores a capture only on a change or once a day,
+    /// so such a run proves the old value was still in place. Bounded like <see cref="EmptyTraceFlagRunsSql"/> with no retention floor.
+    /// Each row is the run's START (log time minus <c>duration_ms</c>): the log row is stamped when the run ends, and a change that landed
+    /// during the run sits before that stamp, so the gap errs wide and never drops a change's sp_configure line. The bounds stay on
+    /// the stored log time. $1 server_id.
     /// </summary>
     public const string EmptyServerConfigRunsSql = """
         (SELECT collection_time - make_interval(secs => COALESCE(duration_ms, 0) / 1000.0) AS collection_time
@@ -183,22 +173,18 @@ public static class DarlingRetentionHorizons
 }
 
 /// <summary>
-/// The retention horizon the daily-summary aggregate's rows are judged against (#3541 A9), computed once here for the MCP health reader
-/// and the Viewer's Performance Calendar (#3653).
+/// The retention horizon the daily-summary aggregate's rows are judged against (#3541 A9, #3653).
 /// <para>The aggregate's day spine is a UNION over nine sources that age out at different horizons. Between the shortest and the longest
-/// the spine still has the day while every signal the band reads is purged, and the aggregate's COALESCEs render each as a measured zero.
-/// #3641 taught the MCP reader to judge such a day (<c>DailySummaryRetention.StateFor</c>) against the store's horizon. The Viewer lives
-/// in an assembly that cannot reference the service's computation, so it is here.</para>
-/// <para>The horizon's date arithmetic (<c>DailySummaryRetention.HorizonFor</c>) stays in Common with the state machine. This file
-/// supplies the days it counts back, which needs the store (fleet overrides) and the retention constants.</para>
+/// the spine still has the day while every signal the band reads is purged, and the COALESCEs render each as a measured zero
+/// (<c>DailySummaryRetention.StateFor</c> judges such a day, #3641). The Viewer cannot reference the service, so the days computation
+/// lives here. The date arithmetic (<c>DailySummaryRetention.HorizonFor</c>) stays in Common.</para>
 /// </summary>
 public static class DailySummaryHorizon
 {
     /// <summary>
-    /// The collectors whose tables the daily aggregate reads as SIGNALS, by schedule name, whose retention decides the horizon. The
-    /// collection log and the alert log are folded in by <see cref="ShortestSignalRetentionDays(Func{string, int}, int)"/>.
-    /// <c>query_stats</c> is included although old windows route its CTE to a rollup with longer retention: the horizon is a floor over every
-    /// signal, and the rollup keeps only the query count, not the band's inputs.
+    /// The collectors whose tables the daily aggregate reads as SIGNALS, by schedule name. The collection log and the alert log are
+    /// folded in by <see cref="ShortestSignalRetentionDays(Func{string, int}, int)"/>. <c>query_stats</c> is included although old
+    /// windows route its CTE to a rollup: the rollup keeps only the query count, not the band's inputs.
     /// </summary>
     public static readonly string[] SignalCollectors =
     {
@@ -243,13 +229,11 @@ public static class DailySummaryHorizon
     }
 
     /// <summary>
-    /// The shortest effective retention among the daily aggregate's sources, in days, the number the horizon is measured back from. Pure:
-    /// <paramref name="fleetRetentionDaysFor"/> resolves one collector's fleet retention (the service passes its purge resolver, the viewer
-    /// the dictionary overload), and <paramref name="baselineFloorDays"/> is the baseline window the purge floors the
-    /// <see cref="DarlingRetentionHorizons.BaselineServingRawCollectors"/> at (<c>BaselineMath.BaselineWindowDays</c>, passed in because it
-    /// lives in an assembly this one does not reference).
-    /// <para>The collection log and the alert log are folded in at their constants, the longer horizons on a default store, which is why a
-    /// spine row can outlive its signals. Never below one day: <c>HorizonFor</c> rejects less.</para>
+    /// The shortest effective retention among the daily aggregate's sources, in days. Pure: <paramref name="fleetRetentionDaysFor"/>
+    /// resolves one collector's fleet retention, and <paramref name="baselineFloorDays"/> is the baseline window the purge floors the
+    /// <see cref="DarlingRetentionHorizons.BaselineServingRawCollectors"/> at (passed in because <c>BaselineMath</c> lives in an
+    /// assembly this one does not reference).
+    /// <para>The collection log and the alert log are folded in at their constants. Never below one day: <c>HorizonFor</c> rejects less.</para>
     /// </summary>
     public static int ShortestSignalRetentionDays(Func<string, int> fleetRetentionDaysFor, int baselineFloorDays)
     {
@@ -272,8 +256,8 @@ public static class DailySummaryHorizon
 
     /// <summary>
     /// <see cref="ShortestSignalRetentionDays(Func{string, int}, int)"/> over the dictionary
-    /// <see cref="ReadFleetRetentionOverrideDaysAsync"/> returns — the viewer's form, resolving each collector
-    /// through <see cref="DarlingRetentionHorizons.ResolveFleetRetentionDays"/>, the rule the purge applies.
+    /// <see cref="ReadFleetRetentionOverrideDaysAsync"/> returns, resolving each collector through
+    /// <see cref="DarlingRetentionHorizons.ResolveFleetRetentionDays"/>.
     /// </summary>
     public static int ShortestSignalRetentionDays(IReadOnlyDictionary<string, int> fleetOverrideDays, int baselineFloorDays)
     {
