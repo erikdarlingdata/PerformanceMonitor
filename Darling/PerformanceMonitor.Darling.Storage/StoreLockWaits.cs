@@ -20,27 +20,27 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #9439: one row per lock wait on the monitoring store that lasted at least <see cref="ThresholdMilliseconds"/>, with the waiting and the
+/// #9439: one row per lock wait on the monitoring store that lasted at least <see cref="ThresholdMilliseconds"/>, with the waiting and
 /// blocking role and application, the relation, the lock mode, how long it waited and how it ended.
 ///
-/// <para><b>The source is the store's own log.</b> A once-a-minute sample of <c>pg_locks</c> would miss most waits of 5 to 50 seconds. The
+/// <para><b>The source is the store's own log.</b> A once-a-minute <c>pg_locks</c> sample would miss most waits of 5 to 50 seconds. The
 /// managed store runs <c>log_lock_waits</c>, which logs <c>process N still waiting for MODE on OBJECT after X ms</c> with a
-/// <c>DETAIL:  Process holding the lock: M. Wait queue: ...</c> line when a wait passes <c>deadlock_timeout</c>, and
-/// <c>process N acquired MODE on OBJECT after X ms</c> when it ends. The store log sweep (<see cref="StoreLogSweep"/>) already reads that
-/// log, so each slab it reads is also handed to <see cref="Parse"/>.</para>
+/// <c>DETAIL:  Process holding the lock: M. Wait queue: ...</c> line past <c>deadlock_timeout</c>, and
+/// <c>process N acquired MODE on OBJECT after X ms</c> when it ends. Each slab the store log sweep (<see cref="StoreLogSweep"/>) reads
+/// is handed to <see cref="Parse"/>.</para>
 ///
 /// <para><b>Roles.</b> The log names process ids, and the application of any process that wrote a line (the managed prefix carries
-/// <c>%a</c>). A role is read from a rolling map of <c>pg_stat_activity</c> that the sweep refreshes each time it runs
-/// (<see cref="Pids"/>), kept about <see cref="PidMapRetention"/>. An id the map does not know reads <see cref="Unresolved"/>. A guess is
-/// never made: an entry answers for a wait only when its session had started by the wait's start and was still alive when the map was
-/// read, which is the only case where the same process id cannot belong to another session.</para>
+/// <c>%a</c>). A role comes from a rolling map of <c>pg_stat_activity</c> the sweep refreshes each run (<see cref="Pids"/>), kept about
+/// <see cref="PidMapRetention"/>. An id the map does not know reads <see cref="Unresolved"/>. An entry answers for a wait only when its
+/// session had started by the wait's start and was alive when the map was read, the only case where the same process id cannot belong
+/// to another session.</para>
 ///
 /// <para><b>Outcome.</b> <c>granted</c> (an <c>acquired</c> line), <c>timed_out</c> (the same process's next ERROR is a lock or statement
 /// timeout), <c>cancelled</c> (any other ERROR or FATAL), <c>deadlock</c> (a <c>detected deadlock</c> line or a deadlock ERROR) or
 /// <c>waiting</c> (the log read ended with the wait still open, finished by a later sweep).</para>
 ///
-/// <para><b>Time.</b> The log's stamps are in the store's <c>log_timezone</c>. The store converts them itself (see
-/// <see cref="ConvertStampsSql"/>), so a DST change or any zone it names is handled by the engine and not guessed here.</para>
+/// <para><b>Time.</b> The log's stamps are in the store's <c>log_timezone</c> and the store converts them itself (see
+/// <see cref="ConvertStampsSql"/>), so DST and any named zone are the engine's job.</para>
 /// </summary>
 public static class StoreLockWaits
 {
@@ -78,10 +78,9 @@ public static class StoreLockWaits
     public static readonly TimeSpan PidMapRefreshInterval = TimeSpan.FromMinutes(1);
 
     /// <summary>
-    /// How long after a session was last seen it still answers for a wait that began then: two refresh intervals. A blocker usually
-    /// ends within seconds of the wait it caused, so its last reading is often a little older than the wait. Its process id could
-    /// only belong to another session if the operating system wrapped its process ids inside that time, and a later session on the
-    /// same id that the map read has its own start time, which is what keeps the two apart.
+    /// How long after a session was last seen it still answers for a wait that began then: two refresh intervals. A blocker usually ends
+    /// within seconds of the wait it caused, so its last reading is often a little older than the wait. Its process id could only belong to
+    /// another session if the OS wrapped process ids inside that time, and a later session on the same id has its own start time.
     /// </summary>
     public static readonly TimeSpan PidMapResolveSlack = TimeSpan.FromMinutes(2);
 
@@ -154,10 +153,10 @@ OR    NOT EXISTS (SELECT 1 FROM collect.store_lock_waits AS w
                   WHERE w.waiter_pid = $3 AND w.lock_object = $10 AND w.outcome = 'waiting')";
 
     /// <summary>
-    /// Closes the open waits of one process, for a wait whose opening line an earlier read saw. $1 pid, $2 outcome, $3 duration in
-    /// ms when the log gave it (<c>acquired</c> and <c>detected deadlock</c> do) else null, $4 the end time as naive UTC, $5 the lock
-    /// the wait was on, or null for any. Only a row that opened within <see cref="OpenWaitMaxAge"/> before the end can be closed: after a
-    /// store crash an open row never gets its end line, and a process id reused much later must not close it with a duration of hours.
+    /// Closes the open waits of one process, for a wait whose opening line an earlier read saw. $1 pid, $2 outcome, $3 duration in ms when
+    /// the log gave it (<c>acquired</c> and <c>detected deadlock</c> do) else null, $4 the end time as naive UTC, $5 the lock the wait was on,
+    /// or null for any. Only a row that opened within <see cref="OpenWaitMaxAge"/> before the end can be closed: after a store crash an open
+    /// row never gets its end line, and a process id reused much later must not close it with a duration of hours.
     /// Returns each closed row's id and duration so the caller can drop the ones under the threshold.
     /// </summary>
     public const string CloseSql = @"
@@ -281,10 +280,9 @@ AND   a.backend_start IS NOT NULL";
         }
 
         /// <summary>
-        /// The reading that answers for <paramref name="pid"/> at <paramref name="atUtc"/>, or null. A reading answers only when the
-        /// session had started by then and was last seen no more than <see cref="PidMapResolveSlack"/> before it. When two readings of
-        /// the id both qualify, the later start wins. Otherwise the process id may have belonged to another
-        /// session at <paramref name="atUtc"/>.
+        /// The reading that answers for <paramref name="pid"/> at <paramref name="atUtc"/>, or null. A reading answers only when the session had
+        /// started by then and was last seen no more than <see cref="PidMapResolveSlack"/> before it. When two readings qualify, the later
+        /// start wins. Otherwise the id may have belonged to another session.
         /// </summary>
         public Entry? Resolve(int pid, DateTime atUtc)
         {
@@ -430,11 +428,11 @@ AND   a.backend_start IS NOT NULL";
     }
 
     /// <summary>
-    /// Reads the lock waits out of one slab of the store's log. English only: the lines are matched by their English text, so a store
-    /// whose <c>lc_messages</c> is not English (<paramref name="detailInEnglish"/> false, the classifier's own rule, #4251) yields
-    /// nothing rather than a guess. A wait opened in the slab and ended in it is complete. One opened and not ended is
-    /// <see cref="Waiting"/>. An end with no opening in the slab (<c>acquired</c>, a lock or statement timeout, a deadlock) is a
-    /// <see cref="ParsedClose"/>, for the rows an earlier read left <see cref="Waiting"/>.
+    /// Reads the lock waits out of one slab of the store's log. English only: the lines are matched by their English text, so a store whose
+    /// <c>lc_messages</c> is not English (<paramref name="detailInEnglish"/> false, the classifier's own rule, #4251) yields nothing. A wait
+    /// opened and ended in the slab is complete, and one opened and not ended is <see cref="Waiting"/>. An end with no opening in the slab
+    /// (<c>acquired</c>, a lock or statement timeout, a deadlock) is a <see cref="ParsedClose"/> for rows an earlier read left
+    /// <see cref="Waiting"/>.
     /// </summary>
     public static ParseResult Parse(string? slab, bool detailInEnglish)
     {
@@ -640,9 +638,9 @@ AND   a.backend_start IS NOT NULL";
     /* ===================== the write ===================== */
 
     /// <summary>
-    /// Writes what <paramref name="parsed"/> found, inside the slab's own transaction, so the rows and the marker that accounts for them
-    /// land together. Roles come from <paramref name="pids"/>. Returns the rows written, for the caller's log. An end with no open wait
-    /// in the store is added to <paramref name="unmatched"/> when given.
+    /// Writes what <paramref name="parsed"/> found inside the slab's own transaction, so the rows and the marker land together. Roles come
+    /// from <paramref name="pids"/>. Returns the rows written. An end with no open wait in the store is added to
+    /// <paramref name="unmatched"/> when given.
     /// </summary>
     internal static async Task<int> WriteAsync(
         NpgsqlConnection connection,
@@ -841,9 +839,8 @@ AND   a.backend_start IS NOT NULL";
     }
 
     /// <summary>
-    /// Retries the ends <see cref="WriteAsync"/> found no open wait for, once the sweep has read every slab it will read, in its own
-    /// transaction. A wait that opened in a later slab of an older file and ended in a newer file's first slab is open only now.
-    /// Returns the rows closed and kept.
+    /// Retries, in its own transaction, the ends <see cref="WriteAsync"/> found no open wait for, once the sweep has read every slab. A wait
+    /// that opened in a later slab of an older file and ended in a newer file's first slab is open only now. Returns the rows closed and kept.
     /// </summary>
     internal static async Task<int> RetryClosesAsync(
         NpgsqlConnection connection, IReadOnlyList<UnmatchedClose> unmatched, CancellationToken cancellationToken)

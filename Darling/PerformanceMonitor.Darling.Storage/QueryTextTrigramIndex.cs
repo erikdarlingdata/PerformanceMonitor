@@ -263,35 +263,16 @@ public sealed class QueryTextTrigramIndexTracker
 }
 
 /// <summary>
-/// The opt-in trigram index on the plan-cache text, <c>collect.query_text_dim.query_text</c> (#7674). On the largest field store it was
-/// 3.1 GB (52% of the table), a 16.6 minute build and about 0.5 ms added to each written row. So it is off by default, never built by a
-/// migration rung (an upgrade must not wait that long), and turning the option off drops it.
-///
+/// The opt-in trigram index on <c>collect.query_text_dim.query_text</c> (#7674). Off by default (3.1 GB and a 16.6 minute build on the
+/// largest field store), never built by a migration rung, and dropped when the option goes off.
 /// <para>The Query Store text has its own index, option and tracker (<see cref="QueryStoreTextTrigramIndex"/>).</para>
-///
-/// <para><see cref="RunPassAsync"/> reads the catalog and does the one thing the option calls for: option off and index present, drop it
-/// (<c>DROP INDEX CONCURRENTLY</c>). Option on and index valid, or a build running in another backend (a killed service's build keeps
-/// running until PostgreSQL notices), nothing. Option on and an INVALID leftover, drop it. Then create <c>pg_trgm</c> (once per process: a
-/// login that cannot is reported as <see cref="TrigramIndexStatus.WaitingOnExtension"/> with the statement an operator runs) and build
-/// with <c>CREATE INDEX CONCURRENTLY</c>. A failed build drops its own INVALID leftover at once (a leftover is still maintained by every
-/// write) and waits <see cref="Backoff"/>.</para>
-///
-/// <para>Collection never waits: <see cref="RunAsync"/> is a background task the worker starts after migrations and drains at shutdown. It
-/// uses its own connections and never holds a collector's.</para>
-///
-/// <para>#7849: the sample index rides on the same option, and the search does not wait for it. The trigram index finds the matching
-/// texts, and the all-servers search then reads <c>collect.query_stats</c> by <c>query_text_digest</c>, which no shipped index has as a
-/// key. The search binds the matched digests (at most 1,000, past that it joins the window to the matches) to the sample read, so it is
-/// served as soon as the trigram index is valid. The same pass owns a second index, <see cref="SampleIndexName"/> on
-/// <c>collect.query_stats (query_text_digest, collection_time DESC) WHERE query_text_digest IS NOT NULL</c>, built after the trigram index
-/// is valid and dropped with it, which turns the probe's filtered scan of an uncompressed chunk into an index scan. <c>Ready</c> is the
-/// trigram index valid, and the health read carries the sample index's own state beside it. On TimescaleDB 2.30.1 (40 servers, 3.0 M rows)
-/// a pattern matching one text took 0.73 s cold through the join, 0.33 s through the probe and 0.11 s with the sample index. A compressed
-/// chunk keeps no rows in the index and is still decompressed once per read.
-/// <c>query_stats</c> is a hypertable on a TimescaleDB store, which refuses <c>CREATE INDEX CONCURRENTLY</c> and
-/// <c>DROP INDEX CONCURRENTLY</c>, so there the build is <c>WITH (timescaledb.transaction_per_chunk)</c> (a ShareLock on one chunk at a
-/// time, none on the root) and the drop is a plain <c>DROP INDEX</c>. A build that stops part way leaves the parent INVALID, which the next
-/// pass drops and rebuilds. On plain PostgreSQL both are <c>CONCURRENTLY</c>.</para>
+/// <para><see cref="RunPassAsync"/> reads the catalog and acts once. It drops the index when the option is off or the index is INVALID, does
+/// nothing when it is valid or another backend is building, and otherwise creates <c>pg_trgm</c>
+/// (<see cref="TrigramIndexStatus.WaitingOnExtension"/> when the login cannot) and builds. A failed build drops its INVALID leftover
+/// (every write still maintains it) and waits <see cref="Backoff"/>.</para>
+/// <para>#7849: <see cref="SampleIndexName"/> on <c>collect.query_stats</c> is built after the trigram index is valid and dropped with it.
+/// A hypertable refuses CONCURRENTLY, so on TimescaleDB the build is <c>WITH (timescaledb.transaction_per_chunk)</c> and the drop is a
+/// plain <c>DROP INDEX</c>.</para>
 /// </summary>
 public static class QueryTextTrigramIndex
 {
@@ -393,11 +374,9 @@ LEFT JOIN (SELECT n.nspname FROM pg_extension AS e JOIN pg_namespace AS n ON n.o
     /// its own call. At 64 MB the flush is rare, and the <see cref="CleanInterval"/> clean empties the list long before it reaches that size.</summary>
     internal const int PendingListLimitKb = 65536;
 
-    /// <summary>The time between cleans of the pending list. The clean must run often enough that a store far busier than the largest field
-    /// store never fills the list between cleans.
-    /// <para>#9460: 2 minutes is the longest safe interval. At 60,000 new distinct texts an hour the list peaked at about 4,000 pages, under
-    /// half of the 8,192-page limit. Cleaning every 5 or 10 minutes let it reach the limit, so inserts merged it inline (the stall #9303 fixed).
-    /// <see cref="QueryStoreTextTrigramIndex.CleanInterval"/> stays the same.</para></summary>
+    /// <summary>The time between cleans of the pending list.
+    /// <para>#9460: 2 minutes is the longest safe interval. At 60,000 new distinct texts an hour the list peaked near 4,000 pages of the
+    /// 8,192-page limit, and 5 or 10 minutes reached it, so inserts merged it inline (#9303).</para></summary>
     public static readonly TimeSpan CleanInterval = TimeSpan.FromMinutes(2);
 
     /// <summary>#9303: the wait before the first clean after a start. Zero: the clean does not wait for the build's <see cref="StartDelay"/>,
@@ -724,12 +703,8 @@ LEFT JOIN (SELECT n.nspname FROM pg_extension AS e JOIN pg_namespace AS n ON n.o
         }
     }
 
-    /// <summary>
-    /// The background entry point: makes a pass every <paramref name="interval"/> until shutdown, after <paramref name="firstDelay"/>.
-    /// <paramref name="enabled"/> is the option's live, resolved value (#8978: the store's <c>config.config_service</c> column when it holds
-    /// one, else <c>darling.json</c>), read at the start of every pass, so a store write takes effect at the next pass with no restart. With
-    /// the option off and no index the pass is one catalog read. Never throws: a pass that fails is a Warning and the next interval tries again.
-    /// </summary>
+    /// <summary>The background entry point. <paramref name="enabled"/> is the live value (#8978), read at the start of every pass.
+    /// Never throws: a failed pass is a Warning and the next interval retries.</summary>
     public static Task RunAsync(
         NpgsqlDataSource postgres, Func<bool> enabled, QueryTextTrigramIndexTracker tracker, ILogger logger,
         TimeSpan firstDelay, TimeSpan interval, CancellationToken cancellationToken) =>
@@ -741,10 +716,9 @@ LEFT JOIN (SELECT n.nspname FROM pg_extension AS e JOIN pg_namespace AS n ON n.o
             cancellationToken);
 
     /// <summary>
-    /// #9303: the two loops under both indexes' <c>RunAsync</c>, with the pass, the clean and the wait passed in so a test steps them without a
-    /// store or a clock. The build pass waits <paramref name="firstDelay"/>, which keeps a whole-table build off the post-restart IO burst. The
-    /// clean starts at once (<see cref="CleanFirstDelay"/>): it only touches an index that already exists, and it is what keeps a collection
-    /// insert from merging the pending list inside its own statement, which is most likely right after a restart while the list is cold.
+    /// #9303: the build and clean loops under both indexes' <c>RunAsync</c>. The build waits <paramref name="firstDelay"/> to stay off the
+    /// post-restart IO burst. The clean starts at once (<see cref="CleanFirstDelay"/>) because a cold pending list is most likely to merge
+    /// inside a collection insert right after a restart.
     /// </summary>
     internal static Task RunLoopsAsync(
         Func<bool> enabled, QueryTextTrigramIndexTracker tracker, ILogger logger, string indexLabel, TimeSpan firstDelay, TimeSpan interval,
@@ -755,9 +729,8 @@ LEFT JOIN (SELECT n.nspname FROM pg_extension AS e JOIN pg_namespace AS n ON n.o
             RunCleanLoopAsync(clean, logger, indexLabel, CleanFirstDelay, cleanInterval, delay, cancellationToken));
 
     /// <summary>
-    /// #9044: the clean loop under both indexes' <c>RunAsync</c>. Runs <paramref name="clean"/> every <paramref name="interval"/> (each index's
-    /// own <c>CleanInterval</c>) until shutdown, after <paramref name="firstDelay"/>, apart from the build pass, whose retries and backoff stay
-    /// on <see cref="PassInterval"/>. Never throws: <paramref name="clean"/> throws only on cancellation.
+    /// #9044: runs <paramref name="clean"/> every <paramref name="interval"/> after <paramref name="firstDelay"/>, apart from the build
+    /// pass's <see cref="PassInterval"/>. Never throws.
     /// </summary>
     internal static async Task RunCleanLoopAsync(
         Func<CancellationToken, Task> clean, ILogger logger, string indexLabel, TimeSpan firstDelay, TimeSpan interval,
@@ -783,10 +756,9 @@ LEFT JOIN (SELECT n.nspname FROM pg_extension AS e JOIN pg_namespace AS n ON n.o
         CleanPendingListAsync(postgres, enabled, IndexName, logger, cancellationToken);
 
     /// <summary>
-    /// #9044: one clean of <paramref name="indexName"/>, when the option is on and the index exists and is valid. An index that does not carry
-    /// <see cref="PendingListLimitKb"/> first gets it, once, in its own transaction under <see cref="LockTimeout"/>: a lock that is not free in
-    /// time is a quiet skip that the next clean retries (the clean itself takes no lock an insert or a search waits on). Best effort: the index
-    /// works the same without either, so any other failure is a Warning and the next clean tries again. Throws only on cancellation.
+    /// #9044: one clean of <paramref name="indexName"/> when the option is on and the index is valid. An index without
+    /// <see cref="PendingListLimitKb"/> gets it first under <see cref="LockTimeout"/>, and a busy lock is a quiet skip. Any other failure
+    /// is a Warning. Throws only on cancellation.
     /// </summary>
     internal static async Task CleanPendingListAsync(
         NpgsqlDataSource postgres, Func<bool> enabled, string indexName, ILogger logger, CancellationToken cancellationToken)
@@ -872,9 +844,8 @@ LEFT JOIN (SELECT n.nspname FROM pg_extension AS e JOIN pg_namespace AS n ON n.o
     }
 
     /// <summary>
-    /// #8978: the loop under both indexes' <c>RunAsync</c>, with the pass and the wait passed in so a test steps it without a store or a clock.
-    /// Reads <paramref name="enabled"/> once before the first wait and again at the start of every pass, sets <paramref name="tracker"/> to the
-    /// value each pass acts on, and runs until <paramref name="cancellationToken"/> is cancelled, whatever a pass returns.
+    /// #8978: the loop under both indexes' <c>RunAsync</c>, with the pass and the wait passed in so a test runs it without a store or clock.
+    /// Reads <paramref name="enabled"/> before the first wait and at the start of every pass, and runs until cancelled whatever a pass returns.
     /// </summary>
     internal static async Task RunLoopAsync(
         Func<bool> enabled, QueryTextTrigramIndexTracker tracker, ILogger logger, string indexLabel, TimeSpan firstDelay, TimeSpan interval,
