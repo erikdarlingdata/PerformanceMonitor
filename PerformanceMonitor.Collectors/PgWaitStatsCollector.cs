@@ -22,7 +22,7 @@ namespace PerformanceMonitor.Collectors;
 /// <see cref="CollectorTargetInfo.IsAurora"/> and not a version: stock PostgreSQL has nothing to read.</para>
 /// <para>A wait event with zero NEW waits since the last cycle is not shipped. <c>wait_time</c> is cumulative since
 /// instance start with no reset function in the Aurora API, so <c>WHERE w.wait_time &gt; 0</c> matches an event forever and
-/// would re-ship the same row every cycle (the shape <see cref="PgStatementStatsCollector"/> had before #2691).</para>
+/// would re-ship the same row every cycle (#2691).</para>
 /// <para>The delta on WAITS decides it, computed once in <see cref="ReadAsync"/> and not <c>WritePayload</c>, because the
 /// write loop starts the binary-import row before <c>WritePayload</c> runs (<c>DarlingCollectorRunner</c>). A real interval
 /// with zero new waits means the event did not fire, and <c>wait_time</c> advances only when a wait completes, so it is
