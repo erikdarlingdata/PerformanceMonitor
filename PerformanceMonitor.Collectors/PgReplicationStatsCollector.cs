@@ -15,42 +15,28 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Connected standbys and how far behind each one is — <c>pg_stat_replication</c> (#2544, the replication
-/// slice).
+/// Connected standbys and how far behind each one is, from <c>pg_stat_replication</c> (#2544).
 ///
-/// <para><b>Not the same as <see cref="PgReplicationSlotsCollector"/>.</b> A slot is a promise to RETAIN
-/// WAL, and it exists whether or not anybody is connected — an abandoned slot is the classic way to fill a
-/// disk with nothing attached to it. This is the live CONNECTION: who is streaming right now, in what state,
-/// and how far behind. A server can have a slot with no standby, a standby with no slot, or both, and the
-/// two collectors answer different halves of "is replication healthy".</para>
+/// <para>Not <see cref="PgReplicationSlotsCollector"/>: a slot is a promise to retain WAL and exists whether or not
+/// anybody is connected. This is the live connection: who is streaming, in what state, and how far behind.</para>
 ///
-/// <para><b>BOTH the byte distance and the time lag are collected, because the time lag badly understates a
-/// replay stall.</b> Measured twice against a real standby holding <c>pg_wal_replay_pause()</c>: 26 MB
-/// behind while <c>replay_lag</c> read 209 ms, and 33.7 MB behind while it read 2.8 seconds. The lag columns
-/// do grow — the earlier claim that they stop was wrong — but they measure the round-trip of the most
-/// recently replayed record rather than the size of the backlog, so they scale with nothing a reader can
-/// use. Two point-eight seconds sounds survivable; 33 MB of unapplied WAL is the actual state. The byte
-/// distance is the proportionate measure and the one an alert should be built on.</para>
+/// <para>Both the byte distance and the time lag are collected, because the time lag understates a replay stall.
+/// Against a standby holding <c>pg_wal_replay_pause()</c>, <c>replay_lag</c> stayed at milliseconds to seconds while tens
+/// of MB were unapplied, since it measures the round trip of the most recently replayed record, not the backlog. The
+/// byte distance is the one to alert on.</para>
 ///
-/// <para><b>The four distances localise the fault, which is the other reason not to keep just one.</b> In
-/// that same stalled run <c>sent</c>, <c>write</c> and <c>flush</c> were all <b>zero</b> and only
-/// <c>replay</c> was behind — so the WAL had been shipped, written and fsynced, and the problem was purely
-/// apply. Meanwhile <c>state</c> still read <c>streaming</c>. Any single column would have missed
-/// that.</para>
+/// <para>The four distances localise the fault. In the stalled run <c>sent</c>, <c>write</c> and <c>flush</c> were zero
+/// and only <c>replay</c> was behind, while <c>state</c> still read <c>streaming</c>: the problem was apply.</para>
 ///
-/// <para><b>Distance is measured from the primary's CURRENT WAL position</b>, not from <c>sent_lsn</c>.
-/// Measuring replay against what was sent hides a sender that has itself fallen behind; against
-/// <c>pg_current_wal_lsn()</c> the three columns decompose the total distance — how much has not been sent,
-/// not been flushed, not been replayed — which is what separates a network problem from an apply
-/// problem.</para>
+/// <para>Distance is measured from the primary's current WAL position (<c>pg_current_wal_lsn()</c>), not from
+/// <c>sent_lsn</c>, which would hide a sender that has itself fallen behind. The columns then decompose the total into
+/// not sent, not flushed and not replayed, which separates a network problem from an apply problem.</para>
 ///
-/// <para><b>Zero rows on a standby is CORRECT, not a fault.</b> <c>pg_stat_replication</c> is the
-/// primary-side view; a replica has no downstream of its own unless it is cascading. Measured: 0 rows on a
-/// server whose <c>pg_is_in_recovery()</c> is true. The read has to say "this server is a replica" rather
-/// than "replication is not happening".</para>
+/// <para>Zero rows on a standby is correct: <c>pg_stat_replication</c> is the primary-side view, and a replica has no
+/// downstream unless it is cascading. The read has to say "this server is a replica", not "replication is not
+/// happening".</para>
 ///
-/// <para>Readable by <c>pg_monitor</c> with no extra grant — verified, including the client address and the
-/// lag columns, which are restricted from ordinary roles.</para>
+/// <para>Readable by <c>pg_monitor</c> with no extra grant, including the client address and lag columns.</para>
 /// </summary>
 public sealed class PgReplicationStatsCollector : PostgresCollectorDefinitionBase<PgReplicationStatsCollector.Row>
 {
@@ -60,18 +46,14 @@ public sealed class PgReplicationStatsCollector : PostgresCollectorDefinitionBas
     {
     }
 
-    /// <param name="State"><c>streaming</c> is healthy; <c>catchup</c>, <c>backup</c> and <c>startup</c> are
-    /// transient; anything else persisting is a finding.</param>
-    /// <param name="SyncState"><c>async</c>, <c>sync</c>, <c>quorum</c> or <c>potential</c>. A
-    /// <c>sync</c> standby falling behind blocks commits on the primary, which makes its lag a
-    /// completely different severity from an async one's.</param>
-    /// <param name="ReplayBytesBehind">Distance from the primary's current WAL position to what this
-    /// standby has REPLAYED. The measure that scales with the size of the backlog — build alerts on this
-    /// one, not on the time lag. See the type header.</param>
-    /// <param name="ReplayLagMs">The time equivalent. It does move when replay stalls, but it measures the
-    /// round-trip of the most recently replayed record rather than the backlog, so it understates badly:
-    /// 2.8 seconds reported against 33.7 MB of unapplied WAL, measured. Stored alongside the byte distance
-    /// because the gap between the two is itself informative.</param>
+    /// <param name="State"><c>streaming</c> is healthy. <c>catchup</c>, <c>backup</c> and <c>startup</c> are transient,
+    /// and anything else persisting is a finding.</param>
+    /// <param name="SyncState"><c>async</c>, <c>sync</c>, <c>quorum</c> or <c>potential</c>. A <c>sync</c> standby falling
+    /// behind blocks commits on the primary.</param>
+    /// <param name="ReplayBytesBehind">Distance from the primary's current WAL position to what this standby has
+    /// replayed. It scales with the backlog, so alert on this and not the time lag.</param>
+    /// <param name="ReplayLagMs">The time equivalent. It measures the round trip of the most recently replayed record,
+    /// not the backlog, so it understates a replay stall. See the type header.</param>
     public readonly record struct Row(
         string? ApplicationName,
         string? ClientAddr,
@@ -128,10 +110,8 @@ ORDER BY replay_bytes_behind DESC NULLS LAST, r.application_name";
     public override string TargetTable => "pg_replication_stats";
 
     /// <summary>
-    /// Every PostgreSQL target, INCLUDING standbys. A standby returns zero rows unless it is cascading to a
-    /// downstream of its own — and a cascading replica's downstream is exactly as worth watching as a
-    /// primary's. Gating this to primaries would hide that, and would also require knowing recovery state at
-    /// dispatch time, which is a fact that changes on failover without the gate noticing.
+    /// Every PostgreSQL target, including standbys: a cascading replica's downstream is as worth watching as a primary's,
+    /// and gating to primaries would need recovery state at dispatch time, which changes on failover.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
