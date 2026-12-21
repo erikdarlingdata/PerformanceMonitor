@@ -213,6 +213,7 @@ public static class DarlingPgLogEventReader
     /// The completed autovacuum or autoanalyze runs in the window for the relations named, newest first, one row per distinct run (#3603).
     /// <c>$4</c> is the relation list (<c>schema.table</c>, matched exactly against <c>relation_name</c>). <c>$5</c> caps the rows PER RELATION after the
     /// dedupe and ordering, so a table that ran two hundred times does not starve the others. Same chunk-excluding <c>collection_time</c> bound and dedupe as the events read.
+    /// <c>$6</c> true keeps only vacuum runs, ahead of the per-relation cap (#12362: the advice ranks vacuum runs, so analyze runs do not use up the cap). A null <c>is_analyze</c> is a vacuum run, as the row reader says.
     /// </summary>
     public const string AutovacuumRunsSql = """
         WITH distinct_runs AS (
@@ -238,6 +239,7 @@ public static class DarlingPgLogEventReader
             AND   e.collection_time >= $2
             AND   e.family = 'autovacuum'
             AND   e.relation_name = ANY($4::text[])
+            AND   (NOT $6::boolean OR coalesce(e.is_analyze, false) = false)
             AND   e.raw_line_hash IS NOT NULL
             ORDER BY e.raw_line_hash, e.collection_time
         ),
@@ -267,14 +269,36 @@ public static class DarlingPgLogEventReader
         ORDER BY relation_name, occurred_at DESC
         """;
 
-    public static async Task<IReadOnlyList<PgAutovacuumRunRow>> GetAutovacuumRunsAsync(
+    public static Task<IReadOnlyList<PgAutovacuumRunRow>> GetAutovacuumRunsAsync(
         NpgsqlDataSource dataSource,
         int serverId,
         DateTime startUtc,
         DateTime endUtc,
         IReadOnlyList<string> relationNames,
         int runsPerRelation,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ReadAutovacuumRunsAsync(dataSource, serverId, startUtc, endUtc, relationNames, runsPerRelation, vacuumOnly: false, cancellationToken);
+
+    /// <summary>The same read as <see cref="GetAutovacuumRunsAsync"/> with the analyze runs left out before the per-relation cap (#12362).</summary>
+    public static Task<IReadOnlyList<PgAutovacuumRunRow>> GetAutovacuumVacuumRunsAsync(
+        NpgsqlDataSource dataSource,
+        int serverId,
+        DateTime startUtc,
+        DateTime endUtc,
+        IReadOnlyList<string> relationNames,
+        int runsPerRelation,
+        CancellationToken cancellationToken = default) =>
+        ReadAutovacuumRunsAsync(dataSource, serverId, startUtc, endUtc, relationNames, runsPerRelation, vacuumOnly: true, cancellationToken);
+
+    private static async Task<IReadOnlyList<PgAutovacuumRunRow>> ReadAutovacuumRunsAsync(
+        NpgsqlDataSource dataSource,
+        int serverId,
+        DateTime startUtc,
+        DateTime endUtc,
+        IReadOnlyList<string> relationNames,
+        int runsPerRelation,
+        bool vacuumOnly,
+        CancellationToken cancellationToken)
     {
         var rows = new List<PgAutovacuumRunRow>();
 
@@ -294,6 +318,7 @@ public static class DarlingPgLogEventReader
             NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text,
         });
         command.Parameters.AddWithValue(runsPerRelation);
+        command.Parameters.AddWithValue(vacuumOnly);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
