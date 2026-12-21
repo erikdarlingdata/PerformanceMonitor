@@ -12,8 +12,6 @@ namespace PerformanceMonitor.Alerting;
 
 /// <summary>
 /// The latest tempdb space snapshot for a server, used by the tempdb-space alert.
-/// Canonical shared copy (Phase-5 A0) — Lite and the Dashboard previously carried member-identical
-/// local twins; both apps now alias this type via a global using so call sites are unchanged.
 /// </summary>
 public class TempDbSpaceInfo
 {
@@ -26,34 +24,21 @@ public class TempDbSpaceInfo
     public double TopConsumerMb { get; set; }
 
     /// <summary>
-    /// The tempdb ROWS files' growth CEILING in MB — <c>SUM(max_size)</c> over the data files, collected
-    /// beside the allocation by <c>tempdb_stats</c> (#2515).
-    ///
-    /// <para>Three states, and only one of them is a ceiling. A POSITIVE value is a real cap. <c>-1</c>
-    /// means at least one data file grows without limit, so there is nothing to measure against. <c>0</c>
-    /// means the snapshot predates the column — an upgraded store's history, or a Lite database that has
-    /// not re-collected yet. The last two are different facts but they take the same denominator, which is
-    /// why <see cref="CapacityMb"/> tests for a positive value rather than for -1.</para>
+    /// The tempdb ROWS files' growth CEILING in MB, <c>SUM(max_size)</c> over the data files (#2515).
+    /// A positive value is a real cap. <c>-1</c> means at least one data file grows without limit. <c>0</c> means
+    /// the snapshot predates the column. The last two take the same denominator, so <see cref="CapacityMb"/>
+    /// tests for a positive value rather than for -1.
     /// </summary>
     public double MaxSizeMb { get; set; }
 
     /// <summary>
-    /// The <c>collection_time</c> of the <c>tempdb_stats</c> row this snapshot was read from, or null when the
-    /// host has no instant for it. This is the tempdb Space alert's persistence-gate OBSERVATION IDENTITY
-    /// (#3653 A5), not display data — the twin of <c>AlertServerSnapshot.CpuSampleTimeUtc</c> for the CPU
-    /// gate, and it exists for the same reason: the gate counts consecutive breaching SAMPLES, the alert
-    /// sweep runs every 30 s and the collector lands a row about once a minute at the shipped cadence, so
-    /// without it a sweep re-reading the row it read last time would count one collection as two
-    /// observations and <c>AlertEngine.TempDbSpaceBreachSamples</c> would be reached inside 90 s on a
-    /// single collected sample — the measured flap intact behind a gate that looked like it fixed it.
-    ///
-    /// <para>Both SKUs' reads already <c>ORDER BY collection_time DESC LIMIT 1</c>, so the instant is one
-    /// projected column on a read that already exists — no new read, no new cadence. Nullable because two
-    /// producers legitimately have none: the deprecated Dashboard's local read (frozen twin, no gate) and
-    /// every pre-existing test fixture. A null degrades the gate to counting SWEEPS rather than samples —
-    /// weaker persistence, but the alert still fires, which is the direction the CPU gate chose for the
-    /// same null and for the same reason: silence is the one failure a monitoring product cannot
-    /// distinguish from health.</para>
+    /// The <c>collection_time</c> of the <c>tempdb_stats</c> row this snapshot was read from, or null when the host
+    /// has none. This is the tempdb Space alert's persistence-gate observation identity (#3653), the twin of
+    /// <c>AlertServerSnapshot.CpuSampleTimeUtc</c>. The gate counts consecutive breaching SAMPLES, but the sweep runs
+    /// every 30 s and the collector lands a row about once a minute, so without it a re-read row counts as two
+    /// observations and <c>AlertEngine.TempDbSpaceBreachSamples</c> is reached inside 90 s on one sample.
+    /// <para>Null (the deprecated Dashboard's read, test fixtures) degrades the gate to counting SWEEPS, which is
+    /// weaker persistence but still fires. Silence is the failure a monitoring product cannot tell from health.</para>
     /// </summary>
     public DateTime? CollectionTimeUtc { get; set; }
 
@@ -97,51 +82,24 @@ public class TempDbSpaceInfo
     /// <summary>
     /// The denominator <see cref="ReservedPercent"/> divides by: the ceiling where there is one, the current
     /// allocation where there is not.
-    ///
-    /// <para><b>Why the ceiling and not the allocation (#2515).</b> Against the allocation the percentage
-    /// measures distance to the next AUTOGROW, which is worth paging nobody — it reads as real headroom on
-    /// a pre-sized on-prem box only because such a tempdb has already grown to its cap. On Azure SQL
-    /// Database the platform creates tempdb small and grows it toward the tier's limit, so one ordinary
-    /// <c>#temp</c> table takes the ratio from 3% to 96% with 60 MB at stake and a 16 GB per-file cap
-    /// untouched. Against the ceiling the number means the same thing on every engine: distance to the
-    /// point where tempdb cannot grow any further.</para>
-    ///
-    /// <para>Deliberately NOT a size floor, which was the other candidate. A floor suppresses the alert on
-    /// a genuinely full LARGE tempdb at the moment it starts growing, still fires at the autogrow boundary
-    /// once the floor is cleared, and picks a value that silently redefines "small" for every on-prem and
-    /// RDS target already relying on today's behaviour.</para>
-    ///
-    /// <para>The ceiling can never be below what is already allocated, so the larger of the two wins: a cap
-    /// edited down below the current file size would otherwise report over 100% used.</para>
+    /// <para>The ceiling and not the allocation (#2515): against the allocation the percentage measures distance
+    /// to the next autogrow. On Azure SQL Database tempdb starts small, so one <c>#temp</c> table takes the ratio from
+    /// 3% to 96% with a 16 GB per-file cap untouched. Against the ceiling it means distance to where tempdb cannot
+    /// grow, on every engine. A size floor was rejected: it would silence a genuinely full large tempdb and redefine
+    /// "small" for on-prem and RDS targets.</para>
+    /// <para>The larger of the two wins, since a cap edited below the current file size would report over 100%.</para>
     /// </summary>
     public double CapacityMb => MaxSizeMb > 0 ? Math.Max(MaxSizeMb, AllocatedMb) : AllocatedMb;
 
     /// <summary>
-    /// <see cref="TotalReservedMb"/> as a share of <see cref="CapacityMb"/> — RESERVED space, which is what
-    /// the collector's numerator measures and therefore what the name says (#3144).
-    ///
-    /// <para><b>Reserved is the right basis for an exhaustion alarm, so the name moved rather than the
-    /// arithmetic.</b> A reserved page is committed to an allocation unit and cannot be handed to anything
-    /// else, so it is consumed capacity whether or not it currently holds a row. A sort or hash spill
-    /// reserves substantially more than it fills and reserves it FIRST, so a reserved-based percentage rises
-    /// while there is still time to act. A used-based one would rise later, which is the wrong direction for
-    /// an alert whose job is "tempdb is about to run out".</para>
-    ///
-    /// <para><b>And a true used figure is not cheaply available.</b>
-    /// <c>dm_db_file_space_usage</c> — the source of every other member here — exposes the reserved page
-    /// counts, <c>unallocated_extent_page_count</c> and the extent totals, and no used-pages column. The
-    /// nearest source is <c>dm_db_partition_stats.used_page_count</c> inside tempdb, which covers USER
-    /// OBJECTS only: internal objects (sorts, hashes, spools) and the version store do not appear there, and
-    /// on a busy server those are frequently the bulk of consumption. A used number would be both more
-    /// expensive to collect and incomplete in exactly the cases where it matters.</para>
-    ///
-    /// <para><b>The name is a LABEL, and it has to keep agreeing with the numerator.</b> This shape read
-    /// <c>UsedPercent</c> against a reserved numerator, and the alert body, the toast and the detail heading
-    /// all said "used" while <see cref="IAlertEngineSettings.TempDbSpaceThresholdPercent"/> — the one
-    /// surface an operator never reads — correctly said "reserved". Renaming the property alone would have
-    /// moved the disagreement rather than closed it, so every rendered label moved with it and
-    /// <c>TempDbReservedLabelProvenanceTests</c> derives the basis from the numerator behaviourally and
-    /// reds when a label and the numerator disagree in EITHER direction.</para>
+    /// <see cref="TotalReservedMb"/> as a share of <see cref="CapacityMb"/>. RESERVED space is what the collector's
+    /// numerator measures, so the name says so (#3144).
+    /// <para>Reserved is the right basis for an exhaustion alarm: a reserved page is committed and cannot be handed
+    /// to anything else, and a sort or hash spill reserves more than it fills and reserves it first. A used figure is
+    /// not cheaply available: <c>dm_db_file_space_usage</c> has no used-pages column, and
+    /// <c>dm_db_partition_stats.used_page_count</c> covers user objects only, missing internal objects and the version store.</para>
+    /// <para>The name is a label that must keep agreeing with the numerator. Every rendered label says "reserved",
+    /// and <c>TempDbReservedLabelProvenanceTests</c> fails when a label and the numerator disagree in either direction.</para>
     /// </summary>
     public double ReservedPercent => CapacityMb > 0
         ? TotalReservedMb / CapacityMb * 100
