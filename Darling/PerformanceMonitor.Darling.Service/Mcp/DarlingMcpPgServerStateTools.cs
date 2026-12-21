@@ -911,7 +911,7 @@ public sealed class DarlingMcpPgServerStateTools
                          : walAbsentBelowView
                              ? " The wal_* columns are NULL because " + PgWriteStatsText.WalBelowViewClause(postgresMajor) + ", "
                                + "not because no WAL was written. wal_availability says so."
-                             : walCarried
+                             : walCarried && row.WalFpi is not null
                                  ? " wal_fpi counts full-page images, which is why WAL volume spikes just after "
                                    + "each checkpoint."
                                  : string.Empty)

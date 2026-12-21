@@ -993,8 +993,8 @@ public sealed class ViewerPostgresTabsTests
     }
 
     /// <summary>
-    /// #12469: the Full Page Images row drops its checkpoint_timeout reading when its value is blank (#12451), so the stock caption leaves out the
-    /// full-page images sentence for that row as well. A row that carries a value keeps the sentence, and an Aurora caption never has it.
+    /// #12469: the Full Page Images row drops its checkpoint_timeout reading when its value is blank (#12451), so the note the panel shows for a stock
+    /// row leaves out the full-page images sentence for that row as well. A row that carries a value keeps the sentence, and an Aurora note never has it.
     /// </summary>
     [Fact]
     public void TheWriteStatsCaption_OfAStockServerBelow14_WithNoWalValues_LeavesOutTheFullPageImagesSentence()
@@ -1008,18 +1008,27 @@ public sealed class ViewerPostgresTabsTests
         var blankRow = Assert.Single(PgDisplay.WriteStatsRows(noWal, MonitoredEngineKind.Postgres, postgresMajor: 12), r => r.Group == "WAL" && r.Metric == "Full Page Images");
         Assert.Equal(PgDisplay.NotApplicableText, blankRow.Value);
 
-        var blank = PgDisplay.WriteStatsCaption(MonitoredEngineKind.Postgres, noWal.WalFpi is null);
-        var stated = PgDisplay.WriteStatsCaption(MonitoredEngineKind.Postgres, withWal.WalFpi is null);
+        var blank = PgDisplay.WriteStatsNote(noWal, MonitoredEngineKind.Postgres);
+        var stated = PgDisplay.WriteStatsNote(withWal, MonitoredEngineKind.Postgres);
 
         Assert.DoesNotContain("full-page images", blank, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("full-page images", stated, StringComparison.OrdinalIgnoreCase);
+
+        /* The sentence follows the Full Page Images value alone: other WAL values beside a blank one leave it out, and that value beside blank ones keeps it. */
+        Assert.DoesNotContain("full-page images", PgDisplay.WriteStatsNote(withWal with { WalFpi = null }, MonitoredEngineKind.Postgres), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("full-page images", PgDisplay.WriteStatsNote(noWal with { WalFpi = 0 }, MonitoredEngineKind.Postgres), StringComparison.OrdinalIgnoreCase);
 
         /* The rest of the caption stays: the max_wal_size signal and the sentence about a blank value. */
         Assert.Contains("max_wal_size", blank, StringComparison.Ordinal);
         Assert.Contains("not zero", blank, StringComparison.Ordinal);
 
-        Assert.Equal(PgDisplay.WriteStatsCaption(MonitoredEngineKind.AuroraPostgres, fullPageImagesBlank: false), PgDisplay.WriteStatsCaption(MonitoredEngineKind.AuroraPostgres, fullPageImagesBlank: true));
-        Assert.DoesNotContain("full-page images", PgDisplay.WriteStatsCaption(MonitoredEngineKind.AuroraPostgres), StringComparison.OrdinalIgnoreCase);
+        var auroraBlank = PgDisplay.WriteStatsNote(noWal, MonitoredEngineKind.AuroraPostgres);
+        Assert.Equal(PgDisplay.WriteStatsNote(withWal, MonitoredEngineKind.AuroraPostgres), auroraBlank);
+        Assert.DoesNotContain("full-page images", auroraBlank, StringComparison.OrdinalIgnoreCase);
+
+        /* The reset and restart sentences still compose onto the caption the row selects. */
+        Assert.Equal(PgDisplay.WriteStatsResetCaption(MonitoredEngineKind.Postgres), PgDisplay.WriteStatsNote(noWal with { ResetDuringWindow = true }, MonitoredEngineKind.Postgres));
+        Assert.Equal(blank + " " + PgDisplay.WriteStatsRestartCaption(MonitoredEngineKind.Postgres), PgDisplay.WriteStatsNote(noWal with { PostmasterRestartedDuringWindow = true }, MonitoredEngineKind.Postgres));
     }
 
     /// <summary>
