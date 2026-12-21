@@ -26,10 +26,9 @@ internal sealed class ProvisionRolesRenderException : InvalidOperationException
 }
 
 /// <summary>
-/// Renders the shipped <c>Darling/tools/provision-roles.sql</c> for a store owner (#8779): SCRAM verifiers in place of the
-/// four password placeholders, and the real owner and database names at the sites the script's BEFORE RUNNING section
-/// tells a person to change. Nothing else is touched. Each site is matched as full statement text (an ordinal substring,
-/// so line endings stay as they are), counted before anything is replaced, and the render refuses when any count differs.
+/// Renders the shipped <c>Darling/tools/provision-roles.sql</c> for a store owner (#8779): SCRAM verifiers for the
+/// four password placeholders, and the real owner and database names at the sites the script marks. Each site is
+/// matched as ordinal statement text and counted before any replace, and the render refuses when a count differs.
 /// Pure: no database access.
 /// </summary>
 internal static class ProvisionRolesRenderer

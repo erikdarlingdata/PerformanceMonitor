@@ -20,17 +20,17 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The pure half of the "Report Failure" alert (#1119): which stored executions are news, how they group into reports, and the card. No store
-/// and no clock, so it is tested directly. The evaluator half (the read, the mark, the cooldown, the mute) is
+/// The pure half of the "Report Failure" alert (#1119): which stored executions are news, how they group into reports, and the
+/// card. No store and no clock. The evaluator half (read, mark, cooldown, mute) is
 /// <c>DarlingSelfAlertEvaluator.ApplyReportFailuresAsync</c>.
 ///
-/// <para><b>What fires.</b> An execution in <c>collect.ssrs_execution_log</c> whose status is not <c>rsSuccess</c>. The report server logs a
-/// status code, not the error text: the text is only in its trace log files, which are not collected.</para>
+/// <para><b>What fires.</b> An execution in <c>collect.ssrs_execution_log</c> whose status is not <c>rsSuccess</c>. The report
+/// server logs a status code, not the error text, which is only in trace log files that are not collected.</para>
 ///
-/// <para><b>One problem is one report.</b> Failures group by the catalog database and the report's path, never by status: one slow report is
-/// logged under several statuses, and one status covers both a broken query and a slow report, so the status would split one problem and
-/// still not separate two. The card shows each report's statuses with their counts. Each report is its own incident (its own dedup key), so a
-/// webhook consumer that opens a ticket per incident opens one per report, not one per server.</para>
+/// <para><b>One problem is one report.</b> Failures group by catalog database and report path, never by status: one slow report
+/// is logged under several statuses and one status covers both a broken query and a slow report. The card shows each report's
+/// statuses with counts. Each report is its own incident (its own dedup key), so a webhook consumer opens one ticket per
+/// report, not per server.</para>
 /// </summary>
 public static class ReportFailureAlert
 {
@@ -69,10 +69,10 @@ public static class ReportFailureAlert
     public const int DisplayMaxLength = 200;
 
     /// <summary>
-    /// A value the report server wrote, for the alert text (#1119): control characters (line breaks included) become spaces, so a path or a
-    /// user name cannot start a line of its own in a message, and the text is cut to <paramref name="maxLength"/> with <c>...</c>, so one
-    /// long path cannot push a channel past its field limit. A cut that would end on the high half of a surrogate pair ends one unit
-    /// earlier, so the text never ends on a lone surrogate. The incident key and the mute pattern read the stored path, never this.
+    /// A value the report server wrote, for the alert text (#1119): control characters (line breaks included) become spaces so a
+    /// path or user name cannot start a line of its own, and the text is cut to <paramref name="maxLength"/> with <c>...</c> so one
+    /// long path cannot push a channel past its field limit, never ending on a lone surrogate. The incident key and the mute pattern
+    /// read the stored path, never this.
     /// </summary>
     public static string Display(string? text, int maxLength = DisplayMaxLength)
     {
@@ -165,9 +165,9 @@ public static class ReportFailureAlert
         !string.IsNullOrEmpty(status) && !string.Equals(status, SsrsExecutionLogCollector.SuccessStatus, StringComparison.Ordinal);
 
     /// <summary>
-    /// Whether a failure is news: it ended no longer than <paramref name="lookbackMinutes"/> before the store first had it. The collector's first
-    /// pass stores up to a day of log, and turning the alert on must not page for yesterday. Judged against the collection time, not the
-    /// clock, so a failure held through a cooldown stays news. A row with no offset cannot be placed in UTC and is news.
+    /// Whether a failure is news: it ended at most <paramref name="lookbackMinutes"/> minutes before the store first had it. The
+    /// first pass stores up to a day of log, and turning the alert on must not page for yesterday. Judged against the collection
+    /// time, not the clock, so a failure held through a cooldown stays news. A row with no offset cannot be placed in UTC and is news.
     /// </summary>
     public static bool IsNews(Failure failure, int lookbackMinutes)
     {
@@ -220,9 +220,9 @@ public static class ReportFailureAlert
     }
 
     /// <summary>
-    /// The report's incident: one per report, keyed on the server, the catalog database and the report's path (two catalogs on one instance can
-    /// hold the same path). Not the status, the report server node, the user, the parameters or any time: they change from run to run. Null for
-    /// an <see cref="UnknownItemPath"/> report, as for an unknown query hash: one key for every such failure would merge unrelated reports.
+    /// The report's incident: one per report, keyed on the server, catalog database and report path (two catalogs on one instance
+    /// can hold the same path), not on fields that change from run to run (status, node, user, parameters, time). Null for an
+    /// <see cref="UnknownItemPath"/> report, as for an unknown query hash, since one key would merge unrelated reports.
     /// </summary>
     public static AlertIncident? Incident(string serverName, ReportGroup group)
     {
@@ -276,8 +276,8 @@ public static class ReportFailureAlert
     }
 
     /// <summary>
-    /// The card: one item per report (at most <see cref="MaxShownReports"/>), then a "+N more reports" item, then the incidents of the reports
-    /// shown. Every value of an item comes from the report's newest failure, except the counts, the statuses, the window and the users.
+    /// The card: one item per report (at most <see cref="MaxShownReports"/>), a "+N more reports" item, then the incidents of the
+    /// reports shown. Every value of an item comes from the report's newest failure, except the counts, statuses, window and users.
     /// </summary>
     /// <param name="judge">The statement filter for each parameter value (<see cref="SensitiveStatements.Text"/> in the service).</param>
     public static AlertContext BuildContext(string serverName, IReadOnlyList<ReportGroup> groups, Func<string?, string?> judge)
@@ -384,9 +384,9 @@ public static class ReportFailureAlert
     }
 
     /// <summary>
-    /// The parameters for the card: the log's URL-encoded <c>name=value&amp;...</c> list with the null ones (<c>name:isnull=true</c>) and the
-    /// empty ones left out, decoded, each <c>name=value</c> pair judged on its own by <paramref name="judge"/> so one credential-like pair does
-    /// not hide the others, joined as <c>name=value; name=value</c> and cut to <see cref="ParametersMaxLength"/> after the judging. Null when nothing is left.
+    /// The parameters for the card: the log's URL-encoded <c>name=value&amp;...</c> list without null (<c>name:isnull=true</c>) and
+    /// empty ones, decoded, each pair judged alone by <paramref name="judge"/> so one credential-like pair does not hide the others,
+    /// joined as <c>name=value; name=value</c> and cut to <see cref="ParametersMaxLength"/> after judging. Null when nothing is left.
     /// </summary>
     public static string? CleanParameters(string? raw, Func<string?, string?> judge)
     {
@@ -433,9 +433,9 @@ public static class ReportFailureAlert
     }
 
     /// <summary>
-    /// The datasets (name, rows read, data retrieval time) and the processing memory estimate from the execution's <c>AdditionalInfo</c> XML.
-    /// Tolerant: the text can be cut at the collector's cap, so a broken document gives what was read before the break, and anything else
-    /// unreadable gives nothing. Never throws.
+    /// The datasets (name, rows read, data retrieval time) and processing memory estimate from the execution's <c>AdditionalInfo</c>
+    /// XML. Tolerant: the collector's cap can cut the text, so a broken document gives what was read before the break, and anything
+    /// else unreadable gives nothing. Never throws.
     /// </summary>
     public static AdditionalInfoFacts ParseAdditionalInfo(string? xml)
     {

@@ -17,24 +17,22 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #5506 part 3: the keys of <see cref="ReadResultCache"/>. A key is the surface, the route, the canonical arguments,
-/// the write generation, and then the <c>as_of</c> the caller sent or, with none, the TTL bucket
-/// <c>floor(now / TTL)</c>. A key built with <c>heldFromStore</c> (#6800, the whole-fleet read of a route in
-/// <see cref="ReadAdmission.FleetCachedRoutes"/>) carries no bucket, as an <c>as_of</c> key carries none: its entry is reachable
-/// until its own TTL runs out from the moment it is stored (<see cref="ReadResultCache.TryStore"/>), whatever wall-clock bucket the
-/// read started in. Two calls that would run the same read get the same key; anything that can change the answer
-/// is in it. The surfaces never share a key (D4): the web passes other defaults, and a composed panel is keyed by the
-/// surface that ran it.
+/// #5506 part 3: the keys of <see cref="ReadResultCache"/>: the surface, route, canonical arguments, write generation, then
+/// the <c>as_of</c> the caller sent or the TTL bucket <c>floor(now / TTL)</c>. A key built with <c>heldFromStore</c> (#6800,
+/// the whole-fleet read of a route in <see cref="ReadAdmission.FleetCachedRoutes"/>) carries no bucket: its entry lives its
+/// own TTL from when it is stored (<see cref="ReadResultCache.TryStore"/>). Anything that can change the answer is in the
+/// key. The surfaces never share a key (D4): the web passes other defaults, and a composed panel is keyed by the surface
+/// that ran it.
 /// </summary>
 internal static class ReadCacheKey
 {
     private const char Separator = '\u001f';
 
     /// <summary>
-    /// The key of an MCP tool call. The arguments are sorted by name, an argument the caller left out takes the default
-    /// the tool method declares (so leaving out <c>hours_back</c> and sending its default are one key), and a number is
-    /// written in its shortest form (<c>24</c> and <c>24.0</c> are one key). A null the caller sent for a parameter with
-    /// no default is the same as leaving it out. <paramref name="gcf"/> is the GCF output switch, which changes the text.
+    /// The key of an MCP tool call. Arguments are sorted by name, an omitted argument takes the tool method's default (so
+    /// leaving out <c>hours_back</c> and sending its default are one key), and a number is written in its shortest form
+    /// (<c>24</c> and <c>24.0</c> are one key). A null for a parameter with no default is the same as omitting it.
+    /// <paramref name="gcf"/> is the GCF output switch, which changes the text.
     /// </summary>
     internal static string ForMcp(string tool, IDictionary<string, JsonElement>? arguments, McpToolParameterTypes? types,
         bool gcf, long generation, ReadResultCache cache, TimeSpan ttl, bool heldFromStore = false)
@@ -76,10 +74,9 @@ internal static class ReadCacheKey
 
     /// <summary>The key of a web read: the query string as the browser sent it (before the read loop adds its own
     /// <c>as_of</c>), sorted by name. Values are kept as sent: the web refuses <c>?hours=24.0</c>, so it is not
-    /// <c>?hours=24</c> there. Round 2, L4: each value of a repeated name comes as its own pair, and every name and value
-    /// is escaped (<see cref="Uri.EscapeDataString(string)"/>), so the comma that joins a repeated name's values, the
-    /// <c>=</c> and the separator never occur inside one: <c>?database=x&amp;database=y</c> (the handler reads <c>x</c>)
-    /// and <c>?database=x%2Cy</c> are two keys.</summary>
+    /// <c>?hours=24</c> there. Each value of a repeated name is its own pair, and every name and value is escaped
+    /// (<see cref="Uri.EscapeDataString(string)"/>), so <c>?database=x&amp;database=y</c> (the handler reads <c>x</c>) and
+    /// <c>?database=x%2Cy</c> are two keys.</summary>
     internal static string ForWeb(string route, IEnumerable<KeyValuePair<string, string?>> query, long generation, ReadResultCache cache, TimeSpan ttl,
         bool heldFromStore = false)
     {

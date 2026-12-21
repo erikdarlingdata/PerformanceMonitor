@@ -11,34 +11,28 @@ using System;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// A percentile answered from <see cref="ReadLatencyAccumulator"/> buckets: an UPPER-BOUND ESTIMATE, not the
-/// real value. The histogram only ever knows which bucket a duration landed in, never the exact millisecond
-/// within it, so the honest answer to "what's the p95" is "at most this many ms" — <see cref="IsAtLeast"/>
-/// says when even that upper bound is itself a floor, because the true value fell in the overflow bucket and
-/// there is no bound above it to report.
+/// A percentile answered from <see cref="ReadLatencyAccumulator"/> buckets: an upper-bound estimate, since the histogram only
+/// knows which bucket a duration landed in. <see cref="IsAtLeast"/> says when even that bound is a floor, because the true
+/// value fell in the overflow bucket with no bound above it.
 /// </summary>
 public readonly record struct ReadLatencyPercentileEstimate(long UpperBoundMs, bool IsAtLeast);
 
 /// <summary>
-/// Pure percentile math over <see cref="ReadLatencyAccumulator"/>'s fixed log-scale buckets (#4442 scope 2).
-/// No store, no clock, no accumulator reference — just the counts and the bounds that produced them, so a
-/// field-shaped fixture pins the math without a live read anywhere near it.
+/// Pure percentile math over <see cref="ReadLatencyAccumulator"/>'s fixed log-scale buckets (#4442 scope 2): no store, no
+/// clock, no accumulator reference.
 /// </summary>
 public static class ReadLatencyPercentiles
 {
     /// <summary>
-    /// The bucket upper bound at which the cumulative count first reaches <paramref name="p"/> (0 &lt; p &lt;
-    /// 1) of the total. Null when <paramref name="counts"/> sums to zero — there is no percentile of nothing.
-    /// <paramref name="bounds"/> must have exactly one fewer entry than <paramref name="counts"/> (the last
-    /// count is the overflow bucket, one past every finite bound); that bucket's answer is flagged
-    /// <see cref="ReadLatencyPercentileEstimate.IsAtLeast"/> — the true duration only known to exceed the last
-    /// bound, never by how much.
+    /// The bucket upper bound at which the cumulative count first reaches <paramref name="p"/> (0 &lt; p &lt; 1) of the total.
+    /// Null when <paramref name="counts"/> sums to zero. <paramref name="bounds"/> must have one fewer entry than
+    /// <paramref name="counts"/> (the last count is the overflow bucket), and that bucket's answer is flagged
+    /// <see cref="ReadLatencyPercentileEstimate.IsAtLeast"/>.
     ///
-    /// <para><paramref name="maxMs"/> (#5633 item 23) is the slowest duration actually seen over the same samples. No
-    /// duration exceeds it, so no percentile can either: a bucket bound above it is capped to it. A capped value is
-    /// no longer a bucket bound, but it is still an UPPER-BOUND estimate (the true percentile is at or below it), so
-    /// <see cref="ReadLatencyPercentileEstimate.IsAtLeast"/> stays false and the "at most" reading stays true. Max 3,568
-    /// ms with every percentile in the 5,000 ms bucket answers 3,568, not a p99 above the max.</para>
+    /// <para><paramref name="maxMs"/> (#5633 item 23) is the slowest duration seen over the same samples. No percentile can exceed
+    /// it, so a bucket bound above it is capped to it. The capped value is still an upper-bound estimate, so
+    /// <see cref="ReadLatencyPercentileEstimate.IsAtLeast"/> stays false. Max 3,568 ms with every percentile in the 5,000 ms
+    /// bucket answers 3,568.</para>
     /// </summary>
     public static ReadLatencyPercentileEstimate? FromBuckets(long[] counts, int[] bounds, double p, long? maxMs = null)
     {
