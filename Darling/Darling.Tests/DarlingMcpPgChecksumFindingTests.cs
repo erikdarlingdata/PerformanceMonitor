@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
@@ -18,8 +19,9 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12411: <c>get_pg_database_stats</c> carries a <c>checksum_finding</c> on every row: a distinct reason for each cause of a null counter,
-/// an all-clear for a collected zero, and the count and database for a nonzero count.
+/// #12411: <c>get_pg_database_stats</c> carries a <c>checksum_finding</c> for each row: a distinct reason for each cause of a null counter (a cause
+/// for the whole server is the top-level <c>checksum_server_finding</c> instead, #12433), an all-clear for a collected zero, and the count and
+/// database for a nonzero count.
 /// </summary>
 public sealed class DarlingMcpPgChecksumFindingTests
 {
@@ -34,39 +36,85 @@ public sealed class DarlingMcpPgChecksumFindingTests
         new([.. names.Select(Database)], WindowDatabaseCount: names.Length, WindowTotalTempFiles: 0, WindowTotalTempBytes: 0,
             WindowTotalDeadlocks: 0, WindowTotalBlksHit: 990, WindowTotalBlksRead: 10, WindowResetCount: 0);
 
-    private static DarlingPgDatabaseReader.PgDatabaseCounterRow Counters(string? name, long? checksumFailures, long? tupReturned = 5) =>
-        new(name, null, checksumFailures, tupReturned, null, null, null, null, null, null, null, null, null, null, null);
+    private static DarlingPgDatabaseReader.PgDatabaseCounterRow Counters(
+        string? name, long? checksumFailures, long? tupReturned = 5, bool newestChecksumIsNull = true, int checksumSamples = 0) =>
+        new(name, null, checksumFailures, tupReturned, null, null, null, null, null, null, null, null, null, null, null,
+            NewestChecksumIsNull: newestChecksumIsNull, ChecksumSamples: checksumSamples);
 
-    private static JsonElement Rows(DarlingPgDatabaseReader.PgDatabasePage page, DarlingPgDatabaseReader.PgDatabaseCounterRow[]? counters, int? major, string? kind) =>
+    private static JsonElement Root(DarlingPgDatabaseReader.PgDatabasePage page, DarlingPgDatabaseReader.PgDatabaseCounterRow[]? counters, int? major, string? kind) =>
         JsonDocument.Parse(DarlingMcpPgDatabaseTools.BuildDatabaseStatsJson(
             "srv", 24, page, limit: 5, counters: counters, postgresMajor: major, engineKind: kind))
-            .RootElement.GetProperty("databases").Clone();
+            .RootElement.Clone();
+
+    private static JsonElement Rows(DarlingPgDatabaseReader.PgDatabasePage page, DarlingPgDatabaseReader.PgDatabaseCounterRow[]? counters, int? major, string? kind) =>
+        Root(page, counters, major, kind).GetProperty("databases");
 
     private static JsonElement Row(DarlingPgDatabaseReader.PgDatabaseCounterRow? counter, int? major, string? kind) =>
         Rows(Page(Db), counter is null ? null : new[] { counter }, major, kind)[0];
 
     private static string? Finding(JsonElement row) => row.GetProperty("checksum_finding").GetString();
 
-    /// <summary>The finding of a row whose counter is null: the counter stays null and the reason is present.</summary>
+    /// <summary>The reason a payload names once for the whole server (#12433), or null when it names none.</summary>
+    private static string? ServerFinding(JsonElement root) =>
+        root.TryGetProperty("checksum_server_finding", out var finding) && finding.ValueKind == JsonValueKind.String ? finding.GetString() : null;
+
+    /// <summary>The reason for a row whose counter is null, wherever the payload puts it: the counter stays null and the reason is present.</summary>
     private static string NullReason(DarlingPgDatabaseReader.PgDatabaseCounterRow? counter, int? major, string? kind)
     {
-        var row = Row(counter, major, kind);
+        var root = Root(Page(Db), counter is null ? null : new[] { counter }, major, kind);
+        var row = root.GetProperty("databases")[0];
         Assert.Equal(JsonValueKind.Null, row.GetProperty("checksum_failures").ValueKind);
-        var finding = Finding(row);
+        var finding = Finding(row) ?? ServerFinding(root);
         Assert.False(string.IsNullOrWhiteSpace(finding));
         return finding!;
     }
 
     [Fact]
-    public void ANullCounterOnAurora_CarriesAReason_AndStaysNull_OnEveryRow()
+    public void ANullCounterOnAurora_StaysNull_AndTheReasonIsAtTheTopLevel()
     {
-        var rows = Rows(Page(Db, null), [Counters(Db, null), Counters(null, null)], 16, MonitoredEngineKind.AuroraPostgres);
+        var root = Root(Page(Db, null), [Counters(Db, null), Counters(null, null)], 16, MonitoredEngineKind.AuroraPostgres);
 
-        foreach (var row in rows.EnumerateArray())
+        foreach (var row in root.GetProperty("databases").EnumerateArray())
         {
             Assert.Equal(JsonValueKind.Null, row.GetProperty("checksum_failures").ValueKind);
-            Assert.False(string.IsNullOrWhiteSpace(Finding(row)));
+            Assert.Equal(JsonValueKind.Null, row.GetProperty("checksum_finding").ValueKind);
         }
+
+        Assert.False(string.IsNullOrWhiteSpace(ServerFinding(root)));
+    }
+
+    /// <summary>
+    /// #12433: a cause that holds for the whole server is written once at the top level, a different one for each kind of server, while a row that
+    /// carries a count keeps its count's finding. A known stock server, and a page on which every row carries a count, name no server-wide cause.
+    /// </summary>
+    [Fact]
+    public void AServerWideCause_IsWrittenOnceAtTheTopLevel_AndACountedRowKeepsItsOwnFinding()
+    {
+        (int? Major, string? Kind)[] servers = [(16, MonitoredEngineKind.AuroraPostgres), (11, MonitoredEngineKind.Postgres), (null, null)];
+        var reasons = new List<string>();
+
+        foreach (var (major, kind) in servers)
+        {
+            var root = Root(Page(Db, "db2", "db3"), [Counters(Db, null), Counters("db2", 7), Counters("db3", null, tupReturned: null)], major, kind);
+            var reason = ServerFinding(root);
+            Assert.False(string.IsNullOrWhiteSpace(reason));
+            reasons.Add(reason!);
+
+            var rows = root.GetProperty("databases");
+            Assert.Equal(JsonValueKind.Null, rows[0].GetProperty("checksum_finding").ValueKind);
+            Assert.Equal(JsonValueKind.Null, rows[2].GetProperty("checksum_finding").ValueKind);
+            Assert.Equal(7, rows[1].GetProperty("checksum_failures").GetInt64());
+            Assert.False(string.IsNullOrWhiteSpace(Finding(rows[1])));
+        }
+
+        Assert.Equal(servers.Length, reasons.Distinct(StringComparer.Ordinal).Count());
+
+        var stock = Root(Page(Db, "db2"), [Counters(Db, null), Counters("db2", null, tupReturned: null)], 16, MonitoredEngineKind.Postgres);
+        Assert.Null(ServerFinding(stock));
+        Assert.All(stock.GetProperty("databases").EnumerateArray(), row => Assert.False(string.IsNullOrWhiteSpace(Finding(row))));
+
+        var counted = Root(Page(Db, "db2"), [Counters(Db, 0), Counters("db2", 3)], null, null);
+        Assert.Null(ServerFinding(counted));
     }
 
     [Fact]
@@ -77,6 +125,21 @@ public sealed class DarlingMcpPgChecksumFindingTests
 
         Assert.Contains("data_checksums", off, StringComparison.Ordinal);
         Assert.NotEqual(off, thin);
+    }
+
+    /// <summary>
+    /// #12433: a newest sample that carries a count, with no difference to take, is a mixed window and never checksums off. It names whether fewer than two
+    /// samples carried the counter or two or more did without being consecutive.
+    /// </summary>
+    [Fact]
+    public void AMixedWindow_IsNotChecksumsOff_AndSaysWhetherTheCountedSamplesWereTooFewOrNotConsecutive()
+    {
+        var off = NullReason(Counters(Db, null), 16, MonitoredEngineKind.Postgres);
+        var tooFew = NullReason(Counters(Db, null, newestChecksumIsNull: false, checksumSamples: 1), 16, MonitoredEngineKind.Postgres);
+        var notConsecutive = NullReason(Counters(Db, null, newestChecksumIsNull: false, checksumSamples: 2), 16, MonitoredEngineKind.Postgres);
+
+        Assert.Equal(3, new[] { off, tooFew, notConsecutive }.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(notConsecutive, NullReason(Counters(Db, null, newestChecksumIsNull: false, checksumSamples: 5), 16, MonitoredEngineKind.Postgres));
     }
 
     [Fact]
