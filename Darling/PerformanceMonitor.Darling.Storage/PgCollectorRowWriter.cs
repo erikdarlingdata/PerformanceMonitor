@@ -66,7 +66,7 @@ public sealed class PgCollectorRowWriter : ICollectorRowWriter
         _dimensions = dimensions ?? throw new ArgumentNullException(nameof(dimensions));
     }
 
-    private IReadOnlySet<int> _jsonPayloadIndexes = new HashSet<int>();
+    private HashSet<int> _jsonPayloadIndexes = new();
 
     /// <summary>
     /// The payload positions that are <see cref="CollectorColumnType.Json"/> (#12363): a string written there goes to the binary COPY as
