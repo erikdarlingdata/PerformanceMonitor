@@ -22,9 +22,8 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #12403: <c>get_slow_mcp_calls</c> answered about 1.2 times the 32,768-byte reply bar at its default limit once a process had served a broad
-/// set of tools, and said nothing but <c>truncated</c>. The reply now keeps <c>slow_calls</c> plus <c>per_tool</c> under the bar, fills
-/// <c>slow_calls</c> first, and names what it left out in <c>budget_truncated</c> and <c>budget_note</c>.
+/// #12403: <c>get_slow_mcp_calls</c> keeps <c>slow_calls</c> plus <c>per_tool</c> under the 32,768-byte bar, fills <c>slow_calls</c> first,
+/// and names what it left out in <c>budget_truncated</c> and <c>budget_note</c>.
 /// </summary>
 [Collection("app-logger-statics")]
 public sealed class McpSlowCallsBudgetTests : IDisposable
@@ -87,6 +86,25 @@ public sealed class McpSlowCallsBudgetTests : IDisposable
         Assert.Equal(JsonValueKind.Null, root.GetProperty("budget_note").ValueKind);
         Assert.Equal(2, root.GetProperty("slow_calls").GetArrayLength());
         Assert.Equal(3, root.GetProperty("per_tool").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task WhenPerToolIsCut_TheKeptEntriesAreTheOnesWithTheHighestMaxMs()
+    {
+        await _initializer.InitializeFromTemplateAsync();
+        var recorder = new McpCallTimingRecorder(_data);
+        await AddSlowRowsAsync(20, phaseChars: 700);
+        /* The highest max_ms goes to the last names, so name order and slowest-first order disagree. */
+        for (var i = 0; i < 105; i++) recorder.Add($"get_budget_tool_{i:000}", 10_000 + i * 10, slow: false, failed: false);
+
+        var json = await McpSlowCallTools.GetSlowReads(_data, recorder, 168, null, 20);
+
+        var root = JsonDocument.Parse(json).RootElement;
+        Assert.True(root.GetProperty("budget_truncated").GetBoolean());
+        var kept = root.GetProperty("per_tool").EnumerateArray().Select(e => e.GetProperty("max_ms").GetInt64()).ToList();
+        Assert.InRange(kept.Count, 1, 104);
+        var expected = Enumerable.Range(0, 105).Select(i => 10_000L + i * 10).OrderByDescending(m => m).Take(kept.Count).ToList();
+        Assert.Equal(expected, kept);
     }
 
     private async Task AddSlowRowsAsync(int count, int phaseChars)

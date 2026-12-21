@@ -42,7 +42,7 @@ public sealed class McpSlowCallTools
         "per_tool: for each tool called since Lite started, count, total_ms, mean_ms, max_ms, p50_ms, p95_ms and p99_ms (bucket upper bounds, never interpolated, capped at max_ms), " +
         "slow_calls, errors and slow_rows_unwritten. slow_rows_unwritten counts the slow calls whose row was not written to the local store after retries, or could not be built, " +
         "so they are in per_tool and missing from slow_calls. It is kept in memory since Lite started, like the rest of per_tool. Rows are kept 7 days, at most 1000. Optional tool filter: slow_calls and per_tool then hold only that tool. Empty slow_calls with slow_rows_unwritten 0 means no call was slow, not a failure. " +
-        "truncated is true when the window held more slow calls than limit, so slow_calls is the newest limit of them. per_tool is never cut by limit. " +
+        "truncated is true when the window held more slow calls than limit, so slow_calls is the newest limit of them. per_tool is not bounded by limit, only by the reply budget below." +
         "The whole reply is kept under 32,768 bytes: slow_calls is filled first, newest first, then per_tool, slowest tool first (max_ms, then total_ms), whole entries only. " +
         "When anything is left out, budget_truncated is true and budget_note says how many slow_calls rows and how many per_tool entries were left out. " +
         "Read them with the tool filter (one tool's rows and entry) or a smaller limit. phase_split is never shortened.";
