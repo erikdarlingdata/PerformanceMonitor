@@ -172,7 +172,7 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
                     foreach (var row in collectors.OfType<JsonObject>())
                     {
                         CutField(row, "last_error", "last_error_truncated", DarlingMcpDataTools.ErrorMessagePreviewLength);
-                        CutField(row, "output_finding", "output_finding_truncated", DarlingMcpDataTools.OutputFindingPreviewLength);
+                        CutField(row, "output_finding", "output_finding_truncated", DarlingMcpDataTools.OutputFindingPreviewLength, atWord: true);
                     }
                 }
             }
@@ -181,11 +181,11 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         return collection;
     }
 
-    private static void CutField(JsonObject row, string field, string flag, int length)
+    private static void CutField(JsonObject row, string field, string flag, int length, bool atWord = false)
     {
         if (row[field] is JsonValue v && v.TryGetValue<string>(out var text) && text.Length > length)
         {
-            row[field] = McpHelpers.Truncate(text, length);
+            row[field] = atWord ? McpHelpers.TruncateAtWord(text, length) : McpHelpers.Truncate(text, length);
             if (row.ContainsKey(flag))
             {
                 row[flag] = true;

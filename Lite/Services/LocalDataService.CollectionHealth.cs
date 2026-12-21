@@ -1663,11 +1663,10 @@ public class CollectorHealthRow
     /// call this, and this returns display text.</para>
     /// </summary>
     public string? OutputFinding =>
-        CollectorHealthClassifier.FormatOutputFinding(
+        CollectorHealthClassifier.FormatOutputFindingForCollector(
+                CollectorName,
                 RowsStored, TotalRuns, DeniedSinceLastSuccess, NoteCount,
                 faultedRuns: ErrorCount + SessionMissingCount,
-                isEventCollector: CollectorHealthClassifier.IsEventCollector(CollectorName),
-                isZeroNormal: CollectorHealthClassifier.IsZeroNormalCollector(CollectorName),
                 bandedNoPermissions: string.Equals(HealthStatus, CollectorHealthClassifier.NoPermissions, StringComparison.Ordinal),
                 newestRunDidNotLook: CollectorHealthClassifier.IsDidNotLookNote(LatestRunNote))
             is { Length: > 0 } finding

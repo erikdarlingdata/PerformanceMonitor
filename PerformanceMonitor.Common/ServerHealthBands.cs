@@ -2279,7 +2279,8 @@ namespace PerformanceMonitor.Common
         /// event sentence's "stores a row only when an event occurs" is not said of them. Same polarity rule as the event
         /// list: a name is added only for a source that is genuinely empty by default, so an omission fails loud (the
         /// "needs a look" sentence) rather than reassuring over a broken zero. Pinned against the catalog's real names by
-        /// both suites. The AG state collectors are handled separately (a not-applicable row where Always On is off).
+        /// both suites. The AG state collectors are handled separately: a not-applicable row where Always On is off, and
+        /// <see cref="EmptyWithoutFeatureCollectorNames"/> where it is on.
         /// </summary>
         private static readonly HashSet<string> ZeroIsNormalCollectorNames = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -2303,8 +2304,35 @@ namespace PerformanceMonitor.Common
             collectorName is not null && ZeroIsNormalCollectorNames.Contains(collectorName);
 
         /// <summary>
+        /// #12396: collectors whose source holds no row on a server without the feature (the availability group reads and their distributed links).
+        /// Kept out of <see cref="ZeroIsNormalCollectorNames"/> so <see cref="CanProduceThenStop"/> still judges a read that stored rows and then stopped.
+        /// Without VIEW ANY DEFINITION the AG views hide their rows instead of failing, so a server that has the feature also reads zero:
+        /// a listed collector reads as explained, and its sentence names that grant instead of claiming the feature is absent.
+        /// </summary>
+        private static readonly HashSet<string> EmptyWithoutFeatureCollectorNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "ag_replica_states",
+            "ag_database_replica_states",
+            "dag_link_states",
+            "dag_link_db_states",
+        };
+
+        /// <summary>True when a zero-row window is the normal answer for this collector's source (<see cref="IsZeroNormalCollector"/>
+        /// or <see cref="EmptyWithoutFeatureCollectorNames"/>, #12396). False for every other collector and for a null name.</summary>
+        public static bool IsZeroAnswerNormal(string? collectorName) =>
+            IsZeroNormalCollector(collectorName)
+            || IsEmptyWithoutFeatureCollector(collectorName);
+
+        /// <summary>True for a collector in <see cref="EmptyWithoutFeatureCollectorNames"/> (#12396). False for every other collector and for a null name.</summary>
+        public static bool IsEmptyWithoutFeatureCollector(string? collectorName) =>
+            collectorName is not null && EmptyWithoutFeatureCollectorNames.Contains(collectorName);
+
+        /// <summary>The names in <see cref="EmptyWithoutFeatureCollectorNames"/>, so both suites can pin them against the catalog.</summary>
+        public static IReadOnlyCollection<string> EmptyWithoutFeatureCollectorNamesForPinning => EmptyWithoutFeatureCollectorNames;
+
+        /// <summary>
         /// #9086: a HEALTHY row whose only remark is a zero the finding explains - a collector whose zero-row window is its normal answer
-        /// (<see cref="IsZeroNormalCollector"/>, a trace-flag list with no flag set, a job snapshot with no job running) with runs behind
+        /// (<see cref="IsZeroAnswerNormal"/>, a trace-flag list with no flag set, a job snapshot with no job running) with runs behind
         /// it, no error, denial, missing-session, missing-extension or abandoned run and no recorded note, so <see cref="FormatOutputFinding"/>
         /// says it read and found nothing. It is not "a look": get_collection_health keeps it in the partial_detail shape so its
         /// output_finding still shows, and counts it apart from the collectors that need one. An event collector is not here: it already
@@ -2314,7 +2342,7 @@ namespace PerformanceMonitor.Common
             string? healthStatus, string? collectorName, long rowsStored, long totalRuns, long errorCount, long sessionMissingCount,
             long extensionMissingCount, long permissionDeniedCount, long abandonedCount, long noteCount) =>
             string.Equals(healthStatus, Healthy, StringComparison.Ordinal)
-            && IsZeroNormalCollector(collectorName)
+            && IsZeroAnswerNormal(collectorName)
             && rowsStored == 0
             && totalRuns > 0
             && errorCount == 0
@@ -3840,7 +3868,39 @@ namespace PerformanceMonitor.Common
             bool isEventCollector,
             bool isZeroNormal = false,
             bool bandedNoPermissions = false,
-            bool newestRunDidNotLook = false)
+            bool newestRunDidNotLook = false) =>
+            FormatOutputFindingCore(
+                rowsStored, totalRuns, deniedSinceLastSuccess, noteCount, faultedRuns, isEventCollector, isZeroNormal,
+                bandedNoPermissions, newestRunDidNotLook, isEmptyWithoutFeature: false);
+
+        /// <summary>
+        /// <see cref="FormatOutputFinding"/> for a named collector (#12396): the event, zero-is-normal and empty-without-feature readings
+        /// come from the collector's name, so the availability group and link reads get the sentence that names the VIEW ANY DEFINITION grant.
+        /// </summary>
+        public static string FormatOutputFindingForCollector(
+            string? collectorName,
+            long rowsStored,
+            long totalRuns,
+            bool deniedSinceLastSuccess,
+            long noteCount,
+            long faultedRuns,
+            bool bandedNoPermissions = false,
+            bool newestRunDidNotLook = false) =>
+            FormatOutputFindingCore(
+                rowsStored, totalRuns, deniedSinceLastSuccess, noteCount, faultedRuns, IsEventCollector(collectorName),
+                IsZeroAnswerNormal(collectorName), bandedNoPermissions, newestRunDidNotLook, IsEmptyWithoutFeatureCollector(collectorName));
+
+        private static string FormatOutputFindingCore(
+            long rowsStored,
+            long totalRuns,
+            bool deniedSinceLastSuccess,
+            long noteCount,
+            long faultedRuns,
+            bool isEventCollector,
+            bool isZeroNormal,
+            bool bandedNoPermissions,
+            bool newestRunDidNotLook,
+            bool isEmptyWithoutFeature)
         {
             if (rowsStored > 0 || totalRuns <= 0)
             {
@@ -3961,22 +4021,32 @@ namespace PerformanceMonitor.Common
                     totalRuns);
             }
 
+            /* #12396: the availability group and distributed link reads (EmptyWithoutFeatureCollectorNames). Without VIEW ANY
+               DEFINITION the AG views hide rows instead of failing, so a zero can mean no group or a login that cannot see
+               one. The sentence leads with the reason, names the grant, claims no certainty and fits the 200-character
+               partial-row preview whole at any run count a 7-day window holds. */
+            if (isEmptyWithoutFeature)
+            {
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Zero needs no action if the server has no availability group or distributed link, but a login without "
+                    + "VIEW ANY DEFINITION sees none even where they exist. {0:N0} runs read and found nothing.",
+                    totalRuns);
+            }
+
             /* #5644 W13: a source that is empty unless something is enabled or running (ZeroIsNormalCollectorNames). Same
                preconditions as the event sentence above (no denial, no fault, no note), so the reading rests on the same
                facts; what differs is the reason a zero is fine - there is nothing set up to report - and it does not
-               claim the collector waits for an event. The sentence names no cause that fits only some of the set: #11009
-               put server_config here, where an hourly check that found no change stores nothing, so trace flags and
-               running jobs alone no longer explain every member. */
+               claim the collector waits for an event. Each member has an example: a flag (trace_flags), a job (running_jobs),
+               a slot (pg_replication_slots), a standby (pg_replication_stats), a subscription (pg_subscription_stats), a
+               recommendation (plan_correction) and a change (server_config, pg_slru_stats, #11009). The reason and the run
+               count lead, ahead of the shared caveat, so the 200-character partial-row preview keeps them and cuts inside it. */
             if (isZeroNormal)
             {
                 return string.Format(
                     CultureInfo.InvariantCulture,
-                    "Stored 0 rows across {0:N0} runs with no current denial (denied_since_last_success is "
-                    + "false), so this collector read and found nothing rather than being unable to read. "
-                    + "It stores a row only when there is something to store - a trace flag turned on, a "
-                    + "job in progress, a tuning recommendation, a replication slot, a setting that changed "
-                    + "since the last capture - so zero is a normal answer and needs no action. No run "
-                    + "recorded a note or a fault, which is what that reading rests on. "
+                    "Zero is a normal answer and needs no action: a row is stored only when one exists "
+                    + "(a flag, a job, a slot, a standby, a subscription, a recommendation, a change). {0:N0} runs read and found nothing. "
                     + ZeroOutputCaveat,
                     totalRuns);
             }

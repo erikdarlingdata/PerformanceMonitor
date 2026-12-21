@@ -3146,7 +3146,7 @@ ORDER BY server_name";
             AddUnlessDefault(row, "last_note", r.LastNote);
             AddUnlessDefault(row, "note_count", r.NoteCount);
         }
-        AddUnlessDefault(row, "output_finding", McpHelpers.Truncate(outputFinding, findingPreview));
+        AddUnlessDefault(row, "output_finding", McpHelpers.TruncateAtWord(outputFinding, findingPreview));
         if (outputFinding is not null && outputFinding.Length > findingPreview)
             row["output_finding_truncated"] = true;
         /* #4938: a partial row carries the run time only when the collector has one, like a compact row. A collector
