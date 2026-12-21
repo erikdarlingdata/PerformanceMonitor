@@ -1830,6 +1830,8 @@ export const POSTGRES_TABS = [
           title: "Recommendations",
           subtitle: ctx.label + ", advice only: nothing here is run by the product",
           viz: "table",
+          /* The advice is built from the newest snapshot, not a window aggregate, so the data-start note does not apply (#12374). */
+          windowNote: false,
           rowsKey: "recommendations.items",
           columns: PG_VACUUM_ADVICE_COLUMNS,
           noteKey: "recommendations.basis",

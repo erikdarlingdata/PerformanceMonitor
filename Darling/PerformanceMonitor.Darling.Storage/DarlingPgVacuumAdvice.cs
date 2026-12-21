@@ -42,6 +42,7 @@ WHERE server_id = $1";
     {
         ArgumentNullException.ThrowIfNull(postgres);
         await using var command = postgres.CreateCommand(EngineSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
