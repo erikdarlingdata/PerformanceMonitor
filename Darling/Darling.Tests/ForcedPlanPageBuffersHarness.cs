@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
@@ -70,6 +71,7 @@ SELECT $1 + g, $2, $3, $4, 'Db' || (g % 4), g * 10, g, '0x1', 'MANUAL', 0, NULL 
                 CollectionIdGenerator.Next() + 1_000_000, at, ServerId, ServerName, forced);
         }
 
+        await PgTableTuning.ApplyAsync(connection, NullLogger.Instance, ct);
         await DarlingMcpTestData.ExecAsync(connection, ct, "VACUUM ANALYZE query_store_stats");
         await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE collect.query_store_forced_plans");
         log.AppendLine($"seeded in {sw.Elapsed.TotalSeconds:F0}s: {forced} forces, {forced + noise} queries x 2 plans x 2017 snapshots");
@@ -93,7 +95,8 @@ SELECT $1 + g, $2, $3, $4, 'Db' || (g % 4), g * 10, g, '0x1', 'MANUAL', 0, NULL 
             while (await reader.ReadAsync(ct)) lines.Add(reader.GetString(0));
             var first = lines.FirstOrDefault(l => l.Contains("Buffers:", StringComparison.Ordinal)) ?? "(no buffers line)";
             var exec = lines.FirstOrDefault(l => l.Contains("Execution Time", StringComparison.Ordinal)) ?? "";
-            return $"{label}: {first.Trim()} | {exec.Trim()}";
+            var shape = string.Join(" // ", lines.Where(l => l.Contains("Scan", StringComparison.Ordinal) || l.Contains("Join", StringComparison.Ordinal) || l.Contains("Loop", StringComparison.Ordinal)).Select(l => l.Trim()).Take(8));
+            return $"{label}: {first.Trim()} | {exec.Trim()} | {shape}";
         }
 
         for (var i = 0; i < 2; i++)
