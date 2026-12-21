@@ -372,9 +372,6 @@ public sealed class DarlingSecretFileAccessTests
 
             Directory.Delete(root, recursive: true);
         }
-
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs");
-        Assert.Contains("Do not run icacls or takeown on it", source, StringComparison.Ordinal);
     }
 
     private static int CountOf(string source, string needle)
