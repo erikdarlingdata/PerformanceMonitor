@@ -78,7 +78,7 @@ public sealed class DarlingMcpAgTools
         "tracking each group's actual width instead of a fixed count; limit is an upper bound on top of that. " +
         "groups_truncated (with groups_truncated_note) flags when the scope held more than came back: " +
         "groups_total/groups_returned say how many, and the fix is to scope by server_name or raise limit. " +
-        "distributed_ags (#12342) lists each distributed availability group as one reporting server's view: its member groups " +
+        "distributed_ags lists each distributed availability group as one reporting server's view: its member groups " +
         "(a distributed AG's replicas are whole groups), the link's connected state and synchronization health (the secondary member's row), " +
         "and per database the lag, queues and last commit time, worst first. It is empty on a fleet with no distributed AG and " +
         "never lists the ordinary groups. distributed_ags_truncated flags a cut to its own small byte budget.")]
