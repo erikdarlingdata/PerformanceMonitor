@@ -83,10 +83,9 @@ public static class McpDataDetailModes
 }
 
 /// <summary>
-/// The level an MCP host serves, registered in the host's services so <see cref="McpDataDetailFilter"/> reads it from each
-/// request (#5632). Lite registers one singleton from its config. Darling registers it per request, from <c>mcp.dataDetail</c>
-/// and the calling token's own level (#7023). A test host that registered a singleton can change <see cref="Mode"/> between
-/// calls to drive one host through every level.
+/// The level an MCP host serves, registered in the host's services so <see cref="McpDataDetailFilter"/> reads it per request
+/// (#5632). Lite registers one singleton from its config. Darling registers it per request from <c>mcp.dataDetail</c> and the
+/// calling token's own level (#7023).
 /// </summary>
 public sealed class McpDataDetailSetting
 {

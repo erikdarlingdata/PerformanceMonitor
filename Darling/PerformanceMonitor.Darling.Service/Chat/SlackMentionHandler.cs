@@ -53,12 +53,12 @@ public static class SlackChatAnswers
 }
 
 /// <summary>
-/// #7659: the mentions. Only a message that mentions the bot counts, and one with a subtype (an edit, a broadcast) is ignored. A
-/// mention outside a request thread, or on a thread whose first request opened more than 7 days ago, opens nothing and is
-/// answered once. A mention from a person without <c>ask</c> writes a no-text journal row and is answered once. Otherwise the
-/// newest request of the thread decides: the message joins an unclaimed chat request, waits for a request in play, or opens a
-/// linked chat request under the thread's and the route's hourly caps. The message text, bounded and with bot mentions removed,
-/// is an audit row and reaches the agent only as <c>person_requests</c> on the claim answer.
+/// #7659: the mentions. Only a message that mentions the bot counts, and one with a subtype (an edit, a broadcast) is ignored. A mention
+/// outside a request thread, or on a thread whose first request opened more than 7 days ago, opens nothing and is answered once. A mention
+/// from a person without <c>ask</c> writes a no-text journal row and is answered once. Otherwise the newest request of the thread decides:
+/// the message joins an unclaimed chat request, waits for a request in play, or opens a linked chat request under the thread's and the
+/// route's hourly caps. The message text, bounded and with bot mentions removed, reaches the agent only as <c>person_requests</c> on the
+/// claim answer.
 /// </summary>
 public sealed class SlackMentionHandler : ISlackEventHandlers
 {
@@ -248,11 +248,9 @@ internal static class SlackChatAnswering
     public const string SweepEvent = "sweep";
 
     /// <summary>
-    /// A refusal (outside a thread, an old thread, no grant, the waiting caps) answers once per person, channel, kind and hour,
-    /// and journals only when it answered, so a channel member cannot drive posts or journal rows by repeating. The mark is
-    /// written before the send. The journal row is the no-text one of a message that opened nothing: the identity, where it was
-    /// (<paramref name="messageChannel"/>, <paramref name="messageTs"/>, <paramref name="messageThreadTs"/>), the
-    /// <paramref name="eventType"/> and why, and never a person_id, since the asker check reads that key.
+    /// A refusal (outside a thread, an old thread, no grant, the waiting caps) answers once per person, channel, kind and hour, and journals
+    /// only when it answered, so a channel member cannot drive posts or journal rows by repeating. The mark is written before the send. The
+    /// journal row is the no-text one of a message that opened nothing, and never holds a person_id, since the asker check reads that key.
     /// </summary>
     public static async Task RefuseAsync(ISlackChatStore store, ISlackBotPosts posts, ILogger logger, Guid? requestId, int? routeId, int? serverId,
         string channel, string threadTs, string actor, string identity, string kind, string text, string messageChannel, string messageTs, string? messageThreadTs,

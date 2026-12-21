@@ -16,8 +16,8 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The store operations of Level 1 investigations (#5632, #5820), one contract for Darling's PostgreSQL
-/// <c>InvestigationRequestStore</c> and Lite's DuckDB store. Every time is UTC. Each store documents how it keeps
-/// the open-or-join, claim and submit rules atomic.
+/// <c>InvestigationRequestStore</c> and Lite's DuckDB store. Every time is UTC. Each store keeps the open-or-join, claim and
+/// submit rules atomic.
 /// </summary>
 public interface IInvestigationRequestStore
 {

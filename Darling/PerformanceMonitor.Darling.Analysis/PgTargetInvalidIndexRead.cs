@@ -20,8 +20,7 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// <summary>
 /// #12131: the decision behind <see cref="PgTargetFactKeys.InvalidIndex"/>. It takes the invalid indexes
 /// <see cref="DarlingPgIndexUsageReader.GetInvalidIndexesAsync"/> returns, which read <c>is_valid</c> and <c>is_ready</c> as
-/// <c>get_pg_index_usage</c> does, so the tool and the finding name the same indexes. The two-sample rule is the read's, because
-/// only it sees both samples.
+/// <c>get_pg_index_usage</c> does. The two-sample rule is the read's, because only it sees both samples.
 /// </summary>
 public static class PgTargetInvalidIndexFinding
 {
@@ -80,12 +79,11 @@ WHERE collector_name = $1
 AND   (server_id = $2 OR server_id IS NULL)";
 
     /// <summary>
-    /// #12131: <c>PG_INVALID_INDEX</c>. An index must be invalid in the newest stored sample of its database and in an older sample
-    /// at least half a collection interval before it. A running <c>CREATE INDEX CONCURRENTLY</c> also leaves an invalid index and
-    /// one sample cannot tell a build from a failure, so a build counts only once it has outlived half an interval (samples are
-    /// stamped with their real start time, so two daily samples are often a little under a day apart). The interval is the
-    /// collector's effective schedule (server override, else fleet, else the daily default), and both samples lie inside that
-    /// schedule's latest-value lookback. A target with no sample in the lookback, or no invalid index, emits nothing.
+    /// #12131: <c>PG_INVALID_INDEX</c>. An index must be invalid in the newest stored sample of its database and in an older sample at least
+    /// half a collection interval before it. A running <c>CREATE INDEX CONCURRENTLY</c> also leaves an invalid index and one sample cannot tell
+    /// a build from a failure (samples are stamped with their real start time, so two daily samples are often a little under a day apart).
+    /// The interval is the collector's effective schedule (server override, else fleet, else the daily default), and both samples lie inside
+    /// its latest-value lookback.
     /// </summary>
     private async Task ReadInvalidIndexFactAsync(AnalysisContext context, List<Fact> facts)
     {
