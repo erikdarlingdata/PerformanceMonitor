@@ -2530,18 +2530,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Whether a <see cref="SettingsWindow"/> session's <see cref="SettingsWindow.Result"/> should be written
-    /// to the viewer's local <see cref="ViewerPreferencesStore"/> (#2715). <see cref="SettingsWindow.Result"/>
-    /// (Default Time Range + Auto-refresh interval) is a purely local, per-user preference — a small JSON file
-    /// in the viewer's own app-data folder — entirely unrelated to the shared Postgres/TimescaleDB control-plane
-    /// store the SAME Settings-window Save also writes (alert engine, notifications, service flags). The window
-    /// builds <see cref="SettingsWindow.Result"/> BEFORE attempting that unrelated store write, so whether it is
-    /// non-null depends only on the operator having clicked Save and it getting past the (unrelated) cleartext-
-    /// webhook confirmation — never on whether the store write succeeded, and never on read-only status. Pure,
-    /// so it is unit-testable without an STA window: the fix for #2715 is exactly this predicate replacing the
-    /// old <c>ShowDialog() == true &amp;&amp; Result is not null</c> gate, whose <c>ShowDialog() == true</c> half
-    /// tied a local-only preference's persistence to a read-only seat's <see cref="ViewerReadOnlyException"/> on
-    /// the store write for completely unrelated settings.
+    /// Whether the Settings window's <see cref="SettingsWindow.Result"/> (Default Time Range and Auto-refresh interval)
+    /// is written to the local <see cref="ViewerPreferencesStore"/> (#2715). It depends only on Save having been clicked,
+    /// never on whether the unrelated store write succeeded or the seat is read-only.
     /// </summary>
     internal static bool ShouldPersistViewerPreferences(ViewerPreferences? result) => result is not null;
 
@@ -2555,12 +2546,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The one true window-restore path, shared by the tray (Show Window / double-click), minimize-to-tray
-    /// restore, and the single-instance second-launch surface, so the window can never be left hidden-but-blank.
-    /// Reconciles a tray-hidden window — minimize-to-tray calls <see cref="Window.Hide"/>, which sets
-    /// Visibility=Hidden; only <see cref="Window.Show"/> re-runs layout/render (a raw Win32 ShowWindow would
-    /// leave it blank, Lite #1050) — and restores a minimized window to the state it had before it was minimized.
-    /// Must run on the UI thread.
+    /// The one window-restore path for the tray, minimize-to-tray restore and the single-instance second launch.
+    /// A tray-hidden window has Visibility=Hidden, and only <see cref="Window.Show"/> re-runs layout and render
+    /// (a raw Win32 ShowWindow leaves it blank, Lite #1050). Must run on the UI thread.
     /// </summary>
     public void SurfaceWindow()
     {
@@ -2579,10 +2567,9 @@ public partial class MainWindow : Window
     private readonly WindowStateMemory _windowState = new();
 
     /// <summary>
-    /// The full-window message state. <paramref name="details"/> is the non-secret configuration block
-    /// (#1954) rendered under the message; pass null only for a message that genuinely has no configuration
-    /// context. Every connection/config failure goes through <see cref="ShowConnectionFailure"/> instead —
-    /// pinned by <c>ViewerConfigDiagnosticsTests</c>, so a new failure branch cannot quietly ship without it.
+    /// The full-window message state. <paramref name="details"/> is the non-secret configuration block (#1954),
+    /// null only when there is no configuration context. Connection and config failures go through
+    /// <see cref="ShowConnectionFailure"/>, pinned by <c>ViewerConfigDiagnosticsTests</c>.
     /// </summary>
     private void ShowMessage(string message, string? details)
     {
@@ -2647,10 +2634,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// A connection or configuration failure: the message, plus the diagnostics that say which darling.json
-    /// the viewer read and what it parsed out of it (#1954). The operator sees it in the window, so
-    /// diagnosing "wrong file" vs "right file, wrong value" needs no log hunt at all; the log gets it too,
-    /// flushed immediately because a stuck viewer is usually killed before the 5-second timer fires.
+    /// A connection or configuration failure: the message plus which darling.json the viewer read and what it parsed (#1954).
+    /// The log is flushed at once because a stuck viewer is usually killed before the 5-second timer fires.
     /// </summary>
     private void ShowConnectionFailure(string message)
     {
@@ -2669,12 +2654,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The layered store-connection self-test (#1954 bullet 3): DNS → TCP → TLS → auth → schema
-    /// gate, against the SAME effective connection string the failed connect used, so the operator
-    /// learns WHICH layer failed instead of re-reading one collapsed Npgsql message. The report
-    /// appends under the configuration block (a re-run replaces the previous report rather than
-    /// stacking) and goes to the log, flushed — the same treatment the failure itself gets. The
-    /// probe core is shared and never throws; the catch here is a UI-thread belt-and-braces.
+    /// The layered store-connection self-test (#1954): DNS, TCP, TLS, auth, schema gate, against the same effective
+    /// connection string the failed connect used. A re-run replaces the previous report. The probe core never throws,
+    /// the catch here is a UI-thread backstop.
     /// </summary>
     private async void OnRunSelfTestClick(object sender, RoutedEventArgs e)
     {
