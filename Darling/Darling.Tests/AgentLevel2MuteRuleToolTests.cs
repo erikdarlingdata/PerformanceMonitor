@@ -151,6 +151,9 @@ public sealed class AgentLevel2ToolPolicyTests
             DarlingSelfAlertEvaluator.AgFailoverMetric, DarlingSelfAlertEvaluator.AgReplicaDisconnectedMetric,
             DarlingSelfAlertEvaluator.AgReplicaReconnectedMetric, DarlingSelfAlertEvaluator.AgSyncFellBehindMetric,
             DarlingSelfAlertEvaluator.AgDatabaseSuspendedMetric, DarlingSelfAlertEvaluator.AgentDownMetric,
+            /* #12342: the distributed AG link alerts are about a monitored server, like the AG ones. */
+            DarlingSelfAlertEvaluator.DagLinkDisconnectedMetric, DarlingSelfAlertEvaluator.DagLinkNotHealthyMetric,
+            DarlingSelfAlertEvaluator.DagLagMetric,
             /* #6873: the three database-protection overdue alerts are about a monitored server, like the AG ones. */
             DarlingSelfAlertEvaluator.BackupOverdueMetric, DarlingSelfAlertEvaluator.LogBackupOverdueMetric,
             DarlingSelfAlertEvaluator.CheckDbOverdueMetric,
