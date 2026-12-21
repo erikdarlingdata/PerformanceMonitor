@@ -451,12 +451,33 @@ function Test-Exporter {
     $chk | Select-Object -First 8 | ForEach-Object { Write-Host "    $_" }
     Check 'the Exporter accepts its config' ($LASTEXITCODE -eq 0)
 
+    $viewerPw = $null
+    $enc = [Convert]::FromBase64String((Get-Content $pwFile -Raw).Trim())
+    $viewerPw = [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect($enc, [Text.Encoding]::UTF8.GetBytes('PerformanceMonitor.Darling.v1'), [Security.Cryptography.DataProtectionScope]::LocalMachine))
+    $script:secrets['viewer-password'] = $viewerPw
+    Write-Host "::add-mask::$viewerPw"
+    $tables = 'wait_stats', 'perfmon_stats', 'file_io_stats', 'cpu_utilization_stats', 'memory_stats'
+
     # A window that ended a minute ago: rows still arriving cannot move a count between the export and the count.
-    $to = [DateTime]::UtcNow.AddMinutes(-1)
-    $to = New-Object DateTime $to.Year, $to.Month, $to.Day, $to.Hour, $to.Minute, 0, ([DateTimeKind]::Utc)
+    # Collection starts only a minute or two before this step, so wait until three tables hold rows before that edge,
+    # or a window cut at the minute can hold none of them.
+    $deadline = [DateTime]::UtcNow.AddMinutes(4)
+    do {
+        $to = [DateTime]::UtcNow.AddMinutes(-1)
+        $to = New-Object DateTime $to.Year, $to.Month, $to.Day, $to.Hour, $to.Minute, 0, ([DateTimeKind]::Utc)
+        $toS = $to.ToString('yyyy-MM-ddTHH:mm:00Z')
+        $env:PGPASSWORD = $viewerPw
+        $ready = @($tables | Where-Object {
+            $c = & $psql -h 127.0.0.1 -p $pgPort -U viewer -d darling -At -c "select count(*) from $_ where collection_time < '$toS'" 2>&1
+            "$c".Trim() -match '^[1-9]'
+        }).Count
+        Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+        if ($ready -ge 3) { break }
+        Start-Sleep -Seconds 15
+    } while ([DateTime]::UtcNow -lt $deadline)
+    Write-Host "  $ready tables hold rows before $toS"
     $from = $to.AddHours(-3)
     $fromS = $from.ToString('yyyy-MM-ddTHH:mm:00Z')
-    $toS = $to.ToString('yyyy-MM-ddTHH:mm:00Z')
     $dest = Join-Path $WorkDir 'exp1'
     $o = & $ex export --config $cfg --store store_a --from $fromS --to $toS --out $dest --tables wait_stats,perfmon_stats,file_io_stats,memory_stats,cpu_utilization_stats --allow-open-window 2>&1 | ForEach-Object { "$_" }
     $code = $LASTEXITCODE
@@ -467,13 +488,8 @@ function Test-Exporter {
     $m = Get-Content $manifestFile.FullName -Raw | ConvertFrom-Json
     Write-Host "  manifest: $($m.tables.Count) tables, window $($m.window.from_utc) to $($m.window.to_utc)"
 
-    $viewerPw = $null
-    $enc = [Convert]::FromBase64String((Get-Content $pwFile -Raw).Trim())
-    $viewerPw = [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect($enc, [Text.Encoding]::UTF8.GetBytes('PerformanceMonitor.Darling.v1'), [Security.Cryptography.DataProtectionScope]::LocalMachine))
-    $script:secrets['viewer-password'] = $viewerPw
-    Write-Host "::add-mask::$viewerPw"
     $compared = 0
-    foreach ($name in 'wait_stats', 'perfmon_stats', 'file_io_stats', 'cpu_utilization_stats', 'memory_stats') {
+    foreach ($name in $tables) {
         $e = @($m.tables) | Where-Object { $_.table -eq $name } | Select-Object -First 1
         if (-not $e) { Write-Host "  $name is not in the manifest"; continue }
         $tc = if ($e.time_column) { [string]$e.time_column } else { 'collection_time' }
