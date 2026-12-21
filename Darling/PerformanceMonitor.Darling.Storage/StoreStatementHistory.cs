@@ -16,43 +16,28 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store's own statement history (#5097): an hourly snapshot of the per-statement DELTAS of the store's
-/// <c>pg_stat_statements</c>, so a statement's mean milliseconds per call can be read hour by hour across a store
-/// restart, a service restart, a <c>pg_stat_statements_reset()</c> and the nightly upgrade.
+/// The store's own statement history (#5097): an hourly snapshot of per-statement DELTAS of the store's <c>pg_stat_statements</c>,
+/// so mean milliseconds per call can be read hour by hour across restarts and resets.
 ///
-/// <para><b>The baseline lives in the store.</b> The per-target statement collector keeps its previous snapshot in
-/// process memory and re-seeds it from stored rows. A top-N history cannot be re-seeded that way: a statement left
-/// out of last hour's top N has no stored previous row. So the previous cumulative counters are kept in
-/// <c>config.store_statement_baseline</c> and the subtraction happens in SQL. A service restart, including the
-/// nightly install, needs nothing from process memory.</para>
+/// <para>The baseline lives in <c>config.store_statement_baseline</c> and the subtraction happens in SQL, because a top-N history
+/// cannot re-seed from memory: a statement outside last hour's top N has no stored previous row.</para>
 ///
-/// <para><b>Epochs.</b> <c>pg_stat_statements_info.stats_reset</c> is the epoch. <see cref="DecideEpoch"/> reads it
-/// against the previous capture: unchanged means the baseline is still valid; changed to a moment after the previous
-/// capture means the reset happened inside the interval, so the current counters are credited whole (they were all
-/// earned since the reset); changed in any other way, or no previous capture, means the baseline cannot be trusted and
-/// the pass records a baseline and no history. Inside one epoch a counter that fell means the entry was evicted and
-/// came back after the previous capture, so its current counters are credited whole and the row is flagged as a lower
-/// bound. That second rule also covers a restart that leaves <c>stats_reset</c> unchanged.</para>
+/// <para><c>pg_stat_statements_info.stats_reset</c> is the epoch (<see cref="DecideEpoch"/>). Unchanged: the baseline holds. Changed to
+/// after the previous capture: the reset was inside the interval, so current counters are credited whole. Any other change or no previous
+/// capture: the pass records a baseline and no history. Inside one epoch a fallen counter means the entry was evicted and came back, so it
+/// is credited whole and flagged as a lower bound, which also covers a restart that leaves <c>stats_reset</c> unchanged.</para>
 ///
-/// <para><b>Bounded.</b> An hour keeps the <see cref="TopStatements"/> statements that spent the most time in the interval
-/// and the <see cref="TopStatementsByDirtied"/> that dirtied the most blocks (#9410), so at most the sum of the two, fewer when
-/// a statement is in both. A quick statement that dirties many pages is not lost to the time cut. The capture row carries how many were active (<c>statements_seen</c>) and how many entries the extension
-/// evicted (<c>dealloc_delta</c>), so a reader can tell when the cap or the eviction hid something. Rows older than
-/// <see cref="RetentionDays"/> are deleted by the pass itself. Statements without a query id (the extension hides
-/// other roles' ids from a caller that may not read them) are counted in <c>hidden_statements</c> and never keyed.</para>
+/// <para>An hour keeps the <see cref="TopStatements"/> by time and the <see cref="TopStatementsByDirtied"/> by dirtied blocks (#9410). The
+/// capture row carries <c>statements_seen</c> and <c>dealloc_delta</c> so a reader can tell when the cap or eviction hid something.
+/// Statements without a query id (the extension hides other roles' ids) are counted in <c>hidden_statements</c> and never keyed.</para>
 ///
-/// <para><b>Reads through the reader function.</b> The snapshot calls the SECURITY DEFINER
-/// <c>config.store_statement_stats_v2()</c> (#9410, the rows of <c>config.store_statement_stats()</c> without the text, plus the write counters) and its info companion, which already restrict the rows to this database and
-/// map users to role names, and never touches <c>pg_stat_statements</c> directly. If the functions are missing or the
-/// caller may not execute them, the extension is not loaded, or the role may not create temporary tables, the pass
-/// writes one capture with outcome <c>precondition</c> and no history.</para>
+/// <para>The snapshot reads through the SECURITY DEFINER <c>config.store_statement_stats_v2()</c> (#9410) and its info companion, never
+/// <c>pg_stat_statements</c> directly. If the functions are missing or not executable, the extension is not loaded, or the role may not
+/// create temporary tables, the pass writes one capture with outcome <c>precondition</c> and no history.</para>
 ///
-/// <para><b>Limits a reader should know.</b> An entry that was evicted and came back after the previous capture, and
-/// has already passed its old baseline, shows <c>current - baseline</c>: a plausible undercount with no flag (only the
-/// capture's <c>dealloc_delta</c> hints at eviction). <c>first_seen</c> can be an upper bound: an entry that was already
-/// there but missing from the baseline (a query id that became visible after a <c>pg_read_all_stats</c> grant, or a
-/// role that was renamed) is credited its whole lifetime counters as one interval. <c>statements_seen</c> is 0 on a
-/// rebaseline, which reads no deltas.</para>
+/// <para>Limits: an evicted entry that came back and passed its old baseline shows <c>current - baseline</c>, an undercount with no flag
+/// (only <c>dealloc_delta</c> hints). <c>first_seen</c> can be an upper bound when an entry was already there but missing from the baseline
+/// (a query id that became visible after a <c>pg_read_all_stats</c> grant, or a renamed role). <c>statements_seen</c> is 0 on a rebaseline.</para>
 /// </summary>
 public static class StoreStatementHistory
 {
@@ -72,9 +57,9 @@ public static class StoreStatementHistory
     public const int TopStatements = 100;
 
     /// <summary>
-    /// The most statements kept per snapshot by shared blocks dirtied in the interval (#9410), on top of the time ranking: a statement
-    /// kept by either ranking stays, so a snapshot holds at most <see cref="TopStatements"/> plus this many rows. Only statements that
-    /// dirtied a block take part, so a quiet hour does not fill the slots with ties at zero.
+    /// The most statements kept per snapshot by shared blocks dirtied (#9410), on top of the time ranking. A snapshot holds at most
+    /// <see cref="TopStatements"/> plus this many rows. Only statements that dirtied a block take part, so a quiet hour does not fill
+    /// the slots with ties at zero.
     /// </summary>
     public const int TopStatementsByDirtied = 100;
 
@@ -97,9 +82,9 @@ public static class StoreStatementHistory
     private const string InfoFunction = Config + "." + StoreStatementStats.InfoFunctionName;
 
     /// <summary>
-    /// Whether the snapshot can run: both reader functions exist, the calling role may run them, the extension is
-    /// loaded (<c>pg_stat_statements.max</c> is a setting only when it is in <c>shared_preload_libraries</c>; an installed
-    /// but unloaded extension makes the reader raise 55000), and the role may create the transaction-local table.
+    /// Whether the snapshot can run: both reader functions exist and are executable, the extension is loaded
+    /// (<c>pg_stat_statements.max</c> is a setting only when it is in <c>shared_preload_libraries</c>, and an unloaded extension makes the reader
+    /// raise 55000), and the role may create the transaction-local table.
     /// </summary>
     public const string ReaderReadySql = @"
 SELECT CASE
@@ -125,10 +110,8 @@ ORDER BY capture_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// Reads the reader function ONCE into a transaction-local table, so the delta and the next baseline come from
-    /// the same instant. Folds <c>toplevel</c> true and false together: the function already does, and only
-    /// <c>track = all</c> would split them. Rows without a query id stay in as one group per role so they can be
-    /// counted; every later statement filters them out.
+    /// Reads the reader function ONCE into a transaction-local table so the delta and next baseline come from the same instant. Folds
+    /// <c>toplevel</c> true and false together (the function already does). Rows without a query id stay as one group per role to be counted.
     /// </summary>
     public const string CaptureCurrentSql = @"
 CREATE TEMP TABLE store_statement_cur ON COMMIT DROP AS
@@ -156,13 +139,10 @@ SELECT COALESCE(sum(entries) FILTER (WHERE queryid IS NULL), 0)::integer,
 FROM store_statement_cur";
 
     /// <summary>
-    /// Writes the interval's deltas and answers (statements active, statements kept). $1 capture time, $2 top by time,
-    /// $3 previous capture time, $4 whether the baseline is valid (same epoch), $5 whether a reset happened inside
-    /// the interval, $6 the interval in seconds (computed once in C#, so the capture row agrees), $7 top by blocks dirtied. With $4 false every row is credited whole. A counter below its baseline means the entry was
-    /// evicted and re-entered, so it is credited whole too and flagged. Ranked by time spent, then query id, then role name, so a tie cuts the same way every time.
-    /// A statement stays when it is in the top $2 by time OR in the top $7 by blocks dirtied (#9410), the second ranking over statements that dirtied
-    /// at least one block, by dirtied, then time, then query id, then role name. The four write counters are NULL for a statement whose baseline row
-    /// was written before they existed: nothing measured its earlier counters, so the difference is unknown and is not credited as the whole lifetime.
+    /// Writes the interval's deltas. $1 capture time, $2 top by time, $3 previous capture time, $4 baseline valid (same epoch), $5 reset inside
+    /// the interval, $6 interval seconds (computed once in C#), $7 top by blocks dirtied. With $4 false every row is credited whole. A counter below its
+    /// baseline means eviction and re-entry, so it is credited whole and flagged. Ranking ties break by query id then role name. A statement stays in the
+    /// top $2 by time OR the top $7 by dirtied (#9410). The four write counters are NULL when the baseline row predates them, since the difference is unknown.
     /// </summary>
     public const string SnapshotSql = @"
 WITH joined AS
@@ -328,10 +308,9 @@ WHERE capture_time < $1";
     public readonly record struct SnapshotResult(string Outcome, int StatementsSeen, int StatementsKept, int HiddenStatements);
 
     /// <summary>
-    /// Pure: which epoch the counters are in. Both stamps are naive UTC. No previous capture means there is nothing
-    /// to subtract. Two absent stamps (extension 1.8) read as the same epoch: the fallen-counter rule is then the only
-    /// guard. A changed stamp that falls after the previous capture is a reset inside the interval; any other change
-    /// (earlier than the previous capture, or unreadable) cannot be placed.
+    /// Pure: which epoch the counters are in (both stamps naive UTC). Two absent stamps (extension 1.8) read as the same epoch, so the
+    /// fallen-counter rule is the only guard. A changed stamp after the previous capture is a reset inside the interval, and any other change
+    /// cannot be placed.
     /// </summary>
     internal static Epoch DecideEpoch(DateTime? previousCaptureTime, DateTime? previousStatsReset, DateTime? currentStatsReset)
     {
@@ -350,9 +329,7 @@ WHERE capture_time < $1";
             : Epoch.Rebaseline;
     }
 
-    /// <summary>
-    /// One snapshot, in one transaction: it either lands whole (history, baseline, capture and retention) or not at all.
-    /// </summary>
+    /// <summary>One snapshot in one transaction: history, baseline, capture and retention land whole or not at all.</summary>
     /// <param name="connection">An open connection to the store, as its owner.</param>
     /// <param name="captureTimeUtc">The capture's moment; stored naive UTC.</param>
     /// <param name="logger">Optional; debug only.</param>

@@ -9,9 +9,8 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The size of the reply a read sent (#9433). <c>collect.slow_reads.reply_bytes</c> keeps it per slow read and
-/// <c>collect.read_latency.reply_bytes_total</c> keeps the hour's sum per route and <c>reply_bytes_count</c> how many reads were measured,
-/// so a route's average reply size is the total over the count.
+/// The size of the reply a read sent (#9433): per slow read in <c>collect.slow_reads.reply_bytes</c>, and per route and hour in
+/// <c>collect.read_latency.reply_bytes_total</c> over <c>reply_bytes_count</c>.
 /// </summary>
 public static class ReadReplyBytes
 {
