@@ -14,23 +14,18 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #8647: what a sub-tab shows between the moment it is picked and the moment its first read returns. Before this, its charts
-/// were blank axes, its grids a bare header row and its calendar a month of "No data" grey, for one to four seconds on a tab opened
-/// a moment ago: a surface that has not been read says nothing about its window, so it must not look like one that was read and
-/// found nothing.
+/// #8647: what a sub-tab shows between being picked and its first read returning. A surface that has not been read must
+/// not look like one that was read and found nothing.
 ///
-/// <para><see cref="Show"/> walks the logical tree under a tab's content and gives each surface the loading look in the place its
-/// empty-state sentence goes: a chart gets <see cref="ChartRenderHelper.RefreshLoadingChart"/> (the empty look with a pinned
-/// "Loading..." sentence), a grid gets <see cref="EmptyState.ShowLoadingUntilRead"/> (the shared muted text, which goes away when a
-/// read assigns rows, or none), and a <see cref="PerformanceCalendar"/> dims behind "Loading...". The read that follows replaces
-/// each with rows, or with the empty-state sentence if it found none.</para>
+/// <para><see cref="Show"/> walks the logical tree under a tab's content and gives each chart
+/// (<see cref="ChartRenderHelper.RefreshLoadingChart"/>), grid (<see cref="EmptyState.ShowLoadingUntilRead"/>) and
+/// <see cref="PerformanceCalendar"/> the loading look. The read that follows replaces it with rows or the empty-state sentence.</para>
 ///
-/// <para><see cref="Resolve"/> runs when the pass that read the tab ends. A surface that is on screen and still loading was never
-/// drawn on (its read failed, or its collector has nothing to say on this server), so it becomes the empty look or loses the
-/// text: "Loading..." never outlives the read it waited for. A surface that is not on screen is left for the pass that reads it.</para>
+/// <para><see cref="Resolve"/> runs when the pass that read the tab ends. An on-screen surface still loading was never
+/// drawn on, so it becomes the empty look or loses the text. An off-screen one is left for the pass that reads it.</para>
 ///
-/// <para>A surface is given the look once: a tab picked again keeps the rows it holds. A composite control with a first-paint
-/// look of its own (the Overview lanes, the time-range slicers) is not entered.</para>
+/// <para>A surface is given the look once. Composite controls with a first-paint look of their own (the Overview lanes,
+/// the time-range slicers) are not entered.</para>
 /// </summary>
 public sealed class FirstPaintLoading
 {

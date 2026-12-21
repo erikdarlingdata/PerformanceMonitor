@@ -13,12 +13,10 @@ using System.Windows;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// A value-changed subscription on one dependency property of a source element, held only while the control that owns it is loaded
-/// (#8566). <see cref="DependencyPropertyDescriptor.AddValueChanged"/> records the source and the handler in a table that lives as
-/// long as the process, so a handler that reaches its control keeps that control, its visual tree and the rows bound to it reachable
-/// until <see cref="DependencyPropertyDescriptor.RemoveValueChanged"/> is called. Here the subscription is made when the owner loads
-/// and removed when it unloads, so a control that has left its window is not held by that table. A TabControl unloads the tab it
-/// switches away from and loads it again when that tab is selected, and the subscription follows it both ways.
+/// A value-changed subscription on one dependency property of a source element, held only while the owning control is
+/// loaded (#8566). <see cref="DependencyPropertyDescriptor.AddValueChanged"/> records the handler in a process-lifetime
+/// table, which keeps the control and its visual tree reachable until <see cref="DependencyPropertyDescriptor.RemoveValueChanged"/>.
+/// The subscription is made on load and removed on unload, and a TabControl's tab switches resubscribe it.
 /// </summary>
 public sealed class LoadedValueWatch
 {
@@ -44,8 +42,7 @@ public sealed class LoadedValueWatch
     /// <param name="sourceType">The type of <paramref name="source"/> the property is read through.</param>
     /// <param name="changed">What to run on a change.</param>
     /// <param name="runAtLoad">
-    /// True to run <paramref name="changed"/> at each load as well. A change made while the owner is unloaded is not seen, so a
-    /// handler that derives state from the property's current value asks for this and is brought up to date when the owner loads.
+    /// True to run <paramref name="changed"/> at each load as well. A change made while the owner is unloaded is not seen.
     /// </param>
     public static LoadedValueWatch Attach(
         FrameworkElement owner,

@@ -17,9 +17,9 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The box that draws one operator in the plan viewer. A plain <see cref="Border"/> has no UI Automation peer, so the tooltip
-/// summary (cost, rows, warnings) that sighted users read on hover was invisible to a screen reader (walk finding D21). This
-/// subclass gives the box a peer whose name is the operator and whose help text is that summary; the on-screen tooltip is unchanged.
+/// The box that draws one operator in the plan viewer. A plain <see cref="Border"/> has no UI Automation peer, so the
+/// tooltip summary (cost, rows, warnings) was invisible to a screen reader. This peer's name is the operator and its help
+/// text is that summary.
 /// </summary>
 internal sealed class PlanNodeBorder : Border
 {
