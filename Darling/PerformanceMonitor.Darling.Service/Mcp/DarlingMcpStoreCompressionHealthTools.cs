@@ -23,9 +23,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_store_compression_health</c> (#9428): the monitoring store's compression backlog per hypertable. The statement and the
-/// ordering are <see cref="DarlingStoreCompressionHealthReader"/> and <see cref="TimescaleSupport.CompressionActivitySql"/>, the
-/// one the hourly store tick already counts the backlog with. This wraps them as text for MCP and the web.
+/// <c>get_store_compression_health</c> (#9428): the store's compression backlog per hypertable, from
+/// <see cref="DarlingStoreCompressionHealthReader"/> and <see cref="TimescaleSupport.CompressionActivitySql"/>.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreCompressionHealthTools
@@ -148,9 +147,8 @@ public sealed class DarlingMcpStoreCompressionHealthTools
 
     /// <summary>
     /// #9527: does this hypertable need a look, so the default answer gives its full row? Yes for a backlog, a last run that is
-    /// not Success, a job that is not Scheduled or Running, a crash_backoff state, or a recorded error. A job that has not run yet
-    /// (no last run status) with no backlog is keeping up. Nothing a reader needs to act on is dropped: a Failed run whose error the
-    /// role cannot read is still a last run that is not Success.
+    /// not Success, a job that is not Scheduled or Running, a crash_backoff state, or a recorded error. A job with no last run
+    /// status and no backlog is keeping up. A Failed run whose error the role cannot read still counts as not Success.
     /// </summary>
     internal static bool NeedsALook(CompressionActivity h, DarlingStoreCompressionHealthReader.CompressionHealth read) =>
         h.EligibleUncompressedChunks > 0

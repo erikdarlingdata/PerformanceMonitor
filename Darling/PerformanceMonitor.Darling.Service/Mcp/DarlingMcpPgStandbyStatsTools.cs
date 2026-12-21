@@ -25,10 +25,8 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// <summary>
 /// #12099: <c>get_pg_standby_stats</c>, what a PostgreSQL standby reports about its own replication: the WAL receiver, the replay pause state, replay lag in
 /// bytes and seconds, and the queries recovery cancelled. A STORED read of the <c>pg_standby_stats</c> collector through <see cref="DarlingPgStandbyStatsReader"/>.
-///
-/// <para><b>A separate read from <c>get_pg_replication_stats</c>, and why.</b> That one is the primary's view: one row per connected downstream, empty on a
-/// standby. This one is one standby's view of itself, from a different table and a different server role, so folding it in as an arm would give one tool
-/// two shapes of answer and two meanings of empty.</para>
+/// <para>Separate from <c>get_pg_replication_stats</c>, the primary's view (one row per downstream, empty on a standby). A different table and server role
+/// would give one tool two shapes of answer and two meanings of empty.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgStandbyStatsTools

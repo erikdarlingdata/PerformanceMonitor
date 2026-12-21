@@ -23,32 +23,22 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The automatic plan correction MCP surface (#2028) — until this, <c>plan_correction</c> was the one
-/// collected table with NO agent-readable path at all: no reader tool, and absent from the custom-view
-/// MeasureCatalog. An agent asking "did automatic plan correction flip or unforce a plan on this server last
-/// night?" — a first-class explanation for sudden plan-shape changes — had no way to answer even though both
-/// desktop apps render the data. One tool returns both layers the collector captures: the windowed
-/// recommendation/action rows, and the newest per-database FORCE_LAST_GOOD_PLAN enablement snapshot.
-/// Registered in both hosts by the same twin convention as the blocking tools.
+/// The automatic plan correction MCP surface (#2028). One tool returns both layers the collector captures: the windowed recommendation and action rows,
+/// and the newest per-database FORCE_LAST_GOOD_PLAN enablement snapshot. Registered in both hosts by the same twin convention as the blocking tools.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPlanCorrectionTools
 {
     /// <summary>
-    /// #4198: the default page's <c>query_text</c> preview length. Cutting the old 2,000-character truncation
-    /// alone is not enough here: this row carries 20+ named fields (four lifecycle timestamps, several
-    /// free-text reason columns), and <see cref="PlanCorrectionBudgetLiveTests"/> measured that shape alone
-    /// at roughly 900 bytes/row before query_text — so the row LIMIT below is cut too, the way #4198 cut
-    /// get_query_store_regressions' default from 20 rows to about 5 for the same reason (a wide row, not
-    /// just a wide field). 150 matches the order of magnitude <c>get_store_query_stats</c> uses for the same
-    /// preview-then-opt-in shape.
+    /// #4198: the default page's <c>query_text</c> preview length. The row carries 20+ named fields, and <see cref="PlanCorrectionBudgetLiveTests"/> measured
+    /// about 900 bytes per row before query_text, so the row LIMIT is cut too, as #4198 did for get_query_store_regressions. 150 matches
+    /// <c>get_store_query_stats</c>.
     /// </summary>
     private const int QueryTextPreviewLength = 150;
 
     /// <summary>
-    /// #5644 W21, the web read only: each collapsed recommendation row gains <c>first_seen</c> (its oldest capture in the
-    /// window), <c>last_seen</c> (its newest, the same instant as <c>collection_time</c>) and <c>capture_count</c>. Added to
-    /// the serialized row rather than to the anonymous shape above, so the MCP tool's payload keys do not move.
+    /// #5644: the web read only. Each collapsed recommendation row gains <c>first_seen</c>, <c>last_seen</c> (the same instant as <c>collection_time</c>) and
+    /// <c>capture_count</c>. They are added to the serialized row so the MCP tool's payload keys do not move.
     /// </summary>
     internal static JsonArray WithSeenKeys(IEnumerable<object> projected, List<DarlingPlanCorrectionReader.PlanCorrectionRow> page)
     {
@@ -89,15 +79,11 @@ public sealed class DarlingMcpPlanCorrectionTools
             responseByteBudget: McpResponseBudget.DefaultBytes, queryId: query_id);
 
     /// <summary>
-    /// #5244: the get_plan_corrections read over a LIST of databases. The MCP tool passes <c>DatabaseFilter.One(database_name)</c>
-    /// and the web dispatch passes the repeated keys. BOTH layers narrow to the chosen databases: the recommendation
-    /// rows (before the cap) and the automatic-tuning snapshot (its rows only; the newest-capture anchor stays the
-    /// server's). The one-name consumer on the empty path (its message) is list-aware: with a filter it says "for the database X"
-    /// (one name) or "for the chosen databases" (two or more) and gives no verdict about the server's collection.
-    /// <paramref name="responseByteBudget"/> is the byte target the page is cut to, rows left off the end whole (the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/>); null keeps every row, as the web viewer's mirror does. <paramref name="queryId"/>
-    /// (#10845) narrows the recommendation rows to that Query Store query id before the cap and the budget cut; the automatic-tuning
-    /// snapshot stays per database.
+    /// #5244: the get_plan_corrections read over a LIST of databases. Both layers narrow to the chosen databases: the recommendation rows (before the cap)
+    /// and the automatic-tuning snapshot (its rows only, the newest-capture anchor stays the server's). The empty-path message says "for the database X" for one
+    /// name and "for the chosen databases" for more, with no verdict about the server's collection.
+    /// <paramref name="responseByteBudget"/> is the byte target the page is cut to, rows left off the end whole. Null keeps every row, as the web mirror does.
+    /// <paramref name="queryId"/> (#10845) narrows the recommendation rows before the cap and the budget cut.
     /// </summary>
     internal static async Task<string> GetPlanCorrections(
         NpgsqlDataSource postgres,

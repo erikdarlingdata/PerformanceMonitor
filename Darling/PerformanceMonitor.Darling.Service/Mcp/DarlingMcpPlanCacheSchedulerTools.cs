@@ -21,31 +21,20 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The plan-cache + CPU-scheduler snapshot MCP tools — get_plan_cache_bloat, get_cpu_scheduler_pressure —
-/// served over Darling's Postgres store. Each tool body mirrors the Dashboard's <c>McpDiagnosticTools</c> /
-/// <c>McpSchedulerTools</c> field-for-field; Lite has since ported both names (<c>Lite/Mcp/McpPlanCacheSchedulerTools</c>),
-/// and the two SKUs now share one parameter contract (below).
-/// Reads flow through <see cref="DarlingPlanCacheSchedulerReader"/> — STORED reads of the latest snapshot, no
-/// live monitored-server hit. The Dashboard's <c>bloat_level</c> (#1410) and <c>pressure_level</c> /
-/// <c>recommendation</c> (#1410) classifications are reproduced from the reporting-view CASE logic.
-///
-/// <para><b>#3541 A10 — one contract on both SKUs, and the snapshot says when.</b> Both tools take
-/// <c>(server_name, hours_back, as_of)</c> with the SAME parameter descriptions as Lite's
-/// <c>McpPlanCacheSchedulerTools</c>: <c>hours_back</c> is the span SEARCHED for the newest snapshot, not a
-/// span aggregated, and the description says so in those words. get_cpu_scheduler_pressure used to take
-/// <c>server_name</c> alone here and <c>(server_name, hours_back, as_of)</c> on Lite — the same tool name
-/// with two parameter surfaces, on the one tool whose answer is a CRITICAL/HIGH/MEDIUM/NORMAL verdict. Every
-/// payload publishes <c>captured_at</c> (the snapshot's own <c>collection_time</c>) and <c>age_seconds</c>
-/// against the window's end, so a verdict computed from a stale row cannot pass as current.</para>
+/// The plan-cache and CPU-scheduler snapshot MCP tools (get_plan_cache_bloat, get_cpu_scheduler_pressure) over Darling's PostgreSQL store. They mirror the
+/// Dashboard's <c>McpDiagnosticTools</c> and <c>McpSchedulerTools</c> and Lite's <c>McpPlanCacheSchedulerTools</c>, through
+/// <see cref="DarlingPlanCacheSchedulerReader"/>: STORED reads of the latest snapshot. The <c>bloat_level</c> and <c>pressure_level</c> classifications
+/// (#1410) reproduce the reporting-view CASE logic.
+/// <para>#3541 A10: both tools take <c>(server_name, hours_back, as_of)</c> with Lite's parameter descriptions. <c>hours_back</c> is the span SEARCHED for
+/// the newest snapshot, not aggregated. Every payload publishes <c>captured_at</c> and <c>age_seconds</c> against the window's end, so a verdict from a
+/// stale row cannot pass as current.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPlanCacheSchedulerTools
 {
     /// <summary>
-    /// get_cpu_scheduler_pressure's description, VERBATIM the text Lite's twin carries (#3541 A10): the same
-    /// tool name described two ways on two servers was half of the drift this lane closed, and a shared const
-    /// cannot be shared across the two assemblies, so the cross-SKU description census pins the two strings
-    /// equal instead. Change one, change both.
+    /// get_cpu_scheduler_pressure's description, verbatim the text Lite's twin carries (#3541 A10). A const cannot be shared across the two assemblies, so the
+    /// cross-SKU description census pins the two strings equal. Change one, change both.
     /// </summary>
     internal const string CpuSchedulerPressureDescription =
         "Gets CPU scheduler pressure from the latest snapshot: runnable task queue depth, worker thread utilization, queued/blocked requests, the collector's pressure warning flags, and the banded pressure_level verdict with its recommendation. Shows whether the server has enough worker threads and if tasks are queuing for CPU time. Worker thread exhaustion is a task waiting for a worker: tasks_waiting_for_worker above 0. workers counts idle pooled workers and the workers of system tasks too, so workers can pass max_workers and worker_utilization_percent can pass 100 on an idle server. LATEST IS A TIME: this is the newest scheduler snapshot found within hours_back of as_of, not an aggregate over those hours - captured_at is the instant it was collected and age_seconds its distance from the window's end; the verdict is that instant's, so read age_seconds before reading pressure_level as current." + McpHelpers.UtcStampsDescription;

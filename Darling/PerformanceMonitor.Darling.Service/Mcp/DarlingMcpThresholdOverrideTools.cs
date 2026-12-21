@@ -45,11 +45,10 @@ public sealed class DarlingMcpServedPolicy
 }
 
 /// <summary>
-/// <c>set_alert_threshold_override</c> (#5916): set or clear a threshold for one server, or one database on it, without
-/// touching the global value. Offered under both arms. Under the writes arm it is an ordinary write tool and
-/// <c>agent_action</c> is ignored. Under the investigations arm it is a Level 2 action: <c>agent_action</c> is required and
-/// the change goes through <see cref="DarlingAgentActionGate"/>, for the request's own server only, attributed to the
-/// agent and the request. An agent changes a threshold by override only; <c>update_alert_settings</c> is never offered to it.
+/// <c>set_alert_threshold_override</c> (#5916): set or clear a threshold for one server, or one database on it, without touching the
+/// global value. Under the investigations arm it is a Level 2 action: <c>agent_action</c> is required and the change goes through
+/// <see cref="DarlingAgentActionGate"/> for the request's own server only. Under the writes arm <c>agent_action</c> is ignored.
+/// An agent changes a threshold by override only, and <c>update_alert_settings</c> is never offered to it.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpThresholdOverrideTools
@@ -296,10 +295,9 @@ public sealed class DarlingMcpThresholdOverrideTools
     }
 
     /// <summary>
-    /// Check 7, the kind rule: an agent turns an alert off only by a mute, never by a threshold. Every key has one off end
-    /// (<see cref="DarlingThresholdKeys.Entry.OffEnd"/>: the top of its range, or zero for the Low Disk bars) and the agent
-    /// is refused a value AT that end, whatever the key. There is no cap and no band: a very high count one below the top
-    /// still fires when that count is reached, and is allowed.
+    /// Check 7, the kind rule: an agent turns an alert off only by a mute, never by a threshold. It is refused a value AT a key's off end
+    /// (<see cref="DarlingThresholdKeys.Entry.OffEnd"/>: the top of its range, or zero for the Low Disk bars). There is no cap or band:
+    /// a very high value one below the top still fires when reached, and is allowed.
     /// </summary>
     internal static AgentActionRefusal? AgentKindRule(DarlingThresholdKeys.Entry entry, int value)
     {
@@ -326,9 +324,9 @@ public sealed class DarlingMcpThresholdOverrideTools
     }
 
     /// <summary>
-    /// The <c>get_alert_settings</c> view for one server (#5916): every tunable threshold with its global value, the value in
-    /// effect for this server and where that value comes from (<c>global</c>, <c>tag_override</c> naming the tag, or <c>server_override</c>),
-    /// and the database overrides the server holds. A read of the overrides table, so it answers what the service will apply after its next reload.
+    /// The <c>get_alert_settings</c> view for one server (#5916): every tunable threshold with its global value, the value in effect for
+    /// this server and where it comes from (<c>global</c>, <c>tag_override</c> naming the tag, or <c>server_override</c>), and the database
+    /// overrides. It reads the overrides table, so it shows what the service applies after its next reload.
     /// </summary>
     internal static async Task<object> BuildServerViewAsync(
         NpgsqlDataSource postgres, DarlingAlertReader.AlertSettingsReadRow s, int serverId, string serverName,
