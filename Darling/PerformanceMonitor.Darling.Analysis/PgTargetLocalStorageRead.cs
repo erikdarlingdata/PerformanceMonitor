@@ -20,11 +20,10 @@ public sealed partial class PgTargetFactCollector
     public const string FreeLocalStorageMetric = "FreeLocalStorage";
 
     /// <summary>
-    /// #12056: <c>PG_LOCAL_STORAGE_LOW</c>. Reads the newest <c>FreeLocalStorage</c> signal in the analysis window through the same
-    /// read the <c>get_pg_instance_events</c> tool uses, and emits one fact whose value is the free bytes. A stock PostgreSQL target
-    /// and an instance that publishes no such metric have no stored signal, so no fact is emitted. The fact is always emitted when a
-    /// signal exists and the scorer decides whether it is low, so <c>get_analysis_facts</c> shows the reading.
-    /// No total is stored with the signals today, so the fact carries none and the absolute bar decides.
+    /// #12056: <c>PG_LOCAL_STORAGE_LOW</c>. Reads the newest <c>FreeLocalStorage</c> signal in the window through the read
+    /// <c>get_pg_instance_events</c> uses and emits one fact whose value is the free bytes. A stock PostgreSQL target, or an
+    /// instance that publishes no such metric, has no signal and no fact. The scorer decides whether it is low. No total is stored
+    /// with the signals, so the absolute bar decides.
     /// </summary>
     private async Task ReadLocalStorageFactAsync(AnalysisContext context, List<Fact> facts)
     {

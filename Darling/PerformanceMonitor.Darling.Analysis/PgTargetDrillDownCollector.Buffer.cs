@@ -23,29 +23,23 @@ public sealed partial class PgTargetDrillDownCollector
     internal const string BufferCompositionSection = "pg_buffer_composition";
 
     /// <summary>
-    /// How many resident relations the drill-down carries, largest first. Ten: the question the drill-down
-    /// answers is "is the cache one relation, or a working set" and ten rows settle it; the capture holds
-    /// every relation over the collector's 8-buffer floor and <c>relations_in_capture</c> says how many were
-    /// not shown, with <c>get_pg_buffer_usage</c> one call away for the rest. A bound, not a bar — nothing is
-    /// graded on it.
+    /// How many resident relations the drill-down carries, largest first. Ten settles "is the cache one relation or a
+    /// working set". <c>relations_in_capture</c> says how many were not shown and <c>get_pg_buffer_usage</c> has the
+    /// rest. A bound, not a bar.
     /// </summary>
     internal const int BufferTopRelationCap = 10;
 
     /// <summary>
-    /// The character bound applied IN THE READ to a relation name (<c>LEFT(relation_name, $n)</c>), with the
-    /// untruncated length beside it for the flag — lane 7's shape for statement text. PostgreSQL's own
-    /// <c>NAMEDATALEN</c> makes an identifier at most 63 bytes, so a name the collector wrote is never cut;
-    /// the bound and its flag exist so a store written by anything else cannot ship an unbounded string into
-    /// a finding row, and so the payload's contract is the same as every other drill-down's.
+    /// The character bound applied in the read to a relation name (<c>LEFT(relation_name, $n)</c>), with the untruncated
+    /// length beside it for the flag. PostgreSQL's <c>NAMEDATALEN</c> caps an identifier at 63 bytes, so the bound only
+    /// matters for a store written by something else.
     /// </summary>
     internal const int RelationNameCap = 63;
 
     /// <summary>
-    /// The usage count at or below which a resident buffer is "cold". Engine-defined: the clock sweep
-    /// decrements <c>usagecount</c> on every pass and evicts a buffer when it reaches 0, so a relation whose
-    /// buffers average at most 1 is the next pass's victim; <c>BM_MAX_USAGE_COUNT</c> is 5, so a hot relation
-    /// sits near it. The stored figure is an AVERAGE per relation (the collector groups by relation), so the
-    /// share this yields is "buffers in relations that are cold on average", and the prose says so.
+    /// The usage count at or below which a resident buffer is "cold". The clock sweep decrements <c>usagecount</c> each
+    /// pass and evicts at 0, so a relation averaging at most 1 is the next victim (<c>BM_MAX_USAGE_COUNT</c> is 5). The
+    /// stored figure is an average per relation, so the share is "buffers in relations that are cold on average".
     /// </summary>
     internal const double ColdUsageCountCeiling = 1.0;
 
@@ -54,25 +48,20 @@ public sealed partial class PgTargetDrillDownCollector
     /// with the capture-wide totals on every row. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC),
     /// <c>$4</c> the relation cap, <c>$5</c> the relation-name cap.
     ///
-    /// <para><b>Latest, taken whole.</b> Residency is a level, not a counter (<c>DarlingPgBufferUsageReader</c>'s
-    /// reasoning, copied): the pool totals are consistent within one capture and not across captures, so the
-    /// <c>newest</c> CTE picks one <c>collection_time</c> and every row below is from it. A window with several
-    /// captures shows the last; the pressure counters the card was graded on are the window's, and the
-    /// sentence says the capture is a level beside them.</para>
+    /// <para><b>Latest, taken whole.</b> Residency is a level, not a counter (<c>DarlingPgBufferUsageReader</c>), and the
+    /// pool totals are consistent within one capture, not across captures. The <c>newest</c> CTE picks one
+    /// <c>collection_time</c> and every row is from it.</para>
     ///
-    /// <para><b>The totals are window functions over the capture, not a second read</b>, for the same reason
-    /// the collector repeats <c>pool_buffers_total</c> on every row: a share computed against a pool that has
-    /// since moved is wrong. <c>buffers_listed</c> is the sum over the rows the collector kept (it drops
-    /// relations under 8 buffers), so it is at most <c>pool_buffers_used</c> and the payload states both
-    /// rather than pretending the tail does not exist. The kind shares split <c>buffers_listed</c> by
-    /// <c>relkind</c>: <c>r</c>/<c>m</c> heap (tables and materialised views have heap storage), <c>i</c>
-    /// index, <c>t</c> TOAST, and everything else — including the NULL kind of a buffer from another database
-    /// or a shared catalog, which the collector keeps because dropping it would understate the fill — as
-    /// other. Partitioned parents (<c>p</c>/<c>I</c>) have no storage and never appear.</para>
+    /// <para>The totals are window functions over the capture, not a second read, because a share computed against a pool
+    /// that has since moved is wrong. <c>buffers_listed</c> is the sum over the rows the collector kept (it drops
+    /// relations under 8 buffers), so it is at most <c>pool_buffers_used</c> and the payload states both. Kind shares
+    /// split <c>buffers_listed</c> by <c>relkind</c>: <c>r</c>/<c>m</c> heap, <c>i</c> index, <c>t</c> TOAST, everything
+    /// else as other. That includes the NULL kind of a buffer from another database or a shared catalog, which the
+    /// collector keeps because dropping it would understate the fill. Partitioned parents (<c>p</c>/<c>I</c>) have no
+    /// storage.</para>
     ///
-    /// <para><c>cold_buffers</c> is the sum over relations whose <c>avg_usage_count</c> is at or below
-    /// <c>$6</c> (<see cref="ColdUsageCountCeiling"/>); a NULL average (no buffer carried a count) is not cold.
-    /// Ordered by buffers, then name, so equal counts rank deterministically.</para>
+    /// <para><c>cold_buffers</c> sums relations whose <c>avg_usage_count</c> is at or below <c>$6</c>
+    /// (<see cref="ColdUsageCountCeiling"/>). A NULL average is not cold. Ordered by buffers, then name.</para>
     /// </summary>
     public const string PgTargetBufferCompositionSql = @"
 WITH newest AS (
@@ -138,9 +127,8 @@ ORDER BY c.buffers DESC NULLS LAST, c.relation_name NULLS LAST, c.database_name 
 LIMIT $4";
 
     /// <summary>
-    /// When the window holds no capture: the server's latest capture anywhere, so the sentence can say how
-    /// long before the window it was (or that there has never been one). <c>$1</c> server_id. One
-    /// <c>max()</c> over the <c>(server_id, collection_time)</c> index — a bounded read by shape.
+    /// When the window holds no capture: the server's latest capture anywhere, so the sentence can say how long before
+    /// the window it was. <c>$1</c> server_id.
     /// </summary>
     public const string PgTargetBufferLastCaptureSql = @"
 SELECT max(collection_time) AS last_capture
@@ -148,11 +136,10 @@ FROM pg_buffer_usage
 WHERE server_id = $1";
 
     /// <summary>
-    /// <c>pg_extension_availability</c>'s latest word on <c>pg_buffercache</c> at or before the window's end:
-    /// one row per distinct <c>state</c> in the newest snapshot, because the collector writes one row per
-    /// database and the extension may be installed in one and merely available in another. <c>$1</c>
-    /// server_id, <c>$2</c> the window's end. Read ONLY when the window has no capture — a capture is proof
-    /// the extension worked, and the question is why there is nothing to show.
+    /// <c>pg_extension_availability</c>'s latest word on <c>pg_buffercache</c> at or before the window's end: one row per
+    /// distinct <c>state</c> in the newest snapshot, because the collector writes one row per database and the
+    /// extension may be installed in one and only available in another. <c>$1</c> server_id, <c>$2</c> the window's
+    /// end. Read only when the window has no capture.
     /// </summary>
     public const string PgTargetBufferCacheExtensionSql = @"
 WITH newest AS (
@@ -169,43 +156,32 @@ WHERE e.server_id = $1
 AND   e.extension_name = 'pg_buffercache'";
 
     /// <summary>
-    /// The buffer-composition drill-down (lane 29 of #3691), for a finding whose path carries
-    /// <see cref="PgTargetFactKeys.BufferCachePressure"/>: what the cache HOLDS beside the counters that said
-    /// it is short. The composite grades hit ratio, evictions and bgwriter halts — every one a rate that says
-    /// the working set does not fit — and none of them says what the working set IS. The latest
-    /// <c>pg_buffer_usage</c> capture does: pool fill, the ten largest resident relations with their share of
-    /// the pool and their dirty share, the split between indexes, heaps and TOAST, the dirty share of the
-    /// pool, and the share sitting in relations the clock sweep will evict first.
+    /// The buffer-composition drill-down (#3691) for a finding whose path carries
+    /// <see cref="PgTargetFactKeys.BufferCachePressure"/>: what the cache holds beside the counters that say it is
+    /// short. The latest <c>pg_buffer_usage</c> capture gives pool fill, the ten largest resident relations with
+    /// their pool and dirty shares, the index, heap and TOAST split, the dirty share, and the share in relations the
+    /// clock sweep evicts first.
     ///
-    /// <para><b>The pressure figures are REUSED from the root fact's metadata, never recomputed.</b>
-    /// <c>PgTargetFactCollector.Buffer.cs</c> stamps <c>miss_share</c>, <c>hit_ratio_suppressed</c>, <c>evictions</c>,
-    /// <c>buffers_alloc</c>, <c>observed_ms</c> and <c>cache_turnovers_per_hour</c>;
-    /// <see cref="AnalysisFinding.RootFactMetadata"/> carries them here when the composite is the root (the
-    /// memory chain roots on it), and they ride in the payload so a reader has the rate and the level side by
-    /// side without opening three tables. When the composite is on the path but not the root the figures are
-    /// null, stated as such — never a second read of <c>pg_database_stats</c>.</para>
+    /// <para>The pressure figures are reused from the root fact's metadata, never recomputed.
+    /// <c>PgTargetFactCollector.Buffer.cs</c> stamps <c>miss_share</c>, <c>hit_ratio_suppressed</c>,
+    /// <c>evictions</c>, <c>buffers_alloc</c>, <c>observed_ms</c> and <c>cache_turnovers_per_hour</c>, and
+    /// <see cref="AnalysisFinding.RootFactMetadata"/> carries them here when the composite is the root. When it is on
+    /// the path but not the root the figures are null.</para>
     ///
-    /// <para><b>Inside the 0.5 gate, by construction.</b> The composite scores 0 below its concerning line and
-    /// at least 0.5 at it (<c>PgTargetScorer.GradeArm</c>), so "on the path" already means "fired at the
-    /// incident line or above" and the gate adds nothing here; it is kept because the walk is shared. The
-    /// <c>CONFIG_PG_SHARED_BUFFERS</c> advisory that roots ALONE on a quiet server (0.4) is not enriched — the
-    /// composition of a cache nothing is short of is <c>get_pg_buffer_usage</c>'s to browse, not a finding's
-    /// to carry.</para>
+    /// <para>The composite scores at least 0.5 at its concerning line (<c>PgTargetScorer.GradeArm</c>), so "on the path"
+    /// already passes the 0.5 gate, which is kept because the walk is shared. The <c>CONFIG_PG_SHARED_BUFFERS</c>
+    /// advisory that roots alone on a quiet server (0.4) is not enriched.</para>
     ///
-    /// <para><b>Nothing to show is a sentence, never an empty array</b>, and WHICH sentence is read, not
-    /// guessed. <c>pg_buffer_usage</c> collects hourly and needs <c>pg_buffercache</c>; a window with no
-    /// capture is either a cadence gap (the extension is installed; the last capture was N h before the
-    /// window — one <c>max()</c> says which N) or an extension gap, and <c>pg_extension_availability</c>'s
-    /// latest state says whether the extension is <c>available</c> (one <c>CREATE EXTENSION</c> away) or
-    /// <c>absent</c> (not on this server's menu at all). A missing availability row is reported as the
-    /// cadence arm: the pass did not read the extension's state and does not claim one.</para>
+    /// <para>Nothing to show is a sentence, never an empty array, and which sentence is read, not guessed.
+    /// <c>pg_buffer_usage</c> collects hourly and needs <c>pg_buffercache</c>. A window with no capture is a cadence
+    /// gap (the extension is installed and one <c>max()</c> gives the age of the last capture) or an extension gap
+    /// (<c>pg_extension_availability</c> says <c>available</c> or <c>absent</c>). A missing availability row is
+    /// reported as the cadence arm, since the pass did not read a state.</para>
     ///
-    /// <para>The same summary is folded into the finding's frozen advice: <see cref="FactAdvice.PopulateStoryText"/>
-    /// composed the card's prose from facts alone (step 3.5 of the pass), before any drill-down ran, so the
-    /// composition sentence is appended HERE — <see cref="PgTargetAdvice.WithBufferComposition"/> writes the
-    /// words, this method re-freezes them — and the persisted <c>StoryText</c> and the <c>advice</c> in
-    /// <c>analyze_server</c>'s payload both carry it. A finding whose <c>StoryText</c> is empty or legacy is
-    /// left as it was: the payload section still carries the numbers.</para>
+    /// <para>The summary is folded into the finding's frozen advice here, because <see cref="FactAdvice.PopulateStoryText"/>
+    /// composes the prose from facts alone before any drill-down runs. <see cref="PgTargetAdvice.WithBufferComposition"/>
+    /// writes the words and this method re-freezes them. A finding whose <c>StoryText</c> is empty or legacy is left
+    /// as it was and the payload section still carries the numbers.</para>
     /// </summary>
     private async partial Task CollectBufferCompositionAsync(AnalysisFinding finding, AnalysisContext context)
     {
@@ -365,11 +341,9 @@ AND   e.extension_name = 'pg_buffercache'";
                 dirty_share = Math.Round(r.DirtyShare, 4),
                 avg_usage_count = r.AvgUsageCount is { } u ? Math.Round(u, 2) : (double?)null,
             }).ToList(),
-            /* The root fact's figures, reused so the rate and the level sit side by side. The counts and the
-               observed span ride rather than the fact's per-second quotients: the rates are the fact's to publish
-               (get_analysis_facts source=pg_buffer stamps evictions_per_sec and buffers_alloc_per_sec, computed
-               ONCE in PgTargetFactCollector.Buffer.cs over observed time) and the advice prose states them; a
-               copy here under a per-second name would be a second publication of one quotient. */
+            /* The root fact's figures, reused so the rate and the level sit side by side. Counts and the observed span ride
+               rather than per-second quotients, because the rates are the fact's to publish (get_analysis_facts
+               source=pg_buffer, computed once in PgTargetFactCollector.Buffer.cs). */
             pressure = new
             {
                 miss_share = Round(summary.MissShare),
@@ -413,10 +387,10 @@ AND   e.extension_name = 'pg_buffercache'";
     }
 
     /// <summary>
-    /// The extension's state across the databases the collector saw, folded to the drill-down's arm: installed
-    /// (or outdated — installed, older files) in ANY database means the collector can run and the gap is
-    /// cadence; else <c>available</c> anywhere means one <c>CREATE EXTENSION</c> away; else <c>absent</c>;
-    /// and no row at all is the cadence arm, because the pass did not read a state and does not claim one.
+    /// The extension's state across the databases the collector saw, folded to the drill-down's arm. Installed (or
+    /// outdated) in any database means the gap is cadence. Else <c>available</c> anywhere means one
+    /// <c>CREATE EXTENSION</c> away, else <c>absent</c>. No row at all is the cadence arm, since the pass did not read
+    /// a state.
     /// </summary>
     internal static PgTargetBufferCompositionStatus ClassifyExtensionStates(IReadOnlyCollection<string> states)
     {
@@ -432,9 +406,8 @@ AND   e.extension_name = 'pg_buffercache'";
     }
 
     /// <summary>
-    /// <c>pg_class.relkind</c> to the word the prose uses: <c>r</c>/<c>m</c> heap, <c>i</c> index, <c>t</c>
-    /// TOAST, and anything else — including the NULL kind of a buffer the collector could not name — other.
-    /// The same partition the SQL's kind totals use, so a row's word and the shares agree.
+    /// <c>pg_class.relkind</c> to the word the prose uses: <c>r</c>/<c>m</c> heap, <c>i</c> index, <c>t</c> TOAST, else
+    /// other (including the NULL kind of a buffer the collector could not name). Matches the SQL's kind totals.
     /// </summary>
     internal static string KindLabel(string? relationKind) => relationKind switch
     {

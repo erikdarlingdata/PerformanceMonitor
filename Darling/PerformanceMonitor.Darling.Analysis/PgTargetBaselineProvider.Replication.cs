@@ -11,18 +11,12 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetBaselineProvider
 {
     /// <summary>
-    /// <c>pg_replay_lag_bytes</c>: the worst standby's replay gap in bytes per collection, from <c>pg_replication_stats</c>
-    /// — a point series (no differencing), the <c>PgSessionCount</c> arm's shape. <c>MAX(replay_bytes_behind)</c> per
-    /// <c>collection_time</c> is a PICK across the standbys sampled in that collection (the PG_REPLICATION_LAG read's
-    /// own worst-standby rule), so the bucket describes "how far behind was the furthest standby" and the detector's
-    /// window read (<c>PgTargetAnomalyDetector.ReplayLagWindowSql</c>) takes the same pick — like for like. NULL gaps
-    /// (a standby in <c>startup</c>) are not samples. A server with no standby has no rows and an empty bucket, and
-    /// the detector sits out. <c>::DOUBLE PRECISION</c> on the value (the io-arm rule), window bounds
-    /// <c>&gt;= $2 AND &lt; $3</c>, no bare <c>now()</c>.
-    /// <para>/* filled by lane 12 of #3691 — a CTE ending in <c>clean(collection_time, v)</c> followed by the ONE
-    /// <c>PgBaselineProvider.RobustTierScaffold</c>; the baseline census in <c>PgTargetAnomalyTests</c> carries the
-    /// metric's (name, table) row, and <c>pg_replication_stats</c> joins <c>BaselineServingRawCollectors</c> so a
-    /// shortened schedule cannot starve the 30-day window silently. */</para>
+    /// <c>pg_replay_lag_bytes</c>: the worst standby's replay gap in bytes per collection from <c>pg_replication_stats</c>,
+    /// a point series in the <c>PgSessionCount</c> arm's shape. <c>MAX(replay_bytes_behind)</c> per <c>collection_time</c>
+    /// is the same worst-standby pick the PG_REPLICATION_LAG read and <c>PgTargetAnomalyDetector.ReplayLagWindowSql</c>
+    /// use. NULL gaps (a standby in <c>startup</c>) are not samples. A server with no standby has an empty bucket.
+    /// <para>/* filled by lane 12 */ <c>pg_replication_stats</c> is in <c>BaselineServingRawCollectors</c> so a shortened
+    /// schedule cannot starve the 30-day window silently.</para>
     /// </summary>
     private static partial string? ReplayLagBaselineQuery() => @"
 WITH clean AS (

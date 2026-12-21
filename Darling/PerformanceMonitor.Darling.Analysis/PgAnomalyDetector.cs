@@ -21,60 +21,39 @@ using static PerformanceMonitor.Analysis.Baselines.AnomalyThresholds;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Detects anomalies by comparing the analysis window's metrics against
-/// time-bucketed baselines (hour-of-day x day-of-week, 30-day rolling window) —
-/// Lite's AnomalyDetector (Lite/Analysis/AnomalyDetector.cs) ported for the
-/// analysis slice AN2b onto Darling's Postgres store: the same nine detector
-/// methods plus the HasBaselineDataAsync gate, the same fact keys, metadata
-/// keys, thresholds, and severity inputs, and the same per-detector try/catch
-/// tolerance (a failing detector logs and contributes nothing; it never fails
-/// the run).
+/// Detects anomalies by comparing the analysis window's metrics against time-bucketed baselines (hour-of-day x day-of-week, 30-day
+/// rolling window): Lite's AnomalyDetector (Lite/Analysis/AnomalyDetector.cs) ported onto Darling's Postgres store with the same
+/// detector methods, HasBaselineDataAsync gate, fact keys, metadata keys, thresholds, severity inputs and per-detector try/catch
+/// tolerance (a failing detector logs and contributes nothing, it never fails the run).
 ///
 /// Two detection patterns:
-/// - Z-score: (observed - mean) / stddev — used for continuous metrics
-///   (CPU, batch requests, I/O latency, session counts, query duration, memory)
-/// - Ratio: currentRate / baselineRate — used for rate/event metrics
-///   (wait stats, blocking, deadlocks)
+/// - Z-score: (observed - mean) / stddev, for continuous metrics (CPU, batch requests, I/O latency, session counts, query duration, memory)
+/// - Ratio: currentRate / baselineRate, for rate/event metrics (wait stats, blocking, deadlocks)
 ///
 /// Baseline computation and caching are handled by <see cref="PgBaselineProvider"/>.
 ///
 /// <para>
-/// #3653 (A8, first slice): every z-score family hands the shared <see cref="AnomalyGate"/> the
-/// window PEAK and the window MEAN as a pair, and the gate fires only when BOTH clear the existing
-/// cutoffs — the peak alone tested a window MAX against a per-sample distribution, so the verdict's
-/// null expectation grew with the number of samples in the window (a 24-hour anchored pass reported
-/// more anomalies than the 4-hour scheduled pass on identical behaviour; the post-install pages ran
-/// 11 → 24/h on the measured population). Every window read here already computed AVG beside MAX
-/// except <see cref="IoTileWindowSql"/>, which read AVG ALONE while its siblings read the peak under the
-/// same shared cutoffs; it now reads both and reports the peak like the rest. The reported deviation
-/// (Value, deviation_sigma) stays the PEAK's; the mean's rides beside it as mean_deviation_sigma.
-/// Lite's AnomalyDetector carries the identical reads, verbatim.
+/// #3653 (A8): every z-score family hands the shared <see cref="AnomalyGate"/> the window PEAK and the window MEAN as a pair, and the
+/// gate fires only when BOTH clear the cutoffs. The peak alone tested a window MAX against a per-sample distribution, so a 24-hour
+/// anchored pass reported more anomalies than the 4-hour scheduled pass on identical behaviour. Every window read computes AVG beside
+/// MAX (including <see cref="IoTileWindowSql"/>). The reported deviation (Value, deviation_sigma) is the PEAK's, and the mean's rides
+/// beside it as mean_deviation_sigma. Lite's AnomalyDetector carries the identical reads.
 /// </para>
 ///
 /// <para>
-/// #3741 (the last leg of that slice): the WAIT-PROFILE detector, which never went through the gate,
-/// gets the same pair. Its window read computed a peak ms/sec and nothing else, and its inline gate
-/// tested that peak alone — modified z on the median/MAD frame at the heavy-tail 5.0 cutoff AND the
-/// 250 ms/sec floor — so one hot collection in an otherwise quiet window fired the one metric the
-/// fleet measured as heavy-tailed by nature. <see cref="WaitRateTileWindowSql"/> now reads AVG beside MAX
-/// and the trustworthy robust arm is ONE <see cref="AnomalyGate"/> pair call: peak and mean both clear
-/// the 5.0 cutoff, the floor stays on the peak. The ratio arm (a trustworthy bucket without robust
-/// statistics) asks the same of both ratios; the no-baseline arm stays on the peak's absolute bar, as
-/// the ruling says. <c>current_ms_per_sec</c> stays the peak; <c>avg_ms_per_sec</c> and
+/// #3741: the WAIT-PROFILE detector gets the same pair. <see cref="WaitRateTileWindowSql"/> reads AVG beside MAX and the robust arm is
+/// ONE <see cref="AnomalyGate"/> pair call: peak and mean both clear the heavy-tail 5.0 cutoff, with the floor on the peak, because one
+/// hot collection in a quiet window must not fire a metric that is heavy-tailed by nature. The ratio arm asks the same of both ratios
+/// and the no-baseline arm stays on the peak's absolute bar. <c>current_ms_per_sec</c> stays the peak, and <c>avg_ms_per_sec</c> and
 /// <c>mean_modified_z</c> ride beside it.
 /// </para>
 ///
 /// <para>
-/// Postgres discipline (see PgFindingStore): the SQL is Lite-verbatim against the
-/// V4 passthrough views (already dialect-shared — no QUALIFY in the detector
-/// queries), with every window bound a naive-UTC Kind-Unspecified parameter.
-/// Lite's SQL contains no bare NOW()/CURRENT_TIMESTAMP; the 30-day baseline-data
-/// gate in <see cref="HasBaselineDataSql"/>'s $2 is bound as a naive-UTC parameter
-/// exactly like Lite binds it, and since #2506 comes off the window's end rather
-/// than off the clock, so every bound in this class is window-derived.
-/// SQL is exposed const so Darling.Tests can pin the dialect ungated
-/// ($N positional parameters, no QUALIFY, no bare now(), no N'' literals) —
-/// the PgFindingStore/DarlingAlertReadAdapter pattern.
+/// Postgres discipline (see PgFindingStore): the SQL is Lite-verbatim against the V4 passthrough views, with every window bound a
+/// naive-UTC Kind-Unspecified parameter. The baseline-data gate in <see cref="HasBaselineDataSql"/>'s $2 is bound the way Lite binds it
+/// and comes off the window's end (#2506), so every bound in this class is window-derived. SQL is an exposed const so Darling.Tests can
+/// pin the dialect ungated ($N positional parameters, no QUALIFY, no bare now(), no N'' literals), the
+/// PgFindingStore/DarlingAlertReadAdapter pattern.
 /// </para>
 /// </summary>
 public class PgAnomalyDetector : IAnomalyDetector
@@ -93,12 +72,11 @@ public class PgAnomalyDetector : IAnomalyDetector
     internal PgBaselineProvider Baselines => _baselineProvider;
 
     /// <summary>
-    /// The most detectors one pass runs at once (#9879). A detector holds one pooled connection at a time: it reads its
-    /// baseline's bucket map before it opens its own connection, and the baseline it looks up afterwards is the entry
-    /// that read cached. The I/O detector is the one exception: it asks for the write-latency bucket map while its own
-    /// connection is open, and on a cache miss that compute opens a second one. So the detectors of one pass hold at
-    /// most this many connections and one more. On a pass with a detector deadline a baseline compute holds its
-    /// connection until it ends, which can be after the pass (<see cref="KeptBaselineComputes"/> limits how many).
+    /// The most detectors one pass runs at once (#9879). A detector holds one pooled connection at a time: it reads its baseline's bucket
+    /// map before it opens its own connection. The I/O detector is the exception: it asks for the write-latency bucket map while its own
+    /// connection is open, and a cache miss opens a second, so a pass holds at most this many connections and one more. With a detector
+    /// deadline a baseline compute holds its connection until it ends, possibly after the pass (<see cref="KeptBaselineComputes"/> limits
+    /// how many).
     /// </summary>
     internal const int MaxDetectorParallelism = 4;
 
@@ -143,21 +121,13 @@ public class PgAnomalyDetector : IAnomalyDetector
         metadata["baseline_median"] = baseline.Median;
         metadata["baseline_mad"] = baseline.Mad;
         metadata["confidence"] = baseline.Confidence;
-        /* #3691 lane 41: the DISTINCT-DAY count, which the bucket has always carried and no fact ever showed.
-           The zero-history extremity's claim is "N samples across D days of this hour, never once non-zero", and
-           a sample count alone cannot say it — 250 samples from two busy afternoons is not a month. Stamped on
-           every z-family fact, not only the zero-history ones: it is the same quality signal IsTrustworthy's day
-           floor reads, and an operator reading any baseline fact wants it beside baseline_samples. */
+        // #3691 lane 41: the distinct-day count rides every z-family fact beside baseline_samples, because the zero-history extremity's
+        // claim needs days: 250 samples from two busy afternoons is not a month. It is the signal IsTrustworthy's day floor reads.
         metadata["baseline_distinct_days"] = baseline.DistinctDays;
-        /* #3859: on the FLAT tier that count is a CEILING PROXY, not a measurement, and the fact says so.
-           CollapseToFlat takes MAX(DistinctDays) over the hour buckets rather than a global DISTINCT-days
-           query - a calendar day recurs across the 24 buckets so summing would double-count - and each
-           (hour, dow) bucket holds at most ~5 same-weekday dates in a 30-day window, so a Flat bucket
-           reports about 5 however much history it actually pooled. The admission lives at the CollapseToFlat
-           site, where it is a comment nothing downstream can read; this stamp is what stops a
-           get_analysis_facts reader treating the ceiling as a measurement, which is the whole defect. Stamped
-           only where it is true - the Full and HourOnly tiers count their own days, and an unconditional flag
-           would say nothing. */
+        // #3859: on the Flat tier this count is a ceiling proxy, not a measurement. CollapseToFlat takes MAX(DistinctDays) over the hour
+        // buckets (summing would double-count a day that recurs across the 24 buckets), and each (hour, dow) bucket holds at most ~5
+        // same-weekday dates, so Flat reports about 5 however much history it pooled. The stamp stops a get_analysis_facts reader treating
+        // the ceiling as a measurement. Set only where true: the Full and HourOnly tiers count their own days.
         if (baseline.Tier == BaselineTier.Flat)
             metadata["baseline_distinct_days_is_proxy"] = 1;
     }
@@ -171,12 +141,8 @@ public class PgAnomalyDetector : IAnomalyDetector
         var anomalies = new List<Fact>();
 
         // Check if baseline period has any data at all — if not, skip all anomaly detection.
-        /* #2506: the gate's 30 days are measured back from the WINDOW's end, not from the clock. Every
-           other bound in this class already comes off context.TimeRangeStart/End, and the baseline this
-           gate is guarding is computed at context.TimeRangeStart too — so asking "was anything collected
-           in the 30 days before now" while the baseline reads the 30 days before an anchored window was
-           the one place the two could disagree. Identical for an unanchored pass, whose TimeRangeEnd IS
-           now. */
+        // #2506: the gate's 30 days are measured back from the WINDOW's end, not the clock, to agree with the baseline it guards, which is
+        // computed at context.TimeRangeStart. Identical for an unanchored pass.
         /* #9879: on an on-demand pass the gate reads under the detector deadline, as the detectors do. A gate the deadline
            stopped, or one not started because it had fired, ran no detector, so each is named as left out. */
         var hasBaseline = await StageDeadline.RunDetectorGateAsync(
@@ -215,9 +181,9 @@ public class PgAnomalyDetector : IAnomalyDetector
     }
 
     /// <summary>
-    /// Runs the detectors of one pass (#9879): at the pass's <see cref="AnalysisContext.DetectorParallelism"/>, capped at
-    /// <see cref="MaxDetectorParallelism"/>, and on the families' gate for as long as a collector runs this read beside
-    /// its family reads (<see cref="AnomalyReadBesideFamilies.FamilyGate"/>).
+    /// Runs the detectors of one pass (#9879) at the pass's <see cref="AnalysisContext.DetectorParallelism"/>, capped at
+    /// <see cref="MaxDetectorParallelism"/>, and on the families' gate while a collector runs this read beside its family reads
+    /// (<see cref="AnomalyReadBesideFamilies.FamilyGate"/>).
     /// </summary>
     internal Task RunDetectorsAsync(
         AnalysisContext context, List<Fact> anomalies, IReadOnlyList<Func<AnalysisContext, List<Fact>, Task>> detectors) =>
@@ -226,38 +192,29 @@ public class PgAnomalyDetector : IAnomalyDetector
             context.AnomalyReadBesideFamilies?.FamilyGate);
 
     /// <summary>
-    /// Runs the detectors and appends their facts to <paramref name="anomalies"/> in the order the detectors are listed,
-    /// whatever order they finish in (#9879). The detectors do not read each other's facts and each opens its own
-    /// connection, so on a long window the wait for nine of them one after another is the sum of their store reads.
+    /// Runs the detectors and appends their facts to <paramref name="anomalies"/> in list order, whatever order they finish in (#9879).
+    /// The detectors do not read each other's facts and each opens its own connection, so running them in turn sums their store reads.
     ///
-    /// <para>With <paramref name="parallelism"/> at 1 each detector runs against the shared list in turn. Above 1, that
-    /// many workers each take the next detector in the list until none is left, so at most that many run at once, each
-    /// with a list and a held log of its own, and both are merged in detector order
-    /// once every detector has settled: a failing detector's line is written where it is when the detectors run in
-    /// turn, and the others still add their facts. If a detector throws (only a stop from the pass's own token gets out
-    /// of one), the pass waits for the detectors already running, starts none it has not started, keeps what the
-    /// detectors before the failing one produced, and rethrows the failure of the earliest detector in the list.</para>
+    /// <para>With <paramref name="parallelism"/> at 1 each detector runs against the shared list in turn. Above 1, that many workers each
+    /// take the next detector until none is left, each with a list and held log of its own, merged in detector order once all settle. If
+    /// a detector throws (only a stop from the pass's own token gets out of one), the pass waits for those running, starts no more, keeps
+    /// what earlier detectors produced, and rethrows the earliest failing detector's failure.</para>
     ///
-    /// <para>With a <paramref name="familyGate"/> the caller is the anomaly read a collector runs beside its family
-    /// reads, and it holds one slot of that gate. The first worker runs on that slot, so the first detector starts
-    /// without waiting. Every other worker first waits for a slot of the same gate, behind the family reads already
-    /// waiting for one, and keeps it until no detector is left. So the family reads and the detectors together never
-    /// hold more than the gate's slots, and a second detector runs beside the first only once a family read has given
-    /// up its slot. A worker waits only for a slot the family reads or another worker release, and neither of those
-    /// waits on a worker, so nothing waits in a circle. A worker still waiting when the last detector is taken stops
-    /// waiting, so the anomaly read ends when its detectors have and gives its own slot back to the families. Without a
-    /// gate (the detectors after collection, when the family reads are finished) no worker waits for a slot, and the
-    /// number of workers is the detectors' own limit.</para>
+    /// <para>With a <paramref name="familyGate"/> the caller is the anomaly read a collector runs beside its family reads and holds one
+    /// slot of that gate. The first worker runs on that slot. Every other worker first waits for a slot, behind the family reads already
+    /// waiting, and keeps it until no detector is left, so family reads and detectors never hold more than the gate's slots. Nothing waits
+    /// in a circle: a worker waits only for a slot the family reads or another worker release, and neither waits on a worker. A worker
+    /// still waiting when the last detector is taken stops waiting, and the anomaly read gives its slot back to the families. Without a
+    /// gate (the detectors after collection) no worker waits for a slot.</para>
     ///
-    /// <para>When the context carries a <see cref="AnalysisContext.DetectorDeadline"/> (an on-demand pass), each detector
-    /// reads through a token that also ends at the deadline. One that has not finished when it fires is stopped, adds no
-    /// fact and no failure line, and is named in <see cref="AnalysisContext.DetectorsLeftOutForTime"/>, in detector
-    /// order. One not yet started by then is not started and is named the same way. A baseline compute the detector was
-    /// waiting for goes on, on the provider's own token (<see cref="PgBaselineProvider.GetOrComputeKeptAsync"/>), and is
-    /// stored when it finishes, so the next pass finds it. At most <see cref="KeptBaselineComputes.MaxInFlight"/> such
-    /// computes run at once over the store: one past that runs on the detector's token, stops with it and stores nothing.
-    /// With no deadline (the scheduled pass) every detector runs to its end on the pass's token, and that token cancels
-    /// its baseline computes.</para>
+    /// <para>When the context carries a <see cref="AnalysisContext.DetectorDeadline"/> (an on-demand pass), each detector reads through a
+    /// token that also ends at the deadline. One not finished when it fires is stopped, adds no fact and no failure line, and is named in
+    /// <see cref="AnalysisContext.DetectorsLeftOutForTime"/> in detector order. One not yet started is not started and is named the same
+    /// way. A baseline compute the detector was waiting for goes on, on the provider's own token
+    /// (<see cref="PgBaselineProvider.GetOrComputeKeptAsync"/>), and is stored when it finishes. At most
+    /// <see cref="KeptBaselineComputes.MaxInFlight"/> such computes run at once: one past that runs on the detector's token, stops with it
+    /// and stores nothing. With no deadline (the scheduled pass) every detector runs to its end on the pass's token, which cancels its
+    /// baseline computes.</para>
     /// </summary>
     internal async Task RunDetectorsAsync(
         AnalysisContext context,
@@ -436,11 +393,9 @@ public class PgAnomalyDetector : IAnomalyDetector
     /* ---------------- SQL (Lite-verbatim, PG dialect only where forced) ---------------- */
 
     /// <summary>
-    /// Baseline-data gate: wait_stats as canary — if waits are collected, other data is too.
-    /// $2 is <c>context.TimeRangeEnd.AddDays(-30)</c>, bound naive-UTC Kind-Unspecified — never a bare
-    /// now(), which would be timestamptz. It was <c>DateTime.UtcNow.AddDays(-30)</c> until #2506; the
-    /// two are the same value on every unanchored pass, and only the window-derived form stays correct
-    /// when the pass is anchored at a past instant.
+    /// Baseline-data gate: wait_stats as canary, since if waits are collected other data is too. $2 is
+    /// <c>context.TimeRangeEnd.AddDays(-30)</c>, bound naive-UTC Kind-Unspecified, never a bare now(), which would be timestamptz. It is
+    /// window-derived so it stays correct when the pass is anchored at a past instant (#2506).
     /// </summary>
     public const string HasBaselineDataSql = @"
 SELECT (SELECT COUNT(*) FROM v_wait_stats
@@ -448,15 +403,12 @@ SELECT (SELECT COUNT(*) FROM v_wait_stats
      + (SELECT COUNT(*) FROM v_cpu_utilization_stats
         WHERE server_id = $1 AND collection_time >= $2)";
 
-    /* #3653 A8 option B (lane L2a): the tiled CPU window read — one row per target-local hour
-       (WindowTiles.LocalHourSql, $4..$6 bound from the ANALYSIS window's clock, never the cached
-       baseline clock — see the recipe doc). The peak-time subquery is dropped for a per-tile
-       array_agg ORDER BY, which the correlated LIMIT-1 subquery cannot express per group. Column
-       order (0 local_hour, 1 peak, 2 avg, 3 count, 4 peak_time) is the reader's ordinal contract.
-       #4731: every peak-time array_agg in the anomaly detectors orders `<value> DESC NULLS LAST,
-       collection_time DESC`. PostgreSQL sorts NULLs first under DESC, and the MAX beside it ignores
-       them, so without NULLS LAST a sample with no value could be reported as the peak time; the
-       collection_time key makes two samples tied on the peak report the later one. */
+    // #3653 A8 option B (lane L2a): the tiled CPU window read, one row per target-local hour (WindowTiles.LocalHourSql, $4..$6 bound
+    // from the ANALYSIS window's clock, never the cached baseline clock). Column order (0 local_hour, 1 peak, 2 avg, 3 count,
+    // 4 peak_time) is the reader's ordinal contract.
+    // #4731: every peak-time array_agg in the anomaly detectors orders `<value> DESC NULLS LAST, collection_time DESC`. PostgreSQL sorts
+    // NULLs first under DESC and MAX ignores them, so without NULLS LAST a sample with no value could be reported as the peak time. The
+    // collection_time key makes samples tied on the peak report the later one.
     public const string CpuTileWindowSql = @"
 SELECT " + WindowTiles.LocalHourSql + @" AS local_hour,
        MAX(sqlserver_cpu_utilization) AS peak_cpu,
@@ -470,25 +422,18 @@ AND   collection_time >= $2 AND collection_time < $3
 GROUP BY local_hour
 ORDER BY local_hour";
 
-    /* Wait-profile current window: all-types wait ms/sec per collection (the collection's STORED interval
-       since V127, the LAG for pre-V127 collections — never an assumed cadence; mirrors the WaitMsPerSec
-       baseline; since #8106 the collection's positive-interval deltas are rated over its cadence, the shortest interval any row measured), then PEAK and MEAN across collections. A restart collection (every row's stored interval
-       0) has a NULL interval, so it is neither a peak candidate, nor a term of the mean, nor counted as a
-       sample — before #3540 it was a sample worth 0.00 ms/sec. Window bound aligned to the baseline
-       (>= $2 AND < $3).
-
-       #3741: the MEAN beside the peak, same arm, same guard — AVG over exactly the collections MAX ranges
-       over (a NULL-interval collection contributes NULL to both, and AVG ignores NULL as MAX does), so the
-       two statistics describe the same sample set and the pair gate compares like with like. The peak
-       alone tested a window MAX against a per-collection distribution, so one hot collection in a quiet
-       window read as a profile shift; the mean of N collections drawn from the baseline sits at the
-       baseline whatever N is, and requiring it to clear the same bar removes that bias without a new
-       number. Column ORDER is the reader's ordinal contract (0 peak, 1 avg, 2 total, 3 count) — pinned. */
-    /* #3653 A8 option B (lane L2a): the tiled wait-rate window read. The per_collection CTE is
-       unchanged — it must expose collection_time under that name for WindowTiles.LocalHourSql to key
-       on — and the OUTER select groups by local_hour instead of collapsing to one row. Column order
-       (0 local_hour, 1 peak, 2 avg, 3 total, 4 count) is the reader's ordinal contract. $4..$6 bind
-       from the ANALYSIS window's clock. */
+    // Wait-profile current window: all-types wait ms/sec per collection (its stored interval since V127, the LAG for pre-V127
+    // collections, never an assumed cadence; since #8106 positive-interval deltas are rated over the collection's cadence, the shortest
+    // interval any row measured), then PEAK and MEAN across collections. A restart collection (every row's stored interval 0) has a NULL
+    // interval, so it is neither a peak candidate, nor a term of the mean, nor a sample. Window bound aligned to the baseline
+    // (>= $2 AND < $3).
+    // #3741: the MEAN beside the peak, same arm, same guard: AVG over exactly the collections MAX ranges over, so the pair gate compares
+    // like with like. The peak alone tested a window MAX against a per-collection distribution, so one hot collection in a quiet window
+    // read as a profile shift, while the mean of N collections drawn from the baseline sits at the baseline whatever N is. Column order
+    // (0 peak, 1 avg, 2 total, 3 count) is the reader's ordinal contract.
+    // #3653 A8 option B (lane L2a): the tiled wait-rate window read. The per_collection CTE must expose collection_time under that name
+    // for WindowTiles.LocalHourSql, and the outer select groups by local_hour. Column order (0 local_hour, 1 peak, 2 avg, 3 total,
+    // 4 count) is the reader's ordinal contract. $4..$6 bind from the ANALYSIS window's clock.
     public const string WaitRateTileWindowSql = $@"
 WITH per_collection AS (
     SELECT collection_time,
@@ -576,19 +521,14 @@ GROUP BY rtrim(wait_type)
 ORDER BY total_ms DESC
 LIMIT 6";
 
-    /* current_blocking: prefer the blocked-process-report; fall back to the always-on DMV
-       snapshot so RDS (where the BPR session is empty) still counts blocking. Mirrors the
-       overview/alert path (Lite LocalDataService.Overview.cs / LocalDataService.Blocking.cs).
-
-       the CURRENT window counts report and deadlock events by when they HAPPENED (event_time /
-       deadlock_time), so the spike counts the events the grids show; $4 is the EventWindowFloor for $2, the
-       partition-column bound with no upper side. The DMV snapshot arm stays on collection_time because a
-       snapshot's event_time IS its collection time. The BASELINE this count is judged against comes from the
-       continuous aggregates, which bucket the hypertable's own column (collection_time) by design.
-
-       #6645: this CURRENT count leaves out a parallel query's self-waits, and so does the BASELINE aggregate
-       (collect.blocked_process_baseline, #6690: its select carries the same BlockingWaits.NotSelfWaitSql), so the
-       ratio compares like with like. A store that built the aggregate earlier is rebuilt on start. */
+    // current_blocking: prefer the blocked-process-report, falling back to the always-on DMV snapshot so RDS (where the BPR session is
+    // empty) still counts blocking. Mirrors the overview/alert path (Lite LocalDataService.Overview.cs / LocalDataService.Blocking.cs).
+    // The CURRENT window counts report and deadlock events by when they HAPPENED (event_time / deadlock_time), so the spike counts the
+    // events the grids show. $4 is the EventWindowFloor for $2, the partition-column bound with no upper side. The DMV snapshot arm stays
+    // on collection_time because a snapshot's event_time IS its collection time. The BASELINE comes from the continuous aggregates, which
+    // bucket the hypertable's own column (collection_time).
+    // #6645: the CURRENT count leaves out a parallel query's self-waits, and so does the BASELINE aggregate
+    // (collect.blocked_process_baseline, #6690, same BlockingWaits.NotSelfWaitSql), so the ratio compares like with like.
     public const string BlockingWindowSql = $@"
 /* #6645: a row whose blocked and blocking spid are the same is a parallel query waiting on itself, not blocking. */
 SELECT
@@ -638,25 +578,20 @@ AND   database_name IS NOT NULL
 AND   lower(database_name) <> 'master'
 AND   NOT (lower(database_name) = ANY(SELECT lower(x) FROM unnest($4::text[]) x))";
 
-    /* #3653 (A8): the I/O window read hands the gate the PEAK and the MEAN per-file-row latency, like every
-       sibling family. Until this slice it read AVG ALONE — the one z-score detector judging a window average
-       against cutoffs its siblings met with a window MAX, so a single file's stall burst that would have fired
-       on CPU or batch requests was diluted here, and an averaged window carried none of the per-sample peak the
-       ReadLatencyFloorMs / IoLatencyFallbackMs bars were sized for. The baseline is the per-file-row read ratio
-       at this same grain (PgBaselineProvider's io_latency arm), so MAX over the same rows is the statistic the
-       other families test. Lite-verbatim. */
-    /* #3653 A8 option B (lane L2a): the tiled I/O window read — ONE read feeds both the read-latency
-       and write-latency gates, each scored through EvaluateTiles with its own WindowTile list built
-       from this one row set (design's I/O row: "ONE tiled read feeds both gates"). Column order
-       (0 local_hour, 1 peak_read, 2 avg_read, 3 read_sample_count, 4 peak_write, 5 avg_write,
-       6 write_sample_count, 7 read_ops, 8 write_ops - #7417) is the reader's ordinal contract. $4..$6 bind from the ANALYSIS window's clock.
-
-       #4731: each side counts its OWN samples, as Lite's twin does. The one COUNT(*) over the (reads OR
-       writes) rows counted a write-only row as a read sample (its read peak and mean NULL, read as 0), so the
-       read gate admitted tiles Lite rejects and window_samples differed between the products. A tile whose
-       side has no rows now carries 0 samples for that side and never enters that side's gate.
-
-       #6959: the write side reads log files and tempdb data files only. User data files take background checkpoint and lazy-writer writes that no session waits on, so a multi-file database's data rows (a small high group) were the window peak against a baseline median they sat far above. The three write columns carry the filter, the read columns do not change. */
+    // #3653 (A8): the I/O window read hands the gate the PEAK and the MEAN per-file-row latency like every sibling family. A window
+    // average judged against cutoffs its siblings meet with a MAX diluted a single file's stall burst. The baseline is the per-file-row
+    // read ratio at this same grain (PgBaselineProvider's io_latency arm), so MAX over the same rows is the statistic the other families
+    // test. Lite-verbatim.
+    // #3653 A8 option B (lane L2a): the tiled I/O window read: ONE read feeds both the read-latency and write-latency gates, each scored
+    // through EvaluateTiles with its own WindowTile list from this row set. Column order (0 local_hour, 1 peak_read, 2 avg_read,
+    // 3 read_sample_count, 4 peak_write, 5 avg_write, 6 write_sample_count, 7 read_ops, 8 write_ops - #7417) is the reader's ordinal
+    // contract. $4..$6 bind from the ANALYSIS window's clock.
+    // #4731: each side counts its OWN samples, as Lite's twin does. A single COUNT(*) over the (reads OR writes) rows counted a write-only
+    // row as a read sample (read peak and mean NULL, read as 0), so the read gate admitted tiles Lite rejects. A tile whose side has no
+    // rows carries 0 samples for that side and never enters its gate.
+    // #6959: the write side reads log files and tempdb data files only. User data files take background checkpoint and lazy-writer writes
+    // no session waits on, so a multi-file database's data rows were the window peak against a baseline median they sat far above. Only
+    // the three write columns carry the filter.
     public const string IoTileWindowSql = @"
 WITH active AS (
     /* The read-or-write-bearing file rows: the statistic's row set. */
@@ -688,13 +623,11 @@ LEFT JOIN active USING (collection_time)
 GROUP BY local_hour
 ORDER BY local_hour";
 
-    /* #3653 A8 option B (lane L2b): the tiled batch-requests window read — one row per target-local hour
-       (WindowTiles.LocalHourSql, $4..$6 bound from the ANALYSIS window's clock via BindTiledWindow).
-       Per-second rate per sample (#3527) — delta_cntr_value spans one collection interval, so divide by
-       the row's MEASURED sample_interval_seconds (#2234). Interval <= 0 marks an unknowable delta (first
-       sighting/reset/gap) and the row is skipped, never read as 0. Keeps the window statistic in the same
-       requests/sec unit as the baseline and the BatchRequestFloor/Fallback thresholds. Column order
-       (0 local_hour, 1 peak, 2 avg, 3 count, 4 peak_time) is the reader's ordinal contract. */
+    // #3653 A8 option B (lane L2b): the tiled batch-requests window read, one row per target-local hour (WindowTiles.LocalHourSql, $4..$6
+    // bound from the ANALYSIS window's clock via BindTiledWindow). Per-second rate per sample (#3527): delta_cntr_value spans one
+    // collection interval, so divide by the row's MEASURED sample_interval_seconds (#2234). Interval <= 0 marks an unknowable delta (first
+    // sighting, reset, gap) and the row is skipped, never read as 0. This keeps the statistic in the unit of the baseline and the
+    // BatchRequestFloor/Fallback thresholds. Column order (0 local_hour, 1 peak, 2 avg, 3 count, 4 peak_time) is the reader's ordinal contract.
     public const string BatchRequestTileWindowSql = @"
 SELECT " + WindowTiles.LocalHourSql + @" AS local_hour,
        MAX(delta_cntr_value * 1.0 / NULLIF(sample_interval_seconds, 0)) FILTER (WHERE delta_cntr_value >= 0 AND sample_interval_seconds > 0) AS peak_batch,
@@ -839,11 +772,9 @@ ORDER BY ms_delta DESC LIMIT 1";
     /* ---------------- detectors (Lite-verbatim logic) ---------------- */
 
     /// <summary>
-    /// Day-over-day object/index detection (delta-based, not stddev-baseline) since the
-    /// index_object_stats collector runs daily and its counters are cumulative. The two snapshots compared are
-    /// the newest two before the analysis window's end (the window is open at its end, as every read in this
-    /// detector is), so a pass as of a past instant compares the snapshots that existed then.
-    /// Emits ANOMALY_OBJECT_GROWTH for the biggest table grower over threshold and
+    /// Day-over-day object/index detection (delta-based, not stddev-baseline), because the index_object_stats collector runs daily and its
+    /// counters are cumulative. The two snapshots compared are the newest two before the window's end (open at its end), so a pass as of a
+    /// past instant compares the snapshots that existed then. Emits ANOMALY_OBJECT_GROWTH for the biggest table grower over threshold and
     /// ANOMALY_OBJECT_CONTENTION for the index with the largest new lock-wait time.
     /// </summary>
     private async Task DetectObjectStatsAnomalies(AnalysisContext context, List<Fact> anomalies)
@@ -1082,13 +1013,10 @@ ORDER BY ms_delta DESC LIMIT 1";
     }
 
     /// <summary>
-    /// Detects a shift in the wait PROFILE — the whole-server all-types wait rate (ms/sec) running
-    /// significantly above its time-bucketed baseline — and emits ONE ANOMALY_WAIT_PROFILE fact with
-    /// the top wait types as contrib_&lt;TYPE&gt; metadata. Replaces the old per-type
-    /// ANOMALY_WAIT_&lt;type&gt; facts, which compared a per-hour per-type value to a per-interval
-    /// all-types baseline (a ~240x unit inflation) and missed a minority-but-real wait. Comparing
-    /// all-types-vs-all-types on the honest per-second scale fixes units, aggregation, and the
-    /// per-type cascade together.
+    /// Detects a shift in the wait PROFILE, the whole-server all-types wait rate (ms/sec) running significantly above its time-bucketed
+    /// baseline, and emits ONE ANOMALY_WAIT_PROFILE fact with the top wait types as contrib_&lt;TYPE&gt; metadata. All-types against
+    /// all-types on the per-second scale keeps units and aggregation honest, where per-type facts compared a per-hour per-type value to a
+    /// per-interval all-types baseline (a ~240x unit inflation) and missed a minority-but-real wait.
     /// </summary>
     private async Task DetectWaitAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
@@ -1100,15 +1028,11 @@ ORDER BY ms_delta DESC LIMIT 1";
 
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken);
 
-            // Current window: all-types wait ms/sec per collection (interval via LAG), tiled by target-local
-            // hour (#3653 A8 option B, lane L2a) — the ordinals are WaitRateTileWindowSql's column order, pinned.
-            // #3653 A8 hygiene: total_wait_ms (ordinal 3) is not one of WindowTile's fields (it isn't a
-            // peak/mean/sample statistic), so it is summed in THIS SAME reader pass, from the same rows the
-            // tiles are built from — a second NpgsqlCommand re-running the identical SQL used to do this read,
-            // doubling the store round trip every pass took (live-measured: pg_stat_statements showed 2 calls
-            // to this statement per pass before this fix, 1 after). Lite's twin (AnomalyDetector.cs
-            // DetectWaitAnomalies) already reads once, in one loop; this brings the SQL Server store side to
-            // the same shape.
+            // Current window: all-types wait ms/sec per collection (interval via LAG), tiled by target-local hour (#3653 A8 option B, lane L2a).
+            // The ordinals are WaitRateTileWindowSql's column order, pinned.
+            // #3653 A8 hygiene: total_wait_ms (ordinal 3) is not a WindowTile field, so it is summed in THIS SAME reader pass from the same rows
+            // the tiles are built from, instead of a second command re-running the identical SQL and doubling the round trip. Lite's twin
+            // (AnomalyDetector.cs DetectWaitAnomalies) reads once in one loop.
             List<WindowTile> tiles = new();
             double totalWaitMs = 0;
             using (var rateCmd = new NpgsqlCommand(WaitRateTileWindowSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds })
@@ -1135,38 +1059,22 @@ ORDER BY ms_delta DESC LIMIT 1";
             var baseline = await _baselineProvider.GetBaselineAsync(
                 context.ServerId, MetricNames.WaitMsPerSec, context.TimeRangeStart, context.CancellationToken);
 
-            /* #1743: the modified z-score replaces the ratio as the trusted-baseline trigger —
-               fleet-measured, it strictly CONTAINS the ratio's catches at every cutoff (nothing the
-               ratio fired on scored under it), and it sees the masked-surge class the ratio cannot:
-               a burst-scarred baseline's inflated mean pulled real sustained deviations under 4x
-               (worst prod server: stddev 67.9x its robust sigma). The magnitude floor stays AND-ed
-               exactly as the ratio path had it — the wait family is heavy-tailed by nature, and the
-               floor is what was measured WITH the 5.0 cutoff. The ratio still rides the metadata
-               for display and for scoring pre-#1743 facts; a bucket without robust stats keeps the
-               classical ratio trigger; an untrustworthy baseline keeps the absolute peak-rate bar
-               (NOT silence) so a genuinely heavy profile still surfaces on a young store (is_new).
-
-               #3741 (the last leg of #3653 Q1 / #3724): the trusted robust arm is no longer an inline
-               test of the peak alone — it is the shared AnomalyGate PAIR call every other baseline
-               detector took in #3724, so the window PEAK and the window MEAN must BOTH clear the 5.0
-               modified-z cutoff, with the 250 ms/sec floor on the peak only (the gate's rule: the floor
-               is the "trivial value" ceiling for the value the finding reports, sized for a peak). The
-               gate speaks the same frame this arm always spoke: DecideRobustFirst judges both statistics
-               as modified z against the bucket's median and EffectiveRobustSigma — the exact arithmetic
-               of BaselineMath.ModifiedZScore, which still stamps the uncapped modified_z the scorer
-               grades — and the EffectiveRobustSigma > 0 guard on this arm means the classical frame
-               inside the gate is unreachable here, so the same 5.0 is passed as both cutoffs and the
-               absolute bar is the family's one bar. The mean's z is judged against the SAME per-collection
-               median/MAD as the peak's, as #3724 did for every other family (one centre, one dispersion,
-               one body). Said honestly for a heavy-tailed family: the mean of N draws converges to the
-               distribution's MEAN, which sits above its median when the tail is to the right, so the
-               mean clause's null expectation is a little above zero and the clause is a little LESS
-               strict than a symmetric reading would suggest — a bias toward firing, never toward
-               silence, and bounded, because it can only admit a window the peak already admitted; the
-               median-centred alternative (option b in #3741) was weighed and the ruling took the engine's
-               precedent. The ratio arm asks the same of both ratios (peak/mean AND window-mean/mean over
-               DefaultRatioThreshold). The no-baseline arm stays on the peak's absolute bar alone — there
-               is no z to trust on either statistic there, and the ruling keeps that bar where it was. */
+            // #1743: the modified z-score replaces the ratio as the trusted-baseline trigger. Fleet-measured, it strictly contains the ratio's
+            // catches at every cutoff and sees the masked-surge class the ratio cannot: a burst-scarred baseline's inflated mean pulled real
+            // sustained deviations under 4x. The magnitude floor stays AND-ed as the ratio path had it, because the wait family is heavy-tailed
+            // by nature and the floor was measured WITH the 5.0 cutoff. The ratio still rides the metadata for display and for scoring pre-#1743
+            // facts. A bucket without robust stats keeps the classical ratio trigger, and an untrustworthy baseline keeps the absolute peak-rate
+            // bar (not silence) so a genuinely heavy profile still surfaces on a young store (is_new).
+            // #3741 (#3653 Q1 / #3724): the trusted robust arm is the shared AnomalyGate PAIR call, so the window PEAK and MEAN must BOTH clear
+            // the 5.0 modified-z cutoff, with the 250 ms/sec floor on the peak only (the floor is the "trivial value" ceiling for the value the
+            // finding reports). DecideRobustFirst judges both as modified z against the bucket's median and EffectiveRobustSigma, the arithmetic
+            // of BaselineMath.ModifiedZScore, which still stamps the uncapped modified_z the scorer grades. The EffectiveRobustSigma > 0 guard
+            // makes the gate's classical frame unreachable, so the same 5.0 is passed as both cutoffs. The mean's z uses the same per-collection
+            // median/MAD as the peak's (#3724). For a heavy-tailed family the mean converges to the distribution's mean, above its median, so the
+            // mean clause is a little less strict than a symmetric reading suggests: a bias toward firing, bounded because it only admits a window
+            // the peak already admitted (the median-centred option b in #3741 was weighed and the engine's precedent taken). The ratio arm asks
+            // the same of both ratios (peak/mean and window-mean/mean over DefaultRatioThreshold). The no-baseline arm stays on the peak's
+            // absolute bar alone, since there is no z to trust on either statistic.
             bool isNew;
             // True only when the young-baseline bar fired with the Azure exclusion applied: the contributors it left out
             // are stamped so the finding's text can say they did not count toward the threshold.
@@ -1209,11 +1117,9 @@ ORDER BY ms_delta DESC LIMIT 1";
                 if (!decision.Fire) return;
                 fireThreshold = decision.ThresholdUsed;
 
-                /* #7177: the ratio is the card's "x its baseline" multiple, so it divides the SAME peak by the
-                   SAME bucket mean the card prints as current_ms_per_sec and baseline_mean. It used to divide the
-                   whole window's peak by the window-start bucket's mean, which is a different bucket than the
-                   worst tile's whenever the window spans more than one local hour. On the never-blind fallback
-                   scoredPeakRate/scoredBaseline are still the whole-window peak and start bucket, as before. */
+                // #7177: the ratio divides the SAME peak by the SAME bucket mean the card prints as current_ms_per_sec and baseline_mean. The whole
+                // window's peak over the window-start bucket's mean is a different bucket than the worst tile's whenever the window spans more than
+                // one local hour. The never-blind fallback keeps the whole-window peak and start bucket.
                 ratio = scoredBaseline.Mean > 0 ? scoredPeakRate / scoredBaseline.Mean : 0;
             }
             else if (baseline.IsTrustworthy && baseline.Mean > 0)
@@ -1243,14 +1149,11 @@ ORDER BY ms_delta DESC LIMIT 1";
             var modifiedZ = BaselineMath.ModifiedZScore(scoredBaseline, scoredPeakRate);
             var meanModifiedZ = BaselineMath.ModifiedZScore(scoredBaseline, scoredAvgRate);
 
-            /* current_ms_per_sec stays the PEAK (the value the story leads with and the ratio is taken
-               on); avg_ms_per_sec is the window mean beside it, mean_modified_z its deviation in the
-               same uncapped frame as modified_z — the wait profile's own vocabulary, where the other
-               families' deviation_sigma / mean_deviation_sigma pair is the capped one (#3741). Both are
-               stamped on every arm: 0 modified z on a robust-less bucket, exactly as modified_z is.
-               #3653 A8 option B (lane L2a): on the robust-z arm these are the WORST TILE's values (or
-               the whole window's, on the never-blind fallback); the ratio and no-baseline arms below
-               keep reporting the whole-window peak/mean, unchanged. */
+            // current_ms_per_sec stays the PEAK (what the story leads with and the ratio is taken on). avg_ms_per_sec is the window mean beside
+            // it and mean_modified_z its deviation in the same uncapped frame as modified_z, the wait profile's own vocabulary (the other
+            // families' deviation_sigma / mean_deviation_sigma pair is capped, #3741). Both are stamped on every arm: 0 modified z on a
+            // robust-less bucket, as modified_z is. #3653 A8 option B (lane L2a): on the robust-z arm these are the WORST TILE's values (the whole
+            // window's on the never-blind fallback), and the ratio and no-baseline arms keep the whole-window peak/mean.
             var metadata = new Dictionary<string, double>
             {
                 ["current_ms_per_sec"] = scoredPeakRate,
@@ -1262,11 +1165,9 @@ ORDER BY ms_delta DESC LIMIT 1";
                 ["mean_modified_z"] = meanModifiedZ,
                 ["is_new"] = isNew ? 1 : 0,
                 ["fire_threshold"] = fireThreshold,
-                /* #3871 rider: the DefaultRatioThreshold this detector gates on is measured now (its own
-                   distribution, 3,655 windows / 14 d / p99 3.14), and the stamp is how a reader tells a
-                   measured bar from an inherited one without opening the source. The frozen Dashboard
-                   mirror does NOT stamp it: its private copy of the constant is pinned as unmeasured on
-                   that tier, and a lineage stamp there would claim what its own comment denies. */
+                // #3871 rider: the DefaultRatioThreshold this detector gates on is measured (its own distribution, p99 3.14), and the stamp tells a
+                // reader a measured bar from an inherited one without opening the source. The frozen Dashboard mirror does NOT stamp it: its private
+                // copy of the constant is pinned as unmeasured on that tier.
                 ["threshold_lineage"] = 1
             };
             AddBaselineContext(metadata, scoredBaseline);
@@ -1361,13 +1262,11 @@ ORDER BY ms_delta DESC LIMIT 1";
             var currentBlockingPerHour = currentBlocking / windowHours;
             var currentDeadlocksPerHour = currentDeadlocks / windowHours;
 
-            // Baseline mean = events per hour for this hour+dow bucket. Gate on IsTrustworthy (not just
-            // SampleCount>0): a thin/zero-history baseline falls back to the absolute event count rather
-            // than an inflated ratio. is_new marks that fallback so the composer renders it honestly as
-            // a first occurrence — never the dishonest "spiked to 100×" the sentinel used to render.
-            // #4731: CountFamilyMetadata (one function for both products) assembles the fact's keys, and beside
-            // is_new it stamps baseline_zero_history, so a MEASURED zero is worded as one rather than as a
-            // first occurrence. The firing rule below is unchanged.
+            // Baseline mean = events per hour for this hour+dow bucket. Gate on IsTrustworthy (not just SampleCount>0): a thin/zero-history
+            // baseline falls back to the absolute event count rather than an inflated ratio. is_new marks that fallback so the composer renders
+            // it as a first occurrence, never "spiked to 100x".
+            // #4731: CountFamilyMetadata (one function for both products) assembles the fact's keys and, beside is_new, stamps
+            // baseline_zero_history, so a MEASURED zero is worded as one rather than as a first occurrence.
             var blockingTrust = blockingBaseline.IsTrustworthy;
             var deadlockTrust = deadlockBaseline.IsTrustworthy;
             var baselineBlockingRate = blockingBaseline.SampleCount > 0 ? blockingBaseline.Mean : 0;
@@ -1422,10 +1321,10 @@ ORDER BY ms_delta DESC LIMIT 1";
         (reader.IsDBNull(7) ? 0L : Convert.ToInt64(reader.GetValue(7)), reader.IsDBNull(8) ? 0L : Convert.ToInt64(reader.GetValue(8)));
 
     /// <summary>
-    /// #4731: turns one <see cref="IoTileWindowSql"/> row into the read tile and the write tile, each with its
-    /// OWN sample count (ordinals 3 and 6) - Lite's twin makes the same two <see cref="WindowTiles.ReadTile"/>
-    /// calls, and the parity pin in <c>DarlingAnomalyBaselineTests</c> holds the two products to it. Static and
-    /// internal so a unit test can feed it a hand-built row with unequal read and write counts.
+    /// #4731: turns one <see cref="IoTileWindowSql"/> row into the read tile and the write tile, each with its OWN sample count
+    /// (ordinals 3 and 6). Lite's twin makes the same two <see cref="WindowTiles.ReadTile"/> calls, and the parity pin in
+    /// <c>DarlingAnomalyBaselineTests</c> holds the two products to it. Static and internal so a unit test can feed it a row with
+    /// unequal read and write counts.
     /// </summary>
     internal static void ReadIoTiles(System.Data.IDataRecord reader, List<WindowTile> readTiles, List<WindowTile> writeTiles)
     {
@@ -1922,9 +1821,8 @@ ORDER BY ms_delta DESC LIMIT 1";
     }
 
     /// <summary>
-    /// Detects memory utilization anomalies using z-score against time-bucketed baseline.
-    /// Ported from Lite (Darling, Lite, and Dashboard all collect memory metrics).
-    /// Measures total_server_memory_mb / target_server_memory_mb as memory pressure %.
+    /// Detects memory utilization anomalies using z-score against the time-bucketed baseline, ported from Lite. Measures
+    /// total_server_memory_mb / target_server_memory_mb as memory pressure %.
     /// </summary>
     private async Task DetectMemoryAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
@@ -2049,14 +1947,11 @@ ORDER BY ms_delta DESC LIMIT 1";
     }
 
     /// <summary>
-    /// #3653 A8 option B (lane L2a): binds a tiled window statement's six parameters — $1 server id, $2/$3 the
-    /// analysis window bounds (naive UTC, exactly as every non-tiled read here binds them), then $4..$6 from
-    /// <paramref name="map"/>'s <see cref="BaselineBucketMap.WindowClock"/> in the SAME order
-    /// <c>PgBaselineProvider.ComputeBucketsAsync</c> binds them (transition instant, then
-    /// <c>OffsetBeforeMinutes</c>, then <c>OffsetAfterMinutes</c>) — the map's clock is resolved over the
-    /// ANALYSIS window (design §1), never the cached 30-day baseline window, so a caller must not substitute
-    /// its own. Shared by every tiled family in this file (CPU, waits, I/O; batch/sessions/query/memory follow
-    /// in lane L2b) so the bind order cannot drift between them.
+    /// #3653 A8 option B (lane L2a): binds a tiled window statement's six parameters: $1 server id, $2/$3 the analysis window bounds
+    /// (naive UTC, as every non-tiled read binds them), then $4..$6 from <paramref name="map"/>'s
+    /// <see cref="BaselineBucketMap.WindowClock"/> in the SAME order <c>PgBaselineProvider.ComputeBucketsAsync</c> binds them (transition
+    /// instant, <c>OffsetBeforeMinutes</c>, <c>OffsetAfterMinutes</c>). The map's clock is resolved over the ANALYSIS window, never the
+    /// cached 30-day baseline window, so a caller must not substitute its own. Shared by every tiled family so the bind order cannot drift.
     /// </summary>
     private static void BindTiledWindow(NpgsqlCommand cmd, AnalysisContext context, BaselineBucketMap map)
     {
@@ -2069,10 +1964,9 @@ ORDER BY ms_delta DESC LIMIT 1";
     }
 
     /// <summary>
-    /// #3653 A8 option B (lane L2a): reads every row of a tiled window statement into a
-    /// <see cref="WindowTile"/> list, through <see cref="WindowTiles.ReadTile"/> — shared by every tiled
-    /// family in this file so the ordinal wiring cannot drift between them. <paramref name="peakTimeOrdinal"/>
-    /// defaults to -1 (no peak time column) for families that don't track one.
+    /// #3653 A8 option B (lane L2a): reads every row of a tiled window statement into a <see cref="WindowTile"/> list through
+    /// <see cref="WindowTiles.ReadTile"/>, shared by every tiled family so the ordinal wiring cannot drift.
+    /// <paramref name="peakTimeOrdinal"/> defaults to -1 (no peak time column).
     /// </summary>
     private static async Task<List<WindowTile>> ReadTilesAsync(
         NpgsqlDataReader reader,
