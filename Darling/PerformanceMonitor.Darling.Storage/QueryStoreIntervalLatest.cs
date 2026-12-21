@@ -564,11 +564,7 @@ WHERE t.server_id = $1;";
         }
     }
 
-    /// <summary>
-    /// (g) Raw rows for the server that no apply accounted for mean a build without the writer ran against this store
-    /// (a rollback and re-upgrade) or a second, older process is collecting the same server. The claim restarts above
-    /// the newest such row.
-    /// </summary>
+    /// <summary>(g) Raw rows no apply accounted for mean a writer-less build or a second process collected this server. The claim restarts above the newest.</summary>
     internal async Task CheckGapAsync(
         NpgsqlConnection connection,
         int serverId,
@@ -620,14 +616,10 @@ WHERE t.server_id = $1;";
     }
 
     /// <summary>
-    /// Applies one raw batch inside its COPY's transaction, behind <see cref="SavepointName"/>: (a) the stamp, (r) up to
-    /// <see cref="MaxReplaysPerApply"/> pending replays, (b) the upsert. Never throws for an apply fault: it rolls back
-    /// to the savepoint and records the batch as pending, so raw commits. Throws only if recording the pending row
-    /// itself fails (the batch then rolls back entirely, the last resort) or on cancellation.
+    /// Applies one raw batch inside its COPY's transaction behind <see cref="SavepointName"/>: (a) the stamp, (r) up to
+    /// <see cref="MaxReplaysPerApply"/> pending replays, (b) the upsert. An apply fault rolls back to the savepoint and records the
+    /// batch as pending, so raw commits. Throws only if recording the pending row fails, or on cancellation.
     /// </summary>
-    /// <param name="collectionTime">The SAME naive value the COPY wrote, so <c>collection_time = $2</c> finds the batch.</param>
-    /// <param name="databaseNames">The batch's distinct database names (normally exactly one).</param>
-    /// <param name="skipApply">True when <see cref="PrepareServerAsync"/> faulted: record the batch without applying it.</param>
     public async Task<ApplyResult> ApplyBatchAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
