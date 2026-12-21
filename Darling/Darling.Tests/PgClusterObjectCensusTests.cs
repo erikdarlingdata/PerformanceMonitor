@@ -65,6 +65,8 @@ public sealed class PgClusterObjectCensusTests
             "the ALTER ROLE and ALTER SYSTEM text is sample statement text fed to the scrubber as data; every role and database this class really creates carries a per-run suffix",
         ["MigrationUpgradeLadderLiveTests"] =
             "creates the cluster's own bootstrap role name only when it is missing (CREATE ROLE darling ... IF NOT EXISTS); on a CI cluster it already exists, so the write never happens",
+        ["LegacyPinCandidateRungTests"] =
+            "reads the shipped provisioning text as data and checks it names the legacy pin table; the batch itself is never executed",
         ["AlertHistoryDismissTests"] =
             "builds the shipped provisioning text and retargets its viewer GRANT at a per-run role; the batch itself is never executed",
         ["McpAlertAdminLiveTests"] =
