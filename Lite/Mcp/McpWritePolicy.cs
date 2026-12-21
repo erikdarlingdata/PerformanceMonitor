@@ -181,12 +181,8 @@ internal static class McpWritePolicy
     }
 
     /// <summary>
-    /// The registration the host calls: once the SDK has gathered every registered tool into
-    /// <c>McpServerOptions.ToolCollection</c>, drop the writes the setting does not offer and stamp the hints.
-    /// <c>PostConfigure</c> runs after the SDK's own options setup, so it sees the full set, and the narrowed
-    /// collection is the one every request is served from. Default (setting absent): every write tool is absent.
-    /// #5789: it also sets the server instructions, from the tool names before and after the narrowing, so their
-    /// census counts the set <c>tools/list</c> serves; they used to carry a fixed catalog count.
+    /// Drops the writes the setting does not offer from <c>McpServerOptions.ToolCollection</c> and stamps the hints. <c>PostConfigure</c>
+    /// runs after the SDK's own setup, so it sees the full set. Also sets the instructions from the tool names before and after narrowing (#5789).
     /// </summary>
     internal static IServiceCollection AddMcpWritePolicy(this IServiceCollection services, bool allowWrites, McpHostService.McpServing? serving = null,
         bool allowServerAdmin = false) =>
