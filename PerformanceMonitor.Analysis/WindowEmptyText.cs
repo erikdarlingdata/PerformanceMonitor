@@ -5,17 +5,13 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The text of the "nothing was measured in this window" answer that Lite's and Darling's analysis services give
-/// when the collector observed no time in the analysis window (#3524, #3538 A2). One composer for both products, so
-/// the two cannot word it differently, and so what the message says about WHY can follow what the coverage witness
-/// knows (#6132).
-///
-/// <para>Two different situations reach this answer. If no collection landed in the window at all, nothing in the
-/// window shows whether collection is still down, so the text says what is known (nothing landed) and points at
-/// collection health. If a collection did land but too few for a rate (a first collection after a long outage is
-/// the usual one: a rate needs two), collection is running again, and the text says when it came back and that the
-/// answer will fill in as the window collects. Calling that case "stopped or broken" was wrong the moment the
-/// collector had resumed.</para>
+/// The text of the "nothing was measured in this window" answer that Lite's and Darling's analysis services give when the
+/// collector observed no time in the analysis window (#3524, #3538 A2). One composer for both products, so the wording can
+/// follow what the coverage witness knows (#6132).
+/// <para>If no collection landed in the window at all, nothing shows whether collection is still down, so the text says nothing
+/// landed and points at collection health. If a collection did land but too few for a rate (a first collection after a long
+/// outage: a rate needs two), collection is running again, and the text says when it came back and that the answer will fill in
+/// as the window collects.</para>
 /// </summary>
 public static class WindowEmptyText
 {

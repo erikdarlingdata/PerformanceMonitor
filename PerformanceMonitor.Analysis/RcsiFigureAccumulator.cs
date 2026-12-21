@@ -13,11 +13,10 @@ namespace PerformanceMonitor.Analysis;
 
 /// <summary>
 /// Builds the per-database RCSI inaction figures (#7448) that the DB_CONFIG drill-down writes as
-/// <c>rcsi_blocking_events</c>, <c>rcsi_deadlocks</c> and <c>rcsi_reader_writer_pct</c>. Each store reads its
-/// own blocked-process waits grouped by (database, lock_mode) and its own deadlock counts, and hands the rows
-/// here. The classification is <see cref="RcsiLockModeClassifier"/> itself, so no store keeps a second copy of
-/// the lock-mode vocabulary in SQL. A tracked database with no rows gets zeros: measured, and none found. A
-/// database that was never tracked has no figures (the caller writes null for it).
+/// <c>rcsi_blocking_events</c>, <c>rcsi_deadlocks</c> and <c>rcsi_reader_writer_pct</c>. Each store reads its own
+/// blocked-process waits grouped by (database, lock_mode) and its own deadlock counts and hands the rows here.
+/// Classification is <see cref="RcsiLockModeClassifier"/>. A tracked database with no rows gets zeros. A database never tracked
+/// has no figures (the caller writes null).
 /// </summary>
 public sealed class RcsiFigureAccumulator
 {
@@ -61,13 +60,11 @@ public sealed class RcsiFigureAccumulator
             c.Deadlocks += deadlockCount;
     }
 
-    /// <summary>The figures for a tracked database, or null when it was never tracked. The percent is the
-    /// whole-number reader share of reader plus writer waits. With no reader or writer waits the share is
-    /// undefined: it is 0 when the database had no blocking events and no deadlocks (measured, nothing found),
-    /// and null when it had events or deadlocks that were not reader or writer waits (schema or bulk-update
-    /// locks, or deadlocks alone), so a share of 0 is never printed beside counts it does not describe. It is also
-    /// null with fewer than <see cref="MinReaderWriterWaits"/> reader and writer waits: too few to say what the
-    /// contention is, and a null share keeps the recommendation off.</summary>
+    /// <summary>The figures for a tracked database, or null when it was never tracked. The percent is the whole-number reader
+    /// share of reader plus writer waits. With no such waits it is 0 when the database had no blocking events and no deadlocks,
+    /// and null when it had events or deadlocks that were not reader or writer waits, so a 0 never sits beside counts it does not
+    /// describe. It is also null below <see cref="MinReaderWriterWaits"/>: too few to say what the contention is, and null keeps
+    /// the recommendation off.</summary>
     public RcsiInactionFigures? Get(string database)
     {
         if (!_byDatabase.TryGetValue(database, out var c)) return null;
