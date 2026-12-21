@@ -18,11 +18,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 internal sealed class ViewerReadsFailedException(string message) : InvalidOperationException(message);
 
 /// <summary>
-/// #9365: the one place a failed refresh is reported. A tab used to write the driver's own message into the status bar
-/// ("refresh failed: Exception while reading from stream") and nothing into the Viewer log, so a failure could not be told
-/// from a slow store, a cancelled read or a lost connection afterwards. <see cref="Report"/> writes ONE warning line that
-/// names the tab, the read that failed, how long it ran and the exception, and answers the short plain-words text the status
-/// bar shows in its place.
+/// #9365: the one place a failed refresh is reported. <see cref="Report"/> writes one warning line naming the tab, the read,
+/// how long it ran and the exception, and answers the plain-words status bar text, so a failure can be told from a slow
+/// store, a cancelled read or a lost connection.
 /// </summary>
 internal static class ViewerRefreshFailure
 {
@@ -87,10 +85,9 @@ internal static class ViewerRefreshFailure
     }
 
     /// <summary>
-    /// #10088: a failed alert action (a dismiss, a mute save, a toast snooze) is reported the way a failed refresh is: one warning line
-    /// in the Viewer log with the exception chain, and the plain-words text the status bar shows in its place, never the driver's own
-    /// message. A read-only viewer's <see cref="ViewerReadOnlyException"/> already carries fixed words that say how to get a write login,
-    /// so its text is kept.
+    /// #10088: a failed alert action (a dismiss, a mute save, a toast snooze) is reported like a failed refresh: one warning
+    /// line with the exception chain, and plain-words status text instead of the driver's message. A
+    /// <see cref="ViewerReadOnlyException"/> already carries fixed words about getting a write login, so its text is kept.
     /// </summary>
     /// <param name="source">The log source of the line.</param>
     /// <param name="action">What was being done, for the log line.</param>
@@ -169,11 +166,10 @@ internal static class ViewerRefreshFailure
     }
 
     /// <summary>
-    /// What did not load, in words a reader can act on, never the exception's own message. A named chart read says "The time-range
-    /// chart did not load."; any other named read says "The &lt;read&gt; did not load."; with no read named the tab itself did not load.
-    /// <paramref name="restNote"/> follows when the rest of the tab is current. The Viewer log holds the cause. A store resource failure names
-    /// its cause, then the remedy where the tab has a range picker (<paramref name="hasRange"/>: <see cref="ShorterRange"/>), and
-    /// <see cref="RangeFreeRemedy"/> on a tab with no range to shorten.
+    /// What did not load, in words a reader can act on, never the exception's own message. A named read says "The &lt;read&gt;
+    /// did not load.", with no read the tab itself did not load. <paramref name="restNote"/> follows when the rest of the tab
+    /// is current. A store resource failure names its cause, then <see cref="ShorterRange"/> where the tab has a range picker
+    /// (<paramref name="hasRange"/>), else <see cref="RangeFreeRemedy"/>.
     /// </summary>
     internal static string PlainText(string tab, string? read, string? restNote = null, Exception? failure = null, bool hasRange = false)
     {
@@ -225,11 +221,10 @@ internal static class ViewerRefreshFailure
     internal const string RangeFreeRemedy = "The Viewer log has the details.";
 
     /// <summary>
-    /// The store said it ran out of a resource for this read, in words a reader can act on, or null when the failure is anything else.
-    /// 53400 is a configuration limit (the read passed <c>temp_file_limit</c>), 53100 a full disk, 53200 out of memory and 57014 a query the
-    /// store stopped at its statement time limit. The exception chain is searched, so a wrapper around the store's own error still answers.
-    /// A cancelled read is never the store's doing: the driver reports a read the caller cancelled as an <see cref="OperationCanceledException"/>
-    /// that carries the store's own 57014 (query_canceled) inside it, so a cancellation anywhere above the store's error answers null.
+    /// The store ran out of a resource for this read, in words a reader can act on, or null for any other failure. 53400 is
+    /// a configuration limit (<c>temp_file_limit</c>), 53100 a full disk, 53200 out of memory, 57014 the statement time limit.
+    /// The exception chain is searched. The driver reports a caller-cancelled read as an <see cref="OperationCanceledException"/>
+    /// carrying the store's own 57014, so a cancellation anywhere above the store's error answers null.
     /// </summary>
     internal static string? StoreResourceCause(Exception failure)
     {

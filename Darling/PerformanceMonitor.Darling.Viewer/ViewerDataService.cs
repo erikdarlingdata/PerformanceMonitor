@@ -23,38 +23,27 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One row of the servers table, as the viewer's server list shows it. Was a positional record; it is now
-/// a class because the ported Lite server-row chrome needs mutable, change-notifying runtime state on each
-/// row — the favorite star (<see cref="IsFavorite"/>, matched from the viewer's registry) and the
-/// collection-freshness status dot (<see cref="IsOnline"/> / <see cref="CollectionStale"/> /
-/// <see cref="AwaitingFirstCollection"/> → <see cref="CardStatus"/> → <see cref="DotStatus"/>) update in
-/// place on the refresh timers without resetting the list's selection.
-/// The Postgres-sourced fields stay immutable (get-only); only the sidebar overlay state is settable.
-/// Equality is now reference-based, which every consumer already relies on (they key on
-/// <see cref="ServerId"/> or hold the list's own instances).
+/// One row of the servers table. A class, not a record, because the sidebar row chrome needs mutable, change-notifying state:
+/// the favorite star (<see cref="IsFavorite"/>) and the freshness dot (<see cref="IsOnline"/> / <see cref="CollectionStale"/> /
+/// <see cref="AwaitingFirstCollection"/> → <see cref="CardStatus"/> → <see cref="DotStatus"/>) update in place on the refresh
+/// timers without resetting the list's selection. The Postgres-sourced fields are get-only.
+/// Equality is by reference, which every consumer relies on.
 /// </summary>
 public sealed class DarlingServer : INotifyPropertyChanged
 {
     /// <param name="engineKind">
-    /// <c>servers.engine_kind</c> as the store holds it (#2530) - one of
-    /// <see cref="MonitoredEngineKind.All"/>, or null for a row no connect has stamped since the V82 rung
-    /// landed. Defaulted so the two reader call sites are the only places that have to know the column
-    /// exists, and so the test fakes that construct a SQL Server row keep compiling unchanged.
+    /// <c>servers.engine_kind</c> (#2530), one of <see cref="MonitoredEngineKind.All"/>, or null for a row no connect has stamped.
+    /// Defaulted so test fakes that construct a SQL Server row keep compiling.
     /// </param>
     /// <param name="engineEdition">
-    /// <c>servers.sql_engine_edition</c>. Carried beside the kind because
-    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> takes BOTH axes and asks kind first: a
-    /// PostgreSQL target's edition is 0, which the edition axis correctly reads as "no claim". Passing 0
-    /// here for a server whose edition has not been read is exactly that same silence.
+    /// <c>servers.sql_engine_edition</c>, carried beside the kind because <see cref="CollectorEngineCapability.NotCollectedMessage"/>
+    /// takes both axes. A PostgreSQL target's edition is 0, which the edition axis reads as "no claim".
     /// </param>
     /// <param name="postgresMajorVersion">
-    /// <c>servers.postgres_major_version</c> (V100). Defaulted like the two above so the test fakes that
-    /// construct a SQL Server row keep compiling, and so the two reader call sites stay the only places that
-    /// have to know the column exists.
+    /// <c>servers.postgres_major_version</c> (V100), defaulted like <paramref name="engineKind"/>.
     /// </param>
     /// <param name="registeredAt">
-    /// <c>servers.created_date</c> (#3967), defaulted for the same two reasons. Null for a server the operator
-    /// added that the service has not connected to yet, which is the honest answer: nothing has registered it.
+    /// <c>servers.created_date</c> (#3967), defaulted like <paramref name="engineKind"/>. Null for a server the service has not connected to yet.
     /// </param>
     public DarlingServer(
         int serverId,
@@ -103,12 +92,11 @@ public sealed class DarlingServer : INotifyPropertyChanged
     /// <summary>True for an Azure Database for PostgreSQL flexible server (#12299).</summary>
     public bool IsAzurePostgres => MonitoredEngineKind.IsAzurePostgres(EngineKind);
 
-    /// <summary>What <c>servers.is_aws_rds</c> (V225, #6894) and <c>servers.is_aws_rds_web_or_express</c> (V226, #6893) say this SQL Server target
-    /// is: Amazon RDS, and whether on the Web or Express edition. NULL (never stamped), a store older than V225 and a failed read are all
-    /// <see cref="AwsRdsKind.None"/>, which keeps the old text, and a store at V225 reads Amazon RDS but never the Web or Express edition. Filled by a
-    /// second read after the registry rows are built, like <see cref="SameMachineAs"/>, so the two registry queries stay as they are. The surfaces
-    /// of a collector RDS gates off use it to say the collector does not run there, in the MCP tools' words, instead of a "possible cause" that
-    /// no setup step can act on.</summary>
+    /// <summary>What <c>servers.is_aws_rds</c> (V225, #6894) and <c>servers.is_aws_rds_web_or_express</c> (V226, #6893) say this
+    /// SQL Server target is: Amazon RDS, and whether Web or Express edition. NULL, a store older than V225 and a failed read are all
+    /// <see cref="AwsRdsKind.None"/>, and a store at V225 reads RDS but never Web or Express. Filled by a second read after the
+    /// registry rows are built, like <see cref="SameMachineAs"/>. Surfaces of a collector RDS gates off use it to say the
+    /// collector does not run there.</summary>
     public AwsRdsKind AwsRdsKind { get; set; } = AwsRdsKind.None;
 
     /// <summary>The sidebar's details line (#6351): the version label, then the same-machine flag when there is one. The flag is part of
@@ -137,10 +125,8 @@ public sealed class DarlingServer : INotifyPropertyChanged
     public int EngineEdition { get; }
 
     /// <summary>
-    /// True only when the store SAYS this target is PostgreSQL. Absence is not evidence for either engine,
-    /// so a null or unrecognised token is false and the server keeps the SQL Server surface - the
-    /// pre-#2530 behaviour, which is the only safe default for the servers that have not reconnected since
-    /// the engine-kind rung landed.
+    /// True only when the store says this target is PostgreSQL. Absence is not evidence, so a null or unrecognised token is
+    /// false and the server keeps the SQL Server surface (#2530).
     /// </summary>
     public bool IsPostgres => MonitoredEngineKind.IsPostgres(EngineKind);
 
@@ -148,19 +134,16 @@ public sealed class DarlingServer : INotifyPropertyChanged
     public string PickerLabel => FinOpsServerChoice.Label(this);
 
     /// <summary>
-    /// True only when the store says this target is Amazon Aurora PostgreSQL specifically. Same asymmetry as
-    /// <see cref="IsPostgres"/>. Read for the Overview card's CPU row (#3267): instance CPU comes from
-    /// Performance Insights, which <c>PgCpuUtilizationCollector.AppliesTo</c> gates to Aurora, so this is
-    /// what separates "no reading yet" from "this build collects no instance CPU here at all".
+    /// True only when the store says this target is Amazon Aurora PostgreSQL, with the same asymmetry as <see cref="IsPostgres"/>.
+    /// The Overview card's CPU row (#3267) reads it: instance CPU comes from Performance Insights, which
+    /// <c>PgCpuUtilizationCollector.AppliesTo</c> gates to Aurora.
     /// </summary>
     public bool IsAurora => MonitoredEngineKind.IsAurora(EngineKind);
 
     /// <summary>
-    /// How the engine reads in the per-server header, or null when the store makes no claim - in which case
-    /// the header shows NO engine label rather than "SQL Server", because the tabs such a server gets are a
-    /// default rather than a finding. An unrecognised token renders as the raw token: the describer's
-    /// "an unrecognised engine" is worded to sit mid-sentence in the capability messages and reads wrong as
-    /// a label, and the literal string is what an operator would grep their store for.
+    /// How the engine reads in the per-server header, or null when the store makes no claim, so the header shows no engine
+    /// label. An unrecognised token renders raw: the describer's wording only fits mid-sentence, and the literal string is
+    /// what an operator would grep their store for.
     /// </summary>
     public string? EngineDescription =>
         !MonitoredEngineKind.IsKnown(EngineKind)
@@ -174,27 +157,18 @@ public sealed class DarlingServer : INotifyPropertyChanged
     public int? PostgresMajorVersion { get; }
 
     /// <summary>
-    /// "SQL Server 2022" / "PostgreSQL 18"-style label for the server list; empty when no version is known.
-    ///
-    /// <para>Engine-aware (#3145): it asks <see cref="EngineKind"/> which version vocabulary this row's
-    /// numbers belong to. Before that it fed <see cref="SqlMajorVersion"/> through a SQL-Server-only table,
-    /// and a PostgreSQL target — whose <c>sql_major_version</c> is <c>0</c> — rendered "SQL Server v0" in the
-    /// fleet sidebar while this very object's <see cref="IsPostgres"/> and <see cref="EngineDescription"/>
-    /// already knew better.</para>
-    ///
-    /// <para>It also asks <see cref="EngineEdition"/>: an Azure SQL Database reports major <c>12</c>, which the
-    /// year table would label "SQL Server 2014", so the two Azure editions (5 and 8) read as "Azure SQL
-    /// Database" and "Azure SQL Managed Instance" instead. Every other edition keeps the year.</para>
+    /// "SQL Server 2022" / "PostgreSQL 18"-style label for the server list, empty when no version is known (#3145).
+    /// <para>Asks <see cref="EngineKind"/> for the version vocabulary (a PostgreSQL target's <c>sql_major_version</c> is <c>0</c>)
+    /// and <see cref="EngineEdition"/>: Azure SQL Database reports major <c>12</c>, which the year table would call
+    /// "SQL Server 2014", so editions 5 and 8 read as "Azure SQL Database" and "Azure SQL Managed Instance".</para>
     /// </summary>
     public string VersionLabel =>
         MonitoredEngineVersion.DescribeEngineVersion(EngineKind, SqlMajorVersion, PostgresMajorVersion, EngineEdition);
 
     /// <summary>
-    /// <c>servers.created_date</c>: the service's first successful connect to this server, or null when it has
-    /// not connected yet (#3967). The newest-collection reads behind the dot and the Overview card have no
-    /// window, but the collection log's retention bounds what they can see, and this is what tells a server
-    /// whose whole history retention has dropped (Offline) from one that has never collected (awaiting). See
-    /// <see cref="ServerSummaryItem.ClassifyFreshness(DateTime?, DateTime?, DateTime)"/>.
+    /// <c>servers.created_date</c>: the service's first successful connect, or null when it has not connected yet (#3967).
+    /// Tells a server whose history retention has dropped (Offline) from one that has never collected (awaiting).
+    /// See <see cref="ServerSummaryItem.ClassifyFreshness(DateTime?, DateTime?, DateTime)"/>.
     /// </summary>
     public DateTime? RegisteredAt { get; }
 
@@ -271,10 +245,8 @@ public sealed class DarlingServer : INotifyPropertyChanged
     private bool _awaitingFirstCollection;
 
     /// <summary>
-    /// True when no collection has EVER landed for this server: the service hasn't reached it yet — a
-    /// registered-but-queued server during bootstrap, not a dead one. The row had no such flag until #2473,
-    /// which is precisely why its dot went grey "Unknown" while the Overview card one panel over said amber
-    /// "Awaiting first collection" about the same server, off the same freshness call.
+    /// True when no collection has ever landed for this server: the service has not reached it yet, not a dead one (#2473).
+    /// Keeps the dot and the Overview card agreeing on "Awaiting first collection".
     /// </summary>
     public bool AwaitingFirstCollection
     {
@@ -301,38 +273,26 @@ public sealed class DarlingServer : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// The sidebar row's status, as a VALUE — the same <see cref="ServerCollectionStatus"/> the Overview card
-    /// renders (#2473). This row used to derive its own copy of the status ladder from the same flags, on a
-    /// different type, on a different surface, and with only four of the five states: the sidebar and the card
-    /// could therefore say different things about one server, and for a never-collected server they did. Both
-    /// now read <see cref="ServerCollectionStatusRules.Classify"/>, which is the collapse #2429 argued for —
-    /// with one discriminant there is no flag combination left for the renderings to disagree about.
+    /// The sidebar row's status as a value, the same <see cref="ServerCollectionStatus"/> the Overview card renders (#2473).
+    /// Both read <see cref="ServerCollectionStatusRules.Classify"/>, so the two cannot disagree about one server (#2429).
     /// </summary>
     public ServerCollectionStatus CardStatus =>
         ServerCollectionStatusRules.Classify(IsOnline, CollectionStale, AwaitingFirstCollection);
 
     /// <summary>
-    /// Sidebar status-dot vocabulary — the SAME words the Overview card's <c>StatusDisplay</c> shows, because
-    /// both render <see cref="CardStatus"/>. They are also the <c>DataTrigger</c> values MainWindow.xaml keys
-    /// the Ellipse fill off, so a state with no trigger falls through to the muted grey default rather than
-    /// failing anything — which is how "Awaiting first collection" was silently grey. The trigger set is
-    /// pinned against the enum in <c>ViewerSidebarDotRendersTheCardStatusTests</c>.
+    /// Sidebar status-dot vocabulary, the same words as the Overview card's <c>StatusDisplay</c>. They are also the
+    /// <c>DataTrigger</c> values MainWindow.xaml keys the Ellipse fill off, and a state with no trigger falls through to the
+    /// muted grey default silently. The trigger set is pinned against the enum in <c>ViewerSidebarDotRendersTheCardStatusTests</c>.
     /// </summary>
     public string DotStatus => CardStatus.Word();
 
     /// <summary>
-    /// What the dot means, for the ToolTip the sidebar Ellipse carries — the answer to #2422 one surface over,
-    /// and the thing that makes an amber dot legible at all. The card's amber covers two states (a stale
-    /// collection and a never-collected server) and the card disambiguates them with a WORD; a dot has no room
-    /// for one, so the tooltip does that job instead. The first line is
-    /// <see cref="ServerCollectionStatusRules.Headline"/>, word-for-word what the Overview card says for the
-    /// same state.
-    ///
-    /// <para>The second line names the axis. In Darling every one of these words is a COLLECTION answer —
-    /// there is no live ping to a monitored server — which is the opposite of Lite, where the identically
-    /// coloured dot reports a connection check. A reader who uses both should not have to infer which. The
-    /// third names the gesture THIS surface supports: <c>ServerList_MouseDoubleClick</c> opens the tab, and a
-    /// single click only selects, so naming one would be naming a no-op.</para>
+    /// What the dot means, for the sidebar Ellipse's ToolTip (#2422). The card's amber covers a stale collection and a
+    /// never-collected server and tells them apart with a word, which a dot has no room for.
+    /// The first line is <see cref="ServerCollectionStatusRules.Headline"/>, word for word what the Overview card says.
+    /// <para>The second line names the axis: in Darling every one of these words is a collection answer (there is no live
+    /// ping to a monitored server), unlike Lite, where the same coloured dot reports a connection check. The third names
+    /// the gesture this surface supports: <c>ServerList_MouseDoubleClick</c> opens the tab and a single click only selects.</para>
     /// </summary>
     public string DotTooltip => !IsEnabled
         ? string.Join(
@@ -370,16 +330,10 @@ public sealed class DarlingServer : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Sets the dot from the same collection-freshness classification the Overview cards use
-    /// (<see cref="ServerSummaryItem.ClassifyFreshness"/>), through the same
-    /// <see cref="ServerCollectionStatusRules.FlagsFor"/> mapping: Fresh → Online, Stale → the amber Warning,
-    /// Offline → red, NeverCollected → the amber "Awaiting first collection" (the service hasn't reached the
-    /// server yet — during a fleet bootstrap that is "queued", not "dead"). Both instants are UTC (the store
-    /// is naive UTC; nowUtc is <see cref="DateTime.UtcNow"/>).
-    ///
-    /// <para>This method used to set two flags out of three by hand and drop the awaiting marker on the floor.
-    /// Nothing about a block of assignments makes a missing one visible, which is why the flags now arrive as
-    /// a single value (#2473).</para>
+    /// Sets the dot from the collection-freshness classification the Overview cards use
+    /// (<see cref="ServerSummaryItem.ClassifyFreshness"/>), through <see cref="ServerCollectionStatusRules.FlagsFor"/>:
+    /// Fresh is Online, Stale the amber Warning, Offline red, NeverCollected the amber "Awaiting first collection"
+    /// (queued during a fleet bootstrap, not dead). Both instants are UTC (#2473).
     /// </summary>
     public void ApplyFreshness(DateTime? lastCollectionUtc, DateTime nowUtc)
     {
@@ -493,59 +447,34 @@ public sealed class DarlingServer : INotifyPropertyChanged
 }
 
 /// <summary>
-/// The viewer's reads of the Darling Postgres store — the server list, plus the surfaces in the
-/// partials (the Overview lanes' total-wait + memory trends and per-lane baselines in
-/// <c>ViewerDataService.OverviewLanes.cs</c>, the per-tab reads in <c>.Cpu.cs</c>, <c>.Waits.cs</c>,
-/// <c>.BlockingTrends.cs</c>, <c>.FileIo.cs</c>, <c>.TempDb.cs</c>, <c>.Config.cs</c>, and
-/// <c>.RunningJobs.cs</c>, the Daily Summary + Collection Health reads in <c>.DailySummary.cs</c> /
-/// <c>.CollectionHealth.cs</c>, and the wave-2/3 reads in <c>.QueryStats.cs</c>, <c>.Blocking.cs</c>,
-/// <c>.Findings.cs</c>, <c>.AlertHistory.cs</c>, and <c>.MuteRules.cs</c>).
-/// Connections come from a pooled <see cref="NpgsqlDataSource"/>, so the window can run its
-/// per-tab queries concurrently. The SQL lives in public constants so tests can pin the
-/// load-bearing clauses without a live Postgres.
-/// All timestamps in the store are naive UTC (`timestamp without time zone`), so DateTime
-/// parameters are sent with DateTimeKind.Unspecified — since Npgsql 6.0 a Kind=Utc DateTime
-/// maps strictly to timestamptz and throws against naive columns.
+/// The viewer's reads of the Darling Postgres store: the server list here, and the per-tab reads in the
+/// <c>ViewerDataService.*.cs</c> partials. Connections come from a pooled <see cref="NpgsqlDataSource"/>, so the window
+/// can run its per-tab queries concurrently. The SQL lives in public constants so tests can pin the load-bearing
+/// clauses without a live Postgres.
+/// All timestamps in the store are naive UTC (`timestamp without time zone`), so DateTime parameters are sent with
+/// DateTimeKind.Unspecified: since Npgsql 6.0 a Kind=Utc DateTime maps strictly to timestamptz and throws against naive columns.
 /// </summary>
 public sealed partial class ViewerDataService : IAsyncDisposable
 {
     /// <summary>
-    /// The observed server registry. <c>engine_kind</c> (#2530) and <c>sql_engine_edition</c> ride along
-    /// because the per-server tab set and every PostgreSQL panel's own explanation are derived from them -
-    /// see <see cref="ViewerPostgresTabs"/>. Both are read here AND in
-    /// <c>ViewerDataService.MonitoredServers.cs</c>'s <c>ManagedServersSql</c>: that one is what the sidebar
-    /// actually uses on a seeded store, so a discriminator added to only this query would have left every
-    /// real deployment on the SQL Server tab set.
-    ///
-    /// <para><c>postgres_major_version</c> (V100) rides along for the same reason and with the same
-    /// both-queries requirement (#3145): it is the PostgreSQL vocabulary's own major, and without it the
-    /// sidebar's version label has nothing but <c>sql_major_version</c> — which is <c>0</c> on every
-    /// PostgreSQL target — to describe the row with.</para>
-    ///
-    /// <para><c>created_date</c> (#3967) rides along with the same both-queries requirement: it is the server's
-    /// first successful connect, and <see cref="DarlingServer.RegisteredAt"/> is what lets the sidebar dot and
-    /// the Overview card read a server whose history retention has dropped as Offline rather than awaiting its
-    /// first collection.</para>
+    /// The observed server registry. <c>engine_kind</c> (#2530), <c>sql_engine_edition</c>, <c>postgres_major_version</c>
+    /// (V100, #3145) and <c>created_date</c> (#3967, <see cref="DarlingServer.RegisteredAt"/>) ride along because the per-server
+    /// tab set, every PostgreSQL panel's explanation, the version label and the freshness dot derive from them, see
+    /// <see cref="ViewerPostgresTabs"/>. Each is read here AND in <c>ViewerDataService.MonitoredServers.cs</c>'s
+    /// <c>ManagedServersSql</c>, which the sidebar uses on a seeded store, so a column added to only this query would leave
+    /// real deployments on the SQL Server tab set.
     /// </summary>
     public const string ServersSql =
         "SELECT server_id, server_name, display_name, is_enabled, sql_major_version, COALESCE(monthly_cost_usd, 0), engine_kind, COALESCE(sql_engine_edition, 0), postgres_major_version, created_date FROM servers ORDER BY display_name";
 
     /// <summary>
-    /// The authoritative read-only probe (V8 security hardening): does the connected role hold UPDATE on
-    /// <c>config_alert_log</c> — the alert-dismiss write itself? True → the admin role (or an owner) — the
-    /// mute / alert-dismiss / analysis-mute writes are available. False → the read-only viewer role — those
-    /// surfaces degrade. This is the source of truth over <c>connectAs</c> (which only picks a credential and
-    /// doesn't apply in BYO mode), because it reflects the connection's ACTUAL privileges. The bare table name
-    /// resolves through search_path to <c>config.config_alert_log</c>.
-    ///
-    /// <para>It probed <c>config_mute_rules</c> INSERT until #3450 granted the viewer ROLE exactly that
-    /// privilege (the web dashboard's dedicated mute-rule endpoints run as viewer), which would have flipped
-    /// every <c>connectAs = "viewer"</c> Viewer to "writable" while its alert-dismiss writes still 42501'd —
-    /// buttons offered, writes refused. <c>config_alert_log</c> UPDATE is one of the writes this probe actually
-    /// gates and stays with admin/owner at TABLE level. The viewer role now holds a COLUMN-level
-    /// <c>UPDATE (dismissed)</c> (the web dismiss route), which <c>has_table_privilege(..., 'UPDATE')</c> does not
-    /// see, so the probe still reads false for a viewer seat and keeps discriminating the two roles it exists to tell apart — and the locked-down Viewer's read-only UX,
-    /// mute-rule buttons included, is unchanged by the web grant.</para>
+    /// The authoritative read-only probe (V8): does the connected role hold UPDATE on <c>config_alert_log</c>? True is the
+    /// admin role (or an owner), whose mute / alert-dismiss / analysis-mute writes work. False is the read-only viewer
+    /// role, whose surfaces degrade. It outranks <c>connectAs</c>, which only picks a credential and does not apply in BYO
+    /// mode. The bare table name resolves through search_path to <c>config.config_alert_log</c>.
+    /// <para>The probe targets <c>config_alert_log</c> because #3450 grants the viewer role INSERT on <c>config_mute_rules</c>,
+    /// which would read "writable" while alert-dismiss writes still fail 42501. The viewer holds only a column-level
+    /// <c>UPDATE (dismissed)</c> there, which <c>has_table_privilege(..., 'UPDATE')</c> does not see.</para>
     /// </summary>
     public const string ReadOnlyProbeSql = "SELECT has_table_privilege('config_alert_log', 'UPDATE')";
 
@@ -555,11 +484,9 @@ public sealed partial class ViewerDataService : IAsyncDisposable
     /// <see cref="ViewerPasswordKey.StoreIdentityOf"/>.</summary>
     public string StoreConnectionIdentity { get; }
 
-    /// <summary>Review D4R M3: <see cref="GetStoreSchemaVersionAsync"/>'s result, cached per instance (this
-    /// instance is per store connection) once the Queries grid's #3953 table-read gate has probed it, so a
-    /// long-window grid refresh pays the 121-column catalog probe once per session rather than on every load.
-    /// A store upgraded mid-session keeps reading raw until the viewer reconnects — errs toward raw, never
-    /// toward a stale "table" claim, same as every other input to this gate.</summary>
+    /// <summary><see cref="GetStoreSchemaVersionAsync"/>'s result, cached per instance (one store connection) once the Queries
+    /// grid's table-read gate (#3953) has probed it. A store upgraded mid-session keeps reading raw until the viewer
+    /// reconnects, which errs toward raw, never toward a stale "table" claim.</summary>
     private int? _cachedStoreSchemaVersion;
 
     /// <summary>The fleet's server clocks for the alert-history reads (#4766), held between polls: see
@@ -568,12 +495,9 @@ public sealed partial class ViewerDataService : IAsyncDisposable
 
     /// <param name="connectionString">The Postgres connection string (managed-derived or BYO from darling.json).</param>
     /// <param name="connectionTimeoutSeconds">
-    /// The viewer's "Connection timeout" preference (<see cref="ViewerAppSettings.ConnectionTimeoutSeconds"/>,
-    /// Lite's "increase for VPN/remote" knob). When supplied it is applied to the pooled store connections as
-    /// Npgsql's connect <c>Timeout</c> — set on the managed-derived string (which carries none) and appended to a
-    /// BYO string only when the operator did not already specify one (their explicit Timeout wins). Null leaves
-    /// the string untouched (Npgsql's 15s default). This restores the setting the Settings window has always
-    /// saved but nothing consumed.
+    /// The viewer's "Connection timeout" preference (<see cref="ViewerAppSettings.ConnectionTimeoutSeconds"/>). When supplied it
+    /// is applied as Npgsql's connect <c>Timeout</c>: set on the managed-derived string and appended to a BYO string only when
+    /// the operator did not already specify one. Null leaves the string untouched (Npgsql's 15s default).
     /// </param>
     public ViewerDataService(string connectionString, int? connectionTimeoutSeconds = null)
     {
@@ -606,18 +530,12 @@ public sealed partial class ViewerDataService : IAsyncDisposable
         DarlingStoreConnection.WithApplicationName(effectiveConnectionString, ViewerSettings.BuiltApplicationName);
 
     /// <summary>
-    /// Builds the data service, or says why the store connection string cannot be used. The constructor
-    /// throws when Npgsql cannot use the string, and the caller (<c>MainWindow.OnLoaded</c>, an <c>async void</c>
-    /// handler) let that escape into the dispatcher's unhandled-exception log, which writes the exception's message
-    /// and its inner exception. Npgsql's text for that can quote part of the string (a password with an unquoted ';'
-    /// makes the text after it the "keyword", and a password tail that becomes a Host value with a ':' in it makes
-    /// the text after the ':' a bad port), so the string is proved first, with Npgsql's own construction step (the
-    /// guard builds and disposes a data source, and opens nothing), and <paramref name="unusable"/> is
-    /// <see cref="DarlingStoreConnection.DescribeParseFailure"/>'s text, which the caller shows and logs. A string
-    /// the guard rejects never reaches the constructor, so <see cref="ViewerStorePool.Publish"/> (the constructor's
-    /// first step) does not run for it and the pool state does not change. The constructor adds a connect timeout, an
-    /// application name and a session time zone before it creates the data source, and none of those takes part in
-    /// Npgsql's construction checks.
+    /// Builds the data service, or says why the store connection string cannot be used. Npgsql's text for a bad string can
+    /// quote part of it (a password with an unquoted semicolon makes the text after it the "keyword"), and the unhandled-exception
+    /// log would write that text. So the string is proved first with Npgsql's own construction step (builds and disposes a
+    /// data source, opens nothing), and <paramref name="unusable"/> is <see cref="DarlingStoreConnection.DescribeParseFailure"/>'s
+    /// text. A rejected string never reaches the constructor, so <see cref="ViewerStorePool.Publish"/> does not run and the
+    /// pool is unchanged. The constructor's connect timeout, application name and time zone take no part in those checks.
     /// </summary>
     internal static bool TryCreate(
         string connectionString,
@@ -638,39 +556,23 @@ public sealed partial class ViewerDataService : IAsyncDisposable
     }
 
     /// <summary>
-    /// Whether this viewer's store is reached over loopback — the best available proxy for "the Darling service
-    /// runs on THIS machine" (#2279).
-    ///
-    /// <para><b>Why it is a proxy for that at all.</b> A DPAPI blob is <c>LocalMachine</c>-scoped, so a
-    /// credential this viewer encrypts is decryptable only on this machine, and the service is the thing that
-    /// has to decrypt it. The managed deploy builds its store connection on literal <c>127.0.0.1</c>
-    /// (<c>ViewerSettings</c>, matching the service's own <c>DarlingManagedPostgres.BuildConnectionString</c>),
-    /// and the service runs where its managed store runs. So a loopback store means viewer and service share a
-    /// machine and a saved credential will work — which is the single-box deploy the DPAPI design targets, and
-    /// where a warning would be pure noise.</para>
-    ///
-    /// <para><b>What it deliberately does not claim.</b> A non-loopback store does NOT prove the viewer is
-    /// remote — a bring-your-own store on another host with the service local is a real configuration, and it
-    /// reads as false here. That is why #2279 warns rather than refuses: this signal is good enough to decide
-    /// whether to SAY something, and not good enough to decide whether to BLOCK. Getting that backwards would
-    /// refuse a legitimate first-run Add on the service host.</para>
+    /// Whether this viewer's store is reached over loopback, the best available proxy for "the Darling service runs on this
+    /// machine" (#2279). A DPAPI blob is <c>LocalMachine</c>-scoped, so a credential this viewer encrypts only decrypts
+    /// here, and the service has to decrypt it. The managed deploy builds its store connection on literal <c>127.0.0.1</c>
+    /// (<c>ViewerSettings</c>, matching <c>DarlingManagedPostgres.BuildConnectionString</c>), so a loopback store means
+    /// viewer and service share a machine.
+    /// <para>A non-loopback store does not prove the viewer is remote (a bring-your-own store on another host with the service
+    /// local is real), so #2279 warns rather than refuses: the signal decides whether to say something, not whether to block.</para>
     /// </summary>
     public bool StoreIsOnThisMachine { get; }
 
     /// <summary>
     /// True when a store connection string names a loopback host, or names none at all (#2279).
-    ///
-    /// <para>Static and pure so the rule is testable without a store — it is the whole basis of the warning, and
-    /// a viewer cannot be stood up in a unit test. Uses the base <see cref="DbConnectionStringBuilder"/> rather
-    /// than Npgsql's, for the reason documented on <see cref="ApplyConnectionTimeout"/>: the Npgsql builder
-    /// answers <c>ContainsKey</c> for every KNOWN key rather than only the present ones, so it cannot tell an
-    /// omitted host from a specified one.</para>
-    ///
-    /// <para>An omitted host counts as loopback because that is what it MEANS — Npgsql defaults to localhost, so
-    /// a string with no <c>Host</c> is a local store and must not warn. <c>::1</c> and <c>localhost</c> are
-    /// included alongside <c>127.0.0.1</c> even though the managed path always writes the literal IPv4 form,
-    /// because a hand-written BYO string pointing at the local box is still local and warning about it would be
-    /// wrong.</para>
+    /// <para>Uses the base <see cref="DbConnectionStringBuilder"/>, not Npgsql's, for the reason on
+    /// <see cref="ApplyConnectionTimeout"/>: the Npgsql builder answers <c>ContainsKey</c> for every known key, so it cannot
+    /// tell an omitted host from a specified one.</para>
+    /// <para>An omitted host counts as loopback because Npgsql defaults to localhost. <c>::1</c> and <c>localhost</c> count
+    /// too, because a hand-written BYO string pointing at the local box is local.</para>
     /// </summary>
     internal static bool StoreHostIsLoopback(string? connectionString)
     {
@@ -711,18 +613,13 @@ public sealed partial class ViewerDataService : IAsyncDisposable
     }
 
     /// <summary>
-    /// Applies the viewer's connect-timeout preference to a connection string, but ONLY when the string does not
-    /// already specify a <c>Timeout</c> — so an operator's explicit Timeout in a BYO <c>postgres.connectionString</c>
-    /// always wins, while the managed-derived string (which never sets one) and a BYO string that omits it both
-    /// pick up the preference. <paramref name="timeoutSeconds"/> is Npgsql's connect timeout in seconds (the
-    /// caller clamps it to 5–60). Pure + string-only, so it is unit-tested without a live Postgres. Detection
-    /// uses the base <see cref="DbConnectionStringBuilder"/>, whose <c>ContainsKey</c> reflects exactly the keys
-    /// present in the string (NpgsqlConnectionStringBuilder overrides ContainsKey to answer for every KNOWN
-    /// keyword, which can't tell "set" from "settable"). When the keyword is absent, the preference is APPENDED
-    /// to the caller's own string rather than emitted through a builder round trip — round-1 review on #4285's
-    /// PR measured the base builder's round trip changing 17 of 24 test strings, because its writer erases a
-    /// keyword the caller set to an explicit empty value the same way <see cref="DarlingStoreConnection"/>'s
-    /// remarks describe for <c>PinSessionTimeZoneUtc</c>; appending leaves every other keyword untouched.
+    /// Applies the viewer's connect-timeout preference to a connection string only when it does not already specify a
+    /// <c>Timeout</c>, so an operator's explicit Timeout in a BYO <c>postgres.connectionString</c> wins.
+    /// <paramref name="timeoutSeconds"/> is Npgsql's connect timeout in seconds (the caller clamps it to 5-60).
+    /// Detection uses the base <see cref="DbConnectionStringBuilder"/>, whose <c>ContainsKey</c> reflects only the keys present
+    /// (NpgsqlConnectionStringBuilder answers for every known keyword). The preference is appended to the caller's string
+    /// instead of round-tripped through a builder, because the base builder's writer erases a keyword set to an explicit empty
+    /// value, as the <see cref="DarlingStoreConnection"/> remarks describe for <c>PinSessionTimeZoneUtc</c> (#4285).
     /// </summary>
     internal static string ApplyConnectionTimeout(string connectionString, int timeoutSeconds)
     {
@@ -736,19 +633,16 @@ public sealed partial class ViewerDataService : IAsyncDisposable
     }
 
     /// <summary>
-    /// True when the connected role cannot write the operator-config tables (the read-only
-    /// <c>viewer</c> role, or any connection lacking config INSERT). Set by
-    /// <see cref="DetectReadOnlyAsync"/>; the write surfaces gate on it. Defaults false (writable) until
-    /// probed, then fails safe to true if the probe cannot run.
+    /// True when the connected role cannot write the operator-config tables (the read-only <c>viewer</c> role, or any
+    /// connection lacking config INSERT). Set by <see cref="DetectReadOnlyAsync"/>. False (writable) until probed, then true
+    /// if the probe cannot run.
     /// </summary>
     public bool IsReadOnly { get; private set; }
 
     /// <summary>
-    /// Runs the <see cref="ReadOnlyProbeSql"/> capability probe and records <see cref="IsReadOnly"/>.
-    /// Called once after the service connects, before the write affordances are shown. A probe that
-    /// throws (table missing on a mis-provisioned store, permission quirk, transient error) fails safe
-    /// to read-only, so the UI hides writes rather than dead-clicking into a permission error; the
-    /// reactive 42501 catch in the write paths is the backstop if the probe and reality ever disagree.
+    /// Runs the <see cref="ReadOnlyProbeSql"/> capability probe and records <see cref="IsReadOnly"/>, once after connect and
+    /// before the write affordances show. A probe that throws fails safe to read-only so the UI hides writes rather than
+    /// dead-clicking into a permission error. The reactive 42501 catch in the write paths is the backstop.
     /// </summary>
     public async Task<bool> DetectReadOnlyAsync(CancellationToken cancellationToken = default)
     {
@@ -778,12 +672,11 @@ public sealed partial class ViewerDataService : IAsyncDisposable
     }
 
     /// <summary>
-    /// Opens one real connection to prove the store is reachable, so the shell can tell an UNREACHABLE store
-    /// (the service down, or a wrong host/port/database in darling.json's postgres section) apart from a legit
-    /// read-only seat — the two the old connect path collapsed into a false "read-only" verdict (finding B3).
-    /// A connection-level failure is rethrown as <see cref="ViewerStoreUnreachableException"/>; a server that
-    /// RESPONDS (even to refuse authentication) is "reachable" and any such error propagates for the caller's
-    /// generic handling. The <see cref="NpgsqlDataSource"/> is lazy, so this is the first live connect.
+    /// Opens one real connection to prove the store is reachable, so the shell can tell an unreachable store (the service
+    /// down, or a wrong host/port/database in darling.json's postgres section) from a read-only seat (finding B3).
+    /// A connection-level failure is rethrown as <see cref="ViewerStoreUnreachableException"/>. A server that responds, even
+    /// to refuse authentication, is reachable and the error propagates. The <see cref="NpgsqlDataSource"/> is lazy, so this
+    /// is the first live connect.
     /// </summary>
     public async Task EnsureStoreReachableAsync(CancellationToken cancellationToken = default)
     {
@@ -798,11 +691,9 @@ public sealed partial class ViewerDataService : IAsyncDisposable
     }
 
     /// <summary>
-    /// True when <paramref name="ex"/> is a failure to TALK to Postgres (socket refused, host not found,
-    /// connect timeout) rather than a server error RESPONSE. Npgsql surfaces a server response as a
-    /// <see cref="PostgresException"/> (it carries a SQLSTATE); any other <see cref="NpgsqlException"/> — or a
-    /// bare socket / timeout — means the server was never reached. Drives the unreachable-vs-read-only split
-    /// (finding B3), so a down store shows "is the service running?" not a false read-only verdict.
+    /// True when <paramref name="ex"/> is a failure to talk to Postgres (socket refused, host not found, connect timeout)
+    /// rather than a server error response. A response is a <see cref="PostgresException"/> (it carries a SQLSTATE), so any
+    /// other <see cref="NpgsqlException"/>, bare socket error or timeout means the server was never reached (finding B3).
     /// </summary>
     internal static bool IsConnectionFailure(Exception ex) =>
         (ex is NpgsqlException and not PostgresException)
@@ -810,37 +701,19 @@ public sealed partial class ViewerDataService : IAsyncDisposable
         || ex is TimeoutException;
 
     /// <summary>
-    /// Probes the store's effective schema version through <c>information_schema</c> (plus <c>pg_indexes</c>
-    /// for the one index sentinel) — the version the viewer gates on at connect (finding B1). The authoritative
-    /// <c>darling_schema_version</c> table is owner-only (a viewer/admin role can't read it, and even
-    /// <c>MAX(version)</c> can itself throw 42501), so rather than read the version number this checks whether
-    /// the store carries the schema OBJECTS the recent migrations added — objects any role can see. Newest
-    /// first: V27's <c>deadlocks.database_name</c> column (the Azure per-database watermark key, #1535),
-    /// V26's <c>config_notification.generic_url</c> column (the generic webhook channel, #1506), V25's
-    /// <c>agent_status</c> table, V24's <c>job_history</c> table, V22's <c>idx_index_object_stats_latest</c> index (the FinOps Index Analysis
-    /// supporting index — indexes are not listed in <c>information_schema</c>, so this one reads the
-    /// world-readable <c>pg_indexes</c> catalog), V21's <c>default_trace_events</c> table (the shared Default
-    /// Trace collector), V20's <c>notify_connection_changes</c> column (config_alert_settings), V19's
-    /// <c>analysis_state</c> table, V18's <c>alert_delivery_mode_override</c> column (the very column whose
-    /// absence throws the raw 42703 the finding reproduces on Add/Edit Server), and V17's
-    /// <c>config_monitored_servers</c> table (the config control plane). <see cref="MapProbedSchemaVersion"/>
-    /// reduces the flags to the highest satisfied version. Each sentinel appears only in a store at its
-    /// migration or later: a fresh store gets them all at once (it runs straight through to the latest
-    /// version), an upgraded store gets each exactly at its migration.
-    ///
-    /// <para>The seventh sentinel (V23) is different in kind: V23 makes <c>collection_log</c> a TimescaleDB
-    /// hypertable, and its only schema effect is engine-dependent. So this checks <c>collection_log</c> IS a
-    /// hypertable OR the store has no <c>timescaledb</c> extension — because on plain PostgreSQL V23 is a no-op
-    /// (the guarded migration skips the conversion), so a plain-PG store at V23 is object-identical to V22 and
-    /// must not be gated. <b>Crucially it is written PLAIN-POSTGRESQL-SAFE:</b> it reads the core <c>pg_inherits</c>
-    /// catalog for collection_log's chunk children (TimescaleDB 2.x links chunks to the hypertable root via
-    /// inheritance — note a freshly-converted, still-empty hypertable has no chunks yet, a negligible window since
-    /// collection_log gets a row every collection cycle) rather than <c>timescaledb_information.hypertables</c> — that view does not exist without the
-    /// extension, and referencing it here would make the WHOLE probe throw on plain PG (returning null → the
-    /// gate fails open → EVERY plain-PG store, even genuinely-behind ones, loses connect-time gating). This
-    /// composite is only meaningful once V22's index is present (its <c>NOT EXISTS timescaledb</c> arm is true
-    /// for ALL plain-PG stores regardless of version), so <see cref="MapProbedSchemaVersion"/> gates it behind
-    /// the V22 sentinel rather than treating it as a standalone newest-first arm.
+    /// Probes the store's effective schema version through <c>information_schema</c> (plus <c>pg_indexes</c> for the one
+    /// index sentinel), the version the viewer gates on at connect (finding B1). The <c>darling_schema_version</c> table is
+    /// owner-only and even <c>MAX(version)</c> can throw 42501, so this checks whether the store carries the schema objects
+    /// the recent migrations added, which any role can see. A sentinel appears only in a store at its migration or later.
+    /// <see cref="MapProbedSchemaVersion"/> reduces the flags to the highest satisfied version. Indexes are not in
+    /// <c>information_schema</c>, so the V22 index sentinel reads the world-readable <c>pg_indexes</c>.
+    /// <para>The V23 sentinel differs: V23 makes <c>collection_log</c> a TimescaleDB hypertable, an engine-dependent effect.
+    /// It checks <c>collection_log</c> IS a hypertable OR the store has no <c>timescaledb</c> extension, because on plain
+    /// PostgreSQL V23 is a no-op and must not gate. It reads the core <c>pg_inherits</c> catalog for chunk children rather than
+    /// <c>timescaledb_information.hypertables</c>, which does not exist without the extension and would make the whole probe
+    /// throw on plain PG (null, so the gate fails open). A freshly converted, still-empty hypertable has no chunks yet, a
+    /// negligible window since collection_log gets a row every cycle. Its <c>NOT EXISTS timescaledb</c> arm is true for all
+    /// plain-PG stores, so <see cref="MapProbedSchemaVersion"/> gates it behind the V22 sentinel.</para>
     /// </summary>
     public const string StoreSchemaProbeSql = @"
 SELECT
@@ -1861,11 +1734,10 @@ SELECT
     public static int RequiredStoreSchemaVersion => StorageVersion.SchemaVersion;
 
     /// <summary>
-    /// Reads the store's effective schema version via <see cref="StoreSchemaProbeSql"/>. Returns null when it
-    /// can't be determined (any non-cancellation error — an unreachable store, an <c>information_schema</c>
-    /// quirk) so the connect-time gate FAILS OPEN: a possibly-healthy store is never blocked by a probe
-    /// hiccup. A truly-down store is caught first by <see cref="EnsureStoreReachableAsync"/> (finding B3), and
-    /// the executor 42703/42P01 translation (finding B2) is the write-path backstop.
+    /// Reads the store's effective schema version via <see cref="StoreSchemaProbeSql"/>. Returns null when it cannot be
+    /// determined (any non-cancellation error), so the connect-time gate fails open and a probe hiccup never blocks a healthy
+    /// store. A down store is caught first by <see cref="EnsureStoreReachableAsync"/> (finding B3), and the executor
+    /// 42703/42P01 translation (finding B2) is the write-path backstop.
     /// </summary>
     public async Task<int?> GetStoreSchemaVersionAsync(CancellationToken cancellationToken = default) => (await ReadStoreSchemaVersionAsync(cancellationToken)).Version;
 
@@ -1900,26 +1772,26 @@ SELECT
     }
 
     /// <summary>
-    /// #12180: a store version and whether it is the sentinel probe's ceiling. The probe cannot see past <see cref="PgStoreVersionsFunction.Version"/>, so its answer at
-    /// that ceiling means "V385 or later". Feature gates read <see cref="Version"/> as it is (V385 is true for every V385-or-earlier rung), and only the connect
-    /// gate reads <see cref="FromProbeCeiling"/>, through <see cref="StoreIsBehind"/>.
+    /// #12180: a store version and whether it is the sentinel probe's ceiling. The probe cannot see past
+    /// <see cref="PgStoreVersionsFunction.Version"/>, so its answer at that ceiling means "that version or later". Feature gates
+    /// read <see cref="Version"/> as it is, and only the connect gate reads <see cref="FromProbeCeiling"/>, through <see cref="StoreIsBehind"/>.
     /// </summary>
     internal readonly record struct StoreVersionRead(int? Version, bool FromProbeCeiling);
 
     internal static StoreVersionRead ProbeAnswer(int probed) => new(probed, probed >= PgStoreVersionsFunction.Version);
 
     /// <summary>
-    /// #12180: the connect gate's refusal rule. A store is behind when its version is below the one this build requires, except that the probe's ceiling answer is
-    /// not a version: a fully upgraded store past a later rung, whose function read timed out or whose login lacks EXECUTE, reads V385 from the probe and must not be
-    /// refused. A function read that answers V385 against a build that needs V386 is a store that really lacks V386, and an answer below the ceiling is behind.
+    /// #12180: the connect gate's refusal rule. A store is behind when its version is below the one this build requires, except
+    /// that the probe's ceiling answer is not a version: a fully upgraded store whose function read timed out or whose login
+    /// lacks EXECUTE reads the ceiling from the probe and must not be refused.
     /// </summary>
     internal static bool StoreIsBehind(StoreVersionRead read, int required) =>
         read.Version is int version && version < required && !read.FromProbeCeiling;
 
     /// <summary>
-    /// #12180: the rung ids the store has applied, read through <c>collect.darling_store_versions()</c>. Null when the function is missing (a store from before V385,
-    /// SQLSTATE 42883) or this login may not execute it (42501), or on any other failure short of a cancel, so the caller falls back to the sentinel probe. A failed read
-    /// is never an empty set, which would read as a store with nothing applied.
+    /// #12180: the rung ids the store has applied, read through <c>collect.darling_store_versions()</c>. Null when the function is
+    /// missing (42883), this login may not execute it (42501), or on any other failure short of a cancel, so the caller falls back
+    /// to the sentinel probe. A failed read is never an empty set, which would read as a store with nothing applied.
     /// </summary>
     internal async Task<IReadOnlyCollection<int>?> TryReadStoreRungsAsync(CancellationToken cancellationToken)
     {
@@ -1943,18 +1815,13 @@ SELECT
     }
 
     /// <summary>
-    /// Maps the <see cref="StoreSchemaProbeSql"/> sentinels to the store's effective version, newest present
-    /// wins. V23 is folded INTO the V22 arm rather than being a standalone newest-first arm: once the V22 index
-    /// is present, <paramref name="hasCollectionLogHypertableOrPlainPg"/> (collection_log is a hypertable, OR
-    /// the store is plain PostgreSQL where V23 is an object-invisible no-op) → 23, else → 22. It cannot be a
-    /// top arm because its plain-PG side is true for EVERY plain-PG store regardless of version, so it must be
-    /// gated behind V22's engine-agnostic index. Below V22: <paramref name="hasDefaultTraceEvents"/> (V21) → 21,
-    /// else <paramref name="hasAlertTuningKnobs"/> (V20) → 20, else <paramref name="hasAnalysisState"/> (V19) →
-    /// 19, else <paramref name="hasAlertDeliveryOverride"/> (V18) → 18, else
-    /// <paramref name="hasConfigControlPlane"/> (V17) → 17, else 16 — the "older than the V17 config control
-    /// plane" floor (the exact pre-17 version isn't probed, but it is below what the viewer needs). Pure, so it
-    /// is unit-tested without a live store; any schema bump past the newest arm trips the pinning test that keeps
-    /// this in step with <see cref="StorageVersion.SchemaVersion"/>.
+    /// Maps the <see cref="StoreSchemaProbeSql"/> sentinels to the store's effective version, newest present wins.
+    /// V23 is folded into the V22 arm, not a standalone newest-first arm: its plain-PostgreSQL side is true for every plain-PG
+    /// store regardless of version, so it is gated behind V22's engine-agnostic index. Once the V22 index is present,
+    /// <paramref name="hasCollectionLogHypertableOrPlainPg"/> gives 23, else 22. Below V22 each sentinel gives its own version,
+    /// down to a floor of 16, "older than the V17 config control plane" (the exact pre-17 version is not probed).
+    /// Pure, so it is unit-tested without a live store. A schema bump past the newest arm trips the pinning test that keeps this
+    /// in step with <see cref="StorageVersion.SchemaVersion"/>.
     /// </summary>
     internal static int MapProbedSchemaVersion(bool hasConfigControlPlane, bool hasAlertDeliveryOverride, bool hasAnalysisState, bool hasAlertTuningKnobs, bool hasDefaultTraceEvents, bool hasIndexObjectStatsLatestIndex, bool hasCollectionLogHypertableOrPlainPg, bool hasJobHistory, bool hasAgentStatus, bool hasGenericWebhook, bool hasDeadlocksDatabaseName, bool hasQueryStoreReplicaRole, bool hasLongQueryCompletions, bool hasWebDashboardConfig, bool hasCustomViews, bool hasServerTags, bool hasConnectionRefireKnobs = false, bool hasAgCollectors = false, bool hasAgAlertKnobs = false, bool hasAgLatencyColumns = false, bool hasAgDisconnectRefire = false, bool hasPayloadDimensions = false, bool hasDimFloorIndexes = false, bool hasBlockingWaitThreshold = false, bool hasQueryStoreIntervalIdentity = false, bool hasPagerDutyWebhook = false, bool hasPagerDutyProxy = false, bool hasCollectorState = false, bool hasPlanCorrection = false, bool hasPvsStats = false, bool hasPvsPressureKnobs = false, bool hasDatabaseStateAlert = false, bool hasServerTagColour = false, bool hasQueryStatsHostObject = false, bool hasFindingDrillDown = false, bool hasStoreMetrics = false, bool hasPlanDimGzip = false, bool hasSelfAlertKnobs = false, bool hasJobMetricsColumns = false, bool hasJobCadenceKnob = false, bool hasBackfillSwitch = false, bool hasCollectorMemoryKnobs = false, bool hasDatabaseStateEdgeMemory = false, bool hasIncidentOccurrences = false, bool hasPlanXmlCompressionKnob = false, bool hasMonitoredServerEngine = false, bool hasPgBlockingEdges = false, bool hasQueryStorePlanMap = false, bool hasPgStatementText = false, bool hasQueryStoreText = false, bool hasPlanContentRetentionKnob = false, bool hasQueryStoreHealth = false, bool hasQueryStoreTextHash = false, bool hasComposeTimeoutKnob = false, bool hasFileGrowthAlert = false, bool hasCollectionLogFanoutRollup = false, bool hasTempDbMaxSize = false, bool hasServerEngineKind = false, bool hasPgDatabaseStats = false, bool hasPgIndexUsageStats = false, bool hasPgTableBloatStats = false, bool hasPgSessionStates = false, bool hasPgPlanCaptureReadiness = false, bool hasPgWriteStats = false, bool hasPgExtensionAvailability = false, bool hasPgLockStats = false, bool hasPgColumnStats = false, bool hasPgReplicationStats = false, bool hasPgBufferUsage = false, bool hasPgIndexBloat = false, bool hasPgPerDatabaseAttribution = false, bool hasPgWaitSampling = false, bool hasPgKernelStats = false, bool hasPgPredicateStats = false, bool hasPgPlanCapture = false, bool hasPgMajorVersion = false, bool hasPg18IoBytes = false, bool hasPgServerConfig = false, bool hasPgDeadlocks = false, bool hasPgDeadlockIdentity = false, bool hasCollectorCost = false, bool hasPgCpuUtilization = false, bool hasPlanForceActions = false, bool hasCollectionLogPhaseSplit = false, bool hasCollectionLogDrainForensics = false, bool hasCollectionLogFetchPhaseSums = false, bool hasStoreLogSelfMonitoring = false, bool hasCollectorStallProbes = false, bool hasRemediationCredentialAndActor = false, bool hasPgIndexBloatEstimate = false, bool hasPgCpuCapacityHeadroom = false, bool hasCustomAlertCore = false, bool hasMuteRuleReloadBeacon = false, bool hasBuiltinAlertPersistence = false, bool hasRetentionHoldRatioKnobs = false, bool hasDeadlockRateBandKnobs = false, bool hasOversizedPlanBacklog = false, bool hasPgAlertCountKnobs = false, bool hasFleetSweepState = false, bool hasFleetSweepCadenceKnobs = false, bool hasCollectorScheduleDatabases = false, bool hasSelfDiskWarnGbFloor = false, bool hasDeltaFamilyIntervalColumns = false, bool hasDeltaFamilyIntervalCompletion = false, bool hasPgLogEvents = false, bool hasPgLogEventMetrics = false, bool hasNotificationRoutes = false, bool hasPerfmonCounterType = false, bool hasPgNumbackendsAndSampledMs = false, bool hasTimeHonesty = false, bool hasLrqExclusionKnob = false, bool hasPgDatabaseSizeStatsAndHostMemory = false, bool hasQsCaptureModeRouteKnobToast = false, bool hasPgServerConfigDatabaseRoleOverrides = false, bool hasPostmasterStartTime = false, bool hasCheckpointsTimed = false, bool hasCollectionCaveats = false, bool hasIndexObjectStatsServerTimeIndex = false, bool hasQueryStoreIntervalLatest = false, bool hasRawChunkIntervalRungHistory = false, bool hasQueryStoreIntervalWide = false, bool hasManagedConfVerdicts = false, bool hasComposeTimeoutSixty = false, bool hasReadLatency = false, bool hasHotLivenessTouch = false, bool hasCollectionLogWatermarkAndJobHistoryIndexes = false, bool hasAgGroupId = false, bool hasCaggGroupIndexDrop = false, bool hasIntervalFirstExecIndexes = false, bool hasIntervalWideFirstExecIndex = false, bool hasQueryStoreIntervalEnd = false, bool hasCheckpointLongestSync = false, bool hasMuteRuleServerId = false, bool hasInstallId = false, bool hasInstallIdTableOid = false, bool hasCollectorRunAt = false, bool hasQueryStoreTopDaily = false, bool hasSlowReads = false, bool hasStoreStatementHistory = false, bool hasQueryStatsHourLedger = false, bool hasPasswordKey = false, bool hasPagerDutyAutoResolve = false, bool hasLegacyPinCandidates = false, bool hasPlanRegressionDaily = false, bool hasAwsRole = false, bool hasPgIoStatsHourly = false, bool hasQueryStoreIntervalWidePartitioned = false, bool hasQueryStoreIntervalLatestPartitioned = false, bool hasQueryStoreComposeStamp = false, bool hasServiceVersion = false, bool hasPlanRegressionDailyRowcount = false, bool hasProcedureStatsTotals = false, bool hasRunnableQueueSettings = false, bool hasQueryStoreWatermarks = false, bool hasClientTimeoutSettings = false, bool hasExternalAlerts = false, bool hasNotificationRouteScope = false, bool hasReadLatencyCapacityFields = false, bool hasReadCaller = false, bool hasInvestigations = false, bool hasPlanRegressionPartialDays = false, bool hasCollectionLogHourly = false, bool hasAlertResolutionDelivery = false, bool hasInvestigationAlertFacts = false, bool hasComposeStampFailures = false, bool hasStoreMetricsSizeEstimated = false, bool hasAgentLevel2Store = false, bool hasQueryTagsStore = false, bool hasPhaseCStore = false, bool hasQueryTagSightingsDatabaseKey = false, bool hasQueryStoreForcedPlans = false, bool hasServerActionSwitches = false, bool hasForceChecks = false, bool hasPseudonymKey = false, bool hasBlockingHeadEvidence = false, bool hasExcludedVolumes = false, bool hasForcedPlanVariantsAndGuides = false, bool hasAgPrimaryReplica = false, bool hasHypotheticalIndexLogin = false, bool hasCustomViewFolders = false, bool hasCustomAlertRuleExpiry = false, bool hasInheritableCollectorEnabled = false, bool hasChangeWatches = false, bool hasMuteRuleStartsAt = false, bool hasQueryStoreFetchTopN = false, bool hasAgentRouteTagGuard = false, bool hasClientTimeoutsMultiples = false, bool hasServerMachineIdentity = false, bool hasQueryStoreReplica = false, bool hasKnownPatterns = false, bool hasAgentTableIndexes = false, bool hasClientTimeoutsOnByDefault = false, bool hasQueryStoreHints = false, bool hasServerActionRecompile = false, bool hasQueryStoreSelfKeys = false, bool hasJobHistorySuccessIndex = false, bool hasQueryStoreHashHourly = false, bool hasAgentAlerts = false, bool hasDatabaseProtection = false, bool hasIdentityCapacity = false, bool hasServerAwsRds = false, bool hasServerAwsRdsWebOrExpress = false, bool hasThresholdOverrideTagScope = false, bool hasBlockingBands = false, bool hasRouteSeverities = false, bool hasBlockingSnapshotBands = false, bool hasMuteRecurrence = false, bool hasDailyReportSettings = false, bool hasReportNotice = false, bool hasAlertLogKey = false, bool hasBlockingBarsOnWaitTime = false, bool hasMuteRuleAction = false, bool hasPeopleGrants = false, bool hasActionProposals = false, bool hasComposeFleet = false, bool hasQueryStoreTopDailyWsum = false, bool hasBlockingOpenTranCount = false, bool hasStatementTextOwnEntries = false, bool hasWaitingTasksProgramName = false, bool hasServerConnectDownState = false, bool hasProtectionThresholds = false, bool hasQueryStoreHashIndex = false, bool hasXeSessionDatabases = false, bool hasSelfKeysOldStatements = false, bool hasStatementStatsDatabaseName = false, bool hasMemoryPressureNode = false, bool hasComposeStampLateMarkOffsetZero = false, bool hasSlackBotThreads = false, bool hasSlackCards = false, bool hasChatRequests = false, bool hasWaitStatsCadenceBaseline = false, bool hasSchemaTracking = false, bool hasCollectionLogStatusTimeIndex = false, bool hasOversizedPlanBacklogDroppedIndex = false, bool hasWaitStatsDaily = false, bool hasOversizedPlanBacklogMedianIndexes = false, bool hasWebAccessGroups = false, bool hasAdvancedWebAccess = false, bool hasJobHistoryOldestDaily = false, bool hasOversizedPlanBacklogDropCounts = false, bool hasJobHistoryCategoryHourly = false, bool hasQueryTagSightingsFillfactor = false, bool hasPlanRegressionDailyServerDayIndex = false, bool hasObjectUsage = false, bool hasTempDbLogSpace = false, bool hasDatabaseSizeAutogrowAllFiles = false, bool hasInstanceEventAlertSwitches = false, bool hasColumnStats = false, bool hasWaitStatsHourly = false, bool hasTrigramIndexStoreOptions = false, bool hasPersonalTokens = false, bool hasStoreGrowthAlertSettings = false, bool hasAttentionLegacyCopy = false, bool hasDatabaseProtectionErrorLog = false, bool hasAggregateCompressionOrderHistory = false, bool hasPlanCorrectionServerDbQueryIndex = false, bool hasQueryStoreTextSeen = false, bool hasJobOutcomeDaily = false, bool hasQueryStoreClosedDayRollups = false, bool hasFleetSummaryCoveringIndexes = false, bool hasQueryStoreClutterDaily = false, bool hasQueryStatsCollectionSummary = false, bool hasQueryStatsHostHourly = false, bool hasCollectionLogWatermarkCovering = false, bool hasQueryStoreClutterHourly = false, bool hasQueryStatsCollectionFloor = false, bool hasQueryStoreServerCoveringIndex = false, bool hasQueryStoreCorrectedDailyHashIndex = false, bool hasAttentionCountIndex = false, bool hasAggregateCompressionOrderHistoryIndex = false, bool hasPlanRegressionBlock = false, bool hasQueryStoreTopHourly = false, bool hasObjectReferences = false, bool hasPayloadDimensionSeen = false, bool hasObjectUsageChain = false, bool hasProcedureStatsHourLedger = false, bool hasStoreRelationSizes = false, bool hasJobHistoryFailedIndex = false, bool hasClutterDayBuilt = false, bool hasStatementHistoryWriteCounters = false, bool hasStoreWalFigures = false, bool hasStorePassSteps = false, bool hasServiceStartHistory = false, bool hasStoreTableActivity = false, bool hasStoreCheckpoints = false, bool hasOversizedPlanBacklogPendingIndex = false, bool hasServiceStartRungObjects = false, bool hasUpgradeRuns = false, bool hasStoreSettingChanges = false, bool hasStoreConnectionSamples = false, bool hasReadLatencyProcessStart = false, bool hasStoreLockWaits = false, bool hasReadReplyBytes = false, bool hasInvestigationChangeWindows = false, bool hasWebAccessAdvancedActor = false, bool hasQueryTagSlimSightings = false, bool hasSlowReadConnectionOpens = false, bool hasHostHourlyHashIndexDropped = false, bool hasIntervalHourlySampleCounts = false, bool hasPlanCacheDailyHashOrder = false, bool hasQueryHeatmapHourly = false, bool hasPayloadDimensionSeenForeignKeyDropped = false, bool hasQueryTagSightingStamps = false, bool hasSevereErrorAlertSwitch = false, bool hasDatabaseProtectionGroupDatabaseId = false, bool hasPlanRegressionDailyQueryHash = false, bool hasIoHourlySampleCounts = false, bool hasInvestigationReportCorrections = false, bool hasDatabaseStateLogReuseWait = false, bool hasOverviewBaselineEntries = false, bool hasProcedurePlanLocator = false, bool hasIdentityCapacityExclusions = false, bool hasCpuHourlyRollup = false, bool hasPerfCastSavedProjections = false, bool hasPerfCastMaintenanceJobs = false, bool hasPerfCastProjectionChecks = false, bool hasServerPropertiesHostFacts = false, bool hasWaitPileupAlertSettings = false, bool hasDatabaseSizeStatsObjective = false, bool hasResourceGovernorStats = false, bool hasQueryStoreTopStartHour = false, bool hasPerfCastAppliedChanges = false, bool hasDatabaseGuidFacts = false, bool hasQueryStatsSpillsIndex = false, bool hasResourceGovernorGrantPercent = false, bool hasQuerySnapshotCommand = false, bool hasQueryStoreSlicerHourRollup = false, bool hasLongRunningJobMaxMinutes = false, bool hasIoHashBucketCoveringIndexes = false, bool hasGrantHourlyRollup = false, bool hasQueryStatsCollectionCoveringIndex = false, bool hasPlanFetchPending = false, bool hasPickHourlyRollup = false, bool hasQueryStatsIoDailyCount = false, bool hasCollectionLogDaily = false, bool hasPlanRegressionDailyPartitioned = false, bool hasQueryStoreComparisonHourly = false, bool hasRoutedPlanContent = false, bool hasSsrsExecutionLog = false, bool hasProcedureNameCatalog = false, bool hasQueryStoreComparisonDaily = false, bool hasServersIsInRecovery = false, bool hasPgStatCounters = false, bool hasPgSequenceCapacity = false, bool hasStatementStatsJit = false, bool hasPgInstanceEvents = false, bool hasPgStatementFingerprint = false, bool hasPgSubscriptionStats = false, bool hasPgDiskUsage = false, bool hasPgCronJobRuns = false, bool hasPgStandbyStats = false, bool hasPgHostStats = false, bool hasPgWriteStatsTimeline = false, bool hasPgWraparoundTables = false, bool hasPgAutovacuumWorkers = false, bool hasPgIndexGaps = false, bool hasPgAutovacuumPartitionedParent = false, bool hasPgCapacityGaugeColumns = false, bool hasPgSlruStats = false, bool hasPgWaitInsights = false, bool hasStoreVersionsFunction = false)
     {
@@ -5040,12 +4907,11 @@ SELECT
     }
 
     /// <summary>
-    /// #4530/#4597: the server's edition/MAXDOP/cost threshold/max memory for plan analysis, plus the
-    /// database's name and compat level when <paramref name="databaseName"/> is known, for the viewer's own
-    /// plan-opening sites (<see cref="PerformanceMonitor.Ui.PlanViewerControl.ServerMetadata"/>) — this app
-    /// has no live connection to the monitored server at plan-view time, so it reads the collected copy the
-    /// same way the MCP plan tools and the drill-downs do. Non-fatal: a missing row or a read failure
-    /// returns null, same as <see cref="DarlingServerMetadataReader.ReadAsync"/> itself.
+    /// #4530/#4597: the server's edition/MAXDOP/cost threshold/max memory for plan analysis, plus the database's name and compat
+    /// level when <paramref name="databaseName"/> is known, for the viewer's plan-opening sites
+    /// (<see cref="PerformanceMonitor.Ui.PlanViewerControl.ServerMetadata"/>). This app has no live connection to the monitored
+    /// server at plan-view time, so it reads the collected copy. Non-fatal: a missing row or a read failure returns null, like
+    /// <see cref="DarlingServerMetadataReader.ReadAsync"/>.
     /// </summary>
     public Task<PerformanceMonitor.PlanAnalysis.ServerMetadata?> GetPlanAnalysisServerMetadataAsync(
         int serverId, string? databaseName = null, CancellationToken cancellationToken = default) =>
@@ -5081,13 +4947,10 @@ SELECT
     }
 
     /// <summary>
-    /// The active server's UTC offset in minutes from its most recent <c>server_properties</c> row — the
-    /// value the Server-time display mode adds to the naive-UTC store (UTC + offset = server local). The
-    /// naive-UTC → display conversion every rendered timestamp uses lives in <see cref="ViewerTimeHelper"/>
-    /// (it replaced this class's former fixed <c>ToLocalTime</c>); this only fetches the per-server offset
-    /// that mode feeds into it. Returns null when the column has not been collected yet (an older store
-    /// just migrated, or a server whose properties collector has not re-run since the V16 upgrade); the
-    /// caller then keeps the viewer's machine-local offset so Server mode degrades to ~Local until then.
+    /// The active server's UTC offset in minutes from its most recent <c>server_properties</c> row, which the Server-time display
+    /// mode adds to the naive-UTC store (UTC + offset = server local). The conversion itself lives in <see cref="ViewerTimeHelper"/>.
+    /// Returns null when the column has not been collected yet (an older store just migrated, or a properties collector that has
+    /// not re-run since V16), and the caller keeps the viewer's machine-local offset, so Server mode reads as Local until then.
     /// </summary>
     public const string ServerUtcOffsetSql = @"
 SELECT utc_offset_minutes
@@ -5109,12 +4972,10 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// <see cref="ServerUtcOffsetSql"/> plus the zone: the newest <c>server_properties</c> row that has an
-    /// offset, with its <c>time_zone_id</c> (V134 — <c>CURRENT_TIMEZONE_ID()</c>, a Windows zone id such as
-    /// "Eastern Standard Time" on SQL Server 2022 and later, NULL before). Both columns come from the SAME
-    /// row, so the id and the offset describe one snapshot. The zone is what lets the Server-time display
-    /// mode follow a daylight-saving change; the offset is the fallback when the id is NULL or does not
-    /// resolve on the viewer's machine (#4766).
+    /// <see cref="ServerUtcOffsetSql"/> plus the zone: the newest <c>server_properties</c> row that has an offset, with its
+    /// <c>time_zone_id</c> (V134, <c>CURRENT_TIMEZONE_ID()</c>, a Windows zone id such as "Eastern Standard Time" on SQL Server
+    /// 2022 and later, NULL before). Both columns come from the same row. The zone lets the Server-time display mode follow a
+    /// daylight-saving change, and the offset is the fallback when the id is NULL or does not resolve on the viewer's machine (#4766).
     /// </summary>
     public const string ServerClockSql = @"
 SELECT utc_offset_minutes, time_zone_id
@@ -5125,10 +4986,9 @@ ORDER BY collection_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// The active server's clock (#4766): its time zone where the newest snapshot carries a resolvable id,
-    /// else the snapshot's fixed offset. Returns null when no offset has been collected yet, so the caller
-    /// keeps the viewer machine's offset. A store below V134 has no <c>time_zone_id</c> column (42703): that
-    /// falls back to the offset-only read, exactly what this method did before the zone existed.
+    /// The active server's clock (#4766): its time zone where the newest snapshot carries a resolvable id, else the snapshot's
+    /// fixed offset. Null when no offset has been collected yet, so the caller keeps the viewer machine's offset. A store below
+    /// V134 has no <c>time_zone_id</c> column (42703) and falls back to the offset-only read.
     /// </summary>
     public async Task<ServerClock?> GetServerClockAsync(int serverId, CancellationToken cancellationToken = default)
     {
@@ -5155,10 +5015,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Binds the standard per-server window parameters shared by the settable-window tab reads:
-    /// $1 server_id, $2 window start, $3 window end. Both bounds are sent Kind=Unspecified because the
-    /// store's columns are naive UTC (<c>timestamp without time zone</c>) — a Kind=Utc DateTime would
-    /// map to timestamptz and throw since Npgsql 6.0 (see the class remarks).
+    /// Binds the per-server window parameters of the settable-window tab reads: $1 server_id, $2 window start, $3 window end.
+    /// Both bounds are sent Kind=Unspecified because the store's columns are naive UTC (see the class remarks).
     /// </summary>
     internal static void AddWindowParameters(NpgsqlCommand command, int serverId, DateTime startUtc, DateTime endUtc)
     {
@@ -5185,11 +5043,9 @@ LIMIT 1";
     internal const string UndefinedTableSqlState = "42P01";
 
     /// <summary>
-    /// Executes a write command, translating a permission-denied failure — a write attempted on the
-    /// read-only viewer role, or after grants changed under a running app — into a
-    /// <see cref="ViewerReadOnlyException"/> the UI shows as a clear "read-only connection" message
-    /// instead of a raw Postgres error. The reactive backstop to the proactive hide/disable; any other
-    /// failure propagates unchanged.
+    /// Executes a write command, translating a permission-denied failure (a write on the read-only viewer role, or after grants
+    /// changed under a running app) into a <see cref="ViewerReadOnlyException"/> the UI shows as a clear "read-only connection"
+    /// message. The reactive backstop to the proactive hide/disable. Any other failure propagates unchanged.
     /// </summary>
     internal async Task<int> ExecuteWriteAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
@@ -5208,9 +5064,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The <c>RETURNING</c>-shaped sibling of <see cref="ExecuteWriteAsync"/>: runs a write that yields a
-    /// scalar (e.g. the <c>config_command.command_id</c> a command enqueue returns), translating a 42501 on a
-    /// read-only seat into <see cref="ViewerReadOnlyException"/> the same way. Any other failure propagates.
+    /// The <c>RETURNING</c>-shaped sibling of <see cref="ExecuteWriteAsync"/>: runs a write that yields a scalar (such as the
+    /// <c>config_command.command_id</c> an enqueue returns) and translates a 42501 on a read-only seat the same way.
     /// </summary>
     internal async Task<object?> ExecuteWriteScalarAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
@@ -5232,18 +5087,16 @@ LIMIT 1";
 }
 
 /// <summary>
-/// A write was attempted on a read-only Darling connection (the least-privilege <c>viewer</c> role,
-/// or any connection lacking <c>config</c> INSERT). Thrown by the write paths when Postgres returns
-/// 42501 so the UI shows a clear, actionable message rather than a raw permission error. The proactive
-/// <see cref="ViewerDataService.IsReadOnly"/> gating normally hides the affordances first; this covers
-/// the race where the probe and the live grants disagree.
+/// A write was attempted on a read-only Darling connection (the least-privilege <c>viewer</c> role, or any connection lacking
+/// <c>config</c> INSERT). Thrown by the write paths on Postgres 42501. The proactive <see cref="ViewerDataService.IsReadOnly"/>
+/// gating normally hides the affordances first, and this covers the probe and the live grants disagreeing.
 /// </summary>
 public sealed class ViewerReadOnlyException : Exception
 {
     /// <summary>
-    /// How to get a write-capable login, for each way a Viewer reaches its store (#7077). The text is shared by
-    /// every write the exception is thrown from, so it names no single operation. <c>postgres.connectAs</c> is
-    /// ignored on a bring-your-own store, so that case is sent to <c>postgres.connectionString</c> instead.
+    /// How to get a write-capable login, for each way a Viewer reaches its store (#7077). The text is shared by every write that
+    /// throws the exception, so it names no single operation. <c>postgres.connectAs</c> is ignored on a bring-your-own store,
+    /// which is sent to <c>postgres.connectionString</c> instead.
     /// </summary>
     internal const string HowToConnectAsAdmin =
         "On the bundled store, set postgres.connectAs to \"admin\" in darling.json and restart the viewer. " +
@@ -5261,11 +5114,10 @@ public sealed class ViewerReadOnlyException : Exception
 }
 
 /// <summary>
-/// The Darling store could not be reached at connect — the service is down, or the postgres section of
-/// darling.json points at the wrong host/port/database (a connection-level failure, not a server error
-/// response). Thrown by <see cref="ViewerDataService.EnsureStoreReachableAsync"/> and, as a backstop, by
-/// <see cref="ViewerDataService.DetectReadOnlyAsync"/> so the shell shows a dedicated "is the service
-/// running?" message instead of misreading an unreachable store as a read-only seat (finding B3).
+/// The Darling store could not be reached at connect: the service is down, or the postgres section of darling.json points at
+/// the wrong host/port/database (a connection-level failure, not a server error response). Thrown by
+/// <see cref="ViewerDataService.EnsureStoreReachableAsync"/> and as a backstop by <see cref="ViewerDataService.DetectReadOnlyAsync"/>,
+/// so the shell shows "is the service running?" instead of misreading an unreachable store as a read-only seat (finding B3).
 /// </summary>
 public sealed class ViewerStoreUnreachableException : Exception
 {
@@ -5282,12 +5134,10 @@ public sealed class ViewerStoreUnreachableException : Exception
 }
 
 /// <summary>
-/// A control-plane write referenced a column or table the connected store has not migrated in yet — the
-/// store's schema is BEHIND the version this viewer build needs (Postgres 42703 undefined_column / 42P01
-/// undefined_table). Thrown by the write executors so the UI shows a clear "update the service" message
-/// instead of a raw "column ... does not exist" error (finding B2). The connect-time gate
-/// (<see cref="ViewerDataService.GetStoreSchemaVersionAsync"/>, finding B1) normally blocks a skewed store
-/// before any write; this is the write-path backstop for a column referenced ahead of a lagging store.
+/// A control-plane write referenced a column or table the connected store has not migrated in yet: the store's schema is behind
+/// the version this viewer build needs (Postgres 42703 undefined_column / 42P01 undefined_table). Thrown by the write executors
+/// so the UI shows a clear "update the service" message (finding B2). The connect-time gate
+/// (<see cref="ViewerDataService.GetStoreSchemaVersionAsync"/>, finding B1) normally blocks a skewed store before any write.
 /// </summary>
 public sealed class ViewerSchemaSkewException : Exception
 {
