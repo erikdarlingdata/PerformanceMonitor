@@ -543,9 +543,8 @@ public sealed class AlertReadRetrySeamTests
 
     /// <summary>
     /// The read names the evaluator and the worker give the retry seam are the #3013 spellings the surface already
-    /// publishes, unchanged by the promotion from literals: a renamed read would silently re-key every historical
-    /// reading. (The source-text half of this test, that each name is a shared constant at every seam call and catch
-    /// arm, went with the evaluator's split into partial files, #12489.)
+    /// publishes: a renamed read would silently re-key every historical reading. This test pins the spellings only.
+    /// It does not check that each name is a shared constant at every seam call and catch arm (#12489).
     /// </summary>
     [Fact]
     public void TheReadNames_AreThePublishedSpellings()

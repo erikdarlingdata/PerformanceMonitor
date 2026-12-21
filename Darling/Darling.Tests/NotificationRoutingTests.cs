@@ -498,7 +498,7 @@ public sealed class NotificationRoutingTests
     /// Every metric name the product delivers through a channel: the public constants, plus the string
     /// literals <c>AlertEngine</c> and <c>DarlingWorker</c> fire without one — read from SOURCE at the fire sites (an
     /// <c>AlertOutcome(</c> construction's third argument) so the census tracks the code rather than a list here. The
-    /// self-alert evaluator's four quoted names are listed (#12489).
+    /// self-alert evaluator's four quoted names are hard-coded in the list below (#12489).
     /// </summary>
     private static HashSet<string> DeliveredMetricNames()
     {
@@ -617,9 +617,8 @@ public sealed class NotificationRoutingTests
             }
         }
 
-        /* #12489: the self-alert evaluator is split into partial files and this census no longer reads its text. The
-           four self-alerts that fire with a quoted metric name at the call site are listed here, the way the
-           constant-fired ones above are. */
+        /* The census does not read the self-alert evaluator's text (#12489). The four self-alerts that fire with a
+           quoted metric name at the call site are hard-coded here, the way the constant-fired ones above are. */
         names.UnionWith(new[] { "Collection Stopped", "Collector Cost Regression", "Server Restored", "Server Unreachable" });
 
         /* Two literals the scans above cannot see: "Blocking Wait Time" and "Blocking Detected" come from the

@@ -155,9 +155,9 @@ public sealed class CrossSkuSurfaceSourceTests
     /// The fleet-scoped inventory names the reads that blind the instance total, and every surface concatenates the
     /// one constant.
     ///
-    /// <para>The source census that matched each <c>RecordReadFailure(null, ...)</c> call site against this list
-    /// went with the evaluator's split into partial files (#12489): a regex over the file text cannot tell the
-    /// split file's sites from a moved one, so the call sites are no longer counted here.</para>
+    /// <para>This test does not match each <c>RecordReadFailure(null, ...)</c> call site against this list: a regex
+    /// over the file text cannot tell one partial file's sites from another's, so the call sites are not counted
+    /// here (#12489).</para>
     /// </summary>
     [Fact]
     public void TheFleetScopedInventory_NamesTheReads()

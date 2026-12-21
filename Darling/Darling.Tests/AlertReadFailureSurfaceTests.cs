@@ -1088,7 +1088,7 @@ public sealed class AlertReadFailureSurfaceTests
     /// itself while the shipped name drifted, which is the #3060 shape.</para>
     /// </summary>
     /// <para>The worker's constants are resolved from the SOURCE declaration, because this whole file is a source
-    /// census; the evaluator's come off the compiled type, since it is split into partial files (#12489).</para>
+    /// census; the evaluator's come off the compiled type, which spans its partial files (#12489).</para>
     private static readonly Dictionary<string, string> s_readNameConstants = LoadReadNameConstants();
 
     /// <summary>
@@ -1099,7 +1099,7 @@ public sealed class AlertReadFailureSurfaceTests
     {
         var constants = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        /* The evaluator is split into partial files (#12489), so its constants come off the compiled type. */
+        /* The evaluator's constants come off the compiled type, which spans its partial files (#12489). */
         foreach (var field in typeof(DarlingSelfAlertEvaluator).GetFields(
                      BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
         {
@@ -2309,7 +2309,7 @@ public sealed class AlertReadFailureSurfaceTests
         Assert.Contains("resolved." + invariant, tool, StringComparison.Ordinal);
         Assert.Contains("runtime." + invariant, worker, StringComparison.Ordinal);
 
-        /* The self-alert half renders the same key through its own helper (in a partial file since #12489), so
+        /* The self-alert half renders the same key through its own helper (in a partial file, #12489), so
            call the helper under a culture whose negative sign is not "-": an invariant key is "-5" there. */
         var key = typeof(DarlingSelfAlertEvaluator).GetMethod(
             "Key", BindingFlags.NonPublic | BindingFlags.Static, [typeof(int)]);
