@@ -9,9 +9,8 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V376 (#12100): <c>collect.pg_host_stats</c>, one row per self-hosted PostgreSQL server per five-minute snapshot with the host's CPU,
-/// memory, load average and free disk, read through the optional <c>system_stats</c> extension. A new empty table, so an older build never
-/// reads it. The CREATE text is what <c>PgSchemaGenerator</c> emits, which
+/// V376 (#12100): <c>collect.pg_host_stats</c>, one row per self-hosted PostgreSQL server per five-minute snapshot, read
+/// through the optional <c>system_stats</c> extension. The CREATE text is what <c>PgSchemaGenerator</c> emits, which
 /// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
 /// </summary>
 public static class PgHostStatsTable

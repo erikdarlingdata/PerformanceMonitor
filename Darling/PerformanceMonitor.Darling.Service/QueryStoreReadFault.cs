@@ -15,9 +15,8 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #10800: what a failed query_store per-database read says about itself. The stage rides on the exception's
-/// <see cref="Exception.Data"/>, as <see cref="CollectorFaultDatabase"/> carries the database, so the exception keeps its type
-/// and every upstream classifier reads it unchanged.
+/// #10800: the stage a failed query_store per-database read failed in. It rides on <see cref="Exception.Data"/>, as
+/// <see cref="CollectorFaultDatabase"/> carries the database, so the exception keeps its type for every upstream classifier.
 /// </summary>
 internal static class QueryStoreReadFault
 {

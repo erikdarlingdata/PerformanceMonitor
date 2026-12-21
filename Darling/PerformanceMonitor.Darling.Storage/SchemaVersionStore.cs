@@ -20,9 +20,8 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #7643: one database's catalog read, ready to be written. <see cref="TargetedIds"/> is null for a full read of the database, and the
-/// requested object ids for a read of named objects only. <see cref="Attribution"/> are the session events that led to the read.
-/// <see cref="NewState"/> is the capture-state row stored with the same transaction.
+/// #7643: one database's catalog read, ready to be written. <see cref="TargetedIds"/> is null for a full read.
+/// <see cref="NewState"/> is the capture-state row stored in the same transaction.
 /// </summary>
 public sealed record SchemaDatabaseWrite(
     SchemaHistoryKey Key,
@@ -39,10 +38,9 @@ public sealed record SchemaDatabaseWrite(
     public IReadOnlySet<int>? TargetedIds { get; init; }
 
     /// <summary>
-    /// The oldest <c>last_seen_in_scope_at</c> that still makes another server's capture-state row count as writing an availability
-    /// group's history when this read moves a database out of the group: the line where get_collection_health reports the collector
-    /// FAILING for this server's cadence (24 hours at the shipped 15 minutes). A server that has not stamped the group since then is
-    /// not writing it (a failover leaves its row behind), so its row no longer keeps the history open.
+    /// The oldest <c>last_seen_in_scope_at</c> that still makes another server's capture-state row count as writing an
+    /// availability group's history: the line where get_collection_health reports the collector FAILING for this server's
+    /// cadence. A server that has not stamped the group since then is not writing it (a failover leaves its row behind).
     /// </summary>
     public required DateTime OtherServerStampedSince { get; init; }
 
@@ -57,10 +55,10 @@ public sealed record SchemaDatabaseWrite(
 public sealed record SchemaWriteCounts(int VersionsWritten, int Dropped);
 
 /// <summary>
-/// #7643: writes one database's read into the versioned store. One transaction: a changed object closes its current version and opens a
-/// new one with its children, a complete read closes what it no longer finds (a targeted read: what it asked for and no longer finds)
-/// with a dropped version, and the capture state is stored last. A read with no difference writes no version. Column lists are stored
-/// joined and escaped by SchemaCatalogReader.JoinList (SplitList reads them), and a list with no entries is null.
+/// #7643: writes one database's read into the versioned store in one transaction. A changed object closes its current version
+/// and opens a new one, a complete read closes what it does not find with a dropped version, and the capture state is
+/// stored last. A read with no difference writes no version. Column lists are stored joined and escaped by
+/// SchemaCatalogReader.JoinList, and an empty list is null.
 /// </summary>
 public static class SchemaVersionStore
 {
@@ -69,9 +67,8 @@ public static class SchemaVersionStore
 
     /// <summary>
     /// The deadline of every statement the collector's schema writes run, and of <see cref="SchemaCaptureStateStore"/>'s (#2874).
-    /// One database's write is one transaction of at most 10,000 objects plus children in multi-row inserts, and a measured baseline
-    /// of 1,571 objects in 31 databases took 4.4 s in all. 120 s, the per-database budget of the catalog read, is far above that and
-    /// still bounds a stalled store inside the pass.
+    /// One database's write is one transaction of up to 10,000 objects plus children, so the deadline is the catalog read's
+    /// per-database budget and still bounds a stalled store inside the pass.
     /// </summary>
     public const int WriteCommandTimeoutSeconds = 120;
 
@@ -224,8 +221,8 @@ WHERE {keyPredicate} AND database_name = $2 AND valid_to IS NULL", c, tx) { Comm
 
     /// <summary>
     /// The transaction-scoped advisory lock on one (history key, database) of one store area (<paramref name="area"/>, e.g.
-    /// "schema_versions", "column_stats"): <c>pg_advisory_xact_lock</c> on <c>hashtextextended(area|key|database)</c>, held to the end of
-    /// <paramref name="tx"/>. <paramref name="historyKeyText"/> is the key's text form ('server:' and the id, or 'ag:' and the group id).
+    /// "schema_versions", "column_stats"), held to the end of <paramref name="tx"/>. <paramref name="historyKeyText"/> is
+    /// 'server:' and the id, or 'ag:' and the group id.
     /// </summary>
     internal static async Task LockHistoryAsync(
         NpgsqlConnection c, NpgsqlTransaction tx, string area, string historyKeyText, string database, CancellationToken ct)

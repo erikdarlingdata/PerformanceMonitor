@@ -15,9 +15,8 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12100: reads the stored host facts (<c>pg_host_stats</c>, the optional <c>system_stats</c> extension's CPU, memory, load and
-/// disk) for <c>get_pg_host_stats</c>: every snapshot of the window, newest first, capped at <see cref="MaxRows"/>. The cap is a
-/// page of the newest rows, never the window, and the window's own figures come from <see cref="ReadSummaryAsync"/>, one
+/// #12100: reads the stored host facts (<c>pg_host_stats</c>) for <c>get_pg_host_stats</c>, newest first, capped at <see cref="MaxRows"/>.
+/// The cap is a page of the newest rows, never the window, and the window's figures come from <see cref="ReadSummaryAsync"/>, one
 /// aggregate over every row, so a short page never understates them.
 /// </summary>
 public static class DarlingPgHostStatsReader
@@ -167,9 +166,9 @@ public static class DarlingPgHostStatsReader
         """;
 
     /// <summary>
-    /// Host CPU readings newer than <paramref name="afterUtc"/>, oldest first, in the shape the PostgreSQL High CPU gate reads
-    /// (#12100). The host's busy percent is a share of every processor, so it is both the raw and the capacity figure and goes in
-    /// both columns. Floored at <see cref="DarlingPgCpuUtilizationReader.Freshness"/>, as the Aurora read is.
+    /// Host CPU readings newer than <paramref name="afterUtc"/>, oldest first, in the shape the PostgreSQL High CPU gate reads (#12100). The
+    /// host's busy percent is a share of every processor, so it goes in both the raw and the capacity column. Floored at
+    /// <see cref="DarlingPgCpuUtilizationReader.Freshness"/>, as the Aurora read is.
     /// </summary>
     public static async Task<List<DarlingPgCpuUtilizationReader.CpuSample>> GetCpuSamplesSinceAsync(
         NpgsqlDataSource postgres, int serverId, DateTime? afterUtc, DateTime nowUtc, CancellationToken cancellationToken = default)

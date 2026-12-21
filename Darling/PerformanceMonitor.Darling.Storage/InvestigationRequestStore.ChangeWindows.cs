@@ -23,9 +23,8 @@ public sealed record ChangeWindowRow(
     DateTime? ClearedAt, DateTime? SummarizedAt);
 
 /// <summary>
-/// #9485: a window with what it held. <see cref="State"/> is one of the <c>InvestigationChangeWindows.State*</c> names.
-/// <see cref="Held"/> counts every request the window held, <see cref="Released"/> the ones a late join let go.
-/// <see cref="Servers"/> is the names, or null for every server.
+/// #9485: a window with what it held. <see cref="Held"/> counts every request the window held, <see cref="Released"/>
+/// the ones a late join let go. <see cref="Servers"/> is null for every server.
 /// </summary>
 public sealed record ChangeWindowSummary(
     ChangeWindowRow Window, string State, DateTime TailEndsAt, IReadOnlyList<string>? Servers, int Held, int Released,
@@ -82,10 +81,8 @@ LIMIT $3 OFFSET $4";
 SELECT server_id, COALESCE(display_name, server_name) FROM collect.servers WHERE server_id = ANY($1)";
 
     /// <summary>
-    /// The change windows (#9485). With <paramref name="windowId"/>: that window and the requests it held (a page of
-    /// <paramref name="limit"/> from <paramref name="offset"/>, oldest first). Without it: the windows whose tail ended no
-    /// earlier than <paramref name="hoursBack"/> ago or that have not ended, newest end first, with counts only. A page that
-    /// leaves rows out says so.
+    /// The change windows (#9485). With <paramref name="windowId"/>: that window and a page of the requests it held, oldest
+    /// first. Without it: the windows whose tail ended within <paramref name="hoursBack"/> or has not ended, counts only.
     /// </summary>
     public async Task<ChangeWindowsRead> ReadChangeWindowsAsync(
         long? windowId, int hoursBack, int limit, int offset, CancellationToken cancellationToken = default)

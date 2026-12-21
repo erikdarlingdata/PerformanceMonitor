@@ -15,9 +15,8 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12096, #12097: reads the stored <c>pg_disk_usage</c> snapshots for <c>get_pg_disk_usage</c>, the archiver alert and the WAL
-/// growth fact. One call returns up to three rows of a window, oldest first: the oldest (the growth baseline), the one before the
-/// newest (the baseline the archiver's failures since the last snapshot are counted from) and the newest.
+/// #12096, #12097: reads the stored <c>pg_disk_usage</c> snapshots. One call returns up to three rows of a window, oldest first: the
+/// oldest (the growth baseline), the one before the newest (the baseline for the archiver's failures since the last snapshot) and the newest.
 /// </summary>
 public static class DarlingPgDiskUsageReader
 {
