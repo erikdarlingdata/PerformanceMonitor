@@ -23,8 +23,13 @@ public sealed class PgVacuumRecommendationsTests
 {
     private static PgVacuumRecommendations.TableBasis Table(
         string table = "orders", long live = 1_000_000, long dead = 300_000, long threshold = 200_050, int samples = 5, int behind = 4,
-        long inserts = 0, long insertThreshold = 200_000, string schema = "public", bool disabled = false) =>
-        new("appdb", schema, table, live, dead, threshold, inserts, insertThreshold, samples, behind, disabled);
+        long inserts = 0, long insertThreshold = 200_000, string schema = "public", bool disabled = false,
+        PgVacuumRecommendations.LogRun[]? runs = null) =>
+        new("appdb", schema, table, live, dead, threshold, inserts, insertThreshold, samples, behind, disabled, runs);
+
+    /// <summary>Automatic vacuum runs from the server log, each removing <paramref name="tuples"/> dead tuples.</summary>
+    private static PgVacuumRecommendations.LogRun[] Runs(int count, long tuples) =>
+        Enumerable.Range(0, count).Select(_ => new PgVacuumRecommendations.LogRun(false, 4_000, tuples, 2_000_000)).ToArray();
 
     private static PgVacuumRecommendations.Result Build(
         PgVacuumRecommendations.TableBasis[]? tables = null, PgVacuumRecommendations.WraparoundBasis[]? wraparound = null,
@@ -44,6 +49,66 @@ public sealed class PgVacuumRecommendationsTests
         Assert.Equal(3, behind.Numbers["samples_past_trigger"]);
 
         Assert.Empty(Build([Table(behind: 2)]).Items);
+    }
+
+    /// <summary>
+    /// #12362 part B: a table autovacuum visits often (20 runs) whose runs remove little (5,000 dead rows against a 50,050 trigger) gets a RAISED
+    /// trigger. The statistics views alone would lower it to 0.01, which on this table only adds runs. Under ten runs the log does not say "often".
+    /// </summary>
+    [Fact]
+    public void ManyLogRunsThatRemoveFewTuples_GetARaisedTrigger_NotALowerOne()
+    {
+        var item = Build([Table(threshold: 50_050, runs: Runs(20, 5_000))]).Items.Single();
+        Assert.Equal("per_table_trigger_raise", item.Kind);
+        Assert.Equal(
+            "ALTER TABLE \"public\".\"orders\" SET (autovacuum_vacuum_scale_factor = 0.0991, autovacuum_vacuum_threshold = 1000);", item.Sql);
+        Assert.Equal(0.0991, item.Numbers["scale_factor"]);
+        Assert.Equal(20, item.Numbers["log_vacuum_runs"]);
+        Assert.Equal(5_000, item.Numbers["log_mean_tuples_removed"]);
+        Assert.StartsWith("statistics views plus 20 automatic vacuum runs", item.Basis, StringComparison.Ordinal);
+        Assert.Contains("5,000 dead tuples each", item.Summary, StringComparison.Ordinal);
+
+        var few = Build([Table(threshold: 50_050, runs: Runs(9, 5_000))]).Items.Single();
+        Assert.Equal("per_table_trigger", few.Kind);
+        Assert.Contains("autovacuum_vacuum_scale_factor = 0.01,", few.Sql, StringComparison.Ordinal);
+
+        /* A trigger already at the top of the sized range has nothing to raise: no statement, and not the lowering either. */
+        var top = Build([Table(live: 20_000, dead: 15_000, threshold: 5_000, runs: Runs(20, 100))]).Items.Single();
+        Assert.Equal("per_table_trigger_already_low", top.Kind);
+        Assert.Null(top.Sql);
+    }
+
+    /// <summary>#12362 part B: runs that each remove most of the trigger's worth, on a table still behind, confirm the lower trigger the statistics views give.</summary>
+    [Fact]
+    public void ManyLogRunsThatRemoveManyTuples_ConfirmTheLowerTrigger()
+    {
+        var item = Build([Table(runs: Runs(20, 150_000))]).Items.Single();
+        Assert.Equal("per_table_trigger", item.Kind);
+        Assert.Equal("ALTER TABLE \"public\".\"orders\" SET (autovacuum_vacuum_scale_factor = 0.01, autovacuum_vacuum_threshold = 1000);", item.Sql);
+        Assert.Contains("the log confirms", item.Summary, StringComparison.Ordinal);
+        Assert.Equal(150_000, item.Numbers["log_mean_tuples_removed"]);
+
+        /* Without log runs the same table is the statistics views' lowering and carries no confirmation. */
+        var plain = Build([Table()]).Items.Single();
+        Assert.DoesNotContain("the log confirms", plain.Summary, StringComparison.Ordinal);
+        Assert.Equal("statistics views only", plain.Basis);
+    }
+
+    /// <summary>#12362 part B: the basis sentence names the log runs when there are some, and says why it is the statistics views alone when there are none.</summary>
+    [Fact]
+    public void TheBasis_CountsTheLogRuns_OrSaysWhyTheViewsAloneAreUsed()
+    {
+        var with = Build([Table(runs: Runs(12, 150_000)), Table(table: "lines", runs: Runs(3, 150_000))]).Basis;
+        Assert.StartsWith("statistics views plus 15 automatic vacuum runs from the server log", with, StringComparison.Ordinal);
+        Assert.DoesNotContain(PgVacuumRecommendations.NoLogRunsReason, with, StringComparison.Ordinal);
+
+        /* Analyze runs are not vacuum runs: a table with only those has no log basis. */
+        var analyzeOnly = new[] { new PgVacuumRecommendations.LogRun(true, 100, null, null) };
+        foreach (var without in new[] { Build([Table()]).Basis, Build([Table(runs: analyzeOnly)]).Basis })
+        {
+            Assert.StartsWith("statistics views only", without, StringComparison.Ordinal);
+            Assert.Contains("log_autovacuum_min_duration is off or higher than every run", without, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
