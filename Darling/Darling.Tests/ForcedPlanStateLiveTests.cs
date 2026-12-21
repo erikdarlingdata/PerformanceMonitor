@@ -336,7 +336,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
             Assert.Equal(
                 new Dictionary<long, string?> { [11] = "WORKING", [21] = "NOT_EXERCISED", [31] = "IGNORED", [41] = "FAILING", [51] = "REMOVED" },
                 states);
-            Assert.Equal("FAILING", doc.RootElement.GetProperty("forced_plans")[0].GetProperty("state").GetString());
+            /* #12395: the page is cut before the runs evidence is read, so the list is in database and plan order, not worst state first. */
+            Assert.Equal([11L, 21, 31, 41, 51], doc.RootElement.GetProperty("forced_plans").EnumerateArray().Select(e => e.GetProperty("plan_id").GetInt64()).ToArray());
             Assert.Contains("up to one collector pass earlier", doc.RootElement.GetProperty("note").GetString());
             Assert.Equal(5, doc.RootElement.GetProperty("total_forces").GetInt32());
             return 0;
