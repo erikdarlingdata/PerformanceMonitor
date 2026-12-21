@@ -15,53 +15,30 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The newest stored <c>pg_settings</c> snapshot for one server, as the input to the logging-settings audit
-/// (<c>get_pg_logging_audit</c>, #3607).
-///
-/// <para><b>This is a READ over <c>pg_server_config</c>, not a collector.</b> Plan-capture readiness
-/// (<c>PgPlanCaptureReadinessCollector</c>, #2564) persists its facets because judging them means probing
-/// the target — is the library in <c>shared_preload_libraries</c>, does an <c>auto_explain.*</c> GUC exist
-/// at all — and the answer is worth a history of its own. Every setting the logging audit judges is a plain
-/// core GUC that <c>PgServerConfigCollector</c> (#2658) already stores hourly with its value, source and
-/// context, so a second collector would write the same rows under a second name and the two would drift.
-/// The judgment happens at read time over the snapshot that is already there, and the snapshot's
-/// <c>collection_time</c> is the audit's <c>captured_at</c> (#3541 A10's stamp, selected on the row statement).</para>
-///
-/// <para><b>Anchored on <c>MAX(collection_time)</c>, not on a window</b> — the same reason
-/// <see cref="DarlingPgServerConfigReader.CurrentConfigSql"/> gives: configuration is a state, and an hours
-/// filter would answer "this server has no logging configuration" about a server whose hourly collector
-/// last ran just outside it.</para>
-///
-/// <para><b>Session-scoped rows are excluded, spelled the same way the config reader spells them.</b>
-/// <c>pg_settings</c> is a per-backend view, so a <c>client</c>-sourced row is the collector's own
-/// connection. For THIS read the trap is sharper than for the config listing: the monitoring login could
-/// carry <c>SET log_min_duration_statement = 0</c> in its own session, and an audit that read that row would
-/// declare the server instrumented while every other backend logs nothing. The list is inline rather than
-/// substituted in so the constant stays SQL that <c>DarlingPgReadSqlParsesLiveTests</c> can parse-check —
-/// the config reader's header records why.</para>
-///
-/// <para><b>The whole snapshot travels, not just the settings judged.</b> Two reasons. The audit needs
-/// evidence of the HOSTING FLAVOUR to word its remedies — <c>ALTER SYSTEM</c> plus a reload on a server
-/// somebody administers, a parameter group on RDS/Aurora — and the store's engine token cannot separate RDS
-/// from self-hosted (<c>MonitoredEngineKind.Postgres</c> is both). The presence of any <c>rds.*</c> GUC in
-/// the snapshot can, and it is in the data already. And the settings list is owned by the judgment code in
-/// the service; filtering here would put the list in two places. A snapshot is a few hundred short rows
-/// once an hour per server, so this costs nothing the listing read does not already spend.</para>
+/// The newest stored <c>pg_settings</c> snapshot for one server, the input to the logging-settings audit (<c>get_pg_logging_audit</c>, #3607).
+/// <para>A READ over <c>pg_server_config</c> and not a collector: every setting judged is a plain core GUC that <c>PgServerConfigCollector</c>
+/// (#2658) already stores hourly, so a second collector would write the same rows. The snapshot's <c>collection_time</c> is the audit's
+/// <c>captured_at</c> (#3541 A10).</para>
+/// <para>Anchored on <c>MAX(collection_time)</c> and not a window, for the reason <see cref="DarlingPgServerConfigReader.CurrentConfigSql"/> gives:
+/// configuration is a state, and an hours filter would call a server unconfigured when its hourly collector last ran just outside it.</para>
+/// <para>Session-scoped rows are excluded as the config reader excludes them: a <c>client</c>-sourced row is the collector's own connection, and
+/// a monitoring login carrying <c>SET log_min_duration_statement = 0</c> would make the audit call the server instrumented while every other backend
+/// logs nothing. The list is inline so <c>DarlingPgReadSqlParsesLiveTests</c> can parse-check the constant.</para>
+/// <para>The whole snapshot travels, not just the judged settings. The audit needs any <c>rds.*</c> GUC as evidence of the hosting flavour for its
+/// remedies, since <c>MonitoredEngineKind.Postgres</c> covers both RDS and self-hosted. Filtering here would also put the settings list in two places.</para>
 /// </summary>
 public static class DarlingPgLoggingAuditReader
 {
     /// <param name="Name">The GUC name.</param>
-    /// <param name="Setting">Its value as the server rendered it — TEXT, units and all, never cast here.</param>
+    /// <param name="Setting">Its value as the server rendered it, TEXT, units and all, never cast here.</param>
     /// <param name="Unit">The unit <c>pg_settings</c> reports (<c>ms</c>, <c>kB</c>), or null.</param>
     /// <param name="Context">When a change takes effect: <c>postmaster</c> needs a restart, everything
     /// else a reload at most.</param>
-    /// <param name="Source">Where the value came from — <c>default</c>, <c>configuration file</c>,
-    /// <c>user</c>, <c>database</c>… — which is what separates the server's setting from an override
-    /// the monitoring role happens to resolve.</param>
-    /// <param name="BootValue">The compiled-in default, so "PostgreSQL 15 turned this on" is visible
-    /// without a table of defaults that would rot at every major.</param>
+    /// <param name="Source">Where the value came from (<c>default</c>, <c>configuration file</c>, <c>user</c>, <c>database</c>),
+    /// which separates the server's setting from an override the monitoring role resolves.</param>
+    /// <param name="BootValue">The compiled-in default.</param>
     /// <param name="PendingRestart">The file and the running server disagree about this one.</param>
-    /// <param name="CollectionTime">When the snapshot was taken — the audit's <c>captured_at</c>.</param>
+    /// <param name="CollectionTime">When the snapshot was taken, the audit's <c>captured_at</c>.</param>
     public sealed record PgLoggingSettingRow(
         string Name,
         string? Setting,
