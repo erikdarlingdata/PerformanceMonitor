@@ -16,16 +16,14 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The PostgreSQL targets' instance readings for the fleet card (#12094, #12095): the backend count against <c>max_connections</c>, the
-/// settings waiting for a restart, and the postmaster start time. One statement for a set of server ids, shared by the service's
-/// <c>get_fleet_overview</c> and the Viewer's fleet view so the two cards read one number.
-///
-/// <para>Every probe is bounded on the table's own <c>collection_time</c> and takes one newest row per server (#3895). The backend count is the SUM of
-/// <c>pg_database_stats.numbackends</c> at the newest instant, the numerator <c>PG_CONNECTION_SATURATION</c> divides by the ceiling, so the tile and the
-/// analysis result use one count. It counts backends attached to a database, not the walsender or background workers. <c>max_connections</c> and the
-/// pending-restart settings come from the newest server-wide <c>pg_server_config</c> snapshot, so they carry the blind spot the
-/// <c>get_pg_server_config</c> guide states for a server whose monitoring role cannot read <c>pg_file_settings</c>. The pending FILE value is not stored,
-/// only the running one. A reading with nothing inside its floor is null, never zero.</para>
+/// The PostgreSQL targets' instance readings for the fleet card (#12094, #12095): backend count against <c>max_connections</c>, settings
+/// waiting for a restart, and the postmaster start time. One statement for a set of server ids, shared by <c>get_fleet_overview</c> and the
+/// Viewer's fleet view.
+/// <para>Every probe is bounded on the table's <c>collection_time</c> and takes one newest row per server (#3895). The backend count is the SUM of
+/// <c>pg_database_stats.numbackends</c> at the newest instant, the numerator <c>PG_CONNECTION_SATURATION</c> divides by the ceiling. It counts
+/// backends attached to a database, not the walsender or background workers. <c>max_connections</c> and the pending-restart settings come from the
+/// newest <c>pg_server_config</c> snapshot, so they share the <c>pg_file_settings</c> blind spot the <c>get_pg_server_config</c> guide states.
+/// A reading with nothing inside its floor is null, never zero.</para>
 /// </summary>
 public static class DarlingPgInstanceReader
 {

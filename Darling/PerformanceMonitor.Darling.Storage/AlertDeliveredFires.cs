@@ -35,9 +35,8 @@ public interface IDeliveredFireReader
 }
 
 /// <summary>
-/// The titles an alert's episode closes under, for the readers that look for an open episode: a fire is open when no row
-/// under any of them is newer than it. Capture Down closes as "Capture Restored" when the captures are running again and as
-/// "Capture Cleared" when they left the alert some other way, so both of its readers take the pair from here.
+/// The titles an alert's episode closes under: a fire is open when no row under any of them is newer. Capture Down closes as
+/// "Capture Restored" or "Capture Cleared", so both readers take the pair from here.
 /// </summary>
 public static class AlertClosingTitles
 {

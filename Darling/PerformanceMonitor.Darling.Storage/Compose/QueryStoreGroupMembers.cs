@@ -18,26 +18,12 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// #5582: how many members the group dimension of a Query Store RankedTimeSeries panel has, so the compiler can bound the
-/// single-scan base CTE (buckets x members rows, at about 436 bytes of temp file each) before it picks that shape
-/// (<see cref="ComposeLimits.MaxSingleScanBaseRows"/>). One lookup, on the connection the wide-table eligibility check already holds.
-///
-/// <para>For <c>server</c> the count is exact: the servers in scope. For <c>database_name</c> and <c>module_name</c> it is
-/// <c>pg_stats.n_distinct</c> of the wide parent (<c>inherited = true</c> when the parent is partitioned, since a partitioned
-/// parent holds no rows of its own and its statistics are the inherited ones). A negative <c>n_distinct</c> is a fraction of the
-/// rows, so it is multiplied by <c>pg_class.reltuples</c>. That counts all retention, not the window, which would err high; but
-/// <c>n_distinct</c> comes from a sample of the table, and for a column with a long tail of rare values a sample misses most of
-/// the tail, so the estimate runs LOW, and for a window it can run low by more than retention runs high. A low guess picks the
-/// single scan on a panel whose hash aggregate can pass the 1 GB <c>temp_file_limit</c> and fail it. Each <c>n_distinct</c>-derived
-/// count is therefore multiplied by <see cref="NDistinctSafetyFactor"/> before the product. No statistics row, or a parent never
-/// analyzed, is unknown, and so is any dimension that cannot be bounded this way (<c>query_hash</c>); unknown compiles two scans.</para>
-///
-/// <para>Why 4: <see cref="ComposeLimits.MaxSingleScanBaseRows"/> is 1.0 M rows at about 436 bytes each, about 436 MB, which sits
-/// about 2.4x under the 1 GB temp limit. A factor of 4 on the member guess lifts a guess that is up to about 9x low (4 x 2.4)
-/// above the limit's reach, and the choice stays safe. Field numbers on a large store (78.56 M rows, one day of 8.71 M rows):
-/// <c>module_name</c> estimated 638 against 1,113 real for the day (1.7x low); <c>query_hash</c> estimated 12,186 against
-/// 91,937 (7.5x low; not used here, it is already unknown); <c>database_name</c> estimated 132, and the
-/// <c>(database_name, module_name)</c> pair 52,970 real against a product of estimates of 84,216. The server count is exact and
-/// takes no factor.</para>
+/// single-scan base CTE (<see cref="ComposeLimits.MaxSingleScanBaseRows"/>) before it picks that shape.
+/// <para>For <c>server</c> the count is exact. For <c>database_name</c> and <c>module_name</c> it is <c>pg_stats.n_distinct</c>
+/// of the wide parent (a negative value is a fraction of <c>pg_class.reltuples</c>), times <see cref="NDistinctSafetyFactor"/>:
+/// a sampled <c>n_distinct</c> runs low for a long-tailed column, and a low guess picks a scan that can pass the 1 GB
+/// <c>temp_file_limit</c>. No statistics row, and any dimension that cannot be bounded this way (<c>query_hash</c>), is unknown
+/// and compiles two scans.</para>
 /// </summary>
 internal static class QueryStoreGroupMembers
 {

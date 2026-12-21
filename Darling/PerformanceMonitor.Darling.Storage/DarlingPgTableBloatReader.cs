@@ -48,37 +48,22 @@ public static class DarlingPgTableBloatReader
         int SampleCount);
 
     /// <summary>
-    /// The suppression rule as SQL, over a <c>l</c> alias: the one copy that both the page's ORDER BY and the whole-window tally splice in
-    /// (a raw string cannot call C#). It is the twin of <see cref="EstimateIsUnpublishable"/>, and the two agree on every NULL (#7551):
-    /// the page reader maps a NULL <c>mods_since_analyze</c> to 0 (the COALESCE below), and a NULL <c>estimate_unavailable</c> or
-    /// <c>live_tuples</c> to "unpublishable", which is what the outer <c>COALESCE(..., TRUE)</c> gives any NULL the other disjuncts leave open.
-    /// A NULL <c>last_analyzed</c> is unpublishable on both sides.
+    /// The suppression rule as SQL, over a <c>l</c> alias, spliced into the page's ORDER BY and the whole-window tally (a raw string
+    /// cannot call C#). It is the twin of <see cref="EstimateIsUnpublishable"/> and the two agree on every NULL (#7551): a NULL
+    /// <c>mods_since_analyze</c> reads as 0, and a NULL <c>estimate_unavailable</c>, <c>live_tuples</c> or <c>last_analyzed</c> is
+    /// "unpublishable" through the outer <c>COALESCE(..., TRUE)</c>.
     /// </summary>
     public const string UnpublishableConditionSql =
         "COALESCE(l.estimate_unavailable OR l.live_tuples < 0 OR l.last_analyzed IS NULL "
         + "OR (l.live_tuples >= 0 AND COALESCE(l.mods_since_analyze, 0) > l.live_tuples * 0.2), TRUE)";
 
     /// <summary>
-    /// Latest state per table, joined to that table's earliest reading in the window.
-    ///
-    /// <para><b>The estimate is not filtered or ranked on here beyond ordering</b> — the decision about
-    /// whether it may be SHOWN belongs to the tool, which suppresses it when
-    /// <c>estimate_unavailable</c> is set or the statistics behind it are stale. Doing that filtering in
-    /// SQL would silently drop the rows a reader most needs to see, because a table whose estimate cannot
-    /// be trusted is still a table somebody asked about.</para>
-    ///
-    /// <para>The earliest reading is the whole reason this is a monitoring read rather than a query anyone
-    /// could run: a spot bloat percentage is what gets someone to run <c>VACUUM FULL</c> on a Tuesday, and
-    /// the growth across the window is what says whether the waste is accumulating, holding steady, or
-    /// already being reclaimed. <c>first_heap_bytes</c> is carried beside
-    /// <c>first_bloat_bytes_estimate</c> so the trend can be read on the MEASURED size even when the
-    /// estimate itself is suppressed.</para>
-    ///
-    /// <para>Ordered by estimated wasted bytes, largest first, with tables whose estimate is unavailable
-    /// sorted to the BOTTOM rather than out: their <c>bloat_bytes_estimate</c> is arithmetic over statistics
-    /// that do not exist, so letting it rank would put the least-known tables at the top of a list read as
-    /// a work queue.</para>
-    ///
+    /// Latest state per table, joined to that table's earliest reading in the window, so the growth across the window shows whether waste is
+    /// accumulating or being reclaimed. <c>first_heap_bytes</c> is carried beside <c>first_bloat_bytes_estimate</c> so the trend can be
+    /// read on the MEASURED size even when the estimate is suppressed.
+    /// <para>The estimate is not filtered here. Whether it may be SHOWN belongs to the tool, because filtering in SQL would drop rows a
+    /// reader asked about. Ordered by estimated wasted bytes, largest first, with unavailable estimates sorted to the BOTTOM so
+    /// statistics that do not exist cannot rank at the top of a work queue.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row limit.</para>
     /// </summary>
     public const string PgTableBloatSql = $"""
@@ -170,13 +155,10 @@ public static class DarlingPgTableBloatReader
         """;
 
     /// <summary>
-    /// The whole window's tally of published and suppressed estimates (#7551), over the same latest-row-per-table
-    /// the page read walks and with the same suppression rule as its ORDER BY. The page tallies cannot stand in:
-    /// the page is cut at the caller's limit and suppressed rows sort last, so a full page of suppressed rows
-    /// counted "25 suppressed" for a server that held more tables than that, and a page with no published row
-    /// summed to 0 bytes, which reads as no bloat when it means no estimate.
-    /// The grant hint's count (<c>estimate_unavailable</c>, a NULL flag counting as set, as the page reader maps it) and the
-    /// pgstattuple flag come from the same read for the same reason: a cut page drops the unavailable rows first.
+    /// The whole window's tally of published and suppressed estimates (#7551), over the same latest-row-per-table the page read walks
+    /// and with the same suppression rule as its ORDER BY. The page tallies cannot stand in: the page is cut at the caller's limit and
+    /// suppressed rows sort last. The grant hint's count (<c>estimate_unavailable</c>, a NULL flag counting as set) and the pgstattuple
+    /// flag come from the same read for the same reason.
     /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
     public const string PgTableBloatTotalsSql = $"""
@@ -228,10 +210,8 @@ public static class DarlingPgTableBloatReader
     }
 
     /// <summary>
-    /// The churn ratio as it is WRITTEN INTO <see cref="UnpublishableConditionSql"/>. That condition is spliced into the
-    /// queries, but the number inside it is a literal, so this names what it must equal;
-    /// <c>TheSortKeyUsesTheSharedChurnRatio</c> asserts the SQL actually contains it, which is what stops
-    /// the two drifting after somebody tunes <see cref="StaleStatisticsChurnRatio"/> and misses the query.
+    /// The churn ratio as written into <see cref="UnpublishableConditionSql"/>, which holds it as a literal.
+    /// <c>TheSortKeyUsesTheSharedChurnRatio</c> asserts the SQL contains it, so tuning <see cref="StaleStatisticsChurnRatio"/> cannot drift.
     /// </summary>
     public const string StaleStatisticsChurnRatioSql = "0.2";
 
@@ -306,12 +286,11 @@ public static class DarlingPgTableBloatReader
         long? TupHotUpd);
 
     /// <summary>
-    /// The table access counters differenced over the window, for the tables the page names. The rule is the one the
-    /// database counters use: the positive difference per interval, summed, so an interval whose counter went DOWN (a
-    /// statistics reset or a crash restart) contributes zero and the figure is a lower bound for that window. A
-    /// <c>DROP</c> and re-create under the same name restarts the counters the same way and reads the same. SUM ignores
-    /// the NULL of a series' first sample and of rows stored before V367, and is NULL when nothing carried the column. The clamp is a CASE, not GREATEST, because GREATEST ignores a NULL and would turn an unsampled column into a zero.
-    /// Only a table of at least 1 MB is collected, so a smaller table has no counters.
+    /// The table access counters differenced over the window, for the tables the page names: the positive difference per interval,
+    /// summed, so an interval whose counter went DOWN (a statistics reset, a crash restart, a <c>DROP</c> and re-create) contributes zero
+    /// and the figure is a lower bound. SUM ignores the NULL of a series' first sample and of rows stored before V367, and is NULL when
+    /// nothing carried the column. The clamp is a CASE, not GREATEST, because GREATEST ignores a NULL and would turn an unsampled column
+    /// into a zero. Only a table of at least 1 MB is collected.
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4/$5/$6 the page's database, schema and table names, position by position.</para>
     /// </summary>
     public const string PgTableCountersSql = """
@@ -393,10 +372,8 @@ public static class DarlingPgTableBloatReader
     }
 
     /// <summary>
-    /// The honest-empty denominator, same shape and same reasoning as the index-usage probe:
-    /// <c>pg_table_bloat_stats</c> is a PERIODIC surface, so any stored sample proves somebody looked, and
-    /// zero rows for a collected server means every table is under the collector's size floor rather than
-    /// that nothing was measured.
+    /// The honest-empty denominator, same shape as the index-usage probe: <c>pg_table_bloat_stats</c> is a PERIODIC surface, so any stored
+    /// sample proves somebody looked, and zero rows for a collected server means every table is under the collector's size floor.
     /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
     public const string PgTableBloatProbeSql = """
@@ -411,57 +388,30 @@ public static class DarlingPgTableBloatReader
     public sealed record PgTableBloatProbe(long RowsInWindow, long SnapshotsInWindow, long RowsEver);
 
     /// <summary>
-    /// Modifications since the last <c>ANALYZE</c>, as a fraction of the table's live row count, above
-    /// which the estimate is not fit to publish.
-    /// <para>0.2 - a fifth of the table rewritten since the column widths were measured. Taken from the
-    /// measurement that motivated the guard rather than chosen: two byte-identical 8,998-page tables with a
-    /// true bloat of 10.93% estimated 92.64% and 11.01%, differing only in whether <c>ANALYZE</c> had run
-    /// after a widening UPDATE. The stale one had modified 200% of its rows since its last analyze and the
-    /// fresh one 0%, so anywhere between the two separates them; a fifth is chosen low because the failure
-    /// is asymmetric - a needlessly cautious estimate costs a second look, an over-trusted one costs a
-    /// table rewrite.</para>
+    /// Modifications since the last <c>ANALYZE</c>, as a fraction of the table's live row count, above which the estimate is not fit to publish.
+    /// <para>Measured: two byte-identical 8,998-page tables with a true bloat of 10.93% estimated 92.64% and 11.01%, differing only in
+    /// whether <c>ANALYZE</c> had run after a widening UPDATE. The stale one had modified 200% of its rows, the fresh one 0%.
+    /// A fifth is chosen low because a cautious estimate costs a second look and an over-trusted one costs a table rewrite.</para>
     /// </summary>
     public const double StaleStatisticsChurnRatio = 0.2;
 
     /// <summary>
-    /// Whether this row's bloat estimate may be shown at all — the ONE copy of that rule.
-    ///
-    /// <para>It lives here, beside the reader, rather than in either consumer, because BOTH consume it: the
-    /// MCP tool nulls the estimate fields and the WPF grid renders a dash, and those two surfaces must not
-    /// be able to disagree about whether a number is publishable. Two matching literals in two projects is
-    /// how that disagreement arrives — silently, and in the direction that publishes a figure one surface
-    /// had already decided was untrustworthy.</para>
-    ///
-    /// <para>The four states, each measured rather than supposed:</para>
+    /// Whether this row's bloat estimate may be shown at all. The ONE copy of that rule: the MCP tool nulls the estimate fields and the
+    /// WPF grid renders a dash, and the two surfaces must not disagree about whether a number is publishable.
+    /// <para>Suppressed when any of these holds:</para>
     /// <list type="number">
-    /// <item><c>estimate_unavailable</c> — no column statistics. Usually PERMISSIONS rather than a missing
-    /// <c>ANALYZE</c>: <c>pg_stats</c> is filtered by SELECT privilege and <c>pg_monitor</c> does not confer
-    /// it, and in that state the estimator does not fail — measured on a live target, it reported 88.59% for
-    /// a table whose true bloat is 0.50%.</item>
-    /// <item><c>live_tuples &lt; 0</c> — PostgreSQL 14+'s explicit "never analyzed" marker, preserved by the
-    /// reader rather than floored to zero precisely so this check has something to key on.</item>
-    /// <item>Stale widths — see <see cref="StaleStatisticsChurnRatio"/>. The 81-percentage-point case, and
-    /// the only one of the three the <c>estimate_unavailable</c> flag does NOT catch.</item>
-    /// <item><c>last_analyzed</c> is NULL while PostgreSQL still holds column statistics for the table (#7456).
-    /// The first two states already ruled out "never analyzed" - <c>estimate_unavailable</c> covers a table
-    /// with no <c>pg_stats</c> rows and <c>live_tuples &lt; 0</c> covers the PG14+ marker - so a NULL here means
-    /// the statistics exist and the RECORD of when they were taken is gone. Crash recovery, an immediate
-    /// shutdown and <c>pg_stat_reset()</c> all discard it, and <c>n_mod_since_analyze</c> with it, so the
-    /// churn comparison below reads 0 and calls months-old widths fresh. Whether they are fresh cannot be
-    /// judged, so the estimate is withheld until an <c>ANALYZE</c> writes a new record.</item>
+    /// <item><c>estimate_unavailable</c>: no column statistics. Usually PERMISSIONS, since <c>pg_stats</c> is filtered by SELECT
+    /// privilege and <c>pg_monitor</c> does not confer it. The estimator does not fail then: it reported 88.59% for a table whose
+    /// true bloat is 0.50%.</item>
+    /// <item><c>live_tuples &lt; 0</c>: PostgreSQL 14+'s "never analyzed" marker, preserved by the reader rather than floored to zero.</item>
+    /// <item>Stale widths, see <see cref="StaleStatisticsChurnRatio"/>. The only case <c>estimate_unavailable</c> does NOT catch.</item>
+    /// <item><c>last_analyzed</c> is NULL while column statistics exist (#7456). The record of when they were taken is gone (crash recovery,
+    /// an immediate shutdown and <c>pg_stat_reset()</c> discard it along with <c>n_mod_since_analyze</c>), so the churn comparison reads 0
+    /// and would call months-old widths fresh. The estimate is withheld until an <c>ANALYZE</c> writes a new record.</item>
     /// </list>
-    ///
-    /// <para><b>The churn comparison is <c>&gt;= 0</c>, not <c>&gt; 0</c>, and the difference is a real
-    /// gap rather than a style choice.</b> <c>live_tuples = 0</c> is a genuine state distinct from the
-    /// <c>-1</c> "never analyzed" sentinel: it means the last ANALYZE really did record zero rows, which is
-    /// what a table analyzed just after a TRUNCATE or a bulk delete looks like. Guarding on <c>&gt; 0</c>
-    /// short-circuits the whole clause there, so a table analyzed while EMPTY and then heavily inserted
-    /// into — a shape the "autovacuum has fallen behind" scenarios this feature exists for produce
-    /// routinely — would publish an estimate anchored to a stale zero row count with no suppression signal
-    /// at all. That is the false-confidence failure this function exists to prevent, reached through the
-    /// one input value the guard did not cover. At zero the comparison reduces to "any modification since
-    /// the last analyze suppresses", which is correct: with no live rows recorded, ANY write makes the row
-    /// count stale by definition.</para>
+    /// <para>The churn comparison is <c>&gt;= 0</c>, not <c>&gt; 0</c>: <c>live_tuples = 0</c> is a real state distinct from the <c>-1</c>
+    /// sentinel (analyzed just after a TRUNCATE). A <c>&gt; 0</c> guard would publish an estimate anchored to a stale zero row count for a table
+    /// analyzed while EMPTY and then heavily inserted into. At zero, any modification since the last analyze suppresses.</para>
     /// </summary>
     public static bool EstimateIsUnpublishable(PgTableBloatRow row)
     {

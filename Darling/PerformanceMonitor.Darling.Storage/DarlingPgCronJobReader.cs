@@ -15,9 +15,11 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12103: the stored pg_cron jobs and their runs, read from <c>collect.pg_cron_job_runs</c> for <c>get_pg_cron_jobs</c> and the pg_cron job failure alert. A job row
-/// (<c>run_id</c> NULL, <c>job_id</c> set) is the job list as of one capture, stored as one snapshot of the whole list when it changes and at least hourly with one marker row (both ids NULL, #12116), and a run row is one finished run. A run can be stored twice when a collection's high-water mark could not be
-/// read, so every read takes the newest copy of each (job, run).
+/// #12103: the stored pg_cron jobs and their runs, read from <c>collect.pg_cron_job_runs</c> for <c>get_pg_cron_jobs</c> and the
+/// pg_cron job failure alert. A job row (<c>run_id</c> NULL, <c>job_id</c> set) is the job list as of one capture, stored as one
+/// snapshot when it changes and at least hourly with one marker row (both ids NULL, #12116). A run row is one finished run, and
+/// a run can be stored twice when a collection's high-water mark could not be read, so every read takes the newest copy of each
+/// (job, run).
 /// </summary>
 public static class DarlingPgCronJobReader
 {

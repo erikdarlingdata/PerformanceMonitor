@@ -41,15 +41,10 @@ public static class DarlingPgSlotReader
         DateTime? LatestCaptureAt = null);
 
     /// <summary>
-    /// Latest state per slot, joined to that slot's earliest reading in the window.
-    /// <para>The earliest reading is what makes retained WAL actionable. A slot holding 45 GB that has
-    /// held 45 GB all window is a consumer that is behind but keeping pace; a slot that held 2 GB an hour
-    /// ago and holds 45 GB now is a volume filling in front of you, and only the second one is an
-    /// emergency. A single current figure cannot distinguish them.</para>
-    /// <para>#7910: a row that is not from the collector's newest run belongs to something that is no longer reported, so
-    /// <c>is_current</c> is false and <c>latest_capture_at</c> is when the collector last looked. <see cref="PgCurrentCapture"/>
-    /// states the rule.</para>
-    /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
+    /// Latest state per slot, joined to that slot's earliest reading in the window, so retained WAL that is
+    /// growing can be told from WAL that is steady.
+    /// <para>#7910: a row not from the collector's newest run has <c>is_current</c> false and <c>latest_capture_at</c> set to
+    /// the collector's last look (<see cref="PgCurrentCapture"/>). $1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
     public const string PgSlotsSql = $"""
         WITH {PgCurrentCapture.SlotsCte},

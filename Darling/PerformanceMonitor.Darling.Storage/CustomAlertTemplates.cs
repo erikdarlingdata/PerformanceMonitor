@@ -10,30 +10,21 @@ using System.Collections.Generic;
 
 namespace PerformanceMonitor.Darling.Storage;
 
-/// <summary>One starter custom-alert-rule template (#3285, plan Component 7 / #3282 Q2): a curated
-/// {metric + predicate + hysteresis} an operator can browse (<c>list_custom_alert_templates</c>) and create a
-/// real rule from (<c>create_custom_alert_rule</c>). <see cref="DefinitionJson"/> is a genuine
-/// <see cref="CustomAlertRuleDefinition"/> body: CODE, so the drift-guard re-validates it against the LIVE
-/// catalog on every build; a template naming a measure that later drifts out of the catalog fails the build
-/// rather than shipping a rule that can never fire.</summary>
+/// <summary>One starter custom-alert-rule template (#3285, #3282 Q2): a curated {metric + predicate + hysteresis} an operator can browse
+/// (<c>list_custom_alert_templates</c>) and create a rule from (<c>create_custom_alert_rule</c>). <see cref="DefinitionJson"/> is a
+/// <see cref="CustomAlertRuleDefinition"/> body that the drift-guard re-validates against the live catalog on every build, so a measure
+/// that drifts out of the catalog fails the build.</summary>
 public sealed record CustomAlertTemplate(string Key, string Name, string Description, string DefinitionJson);
 
 /// <summary>
-/// The starter custom-alert templates. #3282's answer to "the collected-but-unalerted signals": templates over
-/// new hardcoded evaluators, so the set generalizes to signals nobody has named yet. Each maps to a REAL
-/// <see cref="MeasureCatalog"/> measure (source + measure|ratio + aggregate + unit), with a deliberately
-/// conservative starter threshold + hysteresis the operator tunes; scope defaults to all servers.
-///
-/// <para>Thresholds are STARTERS, not tuned bars: they are set where a value is unambiguous trouble on most
-/// fleets (a 30s+ block, a 40%+ signal wait), never at a value only a specific fleet's baseline could justify,
-/// and are documented per template. Every one fires only after 3 consecutive breaching evaluations (2 for the
-/// more urgent blocking signal) so a single spike does not page.</para>
-///
-/// <para><b>Deliberately not shipped: a PostgreSQL "storage growth" template.</b> #3282 names it, but the
-/// catalog has no database-size GAUGE for PostgreSQL (<c>pg_database_stats</c> is transaction/block/temp
-/// COUNTERS, not size), so there is nothing honest to threshold on. The related disk-fill risk IS covered by
-/// the replication-slot-WAL-retention template (retained WAL is the PostgreSQL storage a stuck slot actually
-/// grows without bound). SQL Server storage is already covered by the built-in low-disk / file-growth alerts.</para>
+/// The starter custom-alert templates (#3282): templates over new hardcoded evaluators, so the set generalizes to signals nobody has
+/// named yet. Each maps to a real <see cref="MeasureCatalog"/> measure with a conservative starter threshold and hysteresis the operator
+/// tunes. Scope defaults to all servers.
+/// <para>Thresholds sit where a value is unambiguous trouble on most fleets (a 30s+ block, a 40%+ signal wait). Each fires only after 3
+/// consecutive breaching evaluations (2 for the more urgent blocking signal) so a single spike does not page.</para>
+/// <para>No PostgreSQL "storage growth" template: the catalog has no database-size gauge for PostgreSQL (<c>pg_database_stats</c> holds
+/// counters), so there is nothing to threshold on. The replication-slot-WAL-retention template covers the disk-fill risk, and SQL Server
+/// storage has the built-in low-disk and file-growth alerts.</para>
 /// </summary>
 public static class CustomAlertTemplates
 {

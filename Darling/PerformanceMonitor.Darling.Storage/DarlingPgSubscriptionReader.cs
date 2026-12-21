@@ -15,12 +15,12 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12101: reads the stored logical replication subscriber state (<c>pg_subscription_stats</c>) for <c>get_pg_subscriptions</c> and the analysis fact: the NEWEST row of
-/// each subscription in the window's newest capture, with the apply and sync errors that accrued across the window. The error counters are stored cumulative since
-/// <c>stats_reset</c>, so each interval is the difference from the capture before it, and a counter that went backwards or a changed <c>stats_reset</c> is a reset, which
-/// counts the whole new value (the activity since the reset). The window's first capture is the baseline and counts nothing. A subscription missing from the newest capture
-/// was dropped and is not reported. A run that finds no subscription at all stores no row, so the newest stored capture alone would keep the last dropped subscription current for the
-/// whole window: the collector's own latest SUCCESS in <c>collection_log</c> with <c>rows_collected = 0</c>, logged after the newest stored capture, ends every subscription before it.
+/// #12101: reads the stored logical replication subscriber state (<c>pg_subscription_stats</c>) for <c>get_pg_subscriptions</c> and the analysis fact:
+/// the NEWEST row of each subscription in the window's newest capture, with the apply and sync errors that accrued across the window.
+/// The error counters are cumulative since <c>stats_reset</c>, so each interval is the difference from the capture before it, and a counter
+/// that went backwards or a changed <c>stats_reset</c> counts the whole new value. The window's first capture is the baseline and counts nothing.
+/// A subscription missing from the newest capture was dropped and is not reported. A run that finds no subscription stores no row, so the
+/// collector's latest SUCCESS in <c>collection_log</c> with <c>rows_collected = 0</c> after the newest stored capture ends every subscription before it.
 /// </summary>
 public static class DarlingPgSubscriptionReader
 {

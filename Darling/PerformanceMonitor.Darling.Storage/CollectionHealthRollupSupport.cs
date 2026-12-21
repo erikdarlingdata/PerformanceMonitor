@@ -18,30 +18,19 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The #3893 arm-2 guard and composer for a 7-day fleet collection-health read, moved here from
-/// <c>PerformanceMonitor.Darling.Service.Mcp.DarlingFleetReader</c> (#4226) so the service and the WPF viewer
-/// read <c>collect.collection_health_hourly</c> through ONE implementation and cannot drift — the same #2530
-/// precedent as the <c>DarlingPg*Reader</c> family and <c>DarlingQueryStoreClutterReader</c>: the viewer has no
-/// route to the service's <c>Mcp/</c> folder and runs its statements in process.
-///
-/// <para><c>DarlingFleetReader</c> keeps its own field/property/method NAMES as thin wrappers over this class
-/// (same values, same behavior) so its existing pins (<c>FreshStoreWatermarkTests</c>,
-/// <c>CollectionHealthAggregateTests</c>, <c>FleetCollectionHealthMemoTests</c>) needed no rewrite — only
-/// <c>FreshStoreWatermarkTests</c>' source-text scan for the guard's catch clause now points at THIS file,
-/// since the catch itself moved here with the method.</para>
+/// The #3893 guard and composer for a 7-day fleet collection-health read (#4226). The service and the WPF viewer read
+/// <c>collect.collection_health_hourly</c> through this one implementation so they cannot drift (#2530): the viewer has no route to the
+/// service's <c>Mcp/</c> folder and runs its statements in process.
+/// <para><c>DarlingFleetReader</c> keeps its member names as thin wrappers over this class.
+/// <c>FreshStoreWatermarkTests</c> scans this file for the guard's catch clause.</para>
 /// </summary>
 public static class CollectionHealthRollupSupport
 {
-    /// <summary>Does <c>collect.collection_health_hourly</c> EXIST here, in the shape the composer reads? A
-    /// relation named in a statement is resolved at parse time, so the composed SQL may only be CHOSEN after
-    /// this probe (NULL on a plain-PostgreSQL store, never an error).
-    ///
-    /// <para><b>It also requires the <c>latest_run_note</c> column (#4812).</b> The composed statement names
-    /// that column, and a store whose service has not restarted yet still holds the earlier view without it:
-    /// a column is resolved at parse time too, so composing against that view would raise 42703 and fail the
-    /// fleet read outright instead of answering from raw. The reshape sweep rebuilds the view on the service's
-    /// first start; until then the read is exact and slower, which is the availability-first choice the rest
-    /// of this guard makes.</para></summary>
+    /// <summary>Does <c>collect.collection_health_hourly</c> EXIST here, in the shape the composer reads? A relation named in a statement is
+    /// resolved at parse time, so the composed SQL may only be CHOSEN after this probe (NULL on a plain-PostgreSQL store, never an error).
+    /// <para>It also requires the <c>latest_run_note</c> column (#4812). A store whose service has not restarted still holds the earlier view
+    /// without it, and composing against that view would raise 42703 and fail the fleet read. The reshape sweep rebuilds the view on the first
+    /// start, and until then the read answers exactly from raw, only slower.</para></summary>
     public const string RollupProbeSql =
         "SELECT to_regclass('collect." + TimescaleSupport.CollectionHealthHourlyView + "') IS NOT NULL"
         + " AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('collect." + TimescaleSupport.CollectionHealthHourlyView
@@ -52,12 +41,10 @@ public static class CollectionHealthRollupSupport
     /// its own Collection Health tab does. Its name is the column the reshape sweep and the probe look for.</summary>
     public const string LatestRunNoteColumn = "latest_run_note";
 
-    /// <summary>The runs whose note the fleet reads keep (#4812): a SUCCESS run whose note carries the
-    /// partial-database-failure sentence. A cycle that lost databases still records SUCCESS, and the sentence
-    /// is the only record of the loss (<see cref="PartialDatabaseFailureNote"/>). The <c>LIKE</c> is built from
-    /// the writer's own <see cref="PartialDatabaseFailureNote.Marker"/>, so rewording the note moves the
-    /// writer, the parser and every read together. ONE predicate for the rollup's CREATE and both raw fleet
-    /// reads, so the three cannot keep different runs.</summary>
+    /// <summary>The runs whose note the fleet reads keep (#4812): a SUCCESS run whose note carries the partial-database-failure sentence. A
+    /// cycle that lost databases still records SUCCESS, and the sentence is the only record of the loss (<see cref="PartialDatabaseFailureNote"/>).
+    /// The <c>LIKE</c> is built from <see cref="PartialDatabaseFailureNote.Marker"/>. One predicate serves the rollup's CREATE and both raw
+    /// fleet reads, so they cannot keep different runs.</summary>
     public const string PartialFailureRunPredicateSql =
         "status = 'SUCCESS' AND " + PartialFailureNoteMatchSql;
 
@@ -68,21 +55,18 @@ public static class CollectionHealthRollupSupport
         "error_message LIKE '%" + PartialDatabaseFailureNote.Marker + "%'";
 
     /// <summary>The work memory the fleet collection-health reads run with (#8570), raised to 64 MB with a transaction-local <c>set_config</c> inside
-    /// <see cref="OpenWorkMemReadAsync"/>'s transaction only. The two-level raw read groups the whole window, and at the
-    /// PostgreSQL default of 4 MB the planner over-counts the groups and picks a sort instead of a hash aggregate, which
-    /// runs two to three times longer than the one-level read it replaced. At 64 MB it picks the hash aggregate. The same
-    /// reasoning and the same value as <c>PgFactCollector.PlanRegressionWorkMemSql</c> (#5812), which lives in an assembly
-    /// the service and the viewer both reach only through this one. Raise-only: a session already at 64 MB or more (a store
-    /// tuned above it) keeps its own value, because lowering it could change the plan (at 128 MB the lab plan lost its parallel arm).</summary>
+    /// <see cref="OpenWorkMemReadAsync"/>'s transaction. At the 4 MB default the planner over-counts the two-level raw read's groups and picks a sort
+    /// over a hash aggregate, two to three times slower. Same value as <c>PgFactCollector.PlanRegressionWorkMemSql</c> (#5812), which lives in an
+    /// assembly the service and viewer reach only through this one. Raise-only: a session at 64 MB or more keeps its value, because lowering it could
+    /// change the plan (at 128 MB the lab plan lost its parallel arm).</summary>
     public const string FleetReadWorkMemSql =
         "SELECT set_config('work_mem', '64MB', true) WHERE pg_size_bytes(current_setting('work_mem')) < pg_size_bytes('64MB')";
 
-    /// <summary>#10111: the parallel setting the Top Queries hourly reads (the Viewer grid's and the MCP <c>get_top_queries_by_cpu</c>'s)
-    /// run with, lowered to 0.01 with a transaction-local <c>set_config</c> inside a <see cref="WorkMemReadScope"/> only. On a 30 day
-    /// window the planner estimates about 2.7 times the rows the Gather really carries, so it charges the Gather that much too much
-    /// per-tuple cost and keeps a serial plan over the per-chunk partial aggregates. At 0.01 it picks the parallel plan with the same rows.
-    /// Lower-only, the mirror of <see cref="FleetReadWorkMemSql"/>'s raise-only rule: a store already tuned at or under 0.01 keeps its
-    /// own value. Not applied to the fleet collection-health reads or the slicer, which were not measured with it.</summary>
+    /// <summary>#10111: the parallel setting the Top Queries hourly reads (the Viewer grid's and the MCP <c>get_top_queries_by_cpu</c>'s) run with,
+    /// lowered to 0.01 with a transaction-local <c>set_config</c> inside a <see cref="WorkMemReadScope"/>. On a 30 day window the planner estimates
+    /// about 2.7 times the rows the Gather carries and keeps a serial plan over the per-chunk partial aggregates. At 0.01 it picks the parallel plan
+    /// with the same rows. Lower-only, the mirror of <see cref="FleetReadWorkMemSql"/>. Not applied to the fleet collection-health reads or the
+    /// slicer, which were not measured with it.</summary>
     public const string TopQueriesParallelTupleCostSql =
         "SELECT set_config('parallel_tuple_cost', '0.01', true) WHERE current_setting('parallel_tuple_cost')::float8 > 0.01";
 
@@ -113,13 +97,11 @@ public static class CollectionHealthRollupSupport
         }
 
         /// <summary>#11062: turns plain index scans off for the scope's transaction (<paramref name="allowed"/> false), or runs
-        /// <c>RESET enable_indexscan</c> (true), which sets the reset value (the server, database or role default, or the startup options)
-        /// as a session-level set. That equals the value from before the off statement, because the scope's connection is a fresh pooled
-        /// one that nothing set <c>enable_indexscan</c> on, and the rollback on dispose undoes the session-level RESET too.
-        /// The Top Procedures ranking pass reads the zero-interval rows of a day by index, which fetches
-        /// their heap pages one at a time and waits on each, and reads the rollup relation by index off a row estimate of 2 against
-        /// the hundred thousand it holds. Bitmap scans of the same rows read the pages in block order with prefetch. The off statement
-        /// applies only while <c>enable_bitmapscan</c> is on: with bitmap scans off too, only sequential scans would be left.</summary>
+        /// <c>RESET enable_indexscan</c> (true), which restores the pre-scope value because the scope's connection is a fresh pooled one nothing
+        /// set it on, and the rollback on dispose undoes the RESET too. The Top Procedures ranking pass reads the zero-interval rows of a day by
+        /// index, fetching heap pages one at a time, and reads the rollup by index off a row estimate of 2 against the hundred thousand it holds.
+        /// Bitmap scans read the same pages in block order with prefetch. The off statement applies only while <c>enable_bitmapscan</c> is on,
+        /// because with both off only sequential scans would be left.</summary>
         public async Task AllowIndexScansAsync(bool allowed, int commandTimeoutSeconds, CancellationToken cancellationToken)
         {
             await using var command = CreateCommand(allowed
@@ -194,39 +176,23 @@ public static class CollectionHealthRollupSupport
     }
 
     /// <summary>
-    /// The fleet collection-health raw read, in two levels (#8570), shared by the service's
-    /// <c>DarlingFleetReader.FleetCollectionHealthSql</c> and the viewer's <c>FleetCollectionHealthByServerSql</c> so
-    /// the two cannot drift, and the one <see cref="InsertHeadBound"/>, <see cref="InsertHoleBound"/> and
-    /// <see cref="ComposeFleetSql(string)"/> derive their slices from. One row per (server, collector) of
-    /// <c>v_collection_log</c> from <c>$1</c>, excluding the <c>server_id = 0</c> fleet-maintenance sentinel and the
-    /// cycle rows (<see cref="CollectionCycleRow.NotCycleRowSql"/>): fourteen columns, <c>server_id</c> first.
-    ///
-    /// <para><b>Why two levels.</b> The one-level form ran about thirteen <c>status</c> text comparisons per row,
-    /// each again for every aggregate, over every row of the window, and that was most of its time. The inner
-    /// query groups by what the aggregates test (the status, whether <c>rows_collected</c> is above zero, whether it
-    /// is zero, whether the note is the whole-cycle-budget note, whether it is the partial-database-failure note), so each per-row test runs
-    /// once, and carries a count and the newest time per group. The outer query runs the SAME eleven aggregates
-    /// of <see cref="TimescaleSupport.CreateCollectionHealthHourlySql"/> over those few group rows: COUNT becomes SUM
-    /// of the counts (cast back to bigint), MAX stays MAX of the group maxima. Both are lossless, as the hourly
-    /// rollup's own re-aggregation is.</para>
-    ///
-    /// <para><b>What each aggregate means</b> (the reasons the hourly rollup's CREATE and every per-server surface
-    /// share). #2926: SUCCESS excludes a run abandoned before #2803 gave abandonment its own status (zero rows plus
-    /// the budget note), so Success and Abandoned never count one run twice, and an ordinary empty run stays
-    /// counted. #2804, #3240, #4812: abandoned_count, extension_missing_count and latest_run_note are selected so the
-    /// fleet bands through the same classifier as the per-server grid. #3819, #3885: last_non_skip_time,
-    /// last_productive_time and last_zero_row_streak_break_time are plain aggregates so a regressed collector is a
-    /// number on the fleet card, with no window function to sort a week of the log. A NULL status counts as a
-    /// non-skip. The note keeps only the newest run's partial-failure note, and only when that run is the newest run
-    /// of any status, using plain aggregates (an ordered aggregate would replace the hash aggregate with a sort).</para>
-    ///
-    /// <para><b>NULL handling is the one-level form's.</b> The two boolean keys <c>rows_collected &gt; 0</c> and
-    /// <c>rows_collected = 0</c> keep positive, zero, negative and NULL apart (a NULL gives NULL in both), and the
-    /// outer tests apply the predicates the one-level read applied to <c>rows_collected</c>, so
-    /// <c>rows_collected = 0</c> over a NULL stays NULL. Boolean keys rather than <c>sign()</c> on purpose: the
-    /// planner knows a boolean has two values and guesses two hundred for an expression such as <c>sign()</c>, and
-    /// that guess steered the plan to a serial sort of the whole window.</para>
-    ///
+    /// The fleet collection-health raw read, in two levels (#8570), shared by the service's <c>DarlingFleetReader.FleetCollectionHealthSql</c> and
+    /// the viewer's <c>FleetCollectionHealthByServerSql</c>, and the source <see cref="InsertHeadBound"/>, <see cref="InsertHoleBound"/> and
+    /// <see cref="ComposeFleetSql(string)"/> derive their slices from. One row per (server, collector) of <c>v_collection_log</c> from <c>$1</c>,
+    /// excluding the <c>server_id = 0</c> sentinel and cycle rows (<see cref="CollectionCycleRow.NotCycleRowSql"/>): fourteen columns, <c>server_id</c> first.
+    /// <para>Two levels because the one-level form ran about thirteen <c>status</c> text comparisons per row, again for every aggregate. The inner
+    /// query groups by what the aggregates test so each per-row test runs once. The outer query runs the same aggregates of
+    /// <see cref="TimescaleSupport.CreateCollectionHealthHourlySql"/> over the group rows: COUNT becomes SUM of the counts (cast back to bigint), MAX
+    /// stays MAX. Both are lossless.</para>
+    /// <para>Aggregate reasons shared with the hourly rollup's CREATE. #2926: SUCCESS excludes a run abandoned before #2803 gave abandonment its own
+    /// status, so Success and Abandoned never count one run twice. #2804, #3240, #4812: abandoned_count, extension_missing_count and latest_run_note
+    /// let the fleet band through the same classifier as the per-server grid. #3819, #3885: last_non_skip_time, last_productive_time and
+    /// last_zero_row_streak_break_time are plain aggregates, with no window function over a week of the log. A NULL status counts as a non-skip.
+    /// The note keeps only the newest run's partial-failure note, and only when that run is the newest of any status, with plain aggregates (an
+    /// ordered aggregate would replace the hash aggregate with a sort).</para>
+    /// <para>The boolean keys <c>rows_collected &gt; 0</c> and <c>rows_collected = 0</c> keep positive, zero, negative and NULL apart. They are
+    /// booleans rather than <c>sign()</c> because the planner guesses two hundred values for an expression, and that steered the plan to a serial
+    /// sort of the whole window.</para>
     /// <para>Contains <c>WHERE collection_time &gt;= $1</c> exactly once, the anchor the slice composers replace.</para>
     /// </summary>
     public const string FleetCollectionHealthRawSql = $@"
@@ -278,15 +244,10 @@ FROM
 GROUP BY g.server_id, g.collector_name";
 
     /// <summary>
-    /// <see cref="FleetCollectionHealthRawSql"/>'s <c>latest_run_note</c> re-aggregated over the composed parts (#4812): the note of the part
-    /// with the greatest <c>last_run_time</c>. The rollup's hour buckets, the raw head slice and any hole hours
-    /// cover DISJOINT hours, so exactly one part holds the collector's newest run, and its note (already
-    /// reduced to "the newest run's note, or NULL" inside the part) is the collector's. It is the raw
-    /// expression's own two-aggregate shape one level up: the note survives only when the newest part is the
-    /// one that carries a note, so a clean newest hour clears an older hour's partial-failure note. It is not
-    /// <c>SUM</c> or <c>MAX</c> like the other columns because a note is not a count or an instant: the
-    /// re-aggregate has to pick the note of one row by another column. Ties (two parts with the identical
-    /// <c>last_run_time</c>, impossible for disjoint hours) would fall to the greater note text.
+    /// <see cref="FleetCollectionHealthRawSql"/>'s <c>latest_run_note</c> re-aggregated over the composed parts (#4812): the note of the part with
+    /// the greatest <c>last_run_time</c>. The rollup's hour buckets, the raw head slice and any hole hours cover DISJOINT hours, so exactly one
+    /// part holds the newest run. The note survives only when the newest part carries one, so a clean newest hour clears an older hour's note.
+    /// It is not <c>SUM</c> or <c>MAX</c> because the re-aggregate must pick one row's note by another column.
     /// </summary>
     public const string LatestRunNoteComposedSql = $@"CASE WHEN MAX(CASE WHEN {LatestRunNoteColumn} IS NOT NULL THEN last_run_time END) = MAX(last_run_time)
          THEN SUBSTRING(MAX(CASE WHEN {LatestRunNoteColumn} IS NOT NULL
@@ -298,12 +259,9 @@ GROUP BY g.server_id, g.collector_name";
     /// the extension's "nothing materialized" sentinel, whichever one it uses.</summary>
     public static readonly DateTime MaterializedWatermarkFloor = new(2000, 1, 1);
 
-    /// <summary>The aggregate's watermark — the instant below which it serves ONLY materialized buckets. NULL
-    /// while nothing is materialized, when the whole window is served real-time from raw. Run only after
-    /// <see cref="RollupProbeSql"/> said the aggregate exists (which implies TimescaleDB, so the catalog is
-    /// there). "Nothing materialized" is not <c>-infinity</c> (#3973) — see
-    /// <see cref="MaterializedWatermarkFloor"/>'s remarks; the extension's actual sentinel is the minimum FINITE
-    /// timestamp, which <c>isfinite()</c> alone does not catch.</summary>
+    /// <summary>The aggregate's watermark, the instant below which it serves ONLY materialized buckets. NULL while nothing is materialized. Run
+    /// only after <see cref="RollupProbeSql"/> said the aggregate exists. "Nothing materialized" is not <c>-infinity</c> (#3973): the extension's
+    /// sentinel is the minimum FINITE timestamp, which <c>isfinite()</c> alone does not catch (see <see cref="MaterializedWatermarkFloor"/>).</summary>
     public const string WatermarkSql = @"
 SELECT CASE WHEN isfinite(w) AND w >= '2000-01-01'::timestamp THEN w END
 FROM (SELECT _timescaledb_functions.to_timestamp_without_timezone(_timescaledb_functions.cagg_watermark(mat_hypertable_id)) AS w
@@ -311,28 +269,21 @@ FROM (SELECT _timescaledb_functions.to_timestamp_without_timezone(_timescaledb_f
       WHERE user_view_schema = 'collect'
       AND   user_view_name = '" + TimescaleSupport.CollectionHealthHourlyView + @"') x";
 
-    /// <summary>THE CONTINUITY GUARD (#3893's watermark hole, #4477's fix): every whole-hour boundary in
-    /// [$1 head end, $2 watermark) that the aggregate has NO bucket for. Below the watermark only materialized
-    /// buckets exist, so a missing hour there is a HOLE — rows that exist in <c>collection_log</c> and that
-    /// the aggregate will never serve on its own. Returns the actual hour boundaries (not just a count, #4477)
-    /// so the composer can read exactly those hours raw instead of falling every caller back to a 7-day raw
-    /// scan for the whole window over one missing hour — the shape that sent the Viewer's fleet health read to
-    /// the raw arm 819 times in three days on a store measured at 6.6 s (raw) against 184 ms (composed).
-    /// Belt-and-braces for what the refresh policy's eight-day window cannot rule out: a refresh interrupted
-    /// part-way, a hand-run narrow refresh, an altered policy.</summary>
+    /// <summary>THE CONTINUITY GUARD (#3893, #4477): every whole-hour boundary in [$1 head end, $2 watermark) that the aggregate has NO bucket for.
+    /// Below the watermark only materialized buckets exist, so a missing hour is a HOLE the aggregate will never serve. It returns the hour
+    /// boundaries, not a count (#4477), so the composer reads exactly those hours raw instead of a 7-day raw scan over one missing hour (6.6 s raw
+    /// against 184 ms composed on a measured store). It covers what the refresh policy's eight-day window cannot rule out: an interrupted
+    /// refresh, a hand-run narrow refresh, an altered policy.</summary>
     public const string MissingHoursSql = @"
 SELECT gs
 FROM generate_series($1::timestamp, $2::timestamp - INTERVAL '1 hour', INTERVAL '1 hour') AS gs
 WHERE NOT EXISTS (SELECT 1 FROM collect." + TimescaleSupport.CollectionHealthHourlyView + @" h WHERE h.bucket = gs)
 ORDER BY gs";
 
-    /// <summary>The aggregate's materialization hypertable, schema-qualified and quoted, from the same catalog
-    /// <see cref="WatermarkSql"/> reads (#6969). NULL (no row) when the aggregate is not there, or when the current
-    /// role cannot SELECT from the materialization: a role reads it only through the grant TimescaleDB copies from
-    /// the aggregate (an aggregate rebuilt after provisioning, an upgraded store or a hand-granted role may lack
-    /// it), and a scan without the grant fails with 42501 and would leave the whole read on the raw scan. No row
-    /// sends the caller to <see cref="MissingHoursSql"/>, which the role can always run. The catalog is readable by
-    /// every role, so the lookup itself needs no grant.</summary>
+    /// <summary>The aggregate's materialization hypertable, schema-qualified and quoted, from the catalog <see cref="WatermarkSql"/> reads (#6969).
+    /// NULL (no row) when the aggregate is absent or the current role cannot SELECT from the materialization. A role reads it only through the grant
+    /// TimescaleDB copies from the aggregate, which a rebuilt aggregate, an upgraded store or a hand-granted role may lack, and a scan without it
+    /// fails with 42501. No row sends the caller to <see cref="MissingHoursSql"/>. The catalog is readable by every role.</summary>
     public const string MaterializationNameSql = @"
 SELECT format('%I.%I', h.schema_name, h.table_name)
 FROM _timescaledb_catalog.continuous_agg ca
@@ -342,16 +293,12 @@ AND   ca.user_view_name = '" + TimescaleSupport.CollectionHealthHourlyView + @"'
 AND   has_table_privilege(format('%I.%I', h.schema_name, h.table_name), 'SELECT')";
 
     /// <summary>
-    /// <see cref="MissingHoursSql"/> answered from <paramref name="materialization"/> (the name
-    /// <see cref="MaterializationNameSql"/> returned) instead of the aggregate (#6969). The aggregate is a
-    /// <c>UNION ALL</c> of its materialization and a real-time arm over <c>collection_log</c>, so
-    /// <c>h.bucket = gs</c> per hour made PostgreSQL read all of its roughly 68,000 hour-by-collector rows into a
-    /// hash anti join (about 30 ms and 1,400 buffers on a 9-server store, 0 rows returned nearly every call). Below
-    /// the watermark only materialized buckets exist, and every hour asked about is below it, so the
-    /// materialization holds exactly the buckets the aggregate would have answered with. A distinct over its
-    /// <c>bucket</c> index is a TimescaleDB SkipScan: one index probe per hour (about 170) instead of one row per
-    /// hour per collector (1.2 ms on the same store). The hour list is the same as <see cref="MissingHoursSql"/>'s,
-    /// hour for hour. <c>NOT EXISTS</c> rather than <c>NOT IN</c> so a NULL bucket could never hide every hole.
+    /// <see cref="MissingHoursSql"/> answered from <paramref name="materialization"/> (the name <see cref="MaterializationNameSql"/> returned)
+    /// instead of the aggregate (#6969). The aggregate is a <c>UNION ALL</c> of its materialization and a real-time arm over <c>collection_log</c>,
+    /// so <c>h.bucket = gs</c> per hour read all of its roughly 68,000 rows into a hash anti join (about 30 ms and 1,400 buffers on a 9-server
+    /// store). Every hour asked about is below the watermark, so the materialization holds exactly the buckets the aggregate would answer with. A
+    /// distinct over its <c>bucket</c> index is a TimescaleDB SkipScan, one probe per hour (1.2 ms). <c>NOT EXISTS</c> rather than <c>NOT IN</c>
+    /// so a NULL bucket could never hide every hole.
     /// </summary>
     public static string MissingHoursFromMaterializationSql(string materialization)
     {
@@ -367,19 +314,13 @@ WHERE NOT EXISTS (SELECT 1
 ORDER BY gs";
     }
 
-    /// <summary>The most hole hours the composed read will still serve individually (#4477). Above this, the
-    /// per-hole raw slice this composer would add (two extra parameters and one extra UNION ALL branch per
-    /// hole) grows large enough that reading the whole window raw is simpler and no slower in the case that
-    /// matters — a fleet this broken is already answering from <c>collection_log</c>'s hot, uncompressed tail,
-    /// not the 7-day cold scan a single missing hour used to force. Named so the guard's own doc comment and
-    /// the tests that pin the too-many-holes fallback have one place to read it from.</summary>
+    /// <summary>The most hole hours the composed read will still serve individually (#4477). Above this, the per-hole raw slice (two parameters and
+    /// a UNION ALL branch per hole) is larger than reading the whole window raw, which is no slower for a fleet this broken. Tests pin the
+    /// too-many-holes fallback to this constant.</summary>
     public const int MaxRepairableHoleHours = 48;
 
-    /// <summary>The continuity guard's verdict: whether the composed read may be used at all, and — when it
-    /// may — exactly which whole hours below the watermark have no bucket and must be read raw alongside the
-    /// rollup instead of forcing the WHOLE window to raw (#4477). <see cref="Usable"/> converts implicitly to
-    /// <c>bool</c> so the existing <c>Assert.True</c>/<c>Assert.False</c> pins and <c>if (composed)</c> call
-    /// sites need no rewrite.</summary>
+    /// <summary>The continuity guard's verdict: whether the composed read may be used, and which whole hours below the watermark have no bucket
+    /// and must be read raw alongside the rollup (#4477). <see cref="Usable"/> converts implicitly to <c>bool</c>.</summary>
     public readonly record struct RollupPlan(bool Usable, IReadOnlyList<DateTime> HoleHours)
     {
         public static implicit operator bool(RollupPlan plan) => plan.Usable;
@@ -399,11 +340,9 @@ ORDER BY gs";
         return floor == windowStart ? floor : floor.AddHours(1);
     }
 
-    /// <summary><paramref name="rawSql"/> (a <c>collection_time &gt;= $1</c>-bounded statement) with ONE bound
-    /// inserted so it reads only the partial head hour [$1, $2) — derived by <c>Replace</c>, not restated, so
-    /// the head slice can never drift from the raw read's own aggregates. Throws if the anchor is not found
-    /// exactly once, so a raw statement reshaped without this composer noticing fails loudly instead of quietly
-    /// reading the whole window as the "head".</summary>
+    /// <summary><paramref name="rawSql"/> (a <c>collection_time &gt;= $1</c>-bounded statement) with ONE bound inserted so it reads only the partial
+    /// head hour [$1, $2). It is derived by <c>Replace</c> so the head slice cannot drift from the raw read's aggregates. Throws if the anchor is not
+    /// found exactly once, so a reshaped raw statement fails loudly.</summary>
     public static string InsertHeadBound(string rawSql)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rawSql);
@@ -424,19 +363,12 @@ ORDER BY gs";
     }
 
     /// <summary>
-    /// Composes <paramref name="rawSql"/> with <c>collect.collection_health_hourly</c>: every WHOLE hour bucket
-    /// from $2 (the ceiling hour) UNION ALL the raw head slice [$1, $2) (<see cref="InsertHeadBound"/>),
-    /// re-aggregated per (server, collector) — COUNT by SUM, SUM by SUM, MAX by MAX, all lossless over hours, and the
-    /// newest run's note (#4812) as the note of the part with the greatest <c>last_run_time</c>
-    /// (<see cref="LatestRunNoteComposedSql"/>).
-    /// <paramref name="rawSql"/> must select exactly the fourteen columns <c>server_id, collector_name,
-    /// total_runs, success_count, error_count, last_success_time, permission_denied_count, last_run_time,
-    /// abandoned_count, extension_missing_count, last_non_skip_time, last_productive_time,
-    /// last_zero_row_streak_break_time, latest_run_note</c> (#4812), in that order, GROUPed BY <c>server_id, collector_name</c> — the
-    /// shared shape both the service's and the viewer's raw statements produce. Same names, same types (the
-    /// SUMs cast back to bigint), so a positional reader cannot tell which statement it ran. The aggregate is
-    /// <c>materialized_only = false</c>: buckets above its watermark are computed real-time from raw, so the
-    /// result is current to the second.
+    /// Composes <paramref name="rawSql"/> with <c>collect.collection_health_hourly</c>: every WHOLE hour bucket from $2 (the ceiling hour) UNION ALL
+    /// the raw head slice [$1, $2) (<see cref="InsertHeadBound"/>), re-aggregated per (server, collector) with COUNT by SUM, SUM by SUM, MAX by MAX
+    /// and the newest run's note (#4812) via <see cref="LatestRunNoteComposedSql"/>.
+    /// <paramref name="rawSql"/> must select exactly the fourteen columns of <see cref="FleetCollectionHealthRawSql"/> in that order, GROUPed BY
+    /// <c>server_id, collector_name</c>. The SUMs cast back to bigint, so a positional reader cannot tell which statement it ran. The aggregate is
+    /// <c>materialized_only = false</c>: buckets above its watermark are computed real-time from raw.
     /// </summary>
     public static string ComposeFleetSql(string rawSql) => ComposeFleetSql(rawSql, Array.Empty<DateTime>());
 
@@ -464,15 +396,9 @@ ORDER BY gs";
     }
 
     /// <summary>
-    /// Composes <paramref name="rawSql"/> with <c>collect.collection_health_hourly</c>: every WHOLE hour bucket
-    /// from $2 (the ceiling hour) UNION ALL the raw head slice [$1, $2) (<see cref="InsertHeadBound"/>) UNION
-    /// ALL, for every hour in <paramref name="holeHours"/> (#4477), the raw rows for that one hour
-    /// (<see cref="InsertHoleBound"/>, driven off a <c>$3</c> array parameter via <c>unnest</c> so the SQL text
-    /// stays the same shape whether there is one hole or <see cref="MaxRepairableHoleHours"/> of them) —
-    /// re-aggregated per (server, collector), same as every other part. A hole hour with no raw rows at all (a
-    /// real collection outage) contributes nothing from its branch, exactly what the raw arm would also have
-    /// returned for that hour. <paramref name="rawSql"/> must select exactly the fourteen columns described on
-    /// the overload above, in that order.
+    /// Composes <paramref name="rawSql"/> as the overload above does, plus, for every hour in <paramref name="holeHours"/> (#4477), that hour's raw
+    /// rows (<see cref="InsertHoleBound"/>, driven off a <c>$3</c> array via <c>unnest</c> so the SQL text keeps one shape for one hole or
+    /// <see cref="MaxRepairableHoleHours"/>). A hole hour with no raw rows (a real outage) contributes nothing, as the raw arm would.
     /// </summary>
     public static string ComposeFleetSql(string rawSql, IReadOnlyList<DateTime> holeHours)
     {
@@ -526,13 +452,10 @@ GROUP BY server_id, collector_name";
     }
 
     /// <summary>
-    /// Chooses the statement for the seven-day collection-health read: the composed one only when both guards
-    /// pass, else the exact raw scan. (a) ABSENT: no aggregate (plain PostgreSQL, or not yet created) → raw.
-    /// (b) CONTINUITY: the missing hours below the watermark (#4477: read raw alongside the rollup instead of
-    /// forcing the WHOLE window to raw), unless there are more than <see cref="MaxRepairableHoleHours"/>, in
-    /// which case → raw, unchanged from before #4477. A guard read that fails is treated as a failed guard,
-    /// availability-first: the raw scan is always exact, only slower. That includes a value the client cannot
-    /// convert (#3973): a guard read that produced one used to fail the whole overview instead.
+    /// Chooses the statement for the seven-day collection-health read: the composed one only when both guards pass, else the exact raw scan.
+    /// (a) ABSENT: no aggregate (plain PostgreSQL, or not yet created) means raw. (b) CONTINUITY: the missing hours below the watermark are read
+    /// raw alongside the rollup (#4477), unless there are more than <see cref="MaxRepairableHoleHours"/>, which means raw. A guard read that fails
+    /// is a failed guard, availability-first: raw is always exact, only slower. That includes a value the client cannot convert (#3973).
     /// </summary>
     public static async Task<RollupPlan> RollupPlanAsync(
         NpgsqlDataSource postgres, DateTime headEnd, CancellationToken cancellationToken)

@@ -15,17 +15,10 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads <c>collect.pg_kernel_stats</c> — the kernel's own CPU and disk figures per query (#2603).
-///
-/// <para>Deltas, because the counters are cumulative. A reset is detected the same way
-/// <c>DarlingPgWaitSamplingReader</c> does it, with one improvement this table can afford: the extension
-/// reports <c>stats_since</c>, so a reset is a RECORDED FACT rather than an inference from a counter that
-/// moved backwards. Both signals are used — the stamp changing is authoritative, and the backwards check
-/// still catches a wraparound the stamp would not.</para>
-///
-/// <para>Ranked by CPU. That is the figure this table exists to add: elapsed time already lives in
-/// <c>pg_statement_stats</c>, and ranking by bytes would answer a different question than the one the
-/// panel asks.</para>
+/// Reads <c>collect.pg_kernel_stats</c>, the kernel's own CPU and disk figures per query (#2603).
+/// <para>Deltas, because the counters are cumulative. A reset is detected as <c>DarlingPgWaitSamplingReader</c> does, plus <c>stats_since</c>
+/// changing (authoritative). The backwards check still catches a wraparound the stamp would not.</para>
+/// <para>Ranked by CPU, the figure this table adds. Elapsed time lives in <c>pg_statement_stats</c>.</para>
 /// </summary>
 public static class DarlingPgKernelStatsReader
 {
@@ -33,11 +26,9 @@ public static class DarlingPgKernelStatsReader
     /// <param name="ExecReadBytes">Bytes that reached the DEVICE. Zero means the page cache served the
     /// read, not that nothing was read.</param>
     /// <param name="CounterReset">The extension's counters were reset inside the window, so the figures
-    /// cover only the time since. Detected from <c>stats_since</c> moving, or from a counter going
-    /// backwards.</param>
-    /// <param name="QueryText">#7428: the statement text captured for <see cref="QueryId"/> in
-    /// <c>collect.pg_statement_text</c>, or null when the hourly capture has not reached that id yet (and for
-    /// id 0, which names no statement). Never an empty string standing in for "none".</param>
+    /// cover only the time since. Detected from <c>stats_since</c> moving or a counter going backwards.</param>
+    /// <param name="QueryText">#7428: the statement text for <see cref="QueryId"/> in <c>collect.pg_statement_text</c>, or null when the
+    /// hourly capture has not reached that id (and for id 0). Never an empty string standing in for "none".</param>
     public sealed record PgKernelStatRow(
         string? DatabaseName,
         long QueryId,
@@ -53,10 +44,8 @@ public static class DarlingPgKernelStatsReader
 
     /// <summary>
     /// One page of per-query CPU plus the denominator its shares are taken over (#3541 A7).
-    /// <para><c>WindowTotalCpuMs</c> is user plus system CPU across EVERY (database, query) series in the
-    /// window, not across the rows on the page. Off the same statement as the rows, as a window aggregate
-    /// over the differenced result before <c>LIMIT</c>, so it cannot drift from them. On the page rather than
-    /// on <see cref="PgKernelStatRow"/>: a fact about the window, not a statement.</para>
+    /// <para><c>WindowTotalCpuMs</c> is user plus system CPU across EVERY (database, query) series in the window, not the page. It comes off the same
+    /// statement as a window aggregate before <c>LIMIT</c>, and sits on the page and not on <see cref="PgKernelStatRow"/> because it is a fact about the window.</para>
     /// </summary>
     public sealed record PgKernelStatsPage(List<PgKernelStatRow> Rows, double WindowTotalCpuMs);
 
@@ -181,9 +170,9 @@ public static class DarlingPgKernelStatsReader
         """);
 
     /// <summary>
-    /// #12273: the same read pinned to one queryid in <c>$5</c>, one row per database that ran it. The pin sits after the window
-    /// aggregate and before the cap, so the id is returned even when it ranks below <c>$4</c> and <c>window_total_cpu_ms</c> stays the
-    /// whole window's CPU. Its own statement so the unpinned read keeps its plan.
+    /// #12273: the same read pinned to one queryid in <c>$5</c>, one row per database that ran it. The pin sits after the window aggregate and before
+    /// the cap, so the id is returned even when it ranks below <c>$4</c> and <c>window_total_cpu_ms</c> stays the whole window's CPU. A separate
+    /// statement so the unpinned read keeps its plan.
     /// </summary>
     public static readonly string PgKernelStatsPinnedSql = BuildPgKernelStatsSql("""
         ranked AS (
@@ -219,10 +208,8 @@ public static class DarlingPgKernelStatsReader
         """);
 
     /// <summary>
-    /// #12291: the single-query page's kernel read as ONE row of sums over every database that ran <c>$4</c> (narrowed to <c>$5</c> when not NULL; $1 server_id, $2/$3 window),
-    /// taken in SQL over the differenced series, so no per-database row and no statement text reaches the service. The sums are the ones the page
-    /// adds up from the rows: the same differenced figures, the same database filter. A NULL <c>database_name</c> is out under a filter, as the C#
-    /// comparison it replaces had it.
+    /// #12291: the single-query page's kernel read as ONE row of sums over every database that ran <c>$4</c> (narrowed to <c>$5</c> when not NULL,
+    /// $1 server_id, $2/$3 window), summed in SQL so no per-database row or statement text reaches the service. A NULL <c>database_name</c> is out under a filter.
     /// </summary>
     public static readonly string PgKernelStatsSummarySql = $"""
         WITH {DifferencedCtes},
@@ -257,9 +244,8 @@ public static class DarlingPgKernelStatsReader
         GetPgKernelStatsPageAsync(postgres, serverId, startUtc, endUtc, limit, queryId: null, cancellationToken);
 
     /// <summary>
-    /// #12273: the paged read pinned to <paramref name="queryId"/> (null reads exactly what the overload above reads). A pinned read
-    /// returns that id, one row per database that ran it, even when it ranks below <paramref name="limit"/>, and the page total stays
-    /// the whole window's CPU.
+    /// #12273: the paged read pinned to <paramref name="queryId"/> (null reads what the overload above reads). A pinned read returns that id, one row
+    /// per database, even when it ranks below <paramref name="limit"/>, and the page total stays the whole window's CPU.
     /// </summary>
     public static async Task<PgKernelStatsPage> GetPgKernelStatsPageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,

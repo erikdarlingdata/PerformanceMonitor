@@ -18,22 +18,15 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Typed CRUD over <c>config.custom_views</c> (#1563) — the web dashboard's user-authored view/notebook
-/// definitions. Built from the web host's least-privilege VIEWER-role pool exactly like
-/// <c>DarlingAnalysisService</c> is built from it (<c>new CustomViewStore(postgres, readSeconds)</c>, where the caller states its own deadline); the viewer role
-/// carries the single narrow <c>INSERT/UPDATE/DELETE ON config.custom_views</c> grant (see
-/// <c>DarlingManagedRoles</c>). Same store discipline as <c>ViewerDataService.Commands</c>: public-const
-/// SQL, bound <c>$N</c> parameters, <c>definition</c> bound as <c>jsonb</c>. Bare table name — the viewer pool's
-/// <c>search_path = collect, config, public</c> resolves <c>custom_views</c> to <c>config.custom_views</c>
-/// (there is no such table in <c>collect</c>), mirroring <c>config_command</c> in ViewerDataService.Commands.
-///
-/// <para><b>Optimistic concurrency:</b> <see cref="UpdateAsync"/> carries <c>WHERE id = $1 AND version = $6</c>
-/// and bumps <c>version</c> in place; a 0-rowcount is disambiguated by a follow-up probe into
-/// <see cref="CustomViewResult.NotFound"/> (the id is gone) vs <see cref="CustomViewResult.Conflict"/> (a stale
-/// version — someone else wrote first). A duplicate <c>name</c> (unique violation, 23505) is also a
-/// <see cref="CustomViewResult.Conflict"/>. The route layer validates the definition STRUCTURE first
-/// (CustomViewValidation.ValidateDefinition, the authority); this store adds only light argument guards
-/// (<see cref="CustomViewResult.Invalid"/>) so it is safe to call independently.</para>
+/// Typed CRUD over <c>config.custom_views</c> (#1563), the web dashboard's user-authored view and notebook definitions. Built from the
+/// web host's least-privilege VIEWER-role pool like <c>DarlingAnalysisService</c> (<c>new CustomViewStore(postgres, readSeconds)</c>, the
+/// caller states its own deadline). The viewer role carries the narrow <c>INSERT/UPDATE/DELETE ON config.custom_views</c> grant
+/// (<c>DarlingManagedRoles</c>). Public-const SQL, bound <c>$N</c> parameters, <c>definition</c> bound as <c>jsonb</c>, bare table name
+/// (the pool's <c>search_path</c> resolves it, as for <c>config_command</c> in ViewerDataService.Commands).
+/// <para><see cref="UpdateAsync"/> carries <c>WHERE id = $1 AND version = $6</c> and bumps <c>version</c>. A 0-rowcount is disambiguated
+/// by a probe into <see cref="CustomViewResult.NotFound"/> or <see cref="CustomViewResult.Conflict"/> (stale version), and a duplicate
+/// <c>name</c> (23505) is also a Conflict. CustomViewValidation.ValidateDefinition owns definition structure. This store adds only light
+/// argument guards (<see cref="CustomViewResult.Invalid"/>).</para>
 /// </summary>
 public sealed class CustomViewStore
 {
@@ -48,12 +41,11 @@ public sealed class CustomViewStore
         _commandTimeoutSeconds = commandTimeoutSeconds;
     }
 
-    /// <summary>The bare-array list read: the (potentially large) <c>definition</c> BODY is never selected — only
-    /// the view <c>kind</c> is extracted as a scalar (<c>definition-&gt;&gt;'kind'</c>) so the list can badge/route
-    /// a notebook vs a dashboard without fetching each definition. $1 = include EVERY person's personal views (true for MCP, which has
-    /// no person), $2 = the caller's owner key (the personal views it owns are listed; null lists none), $3 = a folder filter
-    /// (null = no filter, '' = the top level, else that exact folder). <c>mine</c> is true when the row's owner key is the caller's; the owner
-    /// key itself is never selected (#6214).</summary>
+    /// <summary>The bare-array list read: the <c>definition</c> body is never selected, only the view <c>kind</c> as a scalar
+    /// (<c>definition-&gt;&gt;'kind'</c>) so the list can badge a notebook vs a dashboard. $1 = include every person's personal views (true
+    /// for MCP, which has no person), $2 = the caller's owner key (null lists no personal views), $3 = a folder filter (null = none,
+    /// '' = the top level, else that exact folder). <c>mine</c> is true when the row's owner key is the caller's. The owner key itself is
+    /// never selected (#6214).</summary>
     public const string ListSql = @"
 SELECT id, name, description, version, updated_at, updated_by, (definition->>'kind') AS kind, folder, personal, created_by,
        COALESCE(owner_key = $2::text, false) AS mine
@@ -76,12 +68,12 @@ INSERT INTO custom_views (name, definition, description, version, created_at, up
 VALUES ($1, $2, $3, 1, (now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC'), $4, $4, $5, $6, $7)
 RETURNING id, name, definition, description, version, created_at, updated_at, updated_by, folder, personal, created_by, (owner_key IS NOT NULL) AS mine";
 
-    /// <summary>Optimistic-concurrency update. $1 id, $2 name, $3 definition (jsonb), $4 description,
-    /// $5 updated_by, $6 expected_version, $7 folder, $8 personal (the new value), $9 the actor's owner key (null when the session has none).
-    /// Returns the row only when the expected version matched AND the actor may change this view: anyone may change a shared view and keep
-    /// it shared; a personal view only its owner may change; a shared view becomes personal only when its owner key is the actor's (a view
-    /// with no owner key, such as one the shared token or MCP made or one from before V204, can never be made personal, so nobody can take
-    /// a team's view out of everyone else's list). Ownership is the owner key, never the display name in created_by.</summary>
+    /// <summary>Optimistic-concurrency update. $1 id, $2 name, $3 definition (jsonb), $4 description, $5 updated_by, $6 expected_version,
+    /// $7 folder, $8 personal (the new value), $9 the actor's owner key (null when the session has none). Returns the row only when the
+    /// expected version matched and the actor may change the view: anyone may change a shared view and keep it shared, only the owner
+    /// may change a personal view, and a shared view becomes personal only when its owner key is the actor's. A view with no owner key
+    /// (made by the shared token or MCP, or before V204) can never be made personal, so nobody can take a team's view out of everyone
+    /// else's list. Ownership is the owner key, never the display name in created_by.</summary>
     public const string UpdateSql = @"
 UPDATE custom_views
 SET name = $2,
@@ -135,12 +127,11 @@ RETURNING id, name, definition, description, version, created_at, updated_at, up
     public const string ReservedFolderName = "My views";
 
     /// <summary>
-    /// Normalizes a folder name the way every writer stores it: every Unicode whitespace character (a no-break space, a tab, an
-    /// ideographic space) becomes a plain space, runs of spaces collapse to one, and the ends are trimmed; an empty or blank name
-    /// becomes null (the top level). Sets <paramref name="error"/> instead when the normalized name is longer than
-    /// <see cref="MaxFolderLength"/>, holds a control character, a format character or a default-ignorable code point (such as
-    /// U+202E, U+200B, U+FE0F or U+3164, which make two different names look alike), or is "My views" in any letter case. The check
-    /// for the reserved name runs on the normalized text, so "My&#160;views" cannot slip past it.
+    /// Normalizes a folder name the way every writer stores it: every Unicode whitespace character becomes a plain space, runs collapse
+    /// to one, the ends are trimmed, and an empty or blank name becomes null (the top level). Sets <paramref name="error"/> instead when the
+    /// name is longer than <see cref="MaxFolderLength"/>, holds a control, format or default-ignorable character (such as U+202E, U+200B,
+    /// U+FE0F or U+3164, which make two names look alike), or is "My views" in any letter case. The reserved-name check runs on the
+    /// normalized text, so "My&#160;views" cannot slip past it.
     /// </summary>
     public static string? NormalizeFolder(string? folder, out string? error)
     {
@@ -241,9 +232,9 @@ RETURNING id, name, definition, description, version, created_at, updated_at, up
 
     /// <summary>
     /// Lists saved views as lightweight summaries (no <c>definition</c>), ordered by name. Every shared view is listed. A personal view is
-    /// listed only for its owner (<paramref name="callerOwnerKey"/>), or for everybody when <paramref name="allPersonal"/> is true (MCP,
-    /// which has no person). <paramref name="folder"/> narrows to one folder ('' is the top level); null lists every folder. "Personal" is a
-    /// list filter, not access control: <see cref="GetAsync"/> still returns any view.
+    /// listed only for its owner (<paramref name="callerOwnerKey"/>), or for everybody when <paramref name="allPersonal"/> is true (MCP).
+    /// <paramref name="folder"/> narrows to one folder ('' is the top level), null lists every folder. "Personal" is a list filter, not
+    /// access control: <see cref="GetAsync"/> still returns any view.
     /// </summary>
     public async Task<IReadOnlyList<CustomViewSummary>> ListAsync(
         string? callerOwnerKey = null, bool allPersonal = false, string? folder = null, CancellationToken cancellationToken = default)
@@ -292,10 +283,9 @@ RETURNING id, name, definition, description, version, created_at, updated_at, up
     }
 
     /// <summary>
-    /// Inserts a new view. Returns <see cref="CustomViewResult.Ok"/> with the stored row (version 1),
-    /// <see cref="CustomViewResult.Conflict"/> on a duplicate name (23505), or
-    /// <see cref="CustomViewResult.Invalid"/> on a failed argument guard. The caller is expected to have
-    /// validated <paramref name="definitionJson"/>'s structure first.
+    /// Inserts a new view. Returns <see cref="CustomViewResult.Ok"/> with the stored row (version 1), <see cref="CustomViewResult.Conflict"/>
+    /// on a duplicate name (23505), or <see cref="CustomViewResult.Invalid"/> on a failed argument guard. The caller validates
+    /// <paramref name="definitionJson"/>'s structure first.
     /// </summary>
     public async Task<CustomViewResult> CreateAsync(
         string name, string? description, string definitionJson, string? updatedBy, string? folder = null, bool personal = false,
@@ -341,10 +331,9 @@ RETURNING id, name, definition, description, version, created_at, updated_at, up
     }
 
     /// <summary>
-    /// Updates a view under optimistic concurrency. Returns <see cref="CustomViewResult.Ok"/> with the
-    /// new row (version bumped) on success; <see cref="CustomViewResult.Conflict"/> on a stale
-    /// <paramref name="expectedVersion"/> OR a duplicate name; <see cref="CustomViewResult.NotFound"/> when
-    /// the id no longer exists; <see cref="CustomViewResult.Invalid"/> on a failed argument guard.
+    /// Updates a view under optimistic concurrency. Returns <see cref="CustomViewResult.Ok"/> with the new row (version bumped),
+    /// <see cref="CustomViewResult.Conflict"/> on a stale <paramref name="expectedVersion"/> or a duplicate name,
+    /// <see cref="CustomViewResult.NotFound"/> when the id is gone, or <see cref="CustomViewResult.Invalid"/> on a failed argument guard.
     /// </summary>
     public async Task<CustomViewResult> UpdateAsync(
         long id, string name, string? description, string definitionJson, int expectedVersion, string? updatedBy,
@@ -449,8 +438,7 @@ RETURNING id, name, definition, description, version, created_at, updated_at, up
     }
 
     /// <summary>
-    /// PURE argument guard the store applies before any write (the route's ValidateDefinition owns the
-    /// definition STRUCTURE; this only guards presence/length so the store is safe to call on its own).
+    /// The argument guard applied before any write. It guards only presence and length (the route's ValidateDefinition owns structure).
     /// Returns <see cref="CustomViewResult.Invalid"/> on a bad argument, else null.
     /// </summary>
     internal static CustomViewResult? ValidateArgs(string? name, string? definitionJson)
@@ -526,11 +514,10 @@ public sealed record CustomViewSummary(
     bool Mine);
 
 /// <summary>
-/// The discriminated outcome of a store operation. Closed (the private base constructor blocks external
-/// subclassing): <see cref="Ok"/> (success — carries the row for read/create/update, null body for delete),
-/// <see cref="NotFound"/>, <see cref="Conflict"/> (duplicate name in its scope OR stale optimistic-concurrency version), <see cref="Forbidden"/>
-/// (a personal view that is not the caller's),
-/// <see cref="Invalid"/> (a failed argument guard). The route layer maps these to 200/201/204, 404, 409, 403, 400.
+/// The outcome of a store operation. Closed (the private base constructor blocks external subclassing): <see cref="Ok"/> (the row for
+/// read/create/update, null body for delete), <see cref="NotFound"/>, <see cref="Conflict"/> (duplicate name in its scope or stale
+/// version), <see cref="Forbidden"/> (a personal view that is not the caller's), <see cref="Invalid"/> (a failed argument guard). The route
+/// layer maps these to 200/201/204, 404, 409, 403, 400.
 /// </summary>
 public abstract record CustomViewResult
 {

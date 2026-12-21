@@ -22,10 +22,8 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class DarlingPgStatementReader
 {
     /// <summary>
-    /// One row per query shape over the window.
-    /// <para><c>QueryId</c> rather than text: the collector does not store statement text yet, and
-    /// <c>queryid</c> is the join key anyway. It is stable within a major version but NOT across one, so
-    /// a consumer must not treat it as a permanent identifier.</para>
+    /// One row per query shape over the window. <c>QueryId</c> is stable within a major version but NOT across one,
+    /// so it is not a permanent identifier.
     /// </summary>
     public sealed record PgStatementRow(
         long QueryId,
@@ -85,14 +83,9 @@ public static class DarlingPgStatementReader
 
     /// <summary>
     /// One page of the top-queries read, plus the denominator its shares are taken over.
-    /// <para><c>WindowTotalExecTimeMs</c> is the execution time of EVERY query shape that ran in the window,
-    /// not of the rows on the page (#3541 A7). It comes off the same statement as the rows — a window
-    /// aggregate over the grouped result, evaluated before <c>LIMIT</c> cuts it — so it cannot drift from
-    /// them and costs no second read. It lives on the page rather than on <see cref="PgStatementRow"/>
-    /// because it is a fact about the window, not about a statement, and a per-row copy would either
-    /// widen every consumer's projection or invite a reader to sum it.</para>
-    /// <para>Zero when the window holds no rows: the <c>HAVING</c> admits only shapes that ran, so a
-    /// zero total and an empty page are the same fact stated twice.</para>
+    /// <para><c>WindowTotalExecTimeMs</c> is the execution time of EVERY query shape in the window, not of the rows on the page
+    /// (#3541 A7). It is a window aggregate over the grouped result, evaluated before <c>LIMIT</c>, so it costs no second read.
+    /// Zero means an empty page.</para>
     /// <para><c>WindowReportsWal</c> (#12244) is whether any shape of the window, on or off the page, carries a cumulative WAL figure
     /// above zero. False means the server accounts no WAL per statement and every row's <c>WalBytes</c> is null. True when the page is empty
     /// or the caller built the page without reading it.</para>
@@ -100,54 +93,44 @@ public static class DarlingPgStatementReader
     public sealed record PgTopQueriesPage(List<PgStatementRow> Rows, long WindowTotalExecTimeMs, bool WindowReportsWal = true);
 
     /// <summary>
-    /// The row cap the unpaged read binds — the <c>50</c> this query carried as a literal <c>LIMIT</c> from the
-    /// day it was written. The WPF Viewer's top-queries grid is the remaining caller of that read and keeps
-    /// reading exactly what it always read; the MCP tool binds the caller's own <c>limit</c> through
-    /// <see cref="GetPgTopQueriesPageAsync"/> instead, because a tool that advertised a limit up to 1,000 and
-    /// silently served 50 was the hidden-cap shape #3541 A3 named (this read was not in A3's list; A7 found it
-    /// because the page-scoped share was computed over those 50).
+    /// The row cap the unpaged read binds, the <c>50</c> the WPF Viewer's top-queries grid reads. The MCP tool binds the caller's
+    /// own <c>limit</c> through <see cref="GetPgTopQueriesPageAsync"/>, because a tool that advertised a limit up to 1,000 and
+    /// served 50 is the hidden-cap shape of #3541 A3.
     /// </summary>
     public const int PgTopQueriesGridRowCap = 50;
 
     /// <summary>
-    /// The window's WAL figure for a statement, as one aggregate expression over a differenced series that carries
-    /// <c>raw_wal_bytes</c> (the undifferenced column) beside <c>d_wal_bytes</c> (its <c>GREATEST(x - LAG(x), 0)</c>
-    /// delta). NULL when no sample reported the column (pg_stat_statements before 1.8 has no <c>wal_*</c> columns, so
-    /// the collector sends NULL for them), 0 when one did and the window holds no interval. The delta alone cannot tell the two
-    /// apart: <c>GREATEST(NULL - NULL, 0)</c> is 0 in PostgreSQL, so a series that never reported WAL differences to 0.
-    /// <see cref="PgTopQueriesSql"/> and the bad-actor detail read (<c>PgTargetDrillDownCollector</c>) both splice this
-    /// text, so the rule lives once (#6836).
-    /// <para>#12244: also NULL when <c>window_reports_wal</c> is false. That one-row column is supplied by each statement's
-    /// <c>wal_signal</c> CTE and says whether any statement carries a cumulative WAL figure above zero (<see cref="WalReportedRowSql"/>).
-    /// The scope differs: the top-queries flag covers the statements its rank pass keeps (rows after the window start, sampler sleep out,
-    /// statements with execution time in the window, service statements only when asked for), the drill-down flag every statement row of
-    /// the server in the window. A server that accounts no WAL per statement (Aurora keeps the columns at zero) reads NULL, not a zero.</para>
+    /// The window's WAL figure for a statement, as one aggregate over a differenced series that carries
+    /// <c>raw_wal_bytes</c> beside <c>d_wal_bytes</c> (its <c>GREATEST(x - LAG(x), 0)</c> delta). NULL when no sample reported the
+    /// column (pg_stat_statements before 1.8 has no <c>wal_*</c> columns), 0 when one did and the window holds no interval.
+    /// The delta alone cannot tell the two apart: <c>GREATEST(NULL - NULL, 0)</c> is 0 in PostgreSQL.
+    /// <see cref="PgTopQueriesSql"/> and <c>PgTargetDrillDownCollector</c> both splice this text (#6836).
+    /// <para>#12244: also NULL when <c>window_reports_wal</c> is false, so a server that accounts no WAL per statement (Aurora keeps the
+    /// columns at zero) reads NULL, not a zero. The flag comes from each statement's <c>wal_signal</c> CTE (<see cref="WalReportedRowSql"/>).
+    /// Its scope differs: top-queries covers the statements its rank pass keeps, the drill-down every statement row of the server in the window.</para>
     /// </summary>
     public const string WalBytesWindowSql =
         "CASE WHEN COUNT(raw_wal_bytes) = 0 OR NOT bool_or(window_reports_wal) THEN NULL ELSE CAST(coalesce(SUM(d_wal_bytes), 0) AS bigint) END";
 
     /// <summary>
-    /// #12244: one stored row that carries a cumulative WAL figure above zero, as a boolean expression over the stored columns. Both
-    /// statements that splice <see cref="WalBytesWindowSql"/> take <c>window_reports_wal</c> from it over different scopes: the
-    /// top-queries read as <c>bool_or</c> over the statements its rank pass keeps, the drill-down as an <c>EXISTS</c> over every statement
-    /// row of the server in the window.
+    /// #12244: one stored row that carries a cumulative WAL figure above zero. Both statements that splice <see cref="WalBytesWindowSql"/>
+    /// take <c>window_reports_wal</c> from it: top-queries as <c>bool_or</c> over the statements its rank pass keeps, the drill-down
+    /// as an <c>EXISTS</c> over every statement row of the server in the window.
     /// </summary>
     public const string WalReportedRowSql = "(coalesce(wal_bytes, 0) > 0 OR coalesce(wal_records, 0) > 0)";
 
     /// <summary>
-    /// #7909: how far before a window's start the per-series seed lookup reaches for the series' latest stored row, the
-    /// baseline the first in-window sample's block and WAL increments are taken against. One chunk interval (one day),
-    /// so the lookup is one pass over at most two chunks beside the window's own, never a series' whole history; a
-    /// series idle for longer reads as one with no earlier row. <see cref="PgTopQueriesSql"/> and the PG_BAD_ACTOR
-    /// drill-down (<c>PgTargetDrillDownCollector.PgTargetBadActorDetailSql</c>) both splice this text, so the bound
-    /// lives once and the two reads difference a statement against the same row.
+    /// #7909: how far before a window's start the per-series seed lookup reaches for the baseline the first in-window sample is
+    /// differenced against. One chunk interval, so the lookup never reads a series' whole history. A series idle for longer reads as
+    /// one with no earlier row. <see cref="PgTopQueriesSql"/> and <c>PgTargetDrillDownCollector.PgTargetBadActorDetailSql</c>
+    /// both splice this text so the two reads difference against the same row.
     /// </summary>
     public const string SeedLookbackSql = "INTERVAL '1 day'";
 
     /// <summary>
-    /// #7567: whether a (queryid, database_id) group is the monitoring service's own statement, as one aggregate over the
-    /// differenced entries that carried time: every one's <c>(user_id, database_id)</c> must be in the <c>own_entries</c>
-    /// list the text fetch stored for the queryid. Per entry, so the application's statement under another login is false.
+    /// #7567: whether a (queryid, database_id) group is the monitoring service's own statement: every differenced entry that carried
+    /// time must have its <c>(user_id, database_id)</c> in the <c>own_entries</c> list the text fetch stored. Per entry, so the
+    /// application's statement under another login is false.
     /// </summary>
     private const string IsServiceStatementSql =
         "coalesce(bool_and(coalesce(jsonb_contains(t.own_entries, "
@@ -155,61 +138,30 @@ public static class DarlingPgStatementReader
         + "FILTER (WHERE delta_total_exec_time_ms > 0), false)";
 
     /// <summary>
-    /// Every counter is reported for the WINDOW, never as a lifetime total. Summing the cumulative
-    /// counters directly would multiply each query's whole history by the number of snapshots in the
-    /// window, so the time/call/row figures come from the stored delta columns and the block/WAL figures
-    /// are differenced here. Every counter covers the same intervals (#7909): a stored delta is the interval
-    /// that ended at its sample, and the block and WAL increments cover those same intervals because a series'
-    /// first sample in the window is differenced against the series' latest stored row before the window (the
-    /// <c>seed</c> CTE), a sample the collector credited with its whole accrual (stored with
-    /// <c>delta_calls = calls</c>) contributes its cumulative figures, and a sample it could not measure
-    /// (<c>delta_calls = 0</c>) contributes nothing on any counter. A statement that ran in one collection
-    /// interval of the window has one stored row in it, because the collector stores nothing for a pass with
-    /// no new calls, and it ranks with that row's deltas and its increment since the row before the window.
-    /// <para>The block and WAL columns keep no stored deltas, and reporting them as the window's MAX —
-    /// which is what this read used to do — put a lifetime cumulative figure in the same row as a
-    /// windowed one. A consumer has no way to see that: it reads <c>total_exec_time_ms</c> for the last
-    /// hour beside <c>shared_blks_read</c> since the last <c>pg_stat_statements_reset()</c>, possibly
-    /// weeks earlier, and any per-call ratio it derives is nonsense. So the difference is computed at
-    /// read time instead, per series, which needs no new stored state.</para>
-    /// <para><c>GREATEST(value - LAG(value), 0)</c> is what makes that safe. A counter reset — an
-    /// explicit <c>pg_stat_statements_reset()</c>, an eviction and re-entry, or a major-version upgrade
-    /// (queryid is not stable across majors) — makes one difference negative, and a plain
-    /// last-minus-first would report that as a large negative or silently wrong figure. Clamping each
-    /// interval at zero drops exactly the reset interval and keeps the rest, which is the same rule the
-    /// stored delta machinery applies.</para>
-    /// <para>The LAG partition is the FULL series identity (queryid, database_id, user_id, toplevel),
-    /// matching how the stored deltas are keyed: the same normalized statement run by another user or
-    /// against another database is a separate pg_stat_statements entry with its own counters, so
-    /// differencing across those would interleave series. The outer aggregation then rolls up to
-    /// (queryid, database_id), which is the grain a "top queries" answer wants.</para>
-    /// <para><c>max_exec_peakmem_bytes</c> and <c>max_exec_time_ms</c> stay MAX — they are high-water
-    /// marks, not counters, and differencing a high-water mark would be meaningless.</para>
-    /// <para><b><c>window_total_exec_time_ms</c> is the whole window's figure, on every row</b> (#3541 A7).
-    /// Since #10418 it is <c>SUM(total_ms) OVER ()</c> in <c>top</c>, a window aggregate over <c>grp</c>'s grouped result:
-    /// PostgreSQL evaluates it after <c>grp</c>'s <c>HAVING</c> and the <c>$5</c> filter and before <c>top</c>'s
-    /// <c>ORDER BY</c> / <c>LIMIT</c>, so the value is the sum across every shape that passes them, not across the
-    /// rows the cap lets through. The final select reads it as <c>(SELECT MAX(window_total_exec_time_ms) FROM top)</c>.
-    /// The tool used to divide each row by the sum of the rows it had fetched, which made a three-row page sum to
-    /// 100% of "total" time by construction; this column is the honest denominator, with no second statement and no
-    /// way to drift from the rows. Identical on every row, read once off the first.</para>
-    /// <para>#8054: the statement text is joined AFTER the ranking and the cap, in a wrapper over the ranked page, so
-    /// only the page's rows look it up. The text store is keyed on (server_id, queryid) with that pair as its PRIMARY
-    /// KEY, so the join is one index lookup per returned row and cannot multiply a row, including when one queryid
-    /// ranks under two databases: both rows carry the same text. Under the aggregates the store is joined only for
-    /// <c>own_entries</c>, the small column the service-statement test reads: in <c>grp</c> for the <c>$5</c> filter,
-    /// which runs there before the cap since #10418, and in the final aggregate for <c>is_service_statement</c>. The
-    /// text itself is never carried per sample.</para>
-    /// <para>#10418: rank first. <c>grp</c> groups the window's rows on the stored <c>delta_total_exec_time_ms</c> alone (six narrow
-    /// columns, no <c>LAG</c>), applies HAVING and the <c>$5</c> service filter, and <c>top</c> keeps the first <c>$4</c> keys. The window
-    /// total covers every key that passes HAVING and <c>$5</c> and is taken before that cap. <c>in_window</c> and <c>seed</c> then
-    /// read only those keys, through a semi-join on
-    /// <c>(queryid, database_id)</c> with <c>IS NOT DISTINCT FROM</c>, so the seven <c>LAG</c> differences and the ordered name aggregate
-    /// run over the ranked keys' samples and not every sample of the server. The seed still matches its window series with plain
-    /// equality, as before, so a NULL <c>database_id</c> series has no seed row, in this read and in the one it replaces. Rows tied
-    /// on the rank at the cap are kept or dropped arbitrarily, as they were: the statement never had a tie-break.</para>
-    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap — a PARAMETER, bound to the caller's limit by
-    /// the page read and to <see cref="PgTopQueriesGridRowCap"/> by the unpaged one.</para>
+    /// Every counter is reported for the WINDOW, never as a lifetime total. Time, call and row figures come from the stored delta
+    /// columns. Block and WAL figures are differenced here per series with <c>GREATEST(value - LAG(value), 0)</c>, because they keep
+    /// no stored deltas and a MAX would put a lifetime figure beside windowed ones (#7909).
+    /// <para>Every counter covers the same intervals (#7909): a series' first in-window sample is differenced against its latest stored row before
+    /// the window (the <c>seed</c> CTE), a sample credited with its whole accrual (<c>delta_calls = calls</c>) contributes its cumulative
+    /// figures, and a sample the collector could not measure (<c>delta_calls = 0</c>) contributes nothing. A statement that ran in one
+    /// interval has one stored row and ranks with that row's deltas.</para>
+    /// <para>The clamp at zero drops exactly a counter-reset interval (<c>pg_stat_statements_reset()</c>, an eviction and re-entry, a
+    /// major-version upgrade) and keeps the rest, the same rule the stored delta machinery applies.</para>
+    /// <para>The LAG partition is the FULL series identity (queryid, database_id, user_id, toplevel), matching how stored deltas are
+    /// keyed. The outer aggregation rolls up to (queryid, database_id). <c>max_exec_peakmem_bytes</c> and <c>max_exec_time_ms</c> stay
+    /// MAX because they are high-water marks.</para>
+    /// <para><c>window_total_exec_time_ms</c> (#3541 A7, #10418) is <c>SUM(total_ms) OVER ()</c> in <c>top</c>. PostgreSQL evaluates it after
+    /// <c>grp</c>'s <c>HAVING</c> and the <c>$5</c> filter and before <c>top</c>'s <c>ORDER BY</c> / <c>LIMIT</c>, so it covers every shape
+    /// that passes them, not just the page. The final select reads it as <c>(SELECT MAX(window_total_exec_time_ms) FROM top)</c>.</para>
+    /// <para>#8054: statement text is joined AFTER the ranking and the cap, so only the page's rows look it up. The text store's PRIMARY KEY is
+    /// (server_id, queryid), so the join cannot multiply a row. Under the aggregates only <c>own_entries</c> is joined: in <c>grp</c> for the
+    /// <c>$5</c> filter and in the final aggregate for <c>is_service_statement</c>.</para>
+    /// <para>#10418: rank first. <c>grp</c> groups on the stored <c>delta_total_exec_time_ms</c> alone (no <c>LAG</c>), applies HAVING and
+    /// <c>$5</c>, and <c>top</c> keeps the first <c>$4</c> keys. <c>in_window</c> and <c>seed</c> then read only those keys through a semi-join
+    /// on <c>(queryid, database_id)</c> with <c>IS NOT DISTINCT FROM</c>. The seed still matches its window series with plain equality, so a
+    /// NULL <c>database_id</c> series has no seed row. Rows tied on the rank at the cap are kept or dropped arbitrarily.</para>
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap, a PARAMETER bound to the caller's limit by the page read and to
+    /// <see cref="PgTopQueriesGridRowCap"/> by the unpaged one.</para>
     /// </summary>
     private static string BuildPgTopQueriesSql(string topCte) =>
         BuildPgTopQueriesSql(topCte, "ranked", """
@@ -521,9 +473,7 @@ public static class DarlingPgStatementReader
     /// <summary>
     /// #12273: the same read pinned to one queryid in <c>$6</c> (every database that ran it), for the single-query page. The pin sits
     /// AFTER the window aggregates and BEFORE the cap, so the id is returned even when it ranks below <c>$4</c>, and
-    /// <c>window_total_exec_time_ms</c> and the WAL flag stay the whole window's, the same denominator the unpinned page uses.
-    /// Its own statement so the unpinned read keeps its plan. The service-statement filter in <c>$5</c> still applies, so a caller
-    /// that wants a service statement's own id passes true.
+    /// <c>window_total_exec_time_ms</c> and the WAL flag stay the whole window's. <c>$5</c> still applies.
     /// </summary>
     public static readonly string PgTopQueriesPinnedSql = BuildPgTopQueriesSql("""
         top AS (
@@ -539,12 +489,12 @@ public static class DarlingPgStatementReader
         """);
 
     /// <summary>
-    /// #12291: the pinned read the single-query page uses, shaped so no more than <c>$4</c> statement rows (and their text) leave the store however many
-    /// databases ran the id. $1 server_id, $2/$3 window, $4 row cap, $5 whether service statements stay in, $6 the queryid, $7 the <c>database</c> filter
-    /// (NULL keeps every database). <c>top</c> keeps every database of the id with no cap, so the filter and the totals see all of them. <c>ranked_all</c>
-    /// is the per-database aggregate with no cap and no text. <c>summary</c> reads it once for the counts and sums over every row (all rows, and the rows
-    /// passing the filter), and <c>ranked</c> is the filtered rows cut to <c>$4</c>, so the text is looked up for those rows only. The final select
-    /// starts from <c>summary</c> and left-joins the page, so a filter that matches nothing still returns the one summary row, with a NULL queryid.
+    /// #12291: the pinned read the single-query page uses, shaped so no more than <c>$4</c> statement rows (and their text) leave the store
+    /// however many databases ran the id. $1 server_id, $2/$3 window, $4 row cap, $5 whether service statements stay in, $6 the queryid,
+    /// $7 the <c>database</c> filter (NULL keeps every database). <c>ranked_all</c> aggregates per database with no cap and no text,
+    /// <c>summary</c> reads it once for the counts and sums, and <c>ranked</c> is the filtered rows cut to <c>$4</c>, so text is looked up
+    /// for those rows only. The final select left-joins the page to <c>summary</c>, so a filter that matches nothing still returns one
+    /// summary row with a NULL queryid.
     /// </summary>
     public static readonly string PgQueryDetailStatementsSql = BuildPgTopQueriesSql("""
         top AS (
@@ -665,9 +615,8 @@ public static class DarlingPgStatementReader
         reader.IsDBNull(23) ? null : reader.GetString(23));
 
     /// <summary>
-    /// The unpaged read the WPF Viewer's grid calls: the same statement at the cap it always carried. Kept
-    /// with its signature so the Viewer keeps compiling and keeps reading exactly what it read; the window
-    /// total the statement now also returns is dropped here because the grid has no column for it.
+    /// The unpaged read the WPF Viewer's grid calls, at <see cref="PgTopQueriesGridRowCap"/>. The window total is dropped here because
+    /// the grid has no column for it.
     /// </summary>
     public static async Task<List<PgStatementRow>> GetPgTopQueriesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
@@ -693,9 +642,8 @@ public static class DarlingPgStatementReader
         GetPgTopQueriesPageAsync(postgres, serverId, startUtc, endUtc, limit, includeServiceStatements, queryId: null, cancellationToken);
 
     /// <summary>
-    /// #12273: the paged read pinned to <paramref name="queryId"/> (null reads exactly what the overload above reads). A pinned read
-    /// returns that id, one row per database that ran it, even when it ranks below <paramref name="limit"/>, and the page total stays
-    /// the whole window's.
+    /// #12273: the paged read pinned to <paramref name="queryId"/> (null reads what the overload above reads). A pinned read
+    /// returns that id, one row per database that ran it, even when it ranks below <paramref name="limit"/>.
     /// </summary>
     public static async Task<PgTopQueriesPage> GetPgTopQueriesPageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
@@ -732,9 +680,9 @@ public static class DarlingPgStatementReader
     }
 
     /// <summary>
-    /// #12050: one statement fingerprint summed across the databases of one server. <c>DatabaseCount</c> is the databases that ran it in the window. The
-    /// fastest and slowest mean are over the databases with at least <see cref="PgFingerprintSignal.MinCalls"/> calls (NULL when fewer than two such
-    /// databases), so a database that ran it once cannot set the spread.
+    /// #12050: one statement fingerprint summed across the databases of one server. <c>DatabaseCount</c> is the databases that ran it.
+    /// The fastest and slowest mean are over databases with at least <see cref="PgFingerprintSignal.MinCalls"/> calls (NULL when fewer
+    /// than two), so a database that ran it once cannot set the spread.
     /// </summary>
     public sealed record PgFingerprintGroupRow(
         string StatementFingerprint, int DatabaseCount, long Calls, long TotalExecTimeMs, long RowsReturned, double MaxExecTimeMs,
@@ -744,11 +692,10 @@ public static class DarlingPgStatementReader
     public sealed record PgFingerprintGroupPage(List<PgFingerprintGroupRow> Rows, long WindowTotalExecTimeMs, long NoFingerprintExecTimeMs);
 
     /// <summary>
-    /// #12050: the top-queries read grouped by fingerprint. $1 server_id, $2/$3 window (naive UTC), $4 row cap, $5 the calls a database needs to count in the spread (<see cref="PgFingerprintSignal.MinCalls"/>). Sums the stored deltas only (calls, time,
-    /// rows), the same columns the default read sums, so a figure matches the default read's sum over the same queryids. No block or WAL figures:
-    /// those need the per-series differencing the default read does. Statements with no fingerprint rank in no row. <c>window_total_exec_time_ms</c> is
-    /// the whole window and <c>no_fingerprint_exec_time_ms</c> the part of it with no fingerprint. The statement text is one primary key lookup per
-    /// returned row, through a queryid the group carries.
+    /// #12050: the top-queries read grouped by fingerprint. $1 server_id, $2/$3 window (naive UTC), $4 row cap, $5 the calls a database
+    /// needs to count in the spread (<see cref="PgFingerprintSignal.MinCalls"/>). Sums the stored deltas only, so a figure matches the
+    /// default read's sum over the same queryids. No block or WAL figures, which need per-series differencing. Statements with no
+    /// fingerprint rank in no row. <c>no_fingerprint_exec_time_ms</c> is the part of <c>window_total_exec_time_ms</c> with no fingerprint.
     /// </summary>
     public const string PgTopFingerprintsSql = $"""
         WITH per_db AS (
@@ -854,12 +801,10 @@ public static class DarlingPgStatementReader
     }
 
     /// <summary>
-    /// #4677: the eviction passes the window recorded. The collector renders <c>statements_dealloc=N</c> onto the
-    /// <c>collection_log.error_message</c> of each run that knew the counter (0 means known, none), after the host
-    /// note and a space or semicolon, so the pattern anchors on the start or one of those two characters. The
-    /// label comes from <see cref="ServerEpoch.StatementsDeallocMeasurement"/> by concatenation. <c>known</c> is
-    /// whether any run in the window carried the label; the sum is NULL when none did. $1 server_id, $2/$3 window
-    /// (naive UTC).
+    /// #4677: the eviction passes the window recorded. The collector renders <c>statements_dealloc=N</c> onto
+    /// <c>collection_log.error_message</c> of each run that knew the counter (0 means known, none), after the host note and a space
+    /// or semicolon, so the pattern anchors on the start or one of those characters. <c>known</c> is whether any run carried the
+    /// label, and the sum is NULL when none did. $1 server_id, $2/$3 window (naive UTC).
     /// </summary>
     public const string EvictionPassesSql =
         "SELECT count(m.n) > 0, sum(m.n)\n"
@@ -886,12 +831,10 @@ public static class DarlingPgStatementReader
         """;
 
     /// <summary>
-    /// #8075: whether an unknown counter is explained by the Aurora native path. The registry's engine kind for the server
-    /// (<see cref="MonitoredEngineKind"/> token), whether the extension inventory (<c>pg_extension_availability</c>) has
-    /// ever listed <c>pg_stat_statements</c> for it, and whether the latest row of any database it saw has the extension
-    /// created (<c>installed</c> or <c>outdated</c>). The inventory runs per database and does not mark the one the
-    /// statements collector connects to, so "created in no database" is the condition that is known, and "created
-    /// somewhere" makes no claim about the collector's database. $1 server_id.
+    /// #8075: whether an unknown counter is explained by the Aurora native path. Returns the registry's engine kind, whether the
+    /// extension inventory has ever listed <c>pg_stat_statements</c>, and whether the latest row of any database it saw has the extension
+    /// created. The inventory does not mark the database the statements collector connects to, so only "created in no database" is a
+    /// known condition. $1 server_id.
     /// </summary>
     public const string StatementsExtensionStandingSql = """
         SELECT s.engine_kind,
@@ -914,11 +857,9 @@ public static class DarlingPgStatementReader
     /// <param name="Known">True when at least one run in the window observed the counter. False means unknown, never zero.</param>
     /// <param name="EvictionPasses">Eviction passes in the window; null when <paramref name="Known"/> is false.</param>
     /// <param name="MaxEntries">The latest recorded pg_stat_statements.max, or null when not recorded.</param>
-    /// <param name="AuroraWithoutExtension">#8075: true when the counter is unknown, the registry says the target is Aurora,
-    /// and the latest extension inventory shows pg_stat_statements created in no database it saw. The collector reads
-    /// aurora_stat_statements() there, which needs no extension, so the counter's view (pg_stat_statements_info) is what the
-    /// missing extension costs. False when the counter is known, the engine is not Aurora, there is no inventory, or the
-    /// inventory shows the extension created somewhere, where no claim about the collector's database can be made.</param>
+    /// <param name="AuroraWithoutExtension">#8075: true when the counter is unknown, the target is Aurora, and the latest inventory shows
+    /// pg_stat_statements created in no database it saw. The collector reads aurora_stat_statements() there, which needs no extension,
+    /// so only the counter's view (pg_stat_statements_info) is missing. False when the inventory shows the extension created somewhere.</param>
     public sealed record PgEvictionInfo(bool Known, long? EvictionPasses, long? MaxEntries, bool AuroraWithoutExtension = false);
 
     /// <summary>#4677: the eviction disclosure inputs for one server and window.</summary>
