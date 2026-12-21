@@ -2080,41 +2080,27 @@ BEGIN
 END $do$;";
 
     /// <summary>
-    /// V219 (#6750 part 3): <c>collect.query_store_self_keys</c>, the keys of the monitor's own Query Store statements, and
-    /// <c>collect.query_store_self_keys_state</c>, the one-row record that their backfill has run (<see cref="QueryStoreSelfKeys"/>),
-    /// plus two row triggers on <c>collect.query_store_text</c> that keep the key table current for every writer of text, an older
-    /// build's included (<see cref="QueryStoreSelfKeys.TriggerSql"/>). The keys of text stored earlier are backfilled in the background
-    /// after start, because that is one scan of the TOAST-heavy text table and could pass the migration silence limit inside the startup
-    /// transaction. Both tables are new and empty, and <c>CREATE TRIGGER</c> reads no row, so the rung moves no data. The lock timeout
-    /// is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V173's, because <c>CREATE TRIGGER</c> needs a SHARE ROW EXCLUSIVE
-    /// lock on the text table, which an older instance sharing the store can be writing. Plain tables, no GRANT (the <c>collect</c>
-    /// schema's blanket SELECT and its default privileges cover a table a migration introduces, as V168 notes). Every statement is
-    /// idempotent. <b>No Lite twin:</b> Lite keeps the text inline and the collector drops the monitor's own row there.
+    /// V219 (#6750 part 3): <c>collect.query_store_self_keys</c> and its one-row <c>query_store_self_keys_state</c> backfill record
+    /// (<see cref="QueryStoreSelfKeys"/>), plus two row triggers on <c>collect.query_store_text</c> that key every writer's text
+    /// (<see cref="QueryStoreSelfKeys.TriggerSql"/>). The keys of earlier text are backfilled after start: one scan of the TOAST-heavy
+    /// table could pass the migration silence limit. The lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as
+    /// V173's, because <c>CREATE TRIGGER</c> takes a SHARE ROW EXCLUSIVE lock an older instance may be contending. No GRANT, as V168
+    /// notes. <b>No Lite twin:</b> Lite keeps the text inline.
     /// </summary>
     private static readonly string V219Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreSelfKeys.CreateSql + "\n" + QueryStoreSelfKeys.MarkerOnlyTriggerSql;
 
     /// <summary>
     /// V220 (#6798): <c>idx_job_history_job_success</c> on <c>collect.job_history (server_id, job_id, run_datetime DESC) INCLUDE
-    /// (run_duration_seconds, collection_time) WHERE step_id = 0 AND run_status = 1</c>, for the Job History read's per-job statistics
-    /// (<see cref="DarlingJobHistoryReader.BuildJobHistorySql"/>'s <c>job_stats</c>). That part averages each listed job's successful
-    /// outcomes and finds its last one. Through V150's <c>idx_job_history_server_run</c> it read the server's whole run-time range and
-    /// dropped the step rows and the other jobs after fetching them from scattered heap pages: on a 210-server copy of a production
-    /// store, 13.2 s of a 16.3 s cold read. This partial index holds only the successful outcomes (about 23% of the rows on one
-    /// production store), and its INCLUDE columns cover the aggregate and the <c>collection_time</c> floor, so the read seeks the listed
-    /// jobs and never visits the heap. A compressed chunk keeps no rows in this index (past 31 hours for <c>job_history</c>, which compresses chunks after 1 day 07:00), so the read
-    /// takes those chunks through the compressed batches' <c>server_id</c> segment-by index, once per listed server, as it did before.
+    /// (run_duration_seconds, collection_time) WHERE step_id = 0 AND run_status = 1</c>, for the per-job statistics in
+    /// <see cref="DarlingJobHistoryReader.BuildJobHistorySql"/>. Through V150's <c>idx_job_history_server_run</c> the read fetches the
+    /// server's whole range from scattered heap pages and drops step rows and other jobs. This partial index seeks the listed jobs
+    /// without the heap. A compressed chunk keeps no rows in it, so the read takes those chunks through the compressed batches'
+    /// <c>server_id</c> segment-by index.
     ///
-    /// <para><b>Cost, measured on PostgreSQL 17 with TimescaleDB 2.31</b> (42 servers, 9.8M rows in 101 twelve-hour chunks, 98 of them
-    /// compressed, the step and status mix of one production store): the build took 0.18 s, because a compressed chunk's index is an
-    /// empty shell and only the three uncompressed chunks hold rows. The index is 20 MB on those chunks against V150's 69 MB. A 93,000-row
-    /// insert into the newest chunk went from 0.24 s to 0.28 s (median of three), one more btree that only the 23% of rows that are
-    /// successful outcomes enter. Compressing a chunk drops its rows from the index, so the size stays bounded by the uncompressed
-    /// window. Plain <c>CREATE INDEX IF NOT EXISTS</c>, V150's shape: <c>MigrateAsync</c> runs the rung in one transaction, where
-    /// <c>timescaledb.transaction_per_chunk</c> cannot run. The build holds a SHARE lock on the uncompressed chunks, which blocks the
-    /// collector's inserts for the build's length, so the lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as
-    /// V173's. A fresh store runs every rung, so it gets the index too. Additive: an older build never reads it, and no GRANT is needed
-    /// for an index.</para>
+    /// Plain <c>CREATE INDEX IF NOT EXISTS</c>: <c>MigrateAsync</c> runs the rung in one transaction, where
+    /// <c>timescaledb.transaction_per_chunk</c> cannot run. The build holds a SHARE lock that blocks collector inserts, so the lock
+    /// timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V173's.
     /// </summary>
     private static readonly string V220Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -2124,18 +2110,9 @@ CREATE INDEX IF NOT EXISTS idx_job_history_job_success
     WHERE step_id = 0 AND run_status = 1;";
 
     /// <summary>
-    /// V302 (#8570): <c>idx_job_history_job_failed</c> on <c>collect.job_history (server_id, run_datetime DESC, instance_id DESC)</c>,
-    /// <c>WHERE step_id = 0 AND run_status = 0</c>, the failed-outcome twin of V220's success index. The Daily Health Report's failed-jobs
-    /// read joins every server to its last 48 hours of <c>job_history</c> and keeps only the step 0 failures. Without this index each
-    /// server's <c>run_datetime</c> range comes from <c>idx_job_history_server_run</c> and the filter drops nearly every row it fetched
-    /// from the heap, thousands of rows per server on an uncompressed chunk. Failures are rare, so the partial index is small and has no
-    /// INCLUDE columns. It leads with <c>server_id</c> and then <c>run_datetime DESC, instance_id DESC</c>, the order the read keeps its newest
-    /// failure in. A compressed chunk keeps no rows in this index, as V220 measured for its twin, so the read takes those chunks through
-    /// the compressed batches as it did before. Plain <c>CREATE INDEX IF NOT EXISTS</c>, V220's shape: <c>MigrateAsync</c> runs the rung
-    /// in one transaction, where <c>timescaledb.transaction_per_chunk</c> cannot run. The build holds a SHARE lock on the uncompressed
-    /// chunks, which blocks the collector's inserts for the build's length, so the lock timeout is
-    /// <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V220's. Additive: an older build never reads it, and no GRANT is needed
-    /// for an index.
+    /// V302 (#8570): <c>idx_job_history_job_failed</c> on <c>collect.job_history (server_id, run_datetime DESC, instance_id DESC)</c>
+    /// <c>WHERE step_id = 0 AND run_status = 0</c>, the failed-outcome twin of V220's index, for the Daily Health Report's 48 hour
+    /// failed-jobs read. Failures are rare, so it has no INCLUDE columns. Plain <c>CREATE INDEX</c> and the lock timeout are V220's.
     /// </summary>
     private static readonly string V302Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -2144,19 +2121,11 @@ CREATE INDEX IF NOT EXISTS idx_job_history_job_failed
     WHERE step_id = 0 AND run_status = 0;";
 
     /// <summary>
-    /// V304 (#9410): the write-side counters on the store's own statement history. <c>collect.store_statement_history</c> gains
-    /// <c>delta_shared_blks_dirtied</c>, <c>delta_shared_blks_written</c>, <c>delta_wal_bytes</c> and <c>delta_wal_fpi</c>, and
-    /// <c>config.store_statement_baseline</c> gains the four cumulative counters they are differenced from. Those are the counters that say
-    /// which statement made the pages a checkpoint writes, including a read that only sets hint bits.
-    ///
-    /// <para><b>Nullable, no default, so no table rewrite.</b> A history row written before this rung has no value for the four and reads NULL,
-    /// never 0: nothing measured them. A baseline row written before it carries NULL too, so the first hour after the upgrade has no way to
-    /// difference the four for a statement and stores NULL for it, not the statement's whole lifetime. <c>delta_wal_bytes</c> and <c>wal_bytes</c>
-    /// are <c>numeric</c> because <c>pg_stat_statements</c> types <c>wal_bytes</c> that way. The tables are plain and written once an hour,
-    /// so <c>ADD COLUMN</c> holds its lock for an instant.</para>
-    ///
-    /// <para><b>An older build ignores the columns.</b> Its writer names its own column list and its reads name theirs, so it neither fills
-    /// nor reads them.</para>
+    /// V304 (#9410): the write-side counters on the store's own statement history: four <c>delta_*</c> columns on
+    /// <c>collect.store_statement_history</c> and the four cumulative counters on <c>config.store_statement_baseline</c> they are
+    /// differenced from. Nullable, no default: an older history row reads NULL, never 0, and a statement with a NULL baseline stores NULL
+    /// deltas for its first hour. <c>delta_wal_bytes</c> and <c>wal_bytes</c> are <c>numeric</c> because <c>pg_stat_statements</c>
+    /// types <c>wal_bytes</c> that way. An older build names its own column lists, so it ignores them.
     /// </summary>
     private const string V304Sql = @"
 ALTER TABLE collect.store_statement_history
@@ -2172,15 +2141,10 @@ ALTER TABLE config.store_statement_baseline
     ADD COLUMN IF NOT EXISTS wal_fpi bigint;";
 
     /// <summary>
-    /// V317 (#9433): <c>collect.slow_reads</c> gains <c>reply_bytes</c>, the size in bytes of the reply the caller received, and
-    /// <c>collect.read_latency</c> gains <c>reply_bytes_total</c>, the sum of those sizes, and <c>reply_bytes_count</c>, how many reads of
-    /// the row were measured. All three are nullable <c>bigint</c> with no default: a row written before this rung has no size, and a NULL
-    /// says so where a 0 would claim an empty reply. A read whose size was never taken (it threw, a plain-sentence answer, a composed
-    /// panel) adds to neither column, so the average is the total over the count and a bucket that mixes measured and unmeasured reads
-    /// averages its measured reads only. The tables are plain and small, so <c>ADD COLUMN</c> holds its lock for an instant.
-    ///
-    /// <para><b>An older build ignores the columns.</b> Its writer names its own column list and its reads name theirs, so it neither fills
-    /// nor reads them.</para>
+    /// V317 (#9433): <c>collect.slow_reads.reply_bytes</c>, and <c>reply_bytes_total</c> with <c>reply_bytes_count</c> on
+    /// <c>collect.read_latency</c>. Nullable <c>bigint</c>, no default, so an older row says NULL where a 0 would claim an
+    /// empty reply. A read whose size was never taken adds to neither column, so the average is over measured reads only. An older
+    /// build names its own column lists, so it ignores them.
     /// </summary>
     private const string V317Sql = @"
 ALTER TABLE collect.slow_reads
@@ -2191,53 +2155,36 @@ ALTER TABLE collect.read_latency
     ADD COLUMN IF NOT EXISTS reply_bytes_count bigint;";
 
     /// <summary>
-    /// V221 (#6800): <c>collect.query_store_hash_hourly</c>, the narrow hourly source of the fleet tag roll-up, its <c>(hour, server_id)</c>
-    /// index, and <c>hash_built_seq</c> on <c>collect.query_store_compose_stamp_built</c>. The text, the column map and the reasoning are on
-    /// <see cref="QueryStoreComposeStamp.HashHourlyCreateSql"/>. The service's hourly tick (V173's builder) fills the table in the stamp's
-    /// transaction and the planner rebuilds every hour whose <c>hash_built_seq</c> differs from <c>late_seq</c>, which is every hour built
-    /// before this rung (NULL), so the backfill is the ordinary tick, newest first, six hours a tick. The same text also creates the day
-    /// table <c>collect.query_store_hash_daily</c> (#6800, the 7 and 30 day windows), its <c>(day, server_id)</c> index, its ledger
-    /// <c>query_store_hash_daily_built</c> and its failure record; <see cref="QueryStoreHashDaily"/> builds the days after the hours of a
-    /// tick. <b>The rung scans nothing</b>: four new empty tables, two indexes on them, and a nullable column with no default on the small ledger. The column needs an ACCESS EXCLUSIVE lock
-    /// on that ledger, which the wide table's late-row triggers take row locks on, so the lock timeout is
-    /// <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V173's. Additive: an older build never reads the table, and a build
-    /// that rebuilds a stamp hour without writing it leaves the pair stale for the table, which this build then rebuilds.
+    /// V221 (#6800): <c>collect.query_store_hash_hourly</c>, the narrow hourly source of the fleet tag roll-up, and
+    /// <c>hash_built_seq</c> on <c>collect.query_store_compose_stamp_built</c>. The text and reasoning are on
+    /// <see cref="QueryStoreComposeStamp.HashHourlyCreateSql"/>. The same text creates the day table <c>query_store_hash_daily</c>,
+    /// built by <see cref="QueryStoreHashDaily"/>. The hourly tick backfills: every hour whose <c>hash_built_seq</c> (NULL) differs from
+    /// <c>late_seq</c> is rebuilt. The rung scans nothing. The new column needs an ACCESS EXCLUSIVE lock on a ledger the wide table's
+    /// late-row triggers row-lock, so the lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V173's.
     /// </summary>
     private static readonly string V221Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.HashHourlyCreateSql;
 
     /// <summary>
-    /// V239 (#7146, part 3 of #5506): <c>collect.query_store_compose_fleet</c>, the fleet rollup of the Query Store compose stamp (the
-    /// stamp's partials combined across servers, databases and modules, one row per exact stamp time and <c>query_hash</c>), its
-    /// <c>(collection_time)</c> index, and <c>fleet_built_seq</c> on <c>collect.query_store_compose_stamp_built</c>. The text and the
-    /// reasoning are on <see cref="QueryStoreComposeStamp.FleetCreateSql"/>. The service's hourly tick fills the table in the stamp's
-    /// transaction and rebuilds every hour whose <c>fleet_built_seq</c> differs from <c>late_seq</c>, which is every hour built before
-    /// this rung (NULL), so the backfill is the ordinary tick, newest first. <b>The rung scans nothing</b>: one new empty plain table, one
-    /// index on it, and a nullable column with no default on the small ledger. The column needs an ACCESS EXCLUSIVE lock on that ledger,
-    /// which the wide table's late-row triggers take row locks on, so the lock timeout is <see cref="MigrationCommandTimeoutSeconds"/>
-    /// less 20 s, as V173's and V221's. Additive: an older build never reads the table, and a build that rebuilds a stamp hour without
-    /// writing it leaves the pair stale for the table, which this build then rebuilds. <b>No Lite twin:</b> Lite has no compose stamp.
+    /// V239 (#7146, part 3 of #5506): <c>collect.query_store_compose_fleet</c>, the fleet rollup of the Query Store compose stamp, and
+    /// <c>fleet_built_seq</c> on <c>collect.query_store_compose_stamp_built</c>. The text and reasoning are on
+    /// <see cref="QueryStoreComposeStamp.FleetCreateSql"/>. The hourly tick backfills every hour whose <c>fleet_built_seq</c> (NULL)
+    /// differs from <c>late_seq</c>. The rung scans nothing. The lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less
+    /// 20 s, as V221's, because the ALTER takes ACCESS EXCLUSIVE on a ledger that late-row triggers row-lock. <b>No Lite twin:</b> Lite
+    /// has no compose stamp.
     /// </summary>
     private static readonly string V239Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.FleetCreateSql;
 
     /// <summary>
-    /// V240 (#7169): the execution-weighted sums <c>collect.query_store_top_daily</c> needs so the long-window read of
-    /// <c>get_query_store_top</c> averages Query Store intervals by how often each ran. Six nullable <c>numeric</c> columns, one per
-    /// averaged column V161 summarizes: <c>avg_duration_us_wsum</c>, <c>avg_cpu_time_us_wsum</c>, <c>avg_logical_io_reads_wsum</c>,
-    /// <c>avg_logical_io_writes_wsum</c>, <c>avg_physical_io_reads_wsum</c> and <c>avg_rowcount_wsum</c>, each
-    /// <c>sum(avg_x * execution_count)</c> over the day's wide-table rows. A reader divides <c>SUM(_wsum)</c> by
-    /// <c>SUM(execution_count_sum)</c> and ranks on <c>SUM(avg_duration_us_wsum)</c>, which is the table read's weighted answer. V161's
-    /// <c>_sum</c> and <c>_n</c> (the unweighted mean of interval averages, a 1-execution interval counting as much as a
-    /// 10,000-execution one) stay and are still written, but no reader uses them.
+    /// V240 (#7169): six nullable <c>numeric</c> <c>_wsum</c> columns on <c>collect.query_store_top_daily</c>, one per averaged column
+    /// V161 summarizes, each <c>sum(avg_x * execution_count)</c>, so the long-window <c>get_query_store_top</c> weights Query Store
+    /// intervals by executions. V161's unweighted <c>_sum</c> and <c>_n</c> are still written but no reader uses them.
     ///
-    /// <para><b>The rung does not empty the summary.</b> A day built before it has NULL weighted sums. The reader treats such a day as
-    /// not built (<see cref="QueryStoreTopDaily.DayIsWeightedSql"/>) and reads it from the wide table, exact but slower, and the
-    /// service's tick rebuilds it, newest day first, <see cref="QueryStoreTopDaily.MaxBuildsPerTick"/> a tick. The same test
-    /// covers a rollback and roll-forward, and an older instance that still writes to the same store, with no manual step. Only
-    /// the lock timeout is here: the <c>ALTER</c> needs an ACCESS EXCLUSIVE lock the builder's transaction also holds, so it is
-    /// <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V239's. The columns are nullable with no default, catalog-only.
-    /// An older build ignores them.</para>
+    /// A day built before the rung has NULL sums. The reader treats it as not built (<see cref="QueryStoreTopDaily.DayIsWeightedSql"/>),
+    /// reads it from the wide table, and the tick rebuilds it, <see cref="QueryStoreTopDaily.MaxBuildsPerTick"/> a tick, newest first.
+    /// The same test covers rollback and an older instance writing the same store. The ALTER needs an ACCESS EXCLUSIVE lock the
+    /// builder's transaction also holds, so the lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V239's.
     /// </summary>
     private static readonly string V240Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + @"
@@ -2250,49 +2197,36 @@ ALTER TABLE collect.query_store_top_daily
     ADD COLUMN IF NOT EXISTS avg_rowcount_wsum numeric;";
 
     /// <summary>
-    /// V241 (#7497): <c>collect.blocked_process_reports.blocking_open_transaction_count</c>, the blocking process's own <c>trancount</c> from the
-    /// report XML (the head blocker's open transaction count). One nullable <c>integer</c>, no DEFAULT, no backfill (V199's shape): a row stored
-    /// before this rung never read the attribute, and a report with no <c>trancount</c> has nothing to read, so NULL is the honest value. A
-    /// nullable, default-less <c>ADD COLUMN</c> is catalog-only and TimescaleDB accepts it on a compressed hypertable. <b>Appended LAST</b>, after
-    /// <c>blocking_query_plan_xml</c>, because the writer is a positional binary COPY with an explicit column list: a fresh store (the generated V1
-    /// table carries the column from the collector's payload, and this ALTER no-ops there) and an upgraded one share one physical column order. The
-    /// trailing <c>CREATE OR REPLACE VIEW</c> re-expands <c>v_blocked_process_reports</c>' pinned <c>SELECT *</c> (V199's, unqualified). An older
-    /// build writes its own column list, so the new column stays NULL for the rows it writes.
+    /// V241 (#7497): <c>collect.blocked_process_reports.blocking_open_transaction_count</c>, the head blocker's <c>trancount</c> from the
+    /// report XML. Nullable <c>integer</c>, no DEFAULT, no backfill (V199's shape): NULL for older rows and for a report with no
+    /// <c>trancount</c>. <b>Appended LAST</b> because the writer is a positional binary COPY with an explicit column list, so a fresh
+    /// store (the generated V1 table has the column, this ALTER no-ops) and an upgraded one share one column order. The trailing
+    /// <c>CREATE OR REPLACE VIEW</c> re-expands <c>v_blocked_process_reports</c>' pinned <c>SELECT *</c>.
     /// </summary>
     private const string V241Sql = @"
 ALTER TABLE collect.blocked_process_reports ADD COLUMN IF NOT EXISTS blocking_open_transaction_count integer;
 CREATE OR REPLACE VIEW v_blocked_process_reports AS SELECT * FROM blocked_process_reports;";
 
     /// <summary>
-    /// V242 (#7567): <c>collect.pg_statement_text.own_entries</c>, which <c>(user_id, database_id)</c> entries of a statement's
-    /// <c>queryid</c> are the monitoring service's own (their stored <c>pg_stat_statements</c> text ends with
-    /// <c>PgOwnStatement.Marker</c>). One nullable <c>jsonb</c>, no DEFAULT, no backfill: a JSON array of <c>[user_id, database_id]</c>
-    /// pairs, replaced on every hourly text upsert, so an entry that stops being the service's drops out at the next fetch. NULL
-    /// means no entry of the queryid is known to be the service's, so the statement is shown. The text row's own prune and
-    /// delete carry the column with them. An older build ignores it.
+    /// V242 (#7567): <c>collect.pg_statement_text.own_entries</c>, a nullable <c>jsonb</c> array of <c>[user_id, database_id]</c> pairs
+    /// of a <c>queryid</c> that are the service's own (their text ends with <c>PgOwnStatement.Marker</c>). Replaced on every hourly
+    /// text upsert. NULL means no entry is known to be the service's, so the statement is shown.
     /// </summary>
     private const string V242Sql = PgStatementText.AddOwnEntriesColumnSql;
 
     /// <summary>
-    /// V243 (#7573): <c>collect.waiting_tasks.program_name</c>, the program name of the waiting task's session, read from
-    /// <c>sys.dm_exec_sessions</c> on session_id so a reader can leave the monitor's own waits out. One nullable <c>text</c>, no DEFAULT, no
-    /// backfill (V241's shape): a row stored before this rung never read it, so NULL is the honest value, and a reader never hides a NULL.
-    /// Catalog-only, accepted on a compressed hypertable. <b>Appended LAST</b> after <c>database_name</c>, because the writer is a positional binary
-    /// COPY with an explicit column list: a fresh store (the generated V1 table carries the column from the collector's payload, and this ALTER
-    /// no-ops there) and an upgraded one share one physical column order. There is no <c>v_waiting_tasks</c> view on this store, so no view is
-    /// re-expanded. An older build writes its own column list, so the column stays NULL for the rows it writes.
+    /// V243 (#7573): <c>collect.waiting_tasks.program_name</c>, read from <c>sys.dm_exec_sessions</c> so a reader can leave the
+    /// monitor's own waits out. Nullable <c>text</c>, no DEFAULT, no backfill (V241's shape): a reader never hides a NULL.
+    /// <b>Appended LAST</b> for the positional binary COPY, as V241. There is no <c>v_waiting_tasks</c> view to re-expand.
     /// </summary>
     private const string V243Sql = @"
 ALTER TABLE collect.waiting_tasks ADD COLUMN IF NOT EXISTS program_name text;";
 
     /// <summary>
-    /// V244 (#7590): <c>collect.servers.connect_down_since</c> and <c>collect.servers.last_connect_error</c>, the service's own answer to
-    /// "can I reach this server right now". A failed connect stamps the first failure's time (kept while the failures continue, so it
-    /// survives a service restart) and the exception message the service log prints; a good connect clears both. Every surface that bands a
-    /// server reads them, so a server whose connection has failed reads Offline at once instead of waiting out the 30 minute collection age.
-    /// <c>next_connect_attempt</c> is when the service will try the connect again (the backoff it already decided), so Collection Health can name the
-    /// next retry. All three nullable, no DEFAULT, no backfill: NULL says the last connect succeeded or none has failed since this rung, which makes no claim.
-    /// No view refresh: <c>collect.servers</c> is a registry, not a hypertable.
+    /// V244 (#7590): <c>collect.servers.connect_down_since</c>, <c>last_connect_error</c> and <c>next_connect_attempt</c>, the service's
+    /// own answer to whether it can reach a server. A failed connect stamps the first failure's time (kept across restarts) and the
+    /// exception message, a good connect clears both, so a failed server reads Offline at once instead of after the 30 minute
+    /// collection age. <c>next_connect_attempt</c> is the backoff's next try. Nullable, no DEFAULT, no backfill: NULL makes no claim.
     /// </summary>
     private const string V244Sql = @"
 ALTER TABLE collect.servers
@@ -2301,10 +2235,9 @@ ALTER TABLE collect.servers
     ADD COLUMN IF NOT EXISTS next_connect_attempt timestamp;";
 
     /// <summary>
-    /// V245 (#7611): the three Database Protection overdue thresholds on <c>config.config_alert_settings</c>, each <c>integer NOT NULL DEFAULT</c>
-    /// its built-in value so an existing store keeps its behavior: <c>backup_overdue_threshold_hours</c> 168 (7 days), <c>log_backup_overdue_threshold_minutes</c> 60
-    /// and <c>checkdb_overdue_threshold_hours</c> 336 (14 days). Catalog-only adds, idempotent, no backfill (the DEFAULT fills the singleton row). The column
-    /// checkdb_overdue_threshold_hours is the probe's sentinel and is added LAST. An older build never reads the columns and keeps judging against its constants.
+    /// V245 (#7611): the three Database Protection overdue thresholds on <c>config.config_alert_settings</c>, each
+    /// <c>integer NOT NULL DEFAULT</c> its built-in value so an existing store keeps its behavior.
+    /// <c>checkdb_overdue_threshold_hours</c> is the probe's sentinel and is added LAST.
     /// </summary>
     private const string V245Sql = @"
 ALTER TABLE config.config_alert_settings
@@ -2313,66 +2246,53 @@ ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS checkdb_overdue_threshold_hours integer NOT NULL DEFAULT 336;";
 
     /// <summary>
-    /// V246 (#7609): <c>(query_hash, bucket DESC)</c> on <c>query_store_stats_corrected_hourly</c>'s materialization, for the Query Store source of
-    /// <c>get_query_fleet_summary</c>, which filters on the hash alone across the fleet. See <see cref="TimescaleSupport.CreateQueryStoreCorrectedHourlyHashIndexSql"/>.
-    /// A plain non-concurrent build (the rung runs in one transaction). It is a no-op on a store without TimescaleDB or without the view, and a fresh store
-    /// gets the same index when the view is created. An older build never reads the index and is unaffected.
+    /// V246 (#7609): <c>(query_hash, bucket DESC)</c> on <c>query_store_stats_corrected_hourly</c>'s materialization, for
+    /// <c>get_query_fleet_summary</c>'s hash-only filter (<see cref="TimescaleSupport.CreateQueryStoreCorrectedHourlyHashIndexSql"/>).
+    /// Non-concurrent because the rung runs in one transaction. A no-op without TimescaleDB or the view.
     /// </summary>
     private static readonly string V246Sql = TimescaleSupport.CreateQueryStoreCorrectedHourlyHashIndexSql;
 
     /// <summary>
-    /// V247 (#7639): <c>config.config_monitored_servers.xe_session_databases</c>, the per-server list of databases that get Extended Events
-    /// sessions on Azure SQL Database, <c>excluded_databases</c>'s shape (<c>text[] NOT NULL DEFAULT '{}'</c>). Empty means every database, so
-    /// an existing store keeps its behavior. Catalog-only add, idempotent, no backfill. The column is the probe's sentinel. An older build never
-    /// reads the column and gives every database a session, as it always did.
+    /// V247 (#7639): <c>config.config_monitored_servers.xe_session_databases</c>, the databases that get Extended Events sessions on
+    /// Azure SQL Database, <c>excluded_databases</c>' shape. Empty means every database. The column is the probe's sentinel.
     /// </summary>
     private const string V247Sql = @"
 ALTER TABLE config.config_monitored_servers
     ADD COLUMN IF NOT EXISTS xe_session_databases text[] NOT NULL DEFAULT '{}'::text[];";
 
     /// <summary>
-    /// V248 (#7730): the key trigger of <c>collect.query_store_text</c> now also keys the old statements that builds before #7463 sent
-    /// with no marker (<see cref="SqlServerOwnStatement"/>), so a new text of one gets its key, and the backfill runs again for the
-    /// text stored earlier: the state row is deleted (<see cref="QueryStoreSelfKeys.ReopenBackfillSql"/>), <c>RunDelayedAsync</c> keys the
-    /// old rows in the background after start, and the reads use the text probe until it has. <b>No full-table scan here.</b> The
-    /// function is replaced and both triggers are created again (the rung's <c>WHEN</c> clause carries the new test), which takes a SHARE
-    /// ROW EXCLUSIVE lock on the text table, so the lock timeout is V219's. Every statement is idempotent. <b>No Lite twin of the
-    /// rung:</b> Lite has no key table.
+    /// V248 (#7730): the key trigger of <c>collect.query_store_text</c> also keys the statements that builds before #7463 sent with no
+    /// marker (<see cref="SqlServerOwnStatement"/>). The state row is deleted (<see cref="QueryStoreSelfKeys.ReopenBackfillSql"/>) so
+    /// <c>RunDelayedAsync</c> backfills the earlier rows after start, and reads use the text probe until it has. No full-table scan
+    /// here. Recreating the triggers takes a SHARE ROW EXCLUSIVE lock, so the lock timeout is V219's. No Lite twin: Lite has no key table.
     /// </summary>
     private static readonly string V248Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreSelfKeys.TriggerSql + "\n" + QueryStoreSelfKeys.ReopenBackfillSql;
 
     /// <summary>
-    /// V249 (#7731): <c>collect.pg_statement_stats.database_name</c>, the name of the database the row's <c>dbid</c> belongs to, from the same
-    /// <c>pg_database</c> join the kernel stats collector uses. The Top Query Shapes read groups by <c>(queryid, database_id)</c>, so one statement in two
-    /// databases is two rows, and with a number alone nothing said why. One nullable <c>text</c>, no DEFAULT, no backfill, no scan of the table (V243's
-    /// shape): a row stored before this rung never knew the name, so NULL is the honest value and the reply says <c>database &lt;id&gt;</c> for it.
-    /// A catalog-only change, accepted on the compressed hypertable the way V128's identical <c>ALTER</c> on this table was. <b>Appended LAST</b>, the
-    /// position the collector's payload gives it, so a fresh store (the generated V1 table carries the column and this ALTER no-ops there) and an
-    /// upgraded one share one physical order. <c>pg_statement_stats</c> has no <c>v_</c> view, and no rollup or hourly tier reads it. An older build
-    /// writes its own column list, so the column stays NULL for the rows it writes.
+    /// V249 (#7731): <c>collect.pg_statement_stats.database_name</c>, from the <c>pg_database</c> join the kernel stats collector uses.
+    /// The Top Query Shapes read groups by <c>(queryid, database_id)</c>, so a number alone does not say why one statement is two rows.
+    /// Nullable <c>text</c>, no DEFAULT, no backfill (V243's shape): an older row reads NULL and the reply says
+    /// <c>database &lt;id&gt;</c>. <b>Appended LAST</b> for the positional column order, as V128's identical <c>ALTER</c> on this table.
+    /// No <c>v_</c> view or rollup reads the table.
     /// </summary>
     private const string V249Sql = @"
 ALTER TABLE collect.pg_statement_stats ADD COLUMN IF NOT EXISTS database_name text;";
-    /// V250 (#7691): <c>collect.memory_pressure_events.memory_node_id</c>, the memory node a resource monitor ring buffer record came from. A server
-    /// with several memory nodes writes one record per node for the same event, so the grid listed one event once per node with nothing to tell the
-    /// rows apart. One nullable <c>integer</c>, no DEFAULT, no backfill, no scan of the table (V241's shape): a row stored before this rung never read
-    /// the node, so NULL is the honest value. Catalog-only, accepted on a compressed hypertable. <b>Appended LAST</b> after
-    /// <c>memory_indicators_system</c>, because the writer is a positional binary COPY with an explicit column list: a fresh store (the generated V1
-    /// table carries the column from the collector's payload, and this ALTER no-ops there) and an upgraded one share one physical column order. The
-    /// trailing <c>CREATE OR REPLACE VIEW</c> re-expands <c>v_memory_pressure_events</c>' pinned <c>SELECT *</c>. An older build writes its own column
-    /// list, so the column stays NULL for the rows it writes, and its reads name their columns, so the extra one changes nothing for it.
+    /// <summary>
+    /// V250 (#7691): <c>collect.memory_pressure_events.memory_node_id</c>. A server with several memory nodes writes one ring buffer
+    /// record per node for the same event, so the grid listed the event once per node. Nullable <c>integer</c>, no DEFAULT, no backfill
+    /// (V241's shape). <b>Appended LAST</b> for the positional binary COPY. The trailing <c>CREATE OR REPLACE VIEW</c> re-expands
+    /// <c>v_memory_pressure_events</c>' pinned <c>SELECT *</c>.
     /// </summary>
     private const string V250Sql = @"
 ALTER TABLE collect.memory_pressure_events ADD COLUMN IF NOT EXISTS memory_node_id integer;
 CREATE OR REPLACE VIEW v_memory_pressure_events AS SELECT * FROM memory_pressure_events;";
 
     /// <summary>
-    /// V251 (#7762): the Query Store compose rollup's row trigger marks every row of an hour written from the next hour on, one hour sooner than V173's
-    /// trigger did, so the builder can read an hour at 90 minutes instead of three hours and the 24-hour fleet panel's tail holds one to two hours of rows
-    /// instead of three to four. Replaces the trigger function and creates both triggers again
-    /// (<see cref="QueryStoreComposeStamp.LateMarkOffsetZeroSql"/>), catalog-only on the partitioned parent, with V173's lock timeout. No row is read or
-    /// rewritten. Idempotent. <b>No Lite twin:</b> Lite has no PostgreSQL store. An older build marks and builds under the old rule, which is the safe side.
+    /// V251 (#7762): the compose rollup's row trigger marks a row late from the next hour on, one hour sooner than V173's, so the
+    /// builder reads an hour at 90 minutes instead of three hours. Replaces the trigger function and recreates both triggers
+    /// (<see cref="QueryStoreComposeStamp.LateMarkOffsetZeroSql"/>), catalog-only, with V173's lock timeout. <b>No Lite twin.</b> An
+    /// older build marks and builds under the old rule, the safe side.
     /// </summary>
     private static readonly string V251Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.LateMarkOffsetZeroSql;
@@ -2554,16 +2474,12 @@ END
 $do$;";
 
     /// <summary>
-    /// V255 (#8106): the cadence wait baseline supply, <c>collect.wait_stats_cadence_baseline</c>, created where the store can hold it
-    /// at migration time so the upgraded store carries its successor from this rung on. On a store without TimescaleDB it is the plain
-    /// fallback view over <c>collect.wait_stats</c>, the same view the ensure sweep derives. On a TimescaleDB store whose
-    /// <c>wait_stats</c> is already a hypertable (every upgrading store) it is the continuous aggregate, <c>WITH NO DATA</c>, which is
-    /// catalog-only and transaction-safe; the ensure sweep that follows on the same start finds it, gives it the refresh, retention and
-    /// compression policies of the position it took over from <c>wait_stats_interval_baseline</c>, and backfills it from raw. On a
-    /// fresh TimescaleDB store the table is not yet a hypertable here (the conversion runs after the ladder), so this rung creates
-    /// the plain view, which the sweep drops for the aggregate once the table is a hypertable, as on a store that gained the extension. <c>wait_stats_interval_baseline</c> is not touched: it
-    /// keeps serving the baseline tier until the successor covers it, then retires through
-    /// <c>TimescaleSupport.SupersededBaselineRelations</c>. Idempotent. <b>No Lite twin:</b> Lite has no rollup tier.
+    /// V255 (#8106): <c>collect.wait_stats_cadence_baseline</c>, the cadence wait baseline supply. When <c>wait_stats</c> is already a
+    /// hypertable it is the continuous aggregate <c>WITH NO DATA</c> (catalog-only, transaction-safe), and the ensure sweep on the same
+    /// start gives it its policies and backfills it. Otherwise (no TimescaleDB, or a fresh store whose table converts after the
+    /// ladder) it is the plain view over <c>collect.wait_stats</c>, which the sweep replaces once the table is a hypertable.
+    /// <c>wait_stats_interval_baseline</c> is untouched and retires through <c>TimescaleSupport.SupersededBaselineRelations</c> once
+    /// the successor covers it. <b>No Lite twin:</b> Lite has no rollup tier.
     /// </summary>
     private static readonly string V255Sql = @"
 DO $$
@@ -2588,16 +2504,11 @@ BEGIN
 END $$;";
 
     /// <summary>
-    /// V259 (#8549): the daily wait totals, <c>collect.wait_stats_daily</c>, created where the store can hold it at migration time so the
-    /// Daily Summary can read closed days from it. Per server, per UTC day, per stored wait type: the summed positive
-    /// <c>delta_wait_time_ms</c>, the Daily Summary's own <c>wait_per_spelling</c> grain. On a store without TimescaleDB it is the plain view
-    /// over <c>collect.wait_stats</c> (<c>date_trunc('day')</c> for <c>time_bucket</c>). On a TimescaleDB store whose <c>wait_stats</c> is
-    /// already a hypertable (every upgrading store) it is the continuous aggregate, <c>WITH NO DATA</c>, which is catalog-only and
-    /// transaction-safe; the ensure sweep that follows on the same start finds it, gives it the daily refresh policy and the 35-day
-    /// retention, and the start-up backfill fills the closed days from raw (not here: it reads every server's rows). On a fresh
-    /// TimescaleDB store the table is not yet a hypertable here (the conversion runs after the ladder), so this rung creates the plain
-    /// view, which the sweep drops for the aggregate once the table is a hypertable, as on a store that gained the extension.
-    /// Idempotent. An older build ignores the relation and reads raw <c>wait_stats</c> as before. <b>No Lite twin:</b> Lite has no rollup tier.
+    /// V259 (#8549): <c>collect.wait_stats_daily</c>, the Daily Summary's closed-day source: per server, UTC day and wait type, the
+    /// summed positive <c>delta_wait_time_ms</c> (its <c>wait_per_spelling</c> grain). Created as V255's: the continuous aggregate on a
+    /// hypertable store (<c>WITH NO DATA</c>), else the plain view (<c>date_trunc('day')</c> for <c>time_bucket</c>) that the sweep
+    /// replaces. The start-up backfill fills closed days, not this rung, because it reads every server's rows. An older build reads raw
+    /// <c>wait_stats</c>. <b>No Lite twin:</b> Lite has no rollup tier.
     /// </summary>
     /* Declared before the Scripts array on purpose: a static readonly is null until its initializer runs, and the array reads it. */
     private static readonly string V259Sql = @"
@@ -2623,15 +2534,9 @@ BEGIN
 END $$;";
 
     /// <summary>
-    /// V273 (#8824): the hourly wait totals, <c>collect.wait_stats_hourly</c>, created where the store can hold it at migration time so the
-    /// Daily Summary can read the hours of an open day from it instead of summing raw <c>wait_stats</c>. V259's shape at hour grain: per
-    /// server, per UTC hour, per stored wait type, the summed positive <c>delta_wait_time_ms</c>. On a TimescaleDB store whose
-    /// <c>wait_stats</c> is already a hypertable (every upgrading store) it is the continuous aggregate, <c>WITH NO DATA</c>, which is
-    /// catalog-only and transaction-safe; the ensure sweep that follows on the same start finds it and gives it the refresh policy (four days
-    /// of window, which fills it) and the five-day retention. There is no backfill step: the policy's own first run fills the days it keeps.
-    /// On a store without TimescaleDB, or a fresh one whose table is not yet a hypertable here, it is the plain view over
-    /// <c>collect.wait_stats</c>, which the sweep drops for the aggregate once the table is a hypertable. Idempotent. An older build ignores
-    /// the relation and reads raw <c>wait_stats</c> as before.
+    /// V273 (#8824): <c>collect.wait_stats_hourly</c>, V259's shape at hour grain, so the Daily Summary reads an open day's hours without
+    /// summing raw <c>wait_stats</c>. Created as V255's. The refresh policy's first run fills it, so there is no backfill step. An
+    /// older build reads raw <c>wait_stats</c>.
     /// </summary>
     private static readonly string V273Sql = @"
 DO $$
@@ -2651,16 +2556,10 @@ BEGIN
 END $$;";
 
     /// <summary>
-    /// V263 (#8549): the oldest-run rollup, <c>collect.job_history_oldest_daily</c>, created where the store can hold it at migration time
-    /// so the Job History time range picker's "Data starts" note can read each server's first run from one small row per server per day
-    /// instead of sorting every compressed <c>job_history</c> chunk. Per server, per UTC day of collection: the smallest <c>run_datetime</c>.
-    /// V259's shape. On a TimescaleDB store whose <c>job_history</c> is already a hypertable (every upgrading store) it is the continuous
-    /// aggregate, <c>WITH NO DATA</c>, which is catalog-only and transaction-safe; the ensure sweep that follows on the same start finds it
-    /// and gives it the daily refresh policy, and the start-up backfill fills the closed days from raw (not here: it reads every row of
-    /// the table). Elsewhere (no TimescaleDB, or a fresh store whose table is not yet a hypertable here) it is the plain view over
-    /// <c>collect.job_history</c>, which the sweep drops for the aggregate once the table is a hypertable. Idempotent. An older build
-    /// ignores the relation and reads the oldest run from raw <c>job_history</c> as before. <b>No Lite twin:</b> Lite reads its oldest
-    /// run from a columnar DuckDB table.
+    /// V263 (#8549): <c>collect.job_history_oldest_daily</c>, the smallest <c>run_datetime</c> per server and UTC collection day, so the
+    /// Job History picker's "Data starts" note reads one small row per server per day instead of sorting every compressed chunk.
+    /// V259's shape, created as V255's. The start-up backfill fills closed days, not this rung, because it reads every row of the table.
+    /// An older build reads raw <c>job_history</c>. <b>No Lite twin:</b> Lite reads its oldest run from a columnar table.
     /// </summary>
     /* Declared before the Scripts array on purpose: a static readonly is null until its initializer runs, and the array reads it. */
     private static readonly string V263Sql = @"
@@ -2685,17 +2584,14 @@ BEGIN
 END $$;";
 
     /// <summary>
-    /// V223 (#6873) - <c>collect.database_protection</c>: per database, the last good CHECKDB and the last full and log backup, read by
-    /// <c>DatabaseProtectionCollector</c> every 60 minutes (Darling only). One row per database per pass: the raw times (UTC), the
-    /// recovery model, the database state and replica role, a per-row platform label (native, platform_managed, native_only) and a state
-    /// word for each of the three facts (never, unknown, none_in_window, not_expected, unavailable), so a reader can tell "no backup in 60
-    /// days" from "the platform owns this". The overdue judgment is the reader's. A PLAIN table on every store (<c>StaysPlainTable</c>),
-    /// 90-day time-sliced DELETE. Columns and the (server_id, collection_time) index are exactly <c>PgSchemaGenerator</c>'s output, so a
-    /// fresh store (V1's catalog walk) and an upgraded one agree. New table, no data moves, no grant (the <c>collect</c> schema carries
-    /// blanket SELECT). Every statement is idempotent.
-    /// The same rung adds three <c>config.config_alert_settings</c> columns (<c>boolean NOT NULL DEFAULT FALSE</c>, catalog-only):
-    /// <c>backup_overdue_enabled</c>, <c>log_backup_overdue_enabled</c> and <c>checkdb_overdue_enabled</c>. The three overdue alerts ship OFF.
-    /// An older build never reads the columns.
+    /// V223 (#6873): <c>collect.database_protection</c>, per database the last good CHECKDB and the last full and log backup, read by
+    /// <c>DatabaseProtectionCollector</c> (Darling only). A row carries raw UTC times, a platform label and a state word per fact
+    /// (never, unknown, none_in_window, not_expected, unavailable), so "no backup in 60 days" reads apart from "the platform owns
+    /// this". The overdue judgment is the reader's. A PLAIN table (<c>StaysPlainTable</c>) whose columns and index match
+    /// <c>PgSchemaGenerator</c>'s output, so a fresh and an upgraded store agree. No grant: the <c>collect</c> schema carries blanket
+    /// SELECT.
+    /// The rung also adds three <c>config.config_alert_settings</c> columns, <c>boolean NOT NULL DEFAULT FALSE</c>, one per overdue
+    /// alert. The alerts ship OFF.
     /// </summary>
     private const string V223Sql = @"
 CREATE TABLE IF NOT EXISTS collect.database_protection (
@@ -2725,18 +2621,13 @@ ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS checkdb_overdue_enabled boolean NOT NULL DEFAULT FALSE;";
 
     /// <summary>
-    /// V224 (#6875) - <c>collect.identity_capacity</c>: how full the identity columns are, read from <c>sys.identity_columns</c> by
-    /// <c>IdentityCapacityCollector</c> every six hours, per database: the top 20 columns above 10 percent used (value, seed, increment,
-    /// type, precision and the percent) plus ONE all-NULL marker row (<c>column_name</c> NULL) per scanned database, so a database with no
-    /// high column reads as scanned and clean, and one that was not scanned has no marker. A PLAIN table on every store
-    /// (<c>StaysPlainTable</c>), 90-day time-sliced DELETE, at most 21 rows per database per pass. Columns and the (server_id,
-    /// collection_time) index are exactly <c>PgSchemaGenerator</c>'s output, so a fresh store (V1's catalog walk) and an upgraded one
-    /// agree. The marker index finds a database's newest scan by one seek. New table, no data moves, no grant (the <c>collect</c> schema
-    /// carries blanket SELECT). Every statement is idempotent.
-    /// The same rung adds three <c>config.config_alert_settings</c> columns for the "Identity Capacity" alert (catalog-only): <c>identity_capacity_enabled</c>
-    /// (<c>boolean NOT NULL DEFAULT FALSE</c>, the alert ships OFF) and the warning and critical bars <c>identity_capacity_warning_percent</c> (70) and
-    /// <c>identity_capacity_critical_percent</c> (90), the global values a per-server or per-database threshold override replaces. An older build never
-    /// reads the columns.
+    /// V224 (#6875): <c>collect.identity_capacity</c>, how full identity columns are, from <c>sys.identity_columns</c> via
+    /// <c>IdentityCapacityCollector</c>: the top columns above 10 percent used per database plus one all-NULL marker row
+    /// (<c>column_name</c> NULL) per scanned database, so a database with no high column reads as scanned and clean and an unscanned
+    /// one has no marker. The marker index finds a database's newest scan by one seek. A PLAIN table (<c>StaysPlainTable</c>) whose
+    /// columns and index match <c>PgSchemaGenerator</c>'s output. No grant, as V223.
+    /// The rung also adds the "Identity Capacity" alert's <c>config.config_alert_settings</c> columns: <c>identity_capacity_enabled</c>
+    /// (ships OFF) and the global warning and critical percents that a per-server or per-database override replaces.
     /// </summary>
     private const string V224Sql = @"
 CREATE TABLE IF NOT EXISTS collect.identity_capacity (
@@ -2770,19 +2661,15 @@ ALTER TABLE config.config_alert_settings
     /// <summary>
     /// V196 (#5632, step 5): Level 3 and the per-server action switches. <b>Nothing here turns an action on.</b>
     ///
-    /// <para><b>Levels.</b> <c>ck_config_notification_routes_agent</c> now allows <c>agent_level</c> NULL and 0 to 3, and
-    /// <c>ck_investigation_requests_autonomy</c> allows <c>autonomy_level</c> 1 to 3. Each is replaced in place, under its own
-    /// name, only when the stored definition does not already name 3 (V191's guard), so a second run replaces nothing.
-    /// Level 3 means a route's request may, once an action exists, act on the monitored server; it still needs the four
-    /// conditions of <c>ServerActionGate</c>.</para>
+    /// <c>ck_config_notification_routes_agent</c> allows <c>agent_level</c> NULL and 0 to 3, and
+    /// <c>ck_investigation_requests_autonomy</c> allows <c>autonomy_level</c> 1 to 3, each replaced in place only when the stored
+    /// definition does not name 3 (V191's guard). Level 3 still needs the four conditions of <c>ServerActionGate</c>.
     ///
-    /// <para><b>Switches.</b> <c>config.config_server_actions</c>: one row per server and action (<c>force_plan</c>,
-    /// <c>evict_plan</c>, <c>kill_session</c>), <c>enabled</c> defaulting to <c>false</c>. <b>No row means off, and this
-    /// migration inserts no row.</b> It is deleted with its server (foreign key, <c>ON DELETE CASCADE</c>) and joins the
-    /// <c>config_version</c> reload beacon with V117's trigger shape, as V191's overrides do. It is configuration and is never aged.
-    /// Grants are provisioning's (managed section 10e, provision-roles.sql step 3j): every role reads it and <b>no role but the owner
-    /// writes it</b>, so no MCP tool, web route or <c>darling.json</c> key can turn a switch on. How a person turns one on is a
-    /// later decision. <b>No Lite twin:</b> Lite is advise-only.</para>
+    /// <c>config.config_server_actions</c>: one row per server and action, <c>enabled</c> defaulting to <c>false</c>. <b>No row means
+    /// off, and the migration inserts none.</b> Deleted with its server (<c>ON DELETE CASCADE</c>) and joined to the
+    /// <c>config_version</c> reload beacon as V191's overrides are. Grants are provisioning's (managed section 10e,
+    /// provision-roles.sql step 3j): every role reads it and <b>only the owner writes it</b>, so no MCP tool, web route or
+    /// <c>darling.json</c> key can turn a switch on. <b>No Lite twin:</b> Lite is advise-only.
     /// </summary>
     private const string V196Sql = @"
 DO $do$
@@ -2905,27 +2792,23 @@ $rung$;";
     }
 
     /// <summary>
-    /// V277 (#8967): <c>collect.attention_events</c> becomes a TimescaleDB hypertable on a store that has the extension and rows, by
-    /// SWAP, not by <c>migrate_data</c>. The table keeps about 0.7 GB a day for 30 days, and <c>create_hypertable(..., migrate_data =&gt; true)</c>
-    /// holds ACCESS EXCLUSIVE for the whole rewrite (past <see cref="MigrationCommandTimeoutSeconds"/> on a big store, which would fail
-    /// this startup-critical rung on every start). So the rung only renames, which is catalog-only: the populated plain table and its index
-    /// become <c>attention_events_legacy</c> and <c>idx_attention_events_time_legacy</c>, and an EMPTY <c>attention_events</c> with the same
-    /// columns and index takes its place. The start-path hypertable step (<c>TimescaleSupport.ConvertToHypertablesAsync</c>) turns that empty
-    /// table into a hypertable. Nothing copies the legacy rows in this rung. The text is on <see cref="AttentionSwapSql"/>, which that step
-    /// runs too, so a store that gains the extension later swaps the same way and never runs <c>migrate_data</c> on this table.
+    /// V277 (#8967): <c>collect.attention_events</c> becomes a TimescaleDB hypertable by SWAP, not <c>migrate_data</c>, whose rewrite
+    /// holds ACCESS EXCLUSIVE past <see cref="MigrationCommandTimeoutSeconds"/> on a big store and would fail this startup-critical
+    /// rung on every start. The rung only renames (catalog-only): the populated table and index become
+    /// <c>attention_events_legacy</c> and <c>idx_attention_events_time_legacy</c>, and an EMPTY table with the same columns and index
+    /// replaces them, which <c>TimescaleSupport.ConvertToHypertablesAsync</c> then converts. Nothing copies the legacy rows here.
+    /// <see cref="AttentionSwapSql"/> holds the text and that step runs it too, so a store that gains the extension later swaps the
+    /// same way.
     ///
-    /// <para>The rename runs only when the extension exists, the table is a plain table, no <c>_legacy</c> table exists and the table holds a
-    /// row. An empty table, a fresh store, a plain-PostgreSQL store, an already-converted table and a re-run all do nothing, so the rung is
-    /// idempotent. The lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, V171's.</para>
+    /// The rename runs only when the extension exists, the table is plain, no <c>_legacy</c> table exists and the table holds a row,
+    /// so every other case and a re-run do nothing. The lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, V171's.
     ///
-    /// <para>Always: <c>collect.attention_events_legacy_copy</c>, the progress row of the copy that moves the legacy rows into the new table.
-    /// It is the probe's sentinel (created last) and is created empty on every store. Nothing in this rung writes it. It is never dropped,
-    /// not even when the copy ends: the probe reads it, and a store whose copy is done must still read as this rung. The copy deletes its row.</para>
+    /// <c>collect.attention_events_legacy_copy</c> is the progress row of the copy that moves the legacy rows. It is the probe's
+    /// sentinel (created last, empty on every store), nothing here writes it, and it is never dropped, because the probe reads it and
+    /// a finished store must still read as this rung. The copy deletes its row.
     ///
-    /// <para>No GRANT: the new table is created by the migrating login, so the <c>collect</c> schema's default privileges give the read roles
-    /// SELECT at creation and the managed-roles sweep re-asserts it at every start, the way it covers every table a rung creates. The writer
-    /// owns the table. An older build ignores the legacy table, so the Viewer, the web pages and the tools show only the rows written since the
-    /// swap until the copy ends.</para>
+    /// No GRANT: the managed-roles sweep re-asserts the default privileges at every start. An older build ignores the legacy table,
+    /// so until the copy ends its readers show only the rows written since the swap.
     /// </summary>
     private static readonly string V277Sql = AttentionSwapSql((MigrationCommandTimeoutSeconds - 20) + "s") + @"
 
@@ -2937,9 +2820,9 @@ CREATE TABLE IF NOT EXISTS collect.attention_events_legacy_copy (
 
     /// <summary>
     /// The swap of <c>collect.attention_events</c> to a table a hypertable can replace (#8967), shared by V277 and
-    /// <c>TimescaleSupport.ConvertToHypertablesAsync</c>. Runs in a transaction, because the lock timeout is <c>SET LOCAL</c>. Catalog-only:
-    /// two renames, one CREATE TABLE ... LIKE and one CREATE INDEX on the new empty table. See <see cref="V277Sql"/> for when it does nothing.
-    /// The hypertable check goes through <c>EXECUTE</c> so <c>timescaledb_information</c> is parsed only on a store that has it.
+    /// <c>TimescaleSupport.ConvertToHypertablesAsync</c>. It runs in a transaction because the lock timeout is <c>SET LOCAL</c>. See
+    /// <see cref="V277Sql"/> for when it does nothing. The hypertable check goes through <c>EXECUTE</c> so
+    /// <c>timescaledb_information</c> is parsed only on a store that has it.
     /// </summary>
     internal static string AttentionSwapSql(string lockTimeout) => "SET LOCAL lock_timeout = '" + lockTimeout + @"';
 DO $swap$
@@ -2977,24 +2860,17 @@ END
 $swap$;";
 
     /// <summary>
-    /// V279 (#8570): <c>collect.query_store_stats_corrected_hourly</c> compresses ordered by <c>query_hash, bucket DESC</c> instead of
-    /// <c>bucket DESC</c>, the order <see cref="TimescaleSupport.EnableAggregateCompressionSql(string)"/> gives a fresh store. The Query Store
-    /// reads behind the fleet summary and the top list aggregate one query across days, and a bucket-ordered batch spreads that query over
-    /// every batch of the segment; ordered by hash, its hours share a batch and the min/max metadata on <c>query_hash</c> skips the rest.
-    /// Measured on a seven-day rig store: 19,751 buffers to 4,956 for the Query Store statement, against 47 to 139 buffers on a one-hour
-    /// server-wide trend read of one compressed day.
+    /// V279 (#8570): <c>collect.query_store_stats_corrected_hourly</c> compresses ordered by <c>query_hash, bucket DESC</c>, the order
+    /// <see cref="TimescaleSupport.EnableAggregateCompressionSql(string)"/> gives a fresh store, so the Query Store fleet summary and
+    /// top list read one query's hours from one batch through the <c>query_hash</c> min/max metadata.
     ///
-    /// <para><c>collect.aggregate_compression_order_history</c> records each change with its outcome and is the rung's sentinel. A plain
-    /// table, never purged, naive UTC, a row per rung run that reached the ALTER. The ALTER runs only when TimescaleDB is installed and the
-    /// aggregate already compresses (a store whose ensure has not enabled compression yet gets the new order from the ensure itself). It is
-    /// catalog-only: chunks already compressed keep <c>bucket DESC</c> and every chunk compressed afterwards takes the new order, so the
-    /// store converges as the compression policy works through its window. When TimescaleDB refuses the ALTER (a release before 2.14
-    /// refuses a compression settings change while compressed chunks exist) the rung records <c>skipped</c> with the server's message and the
-    /// aggregate keeps <c>bucket DESC</c>; its reads stay correct either way. <c>lock_not_available</c> is re-raised, so the runner's lock
-    /// retry handles a busy materialization. Every statement is idempotent.</para>
+    /// <c>collect.aggregate_compression_order_history</c> records each change with its outcome and is the rung's sentinel (plain
+    /// table, never purged, naive UTC). The ALTER runs only when TimescaleDB is installed and the aggregate already compresses, and
+    /// only chunks compressed afterwards take the new order. A release before TimescaleDB 2.14 refuses it while compressed chunks
+    /// exist: the rung records <c>skipped</c> with the message and the aggregate keeps <c>bucket DESC</c>, with correct reads.
+    /// <c>lock_not_available</c> is re-raised so the runner's lock retry handles a busy materialization.
     ///
-    /// <para>Declared above <see cref="Scripts"/> and self-contained: static fields initialize in textual order, and the ladder reads this
-    /// one when it is built.</para>
+    /// Declared above <see cref="Scripts"/> because static fields initialize in textual order and the ladder reads this one when built.
     /// </summary>
     private static readonly string V279Sql = @"
 SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -3031,24 +2907,15 @@ $$;";
     /// <summary>
     /// V280 (#8570): <c>idx_plan_correction_server_db_query_time</c> on <c>collect.plan_correction (server_id, database_name, query_id,
     /// collection_time DESC) WHERE recommendation_name IS NOT NULL</c>, for the recommendation half of the force-plan target read
-    /// (<c>DarlingForcePlanTargetStateReader.SqlTemplate</c>'s <c>apc_latest</c>). That half wants the newest recommendation row of
-    /// each target query. Through V46's <c>idx_plan_correction_time (server_id, collection_time)</c> it read the server's whole 24 hours
-    /// of captures and dropped the rows of other queries afterwards, because no index led on the database and the query. The partial
-    /// index holds only the rows that carry a recommendation, and the statement's own <c>recommendation_name IS NOT NULL</c> filter
-    /// implies the predicate, so the planner seeks each target query's rows newest first.
+    /// (<c>DarlingForcePlanTargetStateReader.SqlTemplate</c>'s <c>apc_latest</c>). V46's <c>idx_plan_correction_time</c> reads the
+    /// server's whole 24 hours and drops other queries' rows afterwards, because no index leads on the database and query. The
+    /// statement's own <c>recommendation_name IS NOT NULL</c> implies the partial predicate, so the planner seeks each target query
+    /// newest first.
     ///
-    /// <para><b>Cost, measured on PostgreSQL 18 with TimescaleDB 2.30</b> (10 servers, 3.3M rows in 31 daily chunks: 28 compressed, and 3 uncompressed that hold the newest two days of data at about 69,000
-    /// recommendation rows per server per day, 1.4M rows): the build took 3.3 s and the index is 56 MB over those three uncompressed chunks, against 18 MB for V46's
-    /// <c>idx_plan_correction_time</c> on the same chunks. The recommendation half of the read went from 79 to 143 ms and 14,000 shared
-    /// buffers to 3 to 10 ms and 1,500 buffers. A 69,000-row insert of all-recommendation rows into the newest chunk went from 0.54 s to
-    /// 0.86 s (median of three), one more and wider btree on every row that carries a recommendation. Compressing a chunk drops its rows
-    /// from the index, so the size stays bounded by the uncompressed window. Plain <c>CREATE INDEX IF NOT
-    /// EXISTS</c>, V220's shape: <c>MigrateAsync</c> runs the rung in one transaction, where neither <c>CONCURRENTLY</c> nor
-    /// <c>timescaledb.transaction_per_chunk</c> can run. A compressed chunk's index is an empty shell, so the build touches only the
-    /// uncompressed chunks, and its time follows the newest day or two of data, not the table's total size. It holds a SHARE lock on them, which blocks the collector's inserts for the build's length, so the lock
-    /// timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V173's and V220's. The statement is valid on a plain
-    /// table (a store without TimescaleDB) and on a hypertable. A fresh store runs every rung, so it gets the index too. Additive: an
-    /// older build never reads it, and no GRANT is needed for an index.</para>
+    /// Plain <c>CREATE INDEX IF NOT EXISTS</c>, V220's shape: neither <c>CONCURRENTLY</c> nor <c>timescaledb.transaction_per_chunk</c>
+    /// can run in the rung's one transaction. The build holds a SHARE lock on the uncompressed chunks that blocks collector inserts, so
+    /// the lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V173's and V220's. Valid on a plain table and a
+    /// hypertable.
     /// </summary>
     private static readonly string V280Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -3057,25 +2924,22 @@ CREATE INDEX IF NOT EXISTS idx_plan_correction_server_db_query_time
     WHERE recommendation_name IS NOT NULL;";
 
     /// <summary>
-    /// V291 (#9215): the covering <c>(server_id, bucket DESC)</c> index on <c>query_store_stats_corrected_hourly</c>'s materialization, replacing the plain
-    /// <c>(server_id, bucket)</c> group index. See <see cref="TimescaleSupport.CreateQueryStoreCorrectedHourlyServerCoveringIndexSql"/>: a catalog read first, the
-    /// V152 lock timeout, a no-op on a store without TimescaleDB or without the view (a fresh store gets the same index when the view is created).
+    /// V291 (#9215): the covering <c>(server_id, bucket DESC)</c> index on <c>query_store_stats_corrected_hourly</c>'s materialization,
+    /// replacing the plain <c>(server_id, bucket)</c> group index. See
+    /// <see cref="TimescaleSupport.CreateQueryStoreCorrectedHourlyServerCoveringIndexSql"/>: a no-op on a store without TimescaleDB or
+    /// the view, and a fresh store gets the index when the view is created.
     /// </summary>
     private static readonly string V291Sql = TimescaleSupport.CreateQueryStoreCorrectedHourlyServerCoveringIndexSql;
 
     /// <summary>
-    /// V292 (#9223): <c>ix_qs_corrected_daily_hash_bucket</c>, <c>(query_hash, bucket DESC) INCLUDE (server_id, database_name, execution_count_sum,
-    /// cpu_us_weighted_sum, duration_us_weighted_sum)</c> on the corrected daily Query Store rollup's materialization. The <c>mid</c> arm of
-    /// <c>get_query_fleet_summary</c>'s Query Store statement filters that rollup on the hash alone, and its newest chunks are still uncompressed
-    /// (inside the rollup's compress-after window) with a bucket index and the kept <c>server_id</c> index only, so the plan scanned every row of each
-    /// one. The hourly rollup got the same index in V246 and V284, and both of the statement's edges read it.
+    /// V292 (#9223): <c>ix_qs_corrected_daily_hash_bucket</c>, a covering <c>(query_hash, bucket DESC)</c> index on the corrected daily
+    /// Query Store rollup's materialization, for the hash-only filter of the <c>mid</c> arm of <c>get_query_fleet_summary</c>'s
+    /// statement. Its newest chunks are still uncompressed and had no index on the hash. The hourly rollup got the same index in V246
+    /// and V284.
     ///
-    /// <para><b>Cost.</b> One build per materialization chunk, under a SHARE lock that blocks the refresh's writes and not reads, with the lock
-    /// timeout of V246 (<see cref="MigrationCommandTimeoutSeconds"/> less 20 s). A compressed chunk's index is an empty shell, so the build time follows
-    /// the uncompressed chunks (the newest days, one row per query per server per day). No narrow index of this name exists, so unlike V284 nothing is
-    /// dropped and readers are never blocked. The statement is a catalog read on a store that already has the index, and a store without TimescaleDB or
-    /// without the view returns before touching anything. A fresh store gets the same index right after the view is created. Additive for an older
-    /// build: it ignores the index, and no GRANT is needed for an index.</para>
+    /// One build per chunk under a SHARE lock (blocks the refresh's writes, not reads) with V246's lock timeout
+    /// (<see cref="MigrationCommandTimeoutSeconds"/> less 20 s). No narrow index of this name exists, so unlike V284 nothing is dropped.
+    /// A catalog read when the index exists, and a no-op without TimescaleDB or the view.
     /// </summary>
     private static readonly string V292Sql = TimescaleSupport.CreateQueryStoreCorrectedDailyHashCoveringIndexSql;
 
@@ -3083,40 +2947,33 @@ CREATE INDEX IF NOT EXISTS idx_plan_correction_server_db_query_time
     internal const string AttentionCountIndexName = "idx_attention_events_count_time";
 
     /// <summary>
-    /// V293 (#9277): <c>idx_attention_events_count_time</c>, <c>(server_id, collection_time) INCLUDE (attention_count) WHERE event_kind = 'count'</c> on
-    /// <c>collect.attention_events</c>. The counter rows are one per collector run, a few thousand over seven days, and sit among a million or more
-    /// sampled events. <c>get_client_timeouts</c> sums them per run, and on an uncompressed chunk it read the whole (server_id, collection_time) range of
-    /// the table and dropped the sampled events after the heap fetch.
-    /// This index holds only the counter rows and carries the count, so the same read is an index-only scan that touches no sampled row.
+    /// V293 (#9277): <c>idx_attention_events_count_time</c>, a partial index on the <c>event_kind = 'count'</c> rows of
+    /// <c>collect.attention_events</c> with <c>attention_count</c> included. <c>get_client_timeouts</c> sums those one-per-run rows, and
+    /// without the index reads the whole <c>(server_id, collection_time)</c> range and drops the sampled events after the heap fetch.
+    /// With it the read is an index-only scan.
     ///
-    /// <para><b>Cost.</b> One build under a SHARE lock that blocks the collector's writes and not reads, with the lock timeout of V246
-    /// (<see cref="MigrationCommandTimeoutSeconds"/> less 20 s). It has two shapes, and the rung runs under <see cref="V293CommandTimeoutSeconds"/>
-    /// for the second. On a hypertable the build is one per chunk: it reads each uncompressed chunk's heap once and writes only its counter rows, and a
-    /// compressed chunk's index is an empty shell. On a store without TimescaleDB, or one whose start-path swap to a hypertable has not yet taken its
-    /// lock, the table is one plain heap and the build reads all of it in one statement, and on such a store the service start can wait up to the
-    /// declared bound (1800 s) for this rung before collectors start. A chunk created afterwards gets the index with the chunk.
-    /// Additive for an older build: it ignores the index, and no GRANT is needed for an index. The statement is a catalog read when the index exists.</para>
+    /// One build under a SHARE lock (blocks the collector's writes, not reads) with V246's lock timeout
+    /// (<see cref="MigrationCommandTimeoutSeconds"/> less 20 s). The rung runs under <see cref="V293CommandTimeoutSeconds"/>: on a store
+    /// without TimescaleDB, or one whose start-path swap to a hypertable has not yet taken its lock, the table is one plain heap read
+    /// in one statement, and service start waits up to that bound for the rung before collectors start. A catalog read when the index
+    /// exists.
     /// </summary>
     private static readonly string V293Sql = "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + TimescaleSupport.CreateAttentionCountIndexSql;
 
     /// <summary>
-    /// V294 (#9284): <c>collect.query_store_stats_corrected_daily</c> compresses ordered by <c>query_hash, bucket DESC</c> instead of
-    /// <c>bucket DESC</c>, the order <see cref="TimescaleSupport.EnableAggregateCompressionSql(string)"/> gives a fresh store, and the same order V279 gave
-    /// the hourly rollup. A compressed daily chunk with no min/max metadata on <c>query_hash</c> decompresses every batch of the chunk for a read of one
-    /// hash, such as the <c>mid</c> arm of <c>get_query_fleet_summary</c>'s Query Store statement, unless the chunk has a bloom filter, and a chunk gets
-    /// one only if it was compressed after V292's hash index existed. Measured on a test store, one compressed daily chunk and one hash: 8 of 127 batches
-    /// and 536 blocks with the old order and a bloom filter, and 7 of 127 batches and 122 blocks recompressed in the new order, with the same rows.
+    /// V294 (#9284): <c>collect.query_store_stats_corrected_daily</c> compresses ordered by <c>query_hash, bucket DESC</c>, the order
+    /// <see cref="TimescaleSupport.EnableAggregateCompressionSql(string)"/> gives a fresh store and V279 gave the hourly rollup.
+    /// Without min/max metadata on <c>query_hash</c>, a compressed daily chunk decompresses every batch for a one-hash read (the
+    /// <c>mid</c> arm of <c>get_query_fleet_summary</c>'s statement) unless it has a bloom filter, which only a chunk compressed after
+    /// V292's index gets.
     ///
-    /// <para>Same shape as <see cref="V279Sql"/>: the ALTER runs only when TimescaleDB is installed and the rollup already compresses (a store whose
-    /// ensure has not enabled compression yet gets the new order from the ensure itself), it is catalog-only (chunks already compressed keep
-    /// <c>bucket DESC</c> until they age out, and every chunk compressed afterwards takes the new order), a refusal is recorded as <c>skipped</c> with the
-    /// server's message while the rollup keeps <c>bucket DESC</c> (its reads stay correct either way), and <c>lock_not_available</c> is re-raised so the
-    /// runner's lock retry handles a busy materialization. Each outcome is a row in <c>collect.aggregate_compression_order_history</c>.</para>
+    /// Same shape as <see cref="V279Sql"/>: the ALTER is catalog-only and runs only when TimescaleDB is installed and the rollup
+    /// already compresses, chunks compressed earlier keep <c>bucket DESC</c>, a refusal is recorded as <c>skipped</c> while reads stay
+    /// correct, and <c>lock_not_available</c> is re-raised for the runner's lock retry. Each outcome is a row in
+    /// <c>collect.aggregate_compression_order_history</c>.
     ///
-    /// <para>The rung's sentinel is <c>ix_aggregate_compression_order_history_view</c>, a <c>(view_name, changed_at DESC)</c> index on that history table
-    /// (a few rows, never purged, so the build is instant): the table exists on every store since V279, so the index is a mark the rung ran on a store
-    /// with or without TimescaleDB, found by catalog. It also serves a read of one aggregate's latest outcome. Additive for an older build, which ignores
-    /// the index.</para>
+    /// The rung's sentinel is <c>ix_aggregate_compression_order_history_view</c> on that history table, which exists on every store
+    /// since V279, so the mark is found by catalog with or without TimescaleDB. It also serves a read of one aggregate's latest outcome.
     /// </summary>
     private static readonly string V294Sql = @"
 SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -3146,62 +3003,47 @@ END
 $$;";
 
     /// <summary>
-    /// V296 (#9280): <c>collect.query_store_top_hourly</c>, the hourly summary the Query Store statement list's daily read serves its edge hours from, its
-    /// <c>(hour, server_id)</c> index, and <c>top_built_seq</c> on <c>collect.query_store_compose_stamp_built</c>. The text and the reasoning are on
-    /// <see cref="QueryStoreComposeStamp.TopHourlyCreateSql"/>. The service's hourly tick fills the table in the stamp's transaction and rebuilds just the
-    /// top rows of every hour whose <c>top_built_seq</c> differs from <c>late_seq</c>, which is every hour built before this rung (NULL), so the backfill is
-    /// the ordinary tick, newest first. <b>The rung scans nothing</b>: one new empty plain table, one index on it, and a nullable column with no default
-    /// on the small ledger. The column needs an ACCESS EXCLUSIVE lock on that ledger, which the wide table's late-row triggers take row locks on, so the
-    /// lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V173's, V221's and V239's. Additive: an older build never reads the table,
-    /// and a build that rebuilds a stamp hour without writing it leaves the pair stale for the table, which this build then rebuilds. <b>No Lite twin:</b>
-    /// Lite has no compose stamp and no daily read.
+    /// V296 (#9280): <c>collect.query_store_top_hourly</c>, the hourly summary the Query Store statement list's daily read serves its
+    /// edge hours from, and <c>top_built_seq</c> on <c>collect.query_store_compose_stamp_built</c>. The text and reasoning are on
+    /// <see cref="QueryStoreComposeStamp.TopHourlyCreateSql"/>. The hourly tick backfills every hour whose <c>top_built_seq</c> (NULL)
+    /// differs from <c>late_seq</c>. The rung scans nothing. The lock timeout is <see cref="MigrationCommandTimeoutSeconds"/> less
+    /// 20 s, as V173's, V221's and V239's, because the ALTER takes ACCESS EXCLUSIVE on a ledger that late-row triggers row-lock.
+    /// <b>No Lite twin:</b> Lite has no compose stamp.
     /// </summary>
     private static readonly string V296Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n" + QueryStoreComposeStamp.TopHourlyCreateSql;
 
     /// <summary>
     /// V284 (#9149): covering hash indexes for the fleet summary's hourly reads. <c>get_query_fleet_summary</c> sums three columns per
-    /// (server, database) of one query hash over the newest days of the hourly rollups (the daily rollup cannot serve those days without changing
-    /// the answer), and read one heap page per matching hourly row through a plain (query_hash, bucket) index. The rung gives
-    /// <c>query_stats_interval_hourly</c> and <c>query_stats_hourly</c> a <c>(query_hash, bucket DESC) INCLUDE (server_id, database_name,
-    /// execution_count_sum, worker_time_sum, elapsed_time_sum)</c> index, and replaces V246's index on <c>query_store_stats_corrected_hourly</c>
-    /// with one that also includes <c>server_id, database_name, execution_count_sum, cpu_us_weighted_sum, duration_us_weighted_sum</c> (same name,
-    /// built under a temporary name first and renamed after the old one is dropped, so readers keep an index throughout). The plan cache
-    /// materializations keep their own group indexes, which other readers use.
+    /// (server, database) of one query hash over the newest days of the hourly rollups, which the daily rollup cannot serve without
+    /// changing the answer, and read one heap page per row through a plain (query_hash, bucket) index. The rung gives
+    /// <c>query_stats_interval_hourly</c> and <c>query_stats_hourly</c> a covering <c>(query_hash, bucket DESC)</c> index and replaces
+    /// V246's index on <c>query_store_stats_corrected_hourly</c> with a covering one of the same name, built under a temporary name and
+    /// renamed after the old one is dropped, so readers keep an index. The plan cache materializations keep their group indexes.
     ///
-    /// <para><b>Cost.</b> One build per materialization, under a SHARE lock that blocks the refresh's writes and not reads, with the lock timeout
-    /// of V246 (<see cref="MigrationCommandTimeoutSeconds"/> less 20 s). On the Query Store rollup the drop of V246's narrow index (a non-concurrent <c>DROP INDEX</c>) takes
-    /// ACCESS EXCLUSIVE on the materialization until the rung commits, so for that short tail reads wait too and the rung must get past open readers
-    /// inside the same lock timeout. A compressed chunk's index is an empty shell, so the build time follows
-    /// the uncompressed chunks (the newest days). The statement is a catalog read on a store that already has the indexes, and a store without
-    /// TimescaleDB or without the views returns before touching anything. A fresh store gets the same indexes right after each view is created.
-    /// Additive for an older build: it ignores the indexes, and no GRANT is needed for an index.</para>
+    /// One build per materialization under a SHARE lock (blocks the refresh's writes, not reads) with V246's lock timeout
+    /// (<see cref="MigrationCommandTimeoutSeconds"/> less 20 s). The non-concurrent <c>DROP INDEX</c> of V246's index takes ACCESS
+    /// EXCLUSIVE until commit, so reads wait for that tail and the rung must get past open readers inside the lock timeout. A catalog
+    /// read when the indexes exist, and a no-op without TimescaleDB or the views.
     /// </summary>
     private static readonly string V284Sql =
         TimescaleSupport.CreateQueryStoreCorrectedHourlyHashCoveringIndexSql + "\n" + TimescaleSupport.CreateQueryStatsHourlyHashCoveringIndexesSql;
 
     /// <summary>
     /// V281 (#9043): <c>collect.query_store_text_seen</c>, the narrow table that holds the Query Store text liveness stamp
-    /// (<see cref="QueryStoreTextSeen"/>), so the touch that runs every collection writes a 60-byte row instead of a new copy
-    /// of a text row and its trigrams.
+    /// (<see cref="QueryStoreTextSeen"/>), so the per-collection touch writes a small row instead of a new copy of a text row and its
+    /// trigrams.
     ///
-    /// <para><b>Order, in the rung's one transaction.</b> The table with no key, then the statement trigger on
-    /// <c>collect.query_store_text</c> that writes the seen row of every inserted text row, then the backfill of the text
-    /// rows stored before the rung, then the primary key, then the foreign key to the text row (<c>ON DELETE CASCADE</c>).
-    /// <c>CREATE TRIGGER</c> takes a SHARE ROW EXCLUSIVE lock on the text table, held to the commit, so a writer of text
-    /// waits for the rung and no insert falls between the trigger and the backfill. The lock timeout is
-    /// <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V173's and V219's.</para>
+    /// Order in the rung's one transaction: the table with no key, the statement trigger on <c>collect.query_store_text</c> that writes
+    /// the seen row of every inserted text row, the backfill, the primary key, then the foreign key (<c>ON DELETE CASCADE</c>). The
+    /// constraints come last because loading into a keyed table is far slower. <c>CREATE TRIGGER</c> takes a SHARE ROW EXCLUSIVE lock
+    /// held to the commit, so no insert falls between the trigger and the backfill. The lock timeout is
+    /// <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V173's and V219's. The time follows the text table's main heap, so
+    /// this is one of the floor-setting rungs of <see cref="MigrationLockWaitTimeoutSeconds"/>.
     ///
-    /// <para><b>Cost, measured on PostgreSQL 18.6</b> against 6.9 million text rows (a 4.2 GB heap, 8.8 GB with TOAST and
-    /// indexes): the backfill is one sequential pass of the main heap, 3.7 s and 0.6 GB of WAL; the key builds in 2.3-2.4 s
-    /// (243 MB); the foreign key validates in 4.8-4.9 s. About 11 s in all, and the seen table is 418 MB. The same load into
-    /// a table that already has its key takes 51-55 s, which is why the constraints come last. The time follows the text
-    /// table's main heap, so this rung is one of the floor-setting rungs of <see cref="MigrationLockWaitTimeoutSeconds"/>.</para>
-    ///
-    /// <para><b>An older build against this store.</b> It keeps stamping <c>query_store_text.last_seen</c> and prunes on it,
-    /// and never reads the seen table. The trigger stays, so the text rows it inserts get seen rows, and the cascade
-    /// removes the seen rows of the text rows it prunes. See <see cref="QueryStoreTextSeen.TextRowRefreshHours"/> for what
-    /// keeps its first prune from retiring live text.</para>
+    /// An older build keeps stamping and pruning on <c>query_store_text.last_seen</c> and never reads the seen table. The trigger stays
+    /// and the cascade removes the seen rows of text rows it prunes. See <see cref="QueryStoreTextSeen.TextRowRefreshHours"/> for what
+    /// keeps its first prune from retiring live text.
     /// </summary>
     private static readonly string V281Sql =
         "SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + "s';\n"
@@ -3212,21 +3054,15 @@ $$;";
         + QueryStoreTextSeen.ForeignKeySql;
 
     /// <summary>
-    /// V288 (#9151): <c>idx_collection_log_watermark</c> (V150) gains <c>INCLUDE (rows_collected)</c>. The Fleet Custom View panels that read the
-    /// collector estimate count the rows each collector last wrote, and with only the three key columns in the index that read took one heap page per
-    /// log row it passed (3,673 buffers on the measured store, 236 with the column in the index). The newest-row lookups that end in <c>LIMIT 1</c>
-    /// read the same leading keys, so they keep their plan.
+    /// V288 (#9151): <c>idx_collection_log_watermark</c> (V150) gains <c>INCLUDE (rows_collected)</c>, so the Fleet Custom View panels'
+    /// collector-estimate read, which counts the rows each collector last wrote, stops taking one heap page per log row. The
+    /// newest-row lookups that end in <c>LIMIT 1</c> read the same leading keys and keep their plan.
     ///
-    /// <para><b>How it builds.</b> The rung builds the covering index under <c>idx_collection_log_watermark_new</c>, drops the narrow one and
-    /// renames the new one to the old name, so a reader that runs after the rung's commit always has an index (the viewer's V150 sentinel and every
-    /// reader of the name still hold). The build holds a SHARE lock on <c>collect.collection_log</c> (collector writes wait, reads do not) under the
-    /// lock timeout of V152 (<see cref="MigrationCommandTimeoutSeconds"/> less 20 s). The <c>DROP INDEX</c> that follows is not concurrent: it takes ACCESS
-    /// EXCLUSIVE on the table (and on each chunk whose index it drops) until the rung commits, so for that short tail reads wait too, and the rung must
-    /// get past open readers inside the same lock timeout. On a TimescaleDB store the build makes one index per chunk, and a
-    /// compressed chunk gets an empty 8 KB index, so the build time follows the uncompressed chunks of a table that holds one row per collector
-    /// run. A store that already has the covering index (found by name with more attributes than key attributes) is a catalog read, so running
-    /// the rung twice changes nothing. A fresh store runs V150 and then this rung on an empty table. Additive for an older build: it ignores the
-    /// extra column, and no GRANT is needed for an index.</para>
+    /// The rung builds the covering index under <c>idx_collection_log_watermark_new</c>, drops the narrow one and renames, so readers
+    /// always have an index (the viewer's V150 sentinel holds). The build holds a SHARE lock on <c>collect.collection_log</c> under
+    /// V152's lock timeout (<see cref="MigrationCommandTimeoutSeconds"/> less 20 s). The non-concurrent <c>DROP INDEX</c> takes ACCESS
+    /// EXCLUSIVE until commit, so reads wait for that tail and the rung must get past open readers inside the lock timeout. A store that
+    /// already has the covering index (the name with more attributes than keys) gets a catalog read.
     /// </summary>
     private static readonly string V288Sql = @"
 SET LOCAL lock_timeout = '" + (MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -3256,40 +3092,29 @@ BEGIN
 END $$;";
 
     /// <summary>
-    /// V298 (#9304): <c>collect.query_text_dim_seen</c> and <c>collect.query_plan_dim_seen</c>, the narrow tables that hold the
-    /// payload dimension tables' liveness stamp (<see cref="PayloadDimensionSeen"/>), so the refresh that runs every collection
-    /// writes a row of about 70 bytes instead of a new copy of a text or plan row (and, for the text, its trigrams). It is V281's
-    /// rung (<see cref="V281Sql"/>) applied to the two dimensions.
+    /// V298 (#9304): <c>collect.query_text_dim_seen</c> and <c>collect.query_plan_dim_seen</c>, the narrow tables that hold the payload
+    /// dimension tables' liveness stamp (<see cref="PayloadDimensionSeen"/>), V281's rung (<see cref="V281Sql"/>) applied to the two
+    /// dimensions.
     ///
-    /// <para><b>Order, in the rung's one transaction.</b> The lock timeout. Then, per dimension: the stamp table with no key, the
-    /// statement trigger on the dimension that writes the stamp row of every inserted row, the backfill of the rows stored before
-    /// the rung, the primary key, the foreign key to the dimension row (<c>ON DELETE CASCADE</c>), and the index on the stamp's
-    /// <c>last_seen</c>. Last, the drop of each dimension's own <c>idx_{dim}_last_seen</c>: from the rung's commit the GC
-    /// (<see cref="PayloadDimensions.CursoredDeleteSql"/>) orders by the stamp table's index, so nothing needs the dimension's.
-    /// The dimension's own <c>last_seen</c> column stays, as V281 kept the text row's, for an older build.
-    /// <c>CREATE TRIGGER</c> takes a SHARE ROW EXCLUSIVE lock on the dimension, held to the commit, so a writer of the dimension
-    /// waits for the rung and no insert falls between the trigger and the backfill. The lock timeout is
-    /// <see cref="MigrationCommandTimeoutSeconds"/> less 20 s, as V281's.</para>
+    /// Order in the one transaction: the lock timeout, then per dimension the stamp table with no key, the statement trigger, the
+    /// backfill, the primary key, the foreign key (<c>ON DELETE CASCADE</c>) and the index on the stamp's <c>last_seen</c>. Last, each
+    /// dimension's own <c>idx_{dim}_last_seen</c> is dropped, because the GC (<see cref="PayloadDimensions.CursoredDeleteSql"/>) orders
+    /// by the stamp table's index. The dimension's <c>last_seen</c> column stays for an older build. The trigger's SHARE ROW EXCLUSIVE
+    /// lock and the lock timeout are V281's.
     ///
-    /// <para><b>An older build against this store.</b> It keeps stamping and pruning on the dimension row's own <c>last_seen</c>
-    /// and never reads the stamp tables. Its prune has no index to order by, so it scans the dimension. The triggers stay, so the
-    /// rows it inserts get stamp rows. The foreign key removes the stamp rows of the rows it prunes while the store holds it. V326
-    /// drops it (<see cref="PayloadDimensionSeenForeignKeyDrop"/>), and from then the stamp of a row an older build prunes stays
-    /// until this build's GC deletes it as a stamp with no dimension row. See
-    /// <see cref="PayloadDimensionSeen.WideRowRefreshHours"/> for what keeps its first prune from retiring live content.</para>
+    /// An older build stamps and prunes on the dimension row's own <c>last_seen</c> and never reads the stamp tables, so its prune scans
+    /// the dimension. The triggers stay. The foreign key removes the stamp rows of rows it prunes until V326 drops it
+    /// (<see cref="PayloadDimensionSeenForeignKeyDrop"/>), after which this build's GC deletes a stamp with no dimension row. See
+    /// <see cref="PayloadDimensionSeen.WideRowRefreshHours"/> for what keeps its first prune from retiring live content.
     /// </summary>
     private static readonly string V298Sql = PayloadDimensionSeen.RungSql(MigrationCommandTimeoutSeconds - 20);
 
     /// <summary>
-    /// V299 (#9349): the persisted object usage chain. <c>collect.object_usage_snapshots</c> (one row per snapshot of a database: the chain step's facts),
-    /// <c>collect.object_usage_deltas</c> (one row per index the step contributed to or moved) and <c>collect.object_usage_runs</c> (index presence and
-    /// identity), as <see cref="ObjectUsageChain.CreateSql"/> has them. Created empty, so no data moves and the rung scans nothing. Every statement is
-    /// idempotent. Plain tables here on every store: the service turns the two per-snapshot tables into compressed hypertables on a TimescaleDB store after
-    /// the extension exists (<see cref="TimescaleSupport.EnsureObjectUsageHypertablesAsync"/>), and the retention pass purges them at the horizon of
-    /// <c>index_object_stats</c>, which they derive from. No GRANT: the <c>collect</c> schema's blanket SELECT covers them.
-    ///
-    /// <para><b>An older build against this store.</b> It does not know the tables: it neither reads, fills nor purges them, and every read it makes names
-    /// its own columns. Nothing it reads changes.</para>
+    /// V299 (#9349): the persisted object usage chain: <c>collect.object_usage_snapshots</c>, <c>object_usage_deltas</c> and
+    /// <c>object_usage_runs</c> (<see cref="ObjectUsageChain.CreateSql"/>). Created empty, so the rung scans nothing. Plain tables here:
+    /// the service turns the two per-snapshot tables into compressed hypertables on a TimescaleDB store
+    /// (<see cref="TimescaleSupport.EnsureObjectUsageHypertablesAsync"/>), and the retention pass purges them at the horizon of
+    /// <c>index_object_stats</c>. No GRANT: the <c>collect</c> schema's blanket SELECT covers them. An older build does not know them.
     /// </summary>
     private const string V299Sql = ObjectUsageChain.CreateSql;
 
@@ -4028,26 +3853,21 @@ END $$;";
 
     /// <summary>
     /// V269 (#8881): the tempdb LOG's space and what holds it, on <c>collect.tempdb_stats</c>, for the TempDB Log Space alert and
-    /// <c>get_tempdb_trend</c>. Nothing read the log before this: the TempDB Space alert and the tempdb finding cover the data files only, and a
-    /// tempdb log that fills stops every session that writes to tempdb, so the first sign was error 9002.
+    /// <c>get_tempdb_trend</c>. A tempdb log that fills stops every session that writes to tempdb, and the data-file-only alert and
+    /// finding gave no sign before error 9002.
     ///
-    /// <para>The same row carries the log, not a new table. Both reads that need it (the alert's latest-row read and the trend) already read one
-    /// <c>tempdb_stats</c> row per collection, so one table keeps a collection's data files and log on one clock and costs no join.
-    /// <c>log_total_mb</c>, <c>log_used_mb</c> and <c>log_used_percent</c> come from <c>tempdb.sys.dm_db_log_space_usage</c>,
-    /// <c>log_reuse_wait_desc</c> from <c>sys.databases</c> for database 2, <c>log_truncation_holdup_reason</c> from <c>sys.dm_db_log_stats(2)</c>.
-    /// The six <c>holder_*</c> columns name the oldest active tempdb transaction and its session, filled only while the log is at or above 50
-    /// percent used.</para>
+    /// The same row carries the log, so a collection's data files and log share one clock and need no join. The log columns come from
+    /// <c>tempdb.sys.dm_db_log_space_usage</c>, <c>sys.databases</c> (<c>log_reuse_wait_desc</c>) and <c>sys.dm_db_log_stats(2)</c>
+    /// (<c>log_truncation_holdup_reason</c>). The <c>holder_*</c> columns name the oldest active tempdb transaction and are filled only
+    /// while the log is at or above 50 percent used.
     ///
-    /// <para>Every column is nullable with no DEFAULT and no backfill, V80 and V81's shape: a catalog-only change that stays instant on a
-    /// compressed hypertable. NULL is the honest value for a row stored before this rung, for an engine that lacks the function, and for a
-    /// holder below the bar. <b>Appended LAST</b> after <c>max_size_mb</c>, in the collector's payload order, because the writer is positional: a
-    /// fresh store (the generated table carries the columns, and this ALTER no-ops there) and an upgraded one share one physical column order.
-    /// The <c>CREATE OR REPLACE VIEW</c> re-expands <c>v_tempdb_stats</c>' pinned <c>SELECT *</c>, the V81 lesson.</para>
+    /// Nullable, no DEFAULT, no backfill (V80 and V81's shape): NULL for older rows, an engine without the function and a holder below
+    /// the bar. <b>Appended LAST</b> in the collector's payload order for the positional writer. The <c>CREATE OR REPLACE VIEW</c>
+    /// re-expands <c>v_tempdb_stats</c>' pinned <c>SELECT *</c>, the V81 lesson.
     ///
-    /// <para>The alert's switch and bar are two more columns, on <c>config.config_alert_settings</c>: <c>tempdb_log_space_enabled</c> (boolean NOT NULL
-    /// DEFAULT TRUE) and <c>tempdb_log_space_threshold_percent</c> (integer NOT NULL DEFAULT 80), V20's shape. The service replaces its alert settings from
-    /// that row at every start, so a switch or bar that lived only in darling.json read its default whatever the file said. Both defaults match the
-    /// engine's, so a store upgraded to this rung behaves as it did.</para>
+    /// The alert's switch and bar are two more columns on <c>config.config_alert_settings</c>, V20's shape. The service replaces its
+    /// alert settings from that row at every start, so a switch or bar that lived only in darling.json read its default. Both defaults
+    /// match the engine's.
     /// </summary>
     private const string V269Sql = @"
 ALTER TABLE collect.tempdb_stats ADD COLUMN IF NOT EXISTS log_total_mb numeric(18,2);
@@ -4066,16 +3886,12 @@ ALTER TABLE config.config_alert_settings ADD COLUMN IF NOT EXISTS tempdb_log_spa
 CREATE OR REPLACE VIEW collect.v_tempdb_stats AS SELECT * FROM collect.tempdb_stats;";
 
     /// <summary>
-    /// V270 (#8882): <c>collect.database_size_stats.is_autogrow_all_files</c>, whether the file's filegroup grows all its files together
-    /// (<c>sys.filegroups.is_autogrow_all_files</c>). Collected for tempdb's data files only; NULL on the log file, on every other database,
-    /// on a server before SQL Server 2016 and on a row stored before this rung. One nullable <c>boolean</c>, no DEFAULT, no backfill (V241's shape),
-    /// which is catalog-only and accepted on a compressed hypertable. <b>Appended LAST</b>, after <c>vlf_count</c>, because the writer is a
-    /// positional binary COPY with an explicit column list: a fresh store (the generated V1 table carries the column from the collector's payload,
-    /// and this ALTER no-ops there) and an upgraded one share one physical column order. The trailing <c>CREATE OR REPLACE VIEW</c> re-expands
-    /// <c>v_database_size_stats</c>' pinned <c>SELECT *</c>. An older build writes its own column list, so the column stays NULL for the rows it
-    /// writes. The rung also adds <c>config.config_alert_settings.tempdb_growth_fit_enabled</c>, the TempDB Growth Fit alert's switch, a
-    /// <c>boolean NOT NULL DEFAULT TRUE</c> (<c>notify_connection_changes</c>' shape), so the switch a Viewer saves is the one the service reads back
-    /// at startup.
+    /// V270 (#8882): <c>collect.database_size_stats.is_autogrow_all_files</c>, from <c>sys.filegroups.is_autogrow_all_files</c>: whether
+    /// the file's filegroup grows its files together. Collected for tempdb's data files only, so NULL elsewhere, on SQL Server before
+    /// 2016 and on older rows. Nullable <c>boolean</c>, no DEFAULT, no backfill (V241's shape). <b>Appended LAST</b> for the positional
+    /// binary COPY. The trailing <c>CREATE OR REPLACE VIEW</c> re-expands <c>v_database_size_stats</c>' pinned <c>SELECT *</c>. The rung
+    /// also adds <c>config.config_alert_settings.tempdb_growth_fit_enabled</c>, the TempDB Growth Fit alert's switch
+    /// (<c>boolean NOT NULL DEFAULT TRUE</c>), so the switch a Viewer saves is the one the service reads back at startup.
     /// </summary>
     private const string V270Sql = @"
 ALTER TABLE collect.database_size_stats ADD COLUMN IF NOT EXISTS is_autogrow_all_files boolean;
@@ -4083,11 +3899,10 @@ CREATE OR REPLACE VIEW v_database_size_stats AS SELECT * FROM database_size_stat
 ALTER TABLE config.config_alert_settings ADD COLUMN IF NOT EXISTS tempdb_growth_fit_enabled boolean NOT NULL DEFAULT TRUE;";
 
     /// <summary>
-    /// V276 (#9000): the Store Growth alert's settings on <c>config.config_alert_settings</c>: <c>self_store_growth_enabled</c> (<c>boolean NOT NULL DEFAULT TRUE</c>),
-    /// <c>self_store_growth_floor_gb</c> (<c>integer NOT NULL DEFAULT 5</c>, the whole store's daily growth floor in GB) and <c>self_store_growth_object_floor_gb</c>
-    /// (<c>integer NOT NULL DEFAULT 2</c>, one object's). Catalog-only adds, idempotent, no backfill (the DEFAULTs fill the singleton row). A floor of 0 removes that floor.
-    /// <c>self_store_growth_object_floor_gb</c> is the probe's sentinel and is added LAST. An older build never reads the columns and has no Store Growth alert,
-    /// so rolling back past this rung loses the alert and nothing else.
+    /// V276 (#9000): the Store Growth alert's settings on <c>config.config_alert_settings</c>: an enabled switch and two daily growth
+    /// floors in GB, one for the whole store and one for a single object. The DEFAULTs fill the singleton row. A floor of 0 removes
+    /// that floor. <c>self_store_growth_object_floor_gb</c> is the probe's sentinel, added LAST. Rolling back past this rung loses the
+    /// alert and nothing else.
     /// </summary>
     private const string V276Sql = @"
 ALTER TABLE config.config_alert_settings
@@ -4096,15 +3911,12 @@ ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS self_store_growth_object_floor_gb integer NOT NULL DEFAULT 2;";
 
     /// <summary>
-    /// V274 (#8978): <c>config.config_service.query_text_trigram_index_enabled</c> and <c>query_store_text_trigram_index_enabled</c>, the
-    /// store's values of the two trigram text index options (darling.json's <c>queryTextTrigramIndexEnabled</c> and
-    /// <c>queryStoreTextTrigramIndexEnabled</c>). Each is a NULLABLE boolean with no default: NULL means darling.json governs, and a value
-    /// overrides the file. The index passes read the resolved value at the start of every pass, so a store write takes effect at the next pass
-    /// with no restart. Catalog-only adds, idempotent, no backfill (every existing row reads NULL, so the file keeps governing until someone
-    /// writes a value). No GRANT here (the roles' table-level SELECT covers a new column, and the admin role's table-level UPDATE on the config
-    /// schema covers the Viewer's writes; the mcp role's column-level UPDATE for <c>update_service_flags</c> is granted by the managed-roles
-    /// sweep) and no trigger (the config_version trigger fires on any row update). <c>query_store_text_trigram_index_enabled</c> is the
-    /// probe's sentinel and is added LAST. An older build never reads the columns and goes back to darling.json.
+    /// V274 (#8978): <c>config.config_service.query_text_trigram_index_enabled</c> and <c>query_store_text_trigram_index_enabled</c>,
+    /// the store's values of the two trigram text index options. Nullable boolean, no default: NULL means darling.json governs and a
+    /// value overrides the file, read at the start of every index pass, so no restart. No GRANT (table-level SELECT and the admin role's
+    /// table-level UPDATE cover them, and the managed-roles sweep grants the mcp role's column-level UPDATE for
+    /// <c>update_service_flags</c>) and no trigger (config_version fires on any row update).
+    /// <c>query_store_text_trigram_index_enabled</c> is the probe's sentinel, added LAST.
     /// </summary>
     private const string V274Sql = @"
 ALTER TABLE config.config_service
@@ -4112,10 +3924,9 @@ ALTER TABLE config.config_service
     ADD COLUMN IF NOT EXISTS query_store_text_trigram_index_enabled boolean;";
 
     /// <summary>
-    /// V271 (#8884): the two switches of the Instance Restarted and Memory Dumps alerts on <c>config.config_alert_settings</c>, each
-    /// <c>boolean NOT NULL DEFAULT TRUE</c> so an existing store keeps both alerts on. Catalog-only adds, idempotent, no backfill (the DEFAULT fills the
-    /// singleton row). <c>memory_dumps_enabled</c> is the probe's sentinel and is added LAST. An older build never reads the columns and keeps both
-    /// alerts on, so before rolling back past this rung switch both off by hand if you want them off.
+    /// V271 (#8884): the switches of the Instance Restarted and Memory Dumps alerts on <c>config.config_alert_settings</c>, each
+    /// <c>boolean NOT NULL DEFAULT TRUE</c> so an existing store keeps both on. <c>memory_dumps_enabled</c> is the probe's sentinel,
+    /// added LAST. An older build keeps both alerts on whatever the store holds.
     /// </summary>
     private const string V271Sql = @"
 ALTER TABLE config.config_alert_settings
@@ -4126,23 +3937,20 @@ ALTER TABLE config.config_alert_settings
     /// <summary>
     /// V272 (#8798): column selectivity, for the <c>column_stats</c> collector (Darling only).
     ///
-    /// <para><c>collect.column_stats_runs</c> is the collector's own table, the run log: one row per database per run. A PLAIN table on every
-    /// store (<c>StaysPlainTable</c>), 30-day time-sliced DELETE. Columns and the (server_id, collection_time) index are exactly
-    /// <c>PgSchemaGenerator</c>'s output, so a fresh store (V1's catalog walk) and an upgraded one agree.</para>
+    /// <c>collect.column_stats_runs</c> is the run log, one row per database per run: a PLAIN table (<c>StaysPlainTable</c>) whose
+    /// columns and index match <c>PgSchemaGenerator</c>'s output, so a fresh and an upgraded store agree. Its
+    /// (database_name, history_key, collection_time) index serves the newest-run and writing-server lookups.
     ///
-    /// <para><c>collect.column_stats</c> holds the CURRENT density vector rows, one per (statistic, leading-column prefix), replaced in place
-    /// when a statistic is read again. It carries names, densities, row and sample counts and update times, and no column value, histogram or
-    /// filter expression. The rows are keyed by the HISTORY KEY, like the schema tables: <c>history_key</c> is the text the run log writes
-    /// ('server:' and the server id, or 'ag:' and the availability group id for a database that belongs to one), so the replicas of a group
-    /// share one set of rows and a new primary's reads replace the old primary's. <c>server_id</c> is provenance only: the server whose run
-    /// wrote the row. The primary key (history_key, database_name, object_id, ...) also serves the reads by table and the retention join.
-    /// <c>collect.column_stats_state</c> is the per-server, per-database cursor (history key, recovery fork, last seen in scope, last full
-    /// read). The run log's (database_name, history_key, collection_time) index serves the newest-run and writing-server lookups.
-    /// <c>last_updated</c> is the statistic's <c>STATS_DATE</c> exactly as the monitored server returns it, in that server's local time:
-    /// the value the change check compares, so a daylight saving shift never re-reads a database. <c>last_updated_utc</c> is the same
-    /// instant moved to UTC on the server at read time, the value <c>get_object_definition</c> shows as <c>stats_updated_at</c>.</para>
+    /// <c>collect.column_stats</c> holds the CURRENT density vector rows, one per (statistic, leading-column prefix), replaced in place
+    /// on a re-read. It carries names, densities, counts and update times, and no column value, histogram or filter expression. Rows are
+    /// keyed by the HISTORY KEY, as the schema tables are ('server:' and the server id, or 'ag:' and the availability group id), so
+    /// the replicas of a group share one set of rows and a new primary's reads replace the old primary's. <c>server_id</c> is
+    /// provenance only. The primary key also serves the reads by table and the retention join. <c>collect.column_stats_state</c> is the
+    /// per-server, per-database cursor. <c>last_updated</c> is <c>STATS_DATE</c> exactly as the monitored server returns it, in its
+    /// local time, the value the change check compares, so a daylight saving shift never re-reads a database.
+    /// <c>last_updated_utc</c> is the same instant in UTC, shown by <c>get_object_definition</c> as <c>stats_updated_at</c>.
     ///
-    /// <para>New tables, no data moves, no grant (the <c>collect</c> schema carries blanket SELECT). Every statement is idempotent.</para>
+    /// New tables, no grant (the <c>collect</c> schema carries blanket SELECT).
     /// </summary>
     private const string V272Sql = @"
 CREATE TABLE IF NOT EXISTS collect.column_stats_runs (
@@ -4207,16 +4015,11 @@ CREATE TABLE IF NOT EXISTS collect.column_stats_state (
 );";
 
     /// <summary>
-    /// V278 (#8865): the error-log facts on <c>collect.database_protection</c>, so CHECKDB can be judged per Availability Group replica from
-    /// that replica's own SQL Server error log. <b>Raw facts only</b>: how the log read went (<c>errorlog_state</c>, message, the grant that
-    /// would fix a refusal), whether the backfill reached the start of the retained logs, the archives skipped, the CHECKDB lines that
-    /// did not parse (this cycle's count, or the newest count above zero carried over until a line parses), the newest completed CHECKDB
-    /// the log shows (time, options, error count) and whether the database was readable on that replica. What
-    /// they mean for the band is decided at read time. One nullable column each, no DEFAULT, no backfill: a row stored before this rung
-    /// carries NULL in all ten and bands exactly as it did. Catalog-only on a plain table. <b>Appended in the order of the collector's
-    /// payload</b> after <c>log_backup_state</c>, because the writer is a positional binary COPY: a fresh store (the generated V1 table
-    /// carries the columns from the collector's payload and these ALTERs no-op there) and an upgraded one share one physical column
-    /// order. Every statement is idempotent.
+    /// V278 (#8865): the error-log facts on <c>collect.database_protection</c>, so CHECKDB can be judged per Availability Group replica
+    /// from that replica's own error log. <b>Raw facts only</b>: how the log read went, whether the backfill reached the start of the
+    /// retained logs, archives skipped, CHECKDB lines that did not parse, the newest completed CHECKDB the log shows and whether the
+    /// database was readable on that replica. What they mean for the band is decided at read time. Nullable, no DEFAULT, no backfill:
+    /// an older row carries NULL and bands as before. <b>Appended in the collector's payload order</b> for the positional binary COPY.
     /// </summary>
     private const string V278Sql = @"
 ALTER TABLE collect.database_protection ADD COLUMN IF NOT EXISTS errorlog_state text;
@@ -4233,30 +4036,20 @@ ALTER TABLE collect.database_protection ADD COLUMN IF NOT EXISTS replica_readabl
     /// <summary>
     /// V268 (#8784): object usage over a long window, for <c>get_object_usage</c>.
     ///
-    /// <para><c>collect.index_object_stats.answering_server_name</c> is the <c>@@SERVERNAME</c> of the instance that answered the collection.
-    /// Usage counters are per instance, and through an availability group listener with read-only routing the node behind one registration can
-    /// change between collections, so the window read treats a change of node as a counter reset. One nullable <c>text</c>, no DEFAULT, no
-    /// backfill, no scan (V250's shape): a row stored before this rung never read the node, so NULL is the honest value. Catalog-only, accepted
-    /// on a compressed hypertable. <b>Appended LAST</b> after <c>is_indexed_view</c>, because the writer is a positional binary COPY with an
-    /// explicit column list: a fresh store (the generated V1 table carries the column from the collector's payload, and this ALTER no-ops
-    /// there) and an upgraded one share one physical column order. The <c>CREATE OR REPLACE VIEW</c> re-expands
-    /// <c>v_index_object_stats</c>' pinned <c>SELECT *</c>. An older build writes its own column list, so the column stays NULL for the rows it
-    /// writes, and its reads name their columns, so the extra one changes nothing for it.</para>
+    /// <c>collect.index_object_stats.answering_server_name</c> is the <c>@@SERVERNAME</c> of the instance that answered. Through an
+    /// availability group listener with read-only routing, the node behind one registration can change between collections, so the
+    /// window read treats a change of node as a counter reset. Nullable <c>text</c>, no DEFAULT, no backfill (V250's shape).
+    /// <b>Appended LAST</b> for the positional binary COPY. The <c>CREATE OR REPLACE VIEW</c> re-expands <c>v_index_object_stats</c>'
+    /// pinned <c>SELECT *</c>. <c>is_memory_optimized</c> follows the same way: <c>sys.dm_db_index_usage_stats</c> holds no rows for a
+    /// memory-optimized table, so the usage read has to know which tables its counters say nothing about.
     ///
-    /// <para><c>collect.index_object_stats.is_memory_optimized</c> follows it, the same way (nullable <c>boolean</c>, catalog-only, appended
-    /// after <c>answering_server_name</c>). <c>sys.dm_db_index_usage_stats</c> holds no rows for a memory-optimized table, so the usage read
-    /// has to know which tables its counters say nothing about.</para>
+    /// <c>collect.object_inventory</c> is <c>ObjectInventoryCollector</c>'s table, the daily list of procedures, functions and views
+    /// per database (Darling only): PLAIN (<c>StaysPlainTable</c>), columns and index as <c>PgSchemaGenerator</c> outputs, plus a
+    /// (server_id, database_name, collection_time) index that finds a database's newest capture by one seek.
     ///
-    /// <para><c>collect.object_inventory</c> is <c>ObjectInventoryCollector</c>'s table, the daily list of procedures, functions and views per
-    /// database (Darling only). A PLAIN table on every store (<c>StaysPlainTable</c>), 30-day time-sliced DELETE. Columns and the (server_id,
-    /// collection_time) index are exactly <c>PgSchemaGenerator</c>'s output, so a fresh store (V1's catalog walk) and an upgraded one agree; the
-    /// (server_id, database_name, collection_time) index finds a database's newest capture by one seek.</para>
-    ///
-    /// <para><c>collect.object_executions_daily</c>, <c>collect.object_executions_daily_built</c>,
-    /// <c>collect.object_executions_daily_databases</c> and <c>collect.object_executions_daily_retention</c> are the per-day module execution
-    /// summary, its build record, the days each database was looked at and the retention its cleanup is applying
-    /// (<see cref="ObjectExecutionsDaily"/>), created empty. New tables, no data moves, no grant (the <c>collect</c> schema carries blanket
-    /// SELECT). Every statement is idempotent.</para>
+    /// <c>collect.object_executions_daily</c> and its <c>_built</c>, <c>_databases</c> and <c>_retention</c> tables are the per-day
+    /// module execution summary, its build record, the days each database was looked at and the retention its cleanup applies
+    /// (<see cref="ObjectExecutionsDaily"/>), created empty. No grant.
     /// </summary>
     private const string V268Sql = @"
 ALTER TABLE collect.index_object_stats ADD COLUMN IF NOT EXISTS answering_server_name text;
@@ -4286,17 +4079,14 @@ CREATE INDEX IF NOT EXISTS idx_object_inventory_database ON collect.object_inven
     /// <summary>
     /// V297 (#8784 part 2): view usage from Query Store statement text.
     ///
-    /// <para><c>collect.object_dependencies</c> is <c>ObjectDependenciesCollector</c>'s table, the daily dependency list per database from
-    /// <c>sys.sql_expression_dependencies</c> (Darling only). A PLAIN table on every store (<c>StaysPlainTable</c>), time-sliced DELETE.
-    /// Columns and the (server_id, collection_time) index are exactly <c>PgSchemaGenerator</c>'s output, so a fresh store and an upgraded one
-    /// agree; the (server_id, database_name, collection_time) index finds a database's newest capture by one seek, and its partial twin on
-    /// the rows that name another database lets the cross-database read skip the rest (#8784 review). Kept 3 days: every read takes only
-    /// the newest capture.</para>
+    /// <c>collect.object_dependencies</c> is <c>ObjectDependenciesCollector</c>'s table, the daily dependency list per database from
+    /// <c>sys.sql_expression_dependencies</c> (Darling only): PLAIN (<c>StaysPlainTable</c>), columns and index as
+    /// <c>PgSchemaGenerator</c> outputs. The (server_id, database_name, collection_time) index finds a database's newest capture by one
+    /// seek, and its partial twin on the rows that name another database lets the cross-database read skip the rest (#8784). Every
+    /// read takes only the newest capture.
     ///
-    /// <para><c>collect.object_references_daily</c>, <c>collect.object_references_daily_built</c> and
-    /// <c>collect.object_references_daily_databases</c> are the per-day summary of referenced names, its build record and the per-database
-    /// statement counts (<see cref="ObjectReferencesDaily"/>), created empty. New tables, no data moves, no grant. Every statement is
-    /// idempotent.</para>
+    /// <c>collect.object_references_daily</c> and its <c>_built</c> and <c>_databases</c> tables are the per-day summary of referenced
+    /// names, its build record and the per-database statement counts (<see cref="ObjectReferencesDaily"/>), created empty. No grant.
     /// </summary>
     private const string V297Sql = @"
 CREATE TABLE IF NOT EXISTS collect.object_dependencies (
@@ -4547,18 +4337,14 @@ CREATE INDEX IF NOT EXISTS ix_plan_regression_daily_server_day ON collect.plan_r
 
     /// <summary>
     /// V235 (#7083): the blocking alert pages on blocked wait time. The shipped bars move: <c>blocking_count_threshold</c> 1 to 3,
-    /// <c>blocking_wait_seconds_threshold</c> 0 (off) to 60 seconds, and <c>pg_blocking_count_threshold</c> 1 to 3. Four statements. The three
-    /// column defaults change, so a store with no row yet (or a new one) starts on the new bars, and the one row a store has is moved only where
-    /// a column still holds the OLD shipped default.
+    /// <c>blocking_wait_seconds_threshold</c> 0 (off) to 60 and <c>pg_blocking_count_threshold</c> 1 to 3. The column defaults change,
+    /// and the one row a store has moves only where a column still holds the OLD default.
     ///
-    /// <para><b>Why moving the row is right, and who it moves that it should not.</b> Nothing recorded a chosen 1 or 0 as distinct from the
-    /// default, and a Settings save sends the whole row back, so a stored 1 or 0 is usually the old default and not a choice. A store cannot tell
-    /// that apart from an operator who set 1 on purpose, so that operator is moved too and sets the value back once (Settings window, the web
-    /// settings page or <c>update_alert_settings</c>). Any other stored value is a choice and is kept. A column is moved on its own: a store
-    /// at 5 for the count and 0 for the wait keeps the 5 and gets the 60. The UPDATE fires V17's statement trigger, which bumps
-    /// <c>config_version</c>, so a running service reloads the bars at once. <c>config_alert_settings</c> is the one-row singleton, so the
-    /// UPDATE touches at most one row and the SET DEFAULT is catalog-only. Written as literals because a migration's text is frozen at the
-    /// version it ships in. An older build reads the same integer columns and is unaffected, apart from paging on the older rule.</para>
+    /// Nothing recorded a chosen 1 or 0 as distinct from the default and a Settings save sends the whole row back, so a stored 1 or 0
+    /// is usually the old default. An operator who set 1 on purpose is moved too and sets it back once (Settings, the web settings page
+    /// or <c>update_alert_settings</c>). Any other value is a choice and is kept. Each column moves on its own. The UPDATE fires V17's
+    /// statement trigger, which bumps <c>config_version</c> so a running service reloads the bars. Literals, because a migration's text
+    /// is frozen at the version it ships in. An older build is unaffected apart from paging on the older rule.
     /// </summary>
     private const string V235Sql = @"
 ALTER TABLE config.config_alert_settings
@@ -4573,16 +4359,14 @@ WHERE blocking_count_threshold = 1 OR blocking_wait_seconds_threshold = 0 OR pg_
 
     /// <summary>
     /// V227 (#6926): a threshold override can be held for a server tag. <c>config.config_threshold_overrides</c> gains the nullable
-    /// <c>scope_tag_id</c> (a <c>config.server_tags</c> id), <c>server_id</c> becomes nullable, and a CHECK says exactly one of the two is set,
-    /// so a stored row (server set, tag NULL) keeps its meaning and stays valid. A tag row holds no database (CHECK), because a tag value is
-    /// the server-level value for every server under the tag. A second unique index keeps one value per tag and key, since the V191 index is
-    /// on <c>server_id</c> and NULLs never collide.
+    /// <c>scope_tag_id</c> (a <c>config.server_tags</c> id), <c>server_id</c> becomes nullable, and a CHECK says exactly one of the two
+    /// is set, so a stored row keeps its meaning. A tag row holds no database (CHECK). A second unique index keeps one value per tag and
+    /// key, since V191's index is on <c>server_id</c> and NULLs never collide.
     ///
-    /// <para><b>No foreign key on the tag, deliberately</b>, as V181 did for a route: an override whose tag was deleted stays as written and
-    /// shows as orphaned, and the service resolves it to nothing. A cascade would delete the person's setting, and SET NULL would break the
-    /// exactly-one CHECK. The table's reload trigger (V191) and the tag tables' (V181) already bump the config version, so the service
-    /// re-reads when a tag moves. No GRANT: the table-level grants of V191 (admin and mcp write, viewer read) cover the new column. Every
-    /// statement is idempotent. <b>No Lite twin:</b> Lite has no overrides.</para>
+    /// <b>No foreign key on the tag, deliberately</b>, as V181 for a route: an override whose tag was deleted shows as orphaned and the
+    /// service resolves it to nothing. A cascade would delete the person's setting and SET NULL would break the CHECK. The reload
+    /// triggers of V191 and V181 already bump the config version. No GRANT: V191's table-level grants cover the column.
+    /// <b>No Lite twin:</b> Lite has no overrides.
     /// </summary>
     private const string V227Sql = @"
 ALTER TABLE config.config_threshold_overrides
@@ -4615,37 +4399,33 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_config_threshold_overrides_tag
     WHERE scope_tag_id IS NOT NULL;";
 
     /// <summary>
-    /// V225 (#6894): <c>collect.servers.is_aws_rds</c>, whether the target is an Amazon RDS for SQL Server instance (the connect query's
-    /// <c>DB_ID('rdsadmin') IS NOT NULL</c>), written on every connect. The collectors that RDS gates off (running jobs, Agent status, Agent alerts)
-    /// never run there, so nothing in the store could tell the read side why they have no data, and an RDS target was answered as if a setup
-    /// step on the server could fix it. NULL means no connect has stamped it yet (and a PostgreSQL target, where it is not a SQL Server fact),
-    /// which makes no claim. No backfill: a registration fills its own on its next connect. No view refresh: <c>collect.servers</c> is a
-    /// registry, not a hypertable.
+    /// V225 (#6894): <c>collect.servers.is_aws_rds</c>, whether the target is an Amazon RDS for SQL Server instance (the connect
+    /// query's <c>DB_ID('rdsadmin') IS NOT NULL</c>), written on every connect. The collectors RDS gates off never run there, so
+    /// without the column the read side could not say why they have no data and answered as if a setup step could fix it. NULL means no
+    /// connect has stamped it (or a PostgreSQL target) and makes no claim. No backfill: a registration fills its own on its next
+    /// connect. <c>collect.servers</c> is a registry, so no view refresh.
     /// </summary>
     private const string V225Sql = @"
 ALTER TABLE collect.servers
     ADD COLUMN IF NOT EXISTS is_aws_rds boolean;";
 
     /// <summary>
-    /// V226 (#6893): <c>collect.servers.is_aws_rds_web_or_express</c>, whether that Amazon RDS for SQL Server instance is on the Web or Express
-    /// edition (the connect query's <c>SERVERPROPERTY('Edition')</c> together with the RDS flag), written on every connect. RDS refuses every
-    /// Extended Events session create on those editions, so the deadlock, blocked-process, client-timeout and long-query captures never run
-    /// there, and <c>SERVERPROPERTY('EngineEdition')</c> is 2 for both Web and Standard, so <c>sql_engine_edition</c> cannot say it. The read
-    /// side needs this column to answer those reads with the edition limit instead of a setup step that cannot help. NULL means no connect has
-    /// stamped it yet (and a PostgreSQL target), which makes no claim. No backfill: a registration fills its own on its next connect. No view
-    /// refresh: <c>collect.servers</c> is a registry, not a hypertable.
+    /// V226 (#6893): <c>collect.servers.is_aws_rds_web_or_express</c>, whether that RDS instance is on the Web or Express edition
+    /// (<c>SERVERPROPERTY('Edition')</c> with the RDS flag), written on every connect. RDS refuses every Extended Events session create
+    /// on those editions, so the deadlock, blocked-process, client-timeout and long-query captures never run, and
+    /// <c>SERVERPROPERTY('EngineEdition')</c> is 2 for both Web and Standard, so <c>sql_engine_edition</c> cannot say it. The read side
+    /// answers with the edition limit instead of a setup step that cannot help. NULL makes no claim. No backfill, no view refresh.
     /// </summary>
     private const string V226Sql = @"
 ALTER TABLE collect.servers
     ADD COLUMN IF NOT EXISTS is_aws_rds_web_or_express boolean;";
 
     /// <summary>
-    /// V228 (#6927): the blocking health band's four tiers on the alert settings row, beside the V120 deadlock ones. They carry the
-    /// figures <c>ServerHealthThresholds.BlockingWarnPerHour</c>, <c>BlockingCriticalPerHour</c>, <c>BlockingWarnWaitSeconds</c> and
-    /// <c>BlockingCriticalWaitSeconds</c> have always been, so a store that never sets them bands exactly as before. They are literals here
-    /// because SQL text cannot name a C# constant. No CHECK ordering the two tiers of a pair, for the reason V120 gives: the writers refuse
-    /// a pair with critical below warn, and a hand-edited row reads as written. Idempotent: every column is added with IF NOT EXISTS, so a
-    /// store that already has them is left as it is. Table-level grants already cover new columns on this table, so no GRANT is added.
+    /// V228 (#6927): the blocking health band's four tiers on the alert settings row, beside the V120 deadlock ones. The defaults are
+    /// the figures of <c>ServerHealthThresholds.BlockingWarnPerHour</c>, <c>BlockingCriticalPerHour</c>,
+    /// <c>BlockingWarnWaitSeconds</c> and <c>BlockingCriticalWaitSeconds</c>, as literals because SQL text cannot name a C# constant.
+    /// No CHECK ordering a pair's tiers, for V120's reason: the writers refuse critical below warn and a hand-edited row reads as
+    /// written. Table-level grants cover the new columns.
     /// </summary>
     private const string V228Sql = @"
 ALTER TABLE config.config_alert_settings
@@ -4656,18 +4436,16 @@ ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS blocking_warn_wait_seconds double precision NOT NULL DEFAULT 10.0;
 ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS blocking_critical_wait_seconds double precision NOT NULL DEFAULT 60.0;";
-    /// V229 (#6928): <c>config.config_notification_routes.severities</c>, the severity filter of a notification route: <c>both</c> (the
-    /// default, Warning and Critical alerts alike, which is what every route did before), <c>critical</c> or <c>warning</c>. NOT NULL with
-    /// the default, so every stored route reads <c>both</c> and keeps its effect, and a CHECK holds the three words. An alert that is not
-    /// Critical counts as Warning, except a recovery delivered as an alert of its own (Server Restored, AG Replica Reconnected), which
-    /// is routed at the tier of the firing it closes. A route whose filter excludes an alert does not match it, and matching goes on to
-    /// the next route.
-    /// Idempotent: the column and the constraint are each added only when absent. No backfill and no view refresh: a registry table.
-    /// Also <c>config.external_alert_state.fired_severities</c>, every severity an external alert sent during its open episode
-    /// (comma separated), so its clear closes the incident of each tier's route. Null on an episode already open, which reads as
-    /// the newest severity alone. And <c>config.investigation_request_alerts.severity</c>, the tier (<c>critical</c> or <c>warning</c>) each
-    /// alert row of an agent request arrived at, so the agent-action gate re-resolves each alert's route at the tier dispatch used. Null on
-    /// a row written before, which resolves with no tier.
+    /// <summary>
+    /// V229 (#6928): <c>config.config_notification_routes.severities</c>, a route's severity filter: <c>both</c> (the default, so every
+    /// stored route keeps its effect), <c>critical</c> or <c>warning</c>, with a CHECK. An alert that is not Critical counts as Warning,
+    /// except a recovery delivered as an alert of its own (Server Restored, AG Replica Reconnected), which is routed at the tier of the
+    /// firing it closes. A route whose filter excludes an alert does not match it and matching goes on to the next route. No backfill
+    /// and no view refresh: a registry table.
+    /// Also <c>config.external_alert_state.fired_severities</c>, every severity an external alert sent during its open episode (comma
+    /// separated), so its clear closes each tier's route incident. NULL on an episode already open reads as the newest severity alone.
+    /// And <c>config.investigation_request_alerts.severity</c>, the tier each alert row of an agent request arrived at, so the
+    /// agent-action gate re-resolves each alert's route at the tier dispatch used. NULL on an older row resolves with no tier.
     /// </summary>
     private const string V229Sql = @"
 ALTER TABLE config.config_notification_routes
@@ -4688,12 +4466,10 @@ END
 $$;";
 
     /// <summary>
-    /// V230 (#7028): the two snapshot wait tiers of the blocking health band on the alert settings row, beside the four V228 ones. They are the
-    /// warn and critical bars, in seconds, for the longest total blocked wait in one sampled snapshot, the same measure the Blocking Wait Time
-    /// alert reads. Both default to 0, which means that tier is off, as the alert's own bar does at 0, so a store that never sets them bands
-    /// exactly as before. No CHECK, for the reason V228 gives: the writers hold the 0 or 1 to 86400 range and the order of the pair, and a
-    /// hand-edited row is clamped on read. Idempotent: every column is added with IF NOT EXISTS. Table-level grants already cover new columns
-    /// on this table, so no GRANT is added.
+    /// V230 (#7028): the two snapshot wait tiers of the blocking health band on the alert settings row, beside V228's four: warn and
+    /// critical bars in seconds for the longest total blocked wait in one sampled snapshot, the measure the Blocking Wait Time alert
+    /// reads. Both default to 0, which is off, as the alert's own bar. No CHECK, for V228's reason: the writers hold the range and the
+    /// pair's order and a hand-edited row is clamped on read.
     /// </summary>
     private const string V230Sql = @"
 ALTER TABLE config.config_alert_settings
@@ -4702,11 +4478,11 @@ ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS blocking_critical_snapshot_wait_seconds double precision NOT NULL DEFAULT 0;";
 
     /// <summary>
-    /// V236 (#7083): what a mute rule does, on <c>config.config_mute_rules</c>. <c>action</c> is <c>mute</c> (the default, and the value every
-    /// stored rule takes, so each keeps exactly its effect) or <c>digest</c>, which holds a matching alert back from paging and records it as a
-    /// digest row for the daily digest. The ADD COLUMN with a constant default is catalog-only, and a CHECK holds the two words. Needs no GRANT
-    /// (the roles' table-level grants cover a new column) and no trigger (the V117 reload beacon fires on any change to the table). An older
-    /// build ignores the column and would MUTE a digest rule's matches, so a rolled-back build silences what the operator meant to see in the digest.
+    /// V236 (#7083): <c>config.config_mute_rules.action</c>: <c>mute</c> (the default, so every stored rule keeps its effect) or
+    /// <c>digest</c>, which holds a matching alert back from paging and records it as a digest row for the daily digest. A CHECK holds
+    /// the two words. No GRANT (table-level grants cover a new column) and no trigger (the V117 reload beacon fires on any change). An
+    /// older build ignores the column and would MUTE a digest rule's matches, so a rolled-back build silences what the operator meant
+    /// to see in the digest.
     /// </summary>
     private const string V236Sql = @"
 ALTER TABLE config.config_mute_rules ADD COLUMN IF NOT EXISTS action text NOT NULL DEFAULT 'mute';
@@ -4722,13 +4498,11 @@ END
 $$;";
 
     /// <summary>
-    /// V231 (#7040): the repeat schedule of a mute rule, on <c>config.config_mute_rules</c>. <c>recur_days</c> is a smallint bit mask
-    /// (bit n = day of week n, Sunday = bit 0; NULL = every day), <c>recur_start_time</c> and <c>recur_end_time</c> are the daily window in
-    /// the rule's zone (an end earlier than the start is a window that crosses midnight), and <c>recur_time_zone</c> is the IANA id the
-    /// times are read in. All four are nullable with no default and no backfill: NULL times mean a rule with no schedule, which is every
-    /// stored rule, so each keeps exactly its effect. A CHECK holds the two times to both-null or both-set. Needs no GRANT (the roles'
-    /// table-level grants cover a new column) and no trigger (the V117 reload beacon fires on any change to the table). An older build
-    /// ignores the four columns and would mute a repeating rule at every hour, so a rolled-back build mutes more than the schedule allows.
+    /// V231 (#7040): the repeat schedule of a mute rule on <c>config.config_mute_rules</c>. <c>recur_days</c> is a smallint bit mask
+    /// (bit n = day of week n, Sunday = bit 0, NULL = every day), <c>recur_start_time</c> and <c>recur_end_time</c> are the daily window
+    /// in the rule's zone (an end before the start crosses midnight), and <c>recur_time_zone</c> is the IANA id. Nullable, no default,
+    /// no backfill: NULL times mean no schedule, so every stored rule keeps its effect. A CHECK holds the two times to both-null or
+    /// both-set. No GRANT and no trigger, as V236. An older build ignores the columns and would mute a repeating rule at every hour.
     /// </summary>
     private const string V231Sql = @"
 ALTER TABLE config.config_mute_rules ADD COLUMN IF NOT EXISTS recur_days smallint;
@@ -4747,11 +4521,10 @@ END
 $$;";
 
     /// <summary>
-    /// V232 (#7041): the scheduled Daily Health Report's four settings on the alert settings row. <c>daily_report_enabled</c> ships FALSE (the
-    /// report is off until an operator turns it on), <c>daily_report_send_at</c> is a local time of day defaulting to 07:00, and
-    /// <c>daily_report_time_zone</c> (an IANA id; NULL is the service host's zone) and <c>daily_report_title</c> (NULL is "Daily Health Report")
-    /// carry no default. Idempotent: every column is added with IF NOT EXISTS. Table-level grants already cover new columns on this table, so
-    /// no GRANT is added. Catalog-only, no backfill and no view refresh. An older build ignores the columns.
+    /// V232 (#7041): the scheduled Daily Health Report's four settings on the alert settings row: <c>daily_report_enabled</c> ships
+    /// FALSE, <c>daily_report_send_at</c> is a local time of day, and <c>daily_report_time_zone</c> (an IANA id, NULL is the service
+    /// host's zone) and <c>daily_report_title</c> (NULL is the default title) have no default. Table-level grants cover the columns.
+    /// Catalog-only, no backfill.
     /// </summary>
     private const string V232Sql = @"
 ALTER TABLE config.config_alert_settings
@@ -4764,12 +4537,10 @@ ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS daily_report_title text;";
 
     /// <summary>
-    /// V233 (#6979): <c>config.config_notification_routes.report_notice</c>, whether a route posts a chat notice when an agent files its report
-    /// on an investigation request: <c>off</c> (the default, which is what every route did before), <c>needs_person_or_change</c> (a report
-    /// with the needs_person verdict, or one whose request made at least one agent change) or <c>all</c>. NOT NULL with the default, so every
-    /// stored route reads <c>off</c> and keeps its effect, and a CHECK holds the three words. Idempotent: the column and the constraint are each
-    /// added only when absent. No backfill and no view refresh: a registry table. Table-level grants already cover a new column on this table.
-    /// An older build ignores the column.
+    /// V233 (#6979): <c>config.config_notification_routes.report_notice</c>, whether a route posts a chat notice when an agent files its
+    /// report on an investigation request: <c>off</c> (the default, so every stored route keeps its effect),
+    /// <c>needs_person_or_change</c> (a needs_person verdict, or a request that made at least one agent change) or <c>all</c>. A CHECK
+    /// holds the three words. No backfill, no view refresh: a registry table.
     /// </summary>
     private const string V233Sql = @"
 ALTER TABLE config.config_notification_routes
@@ -4788,10 +4559,9 @@ $$;";
     /// <summary>
     /// V234 (#7076): <c>config.config_alert_log.alert_key</c>, the exact key of a store-wide alert whose rows are written under
     /// <c>server_id</c> 0 (Store Job Over Cadence, Retention Held, Raw Purge Over Horizon, Compose Rollup Hours Stuck and the Policy Job
-    /// bands, with their resolution rows). Many keys share one metric name there, so only free text told them apart and a restart could
-    /// not find an alert's own open row. Nullable with no default, so it is catalog-only, and every row written before this rung reads
-    /// NULL: those alerts announce once after the upgrade and stay quiet after. No backfill, no view refresh, no GRANT (the alert log
-    /// keeps its table-wide SELECT). Idempotent. An older build ignores the column. <b>No Lite twin</b>: Lite never writes these alerts.
+    /// bands). Many keys share one metric name there, so only free text told them apart and a restart could not find an alert's own
+    /// open row. Nullable, no default, catalog-only: older rows read NULL, so those alerts announce once after the upgrade. No GRANT.
+    /// <b>No Lite twin</b>: Lite never writes these alerts.
     /// </summary>
     private const string V234Sql = @"
 ALTER TABLE config.config_alert_log
@@ -4799,25 +4569,25 @@ ALTER TABLE config.config_alert_log
 
     /// <summary>
     /// V237 (#7107, child (a) of #6980): the people an administrator names, the identities that map a sign-in to one of them, and the
-    /// grants that will narrow what each may ask for, approve, undo or decide. Three new empty tables, so the rung moves no data:
-    /// <c>config.person</c> (a display name and an enabled flag), <c>config.person_identity</c> (a kind and an external id, unique for each
-    /// kind: <c>web</c> is a signed-in web seat's owner key, the 43-character base64url hash of the issuer and <c>sub</c>, never the display
-    /// name; <c>slack</c> is <c>team id:user id</c>) and <c>config.person_grant</c> (a person, a scope copied from a route's, one server, one tag
-    /// or neither for the fleet, and a capability, with a list of server action kinds for <c>request_level_3</c> and <c>approve</c>).
-    /// <para><b>No gate reads a grant yet</b>, so no current path changes. A grant's server and tag carry a foreign key with
-    /// <c>ON DELETE CASCADE</c>: a server id is a hash of its host, database and read-only flag, so a grant left behind by a removed server
-    /// would apply again when the same server is added back. The cascade drops the grant whichever login removes the server or tag (it runs
-    /// as the table's owner), and removing one is never blocked. Three partial unique indexes keep one grant per person, capability and
-    /// scope (the store is PostgreSQL 15 or later, since earlier rungs already build <c>NULLS NOT DISTINCT</c> indexes, and the product minimum is 16).</para>
-    /// <para><b>Owner-only.</b> Only the store owner writes them (<c>PersonDirectory</c>, which journals every change in the same
-    /// transaction). Managed provisioning section 10e3 and <c>provision-roles.sql</c> step 3j3 take every privilege back from the four
-    /// roles, as for <c>config.config_server_actions</c>, and give SELECT back. The rung itself takes the writes back too, as V198 does, so a
-    /// store whose provisioning has not run again since the upgrade does not leave <c>admin</c> the default privileges' INSERT, UPDATE and
-    /// DELETE: every write privilege on the three tables, and every privilege on their identity sequences (a table's <c>REVOKE</c> does not
-    /// reach them, and their names are PostgreSQL's own for an identity column of a table made here), from <c>PUBLIC</c> and each of the four roles that exists. SELECT stays as the default privileges gave it. The journal
-    /// trigger's owner-only list is not in any rung (provisioning writes it), so the people events reach it when provisioning next
-    /// runs. Every statement is idempotent. <b>No Lite twin</b>: Lite has
-    /// no people.</para>
+    /// grants that narrow what each may ask for, approve, undo or decide. Three new empty tables: <c>config.person</c>,
+    /// <c>config.person_identity</c> (a kind and an external id, unique per kind: <c>web</c> is a signed-in web seat's owner key, the
+    /// 43-character base64url hash of the issuer and <c>sub</c>, never the display name, and <c>slack</c> is <c>team id:user id</c>)
+    /// and <c>config.person_grant</c> (a person, a scope copied from a route's, and a capability, with server action kinds for
+    /// <c>request_level_3</c> and <c>approve</c>).
+    ///
+    /// <b>No gate reads a grant yet</b>, so no current path changes. A grant's server and tag carry a foreign key with
+    /// <c>ON DELETE CASCADE</c>: a server id is a hash of its host, database and read-only flag, so a grant left behind by a removed
+    /// server would apply again when the server is added back. The cascade runs as the table's owner, so removing a server or tag is
+    /// never blocked. Three partial unique indexes keep one grant per person, capability and scope. They use <c>NULLS NOT DISTINCT</c>
+    /// as earlier rungs do, which needs PostgreSQL 15 (the product minimum is 16).
+    ///
+    /// <b>Owner-only:</b> only the store owner writes them (<c>PersonDirectory</c> journals each change in the same transaction).
+    /// Managed provisioning section 10e3 and <c>provision-roles.sql</c> step 3j3 take every privilege back from the four roles and
+    /// give SELECT back, as for <c>config.config_server_actions</c>. The rung takes the writes back too, as V198 does, so a store whose
+    /// provisioning has not run since the upgrade does not leave <c>admin</c> the default privileges' write privileges on the three
+    /// tables and their identity sequences (a table's <c>REVOKE</c> does not reach them), from <c>PUBLIC</c> and each of the four roles
+    /// that exists. The journal trigger's owner-only list is provisioning's, so the people events reach it when provisioning next runs.
+    /// <b>No Lite twin</b>: Lite has no people.
     /// </summary>
     private const string V237Sql = @"
 CREATE TABLE IF NOT EXISTS config.person
@@ -4908,25 +4678,25 @@ END
 $do$;";
 
     /// <summary>
-    /// V238 (#7109, child (d1) of #6980): the approval core's store. Two route columns and one new table.
-    /// <para><c>action_approval</c> (<c>off</c> or <c>required</c>, default <c>required</c>) says whether a Level 3 action on the route needs a
-    /// person's approval, and <c>approval_single_person</c> (default false) whether the person who asked may approve it. The column defaults to
-    /// <c>required</c>, so a route a person later raises to Level 3 gets approval, and the backfill sets <c>off</c> only on the rows at
-    /// <c>agent_level = 3</c> today, so no route that acts now starts to wait. The backfill runs only in the statement that adds the column: a
-    /// re-run of the rung (a rewind) must not turn approval off on a Level 3 route a person has since set to <c>required</c>. The agent-action
-    /// gate reports approval from both columns, the agent's write refuses with <c>approval_required</c> when they say so, and the press
-    /// checks who may approve from them.</para>
-    /// <para><c>config.agent_action_proposals</c> holds one proposed Level 3 action: the request, its claim number and agent, the tool, the
-    /// server, the parsed target (canonical JSON, with its SHA-256 in <c>target_key</c>), the binding, the agent's reason, the times, the state,
-    /// the first of a person's two presses (who, when and the facts it showed, so the confirming press can be checked against it on any
-    /// surface and across a service restart), who decided it and the outcome. It holds no <c>agent_action</c> and no claim id, as the journal holds none. One live proposal (pending or
-    /// approved) for each request, tool and target (<c>uq_agent_action_proposals_live</c>), so a retry gets the same id. The request's foreign
-    /// key cascades, as every other request table's does.</para>
-    /// <para><b>Owner-only.</b> Only the store owner writes it (the proposal store, which journals each state change in the same transaction).
-    /// Managed provisioning section 10e4 and <c>provision-roles.sql</c> step 3j4 take every privilege back and give SELECT to <c>admin</c>,
-    /// <c>viewer</c> and <c>web</c>, not <c>mcp</c> (no tool reads a proposal, and its binding holds statement text). The rung takes the writes
-    /// back too, as V237 does, so a store whose provisioning has not run again since the upgrade does not leave <c>admin</c> the default
-    /// privileges' writes. The table has no sequence. Every statement is idempotent. <b>No Lite twin</b>: Lite has no agent actions.</para>
+    /// V238 (#7109, child (d1) of #6980): the approval core's store: two route columns and one table.
+    ///
+    /// <c>action_approval</c> (<c>off</c> or <c>required</c>) says whether a Level 3 action on the route needs a person's approval, and
+    /// <c>approval_single_person</c> whether the person who asked may approve it. The column defaults to <c>required</c>, so a route
+    /// raised to Level 3 later gets approval, and the backfill sets <c>off</c> only on rows at <c>agent_level = 3</c> today, so no route
+    /// that acts now starts to wait. The backfill runs only in the statement that adds the column, so a re-run (a rewind) cannot turn
+    /// approval off on a Level 3 route a person has since set to <c>required</c>.
+    ///
+    /// <c>config.agent_action_proposals</c> holds one proposed Level 3 action: the request, claim number and agent, the tool, the
+    /// server, the parsed target (canonical JSON, its SHA-256 in <c>target_key</c>), the binding, the agent's reason, the state, the
+    /// first of a person's two presses (who, when and the facts it showed, so the confirming press can be checked against it on any
+    /// surface and across a restart), who decided it and the outcome. It holds no <c>agent_action</c> and no claim id, as the journal
+    /// holds none. One live proposal (pending or approved) per request, tool and target (<c>uq_agent_action_proposals_live</c>), so a
+    /// retry gets the same id. The request's foreign key cascades, as every other request table's does.
+    ///
+    /// <b>Owner-only</b> (the proposal store journals each state change in the same transaction). Managed provisioning section 10e4 and
+    /// <c>provision-roles.sql</c> step 3j4 take every privilege back and give SELECT to <c>admin</c>, <c>viewer</c> and <c>web</c>, not
+    /// <c>mcp</c>, because the binding holds statement text. The rung takes the writes back too, as V237 does. The table has no
+    /// sequence. <b>No Lite twin</b>: Lite has no agent actions.
     /// </summary>
     private const string V238Sql = @"
 DO $do$
@@ -5001,48 +4771,36 @@ END
 $do$;";
 
     /// <summary>
-    /// V189 (#5867): <c>collect.query_store_compose_stamp_failures</c>, the failure record of the Query Store compose builder: one row
-    /// per hour whose last build threw, with its consecutive failures, last error and next attempt, so a build that cannot finish backs
-    /// off to one attempt a day instead of running every tick, and <c>get_store_metrics</c> and the self-alert can show it
-    /// (<see cref="QueryStoreComposeStamp.FailuresCreateSql"/>). A plain empty table, no GRANT (the <c>collect</c> schema's blanket
-    /// SELECT covers it). <b>No Lite twin:</b> Lite has no PostgreSQL store. A const, so the list above reads it whatever the
-    /// order of the static initializers.
+    /// V189 (#5867): <c>collect.query_store_compose_stamp_failures</c>, one row per hour whose last build threw, with its consecutive
+    /// failures, last error and next attempt, so a build that cannot finish backs off to one attempt a day and
+    /// <c>get_store_metrics</c> and the self-alert can show it (<see cref="QueryStoreComposeStamp.FailuresCreateSql"/>). A plain empty
+    /// table, no GRANT. <b>No Lite twin.</b> A const, so the ladder reads it whatever the order of the static initializers.
     /// </summary>
     private const string V189Sql = QueryStoreComposeStamp.FailuresCreateSql;
 
     /// <summary>
-    /// V114 — the statistics ESTIMATE columns on <c>collect.pg_index_bloat</c>, and the retirement of the
-    /// rotation cursor that the exact census needed (#3234).
+    /// V114: the statistics ESTIMATE columns on <c>collect.pg_index_bloat</c>, and the retirement of the rotation cursor that the
+    /// exact census needed (#3234).
     ///
-    /// <para><b>ADD only, deliberately.</b> The seven <c>pgstatindex</c> measurement columns stay and the
-    /// collector now writes them NULL. The store holds 90 days of exact measurements taken before this
-    /// change and an on-request measurement needs somewhere to land, so dropping them would destroy
-    /// history to save nothing. A NULL there means the row was ESTIMATED — it does not mean an exact
-    /// measurement came back empty, and the read has to keep those two apart.</para>
+    /// <b>ADD only.</b> The seven <c>pgstatindex</c> measurement columns stay and the collector writes them NULL: earlier exact
+    /// measurements are history, and an on-request measurement needs somewhere to land. A NULL there means the row was ESTIMATED, not
+    /// that an exact measurement came back empty, and the read keeps those apart.
     ///
-    /// <para><b>Why every input is stored and not just the answer.</b> <c>index_pages</c>,
-    /// <c>table_rows</c>, <c>fillfactor</c>, <c>est_tuple_bytes</c> and <c>est_leaf_pages</c> are the
-    /// terms the estimate is computed from, and storing them is what lets a reader disagree with the
-    /// number rather than believe it. It is also the only way a later change to the width model can be
-    /// evaluated against history instead of re-measured from scratch — the model was wrong twice before
-    /// it was right, in opposite directions, and both wrong versions produced plausible percentages.</para>
+    /// Every input of the estimate is stored (<c>index_pages</c>, <c>table_rows</c>, <c>fillfactor</c>, <c>est_tuple_bytes</c>,
+    /// <c>est_leaf_pages</c>), so a reader can disagree with the number and a change to the width model can be evaluated against
+    /// history.
     ///
-    /// <para><b>No stored bloat percentage is derived from a density.</b> <c>est_bloat_pct</c> is a page
-    /// count comparison. It is NULL under exactly the condition that populates <c>skipped_reason</c>, so a
-    /// suppressed estimate can never be read as zero bloat, and <c>est_reclaimable_bytes</c> is what reads
-    /// rank on because a 64 kB index at 20 percent tops a percentage-ranked list and is worth 50 kB
-    /// (#2561).</para>
+    /// <c>est_bloat_pct</c> is a page count comparison and is NULL exactly when <c>skipped_reason</c> is set, so a suppressed estimate
+    /// never reads as zero bloat. Reads rank on <c>est_reclaimable_bytes</c>, because a 64 kB index at 20 percent would top a
+    /// percentage ranking and is worth 50 kB (#2561).
     ///
-    /// <para><b>The DELETE is the cursor cleanup, and it is scoped twice.</b> The estimate covers every
-    /// index in one statement, so <c>pg_index_bloat</c> declares no <c>StateKeys</c> and the per-database
-    /// prune no longer owns the <c>rotate:</c> prefix — which means these rows would sit in
-    /// <c>collector_state</c> forever with nothing to retire them. Filtered on the collector name AND the
-    /// prefix rather than either alone: the prefix is generic enough that another collector could adopt
-    /// it, and <c>collector_name</c> alone would delete a future key belonging to this one.</para>
+    /// The DELETE is the cursor cleanup, scoped twice: the estimate covers every index in one statement, so <c>pg_index_bloat</c>
+    /// declares no <c>StateKeys</c>, the per-database prune does not own the <c>rotate:</c> prefix, and nothing else would retire those
+    /// <c>collector_state</c> rows. It filters on the collector name AND the prefix, because the prefix is generic enough for another
+    /// collector to adopt and the name alone would delete a future key of this one.
     ///
-    /// <para>No index is added for the new ranking column. The read is a per-index DISTINCT ON ordered by
-    /// <c>collection_time</c> and served by <c>idx_pg_index_bloat_time</c>; a ranking index would be a
-    /// guess, and this collector has already cost enough unmeasured constants.</para>
+    /// No index for the ranking column: the read is a per-index DISTINCT ON ordered by <c>collection_time</c>, served by
+    /// <c>idx_pg_index_bloat_time</c>.
     /// </summary>
     private const string V114Sql = @"
 ALTER TABLE collect.pg_index_bloat
@@ -5060,27 +4818,18 @@ WHERE collector_name = 'pg_index_bloat'
 AND   state_key LIKE 'rotate:%';";
 
     /// <summary>
-    /// V115 — the capacity-headroom columns on <c>collect.pg_cpu_utilization</c> (#3281).
+    /// V115: the capacity-headroom columns on <c>collect.pg_cpu_utilization</c> (#3281).
     ///
-    /// <para><b>Why <c>cpu_percent</c> alone was not enough.</b> It holds Performance Insights'
-    /// <c>os.cpuUtilization.total.avg</c>, which is percent of the capacity CURRENTLY ALLOCATED. On Aurora
-    /// Serverless v2 that allocation is re-sized continuously, so a one-vCPU instance reads exactly 100%
-    /// whenever one core stays busy for a minute — the routine trigger for scaling up. Measured at one such
-    /// minute on a production instance: 4 of 12 configured ACUs in use, 33% of the ceiling. Both consumers
-    /// banded the 100% as an incident, and the fleet it was measured on is <b>153 of 153</b> serverless, so
-    /// there was no population the old reading was correct on.</para>
+    /// <c>cpu_percent</c> holds Performance Insights' <c>os.cpuUtilization.total.avg</c>, percent of the capacity CURRENTLY ALLOCATED.
+    /// On Aurora Serverless v2 that allocation is re-sized continuously, so a one-vCPU instance reads 100% whenever one core stays busy
+    /// for a minute, the routine trigger for scaling up, and both consumers banded it as an incident.
     ///
-    /// <para>Nullable with no DEFAULT and no backfill, matching every column-adding rung here: PI holds no
-    /// history this store can reach for the minutes already recorded, and a 0 would claim measured headroom
-    /// for a window nobody measured. A NULL here bands Unknown, never Healthy — which is also what an
-    /// instance class with no ACU concept at all produces, and the reason the band refuses to guess.</para>
+    /// Nullable, no DEFAULT, no backfill: Performance Insights holds no history for earlier minutes and a 0 would claim measured
+    /// headroom nobody measured. A NULL bands Unknown, never Healthy, which is also what an instance class with no ACU concept produces.
     ///
-    /// <para>Column-for-column identical to what <see cref="PgSchemaGenerator"/> generates from
-    /// <see cref="PgCpuUtilizationCollector.PayloadColumns"/>, so V106's own text carries the same three
-    /// columns for a store created fresh — pinned by
-    /// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c>. The two texts are
-    /// not forced to agree by anything but that test, and a drift between them is a permanent invisible
-    /// split between stores created before and after this rung.</para>
+    /// Column-for-column identical to what <see cref="PgSchemaGenerator"/> generates from
+    /// <see cref="PgCpuUtilizationCollector.PayloadColumns"/>, so V106's text carries the same three columns for a fresh store.
+    /// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> is the only thing forcing the two to agree.
     /// </summary>
     private const string V115Sql = @"
 ALTER TABLE collect.pg_cpu_utilization
@@ -5089,33 +4838,25 @@ ALTER TABLE collect.pg_cpu_utilization
     ADD COLUMN IF NOT EXISTS max_configured_acu double precision;";
 
     /// <summary>
-    /// V116 — the custom-alerting core (#3285): two NEW config-plane tables, added additively exactly like
-    /// V31's <c>custom_views</c> and V32's fleet tags.
+    /// V116: the custom-alerting core (#3285): two NEW config-plane tables, added as V31's <c>custom_views</c> and V32's fleet tags were.
     ///
-    /// <para><c>custom_alert_rules</c> is the user-authored rule: a jsonb <c>definition</c> (a Scalar compose
-    /// metric spec + predicate + hysteresis + scope, validated by the compose <c>TryParsePanel</c> authority
-    /// plus a thin rule validator), an <c>enabled</c> flag the evaluator filters on, and the same
-    /// optimistic-concurrency <c>version</c> + audit columns as <c>custom_views</c>. Qualified <c>config.</c>
-    /// because the migrate session's <c>search_path</c> puts <c>collect</c> first (mirrors V31); no secret
-    /// columns, so no <c>ViewerRestrictedConfigTables</c> carve.</para>
+    /// <c>custom_alert_rules</c> is the user-authored rule: a jsonb <c>definition</c> (a Scalar compose metric spec, predicate,
+    /// hysteresis and scope, validated by the compose <c>TryParsePanel</c> authority plus a thin rule validator), an <c>enabled</c>
+    /// flag the evaluator filters on, and <c>custom_views</c>' optimistic-concurrency <c>version</c> and audit columns. Qualified
+    /// <c>config.</c> because the migrate session's <c>search_path</c> puts <c>collect</c> first (as V31). No secret columns, so no
+    /// <c>ViewerRestrictedConfigTables</c> carve.
     ///
-    /// <para><b>NO <c>config_bump_version</c> trigger</b>, deliberately and for the same reason as
-    /// <c>custom_views</c>: the config-version reload beacon re-reads only the fixed <c>DarlingConfig</c> view
-    /// and would NOT load this table anyway, and a bump would force a needless fleet-wide
-    /// <c>ReloadFromStoreAsync</c> on every threshold tweak. The <c>CustomAlertEvaluator</c> reads enabled
-    /// rules directly on its own sweep.</para>
+    /// <b>No <c>config_bump_version</c> trigger</b>, as <c>custom_views</c>: the reload beacon re-reads only the fixed
+    /// <c>DarlingConfig</c> view and would not load this table, and a bump would force a needless fleet-wide
+    /// <c>ReloadFromStoreAsync</c> on every threshold tweak. <c>CustomAlertEvaluator</c> reads enabled rules directly on its own sweep.
     ///
-    /// <para><c>custom_alert_state</c> is the per-<c>(rule_id, server_id)</c> evaluation state the shared
-    /// <c>AlertPersistenceGate</c> needs and that no existing state shape offers: a resettable
-    /// <c>consecutive_breaches</c>/<c>consecutive_clears</c> pair (the edge-trigger watermark is a single int
-    /// with no resettable counter; <c>incident_occurrences</c> is a replace-the-set accumulator).
-    /// <c>rule_version</c> is stamped so a threshold edit (which bumps the rule's version) resets the streak
-    /// rather than firing a stale count against a new bar; <c>firing</c>/<c>fired_severity</c> track the open
-    /// incident so a resolve can be emitted and a Warning→Critical transition detected; <c>next_due_at</c>
-    /// carries per-rule cadence. The FK to <c>custom_alert_rules</c> with <c>ON DELETE CASCADE</c> is the
-    /// teardown: deleting a rule drops its state rows (the evaluator force-resolves any open incident first).
-    /// Written by the evaluator on the owner pool; no viewer/mcp grant until the editor surfaces firing
-    /// status.</para>
+    /// <c>custom_alert_state</c> is the per-<c>(rule_id, server_id)</c> state the shared <c>AlertPersistenceGate</c> needs: a
+    /// resettable <c>consecutive_breaches</c> and <c>consecutive_clears</c> pair (the edge-trigger watermark is one int with no reset,
+    /// and <c>incident_occurrences</c> is a replace-the-set accumulator). <c>rule_version</c> resets the streak when a threshold edit
+    /// bumps the rule's version. <c>firing</c> and <c>fired_severity</c> track the open incident so a resolve can be emitted and a
+    /// Warning to Critical transition detected. <c>next_due_at</c> carries per-rule cadence. The FK to <c>custom_alert_rules</c> with
+    /// <c>ON DELETE CASCADE</c> is the teardown (the evaluator force-resolves an open incident first). The evaluator writes it on the
+    /// owner pool, with no viewer or mcp grant.
     /// </summary>
     private const string V116Sql = @"
 CREATE TABLE IF NOT EXISTS config.custom_alert_rules (
@@ -5145,30 +4886,20 @@ CREATE TABLE IF NOT EXISTS config.custom_alert_state (
 );";
 
     /// <summary>
-    /// V117 — <c>config.config_mute_rules</c> joins the <c>config_version</c> reload beacon (#3315).
+    /// V117: <c>config.config_mute_rules</c> joins the <c>config_version</c> reload beacon (#3315).
     ///
-    /// <para>The mute rules the alert engine honors live in the service's in-memory
-    /// <c>MuteRuleService</c> cache, and the only thing that re-<c>LoadAsync()</c>es that cache is a
-    /// <c>config_version</c> change. So a mute rule that lands in the table without bumping the beacon is
-    /// persisted and inert: the store agrees the rule exists, <c>get_mute_rules</c> lists it, and the
-    /// evaluator keeps delivering matching alerts until something unrelated happens to bump the beacon or
-    /// the service restarts. There is no upper bound on that window and nothing reports it — an operator
-    /// mutes a firing alert, is told it is muted, and the pages continue.</para>
+    /// The alert engine's mute rules live in the in-memory <c>MuteRuleService</c> cache, which only a <c>config_version</c> change
+    /// reloads. A rule that lands without bumping the beacon is persisted and inert: <c>get_mute_rules</c> lists it and the evaluator
+    /// keeps delivering matching alerts until something unrelated bumps the beacon or the service restarts, with nothing reporting it.
     ///
-    /// <para><b>A trigger rather than a bump at each write site</b>, which is what makes this cover the
-    /// writers nobody enumerated: the MCP tools (<c>create_mute_rule</c> / <c>delete_mute_rule</c>, which
-    /// construct their own <c>PgMuteRuleStore</c> and never touch the live service), the Viewer's Manage
-    /// Mute Rules surface, the tray Snooze, <c>PgMuteRuleStore.DeleteExpiredAsync</c>, and hand-written SQL
-    /// all reach the same table. <c>AFTER INSERT OR UPDATE OR DELETE</c> because DELETE is the direction
-    /// that costs most — an operator un-mutes, believes alerting is restored, and a stale cache keeps
-    /// suppressing.</para>
+    /// A trigger rather than a bump at each write site, so it covers the writers nobody enumerated: the MCP tools
+    /// (<c>create_mute_rule</c> and <c>delete_mute_rule</c> build their own <c>PgMuteRuleStore</c> and never touch the live service),
+    /// the Viewer, the tray Snooze, <c>PgMuteRuleStore.DeleteExpiredAsync</c> and hand-written SQL. <c>AFTER INSERT OR UPDATE OR
+    /// DELETE</c> because a DELETE is the costly direction: an operator un-mutes and a stale cache keeps suppressing.
     ///
-    /// <para>Statement-level, sharing V17's <c>config.config_bump_version()</c> function verbatim, so this
-    /// is the fifth instance of an established shape rather than a new mechanism: same SECURITY INVOKER
-    /// beacon UPDATE, and the <c>mcp</c> role's existing column-level
-    /// <c>UPDATE (config_version, updated_at) ON config.config_service</c> grant (provisioned for the
-    /// <c>config_alert_settings</c> trigger) is exactly what this one needs, so no grant moves.
-    /// <c>DROP TRIGGER IF EXISTS</c> first, matching V17's idiom, so a replay is a harmless no-op.</para>
+    /// Statement-level, sharing V17's <c>config.config_bump_version()</c> verbatim: same SECURITY INVOKER beacon UPDATE, and the
+    /// <c>mcp</c> role's existing column-level <c>UPDATE (config_version, updated_at) ON config.config_service</c> grant is what it
+    /// needs, so no grant moves. <c>DROP TRIGGER IF EXISTS</c> first, as V17, so a replay is a no-op.
     /// </summary>
     private const string V117Sql = @"
 DROP TRIGGER IF EXISTS trg_bump_mute_rules ON config.config_mute_rules;
@@ -5177,33 +4908,23 @@ CREATE TRIGGER trg_bump_mute_rules
     FOR EACH STATEMENT EXECUTE FUNCTION config.config_bump_version();";
 
     /// <summary>
-    /// V118 — the BUILT-IN alert catalog's persistence-gate state (#3282). One additive config-plane table,
-    /// the twin of V116's <c>custom_alert_state</c> for alerts nobody authored.
+    /// V118: the BUILT-IN alert catalog's persistence-gate state (#3282), a config-plane table that is the twin of V116's
+    /// <c>custom_alert_state</c> for alerts nobody authored.
     ///
-    /// <para><b>Why a separate table rather than the custom one.</b> <c>custom_alert_state</c> is keyed
-    /// <c>(rule_id, server_id)</c> with a foreign key to <c>custom_alert_rules</c> and
-    /// <c>ON DELETE CASCADE</c>; a built-in alert has no rule row to reference, so it has no key there and
-    /// nothing to cascade from. The built-in subject is <c>(server_id, metric_name)</c> — the key the
-    /// engine's other state already uses.</para>
+    /// A separate table because <c>custom_alert_state</c> has a foreign key to <c>custom_alert_rules</c> and a built-in alert has no
+    /// rule row. The built-in subject is <c>(server_id, metric_name)</c>, the key the engine's other state uses. Not columns on
+    /// <c>config_edge_trigger_watermarks</c>, which has that key: its column is one monotonic integer, and Lite's twin of the row is
+    /// written with <c>INSERT OR REPLACE</c> over a PARTIAL column list, which resets every unlisted column, so a streak there would
+    /// zero itself on every fired blocking or deadlock alert (the finding V61's <c>incident_occurrences</c> was split out for).
     ///
-    /// <para><b>And why not columns on <c>config_edge_trigger_watermarks</c></b>, which carries exactly that
-    /// key. Two reasons, each sufficient. That column is one monotonic integer documented as "the highest
-    /// already-alerted rolling-window count", and a resettable pair of counters is not that shape. And Lite's
-    /// twin of the row is written with <c>INSERT OR REPLACE</c> over a PARTIAL column list, which resets
-    /// every unlisted column to its default — a streak living there would zero itself on every fired
-    /// blocking or deadlock alert, i.e. while it was being counted. Same finding V61's
-    /// <c>incident_occurrences</c> was split out for.</para>
+    /// <c>last_observed_sample_at</c> is the gate's observation identity. The gate counts consecutive breaching SAMPLES and the alert
+    /// sweep runs twice as fast as a CPU sample arrives, so without it a re-read of one sample would count as a second and "three
+    /// consecutive breaches" would be met inside ninety seconds, shorter than every excursion #3282 measured.
     ///
-    /// <para><c>last_observed_sample_at</c> is the gate's observation identity, not display data. The gate
-    /// counts consecutive breaching SAMPLES and the alert sweep is twice as fast as a CPU sample arrives, so
-    /// without it a re-read of one sample would count as a second observation and "three consecutive
-    /// breaches" would be satisfied inside ninety seconds — shorter than every excursion #3282 measured.</para>
-    ///
-    /// <para>No <c>config_bump_version</c> trigger, like V116: this is evaluator state written every new
-    /// sample, and a reload beacon on it would force a fleet-wide <c>ReloadFromStoreAsync</c> once a minute
-    /// per server. No per-table GRANT either — provisioning re-runs
-    /// <c>GRANT … ON ALL TABLES IN SCHEMA config</c> after migration — and no viewer/mcp read yet: the
-    /// service's alert pass is the only consumer.</para>
+    /// No <c>config_bump_version</c> trigger, as V116: this is evaluator state written every new sample, and a beacon on it would
+    /// force a fleet-wide <c>ReloadFromStoreAsync</c> once a minute per server. No per-table GRANT (provisioning re-runs
+    /// <c>GRANT ... ON ALL TABLES IN SCHEMA config</c> after migration) and no viewer or mcp read: the service's alert pass is the only
+    /// consumer.
     /// </summary>
     private const string V118Sql = @"
 CREATE TABLE IF NOT EXISTS config.alert_persistence_state (
@@ -5218,30 +4939,21 @@ CREATE TABLE IF NOT EXISTS config.alert_persistence_state (
 );";
 
     /// <summary>
-    /// V119 — the Retention Held tiers on the singleton <c>config_alert_settings</c> row (#3297), which were
-    /// compile-time constants, making the one alert an operator most needs to tune the one alert that could
-    /// not be. Field-reported on #3296: an hourly CRITICAL arrived, and Settings held nothing matching
-    /// "Retention Held" or "Monitor Store".
+    /// V119: the Retention Held tiers on the singleton <c>config_alert_settings</c> row (#3297), settable so the alert an operator most
+    /// needs to tune can be tuned (#3296).
     ///
-    /// <para>Store-backed like its #2136 sibling <c>store_job_cadence_warn_percent</c> (V57), which is the
-    /// pattern the constants' own comment named as the destination. <c>double precision</c> because the
-    /// value is a ratio with a meaningful fractional part —
-    /// <c>analysis_notify_severity</c> is the same type on this table, so this is the established shape
-    /// rather than a new one. The column defaults ARE the constants they replace, taken from
-    /// <see cref="TimescaleSupport.RetentionHoldWarnRatioDefault"/> and its critical sibling rather than
-    /// restated here, so a store that upgrades and is never touched keeps firing exactly where it did.</para>
+    /// Store-backed like <c>store_job_cadence_warn_percent</c> (V57). <c>double precision</c> because the value is a ratio, as
+    /// <c>analysis_notify_severity</c> on this table. The column defaults are the figures of
+    /// <see cref="TimescaleSupport.RetentionHoldWarnRatioDefault"/> and its critical sibling, so an untouched upgraded store fires where
+    /// it did.
     ///
-    /// <para><b>No ACL or provisioning change</b>: <c>config_alert_settings</c> carries table-level grants
-    /// with no column carve (the V33/V35/V55/V57 rungs all say so), and the V17 statement-level
-    /// <c>trg_bump_alert_settings</c> already bumps <c>config_service.config_version</c> on any write here,
-    /// so the running service picks a change up on its next sweep with no restart and no new trigger.</para>
+    /// No ACL change (<c>config_alert_settings</c> has table-level grants with no column carve) and no new trigger: V17's
+    /// <c>trg_bump_alert_settings</c> bumps <c>config_version</c> on any write, so a running service picks up a change on its next
+    /// sweep.
     ///
-    /// <para><b>No CHECK ordering the two tiers</b>, deliberately. A pair where critical sits below warn is
-    /// not a broken state needing a constraint or a read-time rewrite: firing is gated on warn and severity
-    /// on critical, so every fire is simply Critical and the Warning tier is empty — which is exactly what
-    /// an operator who put critical below warn asked for. A <c>GREATEST</c> on read would instead accept the
-    /// value and then use a different one, which is the "setting did not stick" failure the MCP
-    /// bound-equals-clamp parity exists to prevent.</para>
+    /// <b>No CHECK ordering the two tiers.</b> Critical below warn is not a broken state: firing gates on warn and severity on
+    /// critical, so every fire is Critical, which is what that operator asked for. A <c>GREATEST</c> on read would accept the value and
+    /// use a different one, the "setting did not stick" failure the MCP bound-equals-clamp parity exists to prevent.
     /// </summary>
     private const string V119Sql = @"
 ALTER TABLE config.config_alert_settings
@@ -5250,18 +4962,11 @@ ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS retention_hold_critical_ratio double precision NOT NULL DEFAULT 4.0;";
 
     /// <summary>
-    /// V120 — the deadlock health band's two tiers, in deadlocks per HOUR (#3368).
-    ///
-    /// <para>The band was <c>count &gt; 0 ? Critical : Healthy</c>, so a single resolved deadlock made a
-    /// server Critical and the band's most common cause was the one condition that had already resolved
-    /// itself. Banding on a rate instead needs numbers whose right value differs per workload, which is
-    /// #3297's argument for the control plane rather than a compile-time constant.</para>
-    ///
-    /// <para>Column defaults name the same figures
-    /// <c>ServerHealthThresholds.DeadlockWarnPerHourDefault</c> /
-    /// <c>DeadlockCriticalPerHourDefault</c> carry, where the measured distribution they come from is
-    /// documented; they are literals HERE because SQL text cannot reference a C# constant, and
-    /// <c>DeadlockRateBandRungTests</c> pins the two against each other so the pair cannot drift.</para>
+    /// V120: the deadlock health band's two tiers, in deadlocks per HOUR (#3368). Banding on a rate instead of <c>count &gt; 0</c>
+    /// stops a single resolved deadlock making a server Critical, and the right numbers differ per workload, which is #3297's argument
+    /// for the control plane. The column defaults are literals because SQL text cannot reference a C# constant. They are the figures of
+    /// <c>ServerHealthThresholds.DeadlockWarnPerHourDefault</c> and <c>DeadlockCriticalPerHourDefault</c>, and
+    /// <c>DeadlockRateBandRungTests</c> pins the pair against drift.
     /// </summary>
     private const string V120Sql = @"
 ALTER TABLE config.config_alert_settings
@@ -5270,31 +4975,23 @@ ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS deadlock_critical_per_hour double precision NOT NULL DEFAULT 20.0;";
 
     /// <summary>
-    /// V121 — the measured size of each row's cached-plan XML, and the backlog of the plans the size cap
-    /// declined to capture (#3392).
+    /// V121: the measured size of each row's cached-plan XML, and the backlog of plans the size cap declined to capture (#3392).
     ///
-    /// <para><b>The columns.</b> <c>query_plan_xml_bytes</c> on <c>query_stats</c> and
-    /// <c>procedure_stats</c> is the <c>DATALENGTH</c> the collectors' cap already evaluates, now also
-    /// selected. It is never gated by the cap, so a row over it carries a size and a NULL plan — the only
-    /// pairing that distinguishes "omitted for size" from "the handle aged out", which is what
-    /// <c>collect.oversized_plan_backlog</c> is keyed on. Nullable with no DEFAULT and no backfill, matching
-    /// every column-adding rung here: no measurement exists for rows already collected, and a 0 would claim
-    /// a plan of zero bytes. TimescaleDB accepts a nullable ADD COLUMN on a compressed hypertable.</para>
+    /// <c>query_plan_xml_bytes</c> on <c>query_stats</c> and <c>procedure_stats</c> is the <c>DATALENGTH</c> the collectors' cap
+    /// evaluates, never gated by the cap, so a row over it carries a size and a NULL plan, the only pairing that tells "omitted for
+    /// size" from "the handle aged out" (what <c>collect.oversized_plan_backlog</c> is keyed on). Nullable, no DEFAULT, no backfill: a
+    /// 0 would claim a plan of zero bytes. TimescaleDB accepts a nullable ADD COLUMN on a compressed hypertable.
     ///
-    /// <para><b>The table's DDL comes from <see cref="OversizedPlanBacklog.CreateTableSql"/></b>, appended
-    /// to this constant rather than transcribed here — the V38 idiom. The statements that address the table
-    /// live beside that DDL, so the shape a store gets and the shape the code writes cannot drift.</para>
+    /// The table's DDL comes from <see cref="OversizedPlanBacklog.CreateTableSql"/>, appended to this constant (the V38 idiom), so
+    /// the shape a store gets and the shape the code writes cannot drift.
     ///
-    /// <para><b><c>v_query_stats</c> is NOT a passthrough on a V38+ store</b> — it is the #1767
-    /// payload-RESOLVING view (<see cref="PgSchemaGenerator.GenerateQueryStatsResolvingView"/>), so it must
-    /// be rebuilt from the generator rather than re-expanded as <c>SELECT *</c>, which would silently return
-    /// NULL query_text and NULL plan XML for every digest-era row. And because the generator emits payload
-    /// columns BEFORE the trailing digest columns, the new column lands mid-list — an alteration
-    /// <c>CREATE OR REPLACE VIEW</c> refuses (append-at-end only) — hence DROP + recreate, exactly as V51
-    /// did for <c>host_object_name</c>. Plain DROP, no CASCADE: nothing persistent depends on the view;
-    /// readers reference it per-query. <c>V54Sql</c> is concatenated ahead of the regenerated view because
-    /// that view references the plan dim's compressed-content column, which a store upgrading from below V54
-    /// does not have yet (<c>MigrationLadderPins</c> pins the ordering).</para>
+    /// <b><c>v_query_stats</c> is NOT a passthrough on a V38+ store.</b> It is the #1767 payload-RESOLVING view
+    /// (<see cref="PgSchemaGenerator.GenerateQueryStatsResolvingView"/>), so it is rebuilt from the generator, because
+    /// <c>SELECT *</c> would return NULL query_text and plan XML for every digest-era row. The generator emits payload columns BEFORE
+    /// the trailing digest columns, so the new column lands mid-list, which <c>CREATE OR REPLACE VIEW</c> refuses (append-at-end only),
+    /// hence DROP + recreate as V51 did for <c>host_object_name</c>. Plain DROP, no CASCADE: nothing persistent depends on the view.
+    /// <c>V54Sql</c> is concatenated ahead of the regenerated view because that view references the plan dim's compressed-content
+    /// column, which a store upgrading from below V54 lacks (<c>MigrationLadderPins</c> pins the ordering).
     /// </summary>
     private const string V121Sql = @"
 ALTER TABLE query_stats
@@ -7559,19 +7256,10 @@ CREATE INDEX IF NOT EXISTS idx_pg_wraparound_stats_time
     ON collect.pg_wraparound_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V66 — <c>pg_xmin_horizon</c>: what is holding back the xmin horizon, attributed by cause.
-    /// <para>Four unrelated causes produce an identical picture — dead tuples accumulate, autovacuum
-    /// runs and reports success, nothing shrinks — and the fix differs completely for each: kill a
-    /// session, drop a replication slot, disable standby feedback, or resolve an orphaned prepared
-    /// transaction. That is why this table stores one row per SOURCE with the oldest holder for that
-    /// source, plus an <c>is_winner</c> flag, rather than a single horizon age. Attribution is the whole
-    /// value; an aggregate would leave a reader exactly where they started.</para>
-    /// <para><c>is_winner</c> is stamped at collection rather than derived on read, so a stored row names
-    /// the winner as of the moment it was measured — deriving it later would depend on which rows a
-    /// query happened to select, and a filtered read could crown a holder that never held the horizon.</para>
-    /// <para>Zero rows is the HEALTHY state and must never be read as a collection failure. Note also
-    /// that <c>standby_feedback</c> is expected to be absent on Aurora, whose replicas read the same
-    /// storage volume instead of streaming WAL.</para>
+    /// V66 — <c>pg_xmin_horizon</c>: one row per xmin-horizon holder source (session, slot, standby feedback,
+    /// prepared transaction) with the oldest holder, plus <c>is_winner</c>.
+    /// <para><c>is_winner</c> is stamped at collection, so a filtered read cannot crown a holder that never held the horizon.</para>
+    /// <para>Zero rows is the healthy state. <c>standby_feedback</c> is absent on Aurora, whose replicas share storage.</para>
     /// </summary>
     private const string V66Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_xmin_horizon (
@@ -7590,19 +7278,11 @@ CREATE INDEX IF NOT EXISTS idx_pg_xmin_horizon_time
     ON collect.pg_xmin_horizon(server_id, collection_time);";
 
     /// <summary>
-    /// V67 — <c>collect.pg_replication_slot_stats</c>: slot state, including the two independent ways an abandoned
-    /// slot can take a server down.
-    /// <para><c>retained_wal_bytes</c> is the disk-exhaustion measure and is COMPUTED rather than read,
-    /// because the column that would answer it directly — <c>safe_wal_size</c> — is NULL whenever
-    /// <c>max_slot_wal_keep_size</c> is <c>-1</c>, which is the default. Reading only that column would
-    /// mean reporting nothing on a stock server, exactly where retention is unbounded. <c>-1</c> is
-    /// stored as the not-applicable sentinel so a consumer cannot mistake "no limit configured" for "no
-    /// data collected".</para>
-    /// <para><c>inactive_since</c> and <c>invalidation_reason</c> are PostgreSQL 17+ and
-    /// <c>conflicting</c> is 16+; on older majors the collector substitutes NULL/false so the table shape
-    /// stays constant across a mixed-version fleet and a chart does not change shape at an upgrade.
-    /// <c>inactive_since</c> is the column that distinguishes a consumer between polls from a slot
-    /// orphaned three weeks ago.</para>
+    /// V67 — <c>collect.pg_replication_slot_stats</c>: slot state, including both ways an abandoned slot takes a server down.
+    /// <para><c>retained_wal_bytes</c> is computed because <c>safe_wal_size</c> is NULL when
+    /// <c>max_slot_wal_keep_size</c> is <c>-1</c> (the default). <c>-1</c> is stored as the not-applicable sentinel.</para>
+    /// <para><c>inactive_since</c> and <c>invalidation_reason</c> are PostgreSQL 17+ and <c>conflicting</c> is 16+.
+    /// Older majors get NULL/false so the table shape stays constant across a mixed fleet.</para>
     /// </summary>
     private const string V67Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_replication_slot_stats (
@@ -7632,22 +7312,12 @@ CREATE INDEX IF NOT EXISTS idx_pg_replication_slot_stats_time
     ON collect.pg_replication_slot_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V68 — <c>collect.pg_autovacuum_stats</c>, per-table autovacuum state, and the first PostgreSQL
-    /// collector on the per-database fan-out path.
-    /// <para>The threshold columns are what make the table worth having. Dead-tuple counts alone are not
-    /// actionable — autovacuum fires at <c>autovacuum_vacuum_threshold + scale_factor * reltuples</c>, so
-    /// the same count is routine on a large table and urgent on a small one. The collector computes each
-    /// table's OWN threshold, honouring per-table <c>reloptions</c> overrides rather than only the GUCs,
-    /// because those overrides are common on exactly the big hot tables where the global default is
-    /// wrong.</para>
-    /// <para><c>inserts_since_vacuum</c> / <c>insert_vacuum_threshold</c> are PostgreSQL 13+ and carry
-    /// <c>-1</c> on older majors so the table shape stays constant across a mixed-version fleet. They
-    /// cover the append-only case, which has no dead tuples at all and is therefore invisible to the
-    /// dead-tuple rule — and an append-only table that is never vacuumed is never frozen either.</para>
-    /// <para><c>database_name</c> comes from the per-database loop's connection rather than the result
-    /// set: <c>pg_stat_user_tables</c> shows only the connected database, so the connection IS the
-    /// authoritative answer. Additive and view-less exactly like V63–V67 — a fresh store gets the table
-    /// from V1's generated schema, and this rung is what an already-existing store gets.</para>
+    /// V68 — <c>collect.pg_autovacuum_stats</c>, per-table autovacuum state.
+    /// <para>The collector computes each table's own threshold (<c>autovacuum_vacuum_threshold + scale_factor * reltuples</c>),
+    /// honouring per-table <c>reloptions</c>, because a raw dead-tuple count is not actionable on its own.</para>
+    /// <para><c>inserts_since_vacuum</c> / <c>insert_vacuum_threshold</c> are PostgreSQL 13+ and carry <c>-1</c> on older majors.
+    /// They cover append-only tables, which have no dead tuples.</para>
+    /// <para><c>database_name</c> comes from the per-database loop's connection, since <c>pg_stat_user_tables</c> shows only that database.</para>
     /// </summary>
     private const string V68Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_autovacuum_stats (
@@ -7684,17 +7354,9 @@ CREATE INDEX IF NOT EXISTS idx_pg_autovacuum_stats_time
     ON collect.pg_autovacuum_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V69 — <c>collect.pg_io_stats</c>, I/O attributed to a (backend_type, object, context) triple rather
-    /// than to a file, from <c>pg_stat_io</c> (PostgreSQL 16+).
-    /// <para>Every counter column is NULLABLE and that is load-bearing, not incidental. PostgreSQL uses
-    /// NULL for "this counter does not apply to this combination" — the checkpointer performs no reads,
-    /// <c>bulkread</c> never extends, the <c>normal</c> context has no ring buffer to reuse — and on Aurora
-    /// the entire write side is NULL because backends there do not write data files. A NOT NULL column with
-    /// a 0 default would claim measurements that were never taken, and a consumer averaging write latency
-    /// would divide by them.</para>
-    /// <para>Cumulative counters stored raw, with the windowed change computed at read time. Additive and
-    /// view-less exactly like V63-V68: a fresh store gets the table from V1's generated schema, and this
-    /// rung is what an already-existing store gets.</para>
+    /// V69 — <c>collect.pg_io_stats</c>, I/O per (backend_type, object, context) from <c>pg_stat_io</c> (PostgreSQL 16+).
+    /// <para>Counter columns are NULLABLE on purpose. PostgreSQL uses NULL for "does not apply" (and Aurora has no write side),
+    /// so a 0 default would claim measurements that were never taken. Counters are stored raw and windowed at read time.</para>
     /// </summary>
     private const string V69Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_io_stats (
@@ -7729,19 +7391,10 @@ CREATE INDEX IF NOT EXISTS idx_pg_io_stats_time
     ON collect.pg_io_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V70 — <c>config.config_monitored_servers.engine</c> and <c>.port</c>, the two columns without which a
-    /// PostgreSQL target cannot survive its own registration.
-    /// <para>The registry is store-authoritative after the first seed: darling.json seeds it once, and from
-    /// then on the worker's server list comes from this table. Every other <c>MonitoredServer</c> field had a
-    /// column here; these two did not, so a PostgreSQL entry round-tripped through the store as
-    /// <c>"sqlserver"</c> on the driver's default port (both property defaults) and the service then opened a
-    /// <c>SqlConnection</c> to it. That happens on the FIRST start, not a later one, because the seed is
-    /// immediately followed by the load that replaces the file's list with the store's.</para>
-    /// <para>Both defaults are what make this safe on an existing store. Every row already there is a SQL
-    /// Server target, and <c>port</c> is consumed only by the PostgreSQL connection builder (the SQL Server
-    /// path carries a port in the host string), so <c>0</c> means "the driver's default" exactly as the
-    /// property does. The SQL-Server-only writers — the Viewer's Add / Manage Servers dialogs — keep
-    /// inserting without naming either column and keep meaning the same thing.</para>
+    /// V70 — <c>config.config_monitored_servers.engine</c> and <c>.port</c>. Without them a PostgreSQL target
+    /// round-trips through the store as <c>"sqlserver"</c> on the default port and the service opens a <c>SqlConnection</c> to it.
+    /// <para>The defaults are safe on an existing store: every existing row is a SQL Server target, and <c>port</c> is read only
+    /// by the PostgreSQL connection builder, where <c>0</c> means the driver default.</para>
     /// </summary>
     private const string V70Sql = @"
 ALTER TABLE config.config_monitored_servers
@@ -7751,21 +7404,10 @@ ALTER TABLE config.config_monitored_servers
     ADD COLUMN IF NOT EXISTS port integer NOT NULL DEFAULT 0;";
 
     /// <summary>
-    /// V71 — <c>collect.pg_blocking_edges</c>: who is blocked, by whom, and what state each side was in.
-    /// <para>An EDGE LIST, which is why the table is named for edges rather than for chains. One row per
-    /// (blocked, blocking) pair, so a chain of four is four rows and a blocker with thirty victims is thirty.
-    /// Storing a rendered tree instead would bake in one traversal and make root-blocker, depth, and fan-out
-    /// queries string work; from edges they are ordinary SQL.</para>
-    /// <para>Both sides carry their own state because the remedy depends on it: a chain rooted in
-    /// <c>idle in transaction</c> is an application defect, one rooted in a long-running query is a tuning
-    /// problem, and the pid alone does not distinguish them. That doubling of columns is the point of the
-    /// table.</para>
-    /// <para><b>Reader beware — sparse by design.</b> This table is empty on a healthy instance, and unlike
-    /// SQL Server's <c>blocked_process_report</c> there is no engine-side recorder behind it: PostgreSQL
-    /// materialises nothing unless something asks, so a gap means "not sampled", not "not blocked". A count
-    /// over this table measures how often blocking was CAUGHT.</para>
-    /// <para>Additive and view-less exactly like V63-V69: a fresh store gets the table from V1's generated
-    /// schema, and this rung is what an already-existing store gets.</para>
+    /// V71 — <c>collect.pg_blocking_edges</c>: one row per (blocked, blocking) pair with each side's state.
+    /// <para>Edges, not a rendered tree, so root blocker, depth and fan-out are ordinary SQL. Both sides carry state because
+    /// the remedy differs (<c>idle in transaction</c> is an application defect, a long query is tuning).</para>
+    /// <para>Sparse by design: PostgreSQL records nothing unless sampled, so a gap means "not sampled", not "not blocked".</para>
     /// </summary>
     private const string V71Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_blocking_edges (
@@ -7809,38 +7451,14 @@ CREATE INDEX IF NOT EXISTS idx_pg_blocking_edges_time
     ON collect.pg_blocking_edges(server_id, collection_time);";
 
     /// <summary>
-    /// V73 — <c>collect.pg_statement_text</c>: one row per <c>(server_id, queryid)</c> holding the statement text
-    /// for a PostgreSQL target, so <c>get_pg_top_queries</c> can return something a human can read (#2219).
-    ///
-    /// <para><b>The gap this closes.</b> <c>pg_statement_stats</c> identifies queries by <c>queryid</c> and stores
-    /// no text, because <c>aurora_stat_statements</c>'s <c>showtext</c> costs real money per collection and
-    /// normalized text is highly repetitive. But <c>queryid</c> is NOT stable across a major version upgrade, so
-    /// after one the stored history joins to nothing readable — a list of integers that used to be your slowest
-    /// queries. Keying text on <c>(server_id, queryid)</c> is what preserves the OLD ids' text when the live view
-    /// re-keys, which is the whole point: no live fetch can recover it afterwards.</para>
-    ///
-    /// <para><b>Inline text, not a <c>query_text_dim</c> digest, and that is a deliberate reversal of what V64's
-    /// comment promised.</b> The dimension route is blocked and would stay expensive to unblock: V38 is GENERATED
-    /// from <c>PayloadDimensions.All</c>, so registering <c>pg_statement_stats</c> makes V38 emit an
-    /// <c>ALTER TABLE</c> against a table it has not created yet on every upgraded store, and it would also break
-    /// V64's own ladder diff, which asserts each rung equals the generated schema. More importantly the dimension
-    /// needs the liveness interlock <see cref="QueryStorePlanMap"/> documents at length — the GC sweeps on
-    /// <c>last_seen</c> rather than counting references, so a dim row can be collected while live facts still
-    /// point at it, and the failure mode is SILENTLY missing text. Inline cannot dangle. It costs cross-server
-    /// dedup — one row per server per queryid rather than one per distinct text — which on a 52-server fleet of
-    /// <c>pg_stat_statements.max = 5000</c> is a few hundred MB against a store whose Query Store plan XML alone
-    /// measured 43 GB. Paying that to make a silent-loss mode impossible is the trade.</para>
-    ///
-    /// <para>Not a hypertable and not a collector table: one row per statement per server, near-static once a
-    /// workload is warm, so it is dimension-shaped and pruned on <c>last_seen</c> rather than by
-    /// <c>drop_chunks</c>. That also keeps it out of the generated-schema ladder diff, exactly as V72's
-    /// <c>query_store_plan_map</c> is — the established shape for content keyed to facts rather than collected
-    /// as facts.</para>
-    ///
-    /// <para><c>first_seen</c> is kept alongside <c>last_seen</c> because they answer different questions: when a
-    /// statement shape first appeared on this server (which survives the upgrade re-key and is the only record of
-    /// it) versus whether the text is still live enough to keep. NUMBERED <c>max(dev) + 1</c> without a gap, for
-    /// the reason V72's comment gives — a gap is skipped silently on every upgraded store.</para>
+    /// V73 — <c>collect.pg_statement_text</c>: statement text per <c>(server_id, queryid)</c> for <c>get_pg_top_queries</c> (#2219).
+    /// <para><c>queryid</c> is not stable across a major upgrade, so keying text on it preserves the old ids' text.
+    /// No live fetch can recover it later.</para>
+    /// <para>Inline text rather than a <c>query_text_dim</c> digest: V38 is generated from <c>PayloadDimensions.All</c>,
+    /// and the dimension needs the liveness interlock in <see cref="QueryStorePlanMap"/> (the GC sweeps on <c>last_seen</c>,
+    /// so a dim row can vanish under live facts). Inline cannot dangle.</para>
+    /// <para>Not a hypertable: pruned on <c>last_seen</c>, outside the generated-schema ladder diff like V72's <c>query_store_plan_map</c>.
+    /// Numbered <c>max(dev) + 1</c> without a gap (see V72): a gap is skipped silently on upgraded stores.</para>
     /// </summary>
     private const string V73Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_statement_text (
@@ -7855,30 +7473,12 @@ CREATE INDEX IF NOT EXISTS idx_pg_statement_text_last_seen
     ON collect.pg_statement_text(last_seen);";
 
     /// <summary>
-    /// V82 — the target-engine discriminator on the <c>collect.servers</c> registry (#2530). The registry
-    /// recorded <c>sql_engine_edition</c> and <c>sql_major_version</c> and nothing that says a target is
-    /// PostgreSQL, so a PostgreSQL server landed with edition <c>0</c> — byte-identical to a SQL Server that
-    /// has never completed a connect. That is not a fact that can be inferred, and everything the
-    /// PostgreSQL-parity work needs sits on top of being able to state it: the fleet card, both UIs' tab
-    /// choice, and the engine-KIND half of the #2511 capability answer.
-    ///
-    /// <para><b>A token, not a boolean.</b> <c>is_postgres</c> loses the Aurora distinction, which the
-    /// collectors already gate on (<c>aurora_stat_system_waits()</c> and the rest of the proprietary surface
-    /// core PostgreSQL has in no version), and a boolean cannot grow a third value without a second column
-    /// that means something only in combination with the first. The vocabulary lives in C#
-    /// (<c>MonitoredEngineKind</c>) rather than in a CHECK constraint on purpose: a constraint would make
-    /// every new token its own migration rung, and a store written by a NEWER service would then fail to
-    /// insert rather than merely being described conservatively by an older reader.</para>
-    ///
-    /// <para><b>Nullable, no DEFAULT, no backfill</b> — like V80 and V81, and here the reason is semantic as
-    /// well as operational. Defaulting to <c>'sqlserver'</c> would have every PostgreSQL target assert it is
-    /// SQL Server for the window between the migration and its next connect, which is precisely the wrong
-    /// claim to make by default; NULL says "no connect has stamped this yet", and the readers treat it as no
-    /// claim. The registry upsert runs on every successful connect, so the column populates itself within one
-    /// collection cycle for every live server without a backfill statement.</para>
-    ///
-    /// <para>No view refresh: <c>collect.servers</c> is a registry, not a hypertable, and has no
-    /// <c>v_</c> passthrough for a <c>SELECT *</c> column list to be frozen in.</para>
+    /// V82 — the target-engine discriminator on <c>collect.servers</c> (#2530). A PostgreSQL server otherwise lands with
+    /// edition <c>0</c>, identical to a SQL Server that has never connected.
+    /// <para>A token, not a boolean, to keep the Aurora distinction. The vocabulary lives in C# (<c>MonitoredEngineKind</c>),
+    /// not a CHECK constraint, so a store written by a newer service still inserts.</para>
+    /// <para>Nullable with no DEFAULT and no backfill, like V80 and V81. A <c>'sqlserver'</c> default would mislabel PostgreSQL
+    /// targets until their next connect, and the registry upsert fills the column on every connect.</para>
     /// </summary>
     private const string V82Sql = @"
 ALTER TABLE collect.servers
@@ -7886,32 +7486,13 @@ ALTER TABLE collect.servers
 
     /// <summary>
     /// V83 — <c>collect.pg_database_stats</c>, the <c>pg_stat_database</c> counters (#2539): temp-file
-    /// spills, the buffer-cache hit ratio, deadlocks, and the commit/rollback split. Four questions nothing
-    /// collected, off one cluster-wide view that needs no extension and nothing configured on the target.
-    ///
-    /// <para><b>Per-database rows, and the grain is the point.</b> <c>stats_reset</c> is per database
-    /// (<c>pg_stat_reset()</c> resets the database it is connected to), so an aggregate would have to pick
-    /// one reset timestamp for a set of rows that legitimately disagree — and a single database's reset
-    /// would then corrupt the cluster's delta with nothing left in the data to say so. The full argument is
-    /// on <c>PgDatabaseStatsCollector</c>.</para>
-    ///
-    /// <para><b>Every counter column is NULLABLE</b>, matching V69's reasoning: these are cumulative
-    /// counters that get differenced at read time, and a NOT NULL 0 default would turn "not reported" into
-    /// a measurement. <c>database_name</c> is nullable because PostgreSQL genuinely emits a NULL-named row
-    /// for shared relations, and <c>stats_reset</c> is nullable because it is NULL until the first reset —
-    /// the common case, and it means exactly "never reset".</para>
-    ///
-    /// <para>Additive and view-less exactly like V63-V69 and V71: a fresh store gets the table from V1's
-    /// generated schema, and this rung is what an already-existing store gets. A store monitoring no
-    /// PostgreSQL target carries one more empty table and nothing else changes.</para>
-    ///
-    /// <para><b>The column after <c>stats_reset</c> is V133's (#3691), and it is here for the V101 rule.</b>
-    /// A store's tables come from one of two texts: a fresh store builds every table from the generated schema
-    /// at V1 (this CREATE then no-ops, <c>IF NOT EXISTS</c>), while a store that climbed through V83 before
-    /// V133 existed has the nine-payload-column table this text built at the time.
-    /// <c>PgSchemaGeneratorTests</c> requires this rung to be the generator's output column for column, and
-    /// the generator emits the collector's CURRENT columns — so this text carries <c>numbackends</c> for the
-    /// fresh population, and V133's ALTER carries it for the existing one. Neither is redundant.</para>
+    /// spills, buffer-cache hit ratio, deadlocks, and commit/rollback split.
+    /// <para>Per-database rows because <c>stats_reset</c> is per database. See <c>PgDatabaseStatsCollector</c>.</para>
+    /// <para>Counter columns are NULLABLE (see V69). <c>database_name</c> is NULL for shared relations and
+    /// <c>stats_reset</c> is NULL until the first reset.</para>
+    /// <para>The column after <c>stats_reset</c> is V133's (#3691), present for the V101 rule: <c>PgSchemaGeneratorTests</c>
+    /// requires this rung to equal the generator's output, so this text carries <c>numbackends</c> for fresh stores and V133's ALTER
+    /// carries it for existing ones.</para>
     /// </summary>
     private const string V83Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_database_stats (
@@ -7955,21 +7536,11 @@ CREATE INDEX IF NOT EXISTS idx_pg_database_stats_time
     ON collect.pg_database_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V84 — <c>collect.pg_index_usage_stats</c> (#2541), the per-index scan counts, sizes and
-    /// droppability facts behind <c>get_pg_index_usage</c>.
-    ///
-    /// <para>Most of the width is the second half of the question. <c>index_scans</c> answers "does anything
-    /// use this"; <c>is_unique</c>, <c>is_primary_key</c>, <c>supports_constraint</c>,
-    /// <c>is_replica_identity</c>, <c>is_partial</c>, <c>is_expression</c>, <c>is_valid</c> and
-    /// <c>index_definition</c> answer "and can it therefore go", which is a different question with a much
-    /// worse failure mode. They are stored rather than looked up on demand because the MCP has no ad-hoc
-    /// path back to a monitored server: whatever is not captured here cannot be recovered later.</para>
-    ///
-    /// <para><c>last_scan</c> is nullable and NOT defaulted, because NULL is a real answer with two
-    /// meanings the read distinguishes — PostgreSQL 15 and below do not record it at all, and on 16+ it is
-    /// NULL for an index never scanned since the counters were reset. <c>stats_reset</c> is nullable for the
-    /// ordinary reason: it is NULL until a database's statistics are first reset, which is the common state
-    /// and means the counters run back to the beginning rather than that the value is unknown.</para>
+    /// V84 — <c>collect.pg_index_usage_stats</c> (#2541), per-index scan counts, sizes and droppability facts behind <c>get_pg_index_usage</c>.
+    /// <para>The droppability columns (<c>is_unique</c>, <c>is_primary_key</c>, <c>supports_constraint</c>, ...) are stored because
+    /// the MCP has no ad-hoc path back to a monitored server.</para>
+    /// <para><c>last_scan</c> is NULL on PostgreSQL 15 and below, and on 16+ for an index never scanned since reset.
+    /// <c>stats_reset</c> is NULL until the first reset.</para>
     /// </summary>
     private const string V84Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_index_usage_stats (
@@ -8007,28 +7578,13 @@ CREATE INDEX IF NOT EXISTS idx_pg_index_usage_stats_time
     ON collect.pg_index_usage_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V85 — <c>collect.pg_table_bloat_stats</c> (#2542), the statistics-based per-table bloat estimate and
-    /// the counter-based dead-tuple pair beside it.
-    ///
-    /// <para><b>Three tiers of certainty share this table, and the column names carry the difference</b>
-    /// rather than leaving it to a doc. <c>heap_bytes</c> / <c>toast_bytes</c> / <c>index_bytes</c> are
-    /// MEASURED — <c>pg_relation_size</c> asks the filesystem. <c>live_tuples</c> / <c>dead_tuples</c> are
-    /// the server's own maintained counters. <c>bloat_bytes_estimate</c> and <c>bloat_pct_estimate</c> are
-    /// ARITHMETIC over column-width statistics, and are suffixed <c>_estimate</c> in the store so the
-    /// qualifier cannot be lost between here and a screen.</para>
-    ///
-    /// <para><b><c>estimate_unavailable</c> is load-bearing, not advisory.</b> It is TRUE when the estimate
-    /// has no basis — most commonly because the monitoring login lacks SELECT on the table, so
-    /// <c>pg_stats</c> filtered every row out. Measured against a <c>pg_monitor</c>-only role on a live
-    /// target, the estimator did not fail in that state: it reported 88.59% bloat for a table whose true
-    /// figure is 0.50%. A reader that renders the percentage while ignoring this flag ships an argument for
-    /// rewriting every table on the instance.</para>
-    ///
-    /// <para><c>estimated_tuple_bytes</c>, <c>estimated_heap_pages</c>, <c>fillfactor</c>,
-    /// <c>alignment_bytes</c> and <c>mods_since_analyze</c> are the estimator's own inputs, stored so the
-    /// number can be argued with rather than only believed — and <c>mods_since_analyze</c> specifically
-    /// because stale width statistics are the failure that produced an 81-percentage-point error in
-    /// testing, and modifications are the only way those statistics can go stale.</para>
+    /// V85 — <c>collect.pg_table_bloat_stats</c> (#2542), statistics-based per-table bloat estimate plus counter-based dead tuples.
+    /// <para>Three tiers of certainty: <c>*_bytes</c> sizes are measured, <c>live_tuples</c> / <c>dead_tuples</c> are server counters,
+    /// and the <c>_estimate</c> columns are arithmetic over width statistics.</para>
+    /// <para><c>estimate_unavailable</c> is TRUE when the estimate has no basis, usually because the login lacks SELECT on the table
+    /// and <c>pg_stats</c> filtered every row out. The estimator then reports a wrong percentage instead of failing.</para>
+    /// <para><c>mods_since_analyze</c> and the other estimator inputs are stored so the number can be checked.
+    /// Stale width statistics are the failure.</para>
     /// </summary>
     private const string V85Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_table_bloat_stats (
@@ -8069,46 +7625,19 @@ CREATE INDEX IF NOT EXISTS idx_pg_table_bloat_stats_time
     ON collect.pg_table_bloat_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V86 — <c>collect.pg_session_states</c> (#2540), the session side of the xmin horizon: which sessions
-    /// are holding a transaction open, for how long, and whether that transaction is what is pinning it.
-    ///
-    /// <para><b><c>horizon_age</c> is the column this table exists for.</b> <c>pg_xmin_horizon</c> already
-    /// names the CLASS of holder; this names the session and, crucially, is able to say that a session is
-    /// NOT one. Measured on a live PostgreSQL 16.15 instance, two of four idle-in-transaction shapes pin
-    /// nothing at all — a READ COMMITTED transaction that only read, and one whose UPDATE matched zero rows,
-    /// both report NULL for <c>backend_xmin</c> and <c>backend_xid</c>. <c>horizon_age</c> is <c>-1</c>
-    /// there, not <c>0</c>: 0 would read as "holding the newest possible xid", which is the opposite
-    /// finding, and confusing the two is how a read ends up telling someone to kill a session that is
-    /// costing them nothing.</para>
-    ///
-    /// <para><b>No query text column, deliberately</b>, and the absence is the design rather than an
-    /// oversight. <c>pg_stat_activity.query</c> carries literal parameter values inline — verified on the
-    /// live rig. <c>pg_blocking_edges</c> stores it because blocking is exceptional and the text IS the
-    /// finding; this table fills on a duration floor an ordinary application can cross, so the same column
-    /// would mean routinely accumulating user data to answer a question that does not need it.
-    /// <c>query_id</c> is PostgreSQL's own normalised fingerprint and joins to
-    /// <c>pg_statement_stats</c>, whose text is already normalised to <c>$1</c> placeholders;
-    /// <c>command_tag</c> is a whitelisted SQL keyword. It is nullable for three separate reasons the read
-    /// must keep apart — PostgreSQL 13 has no such column, 14+ reports NULL when <c>compute_query_id</c> is
-    /// off, and a redacted row reports NULL along with everything else privileged.</para>
-    ///
-    /// <para><b><c>state_is_redacted</c> exists because this feature fails silently without
-    /// <c>pg_monitor</c>.</b> Measured against a least-privileged role: PostgreSQL does not refuse the read,
-    /// it returns every row for every backend the login does not own with all but SIX columns NULL. What
-    /// survives is <c>pid</c>, <c>application_name</c>, <c>datname</c>, <c>usename</c>, <c>backend_xid</c>
-    /// and <c>backend_xmin</c>; <c>state</c>, <c>state_change</c>, <c>xact_start</c>, <c>query_start</c>,
-    /// <c>backend_start</c>, <c>wait_event_type</c>, <c>wait_event</c>, <c>backend_type</c>,
-    /// <c>client_addr</c>, <c>leader_pid</c> and <c>query_id</c> do not, and the query text is replaced by
-    /// an insufficient-privilege literal — leaving <c>backend_xmin</c> and <c>backend_xid</c> visible. So the horizon still reads as pinned and
-    /// every column that could explain it is gone. On the same live capture the privileged role saw four
-    /// idle-in-transaction sessions and the unprivileged one saw zero, out of the same nine backends. The
-    /// flag is derived from the privilege literal rather than from a NULL state because background workers
-    /// legitimately report NULL state under full privilege.</para>
-    ///
-    /// <para><c>total_sessions</c>, <c>active_sessions</c>, <c>idle_in_transaction_sessions</c> and
-    /// <c>reportable_sessions</c> repeat per row on purpose: a read that filters to the idle-in-transaction
-    /// rows still owes the reader "out of how many", and <c>reportable_sessions</c> above the stored row
-    /// count is what a capture truncated by the collector's row cap looks like.</para>
+    /// V86 — <c>collect.pg_session_states</c> (#2540), the session side of the xmin horizon.
+    /// <para><c>horizon_age</c> is <c>-1</c>, not <c>0</c>, for sessions that pin nothing (a READ COMMITTED transaction that only
+    /// read, or an UPDATE matching zero rows, both report NULL <c>backend_xmin</c> and <c>backend_xid</c>). 0 would read as
+    /// "holding the newest xid".</para>
+    /// <para>No query text column: <c>pg_stat_activity.query</c> carries literal parameter values, and this table fills on a
+    /// duration floor an ordinary application can cross. <c>query_id</c> joins to <c>pg_statement_stats</c>.
+    /// It is NULL on PostgreSQL 13, with <c>compute_query_id</c> off, and on a redacted row.</para>
+    /// <para><c>state_is_redacted</c>: without <c>pg_monitor</c> PostgreSQL returns every foreign backend with all but six columns
+    /// NULL (<c>pid</c>, <c>application_name</c>, <c>datname</c>, <c>usename</c>, <c>backend_xid</c>, <c>backend_xmin</c>), so the horizon
+    /// looks pinned with nothing to explain it. The flag is derived from the privilege literal, not a NULL state, because
+    /// background workers legitimately report NULL state.</para>
+    /// <para>The <c>*_sessions</c> totals repeat per row so a filtered read still has "out of how many". <c>reportable_sessions</c>
+    /// above the stored row count means the collector's row cap truncated the capture.</para>
     /// </summary>
     private const string V86Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_session_states (
@@ -8150,22 +7679,11 @@ CREATE INDEX IF NOT EXISTS idx_pg_session_states_time
     ON collect.pg_session_states(server_id, collection_time);";
 
     /// <summary>
-    /// V87 — <c>collect.pg_plan_capture_readiness</c> (#2564): whether a PostgreSQL target could capture
-    /// execution plans at all, and if not, which step is missing.
-    ///
-    /// <para>One row PER FACET rather than one wide row per capture, because each facet has a different
-    /// remedy and the whole point is to say WHICH one is missing. A wide row would collapse "the library was
-    /// never loaded" and "the library is loaded and its threshold is -1" into the same shape, and those are a
-    /// parameter-group change plus a reboot versus a single setting.</para>
-    ///
-    /// <para><c>observed</c> is TEXT and stores what the server answered verbatim, not a parsed value. GUCs
-    /// render with their units on some settings and not others, and a store column typed to a number is how a
-    /// collector starts failing on one major version and not another — the raw answer keeps the row honest
-    /// and lets interpretation change without a migration.</para>
-    ///
-    /// <para><c>detail</c> is stored rather than derived on read for the same reason the collector frames it:
-    /// the remedy is specific to the facet AND to the platform, and a read that reconstructed it would drift
-    /// from what the collector actually observed.</para>
+    /// V87 — <c>collect.pg_plan_capture_readiness</c> (#2564): whether a PostgreSQL target can capture plans, and which step is missing.
+    /// <para>One row per facet because each has a different remedy ("library never loaded" needs a parameter-group change and
+    /// reboot, "threshold is -1" a single setting).</para>
+    /// <para><c>observed</c> is TEXT, the server's answer verbatim, since GUC units differ by setting and major version.
+    /// <c>detail</c> is stored because the remedy depends on the facet and platform.</para>
     /// </summary>
     private const string V87Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_plan_capture_readiness (
@@ -8183,37 +7701,16 @@ CREATE INDEX IF NOT EXISTS idx_pg_plan_capture_readiness_time
     ON collect.pg_plan_capture_readiness(server_id, collection_time);";
 
     /// <summary>
-    /// V88 — <c>collect.pg_write_stats</c> (#2544): the write side of the cluster — checkpoints, background
-    /// writing and WAL, from <c>pg_stat_checkpointer</c>, <c>pg_stat_bgwriter</c> and <c>pg_stat_wal</c>.
-    ///
-    /// <para>ONE wide row, unlike every other recent PostgreSQL table here, because all three source views
-    /// are cluster-wide singletons — a snapshot is genuinely one row, and splitting three views that answer
-    /// one question would put the numerator and denominator of every useful ratio in different tables.</para>
-    ///
-    /// <para><b>The column set is the UNION across majors, and that is the point.</b> The source shape moves
-    /// twice: 17 took seven of <c>pg_stat_bgwriter</c>'s eleven columns (five renamed into the new
-    /// <c>pg_stat_checkpointer</c>, and <c>buffers_backend</c>/<c>buffers_backend_fsync</c> into
-    /// <c>pg_stat_io</c> instead), and 18 removed the four WAL timing columns while adding
-    /// <c>num_done</c>/<c>slru_written</c>. Every column is therefore NULLABLE and a major that does not
-    /// supply one stores NULL, so a store holding a 16 and an 18 target means the same thing in both rows.
-    /// The fleet this was written for is an even 26/26 split across the 16→17 break, so there is no majority
-    /// version to write against and fix up later.</para>
-    ///
-    /// <para><c>wal_bytes</c> is <c>numeric(38,0)</c> and not <c>bigint</c>: upstream types it
-    /// <c>numeric</c> precisely because cumulative WAL volume is allowed to exceed 2^63 over a long
-    /// uptime.</para>
-    ///
-    /// <para>All THREE <c>stats_reset</c> stamps are stored. <c>pg_stat_reset_shared</c> takes a target, so
-    /// they can be reset independently — a read differencing across a reset it could not see would report a
-    /// negative interval as an enormous positive one.</para>
-    ///
-    /// <para><b>The column after <c>wal_stats_reset</c> is V139's (#3955), and it is here for the V101 rule.</b>
-    /// A fresh store builds the table from the generated schema at V1 (this CREATE then no-ops,
-    /// <c>IF NOT EXISTS</c>); a store that climbed through V88 before V139 existed has the twenty-six-payload-column
-    /// table this text built at the time. <c>PgSchemaGeneratorTests</c> requires this rung to be the generator's
-    /// output column for column, and the generator emits the collector's CURRENT columns, so this text carries
-    /// <c>postmaster_start_time</c> for the fresh population and V139's ALTER carries it for the existing one.
-    /// Neither is redundant.</para>
+    /// V88 — <c>collect.pg_write_stats</c> (#2544): checkpoints, background writing and WAL, from
+    /// <c>pg_stat_checkpointer</c>, <c>pg_stat_bgwriter</c> and <c>pg_stat_wal</c>.
+    /// <para>One wide row because all three source views are cluster-wide singletons.</para>
+    /// <para>The column set is the union across majors (17 moved columns into <c>pg_stat_checkpointer</c> and <c>pg_stat_io</c>,
+    /// 18 removed the WAL timing columns and added <c>num_done</c>/<c>slru_written</c>). Every column is NULLABLE.</para>
+    /// <para><c>wal_bytes</c> is <c>numeric(38,0)</c> because upstream allows it to exceed 2^63.</para>
+    /// <para>All three <c>stats_reset</c> stamps are stored because <c>pg_stat_reset_shared</c> resets them independently.</para>
+    /// <para>The column after <c>wal_stats_reset</c> is V139's (#3955), present for the V101 rule:
+    /// <c>PgSchemaGeneratorTests</c> requires this rung to equal the generator's output, so this text carries
+    /// <c>postmaster_start_time</c> for fresh stores and V139's ALTER carries it for existing ones.</para>
     /// </summary>
     private const string V88Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_write_stats (
@@ -8256,24 +7753,12 @@ CREATE INDEX IF NOT EXISTS idx_pg_write_stats_time
     ON collect.pg_write_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V89 — <c>collect.pg_extension_availability</c> (#2545): which extensions this target has, could
-    /// have, or cannot have — the third capability axis after engine kind and engine edition, and the only
-    /// one whose answer a customer can act on.
-    ///
-    /// <para>Four states rather than a boolean: <c>installed</c>, <c>outdated</c> (a newer
-    /// <c>default_version</c> exists, which matters because a stale extension can be missing columns a
-    /// collector reads), <c>available</c> (one <c>CREATE EXTENSION</c> away — the actionable one), and
-    /// <c>absent</c> (the server does not offer it at all).</para>
-    ///
-    /// <para><b>Scope warning carried in the column names.</b> <c>installed_version</c> is a claim about the
-    /// CONNECTED DATABASE only — <c>pg_extension</c> is per-database while <c>pg_available_extensions</c> is
-    /// cluster-wide, measured on one cluster reporting an extension installed in one database and not in
-    /// another. <c>default_version</c> is the cluster-wide half. A read that treats the two as the same
-    /// scope will report "not installed" about an extension living in the application database.</para>
-    ///
-    /// <para>Both version columns are TEXT and are compared for equality only, never ordered: extension
-    /// versions are free-form strings and deciding that 1.10 is newer than 1.9 needs a parser this has no
-    /// business carrying, when the server already names the default.</para>
+    /// V89 — <c>collect.pg_extension_availability</c> (#2545): which extensions the target has, could have, or cannot have.
+    /// <para>Four states: <c>installed</c>, <c>outdated</c> (a newer <c>default_version</c> exists), <c>available</c> (one
+    /// <c>CREATE EXTENSION</c> away), and <c>absent</c>.</para>
+    /// <para><c>installed_version</c> covers the connected database only (<c>pg_extension</c> is per-database), while
+    /// <c>default_version</c> is cluster-wide (<c>pg_available_extensions</c>).</para>
+    /// <para>Both version columns are TEXT and compared for equality only, since extension versions are free-form.</para>
     /// </summary>
     private const string V89Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_extension_availability (
@@ -8295,26 +7780,12 @@ CREATE INDEX IF NOT EXISTS idx_pg_extension_availability_time
 
     /// <summary>
     /// V90 — <c>collect.pg_lock_stats</c> (#2544, the locks slice): lock state by mode, type and relation.
-    ///
-    /// <para>Does NOT duplicate <c>pg_blocking_edges</c>, which reads <c>pg_blocking_pids()</c> and stores
-    /// blocked/blocker PAIRS. That answers "who is stuck behind whom" and cannot answer "what lock, in what
-    /// mode, on which relation" — which is the half that decides the remedy. An ungranted
-    /// <c>AccessExclusiveLock</c> is a DDL queue; <c>RowExclusiveLock</c> contention is ordinary write
-    /// traffic; the pair shape is identical and the advice is opposite.</para>
-    ///
-    /// <para>Aggregated by <c>(database, locktype, mode, granted, relation)</c> rather than one row per
-    /// lock, so the row count is bounded by CONTENTION rather than by concurrency — a busy server holds
-    /// thousands of lock rows and that is not the grain anyone reasons at.</para>
-    ///
-    /// <para><b>Both relation columns exist because of a scope mismatch.</b> <c>pg_locks</c> is cluster-wide
-    /// while <c>pg_class</c> is per-database, so a lock on a relation in another database resolves to an OID
-    /// with no name. <c>relation_oid</c> is stored regardless and <c>relation_name</c> is left NULL, because
-    /// dropping the row would hide real contention and naming it from the connected database's catalog would
-    /// name the wrong table. <c>relation_oid</c> is <c>bigint</c>, not <c>integer</c>: OIDs are unsigned
-    /// 32-bit and one past 2^31 lands negative in a signed int.</para>
-    ///
-    /// <para><c>oldest_wait_ms</c> is NULL on granted rows rather than 0 — zero would read as "granted
-    /// instantly", which is a measurement, where NULL is the absence of one.</para>
+    /// <para>Complements <c>pg_blocking_edges</c>, which has the pairs but not the lock mode and relation that decide the remedy
+    /// (an ungranted <c>AccessExclusiveLock</c> is a DDL queue, <c>RowExclusiveLock</c> contention is ordinary writes).</para>
+    /// <para>Aggregated by <c>(database, locktype, mode, granted, relation)</c> so rows scale with contention, not concurrency.</para>
+    /// <para><c>pg_locks</c> is cluster-wide and <c>pg_class</c> is per-database, so a relation in another database keeps
+    /// <c>relation_oid</c> with a NULL <c>relation_name</c>. <c>relation_oid</c> is <c>bigint</c> because OIDs are unsigned 32-bit.</para>
+    /// <para><c>oldest_wait_ms</c> is NULL on granted rows, since 0 would read as "granted instantly".</para>
     /// </summary>
     private const string V90Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_lock_stats (
@@ -8336,27 +7807,13 @@ CREATE INDEX IF NOT EXISTS idx_pg_lock_stats_time
     ON collect.pg_lock_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V91 — <c>collect.pg_column_stats</c> (#2543): the per-column planner statistics that explain WHY a
-    /// plan was chosen, as opposed to what it did.
-    ///
-    /// <para><b>The value-bearing columns are deliberately absent.</b> <c>most_common_vals</c> and
-    /// <c>histogram_bounds</c> hold raw column values — measured on a realistic table, they returned
-    /// customer names, an identifier fragment and live email addresses. Collecting them would copy customer
-    /// data into the monitoring store under our retention, the same exposure as the <c>auto_explain</c>
-    /// literals on #2538. Only <c>most_common_freqs[1]</c> survives, as
-    /// <c>top_value_frequency</c>: frequency carries the entire parameter-sensitivity signal (a top value at
-    /// 0.60 means one value covers 60% of the table) and carries no value itself.
-    /// <c>histogram_bounds</c> was also the largest column by bytes, so dropping both is cheaper as well as
-    /// safer.</para>
-    ///
-    /// <para><c>n_distinct</c> is <c>double precision</c> and NOT an integer count: negatives are a RATIO of
-    /// the row count, so <c>-1</c> means "distinct ≈ every row". An integer column would let a read render
-    /// "-1 distinct values".</para>
-    ///
-    /// <para>Per-database, because <c>pg_stats</c> describes the connected database only — and its rows are
-    /// filtered by <c>has_column_privilege</c>, so a monitoring role without SELECT sees nothing for a table
-    /// that exists. Zero rows therefore has two causes and the read must not report either as an absence of
-    /// problems.</para>
+    /// V91 — <c>collect.pg_column_stats</c> (#2543): per-column planner statistics that explain why a plan was chosen.
+    /// <para><c>most_common_vals</c> and <c>histogram_bounds</c> are absent on purpose: they hold raw column values (names, emails)
+    /// and would copy customer data into the store (see #2538). Only <c>most_common_freqs[1]</c> is kept, as
+    /// <c>top_value_frequency</c>, which carries the parameter-sensitivity signal without a value.</para>
+    /// <para><c>n_distinct</c> is <c>double precision</c>: negatives are a ratio of the row count (<c>-1</c> means every row distinct).</para>
+    /// <para>Per-database, and <c>pg_stats</c> is filtered by <c>has_column_privilege</c>, so zero rows has two causes
+    /// and must not be read as "no problems".</para>
     /// </summary>
     private const string V91Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_column_stats (
@@ -8380,23 +7837,12 @@ CREATE INDEX IF NOT EXISTS idx_pg_column_stats_time
     ON collect.pg_column_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V92 — <c>collect.pg_replication_stats</c> (#2544, the replication slice): connected standbys and how
-    /// far behind each one is.
-    ///
-    /// <para>Distinct from <c>pg_replication_slots</c>, which records a promise to RETAIN WAL that exists
-    /// whether or not anybody is attached. This is the live connection. A server can have a slot with no
-    /// standby, a standby with no slot, or both.</para>
-    ///
-    /// <para><b>Four byte distances AND three time lags, because they answer differently.</b> Measured
-    /// against a real standby holding <c>pg_wal_replay_pause()</c>: <c>sent</c>, <c>write</c> and
-    /// <c>flush</c> were all ZERO while <c>replay</c> was <b>33.7 MB</b> behind — so the WAL had been
-    /// shipped, written and fsynced and the fault was purely apply, which no single column would have shown.
-    /// Meanwhile <c>state</c> still read <c>streaming</c>. The time lag moved to only 2.8 seconds for that
-    /// same 33.7 MB, because it times the round-trip of the most recently replayed record rather than
-    /// measuring the backlog; the byte distance is the proportionate one and the one to alert on.</para>
-    ///
-    /// <para>Every distance is measured from <c>pg_current_wal_lsn()</c> rather than from <c>sent_lsn</c>,
-    /// so a sender that has itself fallen behind is visible instead of being used as the baseline.</para>
+    /// V92 — <c>collect.pg_replication_stats</c> (#2544, the replication slice): connected standbys and their lag.
+    /// <para>Distinct from <c>pg_replication_slots</c>, which is a promise to retain WAL whether or not anyone is attached.</para>
+    /// <para>Four byte distances and three time lags because they answer differently. With replay paused, <c>sent</c>, <c>write</c>
+    /// and <c>flush</c> read zero while <c>replay</c> was far behind and <c>state</c> still read <c>streaming</c>.
+    /// Time lag times the last replayed record, not the backlog, so the byte distance is the one to alert on.</para>
+    /// <para>Distances are measured from <c>pg_current_wal_lsn()</c>, not <c>sent_lsn</c>, so a lagging sender is visible.</para>
     /// </summary>
     private const string V92Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_replication_stats (
@@ -8423,26 +7869,14 @@ CREATE INDEX IF NOT EXISTS idx_pg_replication_stats_time
     ON collect.pg_replication_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V93 — <c>collect.pg_buffer_usage</c> (#2544, the buffers slice): what is resident in shared buffers,
-    /// by relation. A hit ratio says how often the pool worked; this says what is IN it.
-    ///
-    /// <para>Needs the <c>pg_buffercache</c> extension, so a server without it records an
-    /// <c>ObjectMissing</c> outcome — now actionable, because <c>pg_extension_availability</c> (#2545)
-    /// reports whether it is one <c>CREATE EXTENSION</c> away.</para>
-    ///
-    /// <para><b><c>relation_name</c> is NULL for two different reasons and both are honest.</b> A buffer
-    /// belonging to ANOTHER database cannot be named from here — the pool is cluster-wide while
-    /// <c>pg_class</c> is per-database, and a filenode from elsewhere can collide with a local OID and
-    /// resolve to the WRONG name, measured. Those rows keep their database name and a NULL relation rather
-    /// than being dropped, because dropping them would understate how full the pool is. Shared catalogs have
-    /// no database at all, so both columns are NULL there.</para>
-    ///
-    /// <para>The collector joins on <c>pg_relation_filenode(oid)</c> and never on <c>oid</c> or the raw
-    /// <c>relfilenode</c> column: measured, after one <c>VACUUM FULL</c> the naive OID join reported ZERO
-    /// buffers for a table holding 6,667, and mapped catalogs carry <c>relfilenode = 0</c>.</para>
-    ///
-    /// <para><c>pool_buffers_total</c> and <c>pool_buffers_used</c> repeat on every row so a share is
-    /// computable without a second read against a pool that has since moved.</para>
+    /// V93 — <c>collect.pg_buffer_usage</c> (#2544, the buffers slice): what is resident in shared buffers, by relation.
+    /// <para>Needs the <c>pg_buffercache</c> extension. A server without it records <c>ObjectMissing</c> (see #2545).</para>
+    /// <para><c>relation_name</c> is NULL for a buffer of another database (the pool is cluster-wide, <c>pg_class</c> is not, and
+    /// a foreign filenode can collide with a local OID). Those rows are kept so the pool is not understated. Shared catalogs have
+    /// no database, so both columns are NULL.</para>
+    /// <para>The collector joins on <c>pg_relation_filenode(oid)</c>, never <c>oid</c> or <c>relfilenode</c>: after
+    /// <c>VACUUM FULL</c> the OID join finds zero buffers, and mapped catalogs carry <c>relfilenode = 0</c>.</para>
+    /// <para><c>pool_buffers_total</c> and <c>pool_buffers_used</c> repeat per row so a share is computable from one read.</para>
     /// </summary>
     private const string V93Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_buffer_usage (
@@ -8465,35 +7899,16 @@ CREATE INDEX IF NOT EXISTS idx_pg_buffer_usage_time
 
     /// <summary>
     /// V107 — the auto force-plan bot's journal (#2138 phase 1) plus the per-server opt-in column.
-    ///
-    /// <para><c>collect.plan_force_actions</c> is the bot's audit trail and ledger, and it is a first-class
-    /// deliverable rather than logging: every decision the bot takes about writing to a monitored SQL Server
-    /// — would-force (dry run), blocked-with-reasons, live force, self-review checkpoint, unforce — lands
-    /// here with the evidence numbers that justified it. NOT a collector (no CollectorCatalog entry, so no
-    /// generator-parity pin applies): it is written by the service's post-analysis bot pass, the
-    /// store_metrics/collector_cost pattern. APPEND-ONLY by design — reviews and outcomes are their own rows
-    /// pointing back via <c>related_action_id</c>, never UPDATEs, so the trail cannot be rewritten by the
-    /// thing it audits. Enrolled in retention at the LONGEST horizon in the store
-    /// (<c>DarlingRetention.PlanForceLedgerRetentionDays</c>, a year), because an audit of writes to
-    /// production servers is the one series that should outlive the metrics that motivated it. The bot's own
-    /// cooldowns (at most one decision per query per cooldown window) bound the arrival RATE, which is not a
-    /// size bound — a bounded rate over unbounded time is unbounded — so the horizon is what keeps it
-    /// finite. A batched DELETE on <c>action_time</c>, not <c>drop_chunks</c>: the identity PRIMARY KEY that
-    /// <c>related_action_id</c> points back to is exactly what
-    /// <c>TimescaleSupport</c> excludes PK-bearing tables for.</para>
-    ///
-    /// <para><c>reasons</c> is a comma-joined text of the named gate/blocker reasons (the same strings the
-    /// MCP <c>structured_remediation</c> blockers carry) rather than <c>text[]</c>, so a future Lite twin
-    /// (DuckDB) can share the exact column shape. Identity PK because review rows reference their force row;
-    /// GENERATED ALWAYS so INSERTs need no sequence USAGE grant (the V64 reasoning).</para>
-    ///
-    /// <para><c>config.config_monitored_servers.plan_force_bot_enabled</c> is write-gate 2 of #2138's
-    /// two-gate contract (gate 1 is the global <c>forcePlanBot.enabled</c> + <c>dryRun</c> pair in
-    /// darling.json): a live write to a monitored server requires the global gates AND this row-level
-    /// opt-in, which defaults FALSE for every existing and future row. Like <c>capture_plans</c>, it has NO
-    /// darling.json counterpart on purpose — the registry is authoritative after seeding, so a file knob
-    /// would be a silent no-op on every seeded box (#2254); opting a server in is a store write (viewer
-    /// surface to follow), never a file edit.</para>
+    /// <para><c>collect.plan_force_actions</c> is the bot's append-only audit trail: every decision (dry-run force, blocked,
+    /// live force, self-review, unforce) with its evidence. Reviews and outcomes are new rows pointing back via
+    /// <c>related_action_id</c>, never UPDATEs. Not a collector (no <c>CollectorCatalog</c> entry, so no generator-parity pin).
+    /// Retention is the longest in the store (<c>DarlingRetention.PlanForceLedgerRetentionDays</c>), by batched DELETE on
+    /// <c>action_time</c>, because <c>TimescaleSupport</c> excludes tables with the identity PRIMARY KEY from <c>drop_chunks</c>.</para>
+    /// <para><c>reasons</c> is comma-joined text, not <c>text[]</c>, so a Lite twin can share the shape. The identity PK is
+    /// GENERATED ALWAYS so INSERTs need no sequence USAGE grant (see V64).</para>
+    /// <para><c>config.config_monitored_servers.plan_force_bot_enabled</c> is write-gate 2 of #2138: a live write needs the global
+    /// <c>forcePlanBot.enabled</c> + <c>dryRun</c> gates and this opt-in, which defaults FALSE. It has no darling.json counterpart
+    /// because the registry is authoritative after seeding (#2254).</para>
     /// </summary>
     private const string V107Sql = @"
 CREATE TABLE IF NOT EXISTS collect.plan_force_actions
@@ -8529,54 +7944,16 @@ ALTER TABLE config.config_monitored_servers
     ADD COLUMN IF NOT EXISTS plan_force_bot_enabled boolean NOT NULL DEFAULT FALSE;";
 
     /// <summary>
-    /// V108 - the server-scoped phase split on <c>collection_log</c> (#2851 made queryable).
-    ///
-    /// <para><b>The gap.</b> #2851 decomposes a server-scoped collector's <c>sql_duration_ms</c> into
-    /// <c>open:</c> (the <c>ExecuteReaderAsync</c>) and <c>drain:</c> (the <c>ReadAsync</c> loop), and reports
-    /// the store-side watermark read beside them. All of it existed ONLY as an app-log line, so the one
-    /// question the split was built to answer - which phase owns a collector's cost, across servers and over
-    /// time - needed an SSM session onto the box and a log scrape per server. It could not be aggregated,
-    /// trended, or read through the MCP surface at all. On 2026-09-03 an investigation into where
-    /// <c>procedure_stats</c>' 4,724 ms drain goes stalled on exactly that: AWS SSO began returning
-    /// InternalServerException, SSM went unavailable, and the numbers were unreachable even though the store
-    /// itself was answering. Three columns turn that whole class of question into a store query.</para>
-    ///
-    /// <para><b>Why columns and not a jsonb blob.</b> The phase set on this path is FIXED - open, drain, and
-    /// the watermark - so jsonb's flexibility buys nothing and costs the cheap aggregation that is the entire
-    /// point (<c>avg(sql_drain_ms)</c> against <c>avg((phases-&gt;&gt;'drain')::bigint)</c>, the latter
-    /// unindexable and materially slower over a 30-day hypertable). The shape that genuinely DOES vary - the
-    /// #2811 fetch split, with its per-chunk and per-id counts - is not a candidate for this table in either
-    /// encoding: it is emitted once per DATABASE while <c>collection_log</c> holds one row per RUN, so it is
-    /// N:1 here and needs a rollup decision of its own, exactly as the V80 fan-out did. Filed separately
-    /// rather than half-answered here.</para>
-    ///
-    /// <para><b>Why <c>other:</c> is NOT stored.</b> It is a computed residual -
-    /// <c>Math.Max(0, SqlMs - open - drain)</c> - and storing it would let it drift from the parent it is
-    /// defined against, which is the one property that makes it meaningful (the terms SUM to
-    /// <c>sql_duration_ms</c> by construction, so a large residual is itself the finding rather than a
-    /// rounding artifact). Readers derive it the same way the C# property does. A stored residual can go
-    /// stale; a derived one cannot.</para>
-    ///
-    /// <para><b>Why the watermark keeps its own column and no <c>sql_</c> prefix.</b> On this path it is
-    /// genuinely outside <c>sql_duration_ms</c> - it runs before that stopwatch starts - so folding it into
-    /// the decomposition would print a permanent zero and teach every reader that a store read #2796 clocked
-    /// at 50 s cold is free. The naming carries the semantic: <c>sql_open_ms</c> and <c>sql_drain_ms</c>
-    /// decompose <c>sql_duration_ms</c>; <c>watermark_ms</c> deliberately does not.</para>
-    ///
-    /// <para><b>No Lite twin, deliberately.</b> The two-store parity rule exists so that state added to one
-    /// store does not read as permanently empty on the other, and it does not bind here because the SOURCE of
-    /// these figures is Darling-only: the open/drain split is stamped by <c>DarlingCollectorRunner</c>'s
-    /// server-scoped path, and Lite's <c>RemoteCollectorService</c> runner has no equivalent phase to report.
-    /// A DuckDB twin would therefore be three columns that are NULL on every row Lite will ever write - which
-    /// is the exact outcome the parity rule is meant to PREVENT, not produce. Said out loud here rather than
-    /// left to inference, because this rung otherwise looks precisely like the shape that rule catches.</para>
-    ///
-    /// <para>Nullable with no DEFAULT and no backfill, the V80 reasoning exactly: a catalog-only change that
-    /// stays instant on a large compressed hypertable, where adding a column WITH a default is the shape
-    /// TimescaleDB has historically refused. A row written before this rung does not know its phases, and
-    /// NULL says so where 0 would claim a measured instant open. All three are written together or not at
-    /// all, gated on the MEASURED flag rather than on a value being non-zero - the distinction #2851 added
-    /// the flag for, so a genuinely instant open records as 0 rather than vanishing.</para>
+    /// V108 - the server-scoped phase split on <c>collection_log</c> (#2851).
+    /// <para>#2851 splits a collector's <c>sql_duration_ms</c> into <c>open:</c> (<c>ExecuteReaderAsync</c>) and <c>drain:</c>
+    /// (the <c>ReadAsync</c> loop) and reports the watermark read beside them. These columns make the split queryable.
+    /// Columns rather than jsonb: the phase set is fixed and <c>avg(sql_drain_ms)</c> aggregates cheaply.</para>
+    /// <para><c>other:</c> is not stored. It is the residual <c>Math.Max(0, SqlMs - open - drain)</c>, derived by readers so it cannot drift.</para>
+    /// <para><c>watermark_ms</c> has no <c>sql_</c> prefix because it runs before the <c>sql_duration_ms</c> stopwatch starts.</para>
+    /// <para>No Lite twin: the open/drain split is stamped by <c>DarlingCollectorRunner</c>, which Lite's runner has no equivalent of,
+    /// so a DuckDB twin would be forever NULL.</para>
+    /// <para>Nullable with no DEFAULT and no backfill (see V80): catalog-only on a large compressed hypertable. NULL means
+    /// "phases not recorded". All three are written together, gated on the MEASURED flag so an instant open records as 0.</para>
     /// </summary>
     private const string V108Sql = @"
 ALTER TABLE collect.collection_log
@@ -8590,64 +7967,21 @@ ALTER TABLE collect.collection_log
 CREATE OR REPLACE VIEW collect.v_collection_log AS SELECT * FROM collect.collection_log;";
 
     /// <summary>
-    /// V109 - what an abandoned collection cycle was DOING, not merely that it stopped (#2864).
-    ///
-    /// <para><b>The gap.</b> A cycle the #2673 wall-clock budget abandons records <c>ABANDONED</c> and
-    /// <c>rows_collected = 0</c> - and that zero is rows STORED, which an abandoned cycle never does by
-    /// definition. So the stored row could not distinguish a target that sent no rows at all from one that
-    /// sent 149 and then went silent: a stalled target and a stalled stream, which want unrelated fixes.
-    /// V108 made the phase split queryable and the first production capture read
-    /// <c>open:104ms drain:119,945ms rows=0</c> - proving the time was in the drain and unable to say
-    /// whether the drain was slow or simply empty. These columns end that.</para>
-    ///
-    /// <para><b><c>drain_last_read_ms</c> is the one that carries the diagnosis</b>, not the row count. A
-    /// count alone still cannot separate "streaming steadily but slowly" from "delivered everything then
-    /// hung" - both end at the budget with a positive count. Subtract this from <c>sql_drain_ms</c> and you
-    /// have the time the reader sat with nothing arriving. NULL means no row ever arrived, which is
-    /// NULL beside a 0 count says nothing came, and 0 is left free to mean what it honestly means - row 1
-    /// arrived instantly.</para>
-    ///
-    /// <para><b>NULL means NOT RECORDED and nothing more.</b> It does NOT identify a pre-rung row, and
-    /// saying so would be false in two reachable ways: an abandon firing inside <c>ExecuteReaderAsync</c>
-    /// never constructs the counting reader, so all three guard to NULL on a genuine V109 row; and no
-    /// per-database ENUMERATED collector sets the measured flag at all, so <c>query_store</c> and every
-    /// <c>Pg*Stats</c> collector read NULL here forever on a fully current store. A dashboard that treated
-    /// NULL as 'old row' would silently misclassify both an open-stall and whole collector families.</para>
-    ///
-    /// <para><b><c>drain_bytes_read</c> is the string payload, and the column name is the honest one.</b> No
-    /// <c>DbDataReader</c> exposes wire size, so this counts UTF-16 bytes off the string and binary getters
-    /// and excludes numerics and protocol framing. That is the useful scope as well as the truthful one: the
-    /// collectors this rung exists for are dominated by one large text column - plan XML at a 260 KB mean -
-    /// so string bytes ARE the payload to within a rounding error, and a number pretending to be the wire
-    /// size would be a worse measurement wearing a better name.</para>
-    ///
-    /// <para><b><c>target_session_id</c> is what makes a stalled run joinable.</b> <c>waiting_tasks</c>,
-    /// <c>dmv_blocking_snapshot</c> and <c>query_snapshots</c> all carry a session id, so without ours the
-    /// question "what was our OWN stalled session waiting on" cannot be asked even for a window where the
-    /// answering snapshot was captured. Read off the open connection as a client property, never with
-    /// <c>SELECT @@SPID</c>: a round trip per collector per server per cycle is ~25,000 extra queries an
-    /// hour against the fleet to learn a number the client already holds.</para>
-    ///
-    /// <para><b><c>sweep_peer_max_ms</c> separates the two populations automatically.</b> The slowest
-    /// NON-budgeted collector already completed in the same sweep body. A genuinely large query runs beside
-    /// peers at or below baseline (one measured sweep: <c>wait_stats</c> 1 ms, <c>latch_stats</c> 1 ms,
-    /// alongside 71,977 ms for 12,557 rows); sweep-wide degradation shows those same light collectors at
-    /// 34-47x baseline BEFORE the heavy ones burn their budget. Identical stored shape, opposite causes, and
-    /// telling them apart previously meant cross-referencing neighbouring rows by hand. Budgeted collectors
-    /// are excluded because they are the heavies being explained. Written on EVERY row rather than only
-    /// abandoned ones, because a ratio needs a denominator and the baseline has to come from the same column
-    /// on ordinary bodies - recording it only on failures would rebuild the very cross-referencing this
-    /// removes.</para>
-    ///
-    /// <para><b>No Lite twin, and for V108's reason restated.</b> The parity rule exists so state added to
-    /// one store does not read as permanently empty on the other. The source here is Darling-only: the
-    /// counting reader is installed by <c>DarlingCollectorRunner</c>'s server-scoped path and the peer mark
-    /// by <c>DarlingWorker</c>'s sweep body, neither of which Lite's runner has. A DuckDB twin would be five
-    /// forever-NULL columns - precisely the outcome the rule prevents rather than the one it demands.</para>
-    ///
-    /// <para>Nullable, no DEFAULT, no backfill - the V80/V108 reasoning: a catalog-only change that stays
-    /// instant on a large compressed hypertable. A row written before this rung does not know any of this,
-    /// and NULL says so where 0 would claim a measured drain that delivered nothing.</para>
+    /// V109 - what an abandoned collection cycle was doing (#2864).
+    /// <para>A cycle abandoned by the #2673 wall-clock budget records <c>rows_collected = 0</c>, which is rows stored. These columns
+    /// separate a target that sent nothing from one that sent rows and then went silent.</para>
+    /// <para><c>drain_last_read_ms</c> carries the diagnosis: <c>sql_drain_ms</c> minus it is the time the reader sat with nothing arriving.
+    /// NULL means no row arrived, and 0 means row 1 arrived instantly.</para>
+    /// <para>NULL means not recorded, nothing more. An abandon inside <c>ExecuteReaderAsync</c> never builds the counting reader, and
+    /// per-database enumerated collectors (<c>query_store</c>, every <c>Pg*Stats</c>) never set the measured flag.</para>
+    /// <para><c>drain_bytes_read</c> counts UTF-16 bytes from string and binary getters only. No <c>DbDataReader</c> exposes wire size.</para>
+    /// <para><c>target_session_id</c> lets a stalled run join to <c>waiting_tasks</c>, <c>dmv_blocking_snapshot</c> and <c>query_snapshots</c>.
+    /// It is read from the open connection, not <c>SELECT @@SPID</c>, to avoid a round trip per collector per cycle.</para>
+    /// <para><c>sweep_peer_max_ms</c> is the slowest non-budgeted collector in the same sweep. Light peers at baseline mean a genuinely
+    /// large query, while light peers far above baseline mean sweep-wide degradation. It is written on every row so the baseline comes
+    /// from the same column.</para>
+    /// <para>No Lite twin: the counting reader and peer mark come from <c>DarlingCollectorRunner</c> and <c>DarlingWorker</c> (see V108).
+    /// Nullable, no DEFAULT, no backfill (see V80).</para>
     /// </summary>
     private const string V109Sql = @"
 ALTER TABLE collect.collection_log
@@ -8664,58 +7998,22 @@ CREATE OR REPLACE VIEW collect.v_collection_log AS SELECT * FROM collect.collect
 
     /// <summary>
     /// V111 — the store's own server log as a self-monitoring source (#3021): a per-class census
-    /// (<c>collect.store_log_events</c>), the capture denominator that qualifies it
-    /// (<c>collect.store_log_captures</c>), and the per-file resume marker
-    /// (<c>config.store_log_read_marker</c>).
-    ///
-    /// <para>NOT a collector, the V53 / V105 shape: this is INTERNAL self-telemetry written by the worker's
-    /// hourly self-metrics tick, so all three tables are deliberately absent from
-    /// <c>CollectorCatalog.All</c> — which is what keeps the catalog-driven hypertable conversion and the
-    /// catalog retention purge off the tables that observe them — and hand-written DDL is therefore correct
-    /// rather than a generator-parity miss. Plain tables, bounded by
-    /// <see cref="StoreLogSweep.RetentionDays"/>'s own DELETEs.</para>
-    ///
-    /// <para><b>Why a census and not one row per line.</b> A production day of the store's log holds ~1,100
-    /// <c>ERROR:  canceling statement due to user request</c> entries — the store's rendering of a
-    /// client-side <c>CommandTimeout</c> cancel, which is the ordinary consequence of having timeouts and
-    /// not a fault. <c>occurrences</c> per class per capture is the shape that answers the question those
-    /// lines are actually asked ("did the rate move") without producing 1,100 rows a day nobody reads.
-    /// <c>message_text</c> and <c>sample_line</c> are NULL for the classes that are counted only, and that
-    /// NULL is the record that the class is a counted floor rather than a missing measurement — see
-    /// <see cref="StoreLogClassifier"/> for the class-by-class argument. Since #3944 a retained row's
-    /// <c>message_text</c> is its message's grouping key (<see cref="StoreLogClassifier.GroupingKeyOf"/>) and its
-    /// <c>sample_line</c> the entry as PostgreSQL wrote it, its SQL normalized.</para>
-    ///
-    /// <para><b>Why <c>store_log_captures</c> is its own table.</b> Every other sampled read in the product
-    /// borrows its denominator from <c>collection_log</c> — <c>get_pg_blocking</c> reports
-    /// <c>captures_total</c> beside <c>captures_with_blocking</c> precisely because an absent capture and a
-    /// capture that found nothing are the same absence of rows. This source writes no
-    /// <c>collection_log</c> row (it is not in the catalog), so it has no denominator to borrow and must
-    /// carry its own. <c>offset_reset</c> and <c>groups_dropped</c> ride here for the same reason: a marker
-    /// discarded because the weekday ring truncated, and a distinct-message budget that folded rows, are
-    /// both facts about the capture's COVERAGE, and a coverage fact that is not recorded is one the reader
-    /// silently assumes away.</para>
-    ///
-    /// <para><b>Why the marker is in <c>config</c> and keyed by file.</b> It is state the operator's store
-    /// owns rather than collected data, so it is not subject to the census' retention DELETE — a marker
-    /// aged out would re-read a whole file. Keyed by file because rotation is by WEEKDAY NAME
-    /// (<c>postgresql-%a.log</c>), so a rotation must start a fresh marker instead of resuming a new file at
-    /// an old file's offset — the same key shape the RDS log route uses, for the same reason.
-    /// <c>last_size</c> is beside <c>byte_offset</c> rather than derived from it because
-    /// <c>log_truncate_on_rotation</c> means the file SHRINKS, and comparing the current size against the
-    /// size at the last read is what detects that (see <see cref="StoreLogSlab.ResolveResume"/>).</para>
-    ///
-    /// <para><b>No Lite twin, and the reasoning is structural rather than a deferral.</b> The parity rule
-    /// exists so state added to one store does not read as permanently empty on the other. Lite has no
-    /// embedded PostgreSQL store — its store is DuckDB, which has no server log to read — so there is no
-    /// file for a twin to point at. This is <c>get_store_metrics</c>' situation, not <c>get_deadlocks</c>'.</para>
-    ///
-    /// <para>Timestamps are naive UTC per the store contract, and they are the SWEEP's clock rather than the
-    /// log's. That is deliberate: PostgreSQL renders <c>%m</c> in <c>log_timezone</c>, which
-    /// <c>DarlingManagedPostgres</c>' v9 block leaves to the host (it pins the session <c>timezone</c> only,
-    /// asserted by <c>DarlingManagedPostgresTests</c>), so the store's own log stamps are host-local. The
-    /// server's own rendering survives inside <c>sample_line</c>, uninterpreted, with only its SQL normalized
-    /// (#3915, #3944).</para>
+    /// (<c>collect.store_log_events</c>), the capture denominator (<c>collect.store_log_captures</c>), and the per-file
+    /// resume marker (<c>config.store_log_read_marker</c>).
+    /// <para>Not a collector (the V53 / V105 shape): written by the worker's hourly self-metrics tick and absent from
+    /// <c>CollectorCatalog.All</c>, which keeps catalog-driven hypertable conversion and retention off these tables.
+    /// Retention is <see cref="StoreLogSweep.RetentionDays"/>'s own DELETEs.</para>
+    /// <para>A census, not one row per line: <c>occurrences</c> per class per capture answers "did the rate move". Counted-only classes
+    /// (see <see cref="StoreLogClassifier"/>) have NULL <c>message_text</c> and <c>sample_line</c>. Since #3944 a retained row's
+    /// <c>message_text</c> is its grouping key (<see cref="StoreLogClassifier.GroupingKeyOf"/>) and <c>sample_line</c> is the entry with its SQL normalized.</para>
+    /// <para><c>store_log_captures</c> is its own table because this source writes no <c>collection_log</c> row to borrow a
+    /// denominator from. <c>offset_reset</c> and <c>groups_dropped</c> record coverage gaps.</para>
+    /// <para>The marker is in <c>config</c> so the census retention DELETE does not age it out. It is keyed by file because rotation is by
+    /// weekday name (<c>postgresql-%a.log</c>). <c>last_size</c> is separate from <c>byte_offset</c> because
+    /// <c>log_truncate_on_rotation</c> shrinks the file (see <see cref="StoreLogSlab.ResolveResume"/>).</para>
+    /// <para>No Lite twin: Lite's store is DuckDB, which has no server log.</para>
+    /// <para>Timestamps are naive UTC from the sweep's clock, not the log's: <c>%m</c> renders in <c>log_timezone</c>, which
+    /// <c>DarlingManagedPostgres</c> leaves to the host. The server's own rendering survives in <c>sample_line</c> (#3915, #3944).</para>
     /// </summary>
     private const string V111Sql = @"
 CREATE TABLE IF NOT EXISTS collect.store_log_events
@@ -8758,100 +8056,21 @@ CREATE TABLE IF NOT EXISTS config.store_log_read_marker
 );";
 
     /// <summary>
-    /// V110 — the PER-DATABASE fetch split, summed across the fan-out and persisted on the run's row (#2860).
-    /// V108's twin one path over: V108 decomposed a SERVER-scoped collector's <c>sql_duration_ms</c>, and this
-    /// decomposes the deferred plan/text fetch that only the ENUMERATED path performs.
-    ///
-    /// <para><b>The gap.</b> #2811's sub-split reports <c>plan_fetch:Nms = probe: + target: + write: +
-    /// other:</c> per database, and every bit of it lived only in an app-log line. Measured over 38.2 h on 42
-    /// members, the store <c>probe:</c> is the LARGEST single term — 55.4% of <c>plan_fetch</c> and 80.6% of
-    /// <c>text_fetch</c>, with the target second at 41.1% / 18.2% and <c>write:</c> a rounding error at 3.5% /
-    /// 1.1%. That inverts the illustrative shape #2811/#2812 were written against, and it is the single fact
-    /// most likely to be misread, so it needs to be queryable rather than scraped per server over SSM.</para>
-    ///
-    /// <para><b>Why SUMS, which was not one of the three options the issue offered.</b> The split is emitted
-    /// once per DATABASE while <c>collection_log</c> holds one row per RUN, so it is N:1 — N &gt; 1 on 68.8% of
-    /// <c>query_store</c> runs (mean 2.7 databases, max 7). The issue offered a slowest-database rollup, a
-    /// per-item table, and jsonb; sums dissolve the N:1 problem instead of trading against it, because the two
-    /// questions are already separated across two mechanisms. WHICH DATABASE is answered by V80's
-    /// <c>fanout_item_count</c> / <c>slowest_item</c> / <c>slowest_item_ms</c> — 1:1, persisted, and the fetch
-    /// is the dominant term inside a <c>query_store</c> item, so V80 already fingers the right one. WHICH PHASE
-    /// is what this split is for, and a sum answers it EXACTLY rather than by proxy.</para>
-    ///
-    /// <para><b>Why the slowest-database rollup was declined, stated as the measurement that decided it.</b>
-    /// It is not that it loses information — it is that its residual error points one way. The slowest database
-    /// alone names the same winning phase as the run's true argmax on 92.8% of <c>plan_fetch</c> runs (89.5%
-    /// among the multi-database ones). Of the 199 disagreements, 170 read the truth <c>probe</c> as
-    /// <c>target</c> and only 26 the reverse: a <b>~6.5 : 1 bias toward indicting the monitored target when the
-    /// cost was actually the store probe</b>. That is precisely the misreading this instrumentation family
-    /// exists to end, so a 90%-right instrument whose 10% error is systematically anti-target is the wrong
-    /// instrument for the one question anyone asks of this split. Sums carry no such bias.</para>
-    ///
-    /// <para><b>The blind spot, plainly.</b> Sums cannot say whether ONE database inside a run was pathological
-    /// while its siblings were fine — the ~10.5% of multi-database runs whose slowest database's phase mix
-    /// differs from the run's aggregate. Nothing here recovers that; the columns trade per-database resolution
-    /// for an unbiased per-run answer, and if the per-database question ever becomes live the increment is three
-    /// more columns for the slowest database's mix, an addition on top rather than a different shape.</para>
-    ///
-    /// <para><b>Row cost: zero.</b> These are columns on a row that is written anyway. The split fires on only
-    /// 22.2% of <c>query_store</c> runs (a fetch has to actually run), so they are NULL on ~98% of
-    /// <c>collection_log</c> — the V80/V108/V109 trade, very nearly free on a hypertable compressed and
-    /// segmented by <c>server_id</c>. For contrast, the per-item table the issue offered would have been
-    /// ~167 rows/day/server against ~11,955 <c>collection_log</c> rows/day/server.</para>
-    ///
-    /// <para><b>Why the counters are here after all, when #2860 §7 argued for leaving them out.</b> That
-    /// section's own condition was "add them if a question actually needs them", and #2902 supplied one: the
-    /// fetch carryover has NO eviction — no count cap, no byte cap, no age-out — and narrowing its key to
-    /// include the collector dropped drain opportunities ~52%. If <c>query_store</c>'s candidate cap cannot
-    /// cover what its probe finds missing, the backlog grows silently, and #2902 concluded twice that
-    /// <c>ids attempted</c> versus <c>probe ids</c> per run is the only instrument that would see it. They also
-    /// turn the durations into RATES, which is where the phase question stops being descriptive: <c>target</c>
-    /// ÷ <c>ids_attempted</c> measured 31.65 ms/id on production's cold plans against the ~1.6 ms/id #2806's
-    /// controlled A/B saw on hot ones — a ~20x gap that bears directly on that open issue — and <c>probe</c> ÷
-    /// <c>probe_ids</c> reproduces the documented ~0.61 ms/reference, which is what calibrated the parse.
-    /// <c>chunks</c> is still left out: it is a batching artifact no question has asked for.</para>
-    ///
-    /// <para><b>Deliberately NOT generalised to #2855's Azure per-database split.</b> Two reasons that both
-    /// survive being checked. The row-volume profile is OPPOSITE: #2893's line is explicitly not gated on
-    /// <c>batch.Count &gt; 0</c> ("the connect is paid on a quiet database exactly as on a busy one"), so its
-    /// emissions are one per database per cycle — the ungated shape V80 priced at ~10% and declined, and the
-    /// cheapness above comes entirely from this rung's gating and does not transfer. And the NAMES collide: a
-    /// persisted per-database <c>open_ms</c> / <c>drain_ms</c> would sit beside V108's <c>sql_open_ms</c> /
-    /// <c>sql_drain_ms</c>, which mean the SERVER-scoped open and drain. jsonb is the only shape that would
-    /// generalise, and it costs the cheap aggregation that is the entire reason to persist any of this.</para>
-    ///
-    /// <para><b>No <c>other:</c> column, and no stored parent — #2859's rule with one honest consequence.</b>
-    /// <c>other:</c> is a residual (<c>fetch - probe - target - write</c>) and a stored copy could drift from
-    /// the parent it completes. But unlike V108, the parent here is NOT already a column: there is no
-    /// <c>plan_fetch_ms</c>, so <c>other:</c> is not derivable from the store at all — it is simply not
-    /// recorded. That is a real loss and it is accepted rather than overlooked, because <c>other:</c> measured
-    /// 0.1% of both fetches fleet-wide: the three stored terms ARE the parent to within a rounding error, so
-    /// their sum is the fetch total and storing it separately would be storing a derived number.</para>
-    ///
-    /// <para><b>No Lite twin, and the reasoning is stronger here than V108's.</b> The parity rule exists so
-    /// state added to one store does not read as permanently empty on the other. Lite never sets
-    /// <c>CollectorContext.CapturePlanXml</c> or <c>FetchQueryTextSeparately</c> — that is what makes Darling
-    /// the plan-capturing SKU — so neither fetch ever RUNS under Lite. A DuckDB twin would be ten columns that
-    /// are NULL on every row Lite will ever write, which is the outcome the rule prevents rather than the one
-    /// it demands.</para>
-    ///
-    /// <para><b>NULL means no fetch ran</b>, per half and independently: a run that fetched text but no plans
-    /// stores the five text columns and leaves the five plan ones NULL, matching how the log line emits its two
-    /// sub-lines separately. The gate is the same <c>PerItem*FetchMs &gt; 0</c> the log line uses, deliberately,
-    /// so the stored population and the logged population are the same one and the figures above transfer
-    /// without re-deriving. The cost of reusing it is stated rather than hidden: it cannot separate "no fetch
-    /// ran" from "a fetch ran and was sub-millisecond". That is the opposite call from V108's MEASURED flag, and
-    /// on purpose — a 0 ms open is a real measurement of an event that happened, while a 0 ms fetch means the
-    /// fetch found nothing to do, so NULL is the honest record and ten zeros would be noise on the ~78% of runs
-    /// that fetch nothing.</para>
-    ///
-    /// <para>Nullable, no DEFAULT, no backfill — the V80/V108/V109 reasoning: a catalog-only change that stays
-    /// instant on a large compressed hypertable, where adding a column WITH a default is the shape TimescaleDB
-    /// has historically refused. A row written before this rung does not know its fetch split, and NULL says so.
-    /// <c>integer</c> throughout and no <c>numeric</c> anywhere: every figure is a whole millisecond or a whole
-    /// id count, matching <c>sql_duration_ms</c> and V108's columns, so there is no precision or scale to
-    /// choose. The derived rates (ms per id) are computed by the reader in floating point, which is where that
-    /// decision belongs — baking a scale into the schema would fix it for every future consumer.</para>
+    /// V110 — the per-database fetch split, summed across the fan-out and persisted on the run's row (#2860).
+    /// Counterpart of V108 for the deferred plan/text fetch that only the enumerated path performs.
+    /// <para>Sums, because the split is emitted once per database while <c>collection_log</c> holds one row per run (N:1).
+    /// Which database is answered by V80's <c>fanout_item_count</c> / <c>slowest_item</c> / <c>slowest_item_ms</c>, which phase by the sums.
+    /// A slowest-database rollup was declined because its errors lean toward blaming the monitored target when the store probe was the cost.
+    /// Sums cannot show one pathological database among healthy siblings.</para>
+    /// <para>The counters (ids attempted, probe ids) are kept per #2902: the fetch carryover has no eviction, and ids attempted versus
+    /// probe ids per run is the only way to see a silently growing backlog. They also turn durations into per-id rates.</para>
+    /// <para>No <c>other:</c> column. It is a residual and there is no stored <c>plan_fetch_ms</c> parent to derive it from.</para>
+    /// <para>Not generalised to the Azure per-database split (#2855): that emits one row per database per cycle, and per-database
+    /// <c>open_ms</c> / <c>drain_ms</c> would collide in meaning with V108's server-scoped columns.</para>
+    /// <para>No Lite twin: Lite never sets <c>CollectorContext.CapturePlanXml</c> or <c>FetchQueryTextSeparately</c>, so neither fetch runs there.</para>
+    /// <para>NULL means no fetch ran, per half (plan and text) independently. The gate is the same <c>PerItem*FetchMs &gt; 0</c>
+    /// as the log line, so a sub-millisecond fetch also stores NULL.</para>
+    /// <para>Nullable, no DEFAULT, no backfill (see V80). <c>integer</c> throughout (whole ms and id counts). Rates are computed by the reader.</para>
     /// </summary>
     private const string V110Sql = @"
 ALTER TABLE collect.collection_log
@@ -8872,63 +8091,22 @@ ALTER TABLE collect.collection_log
 CREATE OR REPLACE VIEW collect.v_collection_log AS SELECT * FROM collect.collection_log;";
 
     /// <summary>
-    /// V112 — <c>collect.collector_stall_probes</c>: what the whole monitored INSTANCE was waiting on during a
-    /// collector stall, sampled out of band because nothing inside the sweep can answer it (#2880).
-    ///
-    /// <para><b>Why the rung is required rather than a column family on <c>collection_log</c>.</b> V108, V109
-    /// and V110 all widened that row, and this deliberately does not, for one reason: a probe folded onto the
-    /// stalled run's log row would have to be AWAITED by the run before the row could be written. That puts
-    /// the watchdog on the collector's critical path — it would carry up to
-    /// <see cref="!:StallWaitProbePolicy.HardBudget"/> into <c>duration_ms</c>, and it would delay the next
-    /// collector on a server whose sweep is already blown, on exactly the ~1% of runs the instrument exists
-    /// for. Its own table is what lets the probe be dispatched and forgotten. The join back to the stalled run
-    /// is <c>(server_id, collector_name, probe_time)</c> against <c>v_collection_log</c>, which is explicit
-    /// rather than free, and that is the price paid for the decoupling.</para>
-    ///
-    /// <para><b>NOT a collector.</b> It is not in <c>CollectorCatalog.All</c>, so it is absent from the
-    /// generator-parity pins, the catalog-driven hypertable conversion and the catalog retention purge —
-    /// hand-written DDL is correct here rather than a parity miss, the V53 / V105 / V111 shape. A plain table,
-    /// not a hypertable: the arrival rate is one row per stalled run, which the measured population puts at
-    /// roughly 90 rows a day across a 43-server fleet (2 servers, 2 collectors, ~1% of ~2,400 runs each), so
-    /// chunking would cost more than it saves. Bounded by <c>StallWaitProbeRunner</c>'s own retention DELETE,
-    /// the way <c>store_metrics</c> and <c>collector_cost</c> are — a bounded arrival rate over unbounded time
-    /// is unbounded.</para>
-    ///
-    /// <para><b>The trigger columns are stored, not just the sample.</b> <c>trigger_elapsed_ms</c>,
-    /// <c>trigger_rows_read</c>, <c>trigger_bytes_read</c>, <c>trigger_last_read_ms</c> and <c>budget_ms</c>
-    /// are what the client believed at the instant it decided to spend a probe, so "why did this fire" is
-    /// answerable from the row instead of from a log line on a box. <c>trigger_last_read_ms</c> in particular
-    /// is recorded and was NOT part of the decision: the measured failure mode streams slowly with 0-3 ms of
-    /// terminal silence on 8 of 8 abandoned runs, so a firing condition keyed on the reader having gone quiet
-    /// would never fire on the actual defect. Storing it beside the decision is how a later reader can check
-    /// that for themselves.</para>
-    ///
-    /// <para><b><c>outcome</c> is NOT NULL and a probe that could not connect is one of its values.</b> Whether
-    /// a connection can be obtained mid-stall has never been tested — the one open in evidence
-    /// (<c>open:104ms</c>) is the stalled collector's OWN open, taken before the stall — so
-    /// <c>CONNECT_FAILED</c> / <c>CONNECT_TIMED_OUT</c> are expected results that answer an open question, and
-    /// they get a stored row with <c>connect_ms</c> and <c>error_message</c> rather than a swallowed log line.
-    /// Every value comes from <c>StallWaitProbePolicy.Outcomes</c>; no CHECK constraint, for
-    /// <c>collection_log.status</c>'s reason — the reads bucket by explicit list, never by complement, so a
-    /// value added later joins no bucket instead of silently joining the wrong one.</para>
-    ///
-    /// <para><b><c>scheduler_count</c> is the sample's own denominator.</b> Zero waiting tasks is a real and
-    /// interesting answer — an instance answering trivial queries in milliseconds, producing rows 50x slowly,
-    /// and waiting on nothing — but it is indistinguishable from a result set that described no instance at
-    /// all. Every live SQL Server reports at least one <c>VISIBLE ONLINE</c> scheduler, so a positive count
-    /// beside an empty wait list is what makes the all-clear readable, and a sample without one is stored as
-    /// <c>NO_SAMPLE</c> rather than as a row of zeros. The same reasoning <c>get_pg_blocking</c> carries its
-    /// capture counts for.</para>
-    ///
-    /// <para><b>No Lite twin, structurally.</b> The parity rule exists so state added to one store does not
-    /// read as permanently empty on the other. The source is Darling-only: the arm is installed by
-    /// <c>DarlingCollectorRunner</c>'s server-scoped path beside the V108/V109 instrumentation it reads, and
-    /// Lite's runner has neither. A DuckDB twin would be an always-empty table. V109's situation, not
-    /// <c>get_deadlocks</c>'.</para>
-    ///
-    /// <para>Naive UTC per the store contract, and it is the PROBE's clock — the instant the sample was taken
-    /// on the client, not a timestamp read off the target, so nothing here depends on the monitored server's
-    /// <c>timezone</c>.</para>
+    /// V112 — <c>collect.collector_stall_probes</c>: what the monitored instance was waiting on during a collector stall,
+    /// sampled out of band because nothing inside the sweep can answer it (#2880).
+    /// <para>Its own table, not columns on <c>collection_log</c> like V108 to V110: a folded probe would have to be awaited by the stalled
+    /// run, putting the watchdog (up to <see cref="!:StallWaitProbePolicy.HardBudget"/>) on the collector's critical path. The join back is
+    /// <c>(server_id, collector_name, probe_time)</c> against <c>v_collection_log</c>.</para>
+    /// <para>Not a collector (the V53 / V105 / V111 shape): absent from <c>CollectorCatalog.All</c>. A plain table, since arrival is one row
+    /// per stalled run, with <c>StallWaitProbeRunner</c>'s own retention DELETE.</para>
+    /// <para>The <c>trigger_*</c> columns and <c>budget_ms</c> record what the client believed when it fired. <c>trigger_last_read_ms</c> is
+    /// recorded but not part of the decision, because abandoned runs stream slowly with almost no terminal silence.</para>
+    /// <para><c>outcome</c> is NOT NULL and includes <c>CONNECT_FAILED</c> / <c>CONNECT_TIMED_OUT</c>, since a mid-stall connection is
+    /// not guaranteed. Values come from <c>StallWaitProbePolicy.Outcomes</c> with no CHECK constraint (as <c>collection_log.status</c>):
+    /// reads bucket by explicit list, never by complement.</para>
+    /// <para><c>scheduler_count</c> is the sample's denominator: a live SQL Server always has at least one <c>VISIBLE ONLINE</c>
+    /// scheduler, so a positive count beside an empty wait list is a readable all-clear. A sample without one is stored as <c>NO_SAMPLE</c>.</para>
+    /// <para>No Lite twin: the arm is installed by <c>DarlingCollectorRunner</c> beside the V108/V109 instrumentation.
+    /// Timestamps are naive UTC from the probe's own clock.</para>
     /// </summary>
     private const string V112Sql = @"
 CREATE TABLE IF NOT EXISTS collect.collector_stall_probes
@@ -8966,40 +8144,15 @@ CREATE INDEX IF NOT EXISTS idx_collector_stall_probes_time
     ON collect.collector_stall_probes(server_id, probe_time);";
 
     /// <summary>
-    /// V113 — the per-server REMEDIATION CREDENTIAL, and the journal's <c>actor</c> (#2138 phase 1).
-    ///
-    /// <para><b>The credential.</b> The monitoring credential stays read-only forever; that promise is
-    /// load-bearing (the MCP instructions and both READMEs state it, and operators grant against it), so a
-    /// write to a monitored server cannot travel on it. <c>remediation_username</c> /
-    /// <c>remediation_encrypted_password</c> are a SECOND, per-server, opt-in credential in the same shape
-    /// as <c>username</c> / <c>encrypted_password</c> beside them — same DPAPI-LocalMachine blob, same
-    /// <c>env:</c>/<c>file:</c> reference support, produced by the same <c>--encrypt-password</c>. Both
-    /// nullable with NO default and NO fallback: a server whose remediation columns are null has no
-    /// phase-1 surface at all, which is why the absence is expressed as a null credential rather than as an
-    /// <c>enabled</c> boolean — a boolean invites a disabled control, and a missing credential is supposed
-    /// to be unrenderable rather than explained.</para>
-    ///
-    /// <para>Deliberately NOT reusing the <c>auth</c> column's vocabulary: a remediation credential is
-    /// always SQL auth when present (an integrated remediation identity would be the service account,
-    /// which is the monitoring identity, which is the thing this exists to avoid). Presence of the username
-    /// IS the auth mode, so there is no third state to get wrong.</para>
-    ///
-    /// <para><b>The actor.</b> V107's journal was written when the bot was the only possible writer, and
-    /// <c>PgPlanForceActionStore.GetPendingReviewsAsync</c> rests on that: its own-forces-only property is
-    /// documented as structural because "the read starts from rows this bot journaled". Phase 1 makes an
-    /// OPERATOR a writer to the same table, and that sentence stops being true the moment it does — the
-    /// bot's self-review would pick up an operator's force and take it back, breaking the standing house
-    /// rule that operator-placed forces are never touched. <c>actor</c> restores the invariant as data: the
-    /// review read filters <c>actor = 'bot'</c>, so own-forces-only is a predicate on the table rather than
-    /// a property of who happened to be able to write to it.</para>
-    ///
-    /// <para><b>The DEFAULT is added and then dropped, and that is the point.</b> Every existing row was
-    /// written by the bot, so <c>DEFAULT 'bot'</c> backfills them correctly and is the only honest value
-    /// for rows that predate the column. Leaving the default in place afterwards would make an INSERT that
-    /// forgets <c>actor</c> silently claim to be the bot — the one direction that matters, because a bot row
-    /// is the kind the review is allowed to unforce. Dropping it makes that INSERT fail loudly instead. The
-    /// C# side reinforces it: <c>PlanForceActionRecord.Actor</c> is a required member, so a construction
-    /// site that omits it does not compile.</para>
+    /// V113 — the per-server remediation credential, and the journal's <c>actor</c> (#2138 phase 1).
+    /// <para>The monitoring credential stays read-only, so writes to a monitored server use <c>remediation_username</c> /
+    /// <c>remediation_encrypted_password</c>: a second opt-in credential shaped like <c>username</c> / <c>encrypted_password</c> (DPAPI blob,
+    /// <c>env:</c>/<c>file:</c> references, <c>--encrypt-password</c>). Both are nullable with no default. A null credential means no phase-1
+    /// surface, rather than an <c>enabled</c> flag that invites a disabled control. It is always SQL auth, so the username's presence is the auth mode.</para>
+    /// <para><c>actor</c>: operators now write to <c>plan_force_actions</c> too, so <c>PgPlanForceActionStore.GetPendingReviewsAsync</c>
+    /// filters <c>actor = 'bot'</c> to keep the bot from reviewing and unforcing an operator's force.</para>
+    /// <para>The DEFAULT <c>'bot'</c> backfills existing rows (all written by the bot) and is then dropped, so an INSERT that omits
+    /// <c>actor</c> fails instead of claiming to be the bot. <c>PlanForceActionRecord.Actor</c> is a required member.</para>
     /// </summary>
     private const string V113Sql = @"
 ALTER TABLE config.config_monitored_servers
@@ -9022,15 +8175,10 @@ CREATE INDEX IF NOT EXISTS idx_plan_force_actions_actor
     ON collect.plan_force_actions(server_id, actor, action, action_time);";
 
     /// <summary>
-    /// V105 — <c>collect.collector_cost</c>, the tool's own per-collector cost on the monitored servers
-    /// (#2674). NOT a collector: it is INTERNAL self-telemetry, written by the worker's hourly self-metrics
-    /// sweep like <c>collect.store_metrics</c> (V53), so it is deliberately absent from
-    /// <c>CollectorCatalog.All</c> and therefore from the generator-parity pins. Hand-written DDL, a plain
-    /// table (not a hypertable — the sweep aggregates to one row per server+collector per hour, and its own
-    /// bounded retention DELETE keeps it small, the same shape store_metrics uses). Columns are an hourly
-    /// aggregate: run_count, total/max sql_ms (the MAX is the load-bearing one — the tail is how a collector
-    /// "sticks out" on a target), total storage_ms and total_rows. database_name is nullable for
-    /// server-scoped collectors.
+    /// V105 — <c>collect.collector_cost</c>, the tool's own per-collector cost on the monitored servers (#2674).
+    /// Not a collector (like V53 <c>store_metrics</c>): written by the worker's hourly self-metrics sweep, absent from
+    /// <c>CollectorCatalog.All</c>, so hand-written DDL and no generator-parity pin. A plain table of hourly aggregates per server and collector,
+    /// kept small by its own retention DELETE. The max <c>sql_ms</c> is the load-bearing column. <c>database_name</c> is NULL for server-scoped collectors.
     /// </summary>
     private const string V105Sql = @"
 CREATE TABLE IF NOT EXISTS collect.collector_cost
@@ -9053,58 +8201,28 @@ CREATE INDEX IF NOT EXISTS idx_collector_cost_lookup
     ON collect.collector_cost(server_id, collector_name, metric_time);";
 
     /// <summary>
-    /// V104 — the lookup index for <c>collect.pg_deadlocks</c> (#2661), and a SEPARATE rung on purpose.
-    ///
-    /// <para><c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> requires a
-    /// collector's rung to be column-for-column and index-for-index what <c>PgSchemaGenerator</c> emits, and
-    /// the generator emits exactly one index per collector. An extra index inside V103 is not a drafting
-    /// error the pin should tolerate — it is the pin working, because a fresh store builds from the
-    /// generated schema and would silently not have it. Putting it in its own rung gives BOTH populations
-    /// the index, which is what was actually wanted.</para>
-    ///
-    /// <para><b>Why the index earns its place.</b> The <c>pg_read_file</c> route re-reads an OVERLAPPING
-    /// tail of the server log every cycle, deliberately, so a report cut in half at one edge is whole in
-    /// the next and one deadlock lands many times. Every read therefore groups or filters on
-    /// <c>deadlock_hash</c> to answer once per deadlock rather than once per sighting, and the detail read
-    /// looks a report up by hash directly. The consume-once RDS route repeats less often and for other
-    /// reasons (#3008, #3009), which changes how many sightings a row has rather than what the reads
-    /// do.</para>
-    ///
-    /// <para><b>Not UNIQUE.</b> Two servers legitimately produce identical graph text — the same query pair
-    /// deadlocking with the same process ids on two hosts is not impossible — and a unique constraint would
-    /// also let a partial write during a crash block the next cycle's insert. Deduplication is a READ
-    /// concern here, and the reads already do it.</para>
+    /// V104 — the lookup index for <c>collect.pg_deadlocks</c> (#2661), a separate rung on purpose.
+    /// <para><c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> allows exactly one generated index per collector rung,
+    /// and a fresh store builds from the generated schema, so an extra index inside V103 would be missing there.</para>
+    /// <para>The <c>pg_read_file</c> route re-reads an overlapping log tail every cycle, so one deadlock lands many times and reads group or
+    /// filter on <c>deadlock_hash</c>. The consume-once RDS route repeats less (#3008, #3009).</para>
+    /// <para>Not UNIQUE: two servers can produce identical graph text, and a partial write during a crash would block the next insert.
+    /// Deduplication is a read concern.</para>
     /// </summary>
     private const string V104Sql = @"
 CREATE INDEX IF NOT EXISTS idx_pg_deadlocks_identity
     ON collect.pg_deadlocks(server_id, deadlock_hash);";
 
     /// <summary>
-    /// V103 — <c>collect.pg_deadlocks</c>, the deadlock reports PostgreSQL writes to its server log (#2661).
-    /// We collected the COUNT (<c>pg_stat_database.deadlocks</c>) and nothing else: a number that goes up.
-    /// This is which sessions, holding what, running what SQL.
-    ///
-    /// <para><b>The identity column is the point.</b> The <c>pg_read_file</c> transport reads a bounded
-    /// TAIL of the log on a schedule and the window OVERLAPS deliberately, so without
-    /// <c>deadlock_hash</c> the same deadlock is stored once per cycle for as long as it stays inside the
-    /// window. The RDS log-API transport is consume-once and does not overlap — its repeats come from a
-    /// restart discarding the in-process marker, or from #3008 leaving it in place after a write that did
-    /// not land — and a report cut at one of its chunk boundaries is NOT whole in the next read (#3009).
-    /// The hash is over the graph text rather than over
-    /// (timestamp, victim_pid): two reports in the same millisecond with the same victim pid are
-    /// vanishingly unlikely, but the graph is what actually distinguishes them, and hashing the thing
-    /// itself needs no argument about how unlikely a collision is.</para>
-    ///
-    /// <para><b><c>graph_text</c> is stored whole, beside the parsed columns.</b> The parsed fields are an
-    /// interpretation of a format that varies with the lock type — <c>transaction N</c>,
-    /// <c>relation N of database N</c>, <c>tuple (b,o) of relation N</c>, advisory locks — and the raw block
-    /// is the evidence. A shape the parser does not recognise today still arrives readable by a person
-    /// rather than as a row of NULLs.</para>
-    ///
-    /// <para><b>All value columns nullable</b>, matching the generated schema this must be identical to
-    /// (<c>PgSchemaGeneratorTests</c>). <c>occurred_at</c> is nullable for the same reason the others are:
-    /// it comes from parsing a log line, and the store's job is to record what was found rather than to
-    /// assert it was always found.</para>
+    /// V103 — <c>collect.pg_deadlocks</c>, the deadlock reports PostgreSQL writes to its server log (#2661):
+    /// which sessions, holding what, running what SQL (<c>pg_stat_database.deadlocks</c> is only a count).
+    /// <para><c>deadlock_hash</c> is the identity. The <c>pg_read_file</c> transport reads an overlapping log tail, so without it the same
+    /// deadlock is stored every cycle. The RDS log-API transport is consume-once: repeats come from a restart discarding the marker or from
+    /// #3008, and a report cut at a chunk boundary is not whole in the next read (#3009). The hash is over the graph text, not
+    /// (timestamp, victim_pid), since the graph is what distinguishes reports.</para>
+    /// <para><c>graph_text</c> is stored whole beside the parsed columns, because the format varies with the lock type (<c>transaction N</c>,
+    /// <c>relation N of database N</c>, <c>tuple (b,o) of relation N</c>, advisory) and an unrecognised shape stays readable.</para>
+    /// <para>All value columns are nullable to match the generated schema (<c>PgSchemaGeneratorTests</c>). <c>occurred_at</c> comes from parsing a log line.</para>
     /// </summary>
     private const string V103Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_deadlocks (
@@ -9126,17 +8244,11 @@ CREATE INDEX IF NOT EXISTS idx_pg_deadlocks_time
     ON collect.pg_deadlocks(server_id, collection_time);";
 
     /// <summary>
-    /// V106 — <c>collect.pg_cpu_utilization</c>, instance-level CPU for a managed PostgreSQL/Aurora target
-    /// (#2719). Column-for-column identical to what <see cref="PgSchemaGenerator"/> generates from
-    /// <see cref="PgCpuUtilizationCollector.PayloadColumns"/> — pinned by
-    /// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c>, same as every other
-    /// rung above. See <see cref="PgCpuUtilizationCollector"/>'s own doc comment for why this collector has
-    /// no SQL route at all: every row here arrives through the RDS/Performance Insights API, never a
-    /// database connection.
-    ///
-    /// <para>The three capacity columns below arrived at V115 (#3281) and are written into this text as
-    /// well, so a store created fresh from this rung gets them without waiting for the ALTER — which is
-    /// what keeps the rung identical to the generated schema. V115 is what an existing store applies.</para>
+    /// V106 — <c>collect.pg_cpu_utilization</c>, instance-level CPU for a managed PostgreSQL/Aurora target (#2719).
+    /// Identical to what <see cref="PgSchemaGenerator"/> generates from <see cref="PgCpuUtilizationCollector.PayloadColumns"/>
+    /// (<c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c>). Rows arrive through the RDS/Performance Insights API
+    /// only, see <see cref="PgCpuUtilizationCollector"/>.
+    /// <para>The three capacity columns are V115's (#3281), written into this text so a fresh store matches the generated schema.</para>
     /// </summary>
     private const string V106Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_cpu_utilization (
@@ -9161,35 +8273,13 @@ CREATE INDEX IF NOT EXISTS idx_pg_cpu_utilization_time
     ON collect.pg_cpu_utilization(server_id, collection_time);";
 
     /// <summary>
-    /// V102 — <c>collect.pg_server_config</c>, the server's own configuration from <c>pg_settings</c>
-    /// (#2658). SQL Server answers this three ways and PostgreSQL had no answer at all: nothing stored a
-    /// setting, so both "what is <c>work_mem</c> here" and "what changed last Tuesday" were unanswerable
-    /// after the fact — the second permanently, because no other part of the stack can reconstruct a
-    /// configuration history that was never recorded.
-    ///
-    /// <para><b>Every column is stored and nothing is filtered at collection.</b> <c>pg_settings</c> is a
-    /// per-BACKEND view, so <c>source</c> ranges from <c>default</c> through <c>configuration file</c> to
-    /// <c>client</c> — and a <c>client</c> row is the collector's own session, not the server. Dropping
-    /// those here would make them unrecoverable and would still leave the read guessing; keeping
-    /// <c>source</c> lets the read state which rows are server configuration and which are not. The rule
-    /// lives at the read, where it can be enforced and explained.</para>
-    ///
-    /// <para><b>It IS a hypertable, like every collector table</b> — <c>TimescaleSupport.HypertableTables</c>
-    /// is <c>CollectorCatalog.All</c>, so membership follows from being a collector and is not a per-table
-    /// choice. Worth stating because the shape argues the other way: this is a snapshot of something a
-    /// person changes, not a series of measurements, and the rows are wide-ish text that is nearly
-    /// identical from one hour to the next. Chunking and compression still earn their place on exactly that
-    /// data — a year of hourly near-duplicates is what compresses best — and the alternative would be a
-    /// special case in the one place that currently has none. It does mean CI's worker sizing moves:
-    /// <c>CiClusterWorkerSizingTests</c> derives the cluster's worker counts from the catalog count, so
-    /// adding a collector is also a workflow edit.</para>
-    ///
-    /// <para><b>All value columns nullable</b>, including <c>name</c>, because the generated schema is what
-    /// a fresh store builds from and it declares them that way — see
-    /// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c>, which requires this
-    /// text to be column-for-column identical to what the generator walks out of
-    /// <c>PgServerConfigCollector.PayloadColumns</c>. A NOT NULL added by hand here and not there is the
-    /// permanent, invisible divergence that test exists to catch.</para>
+    /// V102 — <c>collect.pg_server_config</c>, the server's configuration from <c>pg_settings</c> (#2658).
+    /// <para>Nothing is filtered at collection. <c>pg_settings</c> is per-backend, so <c>source</c> ranges from <c>default</c> to <c>client</c>
+    /// (the collector's own session), and keeping <c>source</c> lets the read separate server configuration from the rest.</para>
+    /// <para>A hypertable like every collector table: <c>TimescaleSupport.HypertableTables</c> is <c>CollectorCatalog.All</c>.
+    /// <c>CiClusterWorkerSizingTests</c> derives CI worker counts from the catalog count, so adding a collector is also a workflow edit.</para>
+    /// <para>All value columns (including <c>name</c>) are nullable to match <c>PgServerConfigCollector.PayloadColumns</c>, as
+    /// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> requires.</para>
     /// </summary>
     private const string V102Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_server_config (
@@ -9219,51 +8309,16 @@ CREATE INDEX IF NOT EXISTS idx_pg_server_config_time
 
     /// <summary>
     /// V101 — the measured I/O byte totals PostgreSQL 18 gave <c>pg_stat_io</c> (#2655).
-    ///
-    /// <para><b>Why this is an upgrade and not a workaround.</b> 18 removed <c>op_bytes</c>, and
-    /// <see cref="PgIoStatsCollector"/> substituted NULL for it so a collection would not fail outright. That
-    /// kept the store readable and lost the answer: both byte figures the read serves are derived from
-    /// <c>op_bytes</c>, so on 18 they came back NULL with nothing saying why. The three columns 18 replaced it
-    /// with are strictly better than what was lost — <c>op_bytes</c> was the per-operation BLOCK SIZE, which
-    /// the read multiplied by a count to ESTIMATE volume; these are measured byte totals.
-    ///
-    /// <para><b>The estimate is not merely less precise on 18, it is wrong.</b> 18 also introduced vectored
-    /// reads, so one entry in <c>reads</c> can cover several blocks and <c>reads * block_size</c> undercounts.
-    /// Measured on a real 18.6: 479 reads against 4,440,064 read bytes — 542 blocks, not 479. That is the
-    /// reason the column was removed rather than merely renamed, and the reason these are stored separately
-    /// instead of being back-filled into <c>op_bytes</c>: they are a different quantity and a reader must be
-    /// able to tell which one it has.</para>
-    ///
-    /// <para><b><c>numeric</c>, not <c>bigint</c></b>, because that is what PostgreSQL declares them
-    /// (verified on 18.6 — <c>reads</c> is <c>bigint</c> while <c>read_bytes</c> is <c>numeric</c>). Storing
-    /// them as bigint would be a narrowing the catalog never promised; a byte total across a long uptime is
-    /// exactly the quantity that outgrows the assumption.
-    ///
-    /// <para>The <c>(28,0)</c> is not decoration and is not free to differ from the collector's declared
-    /// precision: <c>PgSchemaGeneratorTests</c> renders the schema from <c>PayloadColumns</c> and requires
-    /// every rung to match it exactly, so a bare <c>numeric</c> here and a <c>Decimal(28, 0)</c> there is a
-    /// build failure, correctly. Scale 0 because these are whole bytes; 28 rather than the 38 a DECIMAL can
-    /// hold because C# <c>decimal</c> tops out near 29 significant digits, and a declared width the runtime
-    /// type cannot carry is a promise broken at the reader rather than at the store.</para></para>
-    ///
-    /// <para><b>Nullable, no DEFAULT, no backfill</b> — as V69 and every counter rung since. These are
-    /// cumulative counters differenced at read time, and PostgreSQL itself uses NULL for "this counter does
-    /// not apply to this combination" (WAL rows report no <c>extend_bytes</c>, verified on 18.6). A NOT NULL
-    /// 0 would turn "not reported" into a measurement, which is the one thing the I/O read works hardest not
-    /// to do. Below 18 they stay NULL forever and <c>op_bytes</c> remains the answer.</para>
-    ///
-    /// <para><b>The columns are added in TWO places and both are required.</b> A store's tables come from
-    /// one of two texts depending on when it was created: a fresh store builds them from V1's generated
-    /// schema, walked from the collector catalog, while an existing store has whatever its rungs built. So
-    /// the <c>pg_io_stats</c> CREATE TABLE rung gains the three columns for the fresh population — that is
-    /// what <c>PgSchemaGeneratorTests</c> enforces, column for column — and THIS rung's ALTER carries the
-    /// existing one. Neither is redundant: the CREATE is <c>IF NOT EXISTS</c> and never re-runs on a store
-    /// that already has the table, and the ALTER is <c>ADD COLUMN IF NOT EXISTS</c> and is a no-op on the
-    /// fresh store that just created them. Dropping either leaves one population permanently without the
-    /// columns, which is exactly the invisible divergence that test exists to prevent.</para>
-    ///
-    /// <para>No view refresh: <c>collect.pg_io_stats</c> has no <c>v_</c> passthrough freezing a column
-    /// list.</para>
+    /// <para>18 removed <c>op_bytes</c> (the per-operation block size), which <see cref="PgIoStatsCollector"/> stored as NULL.
+    /// The read derived volume from it as count times block size, and that undercounts on 18 because vectored reads cover several blocks.
+    /// The new columns are measured totals, stored separately because they are a different quantity.</para>
+    /// <para><c>numeric(28,0)</c> because PostgreSQL declares them <c>numeric</c>. It must equal the collector's <c>Decimal(28, 0)</c>
+    /// (<c>PgSchemaGeneratorTests</c> renders the schema from <c>PayloadColumns</c>). Scale 0 for whole bytes. Width 28 because C#
+    /// <c>decimal</c> carries about 29 digits.</para>
+    /// <para>Nullable, no DEFAULT, no backfill (see V69): PostgreSQL uses NULL for "does not apply" (WAL rows have no <c>extend_bytes</c>),
+    /// and below 18 they stay NULL.</para>
+    /// <para>Added in two places, both required: the <c>pg_io_stats</c> CREATE (fresh stores build from the generated schema) and this ALTER
+    /// (existing stores, where CREATE <c>IF NOT EXISTS</c> never re-runs).</para>
     /// </summary>
     private const string V101Sql = @"
 ALTER TABLE collect.pg_io_stats
@@ -9272,68 +8327,29 @@ ALTER TABLE collect.pg_io_stats
     ADD COLUMN IF NOT EXISTS extend_bytes numeric(28,0);";
 
     /// <summary>
-    /// V100 — the PostgreSQL major version on the <c>collect.servers</c> registry (#2653). V82 gave the
-    /// registry <c>engine_kind</c>, which answers <i>which engine</i>; this answers <i>which version of
-    /// it</i>, and without it the read layer cannot explain its own NULLs.
-    ///
-    /// <para><b>The gap this closes.</b> Seven PostgreSQL collectors branch on
-    /// <c>postgresMajorVersion</c> and emit <c>NULL::bigint</c> for columns the target's version does not
-    /// have — <c>PgWriteStatsCollector</c> alone has nine, because 17 removed <c>buffers_backend</c> and
-    /// <c>buffers_backend_fsync</c> from <c>pg_stat_bgwriter</c> with no successor there. The collectors get
-    /// the version from the live probe and are correct. The READS have no connection and no column to read
-    /// it from, so a structurally-absent column arrives as a naked NULL and is indistinguishable from a
-    /// measurement that did not happen — the failure #2511 and #2623 exist to prevent, on the version
-    /// axis.</para>
-    ///
-    /// <para><b>Not inferable from the data.</b> Deriving "17 or later" from
-    /// <c>buffers_backend IS NULL</c> would work for that one column and is the wrong fix twice over: it
-    /// makes every read re-derive a fact the connector already held, and for any column where absent-on-this
-    /// -version and genuinely-NULL are both possible it cannot tell them apart.</para>
-    ///
-    /// <para><b>Integer, not the version string.</b> The major is what every gate in the collectors compares
-    /// against (<c>&gt;= 17</c>, <c>&gt;= 16</c>, <c>&gt;= 14</c>); <c>server_version_num</c> and the full
-    /// text are diagnostic detail that would have to be re-parsed at every use. <c>sql_major_version</c> next
-    /// door is the same choice for the same reason, which also settles why this is a second column rather
-    /// than a reuse of that one: a reader joining the two engines' versions in one integer has no way to
-    /// know which vocabulary a given number belongs to, and 17 is a real major in both.</para>
-    ///
-    /// <para><b>Nullable, no DEFAULT, no backfill</b> — as V82. NULL says "no connect has stamped this yet"
-    /// and the readers treat it as no claim rather than as a version. The registry upsert runs on every
-    /// successful connect, so the column populates itself within one collection cycle for every live server.
-    /// It stays NULL forever on a SQL Server target, which is correct: it is not a fact about that server.
-    /// </para>
-    ///
-    /// <para>No view refresh: <c>collect.servers</c> is a registry, not a hypertable, and has no
-    /// <c>v_</c> passthrough freezing a <c>SELECT *</c> column list.</para>
+    /// V100 — the PostgreSQL major version on <c>collect.servers</c> (#2653). V82 says which engine, this says which version.
+    /// <para>Seven PostgreSQL collectors branch on <c>postgresMajorVersion</c> and emit <c>NULL::bigint</c> for columns the version lacks
+    /// (<c>PgWriteStatsCollector</c> has nine). Reads have no connection, so a structurally absent column is otherwise indistinguishable
+    /// from a missed measurement (#2511, #2623). Inferring the version from data (<c>buffers_backend IS NULL</c>) fails where absent and
+    /// genuinely NULL are both possible.</para>
+    /// <para>Integer major, since that is what the collector gates compare. A separate column from <c>sql_major_version</c> because 17 is a real
+    /// major in both engines.</para>
+    /// <para>Nullable, no DEFAULT, no backfill (see V82). It stays NULL on a SQL Server target.</para>
     /// </summary>
     private const string V100Sql = @"
 ALTER TABLE collect.servers
     ADD COLUMN IF NOT EXISTS postgres_major_version integer;";
 
     /// <summary>
-    /// V99 — <c>collect.pg_plan_capture</c> (#2566, part of #2538): execution plans captured by
-    /// <c>auto_explain</c> and read out of the server log.
-    ///
-    /// <para><b>Its own table, NOT <c>query_plan_dim</c>.</b> That table holds SQL Server plan XML and
-    /// <c>plan_xml_compression = none</c> is a documented contract with direct-SQL consumers who read the
-    /// column as XML. Introducing JSON rows into it would break those readers silently — no schema change to
-    /// notice, no error, no version to key off. The compression codec and
-    /// <c>plan_content_retention_days</c> machinery is shared; the table is not.</para>
-    ///
-    /// <para><b>No query text and no literals, and that is the load-bearing part.</b> <c>auto_explain</c>
-    /// emits <c>Query Text</c> verbatim, and <c>auto_explain.log_parameter_max_length = 0</c> does NOT
-    /// suppress it — that setting covers bind parameters only (measured, #2565). Literals also sit inside the
-    /// plan tree in <c>Filter</c> and its relatives. So the text is dropped — statement identity is
-    /// <c>query_id</c>, whose normalised text already lives in <c>pg_statement_stats</c> — and every
-    /// remaining string is redacted before storage. Verified against 25 captured plans: zero literals
-    /// survived, while a relation genuinely named <c>transactionitems1</c> kept its name.</para>
-    ///
-    /// <para><b><c>plan_hash</c> is of the REDACTED plan</b>, so the same plan shape recurs to the same hash
-    /// whatever values it ran with. Hashing the raw text would defeat dedup exactly where it matters most.</para>
-    ///
-    /// <para>Self-hosted only in practice: reading the log needs <c>pg_read_server_files</c> AND an explicit
-    /// <c>GRANT EXECUTE ON FUNCTION pg_read_file</c> (the role alone does not carry it — measured). Aurora and
-    /// RDS have no filesystem and require the RDS API instead, which is a different integration (#2538).</para>
+    /// V99 — <c>collect.pg_plan_capture</c> (#2566, part of #2538): execution plans captured by <c>auto_explain</c>, read from the server log.
+    /// <para>Its own table, not <c>query_plan_dim</c>: that holds SQL Server plan XML under a <c>plan_xml_compression = none</c> contract
+    /// with direct-SQL consumers, and JSON rows would break them silently.</para>
+    /// <para>No query text and no literals. <c>auto_explain</c> emits <c>Query Text</c> verbatim, <c>log_parameter_max_length = 0</c> covers
+    /// bind parameters only (#2565), and literals also sit in plan nodes such as <c>Filter</c>. Statement identity is <c>query_id</c>
+    /// (text lives in <c>pg_statement_stats</c>) and every remaining string is redacted before storage.</para>
+    /// <para><c>plan_hash</c> is of the redacted plan, so one shape hashes the same whatever values it ran with.</para>
+    /// <para>Self-hosted only: reading the log needs <c>pg_read_server_files</c> and an explicit <c>GRANT EXECUTE ON FUNCTION pg_read_file</c>.
+    /// Aurora and RDS need the RDS API (#2538).</para>
     /// </summary>
     private const string V99Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_plan_capture (
@@ -9353,26 +8369,12 @@ CREATE INDEX IF NOT EXISTS idx_pg_plan_capture_time
     ON collect.pg_plan_capture(server_id, collection_time);";
 
     /// <summary>
-    /// V98 — <c>collect.pg_predicate_stats</c> (#2603): which columns are filtered on, how selectively, and
-    /// where the planner's estimate was wrong, from <c>pg_qualstats</c>.
-    ///
-    /// <para><c>pg_index_usage_stats</c> records indexes that were USED. This records predicates that were
-    /// EVALUATED, including the ones with no index behind them — which is the index-candidate signal, and is
-    /// invisible to everything else here because nothing records a scan that had no index to record.</para>
-    ///
-    /// <para><b><c>sample_rate</c> is stored per row and is usually not 1.</b> The extension defaults to
-    /// <c>1/max_connections</c> — 0.01 on the rig, where <c>pg_qualstats()</c> returned ZERO rows on a server
-    /// that had just run the queries it was meant to record. Counts read as complete are the failure this
-    /// column prevents.</para>
-    ///
-    /// <para><b><c>worst_estimate_error_ratio</c> is the reason to look</b> — measured at 57.9x on one
-    /// predicate beside 1.04x on another. Selectivity says an index might help; the error ratio says the
-    /// planner does not understand the column.</para>
-    ///
-    /// <para>Per database, because <c>lrelid</c>/<c>lattnum</c> are OIDs meaningful only inside their own
-    /// database while <c>pg_class</c> and <c>pg_attribute</c> are per-database catalogs. Unscoped, the join
-    /// either silently drops other databases' rows or resolves them against whatever local object shares the
-    /// OID and reports a confident wrong column name.</para>
+    /// V98 — <c>collect.pg_predicate_stats</c> (#2603): filtered columns, selectivity and planner estimate errors, from <c>pg_qualstats</c>.
+    /// <para>Records predicates evaluated, including those with no index behind them (the index-candidate signal).</para>
+    /// <para><c>sample_rate</c> is stored per row because the extension defaults to <c>1/max_connections</c>, and counts must not read as complete.</para>
+    /// <para><c>worst_estimate_error_ratio</c> shows where the planner misunderstands a column. Selectivity only says an index might help.</para>
+    /// <para>Per database: <c>lrelid</c>/<c>lattnum</c> are OIDs meaningful only inside their own database, so an unscoped join drops
+    /// rows or resolves them to a wrong local object.</para>
     /// </summary>
     private const string V98Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_predicate_stats (
@@ -9397,24 +8399,13 @@ CREATE INDEX IF NOT EXISTS idx_pg_predicate_stats_time
     ON collect.pg_predicate_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V97 — <c>collect.pg_kernel_stats</c> (#2603): operating-system CPU and disk per query, from
-    /// <c>pg_stat_kcache</c>.
-    ///
-    /// <para><c>pg_stat_statements</c> reports elapsed time, which cannot separate a query that was WAITING
-    /// from one that was burning processor. These are the kernel's own numbers for the same
-    /// <c>queryid</c>, so the two compose.</para>
-    ///
-    /// <para><b><c>exec_read_bytes = 0</c> does not mean nothing was read.</b> The counters come from
-    /// <c>getrusage</c> and measure I/O that reached the DEVICE, so a read served by the OS page cache is
-    /// genuinely zero — measured that way across every row on the rig while writes were not zero. It is not
-    /// comparable to a logical-read figure and the column name says bytes for that reason.</para>
-    ///
-    /// <para>Only top-level statements. With <c>pg_stat_statements.track = 'all'</c> a nested statement
-    /// appears both on its own row and inside its caller's, and summing them double-counts every function
-    /// body on the server.</para>
-    ///
-    /// <para>Cumulative, differenced by the read. <c>stats_since</c> is stored so a reset is a recorded fact
-    /// rather than something inferred from a counter that went backwards.</para>
+    /// V97 — <c>collect.pg_kernel_stats</c> (#2603): operating-system CPU and disk per query, from <c>pg_stat_kcache</c>.
+    /// <para>Elapsed time cannot separate waiting from burning CPU, so these kernel numbers for the same <c>queryid</c> compose with it.</para>
+    /// <para><c>exec_read_bytes = 0</c> does not mean nothing was read. The counters come from <c>getrusage</c> and count I/O that reached
+    /// the device, so OS page cache hits are zero. They are not comparable to logical reads.</para>
+    /// <para>Top-level statements only: with <c>pg_stat_statements.track = 'all'</c> a nested statement appears on its own row and inside its
+    /// caller's, which would double-count.</para>
+    /// <para>Cumulative, differenced by the read. <c>stats_since</c> records a reset.</para>
     /// </summary>
     private const string V97Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_kernel_stats (
@@ -9438,35 +8429,14 @@ CREATE INDEX IF NOT EXISTS idx_pg_kernel_stats_time
     ON collect.pg_kernel_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V96 — <c>collect.pg_wait_sampling</c> (#2603): wait events attributed to the query that waited.
-    ///
-    /// <para>Wait analysis existed ONLY on Aurora before this. <c>PgWaitStatsCollector</c> reads
-    /// <c>aurora_stat_system_waits()</c>, so every self-hosted, on-prem and plain-RDS target had no wait
-    /// data at all — backwards, because self-hosted is where the extension story is richest.</para>
-    ///
-    /// <para><b><c>sample_count</c> is a tally of observations, not a duration</b>, and
-    /// <c>profile_period_ms</c> travels beside it because the count is uninterpretable alone. Storing a
-    /// derived millisecond figure would bake today's sampling period into history that outlives it.</para>
-    ///
-    /// <para><b>Cumulative, like <c>pg_statement_stats</c>.</b> A counter that goes backwards is a reset —
-    /// <c>pg_wait_sampling_reset_profile()</c> or a restart — rather than a negative wait, and the read owns
-    /// that subtraction so it can recognise the difference.</para>
-    ///
-    /// <para><b>No <c>database_name</c>, deliberately.</b> The profile is cluster-wide and version 1.1
-    /// exposes no database column, so attributing these rows to a database would be exactly the scope error
-    /// V95 removed from three other tables.</para>
-    ///
-    /// <para><c>event_type = 'Activity'</c> never reaches this table: those are background processes idling,
-    /// and they dominate a raw profile permanently BECAUSE nothing is happening. A backend that was not
-    /// waiting is stored as <c>CPU</c>/<c>Running</c> rather than as a blank row.</para>
-    ///
-    /// <para><b>The column after <c>backend_count</c> is V133's (#3691), and it is here for the V101 rule.</b>
-    /// A fresh store builds the table from the generated schema at V1 (this CREATE then no-ops,
-    /// <c>IF NOT EXISTS</c>); a store that climbed through V96 before V133 existed has the six-payload-column
-    /// table this text built at the time. <c>PgSchemaGeneratorTests</c> requires this rung to be the
-    /// generator's output column for column, and the generator emits the collector's CURRENT columns — so
-    /// this text carries <c>sampled_ms</c> for the fresh population, and V133's ALTER carries it for the
-    /// existing one. Neither is redundant.</para>
+    /// V96 — <c>collect.pg_wait_sampling</c> (#2603): wait events attributed to the query that waited. <c>PgWaitStatsCollector</c> reads
+    /// <c>aurora_stat_system_waits()</c>, so this gives self-hosted and plain-RDS targets wait data.
+    /// <para><c>sample_count</c> is a tally, not a duration, so <c>profile_period_ms</c> travels beside it.</para>
+    /// <para>Cumulative: a decrease is a reset (<c>pg_wait_sampling_reset_profile()</c> or restart), and the read owns that subtraction.</para>
+    /// <para>No <c>database_name</c>: the profile is cluster-wide and version 1.1 has no database column (see V95).</para>
+    /// <para><c>event_type = 'Activity'</c> (idle background processes) is not stored. A backend not waiting is stored as <c>CPU</c>/<c>Running</c>.</para>
+    /// <para>The column after <c>backend_count</c> is V133's (#3691), present for the V101 rule: this text carries <c>sampled_ms</c> for
+    /// fresh stores, matching the generator (<c>PgSchemaGeneratorTests</c>), and V133's ALTER carries it for existing ones.</para>
     /// </summary>
     private const string V96Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_wait_sampling (
@@ -9488,34 +8458,13 @@ CREATE INDEX IF NOT EXISTS idx_pg_wait_sampling_time
 
     /// <summary>
     /// V95 — <c>database_name</c> on the three per-database PostgreSQL tables (#2599).
-    ///
-    /// <para>Three collectors ran once per database and wrote rows that could not be attributed to one.
-    /// <c>pg_column_stats</c> and <c>pg_index_bloat</c> both declared <c>RunsPerDatabase</c> and no
-    /// <c>database_name</c>, so on any cluster carrying the same schema in two databases — the ordinary
-    /// multi-tenant shape — their rows collided on (server, schema, object) with nothing to separate them.
-    /// <c>pg_extension_availability</c> had the inverse problem: it ran ONCE and reported
-    /// <c>installed</c>/<c>outdated</c>, which are per-database facts read from <c>pg_extension</c>, so its
-    /// answer depended on which database the target was configured for.</para>
-    ///
-    /// <para><b>How it surfaced.</b> On a live Aurora target two of our own collectors read
-    /// <c>pg_extension</c> for <c>pgstattuple</c> in the same cycle and disagreed:
-    /// <c>pg_table_bloat_stats</c> (already per-database) saw it installed, <c>pg_extension_availability</c>
-    /// reported it merely available. Both were right about their own database and neither row said which
-    /// database that was.</para>
-    ///
-    /// <para>Nullable with no DEFAULT and no backfill: it is a catalog-only change in PostgreSQL, so it
-    /// stays instant on a compressed hypertable, and rows collected before this rung genuinely do not know
-    /// which database they came from. NULL is the honest value for them rather than a guess at the
-    /// target's default database, which would be wrong for every row the sweep collected elsewhere.</para>
-    ///
-    /// <para><b>The column is ALSO added to the V89, V91 and V94 CREATE statements, and that is deliberate
-    /// rather than redundant.</b> Those rungs are hand-written literals held identical to the schema
-    /// generator's output by <c>EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c>, and the generator now
-    /// emits the column — so leaving them alone would fail that assertion. The two paths converge either
-    /// way: a store new enough to create the tables here gets the column from the CREATE and this rung's
-    /// <c>ADD COLUMN IF NOT EXISTS</c> no-ops, while a store that already ran V89/V91/V94 without it gets it
-    /// from this rung. Neither path can reference a column before something establishes it, which is the
-    /// #2119 hazard these rungs are pinned against.</para>
+    /// <para><c>pg_column_stats</c> and <c>pg_index_bloat</c> run per database without a database column, so rows collide on
+    /// (server, schema, object) across databases. <c>pg_extension_availability</c> ran once, but <c>installed</c>/<c>outdated</c> are
+    /// per-database facts from <c>pg_extension</c>.</para>
+    /// <para>Nullable, no DEFAULT, no backfill: catalog-only, and older rows do not know their database.</para>
+    /// <para>The column is also in the V89, V91 and V94 CREATE statements because those rungs must equal the generator's output
+    /// (<c>EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c>). The ADD COLUMN here covers stores that already ran them, so no path
+    /// references the column before it exists (#2119).</para>
     /// </summary>
     private const string V95Sql = @"
 ALTER TABLE collect.pg_column_stats
@@ -9528,37 +8477,15 @@ ALTER TABLE collect.pg_extension_availability
     ADD COLUMN IF NOT EXISTS database_name text;";
 
     /// <summary>
-    /// V94 — <c>collect.pg_index_bloat</c>. <b>Its column list carries the #3234 estimate columns that
-    /// V114 also adds, and that duplication is the convention rather than an oversight</b>: a collector's
-    /// creating rung must stay byte-identical to what <c>PgSchemaGenerator.CreateTable</c> emits from its
-    /// <c>PayloadColumns</c>, which <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c>
-    /// asserts. So a fresh install gets the full shape here and V114's <c>ADD COLUMN IF NOT EXISTS</c> is a
-    /// no-op for it, while a store already past V94 gets the same columns from V114. Both converge, which
-    /// is what the <c>IF NOT EXISTS</c> is for. V95 did the same thing with <c>database_name</c>.
-    ///
-    /// <para>Originally (#2561): b-tree index bloat, MEASURED via <c>pgstatindex</c>
-    /// rather than estimated from column statistics.
-    ///
-    /// <para>The issue proposed porting the ioguix estimator. Measured, that route is unusable for the role
-    /// this product runs as: <c>pg_stats</c> returns ZERO rows to a <c>pg_monitor</c>-only login because the
-    /// view filters on <c>has_column_privilege</c> — the same trap behind #2542's 88.59% reported against a
-    /// true 0.50%. <c>pgstatindex</c> DOES run for <c>pg_monitor</c>, because pgstattuple grants EXECUTE to
-    /// <c>pg_stat_scan_tables</c>. Under our permissions the exact function works and the estimator is
-    /// blind.</para>
-    ///
-    /// <para><b><c>avg_leaf_density</c> is stored RAW and is not a bloat percentage.</b> Measured across
-    /// seven freshly-built indexes it sits between 89.98 and 91.48, and between 87.07 and 90.81 after
-    /// <c>REINDEX</c> — so <c>100 - density</c> invents roughly ten points of bloat on a perfect index, and
-    /// there is no constant to subtract because the healthy value varies per index. The server's own numbers
-    /// are kept and interpretation is left to the read.</para>
-    ///
-    /// <para><c>skipped_reason</c> exists so a size cap can never masquerade as an absence of bloat: the
-    /// function reads every page of an index, so very large ones are recorded with NULL measurements and a
-    /// stated reason rather than being dropped from the result.</para>
-    ///
-    /// <para>Only b-tree indexes are collected. <c>pgstatindex</c> RAISES on anything else — verified on
-    /// GIN, BRIN and hash — so one GIN index would otherwise take the whole collection down every cycle.
-    /// </para>
+    /// V94 — <c>collect.pg_index_bloat</c>: b-tree index bloat, measured via <c>pgstatindex</c> (#2561).
+    /// <para>The column list carries V114's #3234 estimate columns as well. A creating rung must equal <c>PgSchemaGenerator.CreateTable</c>'s
+    /// output (<c>EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c>), and V114's <c>ADD COLUMN IF NOT EXISTS</c> covers stores past V94.</para>
+    /// <para>Not the ioguix estimator: <c>pg_stats</c> returns zero rows to a <c>pg_monitor</c>-only login (<c>has_column_privilege</c>, see #2542),
+    /// while <c>pgstatindex</c> runs because pgstattuple grants EXECUTE to <c>pg_stat_scan_tables</c>.</para>
+    /// <para><c>avg_leaf_density</c> is stored raw, not as a bloat percentage: healthy indexes sit near 87 to 91, so <c>100 - density</c>
+    /// invents about ten points of bloat and no constant corrects it.</para>
+    /// <para><c>skipped_reason</c> records indexes too large to read (NULL measurements) so a size cap never looks like no bloat.</para>
+    /// <para>b-tree only: <c>pgstatindex</c> raises on GIN, BRIN and hash, which would fail the whole collection each cycle.</para>
     /// </summary>
     private const string V94Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_index_bloat (
@@ -9593,27 +8520,15 @@ CREATE INDEX IF NOT EXISTS idx_pg_index_bloat_time
     ON collect.pg_index_bloat(server_id, collection_time);";
 
     /// <summary>
-    /// V81 — tempdb's growth CEILING on <c>tempdb_stats</c> (#2515). <c>dm_db_file_space_usage</c>, which is
-    /// where every other column in this table comes from, describes the data files AS CURRENTLY ALLOCATED. So
-    /// <c>total_reserved</c> ÷ (<c>total_reserved</c> + <c>unallocated</c>) — the <c>tempdb Space</c> alert's
-    /// percentage — is distance to the next AUTOGROW, and it only looks like real headroom on a pre-sized
-    /// on-prem box because such a tempdb has already grown to its cap.
-    ///
-    /// <para><b>What made this a bug rather than a tuning question.</b> Measured on <c>GP_S_Gen5_2</c>: four
-    /// tempdb data files of 16 MB each, 62.44 MB allocated, and <c>max_size</c> of 2,097,152 pages on every one
-    /// of them — a 65,536 MB ceiling. One ~57 MB <c>#temp</c> table reads 95.7% full against the allocation and
-    /// 0.09% against the cap, so enabling Azure collection (#2512) would have armed an alert that fires on the
-    /// first busy minute of every Azure target at the shipped 80% default.</para>
-    ///
-    /// <para><b>Why a column and not a derivation.</b> The obvious alternative is to read the cap out of
-    /// <c>database_size_stats</c>, which already carries <c>max_size_mb</c> per file — and on Azure SQL
-    /// Database that collector reads only the CONNECTED database's <c>sys.database_files</c>, so tempdb never
-    /// appears in it. The one platform this exists for is the one where the derivation has nothing to read.</para>
-    ///
-    /// <para>Nullable with no DEFAULT and no backfill, like V80 and for the same reasons: it is a catalog-only
-    /// change in PostgreSQL and stays instant on a compressed hypertable, and a row collected before this rung
-    /// genuinely does not know the ceiling. NULL reads as 0 in the adapter, which is the "no ceiling measured"
-    /// state — history keeps reporting the percentage it always did rather than dividing by a zero cap.</para>
+    /// V81 — tempdb's growth ceiling on <c>tempdb_stats</c> (#2515). <c>dm_db_file_space_usage</c> describes files as currently allocated, so
+    /// <c>total_reserved</c> ÷ (<c>total_reserved</c> + <c>unallocated</c>) is distance to the next autogrow, not real headroom.
+    /// <para>A pre-sized on-prem tempdb hides this. On Azure (<c>max_size</c> of 65,536 MB against 62 MB allocated) a 57 MB temp table
+    /// reads 95.7% against the allocation and 0.09% against the cap, so the <c>tempdb Space</c> alert at the 80% default would fire on every
+    /// target (#2512).</para>
+    /// <para>A column, not a derivation from <c>database_size_stats</c>: on Azure SQL Database that collector reads only the connected
+    /// database's <c>sys.database_files</c>, so tempdb never appears.</para>
+    /// <para>Nullable, no DEFAULT, no backfill (see V80). NULL reads as 0 in the adapter, meaning no ceiling measured, so history keeps
+    /// its old percentage.</para>
     /// </summary>
     private const string V81Sql = @"
 ALTER TABLE collect.tempdb_stats

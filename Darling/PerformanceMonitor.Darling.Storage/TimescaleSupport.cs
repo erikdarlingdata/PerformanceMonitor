@@ -22,60 +22,40 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Optional TimescaleDB adoption: runtime setup, deliberately not a versioned migration, because the store must work without the
-/// extension. Every feature here is gated on extension presence at runtime. The service calls <see cref="TryEnableAsync"/> after migration
-/// and again on the hourly maintenance tick while the answer is no (#3815: the detection records whether an attempt succeeded, and its
-/// failure conditions are transient). It converts the collector tables to hypertables and applies compression policies, all idempotent
-/// (<c>if_not_exists</c>), so a restart re-converges and new collector tables are picked up.
-/// <para>Scope: the collector tables only (<see cref="HypertableTables"/>). Registry and config tables keep their PRIMARY KEYs, which
-/// TimescaleDB would reject or force onto the partition column. analysis_findings could become a hypertable later (V4 remarks).</para>
-/// <para><c>collection_log</c> is a hypertable too, but the V23 migration converts and compresses it directly (<see cref="PgMigrations"/>)
-/// because it has no <c>ICollectorSchemaInfo</c>, so the catalog-driven loops never reach it. DarlingRetention handles its retention
-/// (<c>drop_chunks</c>). It is counted in <see cref="HypertableCount"/>.</para>
-/// <para>The collector tables have no PRIMARY KEY (see <see cref="PgSchemaGenerator"/>) and a NOT NULL prefix time column
-/// (<see cref="ICollectorSchemaInfo.PrefixTimeColumnName"/>) that is the partition column (memory_pressure_events: collection_time, not the
-/// payload sample_time). The partition columns are naive-UTC <c>timestamp</c> by the cross-store contract, so create_hypertable emits an
-/// advisory use-TIMESTAMPTZ WARNING, which is expected.</para>
+/// Optional TimescaleDB adoption: runtime setup, not a versioned migration, because the store must work without the extension.
+/// <see cref="TryEnableAsync"/> runs after migration and again hourly while the answer is no (#3815). Everything is idempotent
+/// (<c>if_not_exists</c>).
+/// <para>Scope is the collector tables (<see cref="HypertableTables"/>): registry and config tables keep their PRIMARY KEYs.
+/// <c>collection_log</c> is converted by the V23 migration (<see cref="PgMigrations"/>) and counted in <see cref="HypertableCount"/>.</para>
+/// <para>Partition columns are naive-UTC <c>timestamp</c> by the cross-store contract, so create_hypertable's use-TIMESTAMPTZ
+/// WARNING is expected.</para>
 /// </summary>
 public static partial class TimescaleSupport
 {
     /// <summary>
-    /// Compress chunks older than this many days. Compressed chunks stay queryable (columnar, ~10-20x smaller): this is Darling's archival
-    /// tier. Kept at 1 day because at the collectors' 1-minute cadence a longer lag left the whole store uncompressed (a chunk compresses
-    /// only after it closes and then ages past this). Collectors only append current-time rows, so a day-old chunk takes no more writes.
-    /// <para>Fixed at 1 day on every table, even where <see cref="RawChunkIntervalPlanner"/> narrows a raw table's interval below a day
-    /// (#4211 ruling, issuecomment-5836205190, decision 1): a delay below <see cref="HourlyRefreshStartOffset"/> removes the gap the lock
-    /// safety relies on. <c>TimescaleSupportTests</c> pins it at least that offset.</para>
+    /// Compress chunks older than this many days. 1, because a chunk compresses only after it closes and ages past this.
+    /// <para>Fixed at 1 day even where <see cref="RawChunkIntervalPlanner"/> narrows a raw table's interval (#4211,
+    /// issuecomment-5836205190, decision 1): a delay below <see cref="HourlyRefreshStartOffset"/> removes the gap the lock safety
+    /// relies on. <c>TimescaleSupportTests</c> pins it.</para>
     /// </summary>
     public const int CompressAfterDays = 1;
 
     /// <summary>
-    /// How often each compression policy wakes up to compress what has become eligible (#1778). The delay
-    /// (<see cref="CompressAfterDays"/>) governs eligibility, this governs how long an eligible chunk waits before anything acts on it.
-    /// <para>Passed explicitly because the <c>add_compression_policy</c> default is half the chunk interval capped at 12 hours (measured on
-    /// 2.28.1: 1-day chunks get 12:00:00, 6-hour chunks 03:00:00, 2-day and 7-day chunks 12:00:00), so a table narrowed by #4211 would get
-    /// a 6h or 3h default. The field's twice-daily tick left an aged chunk uncompressed for up to half a day, and on a pre-dedup field
-    /// store the newest closed chunk reached 81 GB before its compression ran. The tick is the width of that exposure.</para>
-    /// <para>One hour, because eligibility changes once a day per chunk, so a tighter tick only adds wakeups, and it matches the
-    /// continuous-aggregate refresh cadence. Not a config knob.</para>
+    /// How often each compression policy wakes up (#1778). Passed explicitly because the <c>add_compression_policy</c> default is half
+    /// the chunk interval capped at 12 hours, so a table narrowed by #4211 would get 6h or 3h. Not a config knob.
     /// </summary>
     public const string CompressScheduleInterval = "1 hour";
 
-    /// <summary><see cref="TimeSpan"/> twin of <see cref="CompressScheduleInterval"/>, for callers comparing a job's cadence numerically
-    /// (<c>01:00:00</c> and <c>1 hour</c> must not read as a difference, which would re-alter the job on every start).
-    /// <para>A test cross-checks it by parsing that literal, not by pinning each side to its own constant.
-    /// <see cref="ConvergeCompressionScheduleAsync(NpgsqlConnection, ILogger, CancellationToken)"/> takes its target seconds from this
-    /// while the policy is created with the string, so a divergence makes every job read stale forever.</para></summary>
+    /// <summary><see cref="TimeSpan"/> twin of <see cref="CompressScheduleInterval"/>: <c>01:00:00</c> and <c>1 hour</c> must not read
+    /// as a difference. A test parses the literal to cross-check. <see cref="ConvergeCompressionScheduleAsync(NpgsqlConnection, ILogger, CancellationToken)"/>
+    /// takes its seconds from this one.</summary>
     public static readonly TimeSpan CompressScheduleSpan = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// Hypertable chunk width in days at creation (existing chunks keep their width). TimescaleDB's 7-day default left nothing compressed
-    /// for ~2 weeks of 1-minute-cadence data, because a chunk is uncompressible while open.
-    /// <para>This is the ladder's ceiling, not every raw table's width (#4211): <see cref="RawChunkIntervalPlanner"/> may narrow it to 12 or
-    /// 6 hours. Dependents read it as a safe upper bound and stay correct as chunks narrow: <c>DarlingDimensionGcBound</c>,
-    /// <c>QueryStorePlanMap.MarginOrderingHolds</c>, <c>RollupBackfill.SliceWidth</c> and the aggregate compress margin.
-    /// <see cref="CompressAfterDays"/> stays at 1 day (#4211 ruling decision 1). <see cref="EventWindowFloor.SkewAllowance"/> has its own
-    /// 1-day constant because it is a clock-skew tolerance.</para>
+    /// Hypertable chunk width in days at creation. TimescaleDB's 7-day default left nothing compressed for ~2 weeks, because a chunk is
+    /// uncompressible while open.
+    /// <para>The ladder's ceiling: <see cref="RawChunkIntervalPlanner"/> may narrow a raw table to 12 or 6 hours (#4211), so dependents
+    /// read it as an upper bound. <see cref="EventWindowFloor.SkewAllowance"/> has its own constant because it is a clock-skew tolerance.</para>
     /// </summary>
     public const int ChunkIntervalDays = 1;
 
@@ -85,17 +65,15 @@ public static partial class TimescaleSupport
     private const int SetupTimeoutSeconds = 300;
 
     /// <summary>
-    /// Timeout for a one-time bulk aggregate materialization. It is longer than <see cref="SetupTimeoutSeconds"/>, whose 5-minute budget
-    /// would abort the backfill on a store with enough history. Bounded so a wedged connection still fails. TimescaleDB commits the refresh
-    /// in per-batch transactions, so an abort keeps its progress and the coverage gate resumes on the next start.
+    /// Timeout for a one-time bulk aggregate materialization, longer than <see cref="SetupTimeoutSeconds"/>. TimescaleDB commits the
+    /// refresh in per-batch transactions, so an abort keeps its progress and the coverage gate resumes on the next start.
     /// </summary>
     private const int BackfillTimeoutSeconds = 6 * 60 * 60;
 
     /// <summary>
-    /// The tables on the hypertable grid: the shared collector catalog less <see cref="ICollectorSchemaInfo.StaysPlainTable"/> (#5640) and
-    /// <see cref="ICollectorSchemaInfo.CompressionOffGrid"/> (the attention table, #8967: no phase slot or worker, its compression added by
-    /// <see cref="EnsureAttentionEventsCompressionAsync"/>, #9216). Compression, phase order and worker sizing read it.
-    /// <c>AttentionPlainTableTests</c> pins the scope and lists the opt-outs.
+    /// The tables on the hypertable grid: the collector catalog less <see cref="ICollectorSchemaInfo.StaysPlainTable"/> (#5640) and
+    /// <see cref="ICollectorSchemaInfo.CompressionOffGrid"/> (the attention table, #8967, compressed by
+    /// <see cref="EnsureAttentionEventsCompressionAsync"/>, #9216). <c>AttentionPlainTableTests</c> pins it.
     /// </summary>
     public static IReadOnlyList<ICollectorSchemaInfo> HypertableTables { get; } =
         CollectorCatalog.All.Where(c => !c.StaysPlainTable && !c.CompressionOffGrid).ToArray();
@@ -108,17 +86,15 @@ public static partial class TimescaleSupport
         CollectorCatalog.All.Where(c => !c.StaysPlainTable).ToArray();
 
     /// <summary>
-    /// The number of hypertables in the store: <see cref="HypertableTables"/> plus <c>collection_log</c> (V23), which lives outside the
-    /// catalog. Worker sizing uses it. The <c>+ 1</c> moves if another non-catalog table is converted (pinned by test). The off-grid
-    /// attention table (#8967, #9216) is not counted: the worker headroom (<c>DarlingManagedPostgres.WorkerSlotHeadroom</c>) covers its one
-    /// job, and counting it would move the managed configuration every store was sized with.
+    /// Hypertable count for worker sizing: <see cref="HypertableTables"/> plus <c>collection_log</c> (V23), outside the catalog. A test
+    /// pins the <c>+ 1</c>. The off-grid attention table (#8967, #9216) is not counted: <c>DarlingManagedPostgres.WorkerSlotHeadroom</c>
+    /// covers its job.
     /// </summary>
     public static int HypertableCount => HypertableTables.Count + 1;
 
     /// <summary>
-    /// The number of continuous aggregates <see cref="EnsureContinuousAggregatesAsync"/> creates (distinct views across the tiers). Worker
-    /// sizing counts them next to <see cref="HypertableCount"/> because each carries up to three policy jobs (#5633 item 14). A live test
-    /// pins it against a migrated store.
+    /// Distinct continuous aggregate views <see cref="EnsureContinuousAggregatesAsync"/> creates, for worker sizing (each carries up to
+    /// three policy jobs, #5633 item 14). A live test pins it.
     /// </summary>
     public static int ContinuousAggregateCount =>
         HourlyAggregates.Select(a => a.View)
@@ -144,14 +120,11 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// Attempts <c>CREATE EXTENSION IF NOT EXISTS timescaledb</c> and reports whether the extension is usable. IF NOT EXISTS short-circuits
-    /// before any privilege check, so an administrator's pre-created extension works for a service account that could not create it. A
-    /// missing library or privilege degrades to "not available", logged once at Information.
-    /// <para>A <c>false</c> return may mean <paramref name="connection"/> is unusable, and callers must not keep using it (#1922).
-    /// When the library is on disk but missing from <c>shared_preload_libraries</c>, <c>CREATE EXTENSION</c> terminates the backend, and
-    /// the catch turns that into <c>false</c>. The next statement on the connection throws <c>Connection is not open</c>, naming no cause.</para>
-    /// <para><c>DarlingWorker</c> opens a dedicated connection for the TimescaleDB block and gates every later call on the returned flag.
-    /// Keep it that way: a call moved out from under the flag, or reuse of the connection, brings the masking back.</para>
+    /// Attempts <c>CREATE EXTENSION IF NOT EXISTS timescaledb</c> and reports whether it is usable. A missing library or privilege
+    /// degrades to false, logged once at Information.
+    /// <para>A <c>false</c> return may mean <paramref name="connection"/> is dead (#1922): with the library missing from
+    /// <c>shared_preload_libraries</c> the backend terminates and the next statement throws <c>Connection is not open</c>. Callers
+    /// gate every later call on the flag and use a dedicated connection, as <c>DarlingWorker</c> does.</para>
     /// </summary>
     public static async Task<bool> TryEnableAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {
@@ -187,10 +160,8 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// One collector table's hypertable conversion on the definition's prefix time column, in the <c>by_range</c> dimension form.
-    /// <c>if_not_exists</c> makes a converted table a no-op NOTICE and <c>migrate_data</c> moves rows a plain-PG store collected before the
-    /// extension arrived. Names come from the shared catalog constants, never user input, so interpolation is safe (as in
-    /// DarlingRetention.DeleteSqlFor).
+    /// One collector table's hypertable conversion on its prefix time column (<c>by_range</c>). <c>migrate_data</c> moves rows a
+    /// plain-PG store collected earlier. Names come from catalog constants, so interpolation is safe.
     /// </summary>
     public static string CreateHypertableSql(ICollectorSchemaInfo schema)
     {
@@ -210,9 +181,8 @@ public static partial class TimescaleSupport
         => $"SELECT create_hypertable('{table}', by_range('{timeColumn}', INTERVAL '{ChunkIntervalDays} days'), if_not_exists => true, migrate_data => true)";
 
     /// <summary>
-    /// One collector table's compression enablement, segmented by server_id because every query filters server_id first. The order-by
-    /// defaults to the partition time column descending, the read order. It uses the pre-2.18 vocabulary (<c>timescaledb.compress</c> /
-    /// <c>compress_segmentby</c>), which 2.18+ keeps as aliases of its "columnstore" names, for compatibility across 2.x.
+    /// One collector table's compression enablement, segmented by server_id because every query filters it first. Uses the
+    /// <c>timescaledb.compress</c> vocabulary, which 2.18+ keeps as aliases, for compatibility across 2.x.
     /// </summary>
     public static string EnableCompressionSql(ICollectorSchemaInfo schema)
     {
@@ -232,16 +202,14 @@ public static partial class TimescaleSupport
             : $"ALTER TABLE {table} SET (timescaledb.compress, timescaledb.compress_segmentby = '{CompressionSegmentByFor(table)}')";
 
     /// <summary>
-    /// The segmentby column every collector hypertable compresses on (#3817). The ALTER statement and the catalog comparison that decides
-    /// whether to issue it (<see cref="ReadTablesNeedingCompressionEnableAsync"/>) both read it through
-    /// <see cref="CompressionSegmentByFor"/>, so the guard cannot compare against a second spelling. collection_log has its own value (#4951).
+    /// The segmentby every collector hypertable compresses on (#3817). The ALTER and the convergence read
+    /// (<see cref="ReadTablesNeedingCompressionEnableAsync"/>) both go through <see cref="CompressionSegmentByFor"/>.
     /// </summary>
     public const string CompressionSegmentByColumn = "server_id";
 
     /// <summary>
-    /// collection_log's segmentby (#4951): by collector as well as by server, because its reads ask for one collector's runs on one server
-    /// and <c>server_id</c> alone decompressed every collector's runs to keep one. Spelled with ", " because
-    /// <see cref="CompressionEnabledStateSql"/> joins the columns the same way, so a converged store reads back what this statement wrote.
+    /// collection_log's segmentby (#4951): collector as well, because reads ask for one collector's runs. Spelled with ", " as
+    /// <see cref="CompressionEnabledStateSql"/> joins columns, so a converged store reads back what was written.
     /// </summary>
     public const string CollectionLogSegmentBy = CompressionSegmentByColumn + ", collector_name";
 
@@ -250,11 +218,8 @@ public static partial class TimescaleSupport
     public const string PerfmonStatsTable = "perfmon_stats";
 
     /// <summary>
-    /// perfmon_stats's segmentby (#5574): by counter as well as by server. The one-counter trend read (<c>get_perfmon_trend</c>, the Viewer's
-    /// perfmon charts) filters <c>server_id = $1 AND counter_name = $2</c> and nothing else by equality, and <c>server_id</c> alone
-    /// decompressed every counter of the server (11.2 s cold on a large store, #5562). <c>object_name</c> and <c>instance_name</c> are left
-    /// out because no read asks for them by equality and a finer grouping compresses worse. Spelled with ", " as
-    /// <see cref="CollectionLogSegmentBy"/> explains. The orderby stays <c>collection_time DESC</c>.
+    /// perfmon_stats's segmentby (#5574): counter as well, because the one-counter trend read filters server_id and counter_name by
+    /// equality (#5562). Spelled with ", " as <see cref="CollectionLogSegmentBy"/> explains.
     /// </summary>
     public const string PerfmonStatsSegmentBy = CompressionSegmentByColumn + ", counter_name";
 
@@ -263,10 +228,8 @@ public static partial class TimescaleSupport
     public const string AttentionEventsTable = "attention_events";
 
     /// <summary>
-    /// attention_events's segmentby (#9216): by event kind as well as by server. Every read asks for one server, a time range and one
-    /// <c>event_kind</c>: the per-run counter rows or the sampled ring-buffer events (the bulk). With <c>server_id</c> alone the 7-day
-    /// baseline decompressed the sampled events of the whole range to keep the counter rows. Spelled with ", " as
-    /// <see cref="CollectionLogSegmentBy"/> explains. The orderby stays <c>collection_time DESC</c>.
+    /// attention_events's segmentby (#9216): event kind as well, because every read asks for one <c>event_kind</c>. Spelled with ", " as
+    /// <see cref="CollectionLogSegmentBy"/> explains.
     /// </summary>
     public const string AttentionEventsSegmentBy = CompressionSegmentByColumn + ", event_kind";
 
@@ -274,27 +237,21 @@ public static partial class TimescaleSupport
     public const string FileIoStatsTable = "file_io_stats";
 
     /// <summary>
-    /// file_io_stats's segmentby (#11222): by database as well as by server. get_file_io_trend asks for one server, a window and usually a
-    /// few named databases. With <c>server_id</c> alone every compressed batch of the window was decompressed to keep one database's rows
-    /// (the filter was vectorized after decompression). Spelled with ", " as <see cref="CollectionLogSegmentBy"/> explains. The orderby
-    /// stays <c>collection_time DESC</c>.
+    /// file_io_stats's segmentby (#11222): database as well, because get_file_io_trend asks for a few named databases. Spelled with
+    /// ", " as <see cref="CollectionLogSegmentBy"/> explains.
     /// </summary>
     public const string FileIoStatsSegmentBy = CompressionSegmentByColumn + ", database_name";
 
     /// <summary>
-    /// How many chunks one run of the attention_events compression policy may compress (#9267), as <c>maxchunks_to_compress</c>. Without
-    /// it, a store holding weeks of attention events compressed the whole backlog in the first run and store writes ran several times
-    /// slower for those minutes. With it the backlog goes over several hourly runs and the chunks past the cap stay eligible. A store with
-    /// no backlog compresses one chunk a day, far under the cap.
+    /// Chunks one run of the attention_events compression policy may compress (#9267), as <c>maxchunks_to_compress</c>, so a backlog
+    /// spreads over hourly runs instead of slowing store writes in one.
     /// </summary>
     public const int AttentionEventsCompressionChunkCap = 3;
 
     /// <summary>
-    /// How long after it is added the attention_events policy first runs (#9267): one hour. Without an <c>initial_start</c> TimescaleDB
-    /// starts a new policy at once, which on the upgrade that adds it is the service's restart warm-up. One hour also puts the first run
-    /// after the next hourly convergence pass, which sets the cap if the pass that added the policy could not. <c>initial_start</c> also
-    /// puts the job on a fixed schedule (measured on 2.32.1), so later runs keep the same minute each hour. Taking the job off the fixed
-    /// schedule resets <c>next_start</c> to the past and runs it at once, which this delay avoids. The job needs no slot on the compression grid.
+    /// Delay before the attention_events policy first runs (#9267). Without <c>initial_start</c> TimescaleDB starts a new policy at
+    /// once, which on upgrade is the restart warm-up. <c>initial_start</c> also fixes the schedule (measured on 2.32.1), and dropping
+    /// it later would reset <c>next_start</c> to the past and run at once.
     /// </summary>
     public static readonly TimeSpan AttentionEventsCompressionFirstRunDelay = TimeSpan.FromHours(1);
 
@@ -302,22 +259,17 @@ public static partial class TimescaleSupport
     public const string QueryStatsTable = "query_stats";
 
     /// <summary>
-    /// query_stats's compression orderby (#11404): by statement hash first, then newest first. Reads that name <c>query_hash</c> (the
-    /// plan-risk spills read) filter a compressed window by hash, and the default <c>collection_time DESC</c> order made every batch span
-    /// the whole hash range, so every batch was decompressed. Sorted by hash, a batch carries a narrow range and the auto-created min/max
-    /// sparse index lets the read skip the others (a lab cut the cold read's block reads by 82 percent). The sparse index is left to
-    /// TimescaleDB because a bloom filter on one orderby column alone is refused. The segmentby stays <c>server_id</c>. Spelled as
-    /// <see cref="CompressionEnabledStateSql"/> reads the setting back (<see cref="CompressionOrderByFor"/>).
+    /// query_stats's compression orderby (#11404): hash first, so a batch carries a narrow <c>query_hash</c> range and the min/max
+    /// sparse index skips the others. A bloom filter on one orderby column alone is refused, so the index is left to TimescaleDB.
+    /// Spelled as <see cref="CompressionEnabledStateSql"/> reads it back (<see cref="CompressionOrderByFor"/>).
     /// </summary>
     public const string QueryStatsOrderBy = "query_hash, collection_time DESC";
 
     /// <summary>
-    /// The orderby the enable statement sets for <paramref name="table"/> and the convergence read compares against, or <c>null</c> for
-    /// TimescaleDB's default (the partition column descending), which is every table but query_stats (#11404). It is spelled as
-    /// <see cref="CompressionEnabledStateSql"/> reads the setting back from <c>timescaledb_information.compression_settings</c>: columns in
-    /// <c>orderby_column_index</c> order joined with ", ", each followed by <c> DESC</c> when <c>orderby_asc</c> is false, and by
-    /// <c> NULLS FIRST</c> or <c> NULLS LAST</c> only when <c>orderby_nullsfirst</c> differs from the default for that direction (NULLS LAST
-    /// ascending, NULLS FIRST descending). A bare or schema-qualified name matches by its last part, as <see cref="CompressionSegmentByFor"/> does.
+    /// The orderby the enable statement sets for <paramref name="table"/> and the convergence read compares against, or <c>null</c>
+    /// for TimescaleDB's default (every table but query_stats, #11404). Spelled as <see cref="CompressionEnabledStateSql"/> reads it
+    /// back from <c>compression_settings</c>: <c> DESC</c> when <c>orderby_asc</c> is false, NULLS FIRST or LAST only when it differs
+    /// from the direction's default. A schema-qualified name matches by its last part.
     /// </summary>
     public static string? CompressionOrderByFor(string table)
     {
@@ -326,11 +278,8 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// The segmentby the enable statement sets for <paramref name="table"/> and the convergence read compares against:
-    /// <see cref="CollectionLogSegmentBy"/> for collection_log, <see cref="PerfmonStatsSegmentBy"/> (#5574),
-    /// <see cref="AttentionEventsSegmentBy"/> (#9216), <see cref="FileIoStatsSegmentBy"/> (#11222), else
-    /// <see cref="CompressionSegmentByColumn"/>. A schema-qualified name (<c>collect.collection_log</c>) matches by its last part, so a
-    /// statement built from it sets the value the read compares against.
+    /// The segmentby the enable statement sets for <paramref name="table"/> and the convergence read compares against. A
+    /// schema-qualified name (<c>collect.collection_log</c>) matches by its last part.
     /// </summary>
     public static string CompressionSegmentByFor(string table)
     {
@@ -362,16 +311,12 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// One collector table's background compression policy: chunks older than <see cref="CompressAfterDays"/> compress automatically,
-    /// checked every <see cref="CompressScheduleInterval"/>. <c>if_not_exists</c> makes the re-apply on every start a no-op.
-    /// <c>add_compression_policy</c> is the long-stable alias of the newer <c>add_columnstore_policy</c> (see <see cref="EnableCompressionSql"/>).
-    /// <para>This statement alone only fixes fresh stores. Measured on 2.28.1: against a store whose policy has a different
-    /// <c>schedule_interval</c>, <c>if_not_exists => true</c> returns <c>-1</c> with a NOTICE and does not reconcile the parameter, so an
-    /// older store would keep the 12-hour tick forever (#1778). <see cref="ConvergeCompressionScheduleAsync"/> exists for that. The extension
-    /// computes the <c>schedule_interval</c> default in C, so omitting the argument is not the same as passing it.</para>
-    /// <para>The statement names <c>initial_start</c>, which puts the job on this hypertable's slot on the <see cref="CompressionPhaseMinutes"/>
-    /// grid and on a fixed schedule (#3035). The <c>-1</c> skip keys on the policy existing, so the phase reaches a deployed store only
-    /// through the converge.</para>
+    /// One collector table's background compression policy, <c>if_not_exists</c> so a re-apply is a no-op.
+    /// <para>Alone it only fixes fresh stores: <c>if_not_exists</c> returns <c>-1</c> and does not reconcile a different
+    /// <c>schedule_interval</c> (measured on 2.28.1), so <see cref="ConvergeCompressionScheduleAsync"/> exists (#1778). Omitting the
+    /// argument is not the same as passing it.</para>
+    /// <para><c>initial_start</c> puts the job on this table's slot on the <see cref="CompressionPhaseMinutes"/> grid (#3035). The
+    /// <c>-1</c> skip keys on the policy existing, so the phase reaches a deployed store only through the converge.</para>
     /// </summary>
     public static string AddCompressionPolicySql(ICollectorSchemaInfo schema)
     {
@@ -384,16 +329,14 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// The raw-name compression-policy overload: the collection_log path (see <see cref="CreateHypertableSql(string, string)"/>), and the
-    /// one that carries the phase.
-    /// <para><c>initial_start</c> is named for every hypertable this product owns, which puts the job on a fixed schedule (#3035). Without
-    /// it TimescaleDB computes each next start from the previous finish, so a policy drifts by its own runtime each cycle and crosses each
-    /// fixed refresh slot in turn, spending hours to days inside one. A table outside <see cref="CompressionPhaseOrder"/> gets the statement
-    /// without it.</para>
-    /// <para>This resolves a bare name where the converge also checks the schema, a caller invariant: <c>add_compression_policy</c> resolves
-    /// the name through the search path, so safety rests on both callers passing names this product owns
-    /// (<see cref="ApplyCompressionPolicyAsync"/> walks <see cref="HypertableTables"/>, <see cref="EnsureCollectionLogHypertableAsync"/>
-    /// passes <see cref="CollectionLogTable"/>). A foreign or qualified name would get a phase it should not have.</para>
+    /// The raw-name compression-policy overload: the collection_log path (see <see cref="CreateHypertableSql(string, string)"/>),
+    /// and the one that carries the phase.
+    /// <para><c>initial_start</c> puts the job on a fixed schedule (#3035): without it TimescaleDB computes each next start from the
+    /// previous finish, so a policy drifts by its own runtime and crosses each fixed refresh slot in turn. A table outside
+    /// <see cref="CompressionPhaseOrder"/> gets the statement without it.</para>
+    /// <para>The bare name is a caller invariant: <c>add_compression_policy</c> resolves it through the search path, so both callers
+    /// pass names this product owns (<see cref="ApplyCompressionPolicyAsync"/> walks <see cref="HypertableTables"/>,
+    /// <see cref="EnsureCollectionLogHypertableAsync"/> passes <see cref="CollectionLogTable"/>).</para>
     /// </summary>
     public static string AddCompressionPolicySql(string table)
     {
@@ -405,23 +348,17 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// #4510: extra hours past <see cref="CompressAfterDays"/> that each of the heaviest raw hypertables waits before it becomes eligible
-    /// to compress, by bare table name. Other tables get 0.
-    /// <para>The nightly compression band (<see cref="CompressionPhaseMinutes"/>) spreads only the start minute, not the runtime. The
-    /// heaviest tables run long (measured on one store class: <c>query_store_stats</c> 552 s, <c>query_stats</c> 360 s,
-    /// <c>query_snapshots</c> 198 s, see <see cref="HeaviestCompressionTables"/>), so a shared eligibility instant convoyed them into one
-    /// post-midnight hour and starved reads for minutes (#4510). Staggering eligibility spreads the runs across hours.</para>
-    /// <para>Ordered longest run first, smallest offset to the biggest cost: the table whose backlog is most expensive to leave uncompressed
-    /// carries the smallest extra delay.</para>
-    /// <para>Raising a value is not free: the table's hourly chunk stays uncompressed N hours longer (more disk, slower reads of it). It is
-    /// safe because dependents tolerate a longer delay: <see cref="HourlyRefreshStartOffset"/> reaches back one day,
-    /// <c>QueryStoreBackfill.RollupStoreHorizon</c> is under a day, and <see cref="CompressionActivitySql"/> reads each job's own
-    /// <c>compress_after</c>.</para>
-    /// <para>A table narrowed to 12-hour chunks (<see cref="RawChunkIntervalPlanner"/>) becomes eligible at hours N and N+12 (see
-    /// <see cref="CompressAfterFor"/> for why the offset is the same). The values keep both sets disjoint and off hour 0, so a 12-hour
-    /// table never collides with a 24-hour table's slot. At 6-hour chunks the N+6 member can land on another heavy table's hour, which
-    /// <see cref="WarnIfHeavyTableOnNarrowChunksAsync"/> logs, because fixing it needs the field's actual chunk widths.</para>
-    /// <para>The maximum is pinned <![CDATA[<=]]> 11 by test so the stagger stays well inside a day.</para>
+    /// Extra hours past <see cref="CompressAfterDays"/> that each heavy raw hypertable waits before it becomes eligible to compress,
+    /// by bare table name (#4510). Other tables get 0.
+    /// <para><see cref="CompressionPhaseMinutes"/> spreads only the start minute, not the runtime, and the heaviest tables run for
+    /// minutes (<see cref="HeaviestCompressionTables"/>), so a shared eligibility instant convoyed them into one post-midnight hour
+    /// and starved reads. Ordered longest run first, so the most expensive backlog carries the smallest delay.</para>
+    /// <para>A larger value leaves the hourly chunk uncompressed longer. Dependents tolerate it: <see cref="HourlyRefreshStartOffset"/>
+    /// reaches back one day, <c>QueryStoreBackfill.RollupStoreHorizon</c> is under a day, and <see cref="CompressionActivitySql"/>
+    /// reads each job's own <c>compress_after</c>.</para>
+    /// <para>12-hour chunks (<see cref="RawChunkIntervalPlanner"/>) become eligible at hours N and N+12 (see
+    /// <see cref="CompressAfterFor"/>), so the values keep both sets disjoint and off hour 0. At 6-hour chunks N+6 can land on another
+    /// heavy table's hour, which <see cref="WarnIfHeavyTableOnNarrowChunksAsync"/> logs. A test pins the maximum <![CDATA[<=]]> 11.</para>
     /// </summary>
     public static readonly IReadOnlyDictionary<string, int> HeavyCompressAfterOffsetHours =
         new Dictionary<string, int>(StringComparer.Ordinal)
@@ -439,10 +376,9 @@ public static partial class TimescaleSupport
 
     /// <summary>
     /// <c>compress_after</c> for <paramref name="table"/> as an INTERVAL literal: <see cref="CompressAfterDays"/> plus the table's
-    /// <see cref="HeavyCompressAfterOffsetHours"/> entry (0 when absent). Accepts a bare or <c>collect.</c>-qualified name, as
-    /// <see cref="TryCompressionPhaseMinutesFor"/> does, since <see cref="AddCompressionPolicySql(string)"/> is reachable with either.
-    /// <para>Rendered as <c>'N days M hours'</c> so <c>timescaledb_information.jobs.config</c> shows the day and the stagger separately. A
-    /// zero-hour table renders exactly <c>'{CompressAfterDays} days'</c>.</para>
+    /// <see cref="HeavyCompressAfterOffsetHours"/> entry. Accepts a bare or <c>collect.</c>-qualified name, as
+    /// <see cref="TryCompressionPhaseMinutesFor"/> does.
+    /// <para>Rendered as <c>'N days M hours'</c> so <c>timescaledb_information.jobs.config</c> shows the day and the stagger separately.</para>
     /// </summary>
     public static string CompressAfterFor(string table)
     {
@@ -518,12 +454,10 @@ public static partial class TimescaleSupport
     public const string PerfmonIntervalBaselineView = "perfmon_interval_baseline";
     public const string WaitStatsIntervalBaselineView = "wait_stats_interval_baseline";
 
-    /// <summary>The cadence wait-stats baseline supply (#8106), the successor of <see cref="WaitStatsIntervalBaselineView"/>. Its
-    /// <c>sample_interval_seconds</c> is the collection's cadence, the shortest interval any row measured, where the interval supply
-    /// carried the longest. The WaitMsPerSec arm then rates the summed delta over the seconds its steady rows covered, so a wait type that
-    /// returns after missed passes does not divide its siblings' deltas and the baseline total equals the sum of its parts. A continuous
-    /// aggregate's query cannot change in place, so this is a new relation under a new name, backfilled from raw. The interval supply
-    /// retires through <see cref="SupersededBaselineRelations"/> once this one covers the tier.</summary>
+    /// <summary>The cadence wait-stats baseline supply (#8106), successor of <see cref="WaitStatsIntervalBaselineView"/>. Its
+    /// <c>sample_interval_seconds</c> is the collection's shortest interval, so a wait type that returns after missed passes does not
+    /// divide its siblings' deltas. A continuous aggregate's query cannot change in place, so this is a new relation. The interval supply
+    /// retires through <see cref="SupersededBaselineRelations"/>.</summary>
     public const string WaitStatsCadenceBaselineView = "wait_stats_cadence_baseline";
 
     /// <summary>The daily wait totals rollup (#8549): per server, per UTC day, per stored wait type, the summed positive
@@ -533,10 +467,9 @@ public static partial class TimescaleSupport
     public const string WaitStatsDailyView = "wait_stats_daily";
 
     /// <summary>The hourly wait totals rollup (#8824): per server, UTC hour and stored wait type, the summed positive
-    /// <c>delta_wait_time_ms</c>. <c>DailySummarySql</c>'s <c>wait_per_spelling</c> part reads it for the hours
-    /// <see cref="WaitStatsDailyView"/> does not hold yet (the open day and the day or two the daily refresh has not reached). It keeps
-    /// only those days (<see cref="WaitStatsHourlyRetentionInterval"/>). A continuous aggregate (materialized only) on a TimescaleDB store,
-    /// a plain view elsewhere. Off the hourly phase grid: see <see cref="OffGridAggregates"/>.</summary>
+    /// <c>delta_wait_time_ms</c>. <c>DailySummarySql</c> reads it for the hours <see cref="WaitStatsDailyView"/> does not hold yet, so it
+    /// keeps only those days (<see cref="WaitStatsHourlyRetentionInterval"/>). A continuous aggregate (materialized only) on a
+    /// TimescaleDB store, a plain view elsewhere. Off the hourly phase grid: see <see cref="OffGridAggregates"/>.</summary>
     public const string WaitStatsHourlyView = "wait_stats_hourly";
 
     /// <summary>How long <see cref="WaitStatsHourlyView"/> keeps its buckets (#8824): one day past the four days of refresh window
@@ -555,19 +488,17 @@ public static partial class TimescaleSupport
     /// <summary>How long the pick hourly rollup (<see cref="PickHourlyRollup.View"/>) keeps its buckets (#11213): <see cref="PickHourlyRollup.RetentionInterval"/>.</summary>
     public const string PickHourlyRollupRetentionInterval = PickHourlyRollup.RetentionInterval;
 
-    /// <summary>The oldest run per server per UTC day (#8549): <c>min(run_datetime)</c> of <c>job_history</c> by
-    /// <c>time_bucket('1 day', collection_time)</c>. The Job History time range picker's "Data starts" note reads it, so the note does not
-    /// sort every compressed chunk. A continuous aggregate (materialized only) where <c>job_history</c> is a hypertable, a plain view
-    /// elsewhere. Off the hourly phase grid: see <see cref="OffGridAggregates"/>. <c>DarlingRetention</c> drops its buckets with the raw
-    /// chunks.</summary>
+    /// <summary>The oldest run per server per UTC day (#8549): <c>min(run_datetime)</c> of <c>job_history</c>, read by the Job History
+    /// time range picker's "Data starts" note. A continuous aggregate (materialized only) where <c>job_history</c> is a hypertable, a
+    /// plain view elsewhere. Off the hourly phase grid: see <see cref="OffGridAggregates"/>. <c>DarlingRetention</c> drops its buckets
+    /// with the raw chunks.</summary>
     public const string JobHistoryOldestDailyView = "job_history_oldest_daily";
 
     /// <summary>
-    /// The superseded perfmon and wait-stats baseline supplies (#1757 shape, replaced by #3653). They are not in
-    /// <see cref="BaselineAggregates"/>, so the ensure sweep, the phase grid and the retention list ignore them. Stores that ran an older
-    /// build still hold up to <see cref="BaselineRetentionInterval"/> of history that their successors were backfilled with only the raw
-    /// horizon of, so <see cref="SupersededBaselineRelations"/> retires them by a coverage condition, and <c>PgBaselineProvider</c> still
-    /// reads them for the part of its window the successor does not reach.
+    /// The superseded perfmon and wait-stats baseline supplies (#1757 shape, replaced by #3653). Not in
+    /// <see cref="BaselineAggregates"/>, so the ensure sweep, phase grid and retention list ignore them. They hold up to
+    /// <see cref="BaselineRetentionInterval"/> of history their successors lack, so <see cref="SupersededBaselineRelations"/> retires
+    /// them by a coverage condition and <c>PgBaselineProvider</c> reads them for the part of its window the successor does not reach.
     /// </summary>
     public const string LegacyPerfmonBaselineView = "perfmon_baseline";
     public const string LegacyWaitStatsBaselineView = "wait_stats_baseline";
@@ -583,10 +514,9 @@ public static partial class TimescaleSupport
     public const string MemoryBaselineView = "memory_baseline";
 
     /// <summary>
-    /// Baseline relations retired by #2007: the CPU and IO anomaly arms read the raw hypertables (cpu_utilization_stats, file_io_stats,
-    /// floored by DarlingRetention.BaselineServingRawCollectors) since #1743/#1995, because medians cannot be computed from these
-    /// aggregates' sufficient statistics. Named here so <see cref="DropRetiredBaselineAggregatesAsync"/> removes both implementations
-    /// (continuous aggregate and plain view) and no future aggregate reuses the names.
+    /// Baseline relations retired by #2007: the CPU and IO anomaly arms read the raw hypertables since #1743/#1995, because medians
+    /// cannot be computed from these aggregates' sufficient statistics. Named so <see cref="DropRetiredBaselineAggregatesAsync"/>
+    /// removes both implementations and no future aggregate reuses the names.
     /// </summary>
     public static readonly string[] RetiredBaselineRelations =
     {
@@ -595,31 +525,22 @@ public static partial class TimescaleSupport
     };
 
     /// <summary>
-    /// Baseline relations superseded by an interval-honest successor (#3653 A6): each legacy aggregate is dropped only once its successor
-    /// covers the baseline tier, or it holds no rows (#4289). <see cref="DropRetiredBaselineAggregatesAsync"/> evaluates that on every start
-    /// until it holds.
-    /// <para>A condition rather than the #2007 list, because these are still read: they hold up to <see cref="BaselineRetentionInterval"/>
-    /// of history, while a successor created <c>WITH NO DATA</c> and backfilled by <see cref="BackfillBaselineAggregatesAsync"/> starts with
-    /// at most what raw holds and reaches the tier after about five days of live refresh. Dropping on day one would forfeit the history
-    /// #3527 declined to forfeit. So the drop waits for <c>min(bucket)</c> of the successor to reach the tier horizon (the host clock minus
-    /// <see cref="BaselineRetentionSpan"/>, bound as a parameter, never <c>now()</c> in store SQL). Until then <c>PgBaselineProvider</c>
-    /// reads whichever of the pair covers its window.</para>
-    /// <para>A legacy relation that is a plain view drops as soon as its successor exists: on a plain-PostgreSQL store both are views over
-    /// the same raw table, hold no history, and the tier condition could never be met.</para>
-    /// <para>Transitional cost: the legacy aggregate's refresh, retention and compression jobs stay until the drop cascades them, on the
-    /// same minute and hour as the successor's. Two light refreshes hold <c>AccessShareLock</c> on the same raw hypertable at once, which
-    /// clears inside the 4-minute compression guard and is not the exclusive-lock convoy of #3012. Removing the legacy policies on sight
-    /// would freeze the legacy relation at its watermark and make every provider read union up to five days of raw <c>wait_stats</c>.</para>
-    /// <para>The successors replaced the legacy pair in <see cref="BaselineAggregates"/> rather than joining it, because appending two
-    /// members moves the grid derived by <see cref="HourlyRefreshPhaseOrder"/>: <see cref="HeaviestRefreshStartMinute"/>,
-    /// <see cref="HeaviestRefreshWindowMinutes"/> and <see cref="RefreshSlotWarningSeconds"/> would lose a permanent 100 s of lead time on
-    /// the one refresh with a measured growth series.</para>
-    /// <para>Once the fleet passes the condition these names can move to <see cref="RetiredBaselineRelations"/> as hygiene. Nothing depends
-    /// on it, because the ensure sweep does not know their names.</para>
-    /// <para>An empty legacy aggregate has no history to wait for (#4289): a store with no source rows leaves both it and its successor
-    /// empty, and the coverage condition cannot resolve against a <c>NULL</c> oldest bucket.
-    /// <see cref="JudgeSupersededBaselineRelationAsync"/> asks whether the legacy relation holds any rows before it asks about coverage, and
-    /// drops an empty one on sight.</para>
+    /// Baseline relations superseded by an interval-honest successor (#3653 A6): a legacy aggregate drops only once its successor
+    /// covers the baseline tier, or it holds no rows (#4289). <see cref="DropRetiredBaselineAggregatesAsync"/> evaluates that on every
+    /// start until it holds.
+    /// <para>A condition rather than the #2007 list, because these are still read: a successor created <c>WITH NO DATA</c> and
+    /// backfilled by <see cref="BackfillBaselineAggregatesAsync"/> needs about five days of refresh to reach the tier (#3527). The drop
+    /// waits for the successor's <c>min(bucket)</c> to reach the host clock minus <see cref="BaselineRetentionSpan"/>, bound as a
+    /// parameter, never <c>now()</c> in store SQL. <c>PgBaselineProvider</c> reads whichever of the pair covers its window.</para>
+    /// <para>A legacy plain view drops as soon as its successor exists: both are views over the same raw table, so the tier
+    /// condition could never be met.</para>
+    /// <para>The legacy jobs stay until the drop cascades them. Two light refreshes holding <c>AccessShareLock</c> clear inside the
+    /// 4-minute compression guard (not the #3012 convoy), and removing the legacy policies early would freeze the legacy watermark.</para>
+    /// <para>The successors replaced the legacy pair in <see cref="BaselineAggregates"/> rather than joining it, because two more
+    /// members move the grid derived by <see cref="HourlyRefreshPhaseOrder"/> (<see cref="HeaviestRefreshStartMinute"/>,
+    /// <see cref="HeaviestRefreshWindowMinutes"/>, <see cref="RefreshSlotWarningSeconds"/>).</para>
+    /// <para>An empty legacy aggregate has no history to wait for (#4289), and the coverage condition cannot resolve against a
+    /// <c>NULL</c> oldest bucket, so <see cref="JudgeSupersededBaselineRelationAsync"/> checks for rows first and drops an empty one.</para>
     /// </summary>
     public static readonly (string Legacy, string Successor)[] SupersededBaselineRelations =
     {
@@ -632,16 +553,14 @@ public static partial class TimescaleSupport
         (WaitStatsIntervalBaselineView, WaitStatsCadenceBaselineView),
     };
 
-    /// <summary>BatchRequests baseline supply (#3653 A6/A10). The counter_name and non-negative filters bake in, and so does the collector's
-    /// knowability verdict: <c>sample_interval_seconds IS DISTINCT FROM 0</c> drops rows whose delta was never knowable (first sighting,
-    /// counter reset, a gap past the policy), which the collector stores as 0 (<c>CollectorDeltaCalculator</c>). A restart collection
-    /// produces no row here rather than a <c>delta_cntr_value = 0</c> row that reads as a quiet sample. Three states: 0 unknowable, NULL
-    /// never recorded (kept, the provider's magnitude heuristic still guards it), n measured and authoritative.
-    /// <para>The interval is carried as <c>max(sample_interval_seconds)</c> over the collection (the one row's own value for this counter),
-    /// so the provider divides by the measured interval instead of deriving one from <c>LAG(collection_time)</c> as over
-    /// <see cref="LegacyCreatePerfmonBaselineSql"/>.</para>
-    /// <para>One row per collection here is a property of the DMV (Batch Requests/sec is a single instance), not a collector guarantee,
-    /// since it applies no object_name/instance_name predicate. sum() over a one-row group is that row, so it stays exact either way.</para></summary>
+    /// <summary>BatchRequests baseline supply (#3653 A6/A10). The counter_name and non-negative filters bake in, and so does the
+    /// collector's knowability verdict: <c>sample_interval_seconds IS DISTINCT FROM 0</c> drops rows whose delta was never knowable
+    /// (first sighting, counter reset, a gap past the policy), stored as 0 (<c>CollectorDeltaCalculator</c>). NULL means never recorded
+    /// (kept, the provider's magnitude heuristic guards it), n means measured.
+    /// <para>The interval is <c>max(sample_interval_seconds)</c> over the collection, so the provider divides by the measured interval
+    /// instead of <c>LAG(collection_time)</c> as over <see cref="LegacyCreatePerfmonBaselineSql"/>.</para>
+    /// <para>One row per collection is a property of the DMV (Batch Requests/sec is a single instance), and sum() over a one-row group
+    /// is exact either way.</para></summary>
     public const string CreatePerfmonIntervalBaselineSql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.perfmon_interval_baseline
 WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
 SELECT
@@ -657,18 +576,14 @@ AND   sample_interval_seconds IS DISTINCT FROM 0
 GROUP BY server_id, bucket, collection_time
 WITH NO DATA";
 
-    /// <summary>The superseded (#8106) WaitStats and WaitMsPerSec baseline supply (#3653 A6/A10), as stores that ran a build between #3698
-    /// and #8106 carry it. Retained, not registered, like <see cref="LegacyCreateWaitStatsBaselineSql"/>: it records what
-    /// <see cref="WaitStatsIntervalBaselineView"/> computes, is the text the live retirement test builds its fixture from, and is what
-    /// <c>PgBaselineProvider</c>'s legacy wait arms are written against. Both families share this source and the same row-level filter
-    /// (delta_wait_time_ms >= 0 AND sample_interval_seconds IS DISTINCT FROM 0), which lets one aggregate serve both. Darling.Tests pins
-    /// the sharing.
+    /// <summary>The superseded (#8106) WaitStats and WaitMsPerSec baseline supply (#3653 A6/A10), as stores that ran a build between
+    /// #3698 and #8106 carry it. Retained, not registered, like <see cref="LegacyCreateWaitStatsBaselineSql"/>: the live retirement test
+    /// builds its fixture from this text and <c>PgBaselineProvider</c>'s legacy wait arms are written against it. Both families share this
+    /// source and row-level filter (delta_wait_time_ms >= 0 AND sample_interval_seconds IS DISTINCT FROM 0), which Darling.Tests pins.
     /// <para>The interval filter is the collector's knowability verdict (see <see cref="CreatePerfmonIntervalBaselineSql"/>): a restart
-    /// collection, whose every row is (0, 0), produces no per-collection row instead of a <c>total_wait_ms = 0</c> sample that drags the
-    /// mean down and the stddev up (#3653 A6). It is Lite's <c>BaselineProvider</c> WHERE, which <see cref="LegacyCreateWaitStatsBaselineSql"/>
-    /// could not carry because a continuous aggregate's query cannot be altered in place and a rebuild forfeits the retained tier. The
-    /// interval is carried as <c>max</c> over the collection's rows (Lite's WaitMsPerSec idiom), so the rate arm divides by the measured
-    /// interval and falls back to <c>LAG(collection_time)</c> only for pre-column collections.</para></summary>
+    /// collection, whose every row is (0, 0), yields no row instead of a <c>total_wait_ms = 0</c> sample that skews the mean and stddev
+    /// (#3653 A6). The interval is <c>max</c> over the collection's rows, falling back to <c>LAG(collection_time)</c> only for
+    /// pre-column collections.</para></summary>
     public const string CreateWaitStatsIntervalBaselineSql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.wait_stats_interval_baseline
 WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
 SELECT
@@ -683,13 +598,11 @@ AND   sample_interval_seconds IS DISTINCT FROM 0
 GROUP BY server_id, bucket, collection_time
 WITH NO DATA";
 
-    /// <summary>WaitStats and WaitMsPerSec baseline supply (#8106): <see cref="CreateWaitStatsIntervalBaselineSql"/>'s shape, row-level
-    /// filter (Darling.Tests pins the two families to share it) and (server_id, bucket, collection_time) grain. The one difference is
-    /// <c>sample_interval_seconds</c>, which stays per-collection with the three-state meaning the provider's interval-NULL gate keys on
-    /// (NULL only when no row recorded one) but is the collection's cadence, the shortest interval any row measured, not the longest. A wait
-    /// type that returns after missing passes stores several cadences, and taking that as the collection's interval divided every sibling's
-    /// delta by it (the deflation #8106 records). Over the cadence the summed delta credits the returning row whole, so the baseline total
-    /// equals the sum of its parts. The WHERE already drops interval-0 rows, so the sum is the positive-interval sum.</summary>
+    /// <summary>WaitStats and WaitMsPerSec baseline supply (#8106): the shape, filter and grain of
+    /// <see cref="CreateWaitStatsIntervalBaselineSql"/> (Darling.Tests pins the shared filter). <c>sample_interval_seconds</c> is the
+    /// collection's cadence, the shortest interval any row measured: a wait type that returns after missed passes stores several
+    /// cadences, and the longest divided every sibling's delta by it (#8106). Over the cadence the baseline total equals the sum of its
+    /// parts.</summary>
     public const string CreateWaitStatsCadenceBaselineSql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.wait_stats_cadence_baseline
 WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
 SELECT
@@ -705,11 +618,10 @@ GROUP BY server_id, bucket, collection_time
 WITH NO DATA";
 
     /// <summary>The daily wait totals rollup (#8549), <see cref="WaitStatsDailyView"/>. Key (server_id, bucket, wait_type), keeping the
-    /// stored spelling so the Daily Summary's <c>rtrim(wait_type)</c> merge stays where it is. The filter and sum are the Daily Summary's
-    /// own <c>wait_per_spelling</c> (<c>delta_wait_time_ms &gt; 0</c>, summed), over a <c>time_bucket('1 day')</c> that is the same UTC
-    /// midnight as <c>date_trunc('day', collection_time)</c> on the naive-UTC column. <c>materialized_only = true</c>: the read takes the
-    /// rollup for the closed days it holds and raw for the rest, so a real-time branch would only re-read the open day. Created
-    /// <c>WITH NO DATA</c>: the refresh policy and backfill come from the ensure sweep.</summary>
+    /// stored spelling so the Daily Summary's <c>rtrim(wait_type)</c> merge stays where it is. The filter and sum are the Daily
+    /// Summary's own <c>wait_per_spelling</c>, and <c>time_bucket('1 day')</c> equals <c>date_trunc('day', collection_time)</c> on the
+    /// naive-UTC column. <c>materialized_only = true</c>: the read takes the rollup for closed days and raw for the rest.
+    /// <c>WITH NO DATA</c>: the policy and backfill come from the ensure sweep.</summary>
     public const string CreateWaitStatsDailySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.wait_stats_daily
 WITH (timescaledb.continuous, timescaledb.materialized_only = true) AS
 SELECT
@@ -736,13 +648,11 @@ FROM collect.wait_stats
 WHERE delta_wait_time_ms > 0
 GROUP BY server_id, date_trunc('day', collection_time), wait_type";
 
-    /// <summary><see cref="WaitStatsDailyView"/>'s refresh policy (#8549): the daily tier's window (<see cref="DailyRefreshStartOffset"/>),
-    /// and the hourly tier's <see cref="HourlyRefreshScheduleInterval"/> as both <c>schedule_interval</c> and <c>end_offset</c>, never the
-    /// end offset alone (<see cref="ScheduleIntervalDoublesAsEndOffset"/>). A day is materialized once it is a whole day inside
-    /// <c>[now - 4 days, now - 1 hour]</c>, so yesterday lands at the first run after 01:00 UTC. With the daily tier's one-day end offset the
-    /// refresh wrote the day before yesterday and left yesterday raw for the next whole day. The window minus one hour is still more than the
-    /// two buckets TimescaleDB requires. The open day is read from raw. A row arriving for a materialized day inside the window invalidates
-    /// its bucket and the next run re-sums it. Only this aggregate: other policies keep their own offsets.</summary>
+    /// <summary><see cref="WaitStatsDailyView"/>'s refresh policy (#8549): the daily tier's window (<see cref="DailyRefreshStartOffset"/>)
+    /// with the hourly tier's <see cref="HourlyRefreshScheduleInterval"/> as both <c>schedule_interval</c> and <c>end_offset</c>
+    /// (<see cref="ScheduleIntervalDoublesAsEndOffset"/>). A day materializes once whole inside <c>[now - 4 days, now - 1 hour]</c>, so
+    /// yesterday lands at the first run after 01:00 UTC, where the daily tier's one-day end offset left it raw another day. The window
+    /// minus one hour still exceeds the two buckets TimescaleDB requires. Only this aggregate: other policies keep their own offsets.</summary>
     public static string AddWaitStatsDailyRefreshPolicySql()
         => AddContinuousAggregatePolicySql(
             WaitStatsDailyView,
@@ -753,10 +663,9 @@ GROUP BY server_id, date_trunc('day', collection_time), wait_type";
             bucketsPerBatch: DailyRefreshBucketsPerBatch);
 
     /// <summary>The hourly wait totals rollup (#8824), <see cref="WaitStatsHourlyView"/>: <see cref="CreateWaitStatsDailySql"/> at hour
-    /// grain (key (server_id, bucket, wait_type), same <c>delta_wait_time_ms &gt; 0</c> filter and sum, and a <c>time_bucket('1 hour')</c>
-    /// equal to <c>date_trunc('hour', collection_time)</c> on the naive-UTC column). <c>materialized_only = true</c>: the read takes an hour
-    /// from the rollup when it holds it and from raw otherwise, so a real-time branch would only re-read the newest hours. Created
-    /// <c>WITH NO DATA</c>: the refresh policy comes from the ensure sweep.</summary>
+    /// grain (<c>time_bucket('1 hour')</c> equals <c>date_trunc('hour', collection_time)</c> on the naive-UTC column).
+    /// <c>materialized_only = true</c>: the read takes an hour from the rollup when it holds it, raw otherwise. <c>WITH NO DATA</c>: the
+    /// refresh policy comes from the ensure sweep.</summary>
     public const string CreateWaitStatsHourlySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.wait_stats_hourly
 WITH (timescaledb.continuous, timescaledb.materialized_only = true) AS
 SELECT
@@ -783,11 +692,9 @@ FROM collect.wait_stats
 WHERE delta_wait_time_ms > 0
 GROUP BY server_id, date_trunc('hour', collection_time), wait_type";
 
-    /// <summary><see cref="WaitStatsHourlyView"/>'s refresh policy (#8824): the schedule and end offset of <see cref="WaitStatsDailyView"/>
-    /// (the hourly interval as both, see <see cref="ScheduleIntervalDoublesAsEndOffset"/>), over <see cref="DailyRefreshStartOffset"/> of
-    /// window: the open day plus the days the daily refresh can lag. An hour is materialized once it is whole and an hour old, and a late row
-    /// invalidates its bucket so the next run re-sums it. One run re-sums only the hours whose raw rows changed, so there is nothing to
-    /// batch.</summary>
+    /// <summary><see cref="WaitStatsHourlyView"/>'s refresh policy (#8824): the schedule and end offset of
+    /// <see cref="WaitStatsDailyView"/> (see <see cref="ScheduleIntervalDoublesAsEndOffset"/>) over <see cref="DailyRefreshStartOffset"/>
+    /// of window: the open day plus the days the daily refresh can lag. A late row invalidates its bucket and the next run re-sums it.</summary>
     public static string AddWaitStatsHourlyRefreshPolicySql()
         => AddContinuousAggregatePolicySql(
             WaitStatsHourlyView,
@@ -796,11 +703,10 @@ GROUP BY server_id, date_trunc('hour', collection_time), wait_type";
             HourlyRefreshScheduleInterval,
             phaseMinutes: null);
 
-    /// <summary>The oldest-run rollup (#8549), <see cref="JobHistoryOldestDailyView"/>. Key (server_id, bucket). The value is the smallest
-    /// <c>run_datetime</c> (the server's wall clock as stored, NULLs ignored) among that server's rows collected that UTC day. A first
-    /// collection copies the history msdb holds, so the value can be months older than the bucket's day. <c>materialized_only = true</c>:
-    /// the note takes the rollup for the closed days it holds and raw for the rest, so a real-time branch would only re-read the open day.
-    /// Created <c>WITH NO DATA</c>: the refresh policy and backfill come from the ensure sweep.</summary>
+    /// <summary>The oldest-run rollup (#8549), <see cref="JobHistoryOldestDailyView"/>. Key (server_id, bucket). The value is the
+    /// smallest <c>run_datetime</c> (the server's wall clock as stored, NULLs ignored) among that server's rows collected that UTC day.
+    /// A first collection copies msdb's history, so it can be months older than the bucket's day. <c>materialized_only = true</c> and
+    /// <c>WITH NO DATA</c> as for <see cref="CreateWaitStatsDailySql"/>.</summary>
     public const string CreateJobHistoryOldestDailySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.job_history_oldest_daily
 WITH (timescaledb.continuous, timescaledb.materialized_only = true) AS
 SELECT
@@ -897,13 +803,11 @@ WITH NO DATA";
 
 
     /// <summary>Blocking and BlockingPerMinute baseline supply: both families share this source and row-level filter. Both are compared
-    /// with series that leave a parallel query's self-waits out (<see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/>):
-    /// Blocking with its current window (<c>PgAnomalyDetector.BlockingWindowSql</c>, #6663), BlockingPerMinute with the bars drawn over its
-    /// band (the Viewer's <c>BlockingTrendSql</c> and <c>get_blocking_trend</c>, #6705). So the baseline leaves them out too (#6690): a
-    /// count over every report row would read the baseline high and under-flag real blocking. Event counts per collection re-aggregate to
-    /// either shape: Blocking sums them per hour/dow bucket, BlockingPerMinute re-buckets by minute.
-    /// <see cref="DropStaleContinuousAggregatesAsync(NpgsqlConnection, ILogger?, CancellationToken)"/> rebuilds an aggregate built without
-    /// the self-wait filter (#6690).</summary>
+    /// with series that leave a parallel query's self-waits out (<see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/>,
+    /// #6663, #6705), so the baseline leaves them out too (#6690), or it reads high and under-flags real blocking. Event counts per
+    /// collection re-aggregate to either shape.
+    /// <see cref="DropStaleContinuousAggregatesAsync(NpgsqlConnection, ILogger?, CancellationToken)"/> rebuilds an aggregate built
+    /// without the filter (#6690).</summary>
     public const string CreateBlockedProcessBaselineSql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.blocked_process_baseline
 WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
 SELECT
@@ -916,11 +820,11 @@ WHERE " + PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql + @"
 GROUP BY server_id, bucket, collection_time
 WITH NO DATA";
 
-    /// <summary>#7588: the blocking baseline for the DMV snapshot arm. The Blocking spike counts its window as blocked process reports, or
-    /// as snapshot rows when the window holds no report, and each arm is judged against its own history so the ratio never divides snapshot
-    /// rows by report rows. Same shape and self-wait filter as <see cref="CreateBlockedProcessBaselineSql"/>, over
-    /// <c>dmv_blocking_snapshots</c>. Written in the aggregate's text so <see cref="CreateBaselineFallbackViewSql"/> derives the view, but
-    /// never created as an aggregate: another hourly refresh would leave the refresh grid's heaviest window 4 s of headroom.</summary>
+    /// <summary>The blocking baseline for the DMV snapshot arm (#7588). The Blocking spike counts blocked process reports, or snapshot
+    /// rows when the window holds no report, and each arm is judged against its own history. Same shape and self-wait filter as
+    /// <see cref="CreateBlockedProcessBaselineSql"/>, over <c>dmv_blocking_snapshots</c>. Written as aggregate text so
+    /// <see cref="CreateBaselineFallbackViewSql"/> derives the view, but never created as an aggregate: another hourly refresh would
+    /// leave the heaviest refresh window 4 s of headroom.</summary>
     public const string CreateDmvBlockingBaselineSql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.dmv_blocking_baseline
 WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
 SELECT
@@ -961,14 +865,11 @@ GROUP BY server_id, bucket, collection_time
 WITH NO DATA";
 
     /// <summary>
-    /// One-time backfill of the baseline aggregates (#1757). The aggregates are created WITH NO DATA and their refresh policy
-    /// re-materializes only <see cref="HourlyRefreshStartOffset"/>, so without this they hold about a day for the baseline's long window
-    /// and the repointed provider loses every baseline.
-    /// <para>Coverage-gated and self-healing: it compares the oldest bucket the aggregate holds with the oldest raw row and refreshes only
-    /// the gap, so it converges to a no-op on later starts. A fresh store skips immediately.</para>
-    /// <para>Runs outside a transaction because refresh_continuous_aggregate cannot run inside one, and is failure-isolated per aggregate:
-    /// a failed backfill leaves that family reading a short window (logged) rather than taking down startup. Must run after
-    /// <see cref="EnsureContinuousAggregatesAsync"/>.</para>
+    /// One-time backfill of the baseline aggregates (#1757). They are created WITH NO DATA and the refresh policy re-materializes only
+    /// <see cref="HourlyRefreshStartOffset"/>, so without this they hold about a day.
+    /// <para>Coverage-gated: it compares the oldest bucket with the oldest raw row and refreshes only the gap, a no-op on later starts.</para>
+    /// <para>Runs outside a transaction because refresh_continuous_aggregate cannot run inside one, and is failure-isolated per
+    /// aggregate (logged). Must run after <see cref="EnsureContinuousAggregatesAsync"/>.</para>
     /// </summary>
     public static async Task<int> BackfillBaselineAggregatesAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -1075,10 +976,9 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// The coverage probe for <see cref="WaitStatsDailyView"/>'s backfill (#8549): the raw table's oldest row, the materialization's oldest
-    /// bucket, and the first UTC midnight at or after the oldest raw row inside the retention horizon ($1). A whole-day window materializes
-    /// only whole days, so the day holding the oldest row is never in the need, and asking for it would leave the gate open on every start.
-    /// The hour floor of <see cref="BaselineBackfillProbeSql(string, string, (string, string)?)"/> is the wrong grain here.
+    /// The coverage probe for <see cref="WaitStatsDailyView"/>'s backfill (#8549): the raw table's oldest row, the materialization's
+    /// oldest bucket, and the first UTC midnight at or after the oldest raw row inside the retention horizon ($1). A whole-day window
+    /// never materializes the day holding the oldest row, so asking for it would leave the gate open on every start.
     /// </summary>
     public static string WaitStatsDailyBackfillProbeSql((string Schema, string Name)? materialization)
         => DailyBackfillProbeSql(WaitStatsDailyView, "wait_stats", materialization);
@@ -1105,11 +1005,10 @@ SELECT
         => DailyBackfillProbeSql(JobHistoryOldestDailyView, "job_history", materialization);
 
     /// <summary>
-    /// Backfills <see cref="WaitStatsDailyView"/> from raw over the days it does not cover yet (#8549), once, on the start that finds the
-    /// aggregate empty or short (the refresh policy reaches back only its own window). A no-op on the plain view, when raw holds nothing,
-    /// and once coverage reaches the need. The window ends at today's UTC midnight: TimescaleDB takes only whole buckets inside an explicit
-    /// window, and an open-ended refresh would write the open day's partial sums. A failure is logged and the Daily Summary reads those days
-    /// from raw, exactly but slower.
+    /// Backfills <see cref="WaitStatsDailyView"/> from raw over the days it does not cover yet (#8549), once, on the start that finds it
+    /// empty or short. A no-op on the plain view, when raw holds nothing, and once coverage reaches the need. The window ends at
+    /// today's UTC midnight: an open-ended refresh would write the open day's partial sums. A failure is logged and the Daily Summary
+    /// reads those days from raw.
     /// </summary>
     /// <returns>True when it ran a refresh.</returns>
     public static Task<bool> BackfillWaitStatsDailyAsync(
@@ -1125,11 +1024,10 @@ SELECT
             lockRetryDelay, lockRetryBound, cancellationToken);
 
     /// <summary>
-    /// Backfills <see cref="JobHistoryOldestDailyView"/> from raw over the days it does not cover yet (#8549), as
-    /// <see cref="BackfillWaitStatsDailyAsync"/> does, with two differences. The horizon is all of raw (its buckets drop with the raw
-    /// chunks). The refresh runs in <see cref="JobHistoryBackfillSliceDays"/>-day slices from the newest end back, so no refresh decompresses
-    /// the whole table in one transaction and a failure leaves contiguous coverage from today back, which the note's reader needs because it
-    /// reads raw for every day the rollup does not hold.
+    /// Backfills <see cref="JobHistoryOldestDailyView"/> from raw (#8549) as <see cref="BackfillWaitStatsDailyAsync"/> does, over all
+    /// of raw. It refreshes in <see cref="JobHistoryBackfillSliceDays"/>-day slices from the newest end back, so no refresh decompresses
+    /// the whole table and a failure leaves contiguous coverage from today back, which the reader needs because it reads raw for every
+    /// day the rollup lacks.
     /// </summary>
     /// <returns>True when it ran a refresh.</returns>
     public static Task<bool> BackfillJobHistoryOldestDailyAsync(
@@ -1143,10 +1041,9 @@ SELECT
     public const int JobHistoryBackfillSliceDays = 7;
 
     /// <summary>
-    /// How long <see cref="BackfillDailyAsync"/> waits before it retries a slice whose refresh raised <c>55P03</c>, and the most total time
-    /// it waits on one slice (#8549). The refresh policy created with the aggregate runs at once and holds the lock (22 s on a store with
-    /// hundreds of millions of rows), and a start-up backfill that gave up inside it left 30 of 35 days out of the rollup until the next
-    /// restart. The policy covers only its own window and the backfill needs the whole horizon, so stepping aside would lose the coverage.
+    /// How long <see cref="BackfillDailyAsync"/> waits before retrying a slice whose refresh raised <c>55P03</c>, and its total bound
+    /// per slice (#8549). The policy created with the aggregate holds the lock for a long time, and giving up inside it left most days
+    /// out of the rollup until the next restart.
     /// </summary>
     internal static readonly TimeSpan DailyBackfillLockRetryDelay = TimeSpan.FromSeconds(15);
 
@@ -1265,12 +1162,11 @@ SELECT
     }
 
     /// <summary>
-    /// The backfill's refresh statement. The bounds are bound, explicitly cast parameters: <c>window_start</c>/<c>window_end</c> are declared
-    /// <c>"any"</c>, so an untyped literal leaves PostgreSQL without a type to resolve the polymorphic argument.
-    /// <para><paramref name="force"/> is the 4th argument of the 2.28.1 signature <c>refresh_continuous_aggregate(cagg REGCLASS,
-    /// window_start "any", window_end "any", force BOOLEAN = FALSE, options JSONB = NULL)</c>. The tunables the API page documents as named
-    /// arguments (<c>buckets_per_batch</c>, <c>refresh_newest_first</c>) live inside <c>options</c>, and only the policy takes them by
-    /// name. The defaults suffice: a manual refresh batches internally.</para>
+    /// The backfill's refresh statement. The bounds are explicitly cast parameters: <c>window_start</c> and <c>window_end</c> are
+    /// declared <c>"any"</c>, so an untyped literal leaves PostgreSQL no type to resolve.
+    /// <para><paramref name="force"/> is the 4th argument of the 2.28.1 signature. <c>buckets_per_batch</c> and
+    /// <c>refresh_newest_first</c> live inside <c>options</c>, and only the policy takes them by name. The defaults suffice: a manual
+    /// refresh batches internally.</para>
     /// </summary>
     public static string RefreshContinuousAggregateSql(string view, bool force = false)
         => force
@@ -1307,19 +1203,11 @@ SELECT
     private const string BaselineBodyMarker = "timescaledb.materialized_only = false) AS";
 
     /// <summary>
-    /// The plain-PostgreSQL fallback for a baseline aggregate: the SAME select, as an ordinary view.
-    ///
-    /// <para>WITHOUT THIS, #1757's fix is a REGRESSION on any store without TimescaleDB. The provider reads
-    /// the baseline relations by name; if they do not exist it throws, <c>ComputeBaselinesAsync</c> swallows
-    /// it and logs "Failed to compute baselines for {metric}" — the exact line #1757 was reported on — and
-    /// every family silently returns an empty baseline. Darling supports plain-PostgreSQL stores (the worker
-    /// degrades to that mode whenever the TimescaleDB block fails), so this is a real deployment, not a
-    /// theoretical one.</para>
-    ///
-    /// <para><c>time_bucket</c> is the one TimescaleDB-only construct in the body, and for a 1-hour bucket
-    /// <c>date_trunc('hour', ...)</c> is the same value, so the view presents an identical column set. Nothing
-    /// reads <c>bucket</c> off these relations outside the TimescaleDB-only backfill and retention paths, but
-    /// it is kept so the two shapes stay column-for-column identical.</para>
+    /// The plain-PostgreSQL fallback for a baseline aggregate: the same select, as an ordinary view. Without it a store without
+    /// TimescaleDB has no baseline relations, <c>ComputeBaselinesAsync</c> logs "Failed to compute baselines for {metric}" (#1757) and
+    /// every family returns an empty baseline. The worker falls back to plain mode whenever the TimescaleDB block fails.
+    /// <para><c>time_bucket</c> is the one TimescaleDB-only construct, and for a 1-hour bucket <c>date_trunc('hour', ...)</c> is the
+    /// same value, so both shapes keep identical columns.</para>
     /// </summary>
     public static string CreateBaselineFallbackViewSql(string view, string createSql)
     {
@@ -1345,20 +1233,13 @@ SELECT
     }
 
     /// <summary>
-    /// Guarantees every baseline relation EXISTS, filling any gap with an ordinary view over the same select.
-    /// Returns how many gaps it filled.
-    ///
-    /// <para>PER VIEW AND DELIBERATELY UNGATED, because "no TimescaleDB" is not the only way a relation goes
-    /// missing. <see cref="EnsureContinuousAggregatesAsync"/> is failure-isolated per aggregate, so a store
-    /// with the extension can end up with eight aggregates and one gap — and the provider reads these
-    /// relations by name, so that one gap is one family silently returning nothing. Gating this on
-    /// "TimescaleDB unavailable" would cover the plain-PostgreSQL store and leave the partially-built one
-    /// broken, which is the harder case to notice.</para>
-    ///
-    /// <para>The existence probe is what makes it safe to run everywhere: a continuous aggregate is itself a
-    /// <c>relkind='v'</c> view, so an unconditional <c>CREATE OR REPLACE VIEW</c> by these names would destroy
-    /// a materialization. Anything already present — aggregate or view — is left strictly alone. MUST run
-    /// AFTER <see cref="EnsureContinuousAggregatesAsync"/> so a real aggregate always wins the name.</para>
+    /// Guarantees every baseline relation exists, filling any gap with an ordinary view over the same select. Returns how many gaps it
+    /// filled.
+    /// <para>Per view and ungated: a store with the extension can still end up with one gap, because
+    /// <see cref="EnsureContinuousAggregatesAsync"/> is failure-isolated per aggregate, and the provider reads these relations by name.</para>
+    /// <para>The existence probe makes it safe everywhere: a continuous aggregate is itself a <c>relkind='v'</c> view, so an
+    /// unconditional <c>CREATE OR REPLACE VIEW</c> would destroy a materialization. Must run after
+    /// <see cref="EnsureContinuousAggregatesAsync"/> so a real aggregate wins the name.</para>
     /// </summary>
     public static async Task<int> EnsureBaselineFallbackViewsAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -1422,10 +1303,9 @@ SELECT
     }
 
     /// <summary>
-    /// #6690: is <c>collect.blocked_process_baseline</c> a PLAIN view (not a continuous aggregate) whose select does
-    /// not carry the self-wait filter? <see cref="ResolveMaterializationAsync"/> is null for a plain view and for a
-    /// store without the extension, which is what separates it from an aggregate (also a <c>relkind='v'</c> view);
-    /// the filter is recognised by its <c>blocking_spid</c> column, which the pre-#6690 select never named.
+    /// #6690: is <c>collect.blocked_process_baseline</c> a plain view whose select lacks the self-wait filter? A null
+    /// <see cref="ResolveMaterializationAsync"/> separates a plain view from an aggregate (also <c>relkind='v'</c>), and the filter is
+    /// recognised by its <c>blocking_spid</c> column.
     /// </summary>
     private static async Task<bool> IsStalePlainBlockedBaselineViewAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
@@ -1441,12 +1321,10 @@ SELECT
     }
 
     /// <summary>
-    /// #6705 (the #3590 trap): the prefix of the view comment that records where the Blocking baseline's EVENT supply begins.
-    /// <see cref="PgBaselineProvider"/>'s event arm counts a <c>collection_log</c> run with no event as a measured zero, and that
-    /// log is kept twice the base, so a day the rebuilt <c>blocked_process_baseline</c> cannot back would read as a quiet day, not a
-    /// missing one. The comment is the floor: the instant the rebuild's raw supply begins (see
-    /// <see cref="RecordBlockedBaselineSupplyFloorAsync"/>). No migration: the service owns the view, and a rebuild
-    /// (<c>DROP ... CASCADE</c>) clears the comment with the view.
+    /// #6705 (the #3590 trap): the prefix of the view comment that records where the Blocking baseline's event supply begins.
+    /// <see cref="PgBaselineProvider"/> counts a <c>collection_log</c> run with no event as a measured zero, so a day the rebuilt view
+    /// cannot back would read as quiet, not missing. The comment holds the instant the rebuild's raw supply begins
+    /// (<see cref="RecordBlockedBaselineSupplyFloorAsync"/>), and a rebuild clears it with the view.
     /// </summary>
     public const string BlockedBaselineSupplyFloorPrefix = "supply_floor_utc=";
 
@@ -1474,10 +1352,9 @@ SELECT
     }
 
     /// <summary>
-    /// The instant before which the rebuilt <c>blocked_process_baseline</c> cannot back a day, or null (no floor recorded: the
-    /// aggregate was never rebuilt by this build, or the comment is not a floor). The provider raises the Blocking
-    /// baseline's window start to it, so the days the aggregate does not hold are left out of the covered days rather than
-    /// counted as quiet. Never the aggregate's own oldest bucket: a server that rarely blocks has real zero days.
+    /// The instant before which the rebuilt <c>blocked_process_baseline</c> cannot back a day, or null (no floor recorded). The
+    /// provider raises the Blocking baseline's window start to it so those days are not counted as quiet. Never the aggregate's own
+    /// oldest bucket: a server that rarely blocks has real zero days.
     /// </summary>
     public static async Task<DateTime?> ReadBlockedBaselineSupplyFloorAsync(NpgsqlConnection connection, CancellationToken cancellationToken = default)
     {
@@ -1490,13 +1367,10 @@ SELECT
     }
 
     /// <summary>
-    /// Records the floor on the pass that runs the backfill of a rebuilt <c>blocked_process_baseline</c>: <paramref name="utcNow"/>
-    /// minus the <c>blocked_process_report</c> retention the daily purge applies right now
-    /// (<see cref="DarlingRetentionHorizons.FleetRetentionDaysSql"/>, the fleet override or the default). Raw drops its chunks at
-    /// that horizon and the backfill clamps to what raw holds, so the rebuilt aggregate begins there; the aggregate's own 35 days
-    /// never remove a materialized hour that raw has since dropped (the purge is <c>drop_chunks</c>, which records no invalidation,
-    /// and the refresh policy reaches back one day). Written once: a floor already recorded for this view is left alone, so a
-    /// store whose aggregate stays empty (a server with only self-waits) does not move its floor forward on every start.
+    /// Records the floor on the pass that backfills a rebuilt <c>blocked_process_baseline</c>: <paramref name="utcNow"/> minus the
+    /// current <c>blocked_process_report</c> retention (<see cref="DarlingRetentionHorizons.FleetRetentionDaysSql"/>). Raw drops chunks
+    /// at that horizon, and <c>drop_chunks</c> records no invalidation, so the aggregate begins there. Written once, so a store whose
+    /// aggregate stays empty does not move its floor forward on every start.
     /// </summary>
     private static async Task RecordBlockedBaselineSupplyFloorAsync(NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken)
     {
@@ -1527,9 +1401,8 @@ SELECT
         "The continuous aggregate sweep's connection broke and could not be reopened, so the views after it are skipped until the next start retries them (#11885): {Message}";
 
     /// <summary>
-    /// #6705: <see cref="RecordBlockedBaselineSupplyFloorAsync"/>, failure-isolated. A failed comment write must not skip the
-    /// backfill that follows it (it would fail again on every start and the baseline would never be backfilled); it logs and the
-    /// pass goes on, and the next start tries the write again.
+    /// #6705: <see cref="RecordBlockedBaselineSupplyFloorAsync"/>, failure-isolated: a failed comment write must not skip the backfill
+    /// after it. It logs and the next start retries.
     /// </summary>
     private static async Task TryRecordBlockedBaselineSupplyFloorAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -1553,23 +1426,16 @@ SELECT
         => $"SELECT to_regclass('collect.{view}') IS NOT NULL";
 
     /// <summary>
-    /// The backfill's coverage gate: how far back the source reaches, how far back the aggregate covers, and how far
-    /// back we NEED it to cover. The caller backfills when the source has rows and coverage is empty or starts later
-    /// than <c>need_from</c>.
-    /// <para><c>GREATEST</c> clamps the NEED to the tier's own retention. Clamping the coverage side with <c>LEAST</c>
-    /// inverts the gate: on a store whose raw retention is shorter than the window it is always true, so the gate skips
-    /// exactly the tiered stores it exists for. BaselineSupplyTests pins this direction.</para>
-    /// <para>The predicate shape matches <c>MeasureRetentionCoverageAsync</c> so what we backfill and what unblocks
-    /// arming cannot drift apart.</para>
-    /// <para>The horizon is bound as <c>$1</c>, not computed in SQL: <c>now()::timestamp</c> renders in the session
-    /// TimeZone while <c>min(collection_time)</c> is naive UTC, and PostgreSQL compares the two without a word (#1757).
-    /// The caller passes <see cref="BaselineRetentionSpan"/> off the service clock.</para>
-    /// <para>Coverage is read off the materialization, not the view (#3653). A continuous aggregate created
-    /// <c>WITH NO DATA</c> has its watermark at the minimum timestamp, so through the view <c>min(bucket)</c> is raw's
-    /// oldest bucket, the gate skips the backfill, and after one refresh everything older than the trailing window is
-    /// served by neither branch. The <paramref name="materialization"/> overload reads the floor from the
-    /// materialization hypertable (NULL on a fresh aggregate), so the gate fires on the first start. The
-    /// two-argument form is for the plain-view shape, where the view is the coverage.</para>
+    /// The backfill's coverage gate: how far back the source reaches, how far back the aggregate covers, and how far back it is needed.
+    /// The caller backfills when the source has rows and coverage is empty or starts later than <c>need_from</c>.
+    /// <para><c>GREATEST</c> clamps the need to the tier's retention. Clamping coverage with <c>LEAST</c> inverts the gate: it is
+    /// always true where raw retention is shorter than the window. BaselineSupplyTests pins this.</para>
+    /// <para>The predicate shape matches <c>MeasureRetentionCoverageAsync</c>.</para>
+    /// <para>The horizon is bound as <c>$1</c> (<see cref="BaselineRetentionSpan"/> off the service clock): <c>now()::timestamp</c>
+    /// renders in the session TimeZone while <c>min(collection_time)</c> is naive UTC, and PostgreSQL compares them silently (#1757).</para>
+    /// <para>Coverage is read off the materialization, not the view (#3653): an aggregate created <c>WITH NO DATA</c> has its watermark
+    /// at the minimum timestamp, so through the view <c>min(bucket)</c> is raw's oldest bucket and the gate would skip the backfill.
+    /// The two-argument form is for the plain-view shape.</para>
     /// </summary>
     public static string BaselineBackfillProbeSql(string view, string source)
         => BaselineBackfillProbeSql(view, source, materialization: null);
@@ -1658,9 +1524,8 @@ END
 $do$";
 
     /// <summary>
-    /// Drops one RETIRED baseline relation (#2007): <c>DROP MATERIALIZED VIEW ... CASCADE</c> for a continuous
-    /// aggregate (its policies go with it), <c>DROP VIEW</c> for the plain fallback, a no-op when neither exists. Uses
-    /// the same relkind + continuous_aggregates test as <see cref="DropBaselineFallbackViewSql"/>.
+    /// Drops one retired baseline relation (#2007): <c>DROP MATERIALIZED VIEW ... CASCADE</c> for a continuous aggregate,
+    /// <c>DROP VIEW</c> for the plain fallback, a no-op when neither exists. Same test as <see cref="DropBaselineFallbackViewSql"/>.
     /// </summary>
     public static string DropRetiredBaselineRelationSql(string view)
         => $@"DO $do$
@@ -1690,35 +1555,31 @@ END
 $do$";
 
     /// <summary>
-    /// Removes the <see cref="RetiredBaselineRelations"/> (#2007) from this store. Runs from the worker's UNGATED
-    /// fallback block on its own connection, failure-isolated per relation: a failed drop is retried on the next start.
-    /// Returns how many relations were dropped.
-    /// <para>The same pass also walks <see cref="SupersededBaselineRelations"/> (#3653), dropping each legacy relation
-    /// once its successor covers the baseline tier or the legacy holds no rows (#4289), see
-    /// <see cref="SupersededBaselineRelationDropsAt"/>. This overload takes the host clock, and the tests pass one.</para>
+    /// Removes the <see cref="RetiredBaselineRelations"/> (#2007) from this store. Runs from the worker's ungated fallback block on its
+    /// own connection, failure-isolated per relation (retried next start). Returns how many relations were dropped.
+    /// <para>The same pass walks <see cref="SupersededBaselineRelations"/> (#3653), see
+    /// <see cref="SupersededBaselineRelationDropsAt"/>. This overload takes the host clock.</para>
     /// </summary>
     public static Task<int> DropRetiredBaselineAggregatesAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
         => DropRetiredBaselineAggregatesAsync(connection, logger, DateTime.UtcNow, cancellationToken);
 
     /// <summary>
-    /// <see cref="DropRetiredBaselineAggregatesAsync(NpgsqlConnection, ILogger?, CancellationToken)"/> with the clock
-    /// the superseded pass judges coverage against. <paramref name="utcNow"/> is the service's UTC clock, bound as a
-    /// parameter and never written as <c>now()</c> in store SQL (see <see cref="BaselineBackfillProbeSql"/>).
+    /// <see cref="DropRetiredBaselineAggregatesAsync(NpgsqlConnection, ILogger?, CancellationToken)"/> with the clock the superseded
+    /// pass judges coverage against, bound as a parameter, never <c>now()</c> in store SQL (see <see cref="BaselineBackfillProbeSql"/>).
     /// </summary>
     public static Task<int> DropRetiredBaselineAggregatesAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken = default)
         => DropRetiredBaselineAggregatesAsync(connection, logger, utcNow, AggregateJobQuiesceOptions.Default, cancellationToken);
 
     /// <summary>
-    /// The same sweep with the wait for a running job worker (#5551) set by the caller, so live tests reach the cap in a
-    /// second. Before each aggregate drop the sweep stops the aggregate's jobs and waits for a running worker
-    /// (<see cref="QuiesceContinuousAggregateJobsAsync"/>). A worker that outlasts the cap skips the aggregate this pass.
+    /// The same sweep with the wait for a running job worker (#5551) set by the caller. Before each aggregate drop it stops the
+    /// aggregate's jobs and waits for a running worker (<see cref="QuiesceContinuousAggregateJobsAsync"/>). A worker that outlasts the
+    /// cap skips the aggregate this pass.
     /// </summary>
     /// <summary>
-    /// The relation a superseded legacy is judged against: its named successor while that stands on the store,
-    /// otherwise the chain followed forward to the newest registered successor (a successor that is itself superseded is
-    /// never made by the ensure sweep). A successor that stands is judged as named.
+    /// The relation a superseded legacy is judged against: its named successor while that stands on the store, else the chain followed
+    /// forward to the newest registered successor.
     /// </summary>
     internal static async Task<string> SuccessorToJudgeAgainstAsync(NpgsqlConnection connection, string successor, CancellationToken cancellationToken)
     {
@@ -1885,33 +1746,28 @@ $do$";
     }
 
     /// <summary>
-    /// #5551: how long a drop of a continuous aggregate waits for the aggregate's job workers to exit, and how often it
-    /// looks. See <see cref="Default"/>.
+    /// #5551: how long a drop of a continuous aggregate waits for the aggregate's job workers to exit, and how often it looks. See
+    /// <see cref="Default"/>.
     /// </summary>
-    /// <param name="Cap">The longest the drop waits for a running worker. At the cap, if the final look still lists
-    /// a worker, the aggregate's jobs are scheduled again and the drop is skipped for the next pass. A zero cap is one
-    /// look.</param>
+    /// <param name="Cap">The longest the drop waits for a running worker. At the cap with a worker still listed, the jobs are
+    /// scheduled again and the drop is skipped this pass. A zero cap is one look.</param>
     /// <param name="PollInterval">The gap between two looks at <c>pg_stat_activity</c>.</param>
     public sealed record AggregateJobQuiesceOptions(TimeSpan Cap, TimeSpan PollInterval)
     {
         /// <summary>
-        /// The production values: a 30 second cap, polled every 250 ms.
-        /// <para>Both sweeps run on the start path before the collectors start, and on the hourly store-maintenance pass
-        /// whose budget is 5 minutes for every step (<c>DarlingWorker</c>'s <c>s_storeObjectConvergenceBudget</c>). Only a
-        /// refresh already running when the jobs are stopped is waited for. TimescaleDB's scheduler ends that worker at
-        /// its next wake (measured on 2.30.1: a 5.005 s timer, then a cancel and a terminate 3 s later, 8 s at most).
-        /// Worst case is all eight relations of both sweeps stuck, 8 x 30 s = 4 minutes, which fits the hourly 5. A
-        /// refresh that takes longer is skipped, not dropped under a worker, and retried on the next pass.</para>
-        /// <para>250 ms is the gap between the two empty looks that end the wait: a worker the scheduler started just
-        /// before the stop can still be starting up and not yet listed.</para>
+        /// The production values.
+        /// <para>Both sweeps run on the start path and on the hourly maintenance pass, whose budget is 5 minutes per step
+        /// (<c>DarlingWorker</c>'s <c>s_storeObjectConvergenceBudget</c>). The scheduler ends a stopped job's worker within about 8 s
+        /// (measured on 2.30.1), so all eight relations stuck still fits the budget. A slower refresh is skipped, not dropped under a
+        /// worker.</para>
+        /// <para>The poll gap separates the two empty looks that end the wait: a worker started just before the stop may not be listed yet.</para>
         /// </summary>
         public static readonly AggregateJobQuiesceOptions Default = new(TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(250));
     }
 
     /// <summary>
-    /// #5551: what <see cref="QuiesceContinuousAggregateJobsAsync"/> did to one aggregate's jobs. <see cref="Unscheduled"/>
-    /// is the ids it stopped (a job already stopped is never in it, so is never started again), and
-    /// <see cref="Skip"/> says the drop must not run this pass because a worker was still running at the cap.
+    /// #5551: what <see cref="QuiesceContinuousAggregateJobsAsync"/> did to one aggregate's jobs. <see cref="Unscheduled"/> holds only
+    /// ids it stopped (a job already stopped is never started again), and <see cref="Skip"/> means a worker was still running at the cap.
     /// </summary>
     internal readonly record struct AggregateJobHold(IReadOnlyList<int> Unscheduled, bool Skip)
     {
@@ -1926,12 +1782,11 @@ $do$";
         "SELECT to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL AND to_regclass('timescaledb_information.jobs') IS NOT NULL";
 
     /// <summary>
-    /// #5551: every job of one continuous aggregate in <c>collect</c>, AND of every aggregate built on it (a
-    /// hierarchical daily tier), because <c>DROP MATERIALIZED VIEW ... CASCADE</c> drops those too. <c>$1</c> the view
-    /// name. The join matches either identity a job can report, as <see cref="ContinuousAggregateRefreshStateSql"/> does
-    /// (the user view or the materialization hypertable, which are disjoint). A dependent aggregate reports the PARENT's
-    /// materialization hypertable as its source, which is how the recursive part finds it. Returns the job id and
-    /// whether it is scheduled NOW, no row for a plain view or an absent relation.
+    /// #5551: every job of one continuous aggregate in <c>collect</c> and of every aggregate built on it (a hierarchical daily tier),
+    /// because <c>DROP MATERIALIZED VIEW ... CASCADE</c> drops those too. <c>$1</c> the view name. The join matches either identity a
+    /// job can report (user view or materialization hypertable, as <see cref="ContinuousAggregateRefreshStateSql"/> does), and a
+    /// dependent reports the parent's materialization hypertable as its source, which is how the recursive part finds it. Returns the
+    /// job id and whether it is scheduled now, no row for a plain view or absent relation.
     /// </summary>
     public const string ContinuousAggregateJobsSql = @"
 WITH RECURSIVE aggregates AS (
@@ -1958,10 +1813,9 @@ JOIN aggregates AS a
 ORDER BY j.job_id";
 
     /// <summary>
-    /// #5551: stops jobs, by id. <c>$1</c> an <c>integer[]</c> (<c>alter_job</c> takes <c>INTEGER</c>, the #1586 trap),
-    /// read through <c>timescaledb_information.jobs</c> so an id that vanished is skipped instead of raising. One
-    /// statement, so the jobs stop together or not at all. Only <c>scheduled</c> is named, so every other argument is
-    /// unchanged.
+    /// #5551: stops jobs by id. <c>$1</c> an <c>integer[]</c> (<c>alter_job</c> takes <c>INTEGER</c>, the #1586 trap), read through
+    /// <c>timescaledb_information.jobs</c> so a vanished id is skipped instead of raising. One statement, so the jobs stop together
+    /// or not at all.
     /// </summary>
     public const string UnscheduleJobsSql =
         "SELECT alter_job(j.job_id, scheduled => false) FROM timescaledb_information.jobs AS j WHERE j.job_id = ANY($1::integer[])";
@@ -1971,9 +1825,9 @@ ORDER BY j.job_id";
         "SELECT alter_job(j.job_id, scheduled => true) FROM timescaledb_information.jobs AS j WHERE j.job_id = ANY($1::integer[])";
 
     /// <summary>
-    /// #5551: how many backends of THIS database are running one of the given jobs. A job worker's <c>backend_type</c>
-    /// is the job's type and id, e.g. <c>Refresh Continuous Aggregate Policy [1232]</c>, so the id is matched as the
-    /// trailing <c>" [id]"</c>. Job ids are per database, hence <c>current_database()</c>. <c>$1</c> an <c>integer[]</c>.
+    /// #5551: how many backends of this database are running one of the given jobs. A worker's <c>backend_type</c> ends in the job id,
+    /// e.g. <c>Refresh Continuous Aggregate Policy [1232]</c>, so the id is matched as the trailing <c>" [id]"</c>. Job ids are per
+    /// database. <c>$1</c> an <c>integer[]</c>.
     /// </summary>
     public const string AggregateJobWorkerCountSql = @"
 SELECT count(*)
@@ -1982,23 +1836,19 @@ WHERE a.datname = current_database()
 AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIKE '% [' || id::text || ']')";
 
     /// <summary>
-    /// #5551: makes the drop of one continuous aggregate safe from its own jobs. A refresh, compression or retention
-    /// worker running when <c>DROP MATERIALIZED VIEW ... CASCADE</c> lands fails the drop with
-    /// <c>XX000: tuple concurrently deleted</c> (#5416) and is the inferred cause of a backend crash in CI (#5549).
-    /// Order: find the aggregate's jobs (<see cref="ContinuousAggregateJobsSql"/>), stop the scheduled ones
-    /// (<see cref="UnscheduleJobsSql"/>) and remember which, then wait until two looks in a row
-    /// (<see cref="AggregateJobWorkerCountSql"/>) show no worker of ANY of its jobs, for at most
-    /// <see cref="AggregateJobQuiesceOptions.Cap"/>. At the cap with a worker still listed, the stopped jobs are
-    /// scheduled again, a warning is logged, and <see cref="AggregateJobHold.Skip"/> is returned.
-    /// <para>Stopping a job makes TimescaleDB's scheduler end that job's running worker at its next wake (measured on
-    /// 2.30.1: within about 5 s, cancel then terminate 3 s later). The refresh rolls back, harmless to the data, but the
-    /// server log records "job N threw an error" and the job's statistics count one failed run (the #3816 alert can
-    /// report it once). After a successful drop the job and its statistics are gone with the aggregate.</para>
-    /// A plain-PostgreSQL store, a plain view and an absent relation have no jobs and return
-    /// <see cref="AggregateJobHold.None"/>. If the stop or anything after it throws, the stopped jobs are scheduled again
-    /// on a grace of their own before it propagates, and if that fails the log names the jobs and the view. The CALLER
-    /// owns the jobs once it gets a hold back and resumes them when the drop fails
-    /// (<see cref="ResumeContinuousAggregateJobsAsync"/>).
+    /// #5551: makes the drop of one continuous aggregate safe from its own jobs. A refresh, compression or retention worker running
+    /// when <c>DROP MATERIALIZED VIEW ... CASCADE</c> lands fails the drop with <c>XX000: tuple concurrently deleted</c> (#5416) and is
+    /// the inferred cause of a CI backend crash (#5549).
+    /// Order: find the jobs (<see cref="ContinuousAggregateJobsSql"/>), stop the scheduled ones (<see cref="UnscheduleJobsSql"/>), then
+    /// wait until two looks in a row (<see cref="AggregateJobWorkerCountSql"/>) show no worker of any of them, for at most
+    /// <see cref="AggregateJobQuiesceOptions.Cap"/>. At the cap with a worker listed, the stopped jobs are scheduled again, a warning is
+    /// logged and <see cref="AggregateJobHold.Skip"/> is returned.
+    /// <para>Stopping a job makes TimescaleDB's scheduler end its running worker at its next wake. The refresh rolls back, harmless to
+    /// the data, but the server log records "job N threw an error" and the job statistics count one failed run (the #3816 alert can
+    /// report it once).</para>
+    /// A plain-PostgreSQL store, a plain view and an absent relation return <see cref="AggregateJobHold.None"/>. If the stop or anything
+    /// after it throws, the stopped jobs are scheduled again on a grace of their own before it propagates. The caller owns the jobs once
+    /// it gets a hold back and resumes them when the drop fails (<see cref="ResumeContinuousAggregateJobsAsync"/>).
     /// </summary>
     internal static async Task<AggregateJobHold> QuiesceContinuousAggregateJobsAsync(
         NpgsqlConnection connection,
@@ -2107,11 +1957,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         => $"Job(s) {string.Join(", ", jobIds)} of continuous aggregate {view} are still stopped; schedule each again with SELECT alter_job(<job id>, scheduled => true). A later pass reads a stopped job as one stopped by hand and leaves it alone.";
 
     /// <summary>
-    /// #5551: schedules again the jobs a drop attempt stopped. BEST EFFORT and logged, never throws: a failed drop is
-    /// already handled by the caller's catch, and a second failure must not hide the first. Runs on a grace token of its
-    /// own (<see cref="s_resumeGrace"/>) so a cancelled caller cannot swallow it, and reopens the connection first if the
-    /// failed statement broke it (<see cref="ReopenBrokenConnectionAsync"/>, #5416). A job the caller did not stop is never
-    /// passed in, so one stopped by hand stays stopped. When it fails the log names the jobs and the view.
+    /// #5551: schedules again the jobs a drop attempt stopped. Best effort and logged, never throws: a second failure must not hide
+    /// the first. Runs on a grace token of its own (<see cref="s_resumeGrace"/>) so a cancelled caller cannot swallow it, and reopens
+    /// the connection first if the failed statement broke it (<see cref="ReopenBrokenConnectionAsync"/>, #5416). Only jobs the caller
+    /// stopped are passed in, so one stopped by hand stays stopped.
     /// </summary>
     internal static async Task ResumeContinuousAggregateJobsAsync(
         NpgsqlConnection connection,
@@ -2151,13 +2000,11 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
-    /// #5551: what each sweep's per-relation catch does after a failed drop while it holds stopped jobs: reopen the
-    /// connection if the failure broke it, then schedule the jobs again. Returns false when the connection could not be
-    /// reopened (the sweep ends), and that log line names the stopped jobs and the view. With nothing stopped it is
-    /// <see cref="ReopenBrokenConnectionAsync"/>. The reopen runs on the resume grace, so an
-    /// <see cref="OperationCanceledException"/> out of it is the GRACE running out and never the caller's cancellation: it
-    /// is logged with the job ids and the view and the sweep ends. It reaches the caller only when the caller's token was
-    /// cancelled too. Nothing else is thrown. <paramref name="resumeGrace"/> is the seam for a test.
+    /// #5551: what each sweep's per-relation catch does after a failed drop while it holds stopped jobs: reopen the connection if the
+    /// failure broke it, then schedule the jobs again. Returns false when the connection could not be reopened (the sweep ends). The
+    /// reopen runs on the resume grace, so an <see cref="OperationCanceledException"/> out of it is the grace running out, never the
+    /// caller's cancellation: it is logged with the job ids and the view and the sweep ends. <paramref name="resumeGrace"/> is the
+    /// seam for a test.
     /// </summary>
     internal static async Task<bool> ReopenAndResumeAfterFailedDropAsync(
         NpgsqlConnection connection,
@@ -2199,17 +2046,14 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
-    /// #5416: after a failed attempt, hands the sweep (and every convergence step that shares its connection) an OPEN
-    /// connection again. A refresh job running at the sweep's <c>DROP MATERIALIZED VIEW ... CASCADE</c> fails the drop
-    /// with <c>XX000: tuple concurrently deleted</c>, an ERROR, and Npgsql 10 closes the connection on an ERROR in
-    /// SQLSTATE classes XX, 58 and 53 (<c>State</c> Closed, <c>FullState</c> Broken, measured on Npgsql 10.0.3). The
-    /// per-relation catch swallows the error, so without a reopen the next relation's probe throws "Connection is not
-    /// open" and every later step on that connection fails until the next hourly pass. Reopens the same
-    /// <see cref="NpgsqlConnection"/> object, as the worker's #3971 capture does. A connection still Open (a deadlock
-    /// victim, a plain timeout) is left alone. Returns false when the reopen failed, which ends the sweep.
-    /// <para>#5444: shared, so <c>DarlingWorker.RunStoreObjectConvergenceStepAsync</c> reopens the pass's connection
-    /// the same way after ANY step breaks it. The caller words the reopen-failed warning
-    /// (<paramref name="reopenFailedTemplate"/>, one <c>{Message}</c> placeholder).</para>
+    /// #5416: after a failed attempt, hands the sweep (and every convergence step sharing its connection) an open connection again. A
+    /// refresh job running at the sweep's <c>DROP MATERIALIZED VIEW ... CASCADE</c> fails the drop with <c>XX000: tuple concurrently
+    /// deleted</c>, and Npgsql 10 closes the connection on an ERROR in SQLSTATE classes XX, 58 and 53 (measured on 10.0.3). The
+    /// per-relation catch swallows the error, so without a reopen every later step fails with "Connection is not open" until the next
+    /// hourly pass. Reopens the same <see cref="NpgsqlConnection"/> object (the #3971 capture). A connection still Open is left alone.
+    /// Returns false when the reopen failed, which ends the sweep.
+    /// <para>#5444: shared, so <c>DarlingWorker.RunStoreObjectConvergenceStepAsync</c> reopens the connection after any step breaks it.
+    /// The caller words the reopen-failed warning (<paramref name="reopenFailedTemplate"/>, one <c>{Message}</c> placeholder).</para>
     /// </summary>
     public static async Task<bool> ReopenBrokenConnectionAsync(
         NpgsqlConnection connection,
@@ -2287,16 +2131,13 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         DateTime Horizon);
 
     /// <summary>
-    /// The retirement condition (#3653, #4289), a pure predicate so tests walk it across time. A legacy CONTINUOUS
-    /// AGGREGATE with no rows of its own (<paramref name="legacyHoldsRows"/> false) drops on sight, since it has no
-    /// history to protect. One WITH rows drops once its successor's oldest bucket is at or before the tier horizon
-    /// (<paramref name="utcNow"/> minus <see cref="BaselineRetentionSpan"/>). An empty successor (<c>null</c> oldest)
-    /// never releases it. A legacy PLAIN VIEW drops as soon as a successor exists, ignoring both other arguments.
-    /// <para>The TIER horizon, not the provider's 30-day window, because "covers the tier" is the claim that dropping
-    /// the legacy loses nothing it held.</para>
-    /// <para>The successor's retention policy drops whole chunks whose END is older than the horizon, so the oldest
-    /// surviving chunk straddles it and <c>min(bucket)</c> sits at or before the horizon once the successor has held a
-    /// full tier. The condition stays true once reached. <c>&lt;=</c> so a bucket exactly on the horizon counts.</para>
+    /// The retirement condition (#3653, #4289), a pure predicate so tests walk it across time. A legacy continuous aggregate with no
+    /// rows (<paramref name="legacyHoldsRows"/> false) drops on sight. One with rows drops once its successor's oldest bucket is at or
+    /// before the tier horizon (<paramref name="utcNow"/> minus <see cref="BaselineRetentionSpan"/>). An empty successor (<c>null</c>
+    /// oldest) never releases it. A legacy plain view drops as soon as a successor exists, ignoring both other arguments.
+    /// <para>The tier horizon, not the provider's 30-day window: "covers the tier" is the claim that dropping loses nothing. The
+    /// successor's retention drops chunks whose end is older than the horizon, so <c>min(bucket)</c> sits at or before it once a full
+    /// tier is held, and stays so. <c>&lt;=</c> so a bucket exactly on the horizon counts.</para>
     /// </summary>
     public static bool SupersededBaselineRelationDropsAt(bool legacyIsContinuousAggregate, bool legacyHoldsRows, DateTime? successorOldest, DateTime utcNow)
     {
@@ -2314,13 +2155,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
-    /// Reads the four facts <see cref="SupersededBaselineRelationDropsAt"/> needs off the store and returns the verdict.
-    /// The two reads that touch data are the legacy's <c>EXISTS</c> probe (<see cref="BaselineRelationHasRowsSql"/>,
-    /// #4289) and the successor's <c>min(bucket)</c>, which runs ONLY when the first found rows, so an empty legacy
-    /// aggregate never pays for the coverage read.
-    /// <para>The continuous-aggregate question takes two statements: <c>timescaledb_information</c> does not exist on a
-    /// store that never created the extension, and a reference to it fails at PARSE time whatever short-circuits in
-    /// the same statement. So the extension is probed first (<c>pg_extension</c>, as <see cref="DetectAsync"/> does).</para>
+    /// Reads the four facts <see cref="SupersededBaselineRelationDropsAt"/> needs and returns the verdict. The successor's
+    /// <c>min(bucket)</c> is read only when the legacy's <c>EXISTS</c> probe (<see cref="BaselineRelationHasRowsSql"/>, #4289) found rows.
+    /// <para>The continuous-aggregate question takes two statements: <c>timescaledb_information</c> does not exist without the
+    /// extension and a reference fails at parse time, so <c>pg_extension</c> is probed first (as <see cref="DetectAsync"/> does).</para>
     /// </summary>
     public static async Task<SupersededBaselineVerdict> JudgeSupersededBaselineRelationAsync(
         NpgsqlConnection connection, string legacy, string successor, DateTime utcNow, CancellationToken cancellationToken = default)
@@ -2386,14 +2224,12 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     public static string BaselineRelationIsContinuousAggregateSql(string view)
         => $"SELECT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = '{view}')";
 
-    /// <summary>How far back a baseline relation reaches: its oldest hourly bucket, or NULL when it holds nothing. On a
-    /// continuous aggregate with real-time aggregation this is the materialized floor when the materialization is
-    /// non-empty, which is the coverage question the superseded pass asks.
-    /// <para>#11494: with <paramref name="batchMetadata"/> (<see cref="BatchMetadataCatalogSql"/>) the value is read
-    /// through <see cref="OldestRowSql"/>'s walk, which takes the oldest materialized bucket one chunk at a time without
-    /// aggregating the raw tail or decompressing a chunk whose compression order does not lead with <c>bucket</c>. An
-    /// empty materialization falls back to the plain <c>min</c> through the view. Without
-    /// <paramref name="batchMetadata"/> it is that plain <c>min</c>.</para></summary>
+    /// <summary>How far back a baseline relation reaches: its oldest hourly bucket, or NULL when it holds nothing. On a real-time
+    /// aggregate it is the materialized floor when the materialization is non-empty.
+    /// <para>#11494: with <paramref name="batchMetadata"/> (<see cref="BatchMetadataCatalogSql"/>) the value comes from
+    /// <see cref="OldestRowSql"/>'s walk, which avoids aggregating the raw tail or decompressing a chunk whose compression order does
+    /// not lead with <c>bucket</c>. An empty materialization falls back to the plain <c>min</c> through the view, as does
+    /// <paramref name="batchMetadata"/> false.</para></summary>
     public static string BaselineCoverageOldestSql(string view, bool batchMetadata)
         => batchMetadata
             ? $"SELECT {OldestRowSql(view, "bucket", string.Empty, batchMetadata: true)}"
@@ -2424,11 +2260,9 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         return await probe.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
     }
 
-    /// <summary>Does this baseline relation hold any rows through its own view (#4289)? Read through the VIEW, not the
-    /// materialization hypertable, so a legacy aggregate with <c>timescaledb.materialized_only = false</c> shows the
-    /// real-time rows a reader would see. <see cref="JudgeSupersededBaselineRelationAsync"/> asks this ONLY of a legacy
-    /// known to be a CONTINUOUS AGGREGATE: an empty one holds no history, so the drop does not wait on the successor's
-    /// coverage.</summary>
+    /// <summary>Does this baseline relation hold any rows through its own view (#4289)? Through the view, not the materialization, so a
+    /// <c>materialized_only = false</c> legacy shows the real-time rows a reader sees. Asked only of a legacy known to be a continuous
+    /// aggregate: an empty one holds no history, so the drop does not wait on the successor's coverage.</summary>
     public static string BaselineRelationHasRowsSql(string view)
         => $"SELECT EXISTS (SELECT 1 FROM collect.{view})";
 
@@ -2456,17 +2290,13 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     };
 
     /// <summary>
-    /// The non-baseline HOURLY continuous aggregates, in CREATION order, paired with their CREATE SQL.
-    /// <para>Order is load-bearing twice. <see cref="EnsureContinuousAggregatesAsync"/> builds them in this sequence
-    /// because <see cref="CreateQueryStoreStatsCorrectedHourlySql"/> is hierarchical from
-    /// <see cref="CreateQueryStoreStatsIntervalHourlySql"/> and a hierarchical aggregate cannot precede its source. And
-    /// <see cref="HourlyRefreshPhaseOrder"/> derives each view's phase slot from its position, so a reorder moves phases,
-    /// which is why the collision guard checks the RESULT.</para>
-    /// <para>The ensure sweep (#3012), the phase order and the collision guard all read this one list. The legacy trio
-    /// of <see cref="SupersededHourlyRollups"/> is frozen (<see cref="FrozenRollupAggregates"/>, #3653 LC) and off the
-    /// list, so the three interval-honest successors take the slots it held. The raw source of each successor is a
-    /// hypertable, so none has an ordering requirement against the corrected Query Store pair. TimescaleSupportTests pins
-    /// the derived grid.</para>
+    /// The non-baseline hourly continuous aggregates in creation order, with their CREATE SQL.
+    /// <para>Order is load-bearing: <see cref="CreateQueryStoreStatsCorrectedHourlySql"/> is hierarchical from
+    /// <see cref="CreateQueryStoreStatsIntervalHourlySql"/>, which must exist first, and <see cref="HourlyRefreshPhaseOrder"/> derives
+    /// each phase slot from position, so the collision guard checks the result.</para>
+    /// <para>The ensure sweep (#3012), the phase order and the collision guard read this one list. The frozen legacy trio
+    /// (<see cref="FrozenRollupAggregates"/>, #3653 LC) is off it, so the interval-honest successors take its slots.
+    /// TimescaleSupportTests pins the derived grid.</para>
     /// </summary>
     public static readonly (string CreateSql, string View)[] HourlyAggregates =
     {
@@ -2498,26 +2328,21 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     };
 
     /// <summary>
-    /// The hourly rollups SUPERSEDED for the hourly-tier READ by an interval-honest successor (#3653, Q12): each legacy,
-    /// its successor, and the indefinite daily tier hierarchical from the LEGACY. Every hourly-tier reader resolves its
-    /// relation through <see cref="RollupCoverage.HourlyRelationFor"/>, which reads this list and applies
-    /// <see cref="PrefersSuccessor"/>.
-    /// <para>Unlike <see cref="SupersededBaselineRelations"/>, a legacy here is never dropped. Each has a DAILY
-    /// aggregate built <c>FROM</c> it (<see cref="QueryStatsDailyView"/>, <see cref="ProcedureStatsDailyView"/>,
-    /// <see cref="QueryStatsDbDailyView"/>), a continuous aggregate's source is fixed at CREATE, so a
-    /// <c>DROP ... CASCADE</c> would take the daily, which is kept INDEFINITELY and holds history nothing else has. A
-    /// legacy that stops advancing serves the fixed historical window it reached, which is what a read below the
-    /// successor daily's floor wants (<see cref="SupersededDailyRollups"/>). So #3653 LC moved the legacy to
-    /// <see cref="FrozenRollupAggregates"/>: the CREATE is kept, with no refresh policy, phase-grid minute or
-    /// compression-band hour.</para>
-    /// <para>The legacy dailies keep the day-grain contamination of the legacy hourlies (one extra
-    /// <c>sample_count</c> per restart per group, a <c>min()</c> of 0 on a restart day) for the history already
-    /// materialized before the freeze. The successor DAILIES cover the window above their floor.
+    /// The hourly rollups superseded for the hourly-tier read by an interval-honest successor (#3653, Q12): each legacy, its successor,
+    /// and the indefinite daily tier hierarchical from the legacy. Hourly readers resolve through
+    /// <see cref="RollupCoverage.HourlyRelationFor"/>, which applies <see cref="PrefersSuccessor"/>.
+    /// <para>Unlike <see cref="SupersededBaselineRelations"/>, a legacy here is never dropped: a continuous aggregate's source is fixed
+    /// at CREATE, so <c>DROP ... CASCADE</c> would take its daily (<see cref="QueryStatsDailyView"/>,
+    /// <see cref="ProcedureStatsDailyView"/>, <see cref="QueryStatsDbDailyView"/>), which is kept indefinitely and holds history nothing
+    /// else has. It is frozen instead (<see cref="FrozenRollupAggregates"/>, #3653 LC) and serves reads below the successor daily's
+    /// floor (<see cref="SupersededDailyRollups"/>).</para>
+    /// <para>The legacy dailies keep the day-grain contamination of the legacy hourlies (one extra <c>sample_count</c> per restart per
+    /// group, a <c>min()</c> of 0 on a restart day) for history materialized before the freeze.
     /// <see cref="LogSupersededHourlyRollupCoverageAsync"/> reports the successor's reach on every start.</para>
-    /// <para>The raw purge gate is keyed on the successors (<see cref="RawTierCoverage"/>), not the legacy as in the
-    /// #1661 <see cref="QueryStatsDbHourlyView"/> precedent. A frozen legacy's floor stops advancing while
-    /// <see cref="HourlyRetentionInterval"/> trims its oldest chunks, so a gate keyed on it would find it EMPTY and hold
-    /// the purge forever. The cost is that the successor dailies must be backfilled on every store first.</para>
+    /// <para>The raw purge gate keys on the successors (<see cref="RawTierCoverage"/>), not the legacy as in the #1661
+    /// <see cref="QueryStatsDbHourlyView"/> precedent: a frozen legacy's floor stops advancing while
+    /// <see cref="HourlyRetentionInterval"/> trims its chunks, so a gate keyed on it would find it empty and hold the purge forever.
+    /// The successor dailies must be backfilled on every store first.</para>
     /// </summary>
     public static readonly (string Legacy, string Successor, string DependentDaily)[] SupersededHourlyRollups =
     {
@@ -2527,13 +2352,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     };
 
     /// <summary>
-    /// The daily rollups SUPERSEDED for the daily-tier read by an interval-honest successor daily (#3653): each legacy
-    /// daily, its successor daily, and the successor HOURLY the successor daily is hierarchical from. Consumed for
-    /// ROUTING by the stitched reads and for RETIREMENT by the freeze: <see cref="FrozenRollupAggregates"/> takes its
-    /// <c>LegacyDaily</c> names from here, and <see cref="RetentionPolicies"/> takes the successor hourlies' coverage
-    /// relation from the matching <c>SuccessorDaily</c>, matched by name to <see cref="SupersededHourlyRollups"/>.
-    /// The successor dailies take the daily compression band slots in <see cref="AggregateCompressionTargets"/> that the
-    /// frozen legacy trio left.
+    /// The daily rollups superseded for the daily-tier read by an interval-honest successor daily (#3653): each legacy daily, its
+    /// successor daily, and the successor hourly it is hierarchical from. Read for routing by the stitched reads and for retirement by
+    /// the freeze: <see cref="FrozenRollupAggregates"/> takes its <c>LegacyDaily</c> names from here, and
+    /// <see cref="RetentionPolicies"/> takes the successor hourlies' coverage relation from the matching <c>SuccessorDaily</c>.
     /// </summary>
     public static readonly (string LegacyDaily, string SuccessorDaily, string SuccessorHourly)[] SupersededDailyRollups =
     {
@@ -2565,16 +2387,14 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     private static string RequireSuccessorOf(string legacyHourly)
         => SuccessorOf(legacyHourly) ?? throw new InvalidOperationException($"{legacyHourly} has no successor in {nameof(SupersededHourlyRollups)}.");
 
-    /// <summary>The frozen hourly that <paramref name="successor"/> supersedes, or <c>null</c> when
-    /// <paramref name="successor"/> is not a successor in <see cref="SupersededHourlyRollups"/> or an io hourly in
-    /// <see cref="IoSupersededHourlyRollups"/>. <see cref="RetentionArmSafetySql"/> uses it to generate stitched coverage
-    /// SQL for frozen-legacy + successor pairs (#3653), and the repair walk to fill a successor contiguously downward to
-    /// raw's floor.
-    /// <para>#10226: each io hourly stands for its frozen interval hourly, as each interval hourly stands for its frozen
-    /// legacy. On an upgraded store whose io hourly starts after raw's oldest row, raw is covered where the frozen
-    /// interval hourly or the io hourly holds it, with the seam probed, since a plain <c>min(bucket)</c> on the io hourly
-    /// alone would hold raw there with nothing to release it. Once the frozen interval hourly's retention drops its
-    /// chunks, its floor and ceiling read NULL and the slot is the io hourly's own floor.</para></summary>
+    /// <summary>The frozen hourly that <paramref name="successor"/> supersedes, or <c>null</c> when it is neither a successor in
+    /// <see cref="SupersededHourlyRollups"/> nor an io hourly in <see cref="IoSupersededHourlyRollups"/>.
+    /// <see cref="RetentionArmSafetySql"/> uses it to build stitched coverage SQL for frozen-legacy and successor pairs (#3653), and
+    /// the repair walk to fill a successor down to raw's floor.
+    /// <para>#10226: an io hourly stands for its frozen interval hourly. On an upgraded store whose io hourly starts after raw's oldest
+    /// row, a plain <c>min(bucket)</c> on the io hourly alone would hold raw there with nothing to release it, so raw is covered where
+    /// either holds it, with the seam probed. Once the frozen hourly's retention drops its chunks its floor and ceiling read NULL and
+    /// the slot is the io hourly's own floor.</para></summary>
     private static string? LegacyOf(string successor)
     {
         foreach (var (legacy, s, _) in SupersededHourlyRollups)
@@ -2596,11 +2416,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         return null;
     }
 
-    /// <summary>The interval-honest successor DAILY that covers <paramref name="successorHourly"/> once the hourly-tier
-    /// read routes past its own horizon (#3653): the coverage relation <see cref="RetentionPolicies"/> arms a successor
-    /// hourly's drop_chunks against, in place of the frozen legacy daily. #10226: an io hourly
-    /// (<see cref="IoSupersededHourlyRollups"/>) is stitched to its interval hourly the same way, so its successor daily
-    /// is the io daily built from it (<see cref="IoSupersededDailyRollups"/>). <c>null</c> for anything else.</summary>
+    /// <summary>The successor daily that covers <paramref name="successorHourly"/> once the hourly-tier read routes past its horizon
+    /// (#3653): the coverage relation <see cref="RetentionPolicies"/> arms a successor hourly's drop_chunks against, in place of the
+    /// frozen legacy daily. #10226: an io hourly (<see cref="IoSupersededHourlyRollups"/>) is stitched the same way, so its successor
+    /// daily is the io daily (<see cref="IoSupersededDailyRollups"/>). <c>null</c> for anything else.</summary>
     public static string? SuccessorDailyOf(string successorHourly)
     {
         foreach (var (_, successorDaily, hourly) in SupersededDailyRollups)
@@ -2630,12 +2449,11 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         => SuccessorDailyOf(successorHourly) ?? throw new InvalidOperationException($"{successorHourly} has no successor daily in {nameof(SupersededDailyRollups)}.");
 
     /// <summary>
-    /// The interval-honest hourlies whose READ can move to the io hourly sibling (#10226). <see cref="CreateQueryStatsIoHourlySql"/>
-    /// and <see cref="CreateProcedureStatsIoHourlySql"/> repeat every column of the interval hourlies and add the three I/O
-    /// sums, so a reader moves by changing the relation name only. The two are separate materializations of the same raw
-    /// groups, so a store pays for both refreshes until every reader and the daily tier follow. A reader asks
-    /// <see cref="RollupCoverage.IoHourlyFor"/>, which answers the io relation only where it holds as much of the window
-    /// as the interval view does (<see cref="PrefersSuccessor"/>).
+    /// The interval-honest hourlies whose read can move to the io hourly sibling (#10226). <see cref="CreateQueryStatsIoHourlySql"/>
+    /// and <see cref="CreateProcedureStatsIoHourlySql"/> repeat every column of the interval hourlies plus the I/O sums, so a reader
+    /// moves by relation name only. Both materializations refresh until every reader and the daily tier follow.
+    /// <see cref="RollupCoverage.IoHourlyFor"/> answers the io relation only where it holds as much of the window as the interval view
+    /// (<see cref="PrefersSuccessor"/>).
     /// </summary>
     public static readonly (string IntervalHourly, string IoHourly)[] IoSupersededHourlyRollups =
     {
@@ -2644,9 +2462,8 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     };
 
     /// <summary>
-    /// #10226: each interval daily and the io daily built from the io hourly that stands for its interval hourly. The io
-    /// daily repeats every column of the interval daily plus the three I/O sums. <see cref="RollupCoverage.IoDailyFor"/>
-    /// answers the io daily where it reaches as far back into the window as the interval daily does.
+    /// #10226: each interval daily and the io daily built from the io hourly. <see cref="RollupCoverage.IoDailyFor"/> answers the io
+    /// daily where it reaches as far back into the window as the interval daily.
     /// </summary>
     public static readonly (string IntervalDaily, string IoDaily)[] IoSupersededDailyRollups =
     {
@@ -2684,10 +2501,9 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
-    /// The interval-honest hourly that <paramref name="relation"/> stands for (#10226): itself when it is the interval
-    /// hourly of a pair in <see cref="IoSupersededHourlyRollups"/>, that pair's interval hourly when it is the io hourly,
-    /// <c>null</c> otherwise. A reader that decides by relation name which family a rollup belongs to asks this, so the
-    /// io hourly gets the answer the interval hourly gets when it serves in its place.
+    /// The interval-honest hourly that <paramref name="relation"/> stands for (#10226): itself, the pair's interval hourly when it is
+    /// the io hourly, else <c>null</c>. A reader that picks a rollup's family by relation name asks this, so the io hourly gets the
+    /// answer the interval hourly gets.
     /// </summary>
     public static string? IntervalHourlyOf(string relation)
     {
@@ -2703,17 +2519,14 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
-    /// THE SUPPLY RULE (#3653), pure and shared: <c>PgBaselineProvider</c> applies it per metric against one server's
-    /// reach into the baseline supplies, and <see cref="RollupCoverage.HourlyRelationFor"/> against a store's
-    /// materialized floors. Read the successor when the legacy relation is absent, or when the successor reaches at
-    /// least as far back into the window as the legacy does. <paramref name="windowStart"/> bounds "as far back":
-    /// history older than the window is never read.
-    /// <para>Compared against the legacy's OWN reach, not the window alone: a relation that began three days ago has
-    /// three days in BOTH supplies, and "successor covers the window" would send that read to the contaminated legacy
-    /// for no gain. The test is <c>successorOldest &lt;= GREATEST(legacyOldest, windowStart)</c>, the first instant the
-    /// legacy could contribute a row the successor cannot.</para>
-    /// <para>An EMPTY successor (<c>null</c> oldest) never wins while a legacy with rows exists, an empty legacy always
-    /// loses, and with both empty the successor wins because it is the relation that will fill.</para>
+    /// The supply rule (#3653), pure and shared by <c>PgBaselineProvider</c> (per metric, against one server's reach) and
+    /// <see cref="RollupCoverage.HourlyRelationFor"/> (against store floors). Read the successor when the legacy is absent, or when the
+    /// successor reaches at least as far back as the legacy does. <paramref name="windowStart"/> bounds "as far back".
+    /// <para>Compared against the legacy's own reach, not the window alone: a relation that began three days ago has three days in both
+    /// supplies, and "successor covers the window" would send that read to the contaminated legacy for no gain. The test is
+    /// <c>successorOldest &lt;= GREATEST(legacyOldest, windowStart)</c>.</para>
+    /// <para>An empty successor (<c>null</c> oldest) never wins while a legacy with rows exists, an empty legacy always loses, and with
+    /// both empty the successor wins because it will fill.</para>
     /// </summary>
     public static bool PrefersSuccessor(bool legacyExists, DateTime? legacyOldest, DateTime? successorOldest, DateTime windowStart)
     {
@@ -2733,25 +2546,20 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
 
     /// <summary>
     /// Does <paramref name="successorOldest"/> reach the hourly tier's horizon, <paramref name="utcNow"/> minus
-    /// <see cref="HourlyRetentionSpan"/>? The hand-over milestone for one of <see cref="SupersededHourlyRollups"/>: past
-    /// it, <see cref="PrefersSuccessor"/> answers the successor for every hourly read. It does NOT release the legacy,
-    /// and <see cref="LogSupersededHourlyRollupCoverageAsync"/> reports it. An empty successor (<c>null</c>) reaches
-    /// nothing. <c>&lt;=</c> so a bucket exactly on the horizon counts, as in
-    /// <see cref="SupersededBaselineRelationDropsAt"/>.
+    /// <see cref="HourlyRetentionSpan"/>? Past it, <see cref="PrefersSuccessor"/> answers the successor for every hourly read. It does
+    /// not release the legacy. An empty successor (<c>null</c>) reaches nothing. <c>&lt;=</c> so a bucket exactly on the horizon
+    /// counts, as in <see cref="SupersededBaselineRelationDropsAt"/>.
     /// </summary>
     public static bool SuccessorCoversHourlyTier(DateTime? successorOldest, DateTime utcNow)
         => successorOldest is DateTime oldest && oldest <= utcNow - HourlyRetentionSpan;
 
     /// <summary>
-    /// One INFORMATION line per superseded hourly rollup on every start (#3653, Q12): where the successor's
-    /// materialized floor stands against the legacy's and against the hourly tier's horizon, so an operator can watch the
-    /// hand-over. The successor takes over a read once it reaches as far as the legacy does for that window, and every
-    /// hourly read once <see cref="SuccessorCoversHourlyTier"/> holds.
+    /// One Information line per superseded hourly rollup on every start (#3653, Q12): where the successor's materialized floor stands
+    /// against the legacy's and the tier horizon, so an operator can watch the hand-over.
     /// <para>An instrument, not a mechanism. The oldest-bucket reads (<see cref="ReadBaselineCoverageOldestAsync"/>) match
-    /// the value <see cref="RollupColdFloorSql"/> reads. Failure-isolated per pair and never fatal: a store without the
-    /// extension logs the miss at Debug. Runs AFTER <see cref="EnsureContinuousAggregatesAsync"/> so both relations exist
-    /// on the start that creates the successors. <paramref name="utcNow"/> is the service clock, never <c>now()</c> in
-    /// store SQL (see <see cref="BaselineBackfillProbeSql(string, string)"/>).</para>
+    /// <see cref="RollupColdFloorSql"/>. Failure-isolated per pair (a store without the extension logs the miss at Debug). Runs after
+    /// <see cref="EnsureContinuousAggregatesAsync"/> so both relations exist. <paramref name="utcNow"/> is the service clock, never
+    /// <c>now()</c> in store SQL.</para>
     /// </summary>
     public static async Task LogSupersededHourlyRollupCoverageAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken = default)
@@ -2789,12 +2597,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         }
     }
 
-    /// <summary>The baseline-tier aggregates in creation order. Named ONCE so the ensure sweep, the retention list and the
-    /// tests read one list.
-    /// <para>The perfmon and wait-stats entries are the INTERVAL-HONEST pair (#3653) in the positions of the legacy pair
-    /// they supersede. <see cref="HourlyRefreshPhaseOrder"/>, <see cref="AggregateCompressionTargets"/> and
-    /// <see cref="RetentionPolicies"/> derive from this list by position and count, so a replacement leaves the phase
-    /// grid, compression hours and policy count where they were (see <see cref="SupersededBaselineRelations"/>).</para></summary>
+    /// <summary>The baseline-tier aggregates in creation order, named once for the ensure sweep, the retention list and the tests.
+    /// <para>The perfmon and wait-stats entries are the interval-honest pair (#3653) in the legacy pair's positions, because
+    /// <see cref="HourlyRefreshPhaseOrder"/>, <see cref="AggregateCompressionTargets"/> and <see cref="RetentionPolicies"/> derive from
+    /// position and count (see <see cref="SupersededBaselineRelations"/>).</para></summary>
     public static readonly (string CreateSql, string View)[] BaselineAggregates =
     {
         (CreatePerfmonIntervalBaselineSql,   PerfmonIntervalBaselineView),
@@ -2807,11 +2613,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     };
 
     /// <summary>
-    /// #7588: baseline relations that are ordinary views on every store, created by
-    /// <see cref="EnsureBaselineFallbackViewsAsync"/> on every start (it skips what exists). Not in
-    /// <see cref="BaselineAggregates"/>, so they take no slot on the refresh grid, compression targets or retention
-    /// policies. The raw table behind them is purged at the collector's own retention, and the baseline read clamps its
-    /// window to that horizon (<c>PgBaselineProvider.EventSupplyFor</c>).
+    /// #7588: baseline relations that are ordinary views on every store, created by <see cref="EnsureBaselineFallbackViewsAsync"/> (it
+    /// skips what exists). Not in <see cref="BaselineAggregates"/>, so they take no refresh slot, compression target or retention
+    /// policy. The raw table is purged at the collector's retention, and the baseline read clamps its window to that
+    /// (<c>PgBaselineProvider.EventSupplyFor</c>).
     /// </summary>
     public static readonly (string CreateSql, string View)[] PlainBaselineViews =
     {
@@ -2819,15 +2624,13 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     };
 
     /// <summary>
-    /// The DAILY continuous aggregates in CREATION order. Every one is hierarchical, sourced from an hourly aggregate, so
-    /// the ensure sweep creates them after <see cref="HourlyAggregates"/>. Order inside the list is load-bearing: the
-    /// day-grain corrected daily (#1869) is THREE levels deep (L1 to L2 <see cref="QueryStoreStatsIntervalDailyView"/> to
-    /// <see cref="QueryStoreStatsDayGrainDailyView"/>), so L2 must precede its child. The corrected DAILY is L1's SIBLING,
-    /// not the corrected hourly's child (an identity-width hierarchical aggregate is a leaf, see
-    /// <see cref="CreateQueryStoreStatsCorrectedDailySql"/>), so it follows the whole hourly tier.
-    /// <para>The ensure sweep, the compression registry (<see cref="AggregateCompressionTargets"/>) and the tests read
-    /// this one list (#3581). The three interval-honest successor dailies replace the legacy dailies, which moved to
-    /// <see cref="FrozenRollupAggregates"/> (#3653 LC).</para>
+    /// The daily continuous aggregates in creation order, each hierarchical from an hourly, so the ensure sweep creates them after
+    /// <see cref="HourlyAggregates"/>. Order inside is load-bearing: the day-grain corrected daily (#1869) is three levels deep (L1,
+    /// L2 <see cref="QueryStoreStatsIntervalDailyView"/>, <see cref="QueryStoreStatsDayGrainDailyView"/>), so L2 precedes its child. The
+    /// corrected daily is L1's sibling, not the corrected hourly's child (an identity-width hierarchical aggregate is a leaf, see
+    /// <see cref="CreateQueryStoreStatsCorrectedDailySql"/>).
+    /// <para>The ensure sweep, <see cref="AggregateCompressionTargets"/> and the tests read this one list (#3581). The successor
+    /// dailies replace the legacy dailies, kept in <see cref="FrozenRollupAggregates"/> (#3653 LC).</para>
     /// </summary>
     public static readonly (string CreateSql, string View)[] DailyAggregates =
     {
@@ -2851,20 +2654,18 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     };
 
     /// <summary>
-    /// The six rollups #3653's LC freezes, three legacy hourlies and the three legacy dailies hierarchical from them.
-    /// They live outside <see cref="HourlyAggregates"/> and <see cref="DailyAggregates"/> because
-    /// <see cref="HourlyRefreshPhaseOrder"/> and <see cref="AggregateCompressionTargets"/> derive from those lists BY
-    /// COUNT, so a member left in either would be charged a phase-grid minute or compression-band hour it does not use.
-    /// <para>Still CREATED when missing, since the daily aggregates that read <see cref="SupersededHourlyRollups"/>'
-    /// legacy hourlies need their source to exist. Unlike <see cref="OffGridAggregates"/> they get NO policy builder, so
-    /// nothing materializes a bucket past what they already held. A pre-LC refresh policy is actively detached on every
-    /// start (<see cref="RemoveFrozenRollupRefreshPolicySql"/>) so <see cref="ConvergeContinuousAggregateRefreshAsync"/>,
-    /// which only touches views on <see cref="HourlyRefreshPhaseOrder"/>, never re-adds one.</para>
+    /// The six rollups #3653's LC freezes: three legacy hourlies and the three legacy dailies hierarchical from them. They are outside
+    /// <see cref="HourlyAggregates"/> and <see cref="DailyAggregates"/> because <see cref="HourlyRefreshPhaseOrder"/> and
+    /// <see cref="AggregateCompressionTargets"/> derive from those lists by count, so a member there would be charged a phase minute or
+    /// compression hour it does not use.
+    /// <para>Still created when missing, because the dailies reading the legacy hourlies need their source. Unlike
+    /// <see cref="OffGridAggregates"/> they get no policy builder, so nothing materializes past what they held. A refresh policy from
+    /// an older build is detached on every start (<see cref="RemoveFrozenRollupRefreshPolicySql"/>) because
+    /// <see cref="ConvergeContinuousAggregateRefreshAsync"/> touches only views on <see cref="HourlyRefreshPhaseOrder"/> and never
+    /// re-adds one.</para>
     /// <para>They stay in <see cref="RollupViews"/> (the coverage probe and the stitch need their floors) and out of
-    /// <see cref="RollupBackfill.Targets"/> and the repair targets, since nothing advances their watermark. Retention is
-    /// in <see cref="RetentionPolicies"/> (three drop_chunks policies, unchanged, only <see cref="RawTierCoverage"/>
-    /// moved to the successors) and the daily compression drain is
-    /// <see cref="DrainFrozenDailyCompressionPoliciesAsync"/>.</para>
+    /// <see cref="RollupBackfill.Targets"/> and the repair targets, since nothing advances their watermark. Retention is in
+    /// <see cref="RetentionPolicies"/>, and the daily compression drain is <see cref="DrainFrozenDailyCompressionPoliciesAsync"/>.</para>
     /// </summary>
     public static readonly (string CreateSql, string View)[] FrozenRollupAggregates =
     {
@@ -2901,17 +2702,15 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
-    /// The rollups that read a raw table directly and are exempt from holding its purge (the #1661 rule: a fresh rollup
-    /// must not hold the raw purge). None: the two io hourlies hold the purge like the interval hourlies. Both raw-purge
-    /// gates agree: <see cref="RawTierCoverage"/> names the io hourlies, and the service-triggered purge's hole gate
-    /// (<c>DarlingWorker.TriggerRawPurgeCoreAsync</c>) walks them through <see cref="HoldsRawPurge"/>.
-    /// <para>Readers name an io hourly on its floor and ceiling alone (<see cref="RollupCoverage.PrefersSuccessor"/>), so an
-    /// hour missing from its middle while the interval hourly holds it would silently drop from the top lists and fleet
-    /// summary, and once raw ages out nothing could rebuild it. The hole gate walks
-    /// <see cref="MaterializationHoleTargets"/> from the oldest raw chunk (<see cref="RawPurgeHoleScanFrom"/>), and the
-    /// repair walk (<see cref="RepairMaterializationHolesAsync"/>) fills io holes like interval holes. An io view is
-    /// created WITH NO DATA and its policy reaches back only <see cref="HourlyRefreshStartSpan"/>, so raw is held until
-    /// the repair walk or <c>--backfill-rollups</c> fills it to the oldest raw chunk.</para>
+    /// The rollups that read a raw table directly and are exempt from holding its purge (the #1661 rule). None: the io hourlies hold
+    /// the purge like the interval hourlies. <see cref="RawTierCoverage"/> names the io hourlies, and the service-triggered purge's
+    /// hole gate (<c>DarlingWorker.TriggerRawPurgeCoreAsync</c>) walks them through <see cref="HoldsRawPurge"/>.
+    /// <para>Readers name an io hourly on its floor and ceiling alone (<see cref="RollupCoverage.PrefersSuccessor"/>), so an hour
+    /// missing from its middle while the interval hourly holds it would silently drop from the top lists and fleet summary, and once
+    /// raw ages out nothing could rebuild it. The hole gate walks <see cref="MaterializationHoleTargets"/> from the oldest raw chunk
+    /// (<see cref="RawPurgeHoleScanFrom"/>) and <see cref="RepairMaterializationHolesAsync"/> fills io holes. An io view is created
+    /// WITH NO DATA and its policy reaches back only <see cref="HourlyRefreshStartSpan"/>, so raw is held until the repair walk or
+    /// <c>--backfill-rollups</c> fills it.</para>
     /// </summary>
     public static readonly IReadOnlyList<string> RawPurgeUngatedRollups = Array.Empty<string>();
 
@@ -2937,12 +2736,11 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     public const string ProcedureStatsHourlyView = "procedure_stats_hourly";
 
     /// <summary>
-    /// The INTERVAL-HONEST hourly rollups over the two SQL Server delta families (#3653, Q12): the successors of
-    /// <see cref="QueryStatsHourlyView"/>, <see cref="ProcedureStatsHourlyView"/> and <see cref="QueryStatsDbHourlyView"/>,
-    /// each with the collector's own knowability verdict (<c>sample_interval_seconds IS DISTINCT FROM 0</c>) in its
-    /// <c>WHERE</c> and the measured interval carried as a per-bucket SUM. "interval" names that column, as on
-    /// <see cref="PerfmonIntervalBaselineView"/>, and is unrelated to the Query Store <c>runtime_stats_interval</c> that
-    /// <see cref="QueryStoreStatsIntervalHourlyView"/> is named for.
+    /// The interval-honest hourly rollups over the two SQL Server delta families (#3653, Q12), successors of
+    /// <see cref="QueryStatsHourlyView"/>, <see cref="ProcedureStatsHourlyView"/> and <see cref="QueryStatsDbHourlyView"/>. Each
+    /// carries the collector's knowability verdict (<c>sample_interval_seconds IS DISTINCT FROM 0</c>) in its <c>WHERE</c> and the
+    /// measured interval as a per-bucket SUM. "interval" names that column and is unrelated to the Query Store
+    /// <c>runtime_stats_interval</c> behind <see cref="QueryStoreStatsIntervalHourlyView"/>.
     /// </summary>
     public const string QueryStatsIntervalHourlyView = "query_stats_interval_hourly";
 
@@ -3014,11 +2812,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     public const string QueryStoreStatsDailyView = "query_store_stats_daily";
 
     /// <summary>
-    /// L1 of the CORRECTED Query Store rollups (#1849): the INTERVAL-grain dedup layer. Query Store rows are cumulative
-    /// per-interval snapshots the collector re-fetches every cycle, so <see cref="QueryStoreStatsHourlyView"/>'s
-    /// <c>sum(execution_count)</c> counts one interval's work once per COLLECTION (measured up to 496x on a live store).
-    /// Not a read target: it gives <see cref="QueryStoreStatsCorrectedHourlyView"/> and
-    /// <see cref="QueryStoreStatsCorrectedDailyView"/> a source where each interval appears ONCE.
+    /// L1 of the corrected Query Store rollups (#1849): the interval-grain dedup layer. Query Store rows are cumulative per-interval
+    /// snapshots re-fetched every cycle, so <see cref="QueryStoreStatsHourlyView"/>'s <c>sum(execution_count)</c> counts one interval's
+    /// work once per collection. Not a read target: it gives <see cref="QueryStoreStatsCorrectedHourlyView"/> and
+    /// <see cref="QueryStoreStatsCorrectedDailyView"/> a source where each interval appears once.
     /// </summary>
     public const string QueryStoreStatsIntervalHourlyView = "query_store_stats_interval_hourly";
 
@@ -3034,10 +2831,9 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     public const string QueryStoreStatsCorrectedDailyView = "query_store_stats_corrected_daily";
 
     /// <summary>
-    /// L2 of the corrected Query Store rollups (#1869): the interval-grain DAILY dedup layer, one row per INTERVAL
-    /// IDENTITY per DAY holding that interval's last snapshot of the day. Not a read target: it gives
-    /// <see cref="QueryStoreStatsDayGrainDailyView"/> a source where each interval appears once PER DAY, removing the
-    /// hour-straddle residual #1849 left.
+    /// L2 of the corrected Query Store rollups (#1869): the interval-grain daily dedup layer, one row per interval identity per day
+    /// holding its last snapshot of the day. Not a read target: it gives <see cref="QueryStoreStatsDayGrainDailyView"/> a source where
+    /// each interval appears once per day, removing the hour-straddle residual #1849 left.
     /// </summary>
     public const string QueryStoreStatsIntervalDailyView = "query_store_stats_interval_daily";
 
@@ -3048,22 +2844,16 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     public const string QueryStoreStatsDayGrainDailyView = "query_store_stats_daygrain_daily";
 
     /// <summary>
-    /// The query_stats hourly continuous aggregate. 1-hour buckets grouped by the SAME dimensions the composer's
-    /// <c>MeasureCatalog</c> uses for query_stats, so a panel points here with no dimension remapping. SUM/MIN/MAX on each
-    /// per-interval DELTA column (never a pre-divided average, which would not re-aggregate) plus a <c>sample_count</c>.
-    /// Summing the deltas is double-count-safe because they are Darling's own per-interval deltas. Created WITH NO DATA:
-    /// a full historical refresh is heavy I/O and is an off-hours operator op (<c>--backfill-rollups</c>), never startup
-    /// work. IF NOT EXISTS so a restart re-converges. A SINGLE statement: a CAGG CREATE cannot run inside a transaction,
-    /// so it is never batched with the policy call.
-    /// <para>MATERIALIZED-ONLY on purpose (#1759). TimescaleDB 2.13+ defaults <c>materialized_only</c> to TRUE, and real-time
-    /// aggregation would not help anyway: the watermark is a hard partition (<c>build_union_query</c> emits
-    /// materialized-below <c>UNION ALL</c> raw-at-or-above), so history below it that was never materialized is served by
-    /// NEITHER branch, and every window older than the rollup's floor read EMPTY while raw held the rows.</para>
-    /// <para>Do NOT add <c>materialized_only = false</c>. <see cref="RollupColdFloorSql"/> and
-    /// <see cref="RetentionArmSafetySql"/> read <c>min(bucket)</c> as the oldest bucket this rollup has MATERIALIZED. With
-    /// the raw branch unioned in, an EMPTY materialization would report raw's oldest row as its floor and the arming gate
-    /// would arm a purge over history nothing else holds. TimescaleContinuousAggregateTests pins the absence of the
-    /// option.</para>
+    /// The query_stats hourly continuous aggregate: 1-hour buckets on the dimensions the composer's <c>MeasureCatalog</c> uses, so a
+    /// panel needs no remapping. SUM/MIN/MAX of each per-interval delta column (never a pre-divided average, which would not
+    /// re-aggregate) plus <c>sample_count</c>. WITH NO DATA because a full historical refresh is heavy I/O and runs as an off-hours
+    /// operator op (<c>--backfill-rollups</c>). One statement: a CAGG CREATE cannot run inside a transaction.
+    /// <para>Materialized-only on purpose (#1759): TimescaleDB 2.13+ defaults it to true, and real-time aggregation would not help,
+    /// because the watermark is a hard partition (materialized below <c>UNION ALL</c> raw at or above), so history below it that was
+    /// never materialized is served by neither branch.</para>
+    /// <para>Do not add <c>materialized_only = false</c>: <see cref="RollupColdFloorSql"/> and <see cref="RetentionArmSafetySql"/> read
+    /// <c>min(bucket)</c> as the oldest materialized bucket, and with the raw branch unioned in an empty materialization would report
+    /// raw's oldest row and arm a purge over history nothing else holds. TimescaleContinuousAggregateTests pins the absence.</para>
     /// </summary>
     public const string CreateQueryStatsHourlySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_stats_hourly
 WITH (timescaledb.continuous) AS
@@ -3089,24 +2879,20 @@ GROUP BY server_id, server_name, database_name, query_hash, sql_handle, bucket
 WITH NO DATA";
 
     /// <summary>
-    /// The INTERVAL-HONEST query_stats hourly rollup (#3653, Q12): <see cref="CreateQueryStatsHourlySql"/>'s successor,
-    /// identical in dimensions and shared columns, plus two things the legacy text could not be altered to carry.
-    /// <para>The <c>WHERE</c> is the collector's own verdict. <c>CollectorDeltaCalculator</c> stores
-    /// <c>sample_interval_seconds = 0</c> on rows whose delta was NOT knowable (a first sighting, a counter reset, a gap
-    /// past the policy) and writes the deltas as 0. The legacy <c>count(*)</c> counted each as a sample and
-    /// <c>min(delta_*)</c> read it as a real minimum, so every restart hour reported one extra sample and a floor of zero.
-    /// Here the row produces nothing. NULL interval (pre-column rows) passes: 0 unknowable, NULL never recorded, n
-    /// measured, the rule #3698 set for the baseline successors.</para>
-    /// <para>The interval is carried as a SUM (<c>sample_interval_seconds_sum</c>): the measured seconds the bucket's
-    /// samples span, which a per-second reader divides by (measurement contract rule 6) and a hierarchical daily can
-    /// <c>sum()</c> again. A <c>max()</c> fits one row per collection, but this groups an hour of collections. NULL
-    /// intervals add nothing, so a bucket of pre-column rows sums to NULL and a reader gets NULL, not a rate over an
-    /// invented width.</para>
-    /// <para>A NEW aggregate rather than an edit: a continuous aggregate's query cannot be altered, and DROP + recreate
-    /// forfeits the 90-day hourly tier and cascades <see cref="QueryStatsDailyView"/>. So, as in #3698, a successor
-    /// <c>WITH NO DATA</c>, backfilled by <c>--backfill-rollups</c> and read in preference once it reaches as far as the
-    /// legacy for the window (<see cref="PrefersSuccessor"/>). The legacy's fate differs, see
-    /// <see cref="SupersededHourlyRollups"/>. Same <c>materialized_only</c> discipline as the legacy (#1759).</para>
+    /// The interval-honest query_stats hourly rollup (#3653, Q12): <see cref="CreateQueryStatsHourlySql"/>'s successor, with the same
+    /// dimensions and shared columns.
+    /// <para>The <c>WHERE</c> is the collector's verdict. <c>CollectorDeltaCalculator</c> stores <c>sample_interval_seconds = 0</c> and
+    /// zero deltas on rows whose delta was not knowable (first sighting, counter reset, a gap past the policy), which the legacy
+    /// <c>count(*)</c> counted as a sample and <c>min(delta_*)</c> read as a real minimum. NULL interval (pre-column rows) passes:
+    /// 0 unknowable, NULL never recorded, n measured (the #3698 rule).</para>
+    /// <para>The interval is a SUM (<c>sample_interval_seconds_sum</c>): the measured seconds the bucket spans, which a per-second
+    /// reader divides by (measurement contract rule 6) and a hierarchical daily can <c>sum()</c> again. <c>max()</c> fits one row per
+    /// collection, but this groups an hour of them. NULL intervals add nothing, so a bucket of pre-column rows sums to NULL, not a
+    /// rate over an invented width.</para>
+    /// <para>A new aggregate, because a continuous aggregate's query cannot be altered and DROP + recreate forfeits the 90-day hourly
+    /// tier and cascades <see cref="QueryStatsDailyView"/>. As in #3698 it is <c>WITH NO DATA</c>, backfilled by
+    /// <c>--backfill-rollups</c> and read in preference once it reaches as far as the legacy (<see cref="PrefersSuccessor"/>). The
+    /// legacy's fate: <see cref="SupersededHourlyRollups"/>. <c>materialized_only</c> as the legacy (#1759).</para>
     /// </summary>
     public const string CreateQueryStatsIntervalHourlySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_stats_interval_hourly
 WITH (timescaledb.continuous) AS
@@ -3133,11 +2919,10 @@ WHERE sample_interval_seconds IS DISTINCT FROM 0
 GROUP BY server_id, server_name, database_name, query_hash, sql_handle, bucket
 WITH NO DATA";
 
-    /// <summary>The procedure_stats hourly continuous aggregate, <see cref="CreateQueryStatsHourlySql"/>'s sibling grouped
-    /// by <c>schema_name</c> + <c>object_name</c> (a panel grouping by schema_name alone re-aggregates over its objects).
-    /// Same aggregation shape and WITH NO DATA + IF NOT EXISTS discipline. Superseded for the hourly-tier read by
-    /// <see cref="CreateProcedureStatsIntervalHourlySql"/> (#3653) and registered because
-    /// <see cref="ProcedureStatsDailyView"/> is hierarchical from it.</summary>
+    /// <summary>The procedure_stats hourly aggregate, <see cref="CreateQueryStatsHourlySql"/>'s sibling grouped by <c>schema_name</c>
+    /// + <c>object_name</c> (grouping by schema_name alone re-aggregates over its objects). Superseded for the hourly-tier read by
+    /// <see cref="CreateProcedureStatsIntervalHourlySql"/> (#3653) and registered because <see cref="ProcedureStatsDailyView"/> is
+    /// hierarchical from it.</summary>
     public const string CreateProcedureStatsHourlySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.procedure_stats_hourly
 WITH (timescaledb.continuous) AS
 SELECT
@@ -3191,13 +2976,13 @@ GROUP BY server_id, server_name, database_name, schema_name, object_name, bucket
 WITH NO DATA";
 
     /// <summary>
-    /// The per-query hourly rollup that keeps LOGICAL READS (#5329): <see cref="CreateQueryStatsIntervalHourlySql"/>'s text
-    /// (same dimensions and <c>WHERE</c>, every column) plus <c>logical_reads_sum</c>, <c>physical_reads_sum</c> and
-    /// <c>logical_writes_sum</c>, named as <see cref="CreateQueryStatsDbIntervalHourlySql"/> names them.
-    /// <para>A new aggregate, not a new column: a continuous aggregate's query cannot take a column (#1661) and a DROP +
-    /// recreate would destroy the 90-day hourly. So this is a SIBLING <c>WITH NO DATA</c> created by the ensure sweep
-    /// (no PgMigrations rung, existence is the gate). A reads ranking reads it once it reaches the window's start, raw
-    /// before that. HOURLY ONLY (see <see cref="QueryStatsIoHourlyView"/>).</para>
+    /// The per-query hourly rollup that keeps logical reads (#5329): <see cref="CreateQueryStatsIntervalHourlySql"/>'s text plus
+    /// <c>logical_reads_sum</c>, <c>physical_reads_sum</c> and <c>logical_writes_sum</c>, named as
+    /// <see cref="CreateQueryStatsDbIntervalHourlySql"/> names them.
+    /// <para>A new aggregate, not a new column: a continuous aggregate's query cannot take a column (#1661) and DROP + recreate would
+    /// destroy the 90-day hourly. A sibling <c>WITH NO DATA</c> created by the ensure sweep (existence is the gate, no PgMigrations
+    /// rung). A reads ranking reads it once it reaches the window's start, raw before that. Hourly only (see
+    /// <see cref="QueryStatsIoHourlyView"/>).</para>
     /// </summary>
     public const string CreateQueryStatsIoHourlySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_stats_io_hourly
 WITH (timescaledb.continuous) AS
@@ -3259,11 +3044,9 @@ GROUP BY server_id, server_name, database_name, schema_name, object_name, bucket
 WITH NO DATA";
 
     /// <summary>
-    /// The query_store_stats hourly continuous aggregate, grouped by the COMPOSER's Query Store dimensions (server /
-    /// database_name / module_name / query_hash), not Query Store's own query_id/plan_id, which the composer never
-    /// exposes. Carries EXECUTION-WEIGHTED sums (<c>sum(avg_* * execution_count)</c>) so the weighted mean composes exactly
-    /// as <c>duration_us_weighted_sum / execution_count_sum</c> across any window, never an avg-of-avgs. WITH NO DATA +
-    /// IF NOT EXISTS, one statement.
+    /// The query_store_stats hourly aggregate, grouped by the composer's Query Store dimensions (server, database_name, module_name,
+    /// query_hash), not Query Store's query_id/plan_id. Carries execution-weighted sums (<c>sum(avg_* * execution_count)</c>) so the
+    /// weighted mean composes as <c>duration_us_weighted_sum / execution_count_sum</c> across any window, never an avg-of-avgs.
     /// </summary>
     public const string CreateQueryStoreStatsHourlySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_store_stats_hourly
 WITH (timescaledb.continuous, timescaledb.create_group_indexes = false) AS
@@ -3285,23 +3068,20 @@ GROUP BY server_id, server_name, database_name, module_name, query_hash, bucket
 WITH NO DATA";
 
     /// <summary>
-    /// The two group indexes #4503 KEEPS on <see cref="CreateQueryStoreStatsHourlySql"/>'s materialization, since
-    /// <c>create_group_indexes = false</c> stops TimescaleDB building all five: <c>(server_id, bucket)</c> (every reader
-    /// filters server + a time range) and <c>(server_name, bucket)</c> (131 lifetime scans on the production catalog, the
-    /// only non-server_id group index either hourly view showed a read against). <see cref="KeptIndexesSql"/> builds them
-    /// with the shape TimescaleDB's own <c>create_group_indexes</c> gave an upgraded store's survivors: same key order,
-    /// <c>bucket DESC</c>, and PostgreSQL's default name for an unnamed <c>CREATE INDEX</c> on the view.
+    /// The two group indexes #4503 keeps on <see cref="CreateQueryStoreStatsHourlySql"/>'s materialization, since
+    /// <c>create_group_indexes = false</c> stops TimescaleDB building all five: <c>(server_id, bucket)</c> (every reader filters server
+    /// and a time range) and <c>(server_name, bucket)</c> (the only other group index a read used). <see cref="KeptIndexesSql"/> builds
+    /// them in TimescaleDB's own shape: same key order, <c>bucket DESC</c>, PostgreSQL's default name.
     /// </summary>
     public static readonly string CreateQueryStoreStatsHourlyKeptIndexesSql =
         KeptIndexesSql(QueryStoreStatsHourlyView, "server_id", "server_name");
 
     /// <summary>
-    /// The per-DATABASE query_stats rollup (#1661). A new aggregate rather than a widened
-    /// <see cref="CreateQueryStatsHourlySql"/>: TimescaleDB cannot ALTER columns into a continuous aggregate, and a DROP +
-    /// recreate would re-materialize from a few days of raw and destroy the retained hourly and indefinite daily history.
-    /// <para>Carries the I/O sums no other rollup has (FinOps' database-grain workload view sums
-    /// <c>delta_logical_reads</c> / <c>delta_physical_reads</c> / <c>delta_logical_writes</c>). Grouped by database_name
-    /// only, so it is far smaller than the query-grain aggregate.</para>
+    /// The per-database query_stats rollup (#1661). A new aggregate rather than a widened <see cref="CreateQueryStatsHourlySql"/>: a
+    /// continuous aggregate cannot gain columns, and DROP + recreate would destroy the retained hourly and daily history.
+    /// <para>Carries the I/O sums no other rollup has (FinOps' database-grain workload view sums <c>delta_logical_reads</c>,
+    /// <c>delta_physical_reads</c>, <c>delta_logical_writes</c>). Grouped by database_name only, so far smaller than the query-grain
+    /// aggregate.</para>
     /// </summary>
     public const string CreateQueryStatsDbHourlySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_stats_db_hourly
 WITH (timescaledb.continuous) AS
@@ -3322,12 +3102,10 @@ WHERE delta_worker_time IS NOT NULL
 GROUP BY server_id, server_name, database_name, bucket
 WITH NO DATA";
 
-    /// <summary>The INTERVAL-HONEST per-database query_stats rollup (#3653, Q12),
-    /// <see cref="CreateQueryStatsDbHourlySql"/>'s successor. Keeps <c>delta_worker_time IS NOT NULL</c> and adds the
-    /// interval verdict beside it. The predicates ask different questions, "was a delta written" and "was the delta
-    /// knowable", and a restart row passes the first (deltas written as 0) and fails the second. That fixes the legacy's
-    /// <c>count(*) AS sample_count</c>. The interval sum rides along for the reasons
-    /// <see cref="CreateQueryStatsIntervalHourlySql"/> gives.</summary>
+    /// <summary>The interval-honest per-database query_stats rollup (#3653, Q12), <see cref="CreateQueryStatsDbHourlySql"/>'s
+    /// successor. Keeps <c>delta_worker_time IS NOT NULL</c> and adds the interval verdict: "was a delta written" and "was the delta
+    /// knowable" differ, and a restart row passes the first (deltas written as 0) and fails the second, which fixes the legacy
+    /// <c>count(*) AS sample_count</c>. The interval sum is as in <see cref="CreateQueryStatsIntervalHourlySql"/>.</summary>
     public const string CreateQueryStatsDbIntervalHourlySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_stats_db_interval_hourly
 WITH (timescaledb.continuous) AS
 SELECT
@@ -3524,11 +3302,10 @@ GROUP BY server_id, server_name, database_name, time_bucket('1 day', bucket)
 WITH NO DATA";
 
     /// <summary>
-    /// The query_stats DAILY continuous aggregate, HIERARCHICAL from <see cref="QueryStatsHourlyView"/> (not raw): SUM of
-    /// the hourly sums, MIN of the mins, MAX of the maxes, SUM of the hourly sample_counts. The GROUP BY uses
-    /// <c>time_bucket('1 day', bucket)</c>, NOT the bare <c>bucket</c> alias: an unqualified <c>bucket</c> binds to the
-    /// SOURCE column under PostgreSQL's input-column-wins rule and would group by hour. WITH NO DATA + IF NOT EXISTS, and
-    /// the hourly aggregate must exist first.
+    /// The query_stats daily aggregate, hierarchical from <see cref="QueryStatsHourlyView"/> (not raw): SUM of the hourly sums, MIN of
+    /// the mins, MAX of the maxes, SUM of the sample_counts. The GROUP BY uses <c>time_bucket('1 day', bucket)</c>, not the bare
+    /// <c>bucket</c> alias: an unqualified <c>bucket</c> binds to the source column (input-column-wins) and would group by hour. The
+    /// hourly aggregate must exist first.
     /// </summary>
     public const string CreateQueryStatsDailySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_stats_daily
 WITH (timescaledb.continuous) AS
@@ -3603,9 +3380,8 @@ GROUP BY server_id, server_name, database_name, module_name, query_hash, time_bu
 WITH NO DATA";
 
     /// <summary>
-    /// The one group index #4503 KEEPS on <see cref="CreateQueryStoreStatsDailySql"/>'s materialization:
-    /// <c>(server_id, bucket)</c>. The production catalog showed no read against <c>server_name</c> on the daily tier.
-    /// Built by <see cref="KeptIndexesSql"/>.
+    /// The one group index #4503 keeps on <see cref="CreateQueryStoreStatsDailySql"/>'s materialization: <c>(server_id, bucket)</c>,
+    /// since no read used <c>server_name</c> on the daily tier. Built by <see cref="KeptIndexesSql"/>.
     /// </summary>
     public static readonly string CreateQueryStoreStatsDailyKeptIndexesSql =
         KeptIndexesSql(QueryStoreStatsDailyView, "server_id");
@@ -3655,31 +3431,24 @@ WITH NO DATA";
        level starts empty of, and reads prefer whichever actually covers the window. */
 
     /// <summary>
-    /// L1 of the corrected Query Store rollups (#1849): one row per INTERVAL IDENTITY per collection hour, projecting each
-    /// interval's LAST snapshot. This level removes the double-count.
-    /// <para><c>last(x, collection_time)</c> because Query Store's runtime-stats columns are cumulative WITHIN an interval,
-    /// so its contribution is its final snapshot. <c>last()</c> is accepted inside a continuous aggregate with no flag, a
-    /// <c>row_number()</c> formulation is rejected.</para>
-    /// <para>Both interval keys are in the GROUP BY, not COALESCEd (#1853's argument). <c>runtime_stats_interval_id</c> is
-    /// the real identity but is NULL on the pre-V41 rows nothing can backfill, and <c>first_execution_time</c> is tier 1's
-    /// proxy, present on both. A post-V41 row keys on its real id (the proxy is functionally dependent on it), a legacy
-    /// row on the proxy alone, and the two never collide, so legacy rows are INCLUDED and degrade to tier 1's key.
-    /// Excluding them would drop every pre-upgrade hour from the corrected rollup. A COALESCE is accepted in a CAGG GROUP
-    /// BY but fuses two identity domains into one column.</para>
-    /// <para>Cardinality is near-raw (the reduction is only the collection multiplicity), so this is the one rollup with
-    /// deliberately SHORT retention (<see cref="IntervalRetentionInterval"/>). Nothing reads it, so it only has to outlive
-    /// raw for the arming gate and its consumers' refresh windows (<see cref="HourlyRefreshStartOffset"/>,
-    /// <see cref="DailyRefreshStartOffset"/>).</para>
-    /// <para><c>create_group_indexes = false</c> (#3597): nothing reads this relation by a group column. Its three
-    /// consumers (<see cref="CreateQueryStoreStatsCorrectedHourlySql"/>, <see cref="CreateQueryStoreStatsCorrectedDailySql"/>,
-    /// <see cref="CreateQueryStoreStatsIntervalDailySql"/>) refresh by <c>bucket</c> range, the probes read
-    /// <c>min(bucket)</c>, and retention drops whole chunks. The eleven default indexes taxed every refresh, which
-    /// re-materializes a bucket by DELETE + INSERT. Measured on a rig at one tenth of the largest store (PostgreSQL 18.4 /
-    /// TimescaleDB 2.28.1), one bucket's INSERT of 36,121 rows: 45.5 MB of WAL with the group indexes against 10.7 MB
-    /// with only the bucket index, 4.3x. On a 71.5 GiB materialization those are cold index leaf pages, the I/O the
-    /// alert-read victims were starved by. <see cref="EnsureIntervalDedupMaterializationIndexesAsync"/> brings an
-    /// existing store to the same shape, because the option only applies at CREATE. Scoped to THIS aggregate: the
-    /// composer-grain rollups are read by <c>server_id</c> and <c>query_hash</c> through those indexes.</para>
+    /// L1 of the corrected Query Store rollups (#1849): one row per interval identity per collection hour, projecting each interval's
+    /// last snapshot. This level removes the double-count.
+    /// <para><c>last(x, collection_time)</c> because the runtime-stats columns are cumulative within an interval, so its contribution
+    /// is its final snapshot. <c>last()</c> is accepted inside a continuous aggregate, a <c>row_number()</c> formulation is rejected.</para>
+    /// <para>Both interval keys are in the GROUP BY, not COALESCEd (#1853). <c>runtime_stats_interval_id</c> is the real identity but is
+    /// NULL on pre-V41 rows nothing can backfill, and <c>first_execution_time</c> is tier 1's proxy, present on both. A post-V41 row
+    /// keys on its real id, a legacy row on the proxy alone, and the two never collide, so legacy rows are included. Excluding them
+    /// would drop every pre-upgrade hour. A COALESCE would fuse two identity domains into one column.</para>
+    /// <para>Cardinality is near-raw, so this rollup has deliberately short retention (<see cref="IntervalRetentionInterval"/>).
+    /// Nothing reads it, so it only has to outlive raw for the arming gate and its consumers' refresh windows
+    /// (<see cref="HourlyRefreshStartOffset"/>, <see cref="DailyRefreshStartOffset"/>).</para>
+    /// <para><c>create_group_indexes = false</c> (#3597): nothing reads this relation by a group column. Its consumers
+    /// (<see cref="CreateQueryStoreStatsCorrectedHourlySql"/>, <see cref="CreateQueryStoreStatsCorrectedDailySql"/>,
+    /// <see cref="CreateQueryStoreStatsIntervalDailySql"/>) refresh by <c>bucket</c> range, the probes read <c>min(bucket)</c>, and
+    /// retention drops whole chunks, so the default indexes only taxed every DELETE + INSERT refresh (#3597).
+    /// <see cref="EnsureIntervalDedupMaterializationIndexesAsync"/> brings an existing store to the same shape, because the option
+    /// applies only at CREATE. Scoped to this aggregate: the composer-grain rollups are read by <c>server_id</c> and <c>query_hash</c>
+    /// through those indexes.</para>
     /// </summary>
     public const string CreateQueryStoreStatsIntervalHourlySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_store_stats_interval_hourly
 WITH (timescaledb.continuous, timescaledb.create_group_indexes = false) AS
@@ -3710,15 +3479,13 @@ GROUP BY server_id, server_name, database_name, module_name, query_hash, query_i
 WITH NO DATA";
 
     /// <summary>
-    /// The corrected composer-grain HOURLY rollup (#1849): <see cref="CreateQueryStoreStatsHourlySql"/>'s column set to the
-    /// byte, computed from the DEDUPED L1 instead of raw, so <c>ComposeCaggValueMapper</c> and every composed panel read it
-    /// unchanged.
-    /// <para>The weighted sums are rebuilt from L1's per-interval <c>last()</c> values (<c>avg_* * execution_count</c> is
-    /// that interval's total), so the weighted mean composes as <c>duration_us_weighted_sum / execution_count_sum</c>,
-    /// never an avg-of-avgs. <c>sample_count</c> carries L1's <c>sum(sample_count)</c>, the RAW SNAPSHOTS behind the
-    /// bucket, matching the old view's <c>count(*)</c>.</para>
-    /// <para>An identity-width hierarchical CAGG is a LEAF: its bucket equals L1's, so nothing can be built on it. That is
-    /// why <see cref="CreateQueryStoreStatsCorrectedDailySql"/> reads L1.</para>
+    /// The corrected composer-grain hourly rollup (#1849): <see cref="CreateQueryStoreStatsHourlySql"/>'s column set to the byte,
+    /// computed from the deduped L1 instead of raw, so <c>ComposeCaggValueMapper</c> and every composed panel read it unchanged.
+    /// <para>The weighted sums are rebuilt from L1's per-interval <c>last()</c> values (<c>avg_* * execution_count</c> is that
+    /// interval's total), so the weighted mean composes, never an avg-of-avgs. <c>sample_count</c> carries L1's
+    /// <c>sum(sample_count)</c>, the raw snapshots behind the bucket, matching the old view's <c>count(*)</c>.</para>
+    /// <para>An identity-width hierarchical CAGG is a leaf: its bucket equals L1's, so nothing can be built on it. That is why
+    /// <see cref="CreateQueryStoreStatsCorrectedDailySql"/> reads L1.</para>
     /// </summary>
     public const string CreateQueryStoreStatsCorrectedHourlySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_store_stats_corrected_hourly
 WITH (timescaledb.continuous, timescaledb.create_group_indexes = false) AS
@@ -3740,13 +3507,11 @@ GROUP BY server_id, server_name, database_name, module_name, query_hash, time_bu
 WITH NO DATA";
 
     /// <summary>
-    /// The group index #4503 KEEPS on <see cref="CreateQueryStoreStatsCorrectedHourlySql"/>'s materialization:
-    /// <c>(server_name, bucket)</c> for a scoped composer read. Its own <c>server_name</c> index showed 0 lifetime scans
-    /// in the production catalog read, so it is kept for scoped-panel reads. <c>database_name</c>'s group index is DROPPED
-    /// even though <see cref="QueryStoreTrendRouting.BuildRollupTrendSql"/> can filter on it: that read also filters
-    /// <c>server_id = $1</c> plus the bucket range and is served by the <c>(server_id, bucket)</c> index (#9215: the
-    /// covering <see cref="QueryStoreCorrectedHourlyServerCoveringIndexName"/>), and the real <c>database_name</c> index
-    /// showed ZERO lifetime scans.
+    /// The group index #4503 keeps on <see cref="CreateQueryStoreStatsCorrectedHourlySql"/>'s materialization: <c>(server_name, bucket)</c>
+    /// for a scoped composer read. <c>database_name</c>'s group index is dropped even though
+    /// <see cref="QueryStoreTrendRouting.BuildRollupTrendSql"/> can filter on it: that read also filters <c>server_id = $1</c> plus the
+    /// bucket range and is served by the <c>(server_id, bucket)</c> index (#9215: the covering
+    /// <see cref="QueryStoreCorrectedHourlyServerCoveringIndexName"/>).
     /// </summary>
     public static readonly string CreateQueryStoreStatsCorrectedHourlyKeptIndexesSql =
         KeptIndexesSql(QueryStoreStatsCorrectedHourlyView, "server_name");
@@ -3755,16 +3520,14 @@ WITH NO DATA";
     public const string QueryStoreCorrectedHourlyHashIndexName = "ix_qs_corrected_hourly_hash_bucket";
 
     /// <summary>
-    /// #7609 (V246): the index <c>get_query_fleet_summary</c>'s Query Store source reads, <c>(query_hash, bucket DESC)</c>
-    /// on the corrected hourly rollup's materialization. V152 dropped the auto-created <c>query_hash</c> index for zero
-    /// scans, but this read filters on the hash alone across every server and would scan the whole rollup. Named:
-    /// V246 runs it on an upgraded store, <see cref="QueryStoreRollupKeptIndexesSql"/> after the view is created on a fresh
-    /// one and on EVERY hourly convergence pass, and the Viewer's schema probe finds it by name. So the block reads
-    /// <c>pg_index</c> for the name first and issues <c>CREATE INDEX</c> only when it is missing: <c>CREATE INDEX IF NOT
-    /// EXISTS</c> alone still takes a ShareLock before checking the name, which conflicts with the refresh's
-    /// RowExclusiveLock. A settled store does a catalog read with no lock request. A store without TimescaleDB or the view
-    /// returns before touching anything. The lock timeout is V152's: the build waits out one refresh and then fails
-    /// retryably (#7667).
+    /// #7609 (V246): the index <c>get_query_fleet_summary</c>'s Query Store source reads, <c>(query_hash, bucket DESC)</c> on the
+    /// corrected hourly rollup's materialization. That read filters on the hash alone across every server and would scan the whole
+    /// rollup without it (V152 dropped the auto-created one). Named because V246 runs it on an upgraded store,
+    /// <see cref="QueryStoreRollupKeptIndexesSql"/> after the view is created on a fresh one and on every hourly convergence pass, and
+    /// the Viewer's schema probe finds it by name. The block reads <c>pg_index</c> first and issues <c>CREATE INDEX</c> only when the
+    /// name is missing: <c>CREATE INDEX IF NOT EXISTS</c> alone takes a ShareLock before checking, which conflicts with the refresh's
+    /// RowExclusiveLock. A store without TimescaleDB or the view returns before touching anything. The lock timeout is V152's: the
+    /// build waits out one refresh and then fails retryably (#7667).
     /// </summary>
     public static readonly string CreateQueryStoreCorrectedHourlyHashIndexSql = @"
 SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -3805,19 +3568,15 @@ END $$;";
     private const string QueryStoreTrendIncludeColumns = "database_name, execution_count_sum, duration_us_weighted_sum";
 
     /// <summary>
-    /// #9215 (V291): the one server index on the corrected hourly rollup's materialization,
-    /// <c>(server_id, bucket DESC) INCLUDE (database_name, execution_count_sum, duration_us_weighted_sum)</c>, under
-    /// <see cref="QueryStoreCorrectedHourlyServerCoveringIndexName"/>. The 7-day <c>get_query_store_duration_trend</c> read
-    /// filters on server and a bucket range and sums two columns by bucket. On the newest uncompressed chunks the plain
-    /// <c>(server_id, bucket)</c> index went to the heap once per row, or the planner read the whole covering hash index
-    /// and filtered by server. The key is the plain index's, so every reader it served is served, and the plain one is
-    /// dropped so the refresh writes one server index, not two.
-    /// <para>One <c>DO</c> block with the lock behaviour of <see cref="CreateQueryStoreCorrectedHourlyHashIndexSql"/>
-    /// (#7609): a catalog read first, <c>CREATE INDEX</c> only when the named index is missing, the V152
-    /// <c>lock_timeout</c> (#7667), and an early return without TimescaleDB or the view. The plain index, found by shape as
-    /// <see cref="KeptIndexesSql(string, string)"/> finds it, is dropped only after the covering one exists, so a reader
-    /// always has a server index. Run by V291 on an upgraded store and by <see cref="QueryStoreRollupKeptIndexesSql"/>
-    /// after the view is created and on every convergence pass, so a rebuilt view never keeps the plain one.</para>
+    /// #9215 (V291): the one server index on the corrected hourly rollup's materialization, a covering <c>(server_id, bucket DESC)</c>
+    /// under <see cref="QueryStoreCorrectedHourlyServerCoveringIndexName"/>. The 7-day <c>get_query_store_duration_trend</c> read
+    /// filters on server and a bucket range and sums two columns by bucket, and on the newest uncompressed chunks the plain
+    /// <c>(server_id, bucket)</c> index went to the heap once per row. The key is the plain index's, so every reader it served is still
+    /// served, and the plain one is dropped so the refresh writes one server index.
+    /// <para>One <c>DO</c> block with the lock behaviour of <see cref="CreateQueryStoreCorrectedHourlyHashIndexSql"/> (#7609, #7667).
+    /// The plain index, found by shape as <see cref="KeptIndexesSql(string, string)"/> finds it, is dropped only after the covering one
+    /// exists, so a reader always has a server index. Run by V291 on an upgraded store and by
+    /// <see cref="QueryStoreRollupKeptIndexesSql"/> after the view is created and on every convergence pass.</para>
     /// </summary>
     public static readonly string CreateQueryStoreCorrectedHourlyServerCoveringIndexSql = @"
 SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + @"s';
@@ -3898,16 +3657,14 @@ END $$;";
 
     /// <summary>
     /// #9149 (V284): one <c>DO</c> block that gives <paramref name="view"/>'s materialization the covering index
-    /// <c>(query_hash, bucket DESC) INCLUDE (<paramref name="includeColumns"/>)</c> under <paramref name="indexName"/>. The
-    /// fleet summary filters on the hash alone across every server, so a plain (query_hash, bucket) index cost one heap
-    /// page per matching hourly row. When the covering index is already there (more attributes than key attributes, found
-    /// by name) the block is a catalog read with no lock. With no index of that name it builds the covering index. With a
-    /// narrow index of that name (V246's) it builds the covering one under a temporary name, drops the narrow one, and
-    /// renames, so readers keep an index and the DROP's exclusive lock lasts only to the commit. Every build is issued
-    /// against the aggregate's view, which TimescaleDB routes to the materialization, so the database owner needs no
-    /// privilege on <c>_timescaledb_internal</c> (#9691). A store without TimescaleDB or the view returns before touching
-    /// anything. <paramref name="keyColumns"/> defaults to the hash and bucket, and #11206 passes a key that leads with the
-    /// server.
+    /// <c>(query_hash, bucket DESC) INCLUDE (<paramref name="includeColumns"/>)</c> under <paramref name="indexName"/>. The fleet
+    /// summary filters on the hash alone across every server, so a plain index costs one heap page per matching hourly row. When the
+    /// covering index is there (more attributes than key attributes, found by name) the block is a catalog read with no lock. With no
+    /// index of that name it builds the covering one. With a narrow one of that name (V246's) it builds the covering one under a
+    /// temporary name, drops the narrow one and renames, so readers keep an index and the DROP's exclusive lock lasts only to the
+    /// commit. Builds go against the aggregate's view, which TimescaleDB routes to the materialization, so the database owner needs no
+    /// privilege on <c>_timescaledb_internal</c> (#9691). A store without TimescaleDB or the view returns before touching anything.
+    /// <paramref name="keyColumns"/> defaults to the hash and bucket, and #11206 passes a key that leads with the server.
     /// </summary>
     private static string FleetSummaryCoveringIndexBlock(string view, string indexName, string includeColumns, string keyColumns = "query_hash, bucket DESC") => $@"
 DO $$
@@ -3965,10 +3722,9 @@ END $$;";
 
     /// <summary>
     /// #9149 (V284): the Query Store arm's covering hash index. It replaces V246's narrow
-    /// <see cref="QueryStoreCorrectedHourlyHashIndexName"/> in place (same name, so the Viewer's V246 sentinel holds) with
-    /// <c>(query_hash, bucket DESC) INCLUDE (server_id, database_name, execution_count_sum, cpu_us_weighted_sum, duration_us_weighted_sum)</c>.
-    /// Run by V284 on an upgraded store and by <see cref="QueryStoreRollupKeptIndexesSql"/> in place of V246's block, so a
-    /// rebuilt view never gets the narrow one back. See <see cref="FleetSummaryCoveringIndexBlock"/> for the lock behaviour.
+    /// <see cref="QueryStoreCorrectedHourlyHashIndexName"/> in place (same name, so the Viewer's V246 sentinel holds). Run by V284 on
+    /// an upgraded store and by <see cref="QueryStoreRollupKeptIndexesSql"/> in place of V246's block, so a rebuilt view never gets the
+    /// narrow one back. Lock behaviour: <see cref="FleetSummaryCoveringIndexBlock"/>.
     /// </summary>
     public static readonly string CreateQueryStoreCorrectedHourlyHashCoveringIndexSql =
         "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
@@ -3978,21 +3734,19 @@ END $$;";
     public const string QueryStoreCorrectedDailyHashIndexName = "ix_qs_corrected_daily_hash_bucket";
 
     /// <summary>
-    /// #9223 (V292): the hourly rollup's covering hash index (<see cref="CreateQueryStoreCorrectedHourlyHashCoveringIndexSql"/>)
-    /// on the corrected DAILY rollup's materialization. The <c>mid</c> arm of <c>get_query_fleet_summary</c>'s Query Store
-    /// statement filters the daily rollup on the hash alone, and the newest daily chunks are uncompressed with a bucket
-    /// index only, so the plan read every row of them. The index carries the columns the arm sums. Same block and lock
-    /// behaviour as the hourly one. No narrow index of this name ever existed, so nothing is dropped.
+    /// #9223 (V292): the hourly rollup's covering hash index (<see cref="CreateQueryStoreCorrectedHourlyHashCoveringIndexSql"/>) on the
+    /// corrected daily rollup's materialization. The <c>mid</c> arm of <c>get_query_fleet_summary</c>'s Query Store statement filters
+    /// the daily rollup on the hash alone, and the newest daily chunks are uncompressed with a bucket index only, so the plan read
+    /// every row of them. Same block and lock behaviour as the hourly one. There is no narrower index of this name to drop.
     /// </summary>
     public static readonly string CreateQueryStoreCorrectedDailyHashCoveringIndexSql =
         "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
         + FleetSummaryCoveringIndexBlock(QueryStoreStatsCorrectedDailyView, QueryStoreCorrectedDailyHashIndexName, QueryStoreFleetSummaryIncludeColumns);
 
     /// <summary>
-    /// #9149 (V284): the covering hash indexes under the plan cache arms of <c>get_query_fleet_summary</c>, one per hourly
-    /// rollup the read can name (the interval-honest one, and the legacy one while the stitched read reaches it). The
-    /// planner reads the pair keys and the three sums from the index, so the newest days, which the daily rollup cannot
-    /// serve without changing the answer, avoid a heap page per row.
+    /// #9149 (V284): the covering hash indexes under the plan cache arms of <c>get_query_fleet_summary</c>, one per hourly rollup the
+    /// read can name (the interval-honest one, and the legacy one while the stitched read reaches it). They keep the newest days, which
+    /// the daily rollup cannot serve without changing the answer, from costing a heap page per row.
     /// </summary>
     public static readonly string CreateQueryStatsHourlyHashCoveringIndexesSql =
         "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
@@ -4000,10 +3754,9 @@ END $$;";
         + "\n" + FleetSummaryCoveringIndexBlock(QueryStatsHourlyView, QueryStatsHourlyHashCoveringIndexName, PlanCacheFleetSummaryIncludeColumns);
 
     /// <summary>
-    /// #10226 (V331): the covering hash index under the plan cache arms of <c>get_query_fleet_summary</c>, the per-query
-    /// trend walk and the heat map, on the io hourly those reads name where it holds the window. Same block and the same
-    /// <c>SET LOCAL lock_timeout</c> as V284's rung, with the same include list because the io hourly carries every
-    /// column the interval hourly does.
+    /// #10226 (V331): the covering hash index under the plan cache arms of <c>get_query_fleet_summary</c>, the per-query trend walk and
+    /// the heat map, on the io hourly those reads name where it holds the window. Same block and <c>SET LOCAL lock_timeout</c> as
+    /// V284's rung, with the same include list because the io hourly carries every column the interval hourly does.
     /// </summary>
     public static readonly string CreateQueryStatsIoHourlyHashCoveringIndexSql =
         "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
@@ -4023,16 +3776,13 @@ END $$;";
     private const string IoHashBucketIncludeColumns = "database_name, worker_time_sum";
 
     /// <summary>
-    /// #11206 (V353): the covering index under the plan_risk two-pass rank, on the io hourly's and io daily's
-    /// materializations. The rank reads one server's rows by hash and bucket and sums <c>worker_time_sum</c> per (hash,
-    /// database). A compressed chunk is read through its own layout and is unaffected, but each uncompressed chunk (the
-    /// newest days, inside the compress-after window) was read from the heap row by row. With the database and the sum in
-    /// the index the planner answers those chunks from it. Built as
-    /// <see cref="CreateQueryStatsIoHourlyHashCoveringIndexSql"/> is: a catalog read when the index is there, a plain
-    /// <c>CREATE INDEX IF NOT EXISTS</c> against the aggregate's view otherwise, never CONCURRENTLY (TimescaleDB refuses
-    /// it on a hypertable), under the same <c>SET LOCAL lock_timeout</c>. A store without TimescaleDB, or whose view is not
-    /// built yet, returns early: the ensure sweep builds both indexes with the views
-    /// (<see cref="QueryStatsHourlyCoveringIndexSql"/>).
+    /// #11206 (V353): the covering index under the plan_risk two-pass rank, on the io hourly's and io daily's materializations. The
+    /// rank reads one server's rows by hash and bucket and sums <c>worker_time_sum</c> per (hash, database), and each uncompressed
+    /// chunk (the newest days, inside the compress-after window) was read from the heap row by row. Built as
+    /// <see cref="CreateQueryStatsIoHourlyHashCoveringIndexSql"/> is: a catalog read when the index is there, else a plain
+    /// <c>CREATE INDEX IF NOT EXISTS</c> against the aggregate's view, never CONCURRENTLY (TimescaleDB refuses it on a hypertable),
+    /// under the same <c>SET LOCAL lock_timeout</c>. A store without TimescaleDB, or whose view is not built yet, returns early: the
+    /// ensure sweep builds both indexes with the views (<see cref="QueryStatsHourlyCoveringIndexSql"/>).
     /// </summary>
     public static readonly string CreateQueryStatsIoHashBucketCoveringIndexesSql =
         "SET LOCAL lock_timeout = '" + (PgMigrations.MigrationCommandTimeoutSeconds - 20) + "s';"
@@ -4040,11 +3790,10 @@ END $$;";
         + "\n" + FleetSummaryCoveringIndexBlock(QueryStatsIoDailyView, QueryStatsIoDailyHashBucketCoveringIndexName, IoHashBucketIncludeColumns, IoHashBucketKeyColumns);
 
     /// <summary>
-    /// #9149: the plan cache hourly rollups' covering hash indexes by view, run right after each view is created (a fresh
-    /// store) and on every convergence pass, next to <see cref="QueryStoreRollupKeptIndexesSql"/>. A catalog read when the
-    /// index is there. The io hourly's entry (#10226) is the same block, and the io hourly and io daily also get the
-    /// plan_risk rank's covering index (<see cref="CreateQueryStatsIoHashBucketCoveringIndexesSql"/>, #11206), so a fresh
-    /// store matches a migrated one.
+    /// #9149: the plan cache hourly rollups' covering hash indexes by view, run right after each view is created and on every
+    /// convergence pass, next to <see cref="QueryStoreRollupKeptIndexesSql"/>. The io hourly's entry (#10226) is the same block, and the
+    /// io hourly and io daily also get the plan_risk rank's covering index (<see cref="CreateQueryStatsIoHashBucketCoveringIndexesSql"/>,
+    /// #11206), so a fresh store matches a migrated one.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> QueryStatsHourlyCoveringIndexSql = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -4056,13 +3805,11 @@ END $$;";
     };
 
     /// <summary>
-    /// The corrected composer-grain DAILY rollup (#1849): the columns of <see cref="CreateQueryStoreStatsCorrectedHourlySql"/>
-    /// at a 1-day bucket, sourced from L1 DIRECTLY.
-    /// <para>A sibling of the corrected hourly, not its child, because an identity-width hierarchical CAGG is a leaf and a
-    /// daily built on the corrected hourly is rejected. Every other daily here IS built on its hourly, so the asymmetry is
-    /// load-bearing. Reading L1 also keeps the daily one hop from the dedup, so it does not inherit the hourly's straddle
-    /// residual.</para>
-    /// <para>Kept indefinitely (no retention policy), like the other daily rollups.</para>
+    /// The corrected composer-grain daily rollup (#1849): the columns of <see cref="CreateQueryStoreStatsCorrectedHourlySql"/> at a
+    /// 1-day bucket, sourced from L1 directly.
+    /// <para>A sibling of the corrected hourly, not its child: an identity-width hierarchical CAGG is a leaf and a daily built on it is
+    /// rejected. Reading L1 also keeps the daily one hop from the dedup, so it does not inherit the hourly's straddle residual. Kept
+    /// indefinitely (no retention policy), like the other dailies.</para>
     /// </summary>
     public const string CreateQueryStoreStatsCorrectedDailySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_store_stats_corrected_daily
 WITH (timescaledb.continuous, timescaledb.create_group_indexes = false) AS
@@ -4084,30 +3831,25 @@ GROUP BY server_id, server_name, database_name, module_name, query_hash, time_bu
 WITH NO DATA";
 
     /// <summary>
-    /// The one group index #4503 KEEPS on <see cref="CreateQueryStoreStatsCorrectedDailySql"/>'s materialization:
-    /// <c>(server_id, bucket)</c>. No <c>server_name</c> pair: the daily tier showed no reads against it on the
-    /// production catalog.
+    /// The one group index #4503 keeps on <see cref="CreateQueryStoreStatsCorrectedDailySql"/>'s materialization:
+    /// <c>(server_id, bucket)</c>. No <c>server_name</c> pair, since no read used it on the daily tier.
     /// </summary>
     public static readonly string CreateQueryStoreStatsCorrectedDailyKeptIndexesSql =
         KeptIndexesSql(QueryStoreStatsCorrectedDailyView, "server_id");
 
     /// <summary>
-    /// L2 of the corrected Query Store rollups (#1869): L1 re-deduped at the DAY grain, one row per interval identity per
-    /// DAY projecting that interval's LAST snapshot of the day.
-    /// <para>L1 keys on the collection HOUR, so an interval collected across an hour boundary leaves TWO cumulative rows
-    /// and <see cref="CreateQueryStoreStatsCorrectedDailySql"/>'s <c>sum</c> counts it twice (bounded by 2x, measured 1.97x
-    /// on the seeded proof). <c>last(execution_count, bucket)</c> over the day collapses them before the collapse to
-    /// composer dims.</para>
-    /// <para>Legal only because it WIDENS. A hierarchical CAGG whose bucket equals its parent's is a leaf (see the block
-    /// comment above), so L2 could not exist at 1 hour. The <c>1h -> 1d -> 1d</c> chain was live-probed ACCEPTED on
-    /// PostgreSQL 18.4 / TimescaleDB 2.28.1 with its refresh and retention policies.</para>
-    /// <para>What it does NOT remove: an interval whose snapshots straddle MIDNIGHT still produces two rows, one per day,
-    /// and is counted twice. <c>QueryStoreCollector</c> fetches an interval while its <c>last_execution_time</c> keeps
-    /// advancing, so a 60-minute interval crosses an hour boundary almost always but a day boundary about once per 24
-    /// intervals, a ~4% over-count against the 97% removed. Pinned by a live test, and the cost of a fifth near-raw level
-    /// is filed as #1879.</para>
-    /// <para>Keyed on interval identity, so near-raw cardinality, but at a day bucket it is the SMALLER of the two, with a
-    /// short horizon too (<see cref="IntervalDailyRetentionInterval"/>).</para>
+    /// L2 of the corrected Query Store rollups (#1869): L1 re-deduped at the day grain, one row per interval identity per day
+    /// projecting that interval's last snapshot of the day.
+    /// <para>L1 keys on the collection hour, so an interval collected across an hour boundary leaves two cumulative rows and
+    /// <see cref="CreateQueryStoreStatsCorrectedDailySql"/>'s <c>sum</c> counts it twice. <c>last(execution_count, bucket)</c> over the
+    /// day collapses them first.</para>
+    /// <para>Legal only because it widens: a hierarchical CAGG whose bucket equals its parent's is a leaf, so L2 could not exist at 1
+    /// hour. The <c>1h -> 1d -> 1d</c> chain is accepted by TimescaleDB with its refresh and retention policies.</para>
+    /// <para>An interval whose snapshots straddle midnight still produces two rows and is counted twice: <c>QueryStoreCollector</c>
+    /// fetches an interval while its <c>last_execution_time</c> advances, so a 60-minute interval crosses an hour boundary almost
+    /// always but a day boundary about once per 24 intervals. Pinned by a live test, and a fifth near-raw level is #1879.</para>
+    /// <para>Keyed on interval identity, so near-raw cardinality, but the smaller of the two at a day bucket, with a short horizon too
+    /// (<see cref="IntervalDailyRetentionInterval"/>).</para>
     /// </summary>
     public const string CreateQueryStoreStatsIntervalDailySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_store_stats_interval_daily
 WITH (timescaledb.continuous, timescaledb.create_group_indexes = false) AS
@@ -4138,20 +3880,19 @@ GROUP BY server_id, server_name, database_name, module_name, query_hash, query_i
 WITH NO DATA";
 
     /// <summary>
-    /// The one group index #4503 KEEPS on <see cref="CreateQueryStoreStatsIntervalDailySql"/>'s materialization:
-    /// <c>(server_id, bucket)</c>. This is L2, not a read target, and the production catalog showed zero reads on all
-    /// eleven of its default group indexes. <c>server_id</c> is kept as the universal dimension, not for a specific reader.
+    /// The one group index #4503 keeps on <see cref="CreateQueryStoreStatsIntervalDailySql"/>'s materialization:
+    /// <c>(server_id, bucket)</c>. L2 is not a read target and none of its default group indexes were read, so <c>server_id</c> stays
+    /// only as the universal dimension.
     /// </summary>
     public static readonly string CreateQueryStoreStatsIntervalDailyKeptIndexesSql =
         KeptIndexesSql(QueryStoreStatsIntervalDailyView, "server_id");
 
     /// <summary>
-    /// The composer-grain DAILY rollup computed from the DAY-grain dedup (#1869):
-    /// <see cref="CreateQueryStoreStatsCorrectedDailySql"/>'s column set to the byte, sourced from L2 instead of L1 so an
-    /// hour-straddling interval is counted ONCE. Same column names, so <c>ComposeCaggValueMapper</c> and every composed
-    /// panel read it unchanged. <c>sample_count</c> still carries the RAW SNAPSHOTS behind the bucket.
-    /// <para>An identity-width hierarchical CAGG (1 day over L2's 1 day) and therefore a LEAF, which is fine at the end of
-    /// the chain and was not at L2. Kept indefinitely (no retention policy), like every other daily.</para>
+    /// The composer-grain daily rollup from the day-grain dedup (#1869): <see cref="CreateQueryStoreStatsCorrectedDailySql"/>'s column
+    /// set to the byte, sourced from L2 so an hour-straddling interval is counted once. <c>ComposeCaggValueMapper</c> and every composed
+    /// panel read it unchanged. <c>sample_count</c> still carries the raw snapshots behind the bucket.
+    /// <para>An identity-width hierarchical CAGG is a leaf, fine at the end of the chain (not at L2). Kept indefinitely (no retention
+    /// policy), like every other daily.</para>
     /// </summary>
     public const string CreateQueryStoreStatsDayGrainDailySql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.query_store_stats_daygrain_daily
 WITH (timescaledb.continuous, timescaledb.create_group_indexes = false) AS
@@ -4180,23 +3921,18 @@ WITH NO DATA";
         KeptIndexesSql(QueryStoreStatsDayGrainDailyView, "server_id");
 
     /// <summary>
-    /// The HOURLY refresh window: each hourly continuous aggregate re-materializes <c>[now - 1 day, now - 1 hour]</c> on
-    /// every run.
-    /// <para>1 day rather than 3 (#3012). A refresh's cost is set by the WINDOW it re-scans, not by the rows that arrived,
-    /// so a 3-day window against <see cref="RawRetentionInterval"/>'s 4 days re-materialized about three quarters of the
-    /// hypertable every hour. Measured on the production store, the heaviest hourly refresh
-    /// (<see cref="QueryStoreStatsIntervalHourlyView"/>) ran 118-175% of its 1-hour cadence while rows per hour FELL ~3x,
-    /// which rules out "more rows" and rules in "too much window". The post-narrowing figure is on
+    /// The hourly refresh window: each hourly continuous aggregate re-materializes <c>[now - 1 day, now - 1 hour]</c> on every run.
+    /// <para>1 day rather than 3 (#3012). A refresh's cost is set by the window it re-scans, not the rows that arrived, so a 3-day
+    /// window against <see cref="RawRetentionInterval"/> re-materialized about three quarters of the hypertable every hour and the
+    /// heaviest refresh (<see cref="QueryStoreStatsIntervalHourlyView"/>) outran its cadence. The ceiling after narrowing is
     /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>.</para>
-    /// <para>A job that outruns its cadence cannot recover. A refresh holds <c>AccessShareLock</c> on the hypertable it
-    /// reads, the compression policy queues an <c>AccessExclusiveLock</c> behind it, and a queued exclusive request blocks
-    /// every SUBSEQUENT shared request, so collector writes and readers pile up behind a merely QUEUED lock. At over 100% of
-    /// cadence the next run starts into the previous one's tail and the convoy sustains itself. Narrowing makes the heavy
-    /// refresh finish and the phase grid (<see cref="LightRefreshStepMinutes"/>) keeps the rest out of everyone's way.</para>
-    /// <para>Live collectors append current-time rows, so a day is generous. The one writer of BACKDATED rows is
-    /// <c>QueryStoreBackfill</c>, and its reach is DERIVED from this span (minus one
-    /// <see cref="HourlyRefreshScheduleInterval"/>, since the window slides between runs), not from the raw retention
-    /// horizon, so a retention increase does not buy more refresh cost.</para>
+    /// <para>A job that outruns its cadence cannot recover: a refresh holds <c>AccessShareLock</c>, the compression policy queues an
+    /// <c>AccessExclusiveLock</c> behind it, and a queued exclusive request blocks every later shared request, so collector writes and
+    /// readers pile up. Past 100% of cadence the next run starts into the previous one's tail and the convoy sustains itself. The
+    /// phase grid (<see cref="LightRefreshStepMinutes"/>) keeps the rest out of the heavy refresh's way.</para>
+    /// <para>Live collectors append current-time rows. The one writer of backdated rows is <c>QueryStoreBackfill</c>, whose reach is
+    /// derived from this span (minus one <see cref="HourlyRefreshScheduleInterval"/>, since the window slides), not from the raw
+    /// retention horizon.</para>
     /// </summary>
     public const string HourlyRefreshStartOffset = "1 day";
 
@@ -4217,17 +3953,16 @@ WITH NO DATA";
     public static readonly TimeSpan HourlyRefreshScheduleSpan = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// The <c>end_offset</c> of <see cref="QueryStatsIoHourlyView"/>'s refresh policy and of its sample-count child
+    /// The <c>end_offset</c> of <see cref="QueryStatsIoHourlyView"/>'s refresh policy and its sample-count child
     /// (<see cref="IoHourlySampleCounts.QueryStatsView"/>): 15 minutes, where every other hourly policy carries one hour
     /// (<see cref="HourlyRefreshEndOffsetFor"/>) (#11477).
-    /// <para>A refresh materializes the whole buckets that end at or before <c>now - end_offset</c>. With a one hour offset
-    /// and the refresh on a fixed minute, bucket B lands at (B+2):minute, so a read reaches an hour of raw rows past the
-    /// rollup's ceiling. With 15 minutes and a refresh minute of 15 or later (<see cref="QueryStatsIoHourlyRefreshMinute"/>)
-    /// the run still stops at the hour just closed and B lands at (B+1):minute. The refresh minute must stay at or after
-    /// this offset's minutes, or the run stops an hour earlier than the bucket it should reach.</para>
-    /// <para>Not less than 15: the collector commits each batch seconds after its stamp, so a refresh 15 minutes after the
-    /// hour closes finds every batch committed. A batch committed after the run is not in the rollup, the hour's sample
-    /// count stops matching the hour ledger, and the count guard sends that cell to raw until the next refresh.</para>
+    /// <para>A refresh materializes whole buckets that end at or before <c>now - end_offset</c>. With a one hour offset and a fixed
+    /// refresh minute, bucket B lands at (B+2):minute, so a read reaches an hour of raw rows past the rollup's ceiling. With 15 minutes
+    /// and a refresh minute of 15 or later (<see cref="QueryStatsIoHourlyRefreshMinute"/>) B lands at (B+1):minute. The refresh minute
+    /// must stay at or after this offset's minutes, or the run stops an hour early.</para>
+    /// <para>Not less than 15: the collector commits each batch seconds after its stamp. A batch committed after the run is not in the
+    /// rollup, so the hour's sample count stops matching the hour ledger and the count guard sends that cell to raw until the next
+    /// refresh.</para>
     /// </summary>
     public const string QueryStatsIoHourlyEndOffset = "15 minutes";
 
@@ -4235,10 +3970,9 @@ WITH NO DATA";
     public static readonly TimeSpan QueryStatsIoHourlyEndSpan = TimeSpan.FromMinutes(15);
 
     /// <summary>
-    /// The <c>end_offset</c> text of <paramref name="view"/>'s hourly refresh policy:
-    /// <see cref="QueryStatsIoHourlyEndOffset"/> for <see cref="QueryStatsIoHourlyView"/> and its query_stats sample-count
-    /// child, <see cref="HourlyRefreshScheduleInterval"/> for every other hourly aggregate, which leaves only the
-    /// still-filling current bucket unmaterialized.
+    /// The <c>end_offset</c> text of <paramref name="view"/>'s hourly refresh policy: <see cref="QueryStatsIoHourlyEndOffset"/> for
+    /// <see cref="QueryStatsIoHourlyView"/> and its query_stats sample-count child, <see cref="HourlyRefreshScheduleInterval"/> for every
+    /// other hourly aggregate, which leaves only the still-filling current bucket unmaterialized.
     /// </summary>
     public static string HourlyRefreshEndOffsetFor(string view)
         => HasOwnRefreshEndOffset(view) ? QueryStatsIoHourlyEndOffset : HourlyRefreshScheduleInterval;
@@ -4254,16 +3988,15 @@ WITH NO DATA";
             || string.Equals(view, IoHourlySampleCounts.QueryStatsView, StringComparison.Ordinal);
 
     /// <summary>
-    /// The DAILY refresh window: 4 days.
-    /// <para>Do not "make it consistent" with the hourly window (#3012). A daily job runs once a day, so 4 days of scan
-    /// against an 86,400-second cadence is nowhere near its schedule interval and never joined the convoy. The window is
-    /// the buffer <see cref="HourlyRetentionInterval"/> leans on: hourly rollups drop at 90 days, and the daily refresh
-    /// reaching 4 days back guarantees a drop never outruns the aggregate preserving that history.</para>
-    /// <para>4 and not 3 (#8302). The scheduler refreshes only the WHOLE daily buckets inside
-    /// <c>[now - start_offset, now - 1 day]</c> and a daily job runs at some minute of the day, so a 3-day window holds
-    /// exactly ONE whole bucket per run. A store down across that run (PostgreSQL stopped, a refresh job in backoff, a
-    /// service outage) loses the day for good. A 4-day window holds two whole buckets, so every day is inside the window on
-    /// two consecutive runs and a store down up to about a day fills the missed day on the next run.</para>
+    /// The daily refresh window: 4 days.
+    /// <para>Do not "make it consistent" with the hourly window (#3012). A daily job runs once a day, so 4 days of scan is nowhere near
+    /// its schedule interval and never joined the convoy. The window is the buffer <see cref="HourlyRetentionInterval"/> leans on:
+    /// hourly rollups drop at 90 days, and a daily refresh reaching 4 days back guarantees a drop never outruns the aggregate
+    /// preserving that history.</para>
+    /// <para>4 and not 3 (#8302). The scheduler refreshes only whole daily buckets inside <c>[now - start_offset, now - 1 day]</c> and a
+    /// daily job runs at some minute of the day, so a 3-day window holds exactly one whole bucket per run, and a store down across that
+    /// run (PostgreSQL stopped, a job in backoff, a service outage) loses the day for good. A 4-day window holds two, so every day is
+    /// inside the window on two consecutive runs and a store down up to about a day fills the missed day.</para>
     /// </summary>
     public const string DailyRefreshStartOffset = "4 days";
 
@@ -4273,19 +4006,18 @@ WITH NO DATA";
     public static readonly TimeSpan DailyRefreshStartSpan = TimeSpan.FromDays(4);
 
     /// <summary>
-    /// The refresh window of a daily whose PARENT is another daily (#6070): one bucket wider than
-    /// <see cref="DailyRefreshStartOffset"/>, so 5 days. Only <see cref="QueryStoreStatsDayGrainDailyView"/> (hourly, then
-    /// <c>interval_daily</c>, then <c>daygrain_daily</c>) qualifies, and <see cref="IsDailyParentedDaily"/> derives the set
-    /// from the parent relation.
-    /// <para>A daily policy's window <c>[now - start, now - 1 day]</c> holds <c>start - 2</c> whole buckets at any run time
-    /// off a bucket boundary, and the daily tier is on finish-to-start scheduling, so two daily jobs have no fixed order.
-    /// When the child runs before its parent it refreshes a day the parent has not written, gets nothing, and by the next
-    /// run the parent's invalidation is outside its window, so the day is never refreshed. Finish-to-start keeps that order
-    /// for good (the parent's longer run drifts later). One more bucket refreshes every day once more on the day AFTER its
-    /// parent wrote it. An hourly-parented daily needs none, its parent refreshes every hour.</para>
+    /// The refresh window of a daily whose parent is another daily (#6070): one bucket wider than <see cref="DailyRefreshStartOffset"/>.
+    /// Only <see cref="QueryStoreStatsDayGrainDailyView"/> qualifies, and <see cref="IsDailyParentedDaily"/> derives the set from the
+    /// parent relation.
+    /// <para>A daily policy's window <c>[now - start, now - 1 day]</c> holds <c>start - 2</c> whole buckets off a bucket boundary, and
+    /// the daily tier is on finish-to-start scheduling, so two daily jobs have no fixed order. When the child runs before its parent it
+    /// refreshes a day the parent has not written, and by the next run the parent's invalidation is outside its window, so the day is
+    /// never refreshed. Finish-to-start keeps that order for good (the parent's longer run drifts later). One more bucket refreshes
+    /// every day once more on the day after its parent wrote it. An hourly-parented daily needs none, its parent refreshes every
+    /// hour.</para>
     /// <para>Not an <c>initial_start</c> or fixed schedule: the daily tier keeps finish-to-start (see
-    /// <see cref="AddDailyRefreshPolicySql"/>). The window stays below <see cref="HourlyRetentionSpan"/>, and the view's
-    /// compress_after follows it (<see cref="AggregateCompressAfterSpanFor"/>).</para>
+    /// <see cref="AddDailyRefreshPolicySql"/>). The window stays below <see cref="HourlyRetentionSpan"/>, and the view's compress_after
+    /// follows it (<see cref="AggregateCompressAfterSpanFor"/>).</para>
     /// </summary>
     public const string DailyChildRefreshStartOffset = "5 days";
 
@@ -4312,13 +4044,10 @@ WITH NO DATA";
     public const string DailyRefreshScheduleInterval = "1 day";
 
     /// <summary>
-    /// One bucket per transaction for the daily refreshes (#3745). A daily policy's window is
-    /// <see cref="DailyRefreshStartOffset"/> wide and TimescaleDB re-materializes every daily bucket in it in ONE
-    /// transaction, so one run wrote 8.3 million rows and overran <c>max_wal_size</c> into a forced checkpoint.
-    /// With <c>buckets_per_batch</c> set, "each batch is an individual transaction", so peak WAL is one bucket
-    /// however large the store gets. The 16 GB <c>max_wal_size</c> only moves the cliff.
-    /// The sliced policy logs one <c>continuous aggregate refresh ... (batch N of M)</c> line per bucket.
-    /// Daily only: the hourly window is already one bucket per run (#3012).
+    /// One bucket per transaction for the daily refreshes (#3745). TimescaleDB re-materializes every daily bucket in the window in one
+    /// transaction, so one run wrote millions of rows and overran <c>max_wal_size</c> into a forced checkpoint. With
+    /// <c>buckets_per_batch</c> set each batch is its own transaction, so peak WAL is one bucket however large the store gets. Daily
+    /// only: the hourly window is already one bucket per run (#3012).
     /// </summary>
     public const int DailyRefreshBucketsPerBatch = 1;
 
@@ -4329,40 +4058,32 @@ WITH NO DATA";
     public static int MinutesInHourlyCadence => (int)HourlyRefreshScheduleSpan.TotalMinutes;
 
     /// <summary>
-    /// The hourly refresh grid (#3012, #3174), as a method so the next reader can re-derive it. Four bands
-    /// across the hour: the light refreshes, one per <see cref="LightRefreshStepMinutes"/>. Then
-    /// <see cref="CompressionPhaseGuardMinutes"/> of clear. Then the heaviest refresh's window,
-    /// <see cref="HeaviestRefreshWindowMinutes"/> wide, which no other refresh starts inside until its recorded
-    /// run ends (<see cref="QueryStatsIoHourlyRefreshMinute"/>, #11477). Then the compression band,
-    /// <see cref="CompressionPhaseBandMinutes"/> wide. Then the tail (#8053): hourly refreshes built from another
-    /// hourly refresh, one per minute in the last <see cref="HierarchicalHourlyRefreshCount"/> minutes.
-    ///
-    /// <para>Every start minute is distinct whatever the list order, so refreshes never start together. The
-    /// convoy (#3012) formed on a compression policy's queued <c>AccessExclusiveLock</c> arriving while a refresh
-    /// held <c>AccessShareLock</c>, and refreshes hold compatible locks. Runs can still overlap: serialising all
-    /// of them needs <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> plus twelve times
-    /// <see cref="OtherHourlyRefreshObservedCeilingSeconds"/>, which is 17.6 s over the hour.</para>
-    ///
-    /// <para>Widening the step is not an option. <see cref="WidestFeasibleLightRefreshStepMinutes"/> returns this
-    /// value, because <see cref="HeaviestRefreshWindowMinutes"/> must keep the watch line under
-    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> (#3185). A wider gap goes between the members
-    /// that need it inside the band: see <see cref="UnboundedLightRefreshSeparationMinutes"/>,
-    /// <see cref="IsUnboundedCardinalityRefresh"/> and
+    /// The hourly refresh grid (#3012, #3174). Bands across the hour: the light refreshes, one per <see cref="LightRefreshStepMinutes"/>.
+    /// Then <see cref="CompressionPhaseGuardMinutes"/> of clear. Then the heaviest refresh's window,
+    /// <see cref="HeaviestRefreshWindowMinutes"/> wide, which no other refresh starts inside until its recorded run ends
+    /// (<see cref="QueryStatsIoHourlyRefreshMinute"/>, #11477). Then the compression band, <see cref="CompressionPhaseBandMinutes"/>
+    /// wide. Then the tail (#8053): hourly refreshes built from another hourly refresh, one per minute in the last
+    /// <see cref="HierarchicalHourlyRefreshCount"/> minutes.
+    /// <para>Every start minute is distinct whatever the list order, so refreshes never start together. The convoy (#3012) formed on a
+    /// compression policy's queued <c>AccessExclusiveLock</c> arriving while a refresh held <c>AccessShareLock</c>, and refreshes hold
+    /// compatible locks. Runs can still overlap.</para>
+    /// <para>Widening the step is not an option: <see cref="HeaviestRefreshWindowMinutes"/> must keep the watch line under
+    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> (#3185, see <see cref="WidestFeasibleLightRefreshStepMinutes"/>). A
+    /// wider gap goes between the members that need it inside the band: see
+    /// <see cref="UnboundedLightRefreshSeparationMinutes"/>, <see cref="IsUnboundedCardinalityRefresh"/> and
     /// <see cref="RefreshPhaseMinutesFor(IReadOnlyList{string}, string)"/>.</para>
     /// </summary>
     public const int LightRefreshStepMinutes = 1;
 
     /// <summary>
-    /// The hourly refresh policies sharing the light band: all but <see cref="HeaviestHourlyRefreshView"/> and
-    /// the tail (<see cref="HierarchicalHourlyRefreshCount"/>, #8053), counted from
-    /// <see cref="HourlyRefreshPhaseOrder"/>.
+    /// The hourly refresh policies sharing the light band: all but <see cref="HeaviestHourlyRefreshView"/> and the tail
+    /// (<see cref="HierarchicalHourlyRefreshCount"/>, #8053).
     /// </summary>
     public static int LightHourlyRefreshCount => HourlyRefreshPhaseOrder.Count - 1 - HierarchicalHourlyRefreshCount;
 
     /// <summary>
-    /// How many minutes the light band SPANS: the first light refresh's minute to the last one's. It is the
-    /// offset the guard sits after, shared by <see cref="HeaviestRefreshStartMinute"/>,
-    /// <see cref="GuardAndWindowSharedMinutes"/> and the watch line's feasibility walk.
+    /// How many minutes the light band spans: the first light refresh's minute to the last one's. The guard sits after it, shared by
+    /// <see cref="HeaviestRefreshStartMinute"/>, <see cref="GuardAndWindowSharedMinutes"/> and the watch line's feasibility walk.
     /// </summary>
     public static int LightBandSpanMinutes =>
         (LightHourlyRefreshCount - 1) * LightRefreshStepMinutes;
