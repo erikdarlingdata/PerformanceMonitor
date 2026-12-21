@@ -697,7 +697,7 @@ public static class DarlingPgStatementReader
     /// default read's sum over the same queryids. No block or WAL figures, which need per-series differencing. Statements with no
     /// fingerprint rank in no row. <c>no_fingerprint_exec_time_ms</c> is the part of <c>window_total_exec_time_ms</c> with no fingerprint.
     /// </summary>
-    public const string PgTopFingerprintsSql = $"""
+    public static readonly string PgTopFingerprintsSql = $"""
         WITH per_db AS (
             SELECT
                 t.statement_fingerprint AS statement_fingerprint,
@@ -712,7 +712,9 @@ public static class DarlingPgStatementReader
                   FROM pg_statement_stats
                   WHERE server_id = $1
                   AND   collection_time > $2
-                  AND   collection_time <= $3) AS differenced
+                  AND   collection_time <= $3
+                  /* #12392: the wait sampler's own sleep is out of the list and out of both totals, as in the default read (#12088). */
+                  AND   {PerformanceMonitor.Collectors.PgWaitSamplingCollector.NotSamplerSleepOnStats("pg_statement_stats")}) AS differenced
             LEFT JOIN collect.pg_statement_text AS t
                    ON  t.server_id = $1
                    AND t.queryid = differenced.queryid
