@@ -30,7 +30,8 @@ public sealed record QueryTagRollupData(
     bool ScanTruncated,
     IReadOnlyDictionary<string, string> Unavailable,
     IReadOnlyDictionary<int, string> Refused,
-    IReadOnlyDictionary<string, string> Notes);
+    IReadOnlyDictionary<string, string> Notes,
+    IReadOnlyCollection<int>? PgServerIds = null);
 
 public sealed partial class ViewerDataService
 {
@@ -163,7 +164,44 @@ public sealed partial class ViewerDataService
             unavailable[QueryTagRollupSection.Deadlocks.Name] = QueryTagUsageNotes.Missing(QueryTagRollupSection.Deadlocks.Name);
         }
 
-        return new QueryTagRollupData(tags, sections, deadlocks, scanTruncated, unavailable, qs.Refused, notes);
+        /* #12363: the PostgreSQL targets in scope get a section of their own, the stored active-session samples counted per tag by the rules
+           whose field has a PostgreSQL meaning (the read get_resource_use_by_tag runs). Sampled sessions, never CPU time. */
+        var pgIds = await PostgresServerIdsAsync(ids, seconds, cancellationToken);
+        if (pgIds.Count > 0)
+        {
+            try
+            {
+                var rules = (await new QueryTagRuleStore(_dataSource, seconds).ListRulesAsync(cancellationToken)).Select(r => r.ToRule()).ToList();
+                sections[QueryTagRollupSection.PgActiveSessions.Name] = await DarlingQueryTagRollupReader.ReadPgSessionFactsAsync(
+                    _dataSource, pgIds.ToArray(), startUtc, endUtc, rules, cancellationToken, seconds);
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+            {
+                sections[QueryTagRollupSection.PgActiveSessions.Name] = [];
+                unavailable[QueryTagRollupSection.PgActiveSessions.Name] = QueryTagUsageNotes.Missing(QueryTagRollupSection.PgActiveSessions.Name);
+            }
+        }
+
+        return new QueryTagRollupData(tags, sections, deadlocks, scanTruncated, unavailable, qs.Refused, notes, pgIds);
+    }
+
+    /// <summary>#12363: the servers among <paramref name="serverIds"/> whose registry row names a PostgreSQL engine (the question the MCP tool asks).</summary>
+    private async Task<HashSet<int>> PostgresServerIdsAsync(int[] serverIds, int seconds, CancellationToken cancellationToken)
+    {
+        var found = new HashSet<int>();
+        await using var command = _dataSource.CreateCommand("SELECT server_id, engine_kind FROM servers WHERE server_id = ANY($1) AND engine_kind IS NOT NULL");
+        command.CommandTimeout = seconds;
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = serverIds });
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (PerformanceMonitor.Collectors.MonitoredEngineKind.IsPostgres(reader.GetString(1)))
+            {
+                found.Add(reader.GetInt32(0));
+            }
+        }
+
+        return found;
     }
 
     /// <summary>

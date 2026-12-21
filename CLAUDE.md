@@ -22,7 +22,12 @@
 ## Tests, comments and T-SQL
 - A test earns its place by failing on a real defect (#5833). Don't add a census, pin, ratchet or parity test that reads source text. Cover a change with a behaviour test that fails on the old code.
 - A PR that adds more than 5 test methods net needs a `Tests added: <why>` line in its body, or the test-count check fails (#11107). Branch protection does not require it, but merge flows treat a red test-count as blocking.
-- Comments say why, cite the issue and describe current behaviour in the present tense.
+- Write a comment only for what the code cannot show: a constraint, an engine or platform quirk, or the reason for code that looks wrong. Cite the issue or a URL.
+- Keep a comment to 3 lines or fewer. A longer reason goes in the issue or a doc, linked from the comment.
+- Never narrate history (was, used to, previously, now, no longer, before #N). Describe the current behaviour in the present tense.
+- Never argue that a shortcut or a skipped case is acceptable. Fix it, or file an issue and cite it.
+- Never restate what the code does, and never copy a count, column list or batch size that the code holds (it goes stale).
+- When you change code, fix or delete the comments next to it that no longer hold.
 - T-SQL follows the style guide in the DarlingData repository's CLAUDE.md: https://github.com/erikdarlingdata/DarlingData/blob/main/CLAUDE.md
 
 ## Public repository

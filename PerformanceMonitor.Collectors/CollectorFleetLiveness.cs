@@ -34,15 +34,16 @@ public static class CollectorFleetLiveness
     /// status and text of the newest failure. $1 collector, $2 window start, $3 window end (inclusive both), $4 the start of the health window
     /// (<see cref="BandWindowStart"/>). <paramref name="logRelation"/> is
     /// <c>collection_log</c> (Darling) or <c>v_collection_log</c> (Lite, hot plus archive); the text is otherwise identical on PostgreSQL and DuckDB.
-    /// The first seven counts and instants are over $2 to $3 (the row's runs, failures and newest success and failure). The last seven (#9202) are what
+    /// The columns through <c>failure_message</c> are over $2 to $3 (the row's runs, failures and newest success and failure). The columns from
+    /// <c>success_runs</c> through <c>total_runs</c> (#9202) are what
     /// <see cref="CollectorHealthClassifier"/> bands a collector from, and they are over the one-server read's seven-day window ($4 to $3), whatever
     /// the window is, so a collector that produced 30 hours ago and has only been skipping since cannot read as a setup state on a 24-hour read.
     /// Only a server whose window could change the band reads the longer window: one that is currently skipping, or that has no error and an
     /// EXTENSION_MISSING run, or that has neither an error nor a success (#9213: its band can still turn on EXTENSION_MISSING runs from earlier in
-    /// the seven days). Every other server's seven values are the window's own, so the fleet scan stays on the window it was asked for. The last
-    /// value, <c>total_runs</c>, is the run count of that same longer window: the band's empty-successes rung compares it with the success and
+    /// the seven days). Every other server's band columns are the window's own, so the fleet scan stays on the window it was asked for. The
+    /// <c>total_runs</c> column is the run count of that same longer window: the band's empty-successes rung compares it with the success and
     /// EXTENSION_MISSING counts, so it has to come from the window they do, while the row's <c>runs</c> stays the <c>hours_back</c> count.
-    /// The last four values (#12147) are what the one-server read's stopped-producing check reads: the runs after the newest run that was
+    /// The four <c>streak_*</c> columns (#12147) are what the one-server read's stopped-producing check reads: the runs after the newest run that was
     /// not an empty SUCCESS, the sum of the gaps between them of <see cref="ObservedQuietGaps.GapFloorMinutes"/> minutes or less, each longer
     /// gap, comma separated, and the newest run that stored rows. The runs and gaps come from the window when it holds the run that broke the
     /// streak, else from the seven days, and the newest run that stored rows comes from the seven days when the window holds none, leaving
