@@ -18727,26 +18727,17 @@ public sealed class RollupCoverage
     /// <summary>
     /// The tier ladder for one rollup pair: both floors plus the raw table underneath them, ready for
     /// <see cref="RetentionTierRouter.Resolve(DateTime, DateTime, bool, bool, TierCoverage)"/>. A pair with no
-    /// daily view (or an unrecognized hourly view) still answers — with nulls, which the router treats as
-    /// "no evidence".
+    /// daily view (or an unrecognized hourly view) answers with nulls, which the router treats as "no evidence".
     ///
-    /// <para><b>Stitched floor for frozen-legacy pairs (#3653 LC).</b> After the LC freeze, a FRESH store
-    /// (just upgraded, legacy starts <c>WITH NO DATA</c>) has a null legacy floor while its successor holds real
-    /// data.  A store 90+ days post-freeze has had its legacy trimmed to empty for the same reason.  Both shapes
-    /// produce a null legacy floor, so routing on the legacy floor alone falls every window older than 4 days to
-    /// raw.  This method therefore stitches the legacy AND the successor: the effective floor for each tier is
-    /// the deeper (earlier) of the non-null floors.  A null from every leg is still null (no evidence from
-    /// any of them).  Callers that determine which hourly <em>relation</em> to name in SQL still go through
-    /// <see cref="HourlyRelationFor"/>, which makes the legacy-vs-successor choice independently and only after
-    /// the tier has been resolved.</para>
+    /// <para>#3653 LC: a fresh store has a null legacy floor (legacy starts <c>WITH NO DATA</c>) and a store 90+ days
+    /// post-freeze has had its legacy trimmed to empty. Routing on the legacy floor alone would send every window
+    /// older than 4 days to raw, so each tier's floor is the deeper (earlier) of the non-null legacy and successor
+    /// floors. <see cref="HourlyRelationFor"/> makes the relation choice separately, after the tier is resolved.</para>
     ///
-    /// <para><b>The io rollups are a leg of the stitch (#11787).</b> The legacy and interval rollups are frozen
-    /// (<see cref="TimescaleSupport.FrozenRollupAggregates"/>), so a store whose history starts after the freeze has
-    /// both floors null while its io hourly and io daily
-    /// (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/>, <see cref="TimescaleSupport.IoSupersededDailyRollups"/>)
-    /// hold the data. Each tier's floor is the deepest of the legacy, interval and io floors, the io leg counted only
-    /// for a relation the store has (<see cref="RollupAvailability.Has"/>), so the window routes to the rollup that
-    /// holds it instead of to a raw table that holds fewer days.</para>
+    /// <para>#11787: the io hourly and io daily (<see cref="TimescaleSupport.IoSupersededHourlyRollups"/>,
+    /// <see cref="TimescaleSupport.IoSupersededDailyRollups"/>) are a third leg, counted only for a relation the store has
+    /// (<see cref="RollupAvailability.Has"/>). The legacy and interval rollups are frozen, so a store whose history
+    /// starts after the freeze has both floors null while the io rollups hold the data.</para>
     /// </summary>
     public TierCoverage For(string hourlyView, string? dailyView)
     {
@@ -18808,11 +18799,9 @@ public sealed class RollupCoverage
     /// <see cref="StitchedRelationSql"/> for <see cref="Daily"/>.</summary>
     public enum StitchTier { Hourly, Daily }
 
-    /// <summary>Each stitched pair's explicit column list (#3653 A6 design v2 §2): the LEGACY's own columns,
-    /// with no <c>sample_interval_seconds_sum</c> — no reader selects that column, and the legacy side of the
-    /// UNION does not carry it. Pinned as a subset of both sides' CREATE text by
-    /// <c>StitchedRelationSqlTests</c>. Keyed by the LEGACY view name for both tiers (the daily pair's legacy is
-    /// also the lookup key).</summary>
+    /// <summary>Each stitched pair's explicit column list (#3653 A6): the legacy's own columns, without
+    /// <c>sample_interval_seconds_sum</c>, which the legacy side of the UNION does not carry. Keyed by the legacy
+    /// view name for both tiers.</summary>
     private static readonly Dictionary<string, string[]> s_stitchColumnsByLegacy = new(StringComparer.Ordinal)
     {
         [TimescaleSupport.QueryStatsHourlyView] = new[]
@@ -18891,42 +18880,28 @@ public sealed class RollupCoverage
     };
 
     /// <summary>
-    /// THE STITCH (#3653 A6 design v2 §2): a FROM-clause item that reads a frozen legacy rollup and its
-    /// interval-honest successor as ONE relation, split at the successor's first bucket, so a caller never has
-    /// to choose between "the frozen legacy, forever" and "the successor, missing everything before it" —
-    /// which is exactly what lets the freeze (#3653 A6 lane LC) ship without waiting for raw to age out of the
-    /// legacy's reach.
+    /// A FROM-clause item that reads a frozen legacy rollup and its interval successor as one relation, split at the
+    /// successor's first bucket (#3653 A6), so a caller never chooses between the legacy alone and the successor alone.
     ///
-    /// <para><b>Three shapes.</b> <c>collect.&lt;legacy&gt; AS alias</c> when there is no successor (an
-    /// unsuperseded pair, or a store predating LB); <c>collect.&lt;successor&gt; AS alias</c> when there is no
-    /// legacy, the legacy is empty, the successor is itself empty (nothing to stitch to yet — the same "empty
-    /// never wins" guard <see cref="PrefersSuccessor"/> applies), or the successor's floor already reaches at
-    /// or before <paramref name="windowStartUtc"/> (the legacy side would contribute nothing this read could
-    /// use); otherwise a <c>UNION ALL</c> split at the boundary, aliased once at the end (PostgreSQL 14/15
-    /// require the FROM-subquery alias).</para>
+    /// <para>Three shapes. <c>collect.&lt;legacy&gt; AS alias</c> when there is no successor.
+    /// <c>collect.&lt;successor&gt; AS alias</c> when there is no legacy, the legacy or successor is empty (the "empty never
+    /// wins" guard of <see cref="PrefersSuccessor"/>), or the successor's floor already reaches
+    /// <paramref name="windowStartUtc"/>. Otherwise a <c>UNION ALL</c> split at the boundary, aliased once at the end
+    /// (PostgreSQL 14/15 require the FROM-subquery alias).</para>
     ///
-    /// <para><b>The hourly boundary</b> is the successor's own materialized floor: both sides share the same
-    /// <c>time_bucket</c> grid, so <c>bucket &lt; F</c> / <c>bucket &gt;= F</c> partitions every row exactly
-    /// once, for any F between the successor's true floor and the legacy's frozen ceiling — a cached probe
-    /// that is slightly stale is still safe.</para>
+    /// <para>Hourly boundary: the successor's materialized floor F. Both sides share the <c>time_bucket</c> grid, so
+    /// <c>bucket &lt; F</c> / <c>bucket &gt;= F</c> partitions every row once, and a slightly stale cached F is still safe.</para>
     ///
-    /// <para><b>The daily boundary</b> is <see cref="DailyStitchBoundary"/>, <c>F_d = max(D, min(E, D + 1 day, L + 1 day))</c> with
-    /// <c>D</c> the successor daily's floor, <c>E = ceilDay(FloorOf(successorHourly))</c> and <c>L</c> the legacy daily's newest day
-    /// (<see cref="LastBucketOf"/>). Ceiling rather than floor keeps the successor hourly's partial first day on the LEGACY side of
-    /// the split, so the daily stitch never reports a partial day as if it were whole. The boundary never passes <c>D + 1 day</c>:
-    /// the successor hourly's retention drops its oldest buckets, <c>E</c> moves with it, and a boundary that followed <c>E</c> past the
-    /// frozen legacy's last day would read days from the side that lacks them (#10239). If the successor daily
-    /// is absent or empty, or the successor hourly it hangs off has not materialized, the read is legacy-only —
-    /// inert until both exist, which is exactly LB's job.</para>
+    /// <para>Daily boundary: <see cref="DailyStitchBoundary"/>, <c>F_d = max(D, min(E, D + 1 day, L + 1 day))</c> with
+    /// <c>D</c> the successor daily's floor, <c>E = ceilDay(FloorOf(successorHourly))</c> and <c>L</c> the legacy daily's newest
+    /// day (<see cref="LastBucketOf"/>). Ceiling keeps the successor hourly's partial first day on the legacy side. The
+    /// boundary never passes <c>D + 1 day</c>: retention drops the successor hourly's oldest buckets and E moves with
+    /// them, which would read days from the side that lacks them (#10239). Without a successor daily, or with an
+    /// unmaterialized successor hourly, the read is legacy-only.</para>
     ///
-    /// <para><b>Column lists.</b> Each pair's explicit list omits <c>sample_interval_seconds_sum</c>: no reader
-    /// selects it, and it exists only on the successor side.</para>
-    ///
-    /// <para><b>Why a literal, not a view or a scalar subquery.</b> A view breaks the by-name lookups
-    /// <see cref="DailySummarySql"/> and the backfill/repair targets depend on, and a <c>min(bucket)</c> probed
-    /// on a view would answer the LEGACY floor, hiding the successor's own. A scalar-subquery boundary only
-    /// allows run-time chunk exclusion; the literal lets the planner prune chunks on each side before the query
-    /// runs.</para>
+    /// <para>The boundary is a literal, not a view or scalar subquery. A view breaks the by-name lookups
+    /// <see cref="DailySummarySql"/> and the backfill depend on, and a <c>min(bucket)</c> on a view answers the legacy
+    /// floor. A subquery boundary allows only run-time chunk exclusion, while a literal lets the planner prune chunks first.</para>
     /// </summary>
     public string StitchedRelationSql(string legacy, string alias, DateTime windowStartUtc, StitchTier tier)
     {
@@ -19032,15 +19007,16 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the io rollup that carries a legacy rollup's stitch past <paramref name="successor"/>, the frozen interval rollup the stitch reads from
-    /// <paramref name="legacyBoundary"/>, and the bucket it starts at (<see cref="IoStitchBoundary"/>): the io hourly above an interval hourly, the io daily
-    /// above an interval daily. The interval rollups are frozen behind the io rollups, so a window that starts below the interval rollup's floor reads three
-    /// relations: the legacy rollup below <paramref name="legacyBoundary"/>, the interval rollup up to the io boundary and the io rollup from it. Null when
-    /// <paramref name="successor"/> has no io rollup, the io rollup does not start after <paramref name="legacyBoundary"/>, or its ceiling is in an earlier
-    /// hour (or day) than the interval rollup's (<see cref="IoStitchServes"/>), or is not measured where the interval rollup's is (as <see cref="IoServedHourlyFor"/>
-    /// refuses it). For an io rollup that reaches as far back as the interval rollup, the boundary is the interval hourly's ceiling hour (the day holding it for
-    /// the daily tier, which also needs the io hourly to reach the interval hourly's floor), so every hour the frozen interval rollup holds is read from it. The
-    /// boundary is <paramref name="legacyBoundary"/> (the legacy rollup below it and the io rollup from it) when that ceiling is not measured or not above it.
+    /// #10226: the io rollup that carries a legacy rollup's stitch past <paramref name="successor"/>, plus the bucket it
+    /// starts at (<see cref="IoStitchBoundary"/>): the io hourly above an interval hourly, the io daily above an interval
+    /// daily. The interval rollups are frozen behind the io rollups, so a window below the interval floor reads the legacy
+    /// rollup below <paramref name="legacyBoundary"/>, the interval rollup up to the io boundary and the io rollup from it.
+    /// Null when <paramref name="successor"/> has no io rollup, the io rollup does not start after
+    /// <paramref name="legacyBoundary"/>, its ceiling is in an earlier hour (or day) than the interval rollup's
+    /// (<see cref="IoStitchServes"/>), or it is not measured where the interval rollup is (<see cref="IoServedHourlyFor"/>).
+    /// When the io rollup reaches back as far as the interval rollup, the boundary is the interval hourly's ceiling hour (the
+    /// day holding it for the daily tier, which also needs the io hourly to reach the interval hourly's floor). Otherwise it is
+    /// <paramref name="legacyBoundary"/>.
     /// </summary>
     private (string Io, DateTime Boundary)? IoLegAbove(string successor, StitchTier tier, DateTime legacyBoundary, DateTime windowStartUtc)
     {
@@ -19112,10 +19088,9 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the io hourly (and the hour it starts at) that <see cref="StitchedRelationSql"/> reads above the frozen interval hourly for an hourly window over
-    /// <paramref name="legacyHourly"/> starting at <paramref name="windowStartUtc"/>, the third relation of a window that starts below the interval hourly's
-    /// floor (<see cref="IoLegAbove"/>). Null when the stitch reads two relations or one. <see cref="HourlyEndCeiling"/>, <see cref="GetHourlyFirstBucketAsync"/>
-    /// and <see cref="DailySummarySql"/>'s stitched hourly tier read it.
+    /// #10226: the io hourly and the hour it starts at, which <see cref="StitchedRelationSql"/> reads above the frozen interval
+    /// hourly when a window over <paramref name="legacyHourly"/> starting at <paramref name="windowStartUtc"/> begins below the
+    /// interval floor (<see cref="IoLegAbove"/>). Null when the stitch reads one or two relations.
     /// </summary>
     public (string IoHourly, DateTime Boundary)? HourlyStitchIoLegOf(string legacyHourly, DateTime windowStartUtc)
     {
@@ -19128,9 +19103,9 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the io daily (and the day it starts at) that <see cref="StitchedRelationSql"/> reads above the frozen interval daily for a daily window over
-    /// <paramref name="legacyDaily"/> starting at <paramref name="windowStartUtc"/>, the third relation of a window that starts below the interval daily's
-    /// floor (<see cref="IoDailyLegAbove"/>). Null when the stitch reads two relations or one. <see cref="DailySummarySql"/>'s stitched daily tier reads it.
+    /// #10226: the io daily and the day it starts at, which <see cref="StitchedRelationSql"/> reads above the frozen interval
+    /// daily when a window over <paramref name="legacyDaily"/> starting at <paramref name="windowStartUtc"/> begins below the
+    /// interval floor (<see cref="IoDailyLegAbove"/>). Null when the stitch reads one or two relations.
     /// </summary>
     public (string IoDaily, DateTime Boundary)? DailyStitchIoLegOf(string legacyDaily, DateTime windowStartUtc)
     {
@@ -19183,15 +19158,11 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// THE STITCH'S OWN BOUNDARY (#3653 A6, lane LA-3b2): the same F <see cref="StitchedRelationSql"/> would
-    /// split <paramref name="legacy"/>/<paramref name="tier"/> at for a read starting at
-    /// <paramref name="windowStartUtc"/>, or null when that call would answer legacy-only or successor-only —
-    /// nothing to split for THIS window. <see cref="DailySummarySql"/>'s not-carried probe uses this to decide
-    /// between one probe and two (UNION ALL, one per relation name, split at F), so it MUST agree with
-    /// <see cref="StitchedRelationSql"/>'s own decision exactly rather than re-derive it — the guard chain
-    /// below is deliberately the same chain, kept side by side with it rather than factored through it, so a
-    /// future edit to one is a visible diff next to the other instead of a shared private path either could
-    /// drift under without a test noticing.
+    /// The boundary F that <see cref="StitchedRelationSql"/> splits <paramref name="legacy"/>/<paramref name="tier"/> at for a
+    /// read starting at <paramref name="windowStartUtc"/>, or null when it answers legacy-only or successor-only
+    /// (#3653 A6). <see cref="DailySummarySql"/>'s not-carried probe uses it to choose one probe or two, so it must agree
+    /// with <see cref="StitchedRelationSql"/>. The guard chain is deliberately duplicated beside it, so an edit to one shows
+    /// as a diff next to the other.
     /// </summary>
     public DateTime? StitchFloor(string legacy, StitchTier tier, DateTime windowStartUtc)
     {
@@ -19270,10 +19241,9 @@ public sealed class RollupCoverage
     public readonly record struct StitchedArm(string Relation, DateTime? FromUtc);
 
     /// <summary>
-    /// #11944: the relations the FROM item <see cref="StitchedRelationSql"/> builds for <paramref name="legacy"/> reads, lowest arm first, each with the
-    /// bucket it is read from. They are read off the text that method returns, so a one, two or three relation answer (the successor alone, the frozen
-    /// rollup below the successor's floor, the io rollup above the interval rollup's) cannot drift from what the read really named. A caller that
-    /// reports which relation answered, or probes where a stitched read starts, asks this instead of probing the legacy name.
+    /// #11944: the relations the FROM item <see cref="StitchedRelationSql"/> builds for <paramref name="legacy"/> reads,
+    /// lowest arm first, each with the bucket it is read from. They are parsed from that method's text, so the answer cannot
+    /// drift from what the read names.
     /// </summary>
     public IReadOnlyList<StitchedArm> StitchedArmsOf(string legacy, StitchTier tier, DateTime windowStartUtc)
     {
@@ -19318,10 +19288,10 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the successor hourly a legacy hourly's stitch reads: <paramref name="successorHourly"/>, or its io hourly (<see cref="TimescaleSupport.IoSuccessorOf"/>)
-    /// when the interval hourly holds no row and the io hourly does. A store that took the interval rollups and their freeze in one upgrade has an interval
-    /// hourly that never filled, so its legacy hourly stitches to the io hourly that carries the hours after it, as <see cref="DailyStitchSuccessor"/> does
-    /// for the dailies.
+    /// #10226: the successor hourly a legacy hourly's stitch reads: <paramref name="successorHourly"/>, or its io hourly
+    /// (<see cref="TimescaleSupport.IoSuccessorOf"/>) when the interval hourly holds no row and the io hourly does. A store that
+    /// took the interval rollups and their freeze in one upgrade never fills the interval hourly
+    /// (<see cref="DailyStitchSuccessor"/> does the same for dailies).
     /// </summary>
     private string HourlyStitchSuccessor(string successorHourly) =>
         FloorOf(successorHourly) is null
@@ -19332,9 +19302,9 @@ public sealed class RollupCoverage
             : successorHourly;
 
     /// <summary>
-    /// #10226: the relation the successor side of <paramref name="legacyHourly"/>'s hourly stitch reads (<see cref="StitchedRelationSql"/>,
-    /// <see cref="StitchFloor"/>): the interval hourly of <see cref="TimescaleSupport.SupersededHourlyRollups"/>, or its io hourly where the interval
-    /// hourly holds no row (<see cref="HourlyStitchSuccessor"/>). Null for a name with no successor hourly.
+    /// #10226: the successor side of <paramref name="legacyHourly"/>'s hourly stitch (<see cref="StitchedRelationSql"/>,
+    /// <see cref="StitchFloor"/>): the interval hourly of <see cref="TimescaleSupport.SupersededHourlyRollups"/>, or its io
+    /// hourly where the interval hourly holds no row (<see cref="HourlyStitchSuccessor"/>). Null without a successor hourly.
     /// </summary>
     public string? HourlyStitchSuccessorOf(string legacyHourly)
     {
@@ -19344,10 +19314,9 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the successor daily (and the hourly it is built from) a legacy daily's stitch reads: <paramref name="successorDaily"/>, or its io daily
-    /// (<see cref="TimescaleSupport.IoDailyOf"/>) with the io hourly when the interval daily holds no row and the io daily does. A store that took the
-    /// interval rollups and their freeze in one upgrade has an interval daily that never filled, so its legacy daily stitches to the io daily that
-    /// carries the days after it.
+    /// #10226: the successor daily (and the hourly it is built from) a legacy daily's stitch reads:
+    /// <paramref name="successorDaily"/>, or its io daily (<see cref="TimescaleSupport.IoDailyOf"/>) with the io hourly when
+    /// the interval daily holds no row and the io daily does (a store that took the interval rollups and their freeze in one upgrade).
     /// </summary>
     private (string Daily, string? Hourly) DailyStitchSuccessor(string successorDaily, string? successorHourly)
     {
@@ -19363,9 +19332,9 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
-    /// #10226: the relation the successor side of <paramref name="legacyDaily"/>'s daily stitch reads (<see cref="StitchedRelationSql"/>,
-    /// <see cref="StitchFloor"/>): the interval daily of <see cref="TimescaleSupport.SupersededDailyRollups"/>, or its io daily where the interval
-    /// daily holds no row (<see cref="DailyStitchSuccessor"/>). Null for a name with no successor daily.
+    /// #10226: the successor side of <paramref name="legacyDaily"/>'s daily stitch (<see cref="StitchedRelationSql"/>,
+    /// <see cref="StitchFloor"/>): the interval daily of <see cref="TimescaleSupport.SupersededDailyRollups"/>, or its io daily
+    /// where the interval daily holds no row (<see cref="DailyStitchSuccessor"/>). Null without a successor daily.
     /// </summary>
     public string? DailyStitchSuccessorOf(string legacyDaily)
     {
@@ -19375,13 +19344,9 @@ public sealed class RollupCoverage
         return pair.SuccessorDaily is null ? null : DailyStitchSuccessor(pair.SuccessorDaily, pair.SuccessorHourly).Daily;
     }
 
-    /// <summary>The raw table a rollup view's tier ladder falls back TO, or null for a name outside
-    /// <see cref="TimescaleSupport.RollupViews"/> (which answers "no evidence" rather than guessing).
-    ///
-    /// <para>Deliberately still RAW for every rollup, dailies included, and NOT the source relation #1798
-    /// added alongside it. This answers a READ question — where does a window go when this rollup cannot serve
-    /// it — and the answer is always the relation holding per-sweep rows. Only the BACKFILL's convergence
-    /// target became source-relative.</para></summary>
+    /// <summary>The raw table a rollup view's tier ladder falls back to, or null for a name outside
+    /// <see cref="TimescaleSupport.RollupViews"/> ("no evidence" rather than a guess). It stays raw for every rollup,
+    /// dailies included (#1798): this answers a read question, and the relation holding per-sweep rows is always raw.</summary>
     public static string? RawTableFor(string caggView)
     {
         foreach (var (view, rawTable, _, _, _) in TimescaleSupport.RollupViews)
@@ -19397,24 +19362,16 @@ public sealed class RollupCoverage
 }
 
 /// <summary>
-/// THE MATERIALIZATION WATERMARK (#4227): how far a <c>materialized_only</c> continuous aggregate has actually
-/// materialized, for a caller that must supplement it with raw for the UNMATERIALIZED TAIL — the one question
-/// <see cref="RollupCoverage"/> itself does not answer, since a floor (the OLDEST bucket) says nothing about the
-/// newest. Kept beside <see cref="RollupCoverage"/> rather than folded into it: the floor dictionary is probed
-/// once per <see cref="TimescaleSupport.DetectRollupCoverageAsync"/> cycle and cached for several minutes; the
-/// watermark moves every refresh, so a caller that needs it re-reads it fresh rather than trusting a coverage
-/// snapshot that may already be stale by the time the tail matters.
+/// How far a <c>materialized_only</c> continuous aggregate has materialized (#4227), for a caller that supplements it
+/// with raw for the unmaterialized tail. <see cref="RollupCoverage"/> does not answer this, since a floor says nothing about
+/// the newest bucket. It is read fresh because the watermark moves every refresh while coverage is cached for minutes.
 ///
-/// <para><b>Two reads, cheapest and most precise first.</b> <c>_timescaledb_functions.cagg_watermark</c> is the
-/// engine's own answer and needs no extra grant beyond the <c>viewer</c> role's existing <c>SELECT ON ALL TABLES
-/// IN SCHEMA collect</c> — measured directly on the rig AS the <c>viewer</c> role (#4227): EXECUTE on the
-/// function and SELECT on <c>_timescaledb_catalog.continuous_agg</c> are both PUBLIC by default, the same grant
-/// every real-time CAGG read already depends on to rewrite its own view. A read that throws anyway (an older
-/// TimescaleDB whose catalog shape differs) falls back to <c>max(bucket)</c> off the view itself — ordinary
-/// SELECT, already granted — plus one bucket width. That fallback is never LATER than the true watermark (a
-/// refresh only ever writes BELOW the threshold it then advances to), so a caller that reads raw from there
-/// onward never treats unmaterialized data as covered; it may occasionally re-read a bucket the aggregate
-/// already has, which is free for a boolean "any executions" check.</para>
+/// <para><c>_timescaledb_functions.cagg_watermark</c> is the engine's own answer and needs no grant beyond the
+/// <c>viewer</c> role's <c>SELECT ON ALL TABLES IN SCHEMA collect</c> (EXECUTE on the function and SELECT on
+/// <c>_timescaledb_catalog.continuous_agg</c> are PUBLIC by default). A read that throws (an older TimescaleDB with a
+/// different catalog shape) falls back to <c>max(bucket)</c> off the view plus one bucket width. That is never later than
+/// the true watermark, so raw read from there never treats unmaterialized data as covered. It may re-read a bucket the
+/// aggregate already has, which is harmless for a boolean "any executions" check.</para>
 /// </summary>
 public static class RollupMaterializationWatermark
 {
@@ -19438,9 +19395,9 @@ FROM (SELECT user_view_name, _timescaledb_functions.to_timestamp_without_timezon
       AND   user_view_name = ANY($1)) x";
 
     /// <summary>
-    /// #7240: <paramref name="views"/>' watermarks from one catalog statement. A view with no row, or a NULL watermark (nothing
-    /// materialized yet), is absent from the answer. Unlike <see cref="GetAsync"/> this has no <c>max(bucket)</c> fallback and it
-    /// throws on a failed statement: the caller decides what a view without a watermark reports.
+    /// #7240: <paramref name="views"/>' watermarks from one catalog statement. A view with no row, or a NULL watermark, is
+    /// absent from the answer. Unlike <see cref="GetAsync"/> this has no <c>max(bucket)</c> fallback and throws on a failed
+    /// statement, so the caller decides what a view without a watermark reports.
     /// </summary>
     public static async Task<Dictionary<string, DateTime>> GetManyAsync(
         NpgsqlDataSource dataSource, IReadOnlyCollection<string> views, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -19475,11 +19432,9 @@ FROM (SELECT user_view_name, _timescaledb_functions.to_timestamp_without_timezon
     public static string FallbackMaxBucketSql(string view) => $"SELECT max(bucket) FROM collect.{view}";
 
     /// <summary>
-    /// Reads <paramref name="view"/>'s materialization watermark: the engine's own answer preferred, the
-    /// <c>max(bucket) + bucketWidth</c> fallback on any Postgres or cast failure. NULL means nothing has
-    /// materialized at all (or the relation is not a continuous aggregate here) — the caller's cue to skip the
-    /// rollup route entirely for this read and answer from raw alone, the same "no evidence, raw answers
-    /// everything" rule <see cref="RollupCoverage"/> already follows.
+    /// Reads <paramref name="view"/>'s materialization watermark: the engine's answer, else <c>max(bucket) + bucketWidth</c> on
+    /// any Postgres or cast failure. NULL means nothing has materialized (or the relation is not a continuous aggregate here),
+    /// so the caller answers from raw alone, as <see cref="RollupCoverage"/> does for "no evidence".
     /// </summary>
     public static async Task<DateTime?> GetAsync(
         NpgsqlDataSource dataSource, string view, TimeSpan bucketWidth, int commandTimeoutSeconds, CancellationToken cancellationToken)
