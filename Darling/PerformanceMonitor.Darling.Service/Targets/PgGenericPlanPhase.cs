@@ -222,7 +222,11 @@ internal static class PgGenericPlanPhase
             try
             {
                 connection = PostgresTargetProvider.CreatePinnedConnection(connectionString);
-                await deadline.RunAsync(token => PostgresConnectionOpen.OpenAsync(connection, logger, null, token), cancellationToken, limitToCommand: false);
+                /* The open waits at most what is left of the budget. */
+                using (var openLimit = deadline.LinkedToken(cancellationToken, limitToCommand: false))
+                {
+                    await PostgresConnectionOpen.OpenAsync(connection, logger, null, openLimit.Token);
+                }
 
                 foreach (var item in items)
                 {
@@ -317,19 +321,24 @@ internal static class PgGenericPlanPhase
 
         public async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> command, CancellationToken cancellationToken, bool limitToCommand = true)
         {
-            var remaining = budget - clock.Elapsed;
-            var limit = limitToCommand && CommandDeadline < remaining ? CommandDeadline : remaining;
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            linked.CancelAfter(limit > TimeSpan.Zero ? limit : TimeSpan.Zero);
+            using var linked = LinkedToken(cancellationToken, limitToCommand);
             return await command(linked.Token);
         }
 
-        public Task RunAsync(Func<CancellationToken, Task> command, CancellationToken cancellationToken, bool limitToCommand = true) =>
-            RunAsync<bool>(async token =>
-            {
-                await command(token);
-                return true;
-            }, cancellationToken, limitToCommand);
+        public async Task RunAsync(Func<CancellationToken, Task> command, CancellationToken cancellationToken)
+        {
+            using var linked = LinkedToken(cancellationToken, true);
+            await command(linked.Token);
+        }
+
+        public CancellationTokenSource LinkedToken(CancellationToken cancellationToken, bool limitToCommand)
+        {
+            var remaining = budget - clock.Elapsed;
+            var limit = limitToCommand && CommandDeadline < remaining ? CommandDeadline : remaining;
+            var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            linked.CancelAfter(limit > TimeSpan.Zero ? limit : TimeSpan.Zero);
+            return linked;
+        }
     }
 
     /// <summary>The plan as the planner gives it, in a read-only transaction that is always rolled back, or null when the command returned nothing.</summary>
