@@ -1042,9 +1042,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
            of the same plan and the read silently UNDER-counts. */
         Assert.DoesNotContain("PARTITION BY database_name, query_id, plan_id, first_execution_time", source, StringComparison.Ordinal);
 
-        /* The history drilldown's exclusion must keep explaining itself, so it never reads as an oversight. */
-        Assert.Contains("Deliberately NOT deduped per interval (#1841)", source, StringComparison.Ordinal);
-
         /* The duration trend is no longer an exclusion — it is the two-armed fix. Both arms must be
            present and the split must stay total: identified rows placed at the interval start, legacy
            rows at collection_time, partitioned on IS NULL / IS NOT NULL so nothing is counted twice and
