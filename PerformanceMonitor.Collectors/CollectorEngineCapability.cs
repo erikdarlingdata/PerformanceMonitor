@@ -928,6 +928,13 @@ public static class CollectorEngineCapability
             return null;
         }
 
+        /* #12551: ahead of the kind axis, so Azure and Aurora (whose kind alone says it) get this sentence, and Amazon RDS, whose kind is
+           plain "postgres" and needs the stored RDS fact, gets the same one. */
+        if (ManagedExtensionNotOfferedMessage(serverName, engineKind, definition, awsRdsKind) is { } notOffered)
+        {
+            return notOffered;
+        }
+
         if (!IsCollectedOnEngineKind(definition, engineKind))
         {
             /* "runs X" rather than "is an X target", because the descriptions are noun phrases and one of them
@@ -996,10 +1003,8 @@ public static class CollectorEngineCapability
                SERVERPROPERTY('EngineEdition') is 2 for both Web and Standard, so the registry's edition cannot say it and the stored fact does. */
             if (awsRdsKind == AwsRdsKind.None || IsCollectedOnAwsRds(definition, engineKind, awsRdsKind))
             {
-                /* #8913: the last axis, and the only one that needs a stored fact rather than the engine facts alone. #12312: an Azure target needs no
-                   stored fact, because the kind says it and Azure never offers these extensions, so a stored extension fault on it is a gap and not a setup step. */
-                return AzureExtensionNotOfferedMessage(serverName, engineKind, definition)
-                    ?? AuroraExtensionNotOfferedMessage(serverName, engineKind, definition, extensionsNotOffered);
+                /* #8913: the last axis, and the only one that needs a stored fact rather than the engine facts alone. */
+                return AuroraExtensionNotOfferedMessage(serverName, engineKind, definition, extensionsNotOffered);
             }
 
             if (awsRdsKind == AwsRdsKind.RdsWebOrExpress && IsCollectedOnAwsRds(definition, engineKind, AwsRdsKind.Rds))
@@ -1084,29 +1089,24 @@ public static class CollectorEngineCapability
     }
 
     /// <summary>
-    /// #12312: the collectors whose whole job is one extension Azure Database for PostgreSQL does not offer (<c>system_stats</c>, <c>pg_stat_kcache</c>,
-    /// <c>pg_qualstats</c>: not in <c>azure.extensions</c>, and CREATE EXTENSION answers that they are not available). The worker records a stored
-    /// fault for them on an Azure target, which a read would answer as a precondition (fix a setup step) when none exists.
+    /// #12312, #12551: the sentence for a collector whose extension the managed service does not offer
+    /// (<see cref="ManagedPostgresExtensions"/>), or null. No setup step or grant exists, so it is a gap and not a precondition.
     /// </summary>
-    public static readonly IReadOnlySet<string> AzureUnofferedExtensionCollectors = new HashSet<string>(StringComparer.Ordinal)
+    private static string? ManagedExtensionNotOfferedMessage(string serverName, string? engineKind, ICollectorSchemaInfo definition, AwsRdsKind awsRdsKind)
     {
-        "pg_host_stats",
-        "pg_kernel_stats",
-        "pg_predicate_stats",
-    };
-
-    private static string? AzureExtensionNotOfferedMessage(string serverName, string? engineKind, ICollectorSchemaInfo definition)
-    {
-        if (!MonitoredEngineKind.IsAzurePostgres(engineKind)
-            || !AzureUnofferedExtensionCollectors.Contains(definition.Name)
-            || definition.RequiredPgExtensions.Count == 0)
+        var isRds = awsRdsKind != AwsRdsKind.None;
+        if (!MonitoredEngineKind.IsPostgres(engineKind)
+            || !(MonitoredEngineKind.IsAzurePostgres(engineKind) || MonitoredEngineKind.IsAurora(engineKind) || isRds)
+            || !ManagedPostgresExtensions.HasNoSourceOnManaged(definition))
         {
             return null;
         }
 
-        return $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}. It does not offer the {definition.RequiredPgExtensions[0].ExtensionName} extension " +
-               $"(it is not in azure.extensions and CREATE EXTENSION answers that it is not available), so this server does not collect {CapturePathOf(definition.Name)}, and never will. " +
-               $"There is no setup step that adds it. {PermanentGapEpilogue}" + CoveredInsteadSuffix(definition.Name);
+        var engine = isRds && !MonitoredEngineKind.IsAurora(engineKind) ? "Amazon RDS for PostgreSQL" : MonitoredEngineKind.DescribeEngineKind(engineKind);
+        var list = MonitoredEngineKind.IsAzurePostgres(engineKind) ? "azure.extensions" : "pg_available_extensions";
+        return $"{serverName} runs {engine}. It does not offer the {string.Join(", ", ManagedPostgresExtensions.UnofferedBy(definition))} extension " +
+               $"(it is not in {list} and CREATE EXTENSION answers that it is not available), so this server does not collect {CapturePathOf(definition.Name)}, and never will. " +
+               $"There is no setup step that adds it, and no grant changes it. {PermanentGapEpilogue}" + CoveredInsteadSuffix(definition.Name);
     }
 
     private static string? AuroraExtensionNotOfferedMessage(

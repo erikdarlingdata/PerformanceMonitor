@@ -291,9 +291,12 @@ ON CONFLICT (server_id) DO UPDATE SET
             /* The machine's own name (V212, #6285, #6339), folded to the form the add and edit tools compare. NULL when the connect
                read none. */
             command.Parameters.AddWithValue((object?)machineIdentity ?? DBNull.Value);
-            /* V225 (#6894): the connector's RDS probe, SQL Server targets only. A PostgreSQL target's IsAwsRds comes from its endpoint and is not this fact. */
+            /* V225 (#6894): the connector's RDS probe on SQL Server. #12551: a PostgreSQL target's IsAwsRds comes from its endpoint, and the health
+               reads need it too, because RDS for PostgreSQL has no engine kind of its own. */
             command.Parameters.AddWithValue(
-                server.Target.Engine == CollectorTargetEngine.SqlServer ? server.Target.IsAwsRds : (object)DBNull.Value);
+                server.Target.Engine == CollectorTargetEngine.SqlServer
+                    || (server.Target.Engine == CollectorTargetEngine.PostgreSql && server.Target.PostgresMajorVersion > 0)
+                    ? server.Target.IsAwsRds : (object)DBNull.Value);
             /* V226 (#6893): the same probe's Web or Express fact, under the same SQL Server only guard. */
             command.Parameters.AddWithValue(
                 server.Target.Engine == CollectorTargetEngine.SqlServer ? server.Target.IsAwsRdsWebOrExpress : (object)DBNull.Value);
