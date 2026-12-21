@@ -343,15 +343,36 @@ public sealed class DarlingMcpPgAutovacuumTools
     /// samples and <see cref="PgVacuumRecommendations"/> turns them into advice. Advice only: nothing here runs.
     /// </summary>
     internal static async Task<object> BuildRecommendationsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken,
+        VacuumReadFailureLogGate? gate = null)
     {
         var section = await DarlingPgVacuumAdvice.ReadAsync(
             postgres, serverId, start, end,
             /* The same engine read the Viewer makes, so both decide "managed engine" alike (#12362). */
             ct => DarlingPgVacuumAdvice.ReadEngineAsync(postgres, serverId, ct),
-            (what, ex) => logger?.LogDebug(ex, "get_pg_autovacuum_health: {What}", what),
+            (what, ex, readFailed) => LogSkippedSource(logger, gate ?? ReadFailureGate, serverId, TimeProvider.System.GetUtcNow().UtcDateTime, what, ex, readFailed),
             cancellationToken);
         return RecommendationsShape(section);
+    }
+
+    private static readonly VacuumReadFailureLogGate ReadFailureGate = new();
+
+    /// <summary>A skipped advice source: an expected skip is a debug line, a failed read a warning at most once per server per <see cref="VacuumReadFailureLogGate.MinGap"/> and a debug line otherwise (#12514).</summary>
+    internal static void LogSkippedSource(
+        ILogger? logger, VacuumReadFailureLogGate gate, int serverId, DateTime nowUtc, string what, Exception ex, bool readFailed)
+    {
+        if (!readFailed)
+        {
+            logger?.LogDebug(ex, "get_pg_autovacuum_health: {What}", what);
+        }
+        else if (gate.IsDue(serverId, nowUtc))
+        {
+            logger?.LogWarning(ex, "get_pg_autovacuum_health: {What} (server {ServerId}), further failed reads for this server are not logged for a while", what, serverId);
+        }
+        else
+        {
+            logger?.LogDebug(ex, "get_pg_autovacuum_health: {What} (server {ServerId}), failed read held back by the log gate", what, serverId);
+        }
     }
 
     /// <summary>The <c>recommendations</c> section as the tool and the web page read it.</summary>
