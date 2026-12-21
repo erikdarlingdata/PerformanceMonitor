@@ -95,9 +95,8 @@ public static class WaitDrillDownHelper
     }
 
     /// <summary>
-    /// Walks blocking chains to find head blockers.
-    /// Returns lightweight HeadBlockerInfo records — callers look up original full rows
-    /// by (CollectionTime, SessionId) to preserve all columns.
+    /// Walks blocking chains to find head blockers. Returns lightweight HeadBlockerInfo records, so callers look up the
+    /// full rows by (CollectionTime, SessionId).
     /// </summary>
     public static List<HeadBlockerInfo> WalkBlockingChains(
         IEnumerable<SnapshotInfo> waiters,

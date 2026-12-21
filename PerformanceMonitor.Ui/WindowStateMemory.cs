@@ -14,10 +14,9 @@ using System.Windows.Interop;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// Remembers the last non-minimized <see cref="WindowState"/> of a window, so a window brought back from the
-    /// tray or by a second launch returns to the state it had before it was minimized (#9735). Lite used to
-    /// force Normal, which returned a maximized window at its declared 1200x700 size, past the edge of a small
-    /// screen. Both apps start Maximized, so Maximized is the answer when no state was recorded.
+    /// Remembers the last non-minimized <see cref="WindowState"/> of a window, so a window brought back from the tray or by a
+    /// second launch returns to the state it had before it was minimized (#9735). Both apps start Maximized, so Maximized
+    /// is the answer when no state was recorded.
     /// </summary>
     public sealed class WindowStateMemory
     {
@@ -43,12 +42,11 @@ namespace PerformanceMonitor.Ui
         public WindowState RestoreTarget(WindowState current) => RestoreTarget(current, _lastNonMinimized);
 
         /// <summary>
-        /// Shows a window the tray hid or the user minimized, in the state it had before it was minimized (#9886). Minimize to tray hides
-        /// the window inside its <see cref="Window.StateChanged"/> handler, so the window is hidden and its handle is still minimized.
-        /// <see cref="Window.Show"/> on it does not restore a Normal window (a Maximized one comes back), and WPF's own
-        /// <see cref="Window.WindowState"/> set can read as Normal while the handle stays minimized and no window appears. The target is
-        /// read before <see cref="Window.Show"/>, the window is shown, the handle is restored when it is still minimized, and the
-        /// remembered state is applied last. A window that is already showing and not minimized keeps its state. Must run on the UI thread.
+        /// Shows a window the tray hid or the user minimized, in the state it had before it was minimized (#9886). Minimize to tray
+        /// hides the window inside its <see cref="Window.StateChanged"/> handler, so the window is hidden while its handle is still
+        /// minimized. <see cref="Window.Show"/> does not restore a Normal window, and setting <see cref="Window.WindowState"/> can read
+        /// as Normal while the handle stays minimized. So the target is read before Show, the handle is restored when still
+        /// minimized, and the remembered state is applied last. UI thread only.
         /// </summary>
         public void ShowRestored(Window window)
         {

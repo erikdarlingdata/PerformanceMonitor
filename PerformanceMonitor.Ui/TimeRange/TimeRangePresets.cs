@@ -50,11 +50,9 @@ public static class TimeRangePresets
     public static TimeRangeSpec? FromLegacyHours(int hours)
         => hours <= 0 || hours > TimeRangeSpec.MaxRelative.TotalHours ? null : TimeRangeSpec.Relative(TimeSpan.FromHours(hours));
 
-    /// <summary>What "Apply to All" sends for a held range (#5562, M2; Lite and the Viewer share this). A relative range and a fixed or
-    /// since range go as they are (every tab then windows on the same period, as #4766 settled). A calendar period is resolved ONCE
-    /// here, in the source tab's zone, and sent as the instants it names - or as a since range while it still runs (Today) - because
-    /// each tab draws its own server's clock and "Today" would otherwise mean a different day on each. A period that cannot be
-    /// resolved right now goes as it is.</summary>
+    /// <summary>What "Apply to All" sends for a held range (#5562, M2). A relative, fixed or since range goes as it is.
+    /// A calendar period is resolved once here, in the source tab's zone, and sent as its instants (or a since range while it
+    /// still runs), because each tab draws its own server's clock and "Today" would be a different day on each.</summary>
     public static TimeRangeSpec ForBroadcast(TimeRangeSpec spec, DateTime nowUtc, TimeZoneInfo zone)
     {
         ArgumentNullException.ThrowIfNull(spec);
@@ -117,8 +115,8 @@ public static class TimeRangeNotes
 
     /// <summary>
     /// "Data starts 03.10 14:00" (de-DE) when the range starts more than <see cref="DataStartSlack"/> before
-    /// <paramref name="dataStartUtc"/>, else <c>null</c>. The time is in the range's display zone, written in
-    /// <paramref name="culture"/>'s short date and time (#10559); null is <see cref="CultureInfo.CurrentCulture"/>.
+    /// <paramref name="dataStartUtc"/>, else <c>null</c>. The time is in the range's display zone, in
+    /// <paramref name="culture"/>'s short date and time (#10559). A null culture is <see cref="CultureInfo.CurrentCulture"/>.
     /// </summary>
     public static string? DataStartNote(ResolvedTimeRange range, DateTime? dataStartUtc, CultureInfo? culture = null)
     {
@@ -138,8 +136,7 @@ public static class TimeRangeNotes
 
     /// <summary>
     /// "Data here is collected every 5 minutes." when the range holds fewer than <see cref="MinSamples"/> samples at
-    /// <paramref name="interval"/>, else <c>null</c>. A tab names its main collector's actual interval; the note
-    /// explains an empty or one-point chart and never widens the range.
+    /// <paramref name="interval"/>, else <c>null</c>. It never widens the range.
     /// </summary>
     public static string? SampleIntervalNote(TimeSpan span, TimeSpan? interval)
     {

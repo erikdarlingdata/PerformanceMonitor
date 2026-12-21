@@ -12,10 +12,9 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Where a measured contrast ratio lands against the WCAG 2.x text thresholds. The bands are the three
-/// colors the Settings window's Colors section paints its readout in (#3577): green for a pair that clears
-/// AA text (4.5:1), amber for one that clears only the large-text / non-text mark (3:1), red for one that
-/// clears neither.
+/// Where a measured contrast ratio lands against the WCAG 2.x text thresholds. The bands are the three colors the Settings
+/// window's Colors section paints its readout in (#3577): green clears AA text (4.5:1), amber clears only the large-text or
+/// non-text mark (3:1), red clears neither.
 /// </summary>
 public enum ContrastBand
 {
@@ -30,21 +29,13 @@ public enum ContrastBand
 }
 
 /// <summary>
-/// WCAG 2.x relative luminance and contrast ratio, as pure functions over WPF <see cref="Color"/>s.
+/// WCAG 2.x relative luminance and contrast ratio, as pure functions over WPF <see cref="Color"/>s (#3577). The tests pin
+/// them to published numbers (2.71:1 and 5.39:1 for the Cool Breeze tab, 1.99 to 7.52 for Dark's).
 ///
-/// <para>Arm (A) of #3577 (PR #3589) measured every fix it shipped with a twenty-line Python script and kept
-/// the script out of the tree to keep that diff to the defect. Arm (B) — user-maintainable colors — needs
-/// the same arithmetic INSIDE the app, because the whole point of the readout beside each color row is
-/// that the operator sees the ratio they are about to ship before they ship it. So the script's math lives
-/// here now, once, and the tests pin it to the numbers the arm-A PR body published (2.71:1 for the Cool
-/// Breeze tab defect, 5.39:1 for its fix, 1.99 → 7.52 for Dark's) so the two arms cannot disagree about
-/// what a pair measures.</para>
-///
-/// <para>The formula is the one in WCAG 2.1 §1.4.3 / the "relative luminance" definition: each sRGB channel
-/// is linearised (c/12.92 below 0.03928, else ((c+0.055)/1.055)^2.4), the luminance is the 0.2126 / 0.7152
-/// / 0.0722 weighted sum, and the ratio is (L1 + 0.05) / (L2 + 0.05) with the lighter color on top. Alpha
-/// is ignored: the ratio is defined for opaque colors, and the twelve keys this feature exposes are all
-/// painted opaque (the translucent row-mark brushes from arm (A) are derived from them, not among them).</para>
+/// <para>The formula is WCAG 2.1 section 1.4.3: each sRGB channel is linearised (c/12.92 below 0.03928, else
+/// ((c+0.055)/1.055)^2.4), the luminance is the 0.2126 / 0.7152 / 0.0722 weighted sum, and the ratio is
+/// (L1 + 0.05) / (L2 + 0.05) with the lighter color on top. Alpha is ignored, since the ratio is defined for opaque colors
+/// and every key the Settings readout exposes is opaque.</para>
 /// </summary>
 public static class WcagContrast
 {
@@ -85,9 +76,8 @@ public static class WcagContrast
     }
 
     /// <summary>
-    /// The ratio the way the arm-A tables and the Settings readout print it: two decimals and a ":1", so
-    /// "5.39:1". Two decimals because that is the precision the published numbers carry; one would round
-    /// 4.56 (Cool Breeze's hover ink) to 4.6 and hide how close to the line it sits.
+    /// The ratio as the Settings readout prints it: two decimals and a ":1", such as "5.39:1". One decimal would round
+    /// 4.56 to 4.6 and hide how close it sits to the 4.5 line.
     /// </summary>
     public static string Format(double ratio) =>
         ratio.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + ":1";
