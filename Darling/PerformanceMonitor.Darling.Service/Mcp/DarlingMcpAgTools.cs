@@ -77,7 +77,11 @@ public sealed class DarlingMcpAgTools
         "over an MCP client's typical per-result limit. Default: as many views as fit ~32 KB, one view of each AG first, then most-severe-first, " +
         "tracking each group's actual width instead of a fixed count; limit is an upper bound on top of that. " +
         "groups_truncated (with groups_truncated_note) flags when the scope held more than came back: " +
-        "groups_total/groups_returned say how many, and the fix is to scope by server_name or raise limit.")]
+        "groups_total/groups_returned say how many, and the fix is to scope by server_name or raise limit. " +
+        "distributed_ags (#12342) lists each distributed availability group as one reporting server's view: its member groups " +
+        "(a distributed AG's replicas are whole groups), the link's connected state and synchronization health (the secondary member's row), " +
+        "and per database the lag, queues and last commit time, worst first. It is empty on a fleet with no distributed AG and " +
+        "never lists the ordinary groups. distributed_ags_truncated flags a cut to its own small byte budget.")]
     public static async Task<string> GetAgHealth(
         NpgsqlDataSource postgres,
         [Description("Server name or display name to limit the topology to one monitored server's view. Optional: omit for the whole fleet.")] string? server_name = null,
@@ -104,7 +108,7 @@ public sealed class DarlingMcpAgTools
         {
             var result = await DarlingAgReader.GetAgHealthAsync(postgres, serverIdFilter, cancellationToken: cancellationToken, limit: limit);
 
-            if (result.AvailabilityGroupCount == 0)
+            if (result.AvailabilityGroupCount == 0 && result.DistributedAgsTotal == 0)
             {
                 /* #2511: only when the caller SCOPED to one server, because engine edition is per server and
                    the fleet-wide read has no single engine to speak for. A fleet-wide miss keeps the general
