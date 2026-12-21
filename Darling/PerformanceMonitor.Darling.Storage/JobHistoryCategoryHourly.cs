@@ -277,32 +277,16 @@ WHERE run_hour < $1::timestamp;";
         coverage.From <= floorUtc && (untilUtc is not { } until || until >= sinceUtc);
 
     /// <summary>
-    /// The category read over the summary. Parameters, as <see cref="DarlingJobHistoryReader.BuildCategoriesSql"/> numbers them:
-    /// <c>$1</c> the window start (naive UTC), <c>$2</c> the <c>collection_time</c> floor of the raw part (the coverage's <c>covered_to</c>,
-    /// or the read's own floor when that is later), with <paramref name="bounded"/> <c>$3</c> the window end, and with
-    /// <paramref name="forServer"/> the server's id after those.
-    ///
-    /// <para><b>Two parts, one answer.</b> The summary part is every summary row whose runs reach into the server's local window: the row's
-    /// <c>last_run</c> is at or after the window's start and, when bounded, its <c>first_run</c> at or before the window's end, both moved
-    /// onto the server's wall clock and widened by an hour exactly as the old statement widens them. The raw part is the old statement
-    /// over the rows collected at or after <c>$2</c>, the rows the summary does not hold yet. The two are united and ordered as the old
-    /// statement orders its result.</para>
-    ///
-    /// <para><b>Why the summary part is exact.</b> A row spans less than an hour (<c>last_run - first_run &lt; 1 h</c>), and the bounds are
-    /// at least an hour apart (the window is not backwards, and each side is widened by an hour), and <c>first_run</c> and
-    /// <c>last_run</c> are runs that exist. So when the two ends straddle a bound, the end on the inside of it is itself a run inside
-    /// the window, and when they do not, they say which side every run is on. A row that reaches the window therefore always has a run in
-    /// it: no raw check of an edge hour is ever needed.</para>
-    ///
-    /// <para><b>The old statement's <c>collection_time &gt;= $2</c> is a pruning margin, not a filter.</b> A run is collected after it
-    /// starts, and the margin is a day before the window (<see cref="EventWindowFloor"/>), so it never removes a run the
-    /// <c>run_datetime</c> bound keeps. The summary holds the runs collected before the floor as well (down to the coverage's start), and
-    /// none of them is in the window, so adding them changes nothing. That is the only assumption, and it is the one the old statement
-    /// already makes.</para>
-    ///
-    /// <para>The summary's own scan is bounded by <c>run_hour</c> a day either side of the window, a superset of any server's local
-    /// window (UTC offsets are within 14 hours), so the <c>run_hour</c> index serves it.</para>
+    /// The category read over the summary. Parameters follow <see cref="DarlingJobHistoryReader.BuildCategoriesSql"/>: <c>$1</c> the
+    /// window start (naive UTC), <c>$2</c> the raw part's <c>collection_time</c> floor (the coverage's <c>covered_to</c>, or the read's
+    /// own floor when later), with <paramref name="bounded"/> <c>$3</c> the window end, then with <paramref name="forServer"/> the server id.
     /// </summary>
+    /// <remarks>
+    /// The summary part is exact: a row spans under an hour and the widened bounds are at least an hour apart, so a row that reaches the
+    /// window always holds a run inside it and no edge hour needs a raw check. The raw part covers rows collected at or after <c>$2</c>.
+    /// The raw <c>collection_time &gt;= $2</c> is a pruning margin (a day before the window, <see cref="EventWindowFloor"/>), not a filter.
+    /// The summary scan is bounded by <c>run_hour</c> a day either side of the window so the index serves it (UTC offsets are within 14 hours).
+    /// </remarks>
     public static string BuildRolledCategoriesSql(bool bounded, bool forServer)
     {
         var serverParam = bounded ? 4 : 3;

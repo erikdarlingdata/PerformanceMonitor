@@ -9,13 +9,12 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V385 (#12180): <c>collect.darling_store_versions()</c>, the set of rung ids the store has applied. <c>darling_schema_version</c> is owner-only, so a
-/// Viewer login could only guess the store's version from which objects exist (<c>ViewerDataService.StoreSchemaProbeSql</c>). From V376 on a rung id is a
-/// unique id that lands in any order, so a maximum no longer says which rungs ran, and the Viewer needs the set. The function is <c>SECURITY DEFINER</c>,
-/// owned by the role that runs the migrations, with a pinned search path, and returns the ids and nothing else. It is created without PUBLIC execute and
-/// granted to the four managed roles that exist when the rung runs. The managed role batch and <c>Darling/tools/provision-roles.sql</c> grant it to roles
-/// created later. A Viewer on a store from before this rung, or a login without the grant, falls back to the frozen sentinel probe, and V385 is the last
-/// rung that probe knows. A rollback reads nothing differently: an older build never calls the function.
+/// V385 (#12180): <c>collect.darling_store_versions()</c>, the set of rung ids the store has applied. <c>darling_schema_version</c> is owner-only, so a Viewer login
+/// could only guess the version from which objects exist (<c>ViewerDataService.StoreSchemaProbeSql</c>), and from V376 a rung id lands in any order, so a maximum
+/// does not say which rungs ran. The function is <c>SECURITY DEFINER</c>, owned by the migration role, with a pinned search path, and returns the ids only.
+/// Created without PUBLIC execute and granted to the four managed roles that exist when the rung runs. The managed role batch and
+/// <c>Darling/tools/provision-roles.sql</c> grant it to roles created later. A Viewer on an older store, or without the grant, falls back to the frozen
+/// sentinel probe, which knows up to V385. A rollback reads nothing differently.
 /// </summary>
 public static class PgStoreVersionsFunction
 {
