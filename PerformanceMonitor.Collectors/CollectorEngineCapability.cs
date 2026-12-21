@@ -665,8 +665,8 @@ public static class CollectorEngineCapability
 
     /// <summary>
     /// #12056: true when the collector runs on a server of this engine kind ONLY when the endpoint is an Amazon RDS host. A stock PostgreSQL
-    /// kind covers self-hosted and RDS servers alike, and the store keeps no RDS fact for a PostgreSQL target (<c>servers.is_aws_rds</c> is the
-    /// SQL Server connector's probe, NULL here), so the registry alone cannot say whether such a collector is due. Aurora has the fact in its
+    /// kind covers self-hosted and RDS servers alike, and this asks the kind alone: the stored RDS fact (<c>servers.is_aws_rds</c>) is NULL for a
+    /// PostgreSQL target until it next connects (#12551), so the kind cannot say whether such a collector is due. Aurora has the fact in its
     /// kind and the collector applies there, so the answer is false for it.
     /// </summary>
     public static bool NeedsAwsRdsEndpoint(ICollectorSchemaInfo definition, string? engineKind)
@@ -687,8 +687,8 @@ public static class CollectorEngineCapability
     /// <summary>
     /// #12296: the not-collected sentence for a collector that runs only on an Aurora or RDS endpoint (<see cref="NeedsAwsRdsEndpoint"/>) when a
     /// PostgreSQL server of the stock kind has no run of it on record, or <c>null</c> when it does or the collector has no such gate. The stock
-    /// kind covers self-hosted and RDS servers and the store holds no RDS fact for a PostgreSQL target, so <see cref="NotCollectedMessage"/> cannot
-    /// say which this server is: the collector's own run record does (the worker dispatches it on an RDS endpoint and never otherwise). This is the
+    /// kind covers self-hosted and RDS servers, and the stored RDS fact is NULL for a PostgreSQL target until it next connects (#12551), so the kind
+    /// cannot say which this server is: the collector's own run record does (the worker dispatches it on an RDS endpoint and never otherwise). This is the
     /// decision <c>DarlingPgRdsOnlyStatus</c> makes for the MCP reads, for the surfaces that cannot reach the service.
     /// </summary>
     /// <param name="ranRecently">True when the collector has a run for this server within <see cref="RdsEndpointRunLookback"/> of the window end.</param>

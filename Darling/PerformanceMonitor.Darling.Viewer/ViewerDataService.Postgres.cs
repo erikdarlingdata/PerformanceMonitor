@@ -207,7 +207,7 @@ public sealed partial class ViewerDataService
             /* #12033: the stored role gates a read replica's writer-only collectors, which run on no replica and so write no log row. The
                PostgreSQL major is judged by PostgresVersionGap below, so a version gap keeps its own status. */
             var engineGap = CollectorEngineCapability.NotCollectedMessage(
-                server.DisplayName, server.EngineEdition, server.EngineKind, definition.Name, awsRdsKind: AwsRdsKind.None, extensionsNotOffered,
+                server.DisplayName, server.EngineEdition, server.EngineKind, definition.Name, server.AwsRdsKind, extensionsNotOffered,
                 postgresIsInRecovery: postgresIsInRecovery)
                 ?? RdsEndpointGap(server, definition.Name, rdsEndpointRan);
             /* #8918: a PostgreSQL 15 target has no pg_stat_io, so pg_io_stats never runs there. That is a gap, not a collector that should have run. */
