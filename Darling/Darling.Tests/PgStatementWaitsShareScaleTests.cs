@@ -18,8 +18,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12494: <c>pct_of_statement_samples</c> is a percent, 0 to 100, on both <c>get_pg_top_queries</c> and <c>get_pg_query_detail</c>. The detail read wrote a
-/// fraction of 1 rounded to one decimal, so a statement whose every sample was one wait read 1 there and 100 in the list, and a 4% share read 0.
+/// #12494: <c>pct_of_statement_samples</c> is a percent, 0 to 100, on both <c>get_pg_top_queries</c> and <c>get_pg_query_detail</c>, and one statement
+/// reads the same share on both.
 /// </summary>
 public sealed class PgStatementWaitsShareScaleTests
 {
