@@ -330,13 +330,11 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Where the Blocking charts' data starts for the window (#5098). The Trends, Stats and Overview-lane reads draw from the XE
-    /// table when it holds a report in the window and from the DMV snapshots only when it holds none, so when it does the XE
-    /// collector alone names the start (its first logged run, or its earliest report in the window if that is earlier): the DMV
-    /// collector's longer history is not what the chart shows. With no XE report in the window it is the grid's two-source probe
-    /// (<see cref="GetBlockedProcessReportsDataStartAsync"/>). A window that starts before the collection log's horizon falls back
-    /// to the XE table rule, since the log cannot prove a first run that far back. The existence check and the probe run one after
-    /// the other, so the caller's fan-out count is unchanged. A check or probe that throws throws here.
+    /// Where the Blocking charts' data starts for the window (#5098). The charts draw from the XE table when it holds a report in
+    /// the window and from the DMV snapshots only when it holds none, so with an XE report the XE collector alone names the start
+    /// (its first logged run, or its earliest report if that is earlier). With none it is the grid's two-source probe
+    /// (<see cref="GetBlockedProcessReportsDataStartAsync"/>). A window that starts before the collection log's horizon uses the XE
+    /// table rule, since the log cannot prove a first run that far back. The two reads run one after the other, and a throw here throws.
     /// </summary>
     public async Task<DateTime?> GetBlockingChartDataStartAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
@@ -383,10 +381,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// What the daily <c>server_config</c> snapshots say about <c>blocked process threshold (s)</c> over a window (#5098), the three
-    /// inputs of <see cref="BlockingThresholdCoverage.Combine"/>: whether the newest snapshot at or before $2 read above zero, the first
-    /// snapshot in <c>($2, $3]</c> that did, and whether a snapshot read zero before the threshold was seen on (the newest one at or before $2, or one in the window dated before that first nonzero one; a zero after it means the threshold was turned off later, which is not a late start). $1 server, $2 window start, $3 window
-    /// end. Two bounded reads: the newest row at or before $2 and the rows in the window, riding the config table's server/time index.
+    /// What the daily <c>server_config</c> snapshots say about <c>blocked process threshold (s)</c> over a window (#5098), the inputs
+    /// of <see cref="BlockingThresholdCoverage.Combine"/>: whether the newest snapshot at or before $2 read above zero, the first
+    /// snapshot in <c>($2, $3]</c> that did, and whether a snapshot read zero before the threshold was seen on. A zero after it
+    /// means the threshold was turned off later, which is not a late start. $1 server, $2 window start, $3 window end.
     /// </summary>
     public const string BlockedProcessThresholdOnSql = """
         WITH before AS (
@@ -422,15 +420,12 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Where the XE blocked-process-report data starts for one server, as two columns: the XE collector's first logged run
-    /// in the window (or the window's start when a run exists before it, which is covered), and the earliest XE report in the
-    /// window, a self-wait report included (it still proves the XE session was capturing, so this read leaves out the
-    /// <see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/> filter that <see cref="BlockedProcessReportsInWindowSql"/> takes, #6705).
-    /// The caller takes the earlier of the two,
-    /// through <see cref="BlockingThresholdCoverage.Combine"/>, which also folds in the threshold's history.
-    /// $1 server, $2 window start, $3 window end, $4 database filter, $5 the event-window floor on collection time. Both run
-    /// reads are bounded, the first run in <c>($2, $3]</c> and the newest run at or before $2, and ride
-    /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c>.
+    /// Where the XE blocked-process-report data starts for one server, as two columns: the XE collector's first logged run in the
+    /// window (or the window's start when a run exists before it), and the earliest XE report in the window. A self-wait report is
+    /// included because it still proves the XE session was capturing, so this read leaves out the
+    /// <see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/> filter that <see cref="BlockedProcessReportsInWindowSql"/>
+    /// takes (#6705). The caller takes the earlier, through <see cref="BlockingThresholdCoverage.Combine"/>.
+    /// $1 server, $2 window start, $3 window end, $4 database filter, $5 the event-window floor on collection time.
     /// </summary>
     public const string BlockingChartXeStartSql = """
         SELECT
@@ -576,13 +571,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Fetches the blocked/blocker pair rows for a window, for the block-chain viewer to feed
-    /// <see cref="BlockingChainReconstructor"/>. Internal (not public): <see cref="BlockingPairRow"/> is
-    /// internal to the analysis assembly — a public method returning it would be CS0050 (mirror of Lite's
-    /// <c>GetBlockingPairRowsAsync</c>). Opens one pooled connection so the BPR fetch and the DMV-snapshot
-    /// append share it (the append takes a command factory, the Lite shape). Uses
-    /// <see cref="PgBlockingPairRowQuery"/> so the viewer agrees with the drill-down + fact collectors on
-    /// the apex.
+    /// Fetches the blocked/blocker pair rows for a window, for <see cref="BlockingChainReconstructor"/>. Internal because
+    /// <see cref="BlockingPairRow"/> is internal to the analysis assembly, so a public method returning it is CS0050.
+    /// One pooled connection serves the BPR fetch and the DMV-snapshot append. Uses <see cref="PgBlockingPairRowQuery"/> so the
+    /// viewer agrees with the drill-down and fact collectors on the apex.
     /// </summary>
     internal async Task<List<BlockingPairRow>> GetBlockingPairRowsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)

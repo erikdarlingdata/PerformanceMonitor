@@ -13,10 +13,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Add/Edit editor for a single <see cref="ViewerCredentialProfile"/> — the viewer port of Lite's
-/// <c>EditCredentialProfileDialog</c>. Offers only the three profile-eligible auth types
-/// (SqlServer / ServicePrincipal / ManagedIdentity). Secrets are entered into a PasswordBox and stored
-/// only in Windows Credential Manager via <see cref="ViewerProfileStore"/> — never in viewer-profiles.json.
+/// Add/Edit editor for a single <see cref="ViewerCredentialProfile"/>, the viewer port of Lite's <c>EditCredentialProfileDialog</c>.
+/// Secrets live only in Windows Credential Manager via <see cref="ViewerProfileStore"/>, never in viewer-profiles.json.
 /// </summary>
 public partial class EditCredentialProfileDialog : Window
 {
