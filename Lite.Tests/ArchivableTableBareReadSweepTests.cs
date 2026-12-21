@@ -73,6 +73,9 @@ public class ArchivableTableBareReadSweepTests
         [("LocalDataService.AgTopology.cs", "ag_database_replica_states")] = 2,
         [("LocalDataService.AvailabilityGroups.cs", "ag_replica_states")] = 2,
         [("LocalDataService.AvailabilityGroups.cs", "ag_database_replica_states")] = 2,
+        /* #12342: the newest distributed AG link snapshot, read the same way and skipped when it is not fresh. */
+        [("LocalDataService.DagAlerts.cs", "dag_link_states")] = 1,
+        [("LocalDataService.DagAlerts.cs", "dag_link_db_states")] = 1,
 
         /* #12342: the distributed AG link tab's newest snapshot, the same shape and the same reason as the ordinary AG reads above. */
         [("LocalDataService.DagLinks.cs", "dag_link_states")] = 2,

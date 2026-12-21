@@ -344,6 +344,10 @@ namespace PerformanceMonitor.Common
                     or "AG Replica Disconnected"
                     or "AG Sync Fell Behind"
                     or "AG Database Suspended"
+                    /* #12342: the distributed AG link alerts carry a state, a health value and the lag reason prose. */
+                    or "Distributed AG Link Disconnected"
+                    or "Distributed AG Link Not Healthy"
+                    or "Distributed AG Lag"
                     /* The connection-loss reason string ("Login timeout", "Network error", …). */
                     or "Server Unreachable"
 
