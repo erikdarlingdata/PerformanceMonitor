@@ -83,6 +83,11 @@ const d = { distributed_ags: [view({}), view({ dag_name: "DAG2", link_connected_
 const rows = modules.ag.dagLinkRows(d, fleet);
 out.rows = rows.map((r) => ({ dag: r.dag_name, local: r.local_group, remote: r.remote_group, connected: r.connected, sev: r.connected_severity, lag: r.worst_lag, by: r.reported_by }));
 const section = modules.ag.distributedSection(rows, d);
+/* A real forwarder: its own row only, no database rows, link DISCONNECTED, lag 0 reported on the global primary's idle broken link. */
+const fwd = { distributed_ags: [view({ server_name: "west-sql", dag_name: "DAG3", local_group: "AG_WEST", remote_group: null, link_connected_state: "DISCONNECTED", link_connected_state_severity: "Critical", worst_secondary_lag_seconds: null, latest_commit_time: null, database_count: 0, severity: "Critical" }),
+  view({ dag_name: "DAG4", link_connected_state: "DISCONNECTED", link_connected_state_severity: "Critical", worst_secondary_lag_seconds: 0 })] };
+const fwdRows = modules.ag.dagLinkRows(fwd, fleet);
+out.fwdText = texts(modules.ag.distributedSection(fwdRows, fwd));
 out.heading = all(section).filter((n) => n.tag === "h3").map((n) => n.textContent);
 out.text = texts(section);
 out.truncated = texts(modules.ag.distributedSection(rows, { distributed_ags_truncated: true, distributed_ags_total: 7 })).filter((t) => t.includes("not shown"));

@@ -127,9 +127,10 @@ export function dagLinkRows(d, fleetCards) {
   return dags.map((v) => ({
     dag_name: v.dag_name,
     local_group: v.local_group,
-    remote_group: v.remote_group,
+    remote_group: v.remote_group || "",
     connected: v.link_connected_state,
     connected_severity: v.link_connected_state_severity,
+    link_down: v.link_connected_state_severity === "Critical",
     sync_health: v.link_synchronization_health,
     sync_health_severity: v.link_synchronization_health_severity,
     worst_lag: v.worst_secondary_lag_seconds,
@@ -155,7 +156,8 @@ export function distributedSection(rows, d) {
 }
 
 function dagLagCell(r) {
-  return r.worst_lag == null ? el("span", { class: "muted", text: "—" }) : el("span", { text: fmtInt(r.worst_lag) + " s" });
+  /* A lag of 0 on a disconnected link is an idle link's staleness, not a link that has caught up (#12342). */
+  return r.worst_lag == null ? el("span", { class: "muted", text: "—" }) : el("span", { text: fmtInt(r.worst_lag) + " s" + (r.worst_lag === 0 && r.link_down ? " (link down)" : "") });
 }
 
 /* last_commit_time is the monitored server's own clock, so it is shown as written (serverClockTime), not moved into the browser's zone. */

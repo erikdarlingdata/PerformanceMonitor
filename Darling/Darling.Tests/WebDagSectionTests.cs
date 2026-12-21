@@ -77,6 +77,16 @@ public sealed class WebDagSectionTests
     }
 
     [Fact]
+    public void AForwarderRowWithNoRemoteGroup_ShowsTheDagAndLocalGroupOnly_AndALagOfZeroOnADownLinkSaysSo()
+    {
+        var text = Run().GetProperty("fwdText").EnumerateArray().Select(e => e.GetString()!).ToList();
+        Assert.Contains("DAG3", text);
+        Assert.Contains("AG_WEST", text);
+        Assert.DoesNotContain(text, t => t.Contains("null", System.StringComparison.OrdinalIgnoreCase) || t.Contains("unknown", System.StringComparison.OrdinalIgnoreCase) || t.Contains("error 0", System.StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("0 s (link down)", text);
+    }
+
+    [Fact]
     public void TheSection_HasItsHeadingAndTheColumnsAndCells()
     {
         var run = Run();
