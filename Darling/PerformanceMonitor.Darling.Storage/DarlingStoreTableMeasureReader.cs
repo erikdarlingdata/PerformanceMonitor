@@ -24,7 +24,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// VACUUM can shorten the file. It is the measured figure beside the estimate in <see cref="DarlingStoreTableHealthReader"/>.
 /// One scan grouped by block number, no extension. A TOAST value counts as its 18 byte pointer (<c>TOAST_POINTER_SIZE</c>),
 /// not the <c>pg_column_size</c> of the value in the TOAST table (#8807). Neither function detoasts.
-/// On demand for one table per call, never fanned out: the scan took 0.6 to 0.9 seconds for 250,000 pages.
+/// On demand for one table per call, never fanned out: the scan reads the whole heap (#8787).
 ///
 /// <para>Caller text is never spliced into SQL. It resolves through <c>to_regclass</c> and the statement uses the catalog's
 /// <c>quote_ident</c> output. Accepted: an ordinary table in <see cref="AllowedSchemas"/> or a chunk of a product hypertable.

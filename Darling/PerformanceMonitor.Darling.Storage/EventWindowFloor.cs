@@ -15,13 +15,12 @@ namespace PerformanceMonitor.Darling.Storage;
 ///
 /// <para><c>blocked_process_reports</c>, <c>dmv_blocking_snapshots</c> and <c>deadlocks</c> are hypertables partitioned on
 /// <c>collection_time</c>. A count bounded only on <c>event_time</c> or <c>deadlock_time</c> gives TimescaleDB nothing to exclude a
-/// chunk on, so it opens every retained chunk. On DARLING01 (18 daily chunks) the fleet deadlock count took 10.4 ms to plan and
-/// 30.2 ms to run against 4,124 rows, and 0.2 ms and 0.02 ms with this floor.</para>
+/// chunk on, so it opens every retained chunk. With this floor it opens only the chunks the window can reach (#3895).</para>
 ///
 /// <para>It cannot drop a qualifying row: a row is collected after its event, so <c>collection_time</c> is at or after the event
-/// stamp except for clock skew between the monitored server and the collector host. Measured: blocked-process reports land 4.8 s to
-/// 62 s after their <c>event_time</c>, a DMV blocking snapshot's <c>event_time</c> is its <c>collection_time</c>, and the worst
-/// deadlock sat 27 ms after its collection. <see cref="SkewAllowance"/> is one day.</para>
+/// stamp except for clock skew between the monitored server and the collector host. Blocked-process reports land seconds to about
+/// a minute after their <c>event_time</c>, and a DMV blocking snapshot's <c>event_time</c> is its <c>collection_time</c>.
+/// <see cref="SkewAllowance"/> is one day.</para>
 ///
 /// <para>No upper bound on <c>collection_time</c>: an event collected late, such as the catch-up after an outage, is still inside
 /// the window and an upper bound would lose it.</para>
