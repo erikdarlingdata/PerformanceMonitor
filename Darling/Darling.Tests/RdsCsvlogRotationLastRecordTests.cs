@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Amazon.RDS;
@@ -46,6 +47,11 @@ public sealed class RdsCsvlogRotationLastRecordTests
     private const string Fragment =
         "2026-09-24 01:54:59.008 UTC,\"nosuchuser\",\"postgres\",83,\"::1:35192\",6ab482e3.53,1,\"startup\","
         + "2026-09-24 01:54:43 UTC,3/3,0,FATAL,28000,\"role does not exi";
+
+    /* The same unfinished record cut between two fields: every quote it holds is closed. */
+    private const string EvenFragment =
+        "2026-09-24 01:54:59.008 UTC,\"nosuchuser\",\"postgres\",83,\"::1:35192\",6ab482e3.53,1,\"startup\","
+        + "2026-09-24 01:54:43 UTC,3/3,0,FATAL,28000,";
 
     private const string DeadlockDetail =
         "Process 5012 waits for ShareLock on transaction 809; blocked by process 5013."
@@ -119,7 +125,10 @@ public sealed class RdsCsvlogRotationLastRecordTests
         }
     }
 
-    private static (RdsLogEventIngestor Ingestor, List<int> Seconds, NpgsqlDataSource Store) LogEventIngestor(ScriptedRds client)
+    /// <summary>The ingestor over a scripted client, and the seconds of the events it stores. Each count in <paramref name="writeFailures"/>
+    /// makes one write throw before it stores anything.</summary>
+    private static (RdsLogEventIngestor Ingestor, List<int> Seconds, NpgsqlDataSource Store) LogEventIngestor(
+        ScriptedRds client, StrongBox<int>? writeFailures = null)
     {
         var seconds = new List<int>();
         var store = NpgsqlDataSource.Create(DeadStore);
@@ -127,6 +136,12 @@ public sealed class RdsCsvlogRotationLastRecordTests
         {
             RowWriter = (events, _) =>
             {
+                if (writeFailures is { Value: > 0 })
+                {
+                    writeFailures.Value--;
+                    throw new InvalidOperationException("The store write failed.");
+                }
+
                 seconds.AddRange(events.Select(e => e.OccurredAtUtc.Second));
                 return Task.FromResult(events.Count);
             },
@@ -297,11 +312,119 @@ public sealed class RdsCsvlogRotationLastRecordTests
         Assert.Equal(0, third.CsvRecordsDiscarded);
     }
 
-    /// <summary>The read of a closed file can come back with no Marker. It still stores the held record once, and the position still
-    /// moves to the start of the next file. The carry moves only with a Marker, so the next file's first read counts the held text as one
-    /// discard although it was stored. The rows are not doubled and the discard is not counted twice.</summary>
+    /// <summary>The last read of a rotated file returns whole records followed by a record the writer had not finished, whether the
+    /// unfinished text holds an open quote or not. The whole records are stored once each, and the unfinished text is one discard, counted
+    /// when the next file's first read drops it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LogEvents_WholeRecordsThenAFragmentInTheLastRead_AreStoredOnce_AndTheFragmentIsOneDiscard(bool fragmentHoldsAnOpenQuote)
+    {
+        var client = new ScriptedRds(
+            (Failed(1), false, "A-1"),
+            (Failed(4) + Failed(5) + (fragmentHoldsAnOpenQuote ? Fragment : EvenFragment), false, "A-2"),
+            (string.Empty, false, "B-1"),
+            (string.Empty, false, "B-2"));
+        var (ingestor, stored, store) = LogEventIngestor(client);
+        await using var disposeStore = store;
+
+        await Ingest(ingestor);
+        Assert.Equal(new[] { 1 }, stored);
+
+        client.Files = Listing(FileA, FileB);
+        var rotation = await Ingest(ingestor);
+
+        Assert.Equal(new[] { 1, 4, 5 }, stored);
+        Assert.Equal(2, rotation.Rows);
+        Assert.Equal(1, rotation.CsvRecordsDiscarded);
+        Assert.Equal(FileA, client.Downloads[1].LogFileName);
+        Assert.Equal("A-1", client.Downloads[1].Marker);
+        Assert.Equal(FileB, client.Downloads[2].LogFileName);
+        Assert.Equal("0", client.Downloads[2].Marker);
+
+        var after = await Ingest(ingestor);
+
+        Assert.Equal(new[] { 1, 4, 5 }, stored);
+        Assert.Equal(0, after.CsvRecordsDiscarded);
+    }
+
+    /// <summary>The csvlog step at a file's final end carries the unfinished text exactly as it was read, in both modes and whether the
+    /// text holds an open quote or not: the whole records before it are returned, and nothing is counted until the carry is dropped.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ParseCsvPortion_AtAFinalEnd_CarriesTheUnfinishedTextAsRead(bool startKnown, bool fragmentHoldsAnOpenQuote)
+    {
+        var fragment = fragmentHoldsAnOpenQuote ? Fragment : EvenFragment;
+
+        var portion = RdsCsvlogCarry.ParseCsvPortion(
+            new RdsCsvlogCarry.CsvCarry(string.Empty, startKnown), Failed(4) + fragment, additionalDataPending: false, fileEndIsFinal: true);
+
+        Assert.Single(portion.Entries);
+        Assert.Equal(0, portion.RecordsDiscarded);
+        Assert.Equal(fragment, portion.Next.Partial);
+    }
+
+    /// <summary>The same step stores a last record that has no terminator, in both modes, and carries nothing.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ParseCsvPortion_AtAFinalEnd_ReadsAnUnterminatedLastRecordAsFinished(bool startKnown)
+    {
+        var portion = RdsCsvlogCarry.ParseCsvPortion(
+            new RdsCsvlogCarry.CsvCarry(string.Empty, startKnown), Failed(4) + Unterminated(Failed(5)), additionalDataPending: false, fileEndIsFinal: true);
+
+        Assert.Equal(2, portion.Entries.Count);
+        Assert.Equal(0, portion.RecordsDiscarded);
+        Assert.Equal(string.Empty, portion.Next.Partial);
+    }
+
+    /// <summary>A store that fails on the last read of a rotated file moves neither the position nor the carry, with or without a
+    /// Marker in the answer. The next cycle reads the old file from the same place, stores its last record once, and counts no discard.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("A-2")]
+    public async Task LogEvents_AFailedStoreAtARotation_LeavesThePositionAndCarry_SoTheRecordIsStoredOnce(string? drainMarker)
+    {
+        var client = new ScriptedRds(
+            (Failed(1) + Unterminated(Failed(2)), false, "A-1"),
+            (string.Empty, false, drainMarker),
+            (string.Empty, false, drainMarker),
+            (Failed(3), false, "B-1"),
+            (string.Empty, false, "B-2"));
+        var writeFailures = new StrongBox<int>(0);
+        var (ingestor, stored, store) = LogEventIngestor(client, writeFailures);
+        await using var disposeStore = store;
+
+        await Ingest(ingestor);
+
+        client.Files = Listing(FileA, FileB);
+        writeFailures.Value = 1;
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Ingest(ingestor));
+
+        Assert.Equal(new[] { 1 }, stored);
+
+        var retry = await Ingest(ingestor);
+
+        Assert.Equal(new[] { 1, 2, 3 }, stored);
+        Assert.Equal(2, retry.Rows);
+        Assert.Equal(0, retry.CsvRecordsDiscarded);
+        Assert.Equal(FileA, client.Downloads[2].LogFileName);
+        Assert.Equal("A-1", client.Downloads[2].Marker);
+        Assert.Equal(FileB, client.Downloads[3].LogFileName);
+
+        var after = await Ingest(ingestor);
+
+        Assert.Equal(new[] { 1, 2, 3 }, stored);
+        Assert.Equal(0, after.CsvRecordsDiscarded);
+    }
+
+    /// <summary>The read of a closed file can come back with no Marker. It stores the held record once, the position moves to the start
+    /// of the next file, and the next file's first read counts no discard for it.</summary>
     [Fact]
-    public async Task LogEvents_ADrainAnsweredWithNoMarker_StoresTheLastRecordOnce_AndCountsTheHeldTextOnce()
+    public async Task LogEvents_ADrainAnsweredWithNoMarker_StoresTheLastRecordOnce_AndCountsNoDiscard()
     {
         var client = new ScriptedRds(
             (Failed(1) + Unterminated(Failed(2)), false, "A-1"),
@@ -319,7 +442,7 @@ public sealed class RdsCsvlogRotationLastRecordTests
 
         Assert.Equal(new[] { 1, 2, 3 }, stored);
         Assert.Equal(2, rotation.Rows);
-        Assert.Equal(1, rotation.CsvRecordsDiscarded);
+        Assert.Equal(0, rotation.CsvRecordsDiscarded);
         Assert.Equal(FileA, client.Downloads[1].LogFileName);
         Assert.Equal("A-1", client.Downloads[1].Marker);
         Assert.Equal(FileB, client.Downloads[2].LogFileName);

@@ -224,12 +224,12 @@ public sealed class RdsLogEventIngestor
            between here and the next read loses at most the one record this carry holds. */
         _logs.CommitResume(chunk.Value.Resume);
 
-        /* #4053 review round 1 (item 3): the carry advances ONLY when the marker actually did —
-           CommitResume is a no-op on an empty/null marker (a replay), and gluing this portion's carry onto
-           itself in that case would apply the same bytes' tail twice. */
+        /* #4053 review round 1 (item 3): the carry advances only when the marker did, or when the position moved to the next
+           file (#12520). CommitResume is a no-op on an empty/null marker (a replay), and gluing this portion's carry onto
+           itself in that case would apply the same bytes' tail twice. A chunk that moved the position is never read again. */
         var resumeAdvanced = !string.IsNullOrEmpty(chunk.Value.Resume.Marker);
 
-        if (carryKey is not null && resumeAdvanced)
+        if (carryKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
             csvRecordsDiscarded += _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation);
         }
