@@ -58,25 +58,17 @@ public class CollectorHealthEntry
 }
 
 /// <summary>
-/// Thrown when an Extended Events session required by a collector cannot
-/// be created or started. Raised before the collect query runs so a missing
-/// session can never be masked by a zero-row "successful" read (issue #1086).
-/// The blocked process, deadlock and long-query ring-buffer READS raise it too, through
-/// <see cref="ForFailedRead"/>, when the server refuses the read or cannot find
-/// the session (#4731): the same zero-row "success", reached from the other side.
+/// Thrown when an Extended Events session a collector needs cannot be created or started, so a missing session
+/// is never read as a zero-row success (#1086). The ring-buffer READS raise it too, through <see cref="ForFailedRead"/> (#4731).
 /// </summary>
 public class XeSessionEnsureException : Exception
 {
     public string SessionKind { get; }
 
     /// <summary>
-    /// True when the always-on deadlock or blocked-process ensure that raised this had already failed, and logged its lines at
-    /// their full levels, on an earlier cycle of that session on that server, with no success since (#4964). The ensure sets it
-    /// from the state it keeps, so <c>RunCollectorAsync</c> logs its own line for the failure at Debug instead of Warning or
-    /// Error. The type, the message and the inner error are the same either way, so the run is classified and recorded the
-    /// same. False for every other raise: the first failing cycle, the reads (<see cref="ForFailedRead"/>) and the
-    /// long-query trace. The trace's kept failure can be any type, so its repeat travels on the run's own telemetry
-    /// (<see cref="RunTelemetry.TraceFaultRepeatsAtDebug"/>) rather than on this exception.
+    /// True when this always-on ensure already failed and logged at full level on an earlier cycle with no success since (#4964),
+    /// so <c>RunCollectorAsync</c> logs it at Debug. Classification is unchanged. The long-query trace carries its repeat on
+    /// <see cref="RunTelemetry.TraceFaultRepeatsAtDebug"/> instead.
     /// </summary>
     public bool RepeatsAtDebug { get; internal set; }
 
@@ -92,11 +84,8 @@ public class XeSessionEnsureException : Exception
     }
 
     /// <summary>
-    /// The same failure met on the ring-buffer READ instead of the ensure (#4731): the session exists or was
-    /// ensured, but the server refused this principal's read of it or could not find it. The type and the inner
-    /// error are what <c>RunCollectorAsync</c> classifies on (PERMISSIONS or ERROR, with the XE session flagged
-    /// unavailable), so this is the one the read arms raise; only the message differs, so a reader of the
-    /// collection log is told the READ failed and not the ensure.
+    /// The failure met on the ring-buffer READ instead of the ensure (#4731). Classified like the ensure failure,
+    /// with a message that says the read failed.
     /// </summary>
     public static XeSessionEnsureException ForFailedRead(string sessionKind, SqlException inner)
         => new(sessionKind, inner, $"Failed to read {sessionKind} XE session: {inner.Message}");
@@ -146,19 +135,10 @@ public partial class RemoteCollectorService
     /// <summary>Test seam (#5377): replaces the process-wide limiter for this service.</summary>
     internal ArchiveReadLimiter ArchiveReadLimiterForTests { set => _archiveReadLimiter = value; }
 
-    /// <summary>
-    /// Test seam (#5377): called with <c>"limiter"</c> once an archive read holds its slot, <c>"readlock"</c>
-    /// once it also holds the database read lock, and <c>"read"</c> as its SQL is about to run. A test records
-    /// the order to pin limiter-then-read-lock without reading source. Production leaves it null.
-    /// </summary>
+    /// <summary>Test seam (#5377): called with "limiter", "readlock", then "read" as an archive read reaches each step. Null in production.</summary>
     internal Action<string>? ArchiveReadStepForTests { get; set; }
 
-    /// <summary>
-    /// Test seam (#5377, review F3): called right after an archive read samples the archive generation, on a
-    /// cache hit as well as a miss and before the cache is consulted. A test runs the archive-and-reset here to
-    /// pin that every caller's live read came BEFORE this point (see <see cref="ReadArchiveViewAsync"/>).
-    /// Production leaves it null.
-    /// </summary>
+    /// <summary>Test seam (#5377): called right after an archive read samples the archive generation, before the cache is consulted. Null in production.</summary>
     internal Action? ArchiveGenerationSampledForTests { get; set; }
 
     private int _archiveViewReads;
@@ -172,10 +152,8 @@ public partial class RemoteCollectorService
     private readonly InstallIdStore? _installIdStore;
 
     /// <summary>
-    /// This install's id (#4961), or null when the service was built without a store, or its store cannot give one right now
-    /// (its file exists and cannot be read, or a new id cannot be saved: <see cref="InstallIdFailure"/> says which). Resolved
-    /// from the store on first use rather than at construction, so the first sweeps that need it, running in parallel, share
-    /// one resolve. A cycle with no id creates, starts and drops no session; the store goes back to the disk on a later cycle.
+    /// This install's id (#4961), or null with no store or when the store cannot give one (see <see cref="InstallIdFailure"/>).
+    /// Resolved on first use so parallel sweeps share one resolve. A cycle with no id creates, starts and drops no session.
     /// </summary>
     internal string? GetInstallId() => _installIdStore?.GetId();
 
@@ -190,12 +168,8 @@ public partial class RemoteCollectorService
     private readonly QuerySnapshotPlanCache _snapshotPlanCache = new();
 
     /// <summary>
-    /// Limits how many SQL connections are <em>opened</em> at once, smoothing the login storm when many
-    /// servers are polled together. A slot is held for one connect attempt - from the top of the attempt,
-    /// through any sign-in token it acquires, until OpenAsync returns or fails - and is released then, not
-    /// when the connection is later disposed. It is never held across the backoff RetryHelper waits out
-    /// between attempts (#4722), so a server that is down cannot sit on a slot while it waits to be
-    /// retried. It does not cap the number of open connections.
+    /// Limits concurrent connection <em>opens</em> (login storm). A slot is held for one connect attempt and released when
+    /// OpenAsync returns or fails, never across RetryHelper's backoff (#4722). It does not cap open connections.
     /// </summary>
     private static readonly SemaphoreSlim s_connectionThrottle = new(7, 7);
 
@@ -216,10 +190,8 @@ public partial class RemoteCollectorService
     private static int ConnectionTimeoutSeconds => App.ConnectionTimeoutSeconds;
 
     /// <summary>
-    /// What one collector run has to hand its own collection_log row: the #1180 fetch/store split each
-    /// collector method sets, and the #1837 note a run that SUCCEEDED but collected nothing leaves behind
-    /// (an enumeration that yielded 0 items, items whose enumeration probe failed). Read by
-    /// <see cref="RunCollectorAsync"/> once the collector completes.
+    /// What one collector run hands its collection_log row: the fetch/store split (#1180) and the note a run that
+    /// succeeded but collected nothing leaves (#1837). Read by <see cref="RunCollectorAsync"/>.
     /// </summary>
     internal sealed class RunTelemetry
     {
@@ -227,35 +199,21 @@ public partial class RemoteCollectorService
         public long StorageMs { get; set; }
 
         /// <summary>
-        /// The note the RUNNER authored — an enumeration that yielded 0 items, items whose enumeration
-        /// probe failed, a whole-cycle budget abandonment. One half of what the collection_log row
-        /// receives; <see cref="Note"/> is the whole of it. Named <c>HostNote</c> rather than <c>Note</c>
-        /// so the compiler pointed at every site that used to assume the two were the same thing.
+        /// The note the runner authored (empty enumeration, failed probe, whole-cycle budget abandonment).
+        /// <see cref="Note"/> is the whole of what the collection_log row receives.
         /// </summary>
         public string? HostNote { get; set; }
 
         /// <summary>#6254: this run's <c>collection_log.read_source</c> (where Query Store was read); null when the server has no replica set.</summary>
         public string? ReadSource { get; set; }
 
-        /// <summary>
-        /// The labelled counts the DEFINITION measured on the target this cycle (#3161), copied off
-        /// <see cref="CollectorContext.Measurements"/> when the run reaches its storage phase. Empty for
-        /// every collector that measures nothing, and for a run that never got that far.
-        /// </summary>
+        /// <summary>The labelled counts the definition measured this cycle (#3161), copied off <see cref="CollectorContext.Measurements"/> at the storage phase.</summary>
         public List<CollectorMeasurement> Measurements { get; } = new();
 
         /// <summary>
-        /// What this run puts in <c>collection_log.error_message</c>: <see cref="HostNote"/> then
-        /// <see cref="Measurements"/>, through the same shared
-        /// <see cref="CollectorMeasurementNote.Compose"/> that Darling's <c>CollectorRunResult.Note</c>
-        /// computes through — so the two SKUs cannot come to disagree about what a run note contains.
-        ///
-        /// <para><b>Computed rather than settable, and that is the parity guarantee.</b> There is no
-        /// spelling of "the host note alone" for the read site to reach for, so a definition-supplied
-        /// count cannot be dropped by a host that simply never learned about it. A shared seam wired into
-        /// one runner reads as a permanently-empty value in the other SKU and nothing fails to build,
-        /// which is the failure mode CONTRIBUTING's two-store parity rules name. Making this read-only is
-        /// also what made the compiler enumerate the six sites that used to assign it.</para>
+        /// What this run puts in <c>collection_log.error_message</c>: <see cref="HostNote"/> then <see cref="Measurements"/>, through the
+        /// shared <see cref="CollectorMeasurementNote.Compose"/> that Darling's <c>CollectorRunResult.Note</c> also uses.
+        /// Computed, not settable, so a definition-supplied count cannot be dropped by one host (CONTRIBUTING two-store parity).
         /// </summary>
         public string? Note => CollectorMeasurementNote.Compose(HostNote, Measurements);
 
@@ -267,20 +225,12 @@ public partial class RemoteCollectorService
             Measurements.Clear();
         }
 
-        /// <summary>
-        /// True only for a cycle the #2673 whole-server wall-clock budget gave up on. Its own field rather
-        /// than an inference from <see cref="Note"/>'s text, so the collection_log status never depends on
-        /// wording that exists to be reworded. Darling's twin is CollectorRunResult.Abandoned — parity is
-        /// the point, since both hosts previously recorded this as SUCCESS.
-        /// </summary>
+        /// <summary>True for a cycle the #2673 whole-server budget gave up on. A field, not parsed from <see cref="Note"/>. Darling's twin is CollectorRunResult.Abandoned.</summary>
         public bool Abandoned { get; set; }
 
         /// <summary>
-        /// True when this run's collector rethrew a long-query trace failure that an earlier run on this server had already
-        /// logged at its full level, with the trace not created since (#4964). <c>RunCollectorAsync</c> then logs its own
-        /// lines for the failure at Debug instead of Warning or Error, whatever the failure's type. The long-query read sets
-        /// it before it rethrows, from state kept per server beside the create's own; every run resets it. It changes
-        /// nothing about how the run is classified or recorded.
+        /// True when the collector rethrew a long-query trace failure already logged at full level, with no create since (#4964).
+        /// <c>RunCollectorAsync</c> logs it at Debug. Classification is unchanged.
         /// </summary>
         public bool TraceFaultRepeatsAtDebug { get; set; }
 
@@ -291,17 +241,10 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Per-run telemetry keyed by SERVER, because a collection cycle runs the servers in PARALLEL (one
-    /// task each, see RunCollectionCycleAsync) while the collectors within one server run sequentially.
-    /// As plain instance fields these three were shared across those parallel tasks: server B's reset at
-    /// the top of its run could blank server A's timings between A's write and A's collection_log read,
-    /// and once #1837 gave every enumeration run a note, A's "enumeration yielded 0 items" could land on
-    /// B's row for a collector that does not even enumerate. Keying by server is sufficient only while two
-    /// collectors on one server never overlap. The scheduled sweep, the run a newly opened server tab starts and
-    /// the tab's on-load re-collection are separate entry points, and the reset gate lets collections run together,
-    /// so they are serialized per server by <see cref="AcquireServerRunAsync"/> (#7215): each holds it around its
-    /// whole collector loop. A collector that runs another one inside itself (the blocked process ensure's
-    /// server_config capture) does so under its caller's hold and does not take it again.
+    /// Per-run telemetry keyed by SERVER, because servers run in parallel and one server's reset must not blank another's timings or note.
+    /// Sufficient only while collectors on one server never overlap, so the scheduled sweep, a new tab's run and its on-load
+    /// re-collection are serialized per server by <see cref="AcquireServerRunAsync"/> (#7215). A collector that runs another
+    /// inside itself does so under its caller's hold.
     /// </summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<int, RunTelemetry> _runTelemetry = new();
 
@@ -347,25 +290,14 @@ public partial class RemoteCollectorService
     private int _logInsertFailures;
 
     /// <summary>
-    /// Per-server timestamp of the last master-enumeration failure that looked like a permission
-    /// problem, so database-scoped collectors fall back to the connection's own catalog instead of
-    /// re-probing master every cycle. Used on Azure SQL DB where per-database logins may not have
-    /// master access (e.g. Microsoft Dynamics 365 FO). See issue #857.
-    ///
-    /// This is a throttle, NOT a permanent verdict. It expires after <see cref="AzureMasterRecheckInterval"/>,
-    /// and is dropped outright when a server returns from an outage. Both escape hatches exist because
-    /// the original version latched until the process restarted: a login's rights can be granted after
-    /// the fact, and — the reason this changed — a momentary failure must never be able to wedge
-    /// database-scoped collection for the life of the app. See issue #1506.
+    /// Per-server time of the last master-enumeration failure that looked like a permission problem, so database-scoped collectors
+    /// use the connection's own catalog instead of re-probing master each cycle (Azure SQL DB, #857). A throttle, not a verdict:
+    /// it expires after <see cref="AzureMasterRecheckInterval"/> and is dropped when the server returns from an outage (#1506).
     /// </summary>
     private readonly Dictionary<int, DateTime> _azureMasterInaccessibleSince = new();
     private readonly object _azureMasterLock = new();
 
-    /// <summary>
-    /// How long a master-inaccessible verdict stands before master is probed again. Short enough that
-    /// a misjudged failure costs minutes of database-scoped collection rather than the whole session;
-    /// long enough that a login which genuinely cannot see master (#857) retries only 4x/hour.
-    /// </summary>
+    /// <summary>How long a master-inaccessible verdict stands before master is probed again (#857).</summary>
     private static readonly TimeSpan AzureMasterRecheckInterval = TimeSpan.FromMinutes(15);
 
     /// <summary>
@@ -444,11 +376,7 @@ public partial class RemoteCollectorService
         }
     }
 
-    /// <summary>
-    /// Clears collector health entries for a server that has been removed.
-    /// Prevents stale error counts from showing in the status bar. The server's blocked process threshold refusal goes with
-    /// it (#9743), so a server removed and added again is asked again.
-    /// </summary>
+    /// <summary>Clears collector health entries for a removed server, and its blocked process threshold refusal (#9743).</summary>
     public void ClearHealthForServer(int serverId)
     {
         BlockedProcessThresholdBootstrap.Forget(serverId);
@@ -579,9 +507,8 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// #6186: true while a collector the server has refused with the same answer run after run, or whose statement has timed out
-    /// run after run (#8891), is waiting out its backoff, so the sweep skips it without a run or a log row. False after the
-    /// wait, and after a run that ends some other way.
+    /// #6186: true while a collector the server keeps refusing with the same answer, or whose statement keeps timing out (#8891),
+    /// waits out its backoff. The sweep skips it with no run or log row.
     /// </summary>
     internal bool IsCollectorBackedOff(int serverId, string collectorName) =>
         _refusedBackoffs.TryGetValue(serverId, out var backoff)
@@ -610,15 +537,10 @@ public partial class RemoteCollectorService
     internal Action? AfterLocalDatabaseHealthReadForTests { get; set; }
 
     /// <summary>
-    /// True while Lite's local database is down after a fatal error: reopening, or failed for good. Collector runs,
-    /// the Query Store backfill and the collection loop's housekeeping skip meanwhile. A run on a database that a
-    /// fatal error invalidated reads from its server and then cannot store anything, and its connection would keep
-    /// the invalidated database alive and make the reopen fail (<see cref="DuckDbInitializer.ReportFailure"/>).
-    /// Logs one line when the state changes, not one per skipped run.
-    ///
-    /// <para>The health read, the compare and the line are one step under a lock. Otherwise a caller that read the
-    /// state before a change and compared after it would log the change backwards ("paused" after "resumes"), and the
-    /// next caller would log "resumes" a second time.</para>
+    /// True while Lite's local database is down after a fatal error (reopening, or failed for good). Collector runs, the Query Store
+    /// backfill and housekeeping skip meanwhile: a run would keep the invalidated database alive and fail the reopen
+    /// (<see cref="DuckDbInitializer.ReportFailure"/>). Logs one line per state change. The health read, compare and log are one
+    /// step under a lock so changes never log backwards.
     /// </summary>
     internal bool LocalDatabaseIsDown()
     {
@@ -773,26 +695,15 @@ public partial class RemoteCollectorService
     internal Action? InsideCheckpointHoldForTests { get; set; }
 
     /// <summary>
-    /// Runs CHECKPOINT after a collection round, once all collector connections are closed. It holds the store's WRITE lock for the
-    /// statement, so no store read and no store write is in flight while it runs.
+    /// Runs CHECKPOINT after a collection round, once all collector connections are closed, under the store's WRITE lock.
     ///
-    /// <para>#12041: DuckDB 1.5.6 on Windows ends every CHECKPOINT by truncating the database file with SetFilePointer then SetEndOfFile on
-    /// the file handle that block reads share, and a read on another thread that moves the file pointer between the two calls makes the file
-    /// end where that read ended (duckdb#29206, fixed on DuckDB's main branch by duckdb#29630 and in no release yet). A store cut that way is
-    /// lost: every later read fails with "Reached the end of the file". #11264 let reads run beside this statement and a field store was cut
-    /// that way, so the write lock is back (it was first added against the same error in #218). The cost is the wait #11264 removed: a UI
-    /// read that starts inside the statement waits for it. Only the write lock keeps the reads out: the upgradeable-read level that
-    /// #11264 used admits them. The other CHECKPOINTs (DuckDB's own at the 1 GB WAL threshold, and the one at shutdown) stay exposed until a
-    /// DuckDB release carries the fix.</para>
+    /// <para>#12041: DuckDB 1.5.6 on Windows ends CHECKPOINT with SetFilePointer then SetEndOfFile on a shared file handle, so a read
+    /// on another thread in between cuts the store short (duckdb#29206, fixed by duckdb#29630, unreleased). Only the write lock
+    /// keeps reads out, and a UI read that starts inside the statement waits for it. DuckDB's own CHECKPOINTs (1 GB WAL threshold,
+    /// shutdown) stay exposed.</para>
     ///
-    /// <para>The retry that #11264 added for "other write transactions active" is gone with the lock level it served: that refusal came
-    /// from a writer running at the read level, and the write lock cannot be taken while one holds the read lock. A CHECKPOINT DuckDB
-    /// refuses anyway is logged at Debug below, and the next round retries.</para>
-    ///
-    /// <para>#5371: the wait for that lock is bounded by <paramref name="writeLockBudget"/> (the same budget every
-    /// other store write uses). The process-wide lock is a <see cref="System.Threading.ReaderWriterLockSlim"/>, and a
-    /// waiting writer makes every NEW reader wait, so an unbounded wait behind one slow writer parked every UI read and
-    /// the next collector behind it. On a timeout this round's CHECKPOINT is skipped and the next round retries.</para>
+    /// <para>#5371: the lock wait is bounded by <paramref name="writeLockBudget"/>, because a waiting writer blocks every new reader.
+    /// On timeout, or when DuckDB refuses the CHECKPOINT (logged at Debug), the next round retries.</para>
     /// </summary>
     /// <returns>True when CHECKPOINT ran; false when it was skipped (lock budget spent) or failed.</returns>
     internal async Task<bool> RunPostCollectionCheckpointAsync(TimeSpan writeLockBudget, CancellationToken cancellationToken)
@@ -841,11 +752,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Runs the collectors a newly opened server tab needs, immediately, for initial data population: every enabled
-    /// on-load and sub-daily collector, and a collector that runs once a day or less often only when it is due (#4938).
-    /// A collector with a run time is left to its time, so opening a tab does not run it; an on-load collector with a
-    /// run time still runs, because the run time moves only its daily re-run, not its connect capture. See
-    /// <see cref="ScheduleManager.GetCollectorsForTabOpen"/>.
+    /// Runs the collectors a newly opened server tab needs immediately: every enabled on-load and sub-daily collector, and a
+    /// daily-or-rarer one only when due (#4938). A collector with a run time keeps its time unless it is on-load.
+    /// See <see cref="ScheduleManager.GetCollectorsForTabOpen"/>.
     /// </summary>
     public async Task RunAllCollectorsForServerAsync(ServerConnection server, CancellationToken cancellationToken = default)
     {
@@ -1300,9 +1209,8 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// A failed run's Error line, or its Debug line when the run replayed a long-query trace failure that an earlier run
-    /// already logged at its full level (<see cref="RunTelemetry.TraceFaultRepeatsAtDebug"/>, #4964). The exception is
-    /// logged with the Error line only.
+    /// A failed run's Error line, or Debug when it replays a long-query trace failure already logged in full
+    /// (<see cref="RunTelemetry.TraceFaultRepeatsAtDebug"/>, #4964). The exception goes with the Error line only.
     /// </summary>
     private static void LogRunError(RunTelemetry telemetry, string message, Exception? exception = null)
     {
@@ -1338,14 +1246,13 @@ public partial class RemoteCollectorService
             (int)sqlMs, (int)duckDbMs, fanout, readSource);
 
     /// <summary>
-    /// #5643: records that the collection loop skipped slots, one <c>collection_log</c> row per enabled server, through
-    /// the same writer every collector row uses. The row is not a collector run: <c>collector_name</c> is
-    /// <see cref="CollectionCycleSkip.CollectorName"/>, <c>status</c> is <see cref="CollectionCycleSkip.Status"/>,
-    /// <c>fanout_item_count</c> carries the slots skipped and <c>slowest_item</c> the slowest step. Both timing splits are
-    /// NULL and no rows were collected. A failed write is the writer's own logged failure, and nothing here throws but a
-    /// stop: a cycle that is already late must not be stopped by the record of it.
+    /// #5643: records slots the collection loop skipped as one <c>collection_log</c> row per enabled server, through the writer
+    /// every collector row uses. <c>collector_name</c> is <see cref="CollectionCycleSkip.CollectorName"/>, <c>status</c> is
+    /// <see cref="CollectionCycleSkip.Status"/>, <c>fanout_item_count</c> carries the slots skipped and <c>slowest_item</c> the
+    /// slowest step. Both timing splits are NULL. A failed write is the writer's own logged failure, so a late cycle is not
+    /// stopped by the record of it.
     /// </summary>
-    /// <param name="cycleStampUtc">The late cycle's own start: the stamp the wait returned, when the loop noticed the gap. The row is stamped there, not at the previous cycle, so a gap of any length stays inside the 24-hour surfaces for 24 hours after it ends. The message carries the gap's other end.</param>
+    /// <param name="cycleStampUtc">The late cycle's own start, when the loop noticed the gap. The row is stamped there so a gap of any length stays inside the 24-hour surfaces for 24 hours after it ends.</param>
     internal async Task LogSkippedCycleAsync(DateTime cycleStampUtc, CycleSkipReport report, CancellationToken cancellationToken)
     {
         try
@@ -1458,10 +1365,8 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Names a server the sweep skips, with the reason (#9769), at Info: the "N offline, skipped" count says how many servers were
-    /// left out and not which or why. Said once per state change, so a server that stays down for the same reason adds no line per
-    /// cycle: the same reason is not repeated, a different one is announced, and <see cref="NoteServerOnline"/> clears the memory so a
-    /// later outage is announced again. The reason is the one the sidebar shows (the connection error, or the host confirmation rule).
+    /// Names a server the sweep skips, with the reason (#9769), at Info: the "N offline, skipped" count says neither which nor why.
+    /// Said once per state change (a different reason is announced) and <see cref="NoteServerOnline"/> clears the memory.
     /// </summary>
     internal void AnnounceSkippedServer(ServerConnection server, string? reason)
     {
@@ -1482,15 +1387,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Handles a server coming back after an outage by dropping the master-inaccessible verdict.
-    ///
-    /// An outage and a permission problem are not distinguishable from the error number alone —
-    /// Azure SQL DB reports a firewall rejection (40615) and a login failure (18456) the same way
-    /// whether the cause is "this login may not read master" or "you cannot reach this server right
-    /// now". So a verdict formed during an outage is untrustworthy by construction, and the moment
-    /// the server answers again is the moment to throw it away and re-probe. Without this, a login
-    /// that CAN read master gets permanently misfiled as one that cannot, and database-scoped
-    /// collection stays broken until the app restarts (issue #1506).
+    /// Drops the master-inaccessible verdict when a server comes back from an outage. A firewall rejection (40615) and a login
+    /// failure (18456) look the same whether the login cannot read master or the server is unreachable, so a verdict formed
+    /// during an outage is untrustworthy (#1506).
     /// </summary>
     internal void NoteServerOnline(ServerConnection server)
     {
@@ -1516,30 +1415,20 @@ public partial class RemoteCollectorService
     /// <summary>
     /// The databases one Azure SQL DB registration's per-database sweep covers.
     ///
-    /// <para><b>A registration that names a database sweeps that database, and nothing else</b> (#2220) —
-    /// the common case, since <c>server_id</c> hashes <c>host[:database][:RO]</c> and registering each
-    /// database separately is how you get separate identities. That path returns immediately and never
-    /// touches <c>master</c>. It also covers #857's own case better than #857 did: a login with access to one
-    /// user database but not to master has a named database, so it no longer probes master, fails, and falls
-    /// back — it simply never probes.</para>
+    /// <para>A registration that names a database sweeps only that database and never touches <c>master</c> (#2220), since
+    /// <c>server_id</c> hashes <c>host[:database][:RO]</c>. That also covers #857's login with no master access.</para>
     ///
-    /// <para>Only a registration naming NO database — or naming <c>master</c>, where a catalog-less Azure
-    /// connection lands — is a registration of the logical SERVER, and only that one enumerates.
-    /// HAS_DBACCESS() returns false for user databases from master on Azure SQL DB, so that filter is
-    /// skipped and inaccessible databases are handled by callers via try/catch. The re-probe throttle is
-    /// deliberately NOT consulted on that path; see the comment at the call site.</para>
-    ///
-    /// <para>It read master unconditionally before #2220, sweeping every online database on the logical
-    /// server into whichever registration ran the sweep — N registrations of N databases meant N² collection
-    /// with every registration's history contaminated by its siblings'.</para>
+    /// <para>Only a registration naming no database, or <c>master</c>, is the logical SERVER and enumerates. HAS_DBACCESS()
+    /// returns false for user databases from master on Azure SQL DB, so that filter is skipped and callers handle inaccessible
+    /// databases by try/catch. The re-probe throttle is deliberately not consulted on that path (see the call site).</para>
     /// </summary>
     protected Task<List<string>> GetAzureDatabaseListAsync(ServerConnection server, CancellationToken cancellationToken) =>
         GetAzureDatabaseListAsync(server, applyExclusions: true, cancellationToken);
 
     /// <summary>
-    /// <see cref="GetAzureDatabaseListAsync(ServerConnection, CancellationToken)"/>, with a choice about the server's
-    /// excluded databases. The long-query trace's drop passes <paramref name="applyExclusions"/> false: a session
-    /// created before a database was excluded must still be dropped there.
+    /// As <see cref="GetAzureDatabaseListAsync(ServerConnection, CancellationToken)"/>, choosing whether the server's excluded
+    /// databases apply. The long-query trace's drop passes <paramref name="applyExclusions"/> false: a session created before a
+    /// database was excluded must still be dropped there.
     /// </summary>
     protected async Task<List<string>> GetAzureDatabaseListAsync(ServerConnection server, bool applyExclusions, CancellationToken cancellationToken)
     {
@@ -1627,10 +1516,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The enumeration query behind <see cref="GetAzureDatabaseListAsync(ServerConnection, bool, CancellationToken)"/>, with its
-    /// parameters. The server's excluded databases are in it only when <paramref name="applyExclusions"/> is true, so a drop that
-    /// passes false lists the databases the registration excludes too. Built fresh on each call: a SqlParameter cannot be added
-    /// to a second SqlCommand, so the retry builds its own. Its own member so a test reads the query, not a stand-in for the list.
+    /// The enumeration query behind <see cref="GetAzureDatabaseListAsync(ServerConnection, bool, CancellationToken)"/>. Exclusions are
+    /// in it only when <paramref name="applyExclusions"/> is true. Built fresh per call because a SqlParameter cannot be added to a
+    /// second SqlCommand (the retry builds its own).
     /// </summary>
     internal static (string Sql, List<SqlParameter> Parameters) BuildAzureDatabaseListQuery(ServerConnection server, bool applyExclusions)
     {
@@ -1640,11 +1528,7 @@ public partial class RemoteCollectorService
             exclusionParams);
     }
 
-    /// <summary>
-    /// True while a recent master-inaccessible verdict still stands. The verdict expires so that a
-    /// server whose access was restored (or whose login was granted master rights) recovers on its
-    /// own, instead of collecting from a degraded database list until the app is restarted (#1506).
-    /// </summary>
+    /// <summary>True while a recent master-inaccessible verdict stands. It expires so a server whose access was restored recovers on its own (#1506).</summary>
     internal bool IsMasterProbeThrottled(int serverId)
     {
         lock (_azureMasterLock)
@@ -1672,11 +1556,7 @@ public partial class RemoteCollectorService
         }
     }
 
-    /// <summary>
-    /// Records a master-inaccessible verdict, stamped now. Used by the production catch path, and by
-    /// tests to reach the expiry and reconnect logic without a live Azure SQL DB connection —
-    /// deliberately the same method, so the tests exercise what actually ships.
-    /// </summary>
+    /// <summary>Records a master-inaccessible verdict, stamped now. Tests reach the expiry and reconnect logic through this same method.</summary>
     internal void MarkMasterInaccessible(int serverId, DateTime? deniedAtUtc = null)
     {
         lock (_azureMasterLock)
@@ -1686,21 +1566,11 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The database list to use when master cannot be enumerated: the connection's own catalog.
-    ///
-    /// When there isn't one, database-scoped collectors have nowhere to read from. That used to be a
-    /// warning and an empty list, which made every one of them report SUCCESS with zero rows — the
-    /// collection status bar kept saying "Running" while nothing at all was being collected. Throwing
-    /// puts the failure in collection_log where it is visible and actionable (#1506).
-    ///
-    /// The message deliberately avoids the phrase RunCollectorAsync's MFA filter matches, so this
-    /// lands in the general handler and is recorded as an ERROR rather than a silent SKIPPED.
+    /// The database list to use when master cannot be enumerated: the connection's own catalog. With none it throws, so the failure
+    /// lands in collection_log and not as SUCCESS with zero rows from every database-scoped collector (#1506). The message avoids the
+    /// phrase RunCollectorAsync's MFA filter matches, so it is recorded as an ERROR and not a silent SKIPPED.
     /// </summary>
-    /// <param name="quiet">
-    /// Set on the throttled path, which runs for every database-scoped collector on every cycle. The
-    /// interesting event is forming the verdict, not re-reading it — logging both would put four lines
-    /// a minute in the log of a #857 user whose setup is working exactly as intended.
-    /// </param>
+    /// <param name="quiet">Set on the throttled path, which runs per collector every cycle, so only forming the verdict logs and not each re-read (#857).</param>
     internal static List<string> FallbackDatabaseList(
         ServerConnection server, string? targetDb, string reason, bool quiet = false,
         int? errorNumber = null, string? serverMessage = null)
@@ -1730,10 +1600,8 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Builds a SQL fragment and matching SqlParameters for excluding the supplied database names.
-    /// When the list is empty, returns ("", []) so callers can splice without effect.
-    /// Each name is parameterized — works on every supported SQL Server version (no STRING_SPLIT/OPENJSON
-    /// compatibility-level dependency).
+    /// Builds a SQL fragment and matching SqlParameters excluding the supplied database names. An empty list returns ("", []).
+    /// Names are parameterized, so there is no STRING_SPLIT/OPENJSON compatibility-level dependency.
     /// </summary>
     /// <param name="excludedDatabaseNames">Names from server.ExcludedDatabases.</param>
     /// <param name="columnExpression">SQL column to filter, e.g. "d.name".</param>
@@ -1757,12 +1625,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Builds a SQL fragment with database names interpolated as literal N'...' values.
-    /// Use this for dynamic SQL paths where parameter binding is awkward (e.g. inside
-    /// a string passed to sp_executesql). Names come from user-picked checklists of
-    /// existing databases, so literal interpolation with single-quote escaping is safe.
-    /// When forNestedDynamicSql=true, doubles the escape for use inside an outer T-SQL
-    /// string that itself becomes a dynamic-SQL @sql variable.
+    /// Builds a SQL fragment with database names as literal N'...' values, for dynamic SQL where parameter binding is awkward.
+    /// Names come from user-picked checklists and single quotes are escaped. forNestedDynamicSql=true doubles the escape for use
+    /// inside an outer string that becomes a @sql variable.
     /// </summary>
     internal static string BuildDatabaseExclusionLiteralClause(
         IList<string>? excludedDatabaseNames, string columnExpression, bool forNestedDynamicSql = false)
@@ -1779,22 +1644,17 @@ public partial class RemoteCollectorService
         AzureSweepScope.OwnDatabaseOrEmpty(targetDb);
 
     /// <summary>
-    /// Whether master enumeration failed in a way that means database-scoped collectors should fall back
-    /// to the connection's own catalog (#857). Deliberately broader than "this login cannot read master":
-    /// a 40615 firewall rejection at the logical server says nothing about the login's rights, but the
-    /// fallback still works, because Azure evaluates DATABASE-level firewall rules first and a user
-    /// database can be reachable while master is not (#1631). The list — and the reason a reachability
-    /// error must never be read as a rights verdict (#1506) — is owned by
-    /// <see cref="SqlErrorClassification"/>, shared with Darling so the two cannot drift.
+    /// Whether master enumeration failed in a way that sends database-scoped collectors to the connection's own catalog (#857).
+    /// Broader than "cannot read master": a 40615 firewall rejection says nothing about rights, yet the fallback works because Azure
+    /// evaluates DATABASE-level firewall rules first (#1631). The list is owned by <see cref="SqlErrorClassification"/>, shared with Darling.
     /// </summary>
     internal static bool ShouldFallBackToSingleDatabaseError(int errorNumber) =>
         SqlErrorClassification.ShouldFallBackToSingleDatabase(errorNumber);
 
     /// <summary>
-    /// The connection string for one database on an Azure SQL DB logical server: the registration's own, so a registration
-    /// with read-only intent opens a read-only connection. <paramref name="withoutReadOnlyIntent"/> forces the intent off:
-    /// the long-query trace creates its session's definition over such a connection, because a session cannot be created on
-    /// a read-only replica (#4961). The one place the string is built, so a test that reads it sees what is opened.
+    /// The connection string for one database on an Azure SQL DB logical server: the registration's own, so read-only intent carries
+    /// over. <paramref name="withoutReadOnlyIntent"/> forces it off: the long-query trace creates its session definition over such a
+    /// connection because a session cannot be created on a read-only replica (#4961).
     /// </summary>
     protected string AzureDatabaseConnectionString(ServerConnection server, string databaseName, bool withoutReadOnlyIntent = false)
     {
@@ -1813,14 +1673,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Opens a SQL connection to a specific database on an Azure SQL DB logical server.
-    ///
-    /// Deliberately NOT retried. This runs once per database per database-scoped collector, and the
-    /// caller already skips a database it cannot open. Backing off here would stall the whole cycle
-    /// behind a single unavailable database — an auto-paused serverless database answers 40613, which
-    /// is transient, so a retry would wait out the backoff on every paused database, every collector,
-    /// every minute. The next cycle is the retry, and it costs one minute of that database's data
-    /// rather than delaying every other server's.
+    /// Opens a SQL connection to one database on an Azure SQL DB logical server. Deliberately NOT retried: it runs per database per
+    /// collector and the caller skips a database it cannot open, so backoff would stall the cycle behind one auto-paused serverless
+    /// database (40613). The next cycle is the retry.
     /// </summary>
     protected async Task<SqlConnection> OpenAzureDatabaseConnectionAsync(ServerConnection server, string databaseName, CancellationToken cancellationToken, bool withoutReadOnlyIntent = false)
     {
@@ -1888,9 +1743,8 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The registration's own connection string. It is resolved here, in the file whose opens handle a device-code sign-in, so a
-    /// partial that needs the string beside a connection it does not open reads it through here instead of resolving it again
-    /// (#4961). The long-query trace's test seam is one.
+    /// The registration's own connection string, resolved beside the opens that handle a device-code sign-in so a partial reads it
+    /// through here (#4961).
     /// </summary>
     protected string RegistrationConnectionString(ServerConnection server) =>
         _serverManager.CredentialResolver.GetConnectionString(server);
@@ -1999,15 +1853,10 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Whether an interactive open that failed failed because the user declined the sign-in. Both opens that can raise a prompt,
-    /// <see cref="CreateConnectionAsync"/> and <see cref="OpenAzureDatabaseConnectionAsync"/>, ask it here, so what counts as a
-    /// decline cannot differ between them (#4961).
-    ///
-    /// Two detections, because the two interactive modes fail differently. Entra MFA reports cancellation in the exception
-    /// MESSAGE, which is all the broker gives. Device code reports it as the cancellation of the prompt's own token - and the
-    /// collector's own token is linked into the same source the open waits on, so the token the open threw on cannot say which
-    /// side fired. A shutdown is not a decline: flagging one would leave the server skipped for the rest of the session over an
-    /// app restart nobody chose.
+    /// Whether an interactive open failed because the user declined the sign-in. Both opens that can prompt ask it here so a decline
+    /// means the same in each (#4961). Entra MFA reports cancellation in the exception MESSAGE. Device code reports it as cancellation
+    /// of the prompt's own token, and the collector's token is linked into the same source, so only a prompt token that fired without
+    /// the collector's own counts. A shutdown is not a decline.
     /// </summary>
     private static bool UserDeclinedSignIn(Exception ex, EntraDeviceCodeAttempt? deviceCode, CancellationToken cancellationToken)
     {
@@ -2018,12 +1867,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Runs one connect operation under <see cref="RetryHelper"/>, holding <paramref name="throttle"/> for
-    /// each attempt and for nothing else: a slot is taken at the top of every attempt and given back in a
-    /// <c>finally</c> when that attempt returns or fails, so the backoff <see cref="RetryHelper"/> waits out
-    /// between attempts never holds one (#4722). A wait for a slot that is cancelled hands nothing back,
-    /// because the slot was never held. Split out of <see cref="CreateConnectionAsync"/> so the throttle can
-    /// be exercised against a semaphore of a test's own, without a server.
+    /// Runs one connect operation under <see cref="RetryHelper"/>, holding <paramref name="throttle"/> for each attempt only: taken
+    /// at the top of an attempt and released in a <c>finally</c>, so the backoff never holds a slot (#4722). A cancelled wait hands
+    /// nothing back. Split out of <see cref="CreateConnectionAsync"/> so tests can use a semaphore of their own.
     /// </summary>
     internal static async Task<T> ExecuteThrottledWithRetryAsync<T>(
         SemaphoreSlim throttle,
@@ -2055,11 +1901,7 @@ public partial class RemoteCollectorService
         return PerformanceMonitor.Collectors.CollectionIdGenerator.Next();
     }
 
-    /// <summary>
-    /// Gets the server name used for DuckDB storage and hashing — forwards to the shared
-    /// <see cref="PerformanceMonitor.Common.ServerIdHelper.BuildStorageName"/> (database-name and
-    /// :RO suffixing live there) so every SKU derives the same server_id for the same server.
-    /// </summary>
+    /// <summary>Server name for DuckDB storage and hashing, via the shared <see cref="PerformanceMonitor.Common.ServerIdHelper.BuildStorageName"/> so every SKU derives the same server_id.</summary>
     internal static string GetServerNameForStorage(ServerConnection server)
     {
         return PerformanceMonitor.Common.ServerIdHelper.BuildStorageName(
@@ -2075,46 +1917,21 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Gets the most recent value of a timestamp column from DuckDB for incremental collection.
-    /// Returns null on first run or if the query fails (caller uses a fallback window).
+    /// Gets the most recent value of a timestamp column from DuckDB for incremental collection. Returns null on first run
+    /// or on failure (the caller uses a fallback window).
     ///
-    /// <para><b>This read is deliberately UNBOUNDED, unlike its per-database twin
-    /// <see cref="GetLastCollectedTimeForDatabaseAsync"/> and unlike Darling's server-scoped
-    /// equivalent.</b> That asymmetry looks like the oversight #2344 left on the Postgres side and
-    /// #2795 later fixed there, and it was filed as such (#2800). It is not: measured on DuckDB, the
-    /// bound does not pay here and in the common single-server shape it actively costs.</para>
+    /// <para>Deliberately UNBOUNDED, unlike <see cref="GetLastCollectedTimeForDatabaseAsync"/> and Darling's server-scoped read (#2800).
+    /// DuckDB answers an unfiltered <c>MAX</c> from column zonemap metadata, and a <c>collection_time</c> predicate forces real
+    /// evaluation, so the bound loses with one server and saves little with several. The per-database twin's bound is earned:
+    /// <c>database_name</c> is not in <c>idx_query_store_time</c>, so that MAX scans.</para>
     ///
-    /// <para>Measured on DuckDB 1.5.5 (the version Lite ships) against this table's SHIPPED generated
-    /// DDL, 50M rows / 4.7 GB — far past any realistic Lite store — with the connection already open so
-    /// the figure is query cost, not connect cost:</para>
-    ///
-    /// <list type="bullet">
-    /// <item><b>One monitored server</b> (the common Lite deployment, where <c>server_id</c> selects
-    /// everything): unbounded <b>0.34 ms</b>, bounded <b>0.56 ms</b>. The bound is a 65% LOSS — DuckDB
-    /// answers the unfiltered <c>MAX</c> from column zonemap metadata, and adding a
-    /// <c>collection_time</c> predicate forces real evaluation instead.</item>
-    /// <item><b>Five monitored servers</b>: unbounded 8.26 ms, bounded 0.84 ms — a real 9.8x, but it
-    /// saves ~7 ms once per five-minute query_store cycle.</item>
-    /// </list>
-    ///
-    /// <para>The per-database twin's bound IS earned and stays: 8.40 ms to 0.79 ms with one server and
-    /// 10.42 ms to 0.93 ms with five — roughly 10x in BOTH shapes, because <c>database_name</c> is not
-    /// in <c>idx_query_store_time(server_id, collection_time)</c>, so that <c>MAX</c> genuinely scans
-    /// and genuinely prunes. The two reads have different cost structures in a columnar engine; in
-    /// Postgres both scanned every chunk, which is why the shapes match there and diverge here.</para>
-    ///
-    /// <para><b>And the failure #2795 actually fixed cannot occur here.</b> Its mechanism was Npgsql's
-    /// undocumented 30 s default <c>CommandTimeout</c> cancelling a 40-50 s read, the cancellation being
-    /// swallowed, and the resulting null reading as a first run — silently downgrading the collector to
-    /// its fallback window. <c>DuckDBCommand.CommandTimeout</c> defaults to <b>0</b>, meaning no limit,
-    /// so there is no ceiling to exceed and nothing to cancel. Confirm that default still holds before
-    /// concluding from this comment; it is what the whole argument rests on.</para>
+    /// <para>#2795's failure (Npgsql's default 30 s CommandTimeout cancelling a long read, read as a first run) cannot occur here:
+    /// <c>DuckDBCommand.CommandTimeout</c> defaults to 0, no limit. Recheck that default before relying on this.</para>
     /// </summary>
     /// <remarks>
-    /// The live SQL runs every cycle, exactly as above. The archive's maximum (the same statement on
-    /// <c>v_{table}</c>, cached per archive generation) joins it and the GREATER of the two is returned, null
-    /// counting as absent: a hole fill or a late row can leave the live maximum non-NULL but older than what the
-    /// archive-and-reset moved into Parquet. See <see cref="ReadArchiveViewAsync"/> for why that is exact.
+    /// The live SQL runs every cycle. The archive's maximum (the same statement on <c>v_{table}</c>, cached per archive generation) joins
+    /// it and the GREATER of the two is returned, null counting as absent: a hole fill or a late row can leave the live maximum
+    /// non-NULL but older than what the archive-and-reset moved into Parquet. See <see cref="ReadArchiveViewAsync"/>.
     /// </remarks>
     protected async Task<DateTime?> GetLastCollectedTimeAsync(
         int serverId, string tableName, string columnName, CancellationToken cancellationToken)
@@ -2151,11 +1968,8 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// One WARN for a watermark read that failed. The read still returns its "no watermark" value, so the
-    /// collector reads its fallback window this cycle and can store again events it already holds. The line
-    /// names the read, the table, the server and the exception type, so that cycle can be traced in the log.
-    /// The reads take only the server's id, so its display name comes from a scan of the server list; the id
-    /// stands in when no server matches.
+    /// One WARN for a failed watermark read. The read still returns "no watermark", so the collector uses its fallback window and can
+    /// store events it already holds. The server id stands in for the display name when no server in the list matches.
     /// </summary>
     private void LogWatermarkReadFailure(string read, string tableName, int serverId, Exception ex)
     {
@@ -2181,30 +1995,19 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The watermark read for a definition that declares a UTC twin beside its watermark column (#3778):
-    /// <c>MAX(utcColumnName)</c> and <c>MAX(columnName)</c> in one round trip, returning the twin's value with
-    /// <c>FromUtcColumn = true</c> when the store holds at least one row carrying it, else the declared column's
-    /// value with <c>false</c>, else <c>(null, false)</c> — the first-run fallback, exactly as
-    /// <see cref="GetLastCollectedTimeAsync"/> signals it. The runner puts the pair on
+    /// The watermark read for a definition that declares a UTC twin beside its watermark column (#3778): <c>MAX</c> of both in one round
+    /// trip. Returns the twin's value with <c>FromUtcColumn = true</c> when any row carries it, else the declared column's value with
+    /// false, else <c>(null, false)</c>, the first-run fallback. The runner puts the pair on
     /// <see cref="PerformanceMonitor.Collectors.CollectorContext.Watermark"/> and
-    /// <see cref="PerformanceMonitor.Collectors.CollectorContext.WatermarkFromUtcColumn"/>, and the definition's
-    /// dedup compares each row IN THAT FRAME — the CPU collector's UTC twin against a UTC watermark, its local
-    /// stamp against a local one — which is what lets the autumn fall-back's repeated local hour land instead
-    /// of being dropped as already collected. Only <c>cpu_utilization</c> declares a twin today; every other
-    /// definition still goes through <see cref="GetLastCollectedTimeAsync"/> and its unchanged SQL. The
-    /// Darling twin is <c>DarlingCollectorRunner.GetLastCollectedTimeWithFrameAsync</c>.
+    /// <see cref="PerformanceMonitor.Collectors.CollectorContext.WatermarkFromUtcColumn"/>, and the definition's dedup compares each row
+    /// in that frame, so the autumn fall-back's repeated local hour lands and is not dropped. Only <c>cpu_utilization</c> declares a
+    /// twin. Darling twin: <c>DarlingCollectorRunner.GetLastCollectedTimeWithFrameAsync</c>.
     ///
-    /// <para>The twin wins whenever it exists, without comparing the two maxima: it is NULL on every row written
-    /// before Lite v63 and non-null on every row the collector has written since, so once any post-rung row
-    /// exists the newest instant is a post-rung one. Comparing the two maxima to decide would itself be the
-    /// cross-frame comparison this read exists to avoid. Both values come from ONE scan of the same rows, so
-    /// "the twin is NULL, use the local stamp" is a statement about the store and not about a race between
-    /// two reads.</para>
+    /// <para>The twin wins whenever it exists, without comparing the two maxima: it is NULL on every row written before Lite v63 and
+    /// non-null since, and comparing would be the cross-frame comparison this read avoids. Both come from ONE scan.</para>
     ///
-    /// <para>The pair is also read from <c>v_{table}</c> with the same SQL (cached per archive generation, see
-    /// <see cref="ReadArchiveViewAsync"/>) and combined column by column: each column is the greater of its live
-    /// and archived maximum, then the rule above picks the frame. An archive-and-reset therefore does not return
-    /// the first-run fallback, and an older live row does not hide a newer archived instant.</para>
+    /// <para>The pair is also read from <c>v_{table}</c> (cached per archive generation, see <see cref="ReadArchiveViewAsync"/>) and
+    /// combined column by column (the greater of live and archived), then the rule above picks the frame.</para>
     /// </summary>
     protected async Task<(DateTime? Value, bool FromUtcColumn)> GetLastCollectedTimeWithFrameAsync(
         int serverId, string tableName, string columnName, string utcColumnName, CancellationToken cancellationToken)
@@ -2248,49 +2051,24 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The database-scoped twin of <see cref="GetLastCollectedTimeAsync"/>, for definitions that
-    /// declare a <see cref="PerformanceMonitor.Collectors.ICollectorDefinition{TRow}.PerDatabaseWatermarkColumn"/>
-    /// (Azure SQL DB per-database XE capture): the newest already-collected value for ONE database,
-    /// so each database's ring buffer dedups against its own history. Null on first run for that
-    /// database or on failure — the caller falls back to the definition's documented window.
+    /// The database-scoped twin of <see cref="GetLastCollectedTimeAsync"/>, for definitions that declare a
+    /// <see cref="PerformanceMonitor.Collectors.ICollectorDefinition{TRow}.PerDatabaseWatermarkColumn"/> (Azure SQL DB per-database XE
+    /// capture): the newest collected value for ONE database. Null on first run for it or on failure.
     ///
-    /// <para><paramref name="collectedSince"/> bounds the read on <c>collection_time</c> (#2344). Null
-    /// keeps the unbounded behaviour, correct for any reader whose watermark is NOT clamped; pass
-    /// <see cref="WatermarkPolicy.ReadFloor"/> only from a caller whose value is, and read that method's
-    /// remarks for why the bound provably changes no answer. Unbounded, this is a <c>MAX</c> over the
-    /// whole of a database's history every cycle — measured at multiple seconds per database on the
-    /// Darling twin's larger store, and the same shape here. DuckDB does not partition the way the
-    /// Postgres store's hypertables do, so the win is min-max index pruning and a smaller scan rather
-    /// than chunk exclusion, but the predicate is the same and so is the argument for it.</para>
+    /// <para><paramref name="collectedSince"/> bounds the read on <c>collection_time</c> (#2344). Null keeps it unbounded, correct for a
+    /// reader whose watermark is not clamped. Pass <see cref="WatermarkPolicy.ReadFloor"/> only from a caller whose value is clamped (see
+    /// its remarks). The floor is also a semantic bound: a database with no row newer than it reads NULL, so an idle database does not
+    /// return an old value every cycle. The live read keeps the bound.</para>
     ///
-    /// <para>The floor is a SEMANTIC bound, not only a performance one: #2344's contract is that a database with
-    /// no row newer than the floor reads NULL. The callers act on the raw value (a clamp warning and a recorded
-    /// backfill hole whenever it differs from the clamped one), so an idle database must not return an old
-    /// non-NULL value every cycle. The live read keeps the bound.</para>
+    /// <para>Archive side (#5377): one grouped read per (table, column, database column) and archive generation, cached as a map, serves
+    /// every database of every server. A database the map lacks reads NULL. With A the map's maximum and C its newest collection time,
+    /// no floor or A above the floor returns the greater of live and A, exact because the row reaching A has collection_time at or
+    /// above A.</para>
     ///
-    /// <para><b>The archive side (#5377).</b> One grouped read per (table, column, database column) and archive
-    /// generation, <c>SELECT server_id, db, MAX(col), MAX(collection_time) FROM v_{table} GROUP BY server_id, db</c>,
-    /// is cached as a map and serves every database of every server: N databases cost one archive scan, not N,
-    /// and concurrent first callers share it. (It is whole-table rather than per-server because the scan reads
-    /// the same columns either way and a store with several servers pays for it once instead of once each.) A
-    /// database the map lacks reads NULL, exactly what the per-database MAX returned. Call the map's maximum A
-    /// and its newest collection C. With no floor, or A above the floor, the GREATER of the live and A is
-    /// returned, which is exact: the row reaching A has collection_time at or above last_execution_time = A,
-    /// which is above the floor.</para>
-    ///
-    /// <para><b>The floored archive read cannot always be dropped.</b> When A is at or below the floor, the
-    /// floored answer is the greatest value among archived rows with collection_time above the floor, and such a
-    /// row can exist: a value is at or below its own collection_time, not the other way round, so a row
-    /// collected just after the floor can carry an older value (A is below the floor, the row's value lower
-    /// still), and the live read returns that same non-NULL value for a live row. Dropping the archive read
-    /// would make the answer depend on whether the reset had run. It IS redundant in two cases, and those skip
-    /// the read: A is NULL (no archived row carries a value at all, and Parquet only changes with the
-    /// generation), and C is at or below the floor (no archived row is that recent). Only the remaining band
-    /// reads (an archived row collected within the floor's window whose value is older than the floor, which a
-    /// database that went idle shortly before an archive can leave for a few hours): the view's rows collected
-    /// after the floor rounded down to the hour, as (collection_time, value) pairs, cached per generation with
-    /// the hour as the entry's variant, so the entry is overwritten each hour rather than growing. The exact
-    /// floor is then applied in memory, so the answer is exactly the floored one.</para>
+    /// <para>With A at or below the floor the floored archive read cannot always be dropped: a row collected just after the floor can
+    /// carry an older value, and the live read returns it for a live row. It is skipped when A is NULL or C is at or below the floor.
+    /// Otherwise the view's rows collected after the floor rounded down to the hour are cached per generation with the hour as the
+    /// variant, and the exact floor is applied in memory.</para>
     /// </summary>
     protected async Task<DateTime?> GetLastCollectedTimeForDatabaseAsync(
         int serverId, string tableName, string columnName, string databaseColumnName, string databaseName,
@@ -2326,11 +2104,9 @@ public partial class RemoteCollectorService
             map.TryGetValue((serverId, databaseName), out var entry);
             var archived = entry.Maximum;
 
-            // A above the floor (or no floor) is exact for the floored question too: the row that reaches A has
-            // collection_time >= last_execution_time = A > floor, so the floored MAX is A. A NULL, or a newest
-            // archived collection at or below the floor, means no archived row can qualify (Parquet changes only
-            // with the generation, and live rows are the live read's). Only A at or below the floor with a row
-            // collected after it needs the floored rows; see the method remarks.
+            // A above the floor is exact: the row reaching A has collection_time >= A > floor. A NULL, or C at or below
+            // the floor, means no archived row qualifies. Only A at or below the floor with a later row needs the
+            // floored rows (see the method remarks).
             if (collectedSince is DateTime since && archived is not null && archived.Value <= since)
             {
                 archived = entry.NewestCollection is DateTime newest && (newest > since)
@@ -2353,10 +2129,9 @@ public partial class RemoteCollectorService
         DateTime? Maximum, DateTime? NewestCollection, DateTime? OldestCollection, DateTime? OldestValue);
 
     /// <summary>
-    /// The per-table map behind <see cref="GetLastCollectedTimeForDatabaseAsync"/> (#5377): for every (server,
-    /// database) in <c>v_{table}</c>, the maximum of the watermark column and the newest collection time, from
-    /// ONE grouped read per archive generation, cached under a key with no server or database in it. Keys compare
-    /// ordinally, like DuckDB's VARCHAR equality; a NULL database never matches a lookup, so it is not stored.
+    /// The per-table map behind <see cref="GetLastCollectedTimeForDatabaseAsync"/> (#5377): the maximum of the watermark column and the
+    /// newest collection time for every (server, database) in <c>v_{table}</c>, from ONE grouped read per archive generation. Keys
+    /// compare ordinally, like DuckDB's VARCHAR equality. A NULL database never matches a lookup, so it is not stored.
     /// </summary>
     private async Task<Dictionary<(int ServerId, string Database), ArchivedDatabaseWatermark>> ReadArchivedDatabaseMapAsync(
         string tableName, string columnName, string databaseColumnName, CancellationToken cancellationToken)
@@ -2387,12 +2162,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The floored archive answer for the one band the map cannot settle (#5377): the greatest value among the
-    /// view's rows for this database collected after <paramref name="since"/>. The read takes the rows after the
-    /// floor ROUNDED DOWN to the hour, as (collection_time, value) pairs, and caches them per generation under a
-    /// key with no floor in it, the hour as the entry's variant; the exact floor then filters them in memory, so
-    /// the answer is exactly what the floored view SQL returned each cycle, while the read itself runs once per
-    /// database per hour and generation.
+    /// The floored archive answer for the band the map cannot settle (#5377): the greatest value among the view's rows for this database
+    /// collected after <paramref name="since"/>. The rows after the floor rounded down to the hour are cached per generation with the
+    /// hour as the variant and filtered in memory by the exact floor, so the read runs once per database per hour and generation.
     /// </summary>
     private async Task<DateTime?> ReadFlooredArchiveAsync(
         int serverId, string tableName, string columnName, string databaseColumnName, string databaseName,
@@ -2430,24 +2202,15 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Gets the most recent value of a monotonic bigint identity column from DuckDB for incremental
-    /// collection — the numeric twin of <see cref="GetLastCollectedTimeAsync"/> (job_history dedups on
-    /// <c>instance_id</c>, sysjobhistory's IDENTITY bigint). Returns null on first run or if the query
-    /// fails (caller uses its documented first-run/fallback path).
+    /// The most recent value of a monotonic bigint identity column from DuckDB for incremental collection, the numeric twin of
+    /// <see cref="GetLastCollectedTimeAsync"/> (job_history dedups on <c>instance_id</c>). Null on first run or on failure.
     ///
-    /// <para><b>#4487: the newest BATCH's max, not the all-time max.</b> An all-time <c>MAX(instance_id)</c>
-    /// survives an identity reseed (or an msdb restore, or a failover to a replica whose msdb carries a
-    /// lower identity — the cause is not distinguishable from the rows alone) at whatever value the OLD
-    /// epoch left behind, which sits above every id the new epoch will ever produce. The target's own max
-    /// then never matches <c>jh.instance_id &gt; @last_instance_id</c> again, and the collector's bounded
-    /// 24h regressed-arm re-read runs every cycle instead of the one time its own doc comment promises.
-    /// Scoping the max to the newest <c>collection_time</c> for this server fixes that: the run right after
-    /// a reseed stores the new epoch's ids, so the very next run's newest batch is that epoch's own max.</para>
+    /// <para>#4487: the newest BATCH's max, not the all-time max. An identity reseed, msdb restore or failover to a lower-identity
+    /// replica leaves an all-time <c>MAX(instance_id)</c> above every id the new epoch produces, so the collector's bounded 24h re-read
+    /// would run every cycle. Scoping to the newest <c>collection_time</c> for this server lets the next run recover.</para>
     ///
-    /// <para>Both sides report their newest batch's time with its max id: the live table every cycle, and
-    /// <c>v_{table}</c> (newest-batch subquery included) cached per archive generation (see
-    /// <see cref="ReadArchiveViewAsync"/>). The id comes from whichever side holds the later batch, live winning
-    /// a tie, so a live row in an older batch cannot hide the archive's newest batch.</para>
+    /// <para>Both sides report their newest batch's time with its max id: the live table every cycle and <c>v_{table}</c> cached per
+    /// archive generation (see <see cref="ReadArchiveViewAsync"/>). The id comes from the later batch, live winning a tie.</para>
     /// </summary>
     protected async Task<long?> GetLastCollectedInstanceIdAsync(
         int serverId, string tableName, string columnName, CancellationToken cancellationToken)
@@ -2493,15 +2256,10 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Whether a prior SUCCESS row exists in collection_log for this collector+server — the "has collected
-    /// before" signal (see <see cref="PerformanceMonitor.Collectors.CollectorContext.HasCollectedBefore"/>),
-    /// consulted only when the watermark is null. Returns false on any failure, which errs toward the
-    /// all-history first run (correct for a genuinely fresh store).
-    ///
-    /// <para>Live first; when the live count is 0 the same count runs against <c>v_collection_log</c>, because
-    /// the archive-and-reset moves the log into Parquet with everything else (see
-    /// <see cref="ReadArchiveViewAsync"/>). A store that was reset therefore still reports that the collector
-    /// has run before.</para>
+    /// Whether a prior SUCCESS row exists in collection_log for this collector+server (see
+    /// <see cref="PerformanceMonitor.Collectors.CollectorContext.HasCollectedBefore"/>), consulted only when the watermark is null.
+    /// Returns false on any failure, which errs toward the all-history first run. When the live count is 0 the same count runs against
+    /// <c>v_collection_log</c>, because the archive-and-reset moves the log into Parquet (see <see cref="ReadArchiveViewAsync"/>).
     /// </summary>
     protected async Task<bool> HasPriorCollectorSuccessAsync(int serverId, string collectorName, CancellationToken cancellationToken)
     {
@@ -2537,39 +2295,23 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Runs a watermark read's SQL against the archive view <c>v_{table}</c> and caches the answer, so the
-    /// live read can be combined with what the archive-and-reset moved into Parquet: the greater maximum for a
-    /// high-water mark, the lesser minimum for a floor, the live count first for a count. Used by the
-    /// watermark reads on this class and by the Query Store backfill's stored-floor read.
+    /// Runs a watermark read's SQL against the archive view <c>v_{table}</c> and caches the answer, so the live read combines with what
+    /// the archive-and-reset moved into Parquet (greater maximum, lesser minimum, or live count first). Used by the watermark reads and
+    /// the Query Store backfill's stored-floor read.
     ///
-    /// <para><b>Why:</b> the 512 MB archive-and-reset exports every archivable table to Parquet and
-    /// recreates an empty live database, so a live-only read forgets everything the store ever held and the
-    /// collector re-reads its fallback window (or all history) and stores already-archived events again.
-    /// The view is the live table <c>UNION ALL BY NAME</c> the Parquet files.</para>
+    /// <para>The 512 MB archive-and-reset exports every archivable table to Parquet and recreates an empty live database, so a live-only
+    /// read would re-read its fallback window and store archived events again. The view is the live table <c>UNION ALL BY NAME</c> the
+    /// Parquet files. It is exact because the reset exports <c>SELECT *</c> and, within one generation, live rows only grow (any removal
+    /// bumps the generation).</para>
     ///
-    /// <para><b>Why it is exact:</b> the reset exports <c>SELECT *</c>, so the view's maximum equals the
-    /// maximum from before the reset. The live side is read every cycle and the cached archive value joins it
-    /// (greater of two maxima, lesser of two minima). Within one generation live rows only grow, because any
-    /// removal bumps the generation, so combining the live value now with the view's value at fill time equals
-    /// combining it with the archive's value now.</para>
+    /// <para>The answer, null included, is cached per archive generation (<see cref="DuckDbInitializer.ArchiveViewGeneration"/>), keyed by
+    /// the read's identity and never by a moving bound. The generation is sampled before the view is queried.</para>
     ///
-    /// <para><b>The generation rule:</b> the answer is cached per archive generation
-    /// (<see cref="DuckDbInitializer.ArchiveViewGeneration"/>), including a null answer, so the Parquet files
-    /// are not scanned every cycle. Callers key it by the read's identity, never by a moving bound, so the
-    /// cache stays bounded. The generation is sampled before the view is queried.</para>
-    ///
-    /// <para><b>Lock order (#5377): the caller holds NO lock when it calls this.</b> A cache hit takes none. A
-    /// miss takes a slot of the shared <see cref="ArchiveReadLimiter"/> FIRST, then the database read lock,
-    /// opens its own connection, reads, and releases the read lock and then the slot. A read that waits for a
-    /// slot therefore never holds the read lock, which a held read lock would turn into a stall for the
-    /// CHECKPOINT writer and every reader parked behind it. Callers do their live read in a lock scope of its
-    /// own and call this after it ends. <b>Every caller reads live FIRST</b> (the archive generation is sampled
-    /// in here, after it): the archive-and-reset moves rows from the live table to Parquet and bumps the
-    /// generation inside ONE write lock, so a move that lands before the live read has bumped the generation
-    /// before the sample (the view is re-read and holds the rows), and a move that lands after the sample was
-    /// already seen by the live read. No row is missing from both answers. Reading live AFTER this call loses
-    /// that guarantee (the cache-hit path takes no lock). Concurrent misses on one key share one read (see
-    /// <see cref="ArchiveWatermarkCache"/>).
+    /// <para>Lock order (#5377): the caller holds NO lock. A miss takes a slot of <see cref="ArchiveReadLimiter"/> FIRST, then the database
+    /// read lock, so a read waiting for a slot never holds the read lock (that would stall the CHECKPOINT writer and every reader behind it).
+    /// Every caller reads live FIRST: the archive-and-reset moves rows and bumps the generation inside ONE write lock, so a move before the
+    /// live read has bumped the generation before the sample, and a move after the sample was seen by the live read. Reading live after this
+    /// call loses that guarantee. Concurrent misses on one key share one read (see <see cref="ArchiveWatermarkCache"/>).
     /// <paramref name="readRow"/> turns the first row of a multi-column read into the cached value.</para>
     /// </summary>
     private Task<object?> ReadArchiveViewAsync(
@@ -2593,10 +2335,9 @@ public partial class RemoteCollectorService
         }, cancellationToken);
 
     /// <summary>
-    /// The lock-taking core of <see cref="ReadArchiveViewAsync"/>: serves <paramref name="cacheKey"/> from the
-    /// cache, or runs <paramref name="read"/> on an open connection once, under the limiter and then the read
-    /// lock. <paramref name="variant"/> is the bucket of a slowly moving bound the answer depends on (see
-    /// <see cref="ArchiveWatermarkCache"/>).
+    /// The lock-taking core of <see cref="ReadArchiveViewAsync"/>: serves <paramref name="cacheKey"/> from the cache, or runs
+    /// <paramref name="read"/> once on an open connection under the limiter and then the read lock. <paramref name="variant"/> is the
+    /// bucket of a slowly moving bound the answer depends on (see <see cref="ArchiveWatermarkCache"/>).
     /// </summary>
     private async Task<object?> ReadArchiveAsync(
         string cacheKey, long variant,
@@ -2619,12 +2360,10 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The archive's maximum of <paramref name="columnName"/> for EVERY server in <c>v_{table}</c>, from ONE grouped read per
-    /// archive generation, cached under a key with no server in it (#7256). A per-server read opened every Parquet file of the
-    /// table once for each monitored server on each generation, so five servers cost five times the file opens and held the
-    /// limiter slot and the read lock for all of them. One server's answer is what
-    /// <c>SELECT MAX(col) FROM v_table WHERE server_id = $1</c> returned: a server with no archived row has no entry, which
-    /// reads as null. The lock order is <see cref="ReadArchiveAsync"/>'s: the caller holds no lock.
+    /// The archive's maximum of <paramref name="columnName"/> for EVERY server in <c>v_{table}</c>, from ONE grouped read per archive
+    /// generation, cached under a key with no server in it (#7256), so each monitored server does not reopen every Parquet file and hold
+    /// the limiter slot and read lock. A server with no archived row has no entry and reads as null. Lock order is
+    /// <see cref="ReadArchiveAsync"/>'s: the caller holds no lock.
     /// </summary>
     private async Task<Dictionary<int, DateTime>> ReadArchivedMaximumsAsync(
         string tableName, string columnName, CancellationToken cancellationToken)
@@ -2685,12 +2424,10 @@ public partial class RemoteCollectorService
         a is null ? b : b is null ? a : (a.Value >= b.Value ? a : b);
 
     /// <summary>
-    /// The stored per-server state for one collector's declared keys (#1962) — the sibling of
-    /// <see cref="GetLastCollectedTimeAsync"/> for state no MAX() over the collected rows can produce.
-    /// Read only for the collectors that declare keys, so it costs the rest nothing. An empty result on
-    /// failure is the SAFE direction: every definition treats absent state as its conservative path
+    /// The stored per-server state for one collector's declared keys (#1962), for state no MAX() over the collected rows can produce.
+    /// An empty result on failure is the safe direction: every definition treats absent state as its conservative path
     /// (default_trace_events re-reads the whole rollover set), so a broken read costs time, never events.
-    /// Darling's twin is <c>DarlingCollectorRunner.GetCollectorStateAsync</c>.
+    /// Darling twin: <c>DarlingCollectorRunner.GetCollectorStateAsync</c>.
     /// </summary>
     protected async Task<Dictionary<string, string>> GetCollectorStateAsync(
         int serverId, string collectorName, CancellationToken cancellationToken)
@@ -2724,10 +2461,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Upserts what the definition observed this cycle (<see cref="PerformanceMonitor.Collectors.CollectorContext.PendingState"/>),
-    /// after the cycle completed — so a cycle that collected zero rows still records what it saw, which is
-    /// the whole point of keeping this state off the payload. Best-effort: a failed write leaves the older
-    /// value, and the next cycle re-derives from it or falls back.
+    /// Upserts what the definition observed this cycle (<see cref="PerformanceMonitor.Collectors.CollectorContext.PendingState"/>) after
+    /// the cycle completed, so a cycle that collected zero rows still records it. Best-effort: a failed write leaves the older value and
+    /// the next cycle re-derives from it or falls back.
     /// </summary>
     protected async Task SaveCollectorStateAsync(
         int serverId, string collectorName, IReadOnlyDictionary<string, string> state, CancellationToken cancellationToken)
@@ -2766,12 +2502,7 @@ VALUES ($1, $2, $3, $4, $5)";
         }
     }
 
-    /// <summary>
-    /// Deterministic hash code for a string. Forwards to the shared
-    /// <see cref="PerformanceMonitor.Common.ServerIdHelper.GetDeterministicHashCode"/> so Lite,
-    /// Dashboard, and the MCP paths all derive the same server id from a server name. Kept as a
-    /// thin internal wrapper to avoid churning the many existing call sites.
-    /// </summary>
+    /// <summary>Deterministic hash code for a string, via the shared <see cref="PerformanceMonitor.Common.ServerIdHelper.GetDeterministicHashCode"/> so every SKU derives the same server id.</summary>
     internal static int GetDeterministicHashCode(string value) =>
         PerformanceMonitor.Common.ServerIdHelper.GetDeterministicHashCode(value);
 
