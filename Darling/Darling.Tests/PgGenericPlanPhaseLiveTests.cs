@@ -284,17 +284,17 @@ public sealed class PgGenericPlanPhaseLiveTests
         await ExecAsync(store, "INSERT INTO config.config_monitored_servers (server_id, name, host, auth, engine) VALUES (81, 'pg-a', 'pg-a.example.test', 'integrated', 'postgres')", ct);
         await ExecAsync(store, "INSERT INTO config.config_monitored_servers (server_id, name, host, auth, engine) VALUES (82, 'sql-a', 'sql-a.example.test', 'integrated', 'sqlserver')", ct);
 
-        Assert.False(await ServerActionSwitches.IsOnAsync(store, 81, ServerActionNames.EstimatedPlans, ct));
+        Assert.False(await ServerActionSwitches.IsOnAsync(store, 81, "estimated_plans", ct));
         Assert.False(await DarlingPgPlanCaptureReadinessReader.GetEstimatedPlansEnabledAsync(store, 81, ct));
 
         var on = await ServerActionSwitches.SetAsync(store, 81, "estimated_plans", true, "person:test", ServerActionSurfaces.Mcp, ct);
         Assert.True(on.Succeeded);
-        Assert.True(await ServerActionSwitches.IsOnAsync(store, 81, ServerActionNames.EstimatedPlans, ct));
+        Assert.True(await ServerActionSwitches.IsOnAsync(store, 81, "estimated_plans", ct));
         Assert.True(await DarlingPgPlanCaptureReadinessReader.GetEstimatedPlansEnabledAsync(store, 81, ct));
 
         var off = await ServerActionSwitches.SetAsync(store, 81, "estimated_plans", false, "person:test", ServerActionSurfaces.Mcp, ct);
         Assert.True(off.Succeeded);
-        Assert.False(await ServerActionSwitches.IsOnAsync(store, 81, ServerActionNames.EstimatedPlans, ct));
+        Assert.False(await ServerActionSwitches.IsOnAsync(store, 81, "estimated_plans", ct));
 
         var sql = await ServerActionSwitches.SetAsync(store, 82, "estimated_plans", true, "person:test", ServerActionSurfaces.Mcp, ct);
         Assert.False(sql.Succeeded);
