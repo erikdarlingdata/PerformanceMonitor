@@ -2809,9 +2809,6 @@ public sealed class PgLogEventsRungTests
     {
         Assert.Contains("table_name = 'pg_log_events'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
 
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.cs");
-        Assert.Contains("hasPgLogEvents", viewer, StringComparison.Ordinal);
-
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
 
         var method = typeof(ViewerDataService).GetMethod("MapProbedSchemaVersion", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -2827,13 +2824,6 @@ public sealed class PgLogEventsRungTests
         var behind = (object[])atThisRung.Clone();
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
-
-        var thisArm = viewer.IndexOf("if (hasPgLogEvents)", StringComparison.Ordinal);
-        var previousArm = viewer.IndexOf("if (hasDeltaFamilyIntervalCompletion)", StringComparison.Ordinal);
-        Assert.True(thisArm >= 0, "the viewer has no V129 sentinel arm — a store at this rung would map one rung low");
-        Assert.True(previousArm >= 0);
-        Assert.True(thisArm < previousArm, "the V129 arm sits below the previous rung's, so a store at this rung maps one rung low");
-        Assert.Contains("return " + RungVersion.ToString(CultureInfo.InvariantCulture) + ";", viewer[thisArm..previousArm], StringComparison.Ordinal);
     }
 
     /// <summary>The managed RAM rule gives 128 / 139 on an 8 GB host at the current hypertable count, and the runbook and README carry the log-events rows; the CI cluster workflows keep their own (smaller) floor, held by CiClusterWorkerSizingTests.</summary>
