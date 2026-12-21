@@ -127,6 +127,27 @@ public sealed class DarlingDagReaderTests
         Assert.Empty(view.Databases);
     }
 
+    /* #12377 review: the link fields and the band come from one row. With a healthy local primary and a NULL-side DISCONNECTED row, the
+       reader took the SECONDARY row for the fields while the shared rule judged the local row, so the answer read Critical link fields
+       beside a Healthy band. */
+    [Fact]
+    public void ANullSideDisconnectedRow_BandsTheViewCriticalAndTheLinkFieldsDescribeThatSameRow()
+    {
+        var links = new[]
+        {
+            Link(1, "east-sql", "DAG1", "AG_EAST", "PRIMARY", true, "CONNECTED", "HEALTHY"),
+            Link(1, "east-sql", "DAG1", "AG_WEST", "SECONDARY", false, "DISCONNECTED", "NOT_HEALTHY") with { IsLocal = null },
+        };
+
+        var view = Assert.Single(DarlingDagReader.Build(links, Array.Empty<DarlingDagLinkReader.LinkDatabaseStateRow>(), Now, null).Views);
+
+        Assert.Equal("DISCONNECTED", view.LinkConnectedState);
+        Assert.Equal(HealthSeverity.Critical, view.LinkConnectedStateSeverity);
+        Assert.Equal(HealthSeverity.Critical, view.LinkSynchronizationHealthSeverity);
+        Assert.Equal(view.LinkConnectedStateSeverity, view.Severity);
+        Assert.Equal("Critical", view.SeverityLabel);
+    }
+
     [Fact]
     public void ASuspendedDatabase_OutranksAHealthyOneInTheList_AndAnAsyncSynchronizingOneIsHealthy()
     {
