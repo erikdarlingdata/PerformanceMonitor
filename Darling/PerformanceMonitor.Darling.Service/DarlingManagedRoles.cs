@@ -24,110 +24,66 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Least-privilege role provisioning for the managed store (V8 security hardening, #1262) — the
-/// conf-append discipline of <see cref="DarlingManagedPostgres"/> applied to roles and credentials.
-/// The service connects as the bootstrap superuser <c>darling</c> (it does DDL: migrations,
-/// hypertable conversion, retention), and it provisions three least-privilege LOGIN roles that
-/// connect instead of the superuser:
+/// Least-privilege role provisioning for the managed store (#1262), in the conf-append discipline of <see cref="DarlingManagedPostgres"/>.
+/// The service connects as the bootstrap superuser <c>darling</c> (it does the DDL) and provisions least-privilege LOGIN roles for everything
+/// else. <c>BuildProvisioningSql</c> holds the exact grants.
 /// <list type="bullet">
-/// <item><b><c>admin</c></b> — SELECT on both schemas + INSERT/UPDATE/DELETE on <c>config</c> only.
-/// The Viewer's default identity: it owns the alert-dismiss, mute-rule, and analysis-mute writes but
-/// can never DROP, alter schema, touch <c>collect</c> data, or create objects.</item>
-/// <item><b><c>viewer</c></b> — SELECT on both schemas, plus a NARROW, enumerated set of writes: the web
-/// dashboard's write surfaces run as this role, so it holds INSERT/UPDATE/DELETE on
-/// <c>config.custom_views</c> (#1563, the user-authored view definitions), <c>config.custom_alert_rules</c>
-/// (#3285, the user-authored alert rules), <c>config.database_state_expected</c> (#1986, the Viewer's
-/// per-database override editor), <c>config.server_tags</c> and <c>config.server_tag_map</c> (#5085, the
-/// server-tag endpoints) and <c>config.config_mute_rules</c> (#3450, the dedicated mute-rule
-/// endpoints — plus the two <c>config_service</c> beacon columns its bump trigger writes as the caller), and
-/// the single <c>dismissed</c> column of <c>config.config_alert_log</c> (#4843, the web Alert History dismiss),
-/// and INSERT (never DELETE, and no UPDATE of any kind) on <c>config.config_monitored_servers</c> (#4843, the web
-/// add-server route, which runs the <c>add_servers</c> core; #5240, the web edit route, which holds no UPDATE on the
-/// table and edits through <c>config.edit_monitored_server</c>, a function the batch grants EXECUTE on to viewer and
-/// mcp; the <c>encrypted_password</c> column stays SELECT-carved, so the web host can write a password blob and
-/// never read one back).
-/// Every table is non-secret-keyed; over the web, editing is gated server-side by the host's auth + the seat model
-/// (an OIDC viewer seat is refused every write) — these grants are only the floor beneath that gate. A
-/// locked-down deployment points the Viewer at this role, and its WPF surfaces still read as "look but
-/// don't touch": the read-only probe discriminates on a privilege this role never gets
-/// (<c>ViewerDataService.ReadOnlyProbeSql</c>).</item>
-/// <item><b><c>mcp</c></b> — the (optionally network-exposed) MCP host's store identity
-/// (darling-network-endpoints, D3-role): the SAME read surface as <c>viewer</c> (SELECT on
-/// <c>collect</c> + <c>config</c>-minus-the-secret-columns) PLUS a NARROW, enumerated set of writes —
-/// INSERT on <c>collect.analysis_findings</c> and INSERT/DELETE on <c>config.analysis_muted</c> (what <c>analyze_server</c>
-/// persists + the mute and unmute tools need, #6383), INSERT/UPDATE/DELETE on <c>config.custom_views</c> (the
-/// custom-view tools, #1599), INSERT/UPDATE/DELETE on <c>config.database_state_expected</c> (the database-state expectation tool, #6397), the alert-tuning writes (INSERT/UPDATE/DELETE on
-/// <c>config.config_mute_rules</c> + UPDATE on the singleton <c>config.config_alert_settings</c> + UPDATE on
-/// the single non-secret <c>email_cooldown_minutes</c> column of <c>config.config_notification</c> (its secret columns are never
-/// granted to <c>mcp</c>: the default channels are written only through the SECURITY DEFINER <c>set_notification_channels</c>, #6392,
-/// served only under <c>mcp.allowWrites</c> with a token), plus the
-/// two beacon columns of <c>config.config_service</c> so the settings write's self-bump trigger can fire),
-/// and the server-onboarding writes (INSERT/UPDATE/DELETE on <c>config.config_monitored_servers</c> for the
-/// <c>add_servers</c>/<c>remove_server</c> tools — a single non-secret-KEY table; INSERT/UPDATE/DELETE on
-/// <c>config.server_tags</c> and <c>config.server_tag_map</c> (the fleet server-tag tools, #5085); the credential column stays
-/// SELECT-carved, so <c>mcp</c> can WRITE a password blob but never READ one back).
-/// Deliberately NOT <c>admin</c>: a token-holder reachable over the network must never get the
-/// <c>config_command</c> service-credential pivot or the secret columns. Every write grant is an EXPLICIT
-/// single-table (or single-column) statement with NO <c>ALTER DEFAULT PRIVILEGES</c> (ADP has no per-table
-/// form -> it would broaden <c>mcp</c> to all of a schema); a dropped/recreated table re-grants because
-/// provisioning re-runs every start.</item>
+/// <item><b><c>admin</c></b>: SELECT on both schemas and INSERT/UPDATE/DELETE on <c>config</c> only, the Viewer's default identity. It can
+/// never DROP, alter schema, touch <c>collect</c> data or create objects.</item>
+/// <item><b><c>viewer</c></b>: SELECT on both schemas plus a NARROW, enumerated set of <c>config</c> writes for the web dashboard's write
+/// surfaces, never DELETE or UPDATE on <c>config.config_monitored_servers</c> (edits go through <c>config.edit_monitored_server</c>). The
+/// <c>encrypted_password</c> column stays SELECT-carved, so the web host can write a password blob and never read one back. Web writes are
+/// gated server-side by the host's auth and seat model (an OIDC viewer seat is refused every write), so these grants are the floor beneath
+/// that gate. A locked-down Viewer deployment still reads "look but don't touch" because the read-only probe discriminates on a privilege
+/// this role never gets (<c>ViewerDataService.ReadOnlyProbeSql</c>).</item>
+/// <item><b><c>mcp</c></b>: the (optionally network-exposed) MCP host's identity (darling-network-endpoints, D3-role). The SAME read surface
+/// as <c>viewer</c> plus a NARROW, enumerated set of writes for the MCP tools (analysis findings and mutes, custom views, database-state
+/// expectations, alert tuning, server onboarding and tags). The secret columns are never granted: default notification channels are written
+/// only through the SECURITY DEFINER <c>set_notification_channels</c> (#6392, under <c>mcp.allowWrites</c> with a token), and credentials can be
+/// written but never read back. Deliberately NOT <c>admin</c>: a network-reachable token holder must never get the <c>config_command</c>
+/// service-credential pivot. Every write grant is an EXPLICIT single-table or single-column statement with NO <c>ALTER DEFAULT PRIVILEGES</c>,
+/// which has no per-table form and would broaden <c>mcp</c> to a whole schema. A recreated table re-grants because provisioning re-runs every start.</item>
 /// </list>
 ///
-/// <para>On every managed startup (after migration, before TimescaleDB conversion), for each role:
-/// read its DPAPI-LocalMachine credential file beside the data directory, or GENERATE one if missing
-/// (self-heal — a superuser can always <c>ALTER ROLE … PASSWORD</c>, so a deleted file just
-/// regenerates, a nicer property than the owner's unrecoverable password). Then run the idempotent
-/// provisioning DDL with the passwords injected: <c>DO</c>-guarded <c>CREATE ROLE</c>, an
-/// <c>ALTER ROLE … PASSWORD</c> re-assert so role and file never drift, and the
-/// <c>GRANT</c>/<c>ALTER DEFAULT PRIVILEGES</c> that make new collector tables auto-inherit SELECT.
-/// Every statement is idempotent, so re-running each start converges — no version stamp, existence
-/// checks drive it exactly as <see cref="DarlingManagedPostgres.EnsureConfAppended"/> uses its conf
-/// marker.</para>
+/// <para>On every managed startup (after migration, before TimescaleDB conversion), for each role: read its DPAPI-LocalMachine credential
+/// file beside the data directory, or GENERATE one if missing (a superuser can always <c>ALTER ROLE … PASSWORD</c>, so a deleted file just
+/// regenerates). Then run the idempotent DDL with the passwords injected: <c>DO</c>-guarded <c>CREATE ROLE</c>, an <c>ALTER ROLE … PASSWORD</c>
+/// re-assert so role and file never drift, and the <c>GRANT</c>/<c>ALTER DEFAULT PRIVILEGES</c> that let new collector tables inherit SELECT.
+/// Existence checks drive it, with no version stamp.</para>
 ///
-/// <para>Managed provisioning is Windows-only (the DPAPI credential files), like every DPAPI surface here —
-/// carried on the provisioning members rather than the type, because the compose
-/// <c>statement_timeout</c> surface (<see cref="ShouldReassertComposeStatementTimeout"/> and friends)
-/// is platform-neutral SQL that the cross-platform control-plane reload calls (#2918), and a member
-/// cannot widen a type-level platform annotation. Managed mode provisions all three roles
-/// (admin/viewer/mcp). So does the Linux compose distribution's own store (#3914,
-/// <see cref="EnsureComposeStoreProvisionedAsync"/>): the same batch, run as the store container's bootstrap
-/// superuser, with the passwords kept in plain owner-only files instead of DPAPI blobs. Any other
-/// bring-your-own store provisions the roles out-of-band with <c>Darling/tools/provision-roles.sql</c>, and
-/// its web dashboard and MCP server connect with <c>postgres.webConnectionString</c> /
-/// <c>postgres.mcpConnectionString</c> (<see cref="DarlingStoreLogins"/>).</para>
+/// <para>Managed provisioning is Windows-only (DPAPI), carried on the provisioning members rather than the type because the compose
+/// <c>statement_timeout</c> surface (<see cref="ShouldReassertComposeStatementTimeout"/> and friends) is platform-neutral SQL that the
+/// cross-platform control-plane reload calls (#2918). The Linux compose store provisions the same roles (#3914,
+/// <see cref="EnsureComposeStoreProvisionedAsync"/>) with the passwords in plain owner-only files. A bring-your-own store provisions them
+/// with <c>Darling/tools/provision-roles.sql</c> and connects with <c>postgres.webConnectionString</c> / <c>postgres.mcpConnectionString</c>
+/// (<see cref="DarlingStoreLogins"/>).</para>
 /// </summary>
 public static class DarlingManagedRoles
 {
     /// <summary>
-    /// The words every refusal and log line uses to name the role-provisioning script. The release zip and the service
-    /// folder carry it beside the service exe (the project file links it into the output), and a source build has it at
-    /// <c>Darling/tools</c>, so the text names both. The managed store and the compose store never run it by hand, because
-    /// the service provisions their roles at every start.
+    /// The words every refusal and log line uses to name the role-provisioning script, which the release zip carries beside the service exe
+    /// and a source build has at <c>Darling/tools</c>. The managed and compose stores never run it by hand.
     /// </summary>
     public const string ProvisionRolesScriptPath = "provision-roles.sql in the install folder (Darling/tools/provision-roles.sql in the source tree)";
 
     /// <summary>
-    /// The comment stamped on every Darling-created login role (<c>COMMENT ON ROLE … IS</c>, read back
-    /// via <c>shobj_description(oid, 'pg_authid')</c>). Because the role names are the bare, un-prefixed
-    /// <c>admin</c>/<c>viewer</c> (Erik's decision — no <c>darling_</c> namespace), provisioning must not
-    /// silently repurpose a same-named role someone else created: an existing role WITHOUT this marker
-    /// makes provisioning fail loud rather than reset its password/privileges.
+    /// The comment stamped on every Darling-created login role (<c>COMMENT ON ROLE … IS</c>, read from <c>shobj_description(oid, 'pg_authid')</c>).
+    /// The role names are bare (<c>admin</c>/<c>viewer</c>, no <c>darling_</c> prefix), so provisioning must not repurpose a same-named role
+    /// someone else created: an existing role WITHOUT this marker makes provisioning fail loud rather than reset its password or privileges.
     /// </summary>
     public const string RoleMarker = "darling-managed";
 
     /// <summary>
-    /// The marker comment on a login role that belongs to an external alert source (#5654). The batch re-asserts the
-    /// grants of a registered source role only when the role carries this marker, so a registry row that names some
-    /// other role (a typo, or the owner) changes nothing about that role.
+    /// The marker comment on a login role that belongs to an external alert source (#5654). The batch re-asserts a source role's grants only
+    /// when the role carries it, so a registry row naming some other role (a typo, or the owner) changes nothing about that role.
     /// </summary>
     public const string AlertSourceRoleMarker = "darling-alert-source";
 
     /// <summary>
-    /// The NOLOGIN group role every registered external alert source login is a member of (#5654). It holds no privilege on
-    /// anything; it exists so one pg_hba line (<c>hostssl darling +darling_alert_sources …</c>, written when
-    /// <c>postgres.network.role</c> lists <c>sources</c>) admits every source login and nothing else. The membership is granted
-    /// WITH INHERIT FALSE, SET FALSE on PostgreSQL 16 and later, and the source logins are NOINHERIT, so belonging to it gives a
-    /// login nothing but the pg_hba match.
+    /// The NOLOGIN group role every registered external alert source login belongs to (#5654). It holds no privilege: it exists so one pg_hba
+    /// line (<c>hostssl darling +darling_alert_sources …</c>, written when <c>postgres.network.role</c> lists <c>sources</c>) admits every
+    /// source login and nothing else. Membership is WITH INHERIT FALSE, SET FALSE on PostgreSQL 16+, and the logins are NOINHERIT, so it gives
+    /// nothing but the pg_hba match.
     /// </summary>
     public const string AlertSourceGroupRoleName = "darling_alert_sources";
 
@@ -144,37 +100,28 @@ public static class DarlingManagedRoles
     internal const string ExternalAlertSubmitSignature = "text, text, text, text, text, text, double precision";
 
     /// <summary>
-    /// The marker on the roles the service provisions on the compose distribution's own store (#3914) — a
-    /// second value rather than <see cref="RoleMarker"/> because <c>tools/provision-roles.sql</c> stamps that one
-    /// too, and the service re-keys the roles it owns from its own credential files on every start. Sharing the
-    /// marker would let it take over roles an operator created with the script, reset their passwords and break
-    /// whatever logs in with them. With its own marker the service manages only roles it created on that store,
-    /// and leaves any other same-named role alone (<see cref="RefuseComposeStore"/>).
+    /// The marker on roles the service provisions on the compose distribution's own store (#3914). It differs from <see cref="RoleMarker"/>
+    /// because <c>tools/provision-roles.sql</c> stamps that one, and sharing it would let the service re-key and reset the passwords of roles
+    /// an operator created with the script. With its own marker the service leaves other same-named roles alone
+    /// (<see cref="RefuseComposeStore"/>).
     /// </summary>
     public const string ComposeStoreRoleMarker = "darling-compose";
 
     /// <summary>
-    /// The <c>config</c> tables that carry SECRET columns the read-only <c>viewer</c> role must never read,
-    /// each paired with the EXACT non-secret columns it may (#1262 Medium credential-column follow-up). The
-    /// <c>admin</c> role — which writes and therefore owns these secrets, and which the Settings window
-    /// connects as — keeps its full table-wide SELECT; only <c>viewer</c> is column-restricted.
+    /// The <c>config</c> tables with SECRET columns the read-only <c>viewer</c> role must never read, each paired with the EXACT non-secret
+    /// columns it may (#1262). <c>admin</c> writes and owns these secrets and keeps its table-wide SELECT.
     /// <list type="bullet">
-    /// <item><c>config_monitored_servers.encrypted_password</c> — a DPAPI-LocalMachine password blob.</item>
-    /// <item><c>config_command.args_json</c> — carries the inline test_connect credential blob (also nulled
-    /// on terminal state; see <see cref="DarlingCommandExecutor.ReportCommandSql"/>).</item>
-    /// <item><c>config_notification</c> — the SMTP password blob + username, and the Teams/Slack webhook
-    /// URLs (a webhook URL is a bearer secret).</item>
+    /// <item><c>config_monitored_servers.encrypted_password</c>: a DPAPI-LocalMachine password blob.</item>
+    /// <item><c>config_command.args_json</c>: carries the inline test_connect credential blob (nulled on terminal state, see
+    /// <see cref="DarlingCommandExecutor.ReportCommandSql"/>).</item>
+    /// <item><c>config_notification</c>: the SMTP password blob and username, and the Teams/Slack webhook URLs (a bearer secret).</item>
     /// </list>
     ///
-    /// <para><b>Fail-CLOSED by construction:</b> <see cref="BuildViewerColumnAclSql"/> grants <c>viewer</c>
-    /// column-level SELECT on ONLY the enumerated <see cref="ViewerSecretTableAcl.NonSecretColumns"/>, so a
-    /// column added to one of these tables in a future migration is INVISIBLE to <c>viewer</c> until it is
-    /// deliberately added here — the opposite of GRANT-ALL-then-REVOKE-each-secret, which would silently
-    /// expose a new secret column. The live <c>DarlingSecuritySplitLiveTests</c> asserts the union of the
-    /// two column sets equals the table's actual columns, so a migration that adds a column without updating
-    /// this list FAILS the build's live gate. A NEW secret-bearing <c>config</c> table added later must also
-    /// be added here (its <c>ALTER DEFAULT PRIVILEGES</c> table-grant to <c>viewer</c> would otherwise
-    /// expose every column).</para>
+    /// <para>Fail-CLOSED by construction: <see cref="BuildViewerColumnAclSql"/> grants SELECT on ONLY the enumerated
+    /// <see cref="ViewerSecretTableAcl.NonSecretColumns"/>, so a column added in a later migration is invisible to <c>viewer</c> until added here,
+    /// unlike GRANT-ALL-then-REVOKE, which would expose a new secret. <c>DarlingSecuritySplitLiveTests</c> asserts the two column sets equal the
+    /// table's columns, so a migration that adds a column without updating this list fails the live gate. A NEW secret-bearing <c>config</c>
+    /// table must be added here too, since its <c>ALTER DEFAULT PRIVILEGES</c> grant to <c>viewer</c> would expose every column.</para>
     /// </summary>
     public static readonly IReadOnlyList<ViewerSecretTableAcl> ViewerRestrictedConfigTables = new[]
     {
@@ -303,31 +250,26 @@ public static class DarlingManagedRoles
     };
 
     /// <summary>
-    /// The fail-closed viewer column-ACL block for one <c>config</c> schema + <c>viewer</c> role: for each
-    /// <see cref="ViewerRestrictedConfigTables"/> entry, REVOKE the table-wide SELECT (undoing the blanket
-    /// <c>GRANT SELECT ON ALL TABLES</c> and the V17 <c>ALTER DEFAULT PRIVILEGES</c> grant that already
-    /// landed on it) and re-GRANT SELECT on ONLY the non-secret columns. Shared verbatim by
-    /// <see cref="BuildProvisioningSql"/> and the live security test so the two can never drift. The table
-    /// and column names are compile-time constants from this file (never user input), so interpolation is
-    /// safe — the same reasoning the password-injection guard relies on.
+    /// The fail-closed viewer column-ACL block for one <c>config</c> schema and <c>viewer</c> role: for each
+    /// <see cref="ViewerRestrictedConfigTables"/> entry, REVOKE the table-wide SELECT (undoing the blanket <c>GRANT SELECT ON ALL TABLES</c> and
+    /// the V17 default-privilege grant) and re-GRANT SELECT on ONLY the non-secret columns. Shared by <see cref="BuildProvisioningSql"/> and the
+    /// live security test so they cannot drift. Names are compile-time constants, never user input, so interpolation is safe.
     /// </summary>
     public static string BuildViewerColumnAclSql(string configSchema, string viewerRole) =>
         BuildColumnAclSql(configSchema, viewerRole, withheld: null);
 
     /// <summary>
-    /// Columns the <c>mcp</c> role is denied although <c>viewer</c> reads them (#6230): <c>config_command.result_json</c> holds
-    /// what the service wrote back for every command type, including the Viewer-only ones (an actual plan, the live active
-    /// queries), so the <c>mcp</c> login reads a command's result only through
-    /// <c>read_mcp_command_result</c> (<see cref="BuildReadMcpCommandResultFunctionSql"/>), which answers only for the types
-    /// the MCP tools queue. <c>args_json</c> is already a secret column for every read role.
+    /// Columns the <c>mcp</c> role is denied although <c>viewer</c> reads them (#6230): <c>config_command.result_json</c> holds what the
+    /// service wrote back for every command type, including Viewer-only ones (an actual plan, live active queries). The <c>mcp</c> login reads
+    /// a result only through <c>read_mcp_command_result</c> (<see cref="BuildReadMcpCommandResultFunctionSql"/>), which answers only for the
+    /// types the MCP tools queue. <c>args_json</c> is already secret for every read role.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string[]> McpWithheldColumns =
         new Dictionary<string, string[]>(StringComparer.Ordinal) { ["config_command"] = ["result_json"] };
 
     /// <summary>
-    /// The same fail-closed column-ACL block as <see cref="BuildViewerColumnAclSql"/> for the <c>mcp</c> role, minus the
-    /// <see cref="McpWithheldColumns"/>. REVOKE comes first, so a store that granted <c>mcp</c> the withheld column before
-    /// loses it on the next run.
+    /// The same fail-closed column-ACL block as <see cref="BuildViewerColumnAclSql"/> for the <c>mcp</c> role, minus
+    /// <see cref="McpWithheldColumns"/>. REVOKE comes first, so a store that granted the withheld column earlier loses it on the next run.
     /// </summary>
     public static string BuildMcpColumnAclSql(string configSchema, string mcpRole) =>
         BuildColumnAclSql(configSchema, mcpRole, McpWithheldColumns);
@@ -343,32 +285,22 @@ public static class DarlingManagedRoles
         }));
 
     /// <summary>
-    /// Ensures the <c>admin</c>/<c>viewer</c>/<c>mcp</c> roles, their DPAPI credentials, and the
-    /// collect/config grants exist and match — idempotent and self-healing. Opens one connection from the
-    /// owner-<c>darling</c> data source (ALTER DEFAULT PRIVILEGES FOR ROLE darling only governs objects
-    /// darling creates, which is all of them). MUST run AFTER migration: the <c>mcp</c> role's per-table
-    /// INSERT grants name <c>collect.analysis_findings</c> / <c>config.analysis_muted</c> by qualified
-    /// name, which the one-shot batch requires to already exist (they do — the worker migrates before it
-    /// calls this). Throws on a hard failure; the caller degrades (the Viewer/MCP cannot connect as their
-    /// roles until a later attempt succeeds) but keeps collecting.
+    /// Ensures the <c>admin</c>/<c>viewer</c>/<c>mcp</c> roles, their DPAPI credentials and the collect/config grants exist and match,
+    /// idempotent and self-healing. Opens one connection from the owner-<c>darling</c> data source (ALTER DEFAULT PRIVILEGES FOR ROLE darling
+    /// governs the objects darling creates, which is all of them). MUST run AFTER migration, because the <c>mcp</c> role's per-table INSERT
+    /// grants name <c>collect.analysis_findings</c> and <c>config.analysis_muted</c>, which the one-shot batch requires to exist. Throws on a
+    /// hard failure, and the caller degrades (Viewer and MCP cannot connect as their roles until a later attempt succeeds) but keeps collecting.
     ///
-    /// <para><b>A credential file is written only after the batch that sets its password has committed.</b> A
-    /// trusted file is read as it stands; a missing one, or one an untrusted account owns (removed here, before
-    /// anything is sent), gets a password generated in memory. The web and MCP hosts connect with whatever
-    /// these files hold, so a file written first and a batch that then failed would leave them holding a
-    /// password the store does not have. A failed attempt therefore leaves no new file and no untrusted one, and
-    /// the hosts keep waiting for the file rather than logging in with a wrong password. The caller retries a
-    /// failed attempt: nothing was recorded anywhere, so the retry generates its passwords again.</para>
+    /// <para>A credential file is written only after the batch that sets its password has committed. A trusted file is read as it stands, and
+    /// a missing one or one an untrusted account owns (removed first) gets a password generated in memory. The web and MCP hosts connect with
+    /// whatever these files hold, so a file written first and a failed batch would leave them holding a password the store does not have. A
+    /// failed attempt leaves no new file and no untrusted one, and the caller's retry generates its passwords again.</para>
     /// </summary>
     /// <returns>
-    /// The compose <c>statement_timeout</c> in seconds that was actually WRITTEN onto the roles — which is
-    /// not necessarily what the store holds a moment later. This runs BEFORE
-    /// <c>StoreConfigProvider.SeedIfEmptyAsync</c>, so on a brand-new store there is no <c>config_service</c>
-    /// row to read and the roles get the 15 s default, while the seed then inserts <c>darling.json</c>'s
-    /// value. #2918's reload gate compares against what the roles were given, so it must be seeded from this
-    /// return value and NOT from the post-seed store view — doing the latter would record a value the roles
-    /// never received, and since the gate only fires on a difference, that first-run mismatch would never be
-    /// corrected.
+    /// The compose <c>statement_timeout</c> in seconds actually WRITTEN onto the roles. This runs BEFORE
+    /// <c>StoreConfigProvider.SeedIfEmptyAsync</c>, so on a brand-new store there is no <c>config_service</c> row and the roles get the 15 s
+    /// default while the seed then inserts <c>darling.json</c>'s value. #2918's reload gate compares against what the roles were given, so it
+    /// must be seeded from this return value and not the post-seed store view, or that first-run mismatch would never be corrected.
     /// </returns>
     [SupportedOSPlatform("windows")]
     public static Task<int> EnsureProvisionedAsync(
@@ -376,9 +308,8 @@ public static class DarlingManagedRoles
         ProvisionManagedRolesAsync(dataSource, dataDirectory, logger, DarlingFileSecurity.IsTrustedOwner, cancellationToken);
 
     /// <summary>
-    /// <see cref="EnsureProvisionedAsync"/> with the owner check on an existing credential file passed in, so a
-    /// test can present a file an untrusted account owns (a real one cannot be made without elevation). The
-    /// public entry point always passes <see cref="DarlingFileSecurity.IsTrustedOwner"/>.
+    /// <see cref="EnsureProvisionedAsync"/> with the owner check on an existing credential file passed in, so a test can present a file an
+    /// untrusted account owns (a real one needs elevation). The public entry point passes <see cref="DarlingFileSecurity.IsTrustedOwner"/>.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static async Task<int> ProvisionManagedRolesAsync(
@@ -424,35 +355,26 @@ public static class DarlingManagedRoles
     }
 
     /// <summary>
-    /// Provisions the <c>admin</c>/<c>viewer</c>/<c>mcp</c> roles on the Linux compose distribution's own store
-    /// (#3914), the way <see cref="EnsureProvisionedAsync"/> does on the managed one, so the web dashboard and the
-    /// MCP server connect as <c>viewer</c> and <c>mcp</c> there instead of as the owner. Nothing to configure: the
-    /// caller runs it for a service in a container on a non-managed store, and this decides from the store itself.
+    /// Provisions the <c>admin</c>/<c>viewer</c>/<c>mcp</c> roles on the Linux compose distribution's own store (#3914), as
+    /// <see cref="EnsureProvisionedAsync"/> does on the managed one, so the web dashboard and MCP server connect as <c>viewer</c> and <c>mcp</c>
+    /// instead of the owner. The caller runs it for a service in a container on a non-managed store, and this decides from the store itself.
     ///
-    /// <para><b>Which store counts as the service's own.</b> One whose login is the cluster's BOOTSTRAP superuser
-    /// (oid 10, the role <c>initdb</c> created) on a cluster that holds no database but the store's own,
-    /// <c>postgres</c> and the templates. The compose file's store image runs <c>initdb --username
-    /// $POSTGRES_USER</c> with the service's login and creates the one database, so that is exactly the compose
-    /// store; a superuser granted on a cluster somebody else initialized never is, and neither is an operator's
-    /// multi-database cluster the service reaches as its bootstrap superuser. Anything else is refused with a
-    /// reason and nothing is written, so the surfaces keep the bring-your-own rules (<see cref="DarlingStoreLogins"/>).
-    /// A same-named role without <see cref="ComposeStoreRoleMarker"/> is refused the same way: re-keying it would
-    /// break whoever uses it.</para>
+    /// <para>The service's own store is one whose login is the cluster's BOOTSTRAP superuser (oid 10, the role <c>initdb</c> created) on a
+    /// cluster holding no database but the store's own, <c>postgres</c> and the templates. The compose store image runs
+    /// <c>initdb --username $POSTGRES_USER</c> and creates the one database. A superuser granted on someone else's cluster, or an operator's
+    /// multi-database cluster, is refused with a reason and nothing is written, so those keep the bring-your-own rules
+    /// (<see cref="DarlingStoreLogins"/>). A same-named role without <see cref="ComposeStoreRoleMarker"/> is refused too, because re-keying it
+    /// would break whoever uses it.</para>
     ///
-    /// <para><b>The credentials</b> are the <c>file:</c> secret shape (#1804): one plaintext password per file in
-    /// <paramref name="credentialDirectory"/> (<see cref="ComposeStoreCredentialFileName"/>), created owner-only.
-    /// Read when present and trusted, generated otherwise, and written only AFTER the batch has committed, so a
-    /// file on disk is always a password its role accepts. A lost file (a container recreated without the
-    /// credentials volume) regenerates and is re-asserted on the next start, which the marker makes safe. The
-    /// directory is set owner-only again before any file is read, and one that cannot be trusted
-    /// (<see cref="PrepareComposeCredentialDirectory"/>) has none of its files read: every role gets a new
-    /// password this start.</para>
+    /// <para>The credentials are the <c>file:</c> secret shape (#1804): one plaintext owner-only password file per role in
+    /// <paramref name="credentialDirectory"/> (<see cref="ComposeStoreCredentialFileName"/>), read when present and trusted, generated otherwise,
+    /// and written only AFTER the batch commits, so a file on disk is always a password its role accepts. A lost file regenerates and is
+    /// re-asserted next start, which the marker makes safe. The directory is set owner-only before any file is read, and one that cannot be
+    /// trusted (<see cref="PrepareComposeCredentialDirectory"/>) has none of its files read, so every role gets a new password.</para>
     ///
-    /// <para>The same batch as managed mode, with three differences carried by <see cref="ProvisioningTarget"/>:
-    /// the owner and database are the login's own names (the compose file can rename them), the marker is
-    /// <see cref="ComposeStoreRoleMarker"/>, and the database-level <c>REVOKE ALL … FROM PUBLIC</c> is left out,
-    /// because on this store other roles are the operator's (people read the store directly) and that statement
-    /// would take their <c>CONNECT</c> away.</para>
+    /// <para>The same batch as managed mode, with three differences carried by <see cref="ProvisioningTarget"/>: the owner and database are the
+    /// login's own names (the compose file can rename them), the marker is <see cref="ComposeStoreRoleMarker"/>, and the database-level
+    /// <c>REVOKE ALL … FROM PUBLIC</c> is left out because people read this store directly and it would take their <c>CONNECT</c> away.</para>
     /// </summary>
     /// <returns>Provisioned with the applied compose statement_timeout and the viewer/mcp passwords, or refused
     /// with the reason. Throws on a hard failure; the caller degrades to the bring-your-own rules.</returns>
@@ -515,9 +437,8 @@ public static class DarlingManagedRoles
     internal const long ProvisioningLockKey = 0x4441524C_524F4C45;
 
     /// <summary>
-    /// How long a provisioning write waits for <see cref="ProvisioningLockKey"/> before it stops waiting and runs
-    /// without it (#5560). A real sibling's batch takes well under this, so the wait only runs out when something
-    /// else is holding the key, and the write must not stall behind that.
+    /// How long a provisioning write waits for <see cref="ProvisioningLockKey"/> before running without it (#5560). A real sibling's batch
+    /// takes well under this, so the wait runs out only when something else holds the key, and the write must not stall behind that.
     /// </summary>
     internal const int ProvisioningLockWaitSeconds = 12;
 
@@ -535,13 +456,12 @@ public static class DarlingManagedRoles
     private const string ReadSavepoint = "darling_provisioning_read";
 
     /// <summary>
-    /// Runs a role-provisioning batch in ONE transaction that first takes <see cref="ProvisioningLockKey"/>
-    /// (#5560), for a caller that has the command already built. The callback overload below has the whole contract.
+    /// Runs a role-provisioning batch in ONE transaction that first takes <see cref="ProvisioningLockKey"/> (#5560), for a caller with the
+    /// command already built. The callback overload below has the whole contract.
     /// </summary>
     /// <remarks>
-    /// Takes the CALLER's command rather than SQL text, so each call site keeps spelling its own
-    /// <c>CommandTimeout</c> (the startup-deadline census reads it there). The wait for the key has its own budget
-    /// (<see cref="ProvisioningLockWaitSeconds"/>); the batch keeps the call site's <c>CommandTimeout</c>.
+    /// Takes the CALLER's command so each call site keeps spelling its own <c>CommandTimeout</c> (the startup-deadline census reads it there).
+    /// The wait for the key has its own budget (<see cref="ProvisioningLockWaitSeconds"/>).
     /// </remarks>
     internal static Task ExecuteSerializedAsync(
         NpgsqlCommand command, ILogger logger, CancellationToken cancellationToken, TimeSpan? lockWait = null)
@@ -559,35 +479,26 @@ public static class DarlingManagedRoles
     }
 
     /// <summary>
-    /// Runs a role-provisioning write in ONE transaction that first takes <see cref="ProvisioningLockKey"/>, and
-    /// lets the caller read and plan INSIDE that transaction (#5560). Roles, database privileges and default
-    /// privileges are rows in shared catalogs, and PostgreSQL does not lock the row a GRANT, DROP OWNED or ALTER
-    /// ROLE rewrites: two sessions rewriting the same row at once make the second fail with XX000 "tuple
-    /// concurrently updated" once the first commits. The service adopts a postmaster that is already running, so
-    /// two services can start against one cluster at once, each running the same batch against the same
-    /// <c>CONNECT</c> ACL and the same roles. The batch is idempotent, so the loser has only to wait for the
-    /// winner, and what it read before the wait would be stale after it: <paramref name="prepare"/> runs after the
-    /// lock is taken (READ COMMITTED gives each of its reads a snapshot taken then) and returns the command to run,
-    /// or <see langword="null"/> when there is nothing to run. A transaction-scoped lock is released by the commit
-    /// (or the rollback, or the connection dropping), so it can never outlive the pooled connection it was taken on.
+    /// Runs a role-provisioning write in ONE transaction that first takes <see cref="ProvisioningLockKey"/> and lets the caller read and plan
+    /// INSIDE it (#5560). Roles, database privileges and default privileges are rows in shared catalogs, and PostgreSQL does not lock the row a
+    /// GRANT, DROP OWNED or ALTER ROLE rewrites, so two sessions rewriting it at once make the second fail with XX000 "tuple concurrently
+    /// updated". The service adopts a running postmaster, so two services can start against one cluster at once. The batch is idempotent, so
+    /// the loser only has to wait, and what it read before the wait would be stale: <paramref name="prepare"/> runs after the lock is taken
+    /// and returns the command to run, or <see langword="null"/> when there is nothing to run. The transaction-scoped lock is released by
+    /// commit, rollback or a dropped connection, so it cannot outlive a pooled connection.
     ///
-    /// <para><b>The lock never fails or stalls the write.</b> Any login with a session in the store's database can
-    /// take an advisory lock, so the key is polled with <c>pg_try_advisory_xact_lock</c> about once a second for
-    /// <see cref="ProvisioningLockWaitSeconds"/> rather than waited on without end. When that budget runs out one
-    /// warning names the key and the session holding it (pid, user, application name), and the write runs WITHOUT
-    /// the lock, in a fresh transaction, in the same order (<paramref name="prepare"/>, then the command). A write
-    /// that fails with a concurrent-write code (<see cref="IsConcurrentProvisioningConflict"/>) is run again, up to <see cref="ProvisioningConcurrentUpdateRetries"/> more times, each in a
-    /// fresh transaction, <paramref name="prepare"/> included. Npgsql closes the connection on an XX-class error, so a
-    /// retry opens it again first (a new session from the same pool). That is safe because every write here is
-    /// idempotent (the live tests run the real batch twice).</para>
+    /// <para>The lock never fails or stalls the write. Any login with a session in the store's database can take an advisory lock, so the key
+    /// is polled with <c>pg_try_advisory_xact_lock</c> about once a second for <see cref="ProvisioningLockWaitSeconds"/>. When that runs out one
+    /// warning names the key and the holding session (pid, user, application name), and the write runs WITHOUT the lock in a fresh transaction
+    /// (<paramref name="prepare"/>, then the command). A write failing with a concurrent-write code
+    /// (<see cref="IsConcurrentProvisioningConflict"/>) is run again, up to <see cref="ProvisioningConcurrentUpdateRetries"/> more times, each in
+    /// a fresh transaction with <paramref name="prepare"/> included. Npgsql closes the connection on an XX-class error, so a retry opens it
+    /// again first. That is safe because every write here is idempotent (the live tests run the real batch twice).</para>
     ///
-    /// <para><b>What the lock covers.</b> An advisory lock belongs to the database the session is connected to, so
-    /// it serializes only the sessions connected to the STORE's database, although the catalog rows it protects
-    /// (<c>pg_authid</c>, <c>pg_db_role_setting</c>, <c>pg_database</c>) are cluster-wide. That is enough because
-    /// every writer connects to that one database: the managed store always uses the fixed database
-    /// <c>darling</c>, and the compose path refuses a cluster that holds any other non-template database
-    /// (<c>RefuseComposeStore</c>), so a second database with a provisioning writer cannot exist. If either rule is
-    /// ever relaxed, the lock stops serializing and only the retry is left;
+    /// <para>An advisory lock belongs to the database the session is connected to, so it serializes only sessions on the STORE's database,
+    /// although the catalog rows (<c>pg_authid</c>, <c>pg_db_role_setting</c>, <c>pg_database</c>) are cluster-wide. That suffices because the
+    /// managed store always uses the fixed database <c>darling</c> and the compose path refuses a cluster holding any other non-template
+    /// database (<c>RefuseComposeStore</c>). If either rule is relaxed the lock stops serializing and only the retry is left.
     /// <c>ProvisioningSerializationTests</c> pins both rules.</para>
     /// </summary>
     /// <param name="connection">An open connection with no transaction on it.</param>
@@ -652,14 +563,11 @@ public static class DarlingManagedRoles
         }
     }
 
-    /// <summary>Whether a failed provisioning write is the kind two sessions running the batch together cause, so a
-    /// rerun in a fresh transaction is right. Each is safe to rerun because the batch is idempotent and the failed
-    /// transaction rolled back, so the rerun sees the row the other session made: XX000 (a catalog row updated
-    /// under it), 23505 (both inserted the same catalog key; the rerun finds the row), 42710 (the role was created
-    /// between the existence check and the create; the rerun skips it) and 40P01 (the two took the same rows in
-    /// different orders; the other one finished). Any other code (a missing right, a timeout) is not a conflict
-    /// and reaches the caller on the first failure. Matched on the code, never the message, which
-    /// <c>lc_messages</c> translates.</summary>
+    /// <summary>Whether a failed provisioning write is the kind two sessions running the batch together cause, so a rerun in a fresh
+    /// transaction is right. Each is safe to rerun because the batch is idempotent and the failed transaction rolled back: XX000 (a catalog
+    /// row updated under it), 23505 (both inserted the same catalog key), 42710 (the role was created between the existence check and the
+    /// create) and 40P01 (the two took the same rows in different orders). Any other code (a missing right, a timeout) reaches the caller on
+    /// the first failure. Matched on the code, never the message, which <c>lc_messages</c> translates.</summary>
     internal static bool IsConcurrentProvisioningConflict(PostgresException ex)
     {
         ArgumentNullException.ThrowIfNull(ex);
@@ -728,14 +636,11 @@ public static class DarlingManagedRoles
         await transaction.CommitAsync(cancellationToken);
     }
 
-    /// <summary>The one warning for a wait that ran out: the key and the session that holds it, read from
-    /// <c>pg_locks</c> joined to <c>pg_stat_activity</c> in the current database. A login that is not a superuser,
-    /// not a member of <c>pg_read_all_stats</c> and not in the holder's role sees "many columns" of the holder's row
-    /// as null (the query text, state and client fields among them), but the pid, the session user and the
-    /// application name stay visible to everyone, so the "(not visible)" text below shows only for a row that has
-    /// no name at all (a background worker, for example). See the PostgreSQL manual, "The Cumulative Statistics
-    /// System", security note on the dynamic statistics views
-    /// (https://www.postgresql.org/docs/current/monitoring-stats.html).</summary>
+    /// <summary>The one warning for a wait that ran out: the key and the session holding it, read from <c>pg_locks</c> joined to
+    /// <c>pg_stat_activity</c> in the current database. A login that is not a superuser, not in <c>pg_read_all_stats</c> and not in the
+    /// holder's role sees many of the holder's columns as null, but the pid, session user and application name stay visible to everyone
+    /// (https://www.postgresql.org/docs/current/monitoring-stats.html), so "(not visible)" shows only for a row with no name, such as a
+    /// background worker.</summary>
     private static async Task WarnLockHeldAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, TimeSpan wait, ILogger logger, CancellationToken cancellationToken)
     {
@@ -793,10 +698,9 @@ LIMIT 1", connection, transaction) { CommandTimeout = ServiceCommandDeadlines.Se
     }
 
     /// <summary>
-    /// The rest of provisioning once each role's password is in hand — shared by
-    /// <see cref="EnsureProvisionedAsync"/> and <see cref="EnsureComposeStoreProvisionedAsync"/> (#3914), which
-    /// differ only in where the passwords live and in <paramref name="target"/>. Returns the compose
-    /// statement_timeout it wrote onto the roles (see <see cref="EnsureProvisionedAsync"/>).
+    /// The rest of provisioning once each role's password is in hand, shared by <see cref="EnsureProvisionedAsync"/> and
+    /// <see cref="EnsureComposeStoreProvisionedAsync"/> (#3914), which differ only in where the passwords live and in
+    /// <paramref name="target"/>. Returns the compose statement_timeout it wrote onto the roles (see <see cref="EnsureProvisionedAsync"/>).
     /// </summary>
     private static async Task<int> ProvisionRolesAsync(
         NpgsqlDataSource dataSource, string adminPassword, string viewerPassword, string mcpPassword, string webPassword,
@@ -859,27 +763,17 @@ LIMIT 1", connection, transaction) { CommandTimeout = ServiceCommandDeadlines.Se
     }
 
     /// <summary>
-    /// The <c>statement_timeout</c> backstop on the two composed-query identities, as SQL, with the
-    /// slow-statement line derived from it (#3899, <see cref="SlowStatementThresholdMs"/>). The SINGLE
-    /// renderer for those statements — <see cref="BuildProvisioningSql"/> embeds it at startup and
-    /// <see cref="ReassertComposeStatementTimeoutAsync"/> runs it alone on a control-plane reload (#2918),
-    /// so the two paths cannot disagree about the ceiling, and a reload that moves the ceiling moves the line
-    /// with it.
+    /// The <c>statement_timeout</c> backstop on the two composed-query identities, as SQL, with the slow-statement line derived from it
+    /// (#3899, <see cref="SlowStatementThresholdMs"/>). The SINGLE renderer: <see cref="BuildProvisioningSql"/> embeds it at startup and
+    /// <see cref="ReassertComposeStatementTimeoutAsync"/> runs it alone on a control-plane reload (#2918), so the paths cannot disagree about
+    /// the ceiling.
     ///
-    /// <para>Clamped rather than trusted, because this is public and both callers reach it with an
-    /// operator-supplied number: 0 or negative would remove the backstop entirely, which is the one outcome
-    /// the whole design leans on not happening. A LIMIT bounds OUTPUT; a group-by scans and sorts before it,
-    /// so something has to bound WORK.</para>
+    /// <para>Clamped rather than trusted, because both callers reach this public method with an operator-supplied number and 0 or negative
+    /// would remove the backstop. A LIMIT bounds OUTPUT, but a group-by scans and sorts first, so something has to bound WORK. The clamp is
+    /// <see cref="StoreConfigProvider.ClampComposeStatementTimeoutSeconds"/>, not a local copy of the formula.</para>
     ///
-    /// <para>The clamp is <see cref="StoreConfigProvider.ClampComposeStatementTimeoutSeconds"/>, not a local
-    /// copy of the formula. Re-deriving it here would be the same "two things must agree or the ceiling
-    /// silently disagrees" hazard this single-renderer design exists to remove — applied to the SQL text but
-    /// not to the bounds feeding it, which is not a coherent place to stop.</para>
-    ///
-    /// <para>The <c>temp_file_limit</c> backstop (#4605, <see cref="ComposeLimits.TempFileLimit"/>) that caps
-    /// the on-disk spill a runaway read may write is NOT rendered here: it does not derive from the compose
-    /// timeout, so an unreadable timeout must not drop it. It has its own renderer,
-    /// <see cref="BuildComposeTempFileLimitSql"/>.</para>
+    /// <para>The <c>temp_file_limit</c> backstop (#4605, <see cref="ComposeLimits.TempFileLimit"/>) is NOT rendered here: it does not derive from
+    /// the compose timeout, so an unreadable timeout must not drop it. It has its own renderer, <see cref="BuildComposeTempFileLimitSql"/>.</para>
     /// </summary>
     public static string BuildComposeStatementTimeoutSql(int composeStatementTimeoutSeconds)
     {
@@ -899,14 +793,10 @@ ALTER ROLE {mcp}    SET log_min_duration_statement = '{slowStatement}';";
     }
 
     /// <summary>
-    /// The <c>temp_file_limit</c> backstop on the two composed-query identities (#4605,
-    /// <see cref="ComposeLimits.TempFileLimit"/>), as SQL: the cap on the on-disk spill a runaway read may
-    /// write before the store cancels it with SQLSTATE 53400. A CONSTANT, unlike
-    /// <see cref="BuildComposeStatementTimeoutSql"/>'s lines: it does not derive from the operator's compose
-    /// timeout, so it has its own renderer and is emitted regardless of whether that timeout could be read —
-    /// <see cref="BuildProvisioningSql"/> embeds it unconditionally at startup and
-    /// <see cref="ReassertComposeStatementTimeoutAsync"/> runs it alongside the timeout lines on a
-    /// control-plane reload (#2918), so the two paths cannot disagree about the ceiling.
+    /// The <c>temp_file_limit</c> backstop on the two composed-query identities (#4605, <see cref="ComposeLimits.TempFileLimit"/>), as SQL: the
+    /// cap on the on-disk spill a runaway read may write before the store cancels it with SQLSTATE 53400. A CONSTANT that does not derive from
+    /// the compose timeout, so it is emitted even when that timeout could not be read: <see cref="BuildProvisioningSql"/> embeds it at startup
+    /// and <see cref="ReassertComposeStatementTimeoutAsync"/> runs it alongside the timeout lines on a reload (#2918).
     /// </summary>
     public static string BuildComposeTempFileLimitSql()
     {
@@ -920,29 +810,22 @@ ALTER ROLE {mcp}    SET temp_file_limit = '{ComposeLimits.TempFileLimit}';";
     }
 
     /// <summary>
-    /// The slow-statement line on the two read identities (#3899), in milliseconds: a statement from
-    /// <c>viewer</c> or <c>mcp</c> that runs this long is written to the store's own log, where the store-log
-    /// sweep retains it under <c>slow_statement</c>. A THIRD of the same clamped <c>statement_timeout</c>,
-    /// CAPPED at 5000 ms (#4442): a read that is drifting toward the kill is named while it still completes,
-    /// but the cap keeps the unlogged band from widening every time the ceiling is raised — the shipped
-    /// default's own tail (5 s-60 s) is exactly what #4442 raised the ceiling to measure, and an uncapped
-    /// third would push its own logging line to 20000 ms and stop logging it. 5 s gives 1666 ms (uncapped, the
-    /// floor); 15 s gives 5000 ms (the cap, exactly); 60 s and above all give 5000 ms (the cap, clamped).
-    /// Derived rather than fixed because the ceiling is an operator knob that goes down to 5 s, where a fixed
-    /// 5 s line could never fire (the statement is cancelled at the line, and a cancel logs no duration).
+    /// The slow-statement line on the two read identities (#3899), in milliseconds: a <c>viewer</c> or <c>mcp</c> statement running this long
+    /// is written to the store's own log, where the store-log sweep retains it under <c>slow_statement</c>. A THIRD of the clamped
+    /// <c>statement_timeout</c>, CAPPED at 5000 ms (#4442), so a read drifting toward the kill is named while it still completes and the
+    /// unlogged band does not widen whenever the ceiling is raised (an uncapped third would push the default's 5 s to 60 s tail to 20000 ms).
+    /// Derived because the ceiling goes down to 5 s, where a fixed 5 s line could never fire: the statement is cancelled at the line, and a
+    /// cancel logs no duration.
     /// </summary>
     public static int SlowStatementThresholdMs(int composeStatementTimeoutSeconds) =>
         Math.Min(5000, StoreConfigProvider.ClampComposeStatementTimeoutSeconds(composeStatementTimeoutSeconds) * 1000 / 3);
 
     /// <summary>
-    /// <c>log_parameter_max_length = 0</c> on the <c>viewer</c> and <c>mcp</c> roles, as SQL (#3899): the
-    /// privacy half of their slow-statement logging, not tuning. The line would otherwise carry every bind
-    /// parameter, and <c>mcp</c> also writes the alert settings, whose values include webhook URLs and SMTP
-    /// credentials. The statement text names the query, and that is what the line is for (the store-log sweep
-    /// masks its literals too, <c>StoreLogClassifier.SlowStatementClass</c>). <c>admin</c> gets no line: it is
-    /// the config writer, and its reads still rank in <c>get_store_query_stats</c>, whose text is normalized.
-    /// Fixed, unlike the threshold, so it lives in the startup batch alone; superuser-only, which the
-    /// provisioning owner is. NOT a versioned migration, the section-1c reason.
+    /// <c>log_parameter_max_length = 0</c> on the <c>viewer</c> and <c>mcp</c> roles, as SQL (#3899): the privacy half of their slow-statement
+    /// logging. The line would otherwise carry every bind parameter, and <c>mcp</c> also writes alert settings whose values include webhook
+    /// URLs and SMTP credentials. The statement text names the query, which is what the line is for (the sweep masks its literals,
+    /// <c>StoreLogClassifier.SlowStatementClass</c>). <c>admin</c> gets no line: its reads still rank in <c>get_store_query_stats</c>, whose
+    /// text is normalized. Fixed, so it lives in the startup batch alone. Superuser-only, which the provisioning owner is.
     /// </summary>
     public static string BuildSlowStatementParameterSql()
     {
@@ -956,63 +839,48 @@ ALTER ROLE {mcp}    SET log_parameter_max_length = 0;";
     }
 
     /// <summary>
-    /// The <c>appliedSeconds</c> value meaning "provisioning did not write a <c>statement_timeout</c> this
-    /// start, so the roles carry whatever they already had". Negative by construction so it can never equal
-    /// a value that came through <see cref="StoreConfigProvider.ClampComposeStatementTimeoutSeconds"/>,
-    /// which is what makes <see cref="ShouldReassertComposeStatementTimeout"/> converge on the next reload
-    /// instead of concluding the roles are already correct.
+    /// The <c>appliedSeconds</c> value meaning "provisioning did not write a <c>statement_timeout</c> this start". Negative so it never equals
+    /// a value from <see cref="StoreConfigProvider.ClampComposeStatementTimeoutSeconds"/>, which makes
+    /// <see cref="ShouldReassertComposeStatementTimeout"/> converge on the next reload.
     /// </summary>
     internal const int ComposeStatementTimeoutUnknown = -1;
 
     /// <summary>
-    /// Whether a control-plane reload should re-assert the compose <c>statement_timeout</c> onto the roles
-    /// (#2918). Pure, and deliberately separated from the reload that calls it: the decision is the whole
-    /// design (when to pay a catalog write) and it is untestable inside a hosted worker loop.
+    /// Whether a control-plane reload should re-assert the compose <c>statement_timeout</c> onto the roles (#2918). Pure and separate from the
+    /// reload because the decision (when to pay a catalog write) is untestable inside a hosted worker loop.
     /// </summary>
     /// <param name="storeSeconds">The value the store view just reported.</param>
     /// <param name="appliedSeconds">
-    /// The value last successfully WRITTEN onto the roles, or a negative sentinel for "not yet known".
-    /// Compared unclamped on purpose — both sides come from the same clamped read, so a difference here is a
-    /// real operator change rather than a rounding artifact.
+    /// The value last WRITTEN onto the roles, or a negative sentinel for "not yet known". Compared unclamped on purpose: both sides come from
+    /// the same clamped read, so a difference is a real operator change.
     /// </param>
     /// <param name="managedStore">
-    /// Managed mode. Any other store provisions these roles out-of-band via
-    /// <c>tools/provision-roles.sql</c> and names them itself, so <c>ALTER ROLE viewer</c> would be guessing
-    /// at an identity we do not own — unless <paramref name="composeStoreProvisioned"/> says otherwise.
+    /// Managed mode. Any other store provisions these roles out-of-band and names them itself, so <c>ALTER ROLE viewer</c> would guess at an
+    /// identity we do not own, unless <paramref name="composeStoreProvisioned"/> says otherwise.
     /// </param>
     /// <param name="isWindows">
-    /// Mirrors managed provisioning's own gate. Not because the SQL needs Windows — it does not — but
-    /// because provisioning is where these roles get CREATED, so off-Windows they may not exist at all and
-    /// this would fail every reload.
+    /// Mirrors managed provisioning's gate. The SQL does not need Windows, but provisioning is where these roles get CREATED, so off-Windows
+    /// they may not exist and every reload would fail.
     /// </param>
     /// <param name="composeStoreProvisioned">
-    /// This process provisioned the roles on the compose distribution's own store at startup (#3914,
-    /// <see cref="EnsureComposeStoreProvisionedAsync"/>): they exist and are the service's, so the reload keeps
-    /// them current exactly as on a managed store. Set only on success, so a refused or failed provisioning
-    /// never has the reload writing to roles the service does not own.
+    /// This process provisioned the roles on the compose store at startup (#3914, <see cref="EnsureComposeStoreProvisionedAsync"/>). Set only
+    /// on success, so a refused or failed provisioning never has the reload writing to roles the service does not own.
     /// </param>
     public static bool ShouldReassertComposeStatementTimeout(
         int storeSeconds, int appliedSeconds, bool managedStore, bool isWindows, bool composeStoreProvisioned = false) =>
         ((managedStore && isWindows) || composeStoreProvisioned) && storeSeconds != appliedSeconds;
 
     /// <summary>
-    /// Re-asserts the compose <c>statement_timeout</c> on the viewer/mcp roles from a control-plane reload
-    /// (#2918), so an operator's change to <c>config_service.compose_statement_timeout_seconds</c> reaches
-    /// the live roles without a service restart — the behaviour every other <c>config_service</c> knob
-    /// already had.
+    /// Re-asserts the compose <c>statement_timeout</c> on the viewer/mcp roles from a control-plane reload (#2918), so a change to
+    /// <c>config_service.compose_statement_timeout_seconds</c> reaches the live roles without a restart.
     ///
-    /// <para><b>Why this is not the whole provisioning batch.</b> That batch also re-asserts all three role
-    /// passwords from the credential files and re-grants every ACL. Running it on each <c>config_version</c>
-    /// bump would do a large amount of unrelated work on a write that touched one integer, so this is the
-    /// two statements and nothing else.</para>
+    /// <para>Not the whole provisioning batch, which also re-asserts all role passwords and re-grants every ACL: that is too much unrelated
+    /// work on a write that touched one integer.</para>
     ///
-    /// <para><b>A role SET only takes on the NEXT session for that role</b>, which is what makes this cheap
-    /// and safe: it is a catalog write, it cannot disturb a query already running under the old ceiling, and
-    /// an already-connected viewer keeps its old value until it reconnects. Lowering the ceiling therefore
-    /// bounds the NEXT runaway, not the one in flight — killing that is still the operator's job.</para>
+    /// <para>A role SET takes effect on the NEXT session for that role. It cannot disturb a query already running under the old ceiling, so
+    /// lowering the ceiling bounds the next runaway, not the one in flight.</para>
     ///
-    /// <para>Non-throwing: a failure here must never kill a reload that has already applied the rest of the
-    /// store view, the same posture startup provisioning takes (it degrades, collection continues).</para>
+    /// <para>Non-throwing: a failure must never kill a reload that already applied the rest of the store view.</para>
     /// </summary>
     public static async Task<bool> ReassertComposeStatementTimeoutAsync(
         NpgsqlDataSource dataSource, int composeStatementTimeoutSeconds, ILogger logger,
