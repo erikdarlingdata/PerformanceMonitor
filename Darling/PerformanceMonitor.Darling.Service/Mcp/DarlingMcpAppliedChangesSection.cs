@@ -269,7 +269,7 @@ internal static class DarlingMcpAppliedChangesSection
             node["applied_changes_left_out"] = leftOut;
             node["applied_next_offset"] = offset + keep;
             node["applied_budget_note"] = string.Create(CultureInfo.InvariantCulture,
-                $"applied_changes holds {keep:#,0} of the {total - offset:#,0} applied changes from applied_offset {offset:#,0} (at most {PageSize} per call, newest applied_at first, held to {CapBytes:#,0} bytes), so {leftOut:#,0} were left out. Call get_change_watches with applied_offset {offset + keep} to read the next ones.");
+                $"applied_changes holds {keep:#,0} of the {total - offset:#,0} applied changes from applied_offset {offset:#,0} (at most {PageSize} per call, newest applied_at first, held to {CapBytes:#,0} bytes), so {leftOut:#,0} {CountText.WasOrWere(leftOut)} left out. Call get_change_watches with applied_offset {offset + keep} to read the next ones.");
         }
 
         return node;

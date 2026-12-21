@@ -117,7 +117,7 @@ VALUES " + values;
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
 
     private static readonly Regex Counts = new(
-        @"^TRUNCATED: (?<read>[\d,]+) points were read; only (?<kept>[\d,]+) fit the 32,768-byte response budget \(newest points kept, oldest first\), so (?<left>[\d,]+) were left out\. ",
+        @"^TRUNCATED: (?<read>[\d,]+) points were read; only (?<kept>[\d,]+) fit the 32,768-byte response budget \(newest points kept, oldest first\), so (?<left>[\d,]+) (?:was|were) left out\.",
         RegexOptions.CultureInvariant);
 
     private static int Number(Match m, string group) => int.Parse(m.Groups[group].Value.Replace(",", "", StringComparison.Ordinal), CultureInfo.InvariantCulture);

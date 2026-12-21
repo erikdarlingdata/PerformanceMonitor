@@ -12,6 +12,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
@@ -86,7 +87,7 @@ public sealed class ClientTimeoutsResponseBudgetToolTests : IClassFixture<Shared
         Assert.True(body.GetProperty("budget_truncated").GetBoolean());
         var note = body.GetProperty("budget_note").GetString()!;
         Assert.Contains($"only {returned}", note, StringComparison.Ordinal);
-        Assert.Contains($"{EventLimit - returned} were left out", note, StringComparison.Ordinal);
+        Assert.Contains($"{EventLimit - returned} {(EventLimit - returned == 1 ? "was" : "were")} left out", note, StringComparison.Ordinal);
         Assert.Contains("as_of", note, StringComparison.Ordinal);
         Assert.Contains("collected_at", note, StringComparison.Ordinal);
         Assert.DoesNotContain("event_time", note, StringComparison.Ordinal);
@@ -302,7 +303,7 @@ public sealed class ClientTimeoutsResponseBudgetToolTests : IClassFixture<Shared
         var note = body.GetProperty("budget_note").GetString()!;
         Assert.Contains("matched_calls", note, StringComparison.Ordinal);
         Assert.Contains($"only {returned} of the {MatchedCalls} matched calls fit", note, StringComparison.Ordinal);
-        Assert.Contains($"{MatchedCalls - returned} were left out", note, StringComparison.Ordinal);
+        Assert.Contains($"{MatchedCalls - returned} {(MatchedCalls - returned == 1 ? "was" : "were")} left out", note, StringComparison.Ordinal);
         Assert.Contains("limit", note, StringComparison.Ordinal);
         Assert.DoesNotContain("as_of", note, StringComparison.Ordinal);
         Assert.DoesNotContain("hours_back", note, StringComparison.Ordinal);
@@ -347,6 +348,83 @@ public sealed class ClientTimeoutsResponseBudgetToolTests : IClassFixture<Shared
         Assert.Contains("matched_calls", note, StringComparison.Ordinal);
         Assert.Contains($"first {head} characters", note, StringComparison.Ordinal);
         Assert.DoesNotContain("as_of", note, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #12519: one sampled event that the budget leaves out whole (the summary fills the room) gives a note whose read, kept and left-out
+    /// counts are 1, 0 and 1, each verb agreeing with its count and the noun in the singular.
+    /// </summary>
+    [Fact]
+    public async Task OneSampledEventTheBudgetLeavesOut_GivesANoteWhoseCountsAndVerbsAgree()
+    {
+        var now = DateTime.UtcNow;
+        await SeedAsync(now, 0);
+        await SeedOneWideEventAsync(now);
+
+        var (window, samples) = await new LocalDataService(_duckDb).GetAttentionRangeAsync(_serverId, now.AddHours(-1), now, 20);
+        var (_, reading) = ClientTimeoutsRead.Classify(window, now);
+        string Reply(ClientTimeoutsFit fit) => JsonSerializer.Serialize(new { client_timeouts = ClientTimeoutsRead.Payload(reading!, window, samples, 20, 2000, fit) }, McpHelpers.JsonOptions);
+
+        Assert.Equal(1, ClientTimeoutsRead.EventsReturned(samples, 20));
+        Assert.Equal(0, ClientTimeoutsRead.MatchedCallsReturned(window, 20));
+        var budget = Encoding.UTF8.GetByteCount(Reply(new ClientTimeoutsFit(0, 0))) + 100;
+        var json = ClientTimeoutsRead.FitToBudget(1, 0, 2000, Reply, budget);
+
+        Assert.True(Encoding.UTF8.GetByteCount(json) <= budget);
+        using var doc = JsonDocument.Parse(json);
+        var body = doc.RootElement.GetProperty("client_timeouts");
+        Assert.True(body.GetProperty("budget_truncated").GetBoolean());
+        Assert.Equal(0, body.GetProperty("sampled_events_returned").GetInt32());
+        Assert.Equal(0, body.GetProperty("sampled_events").GetArrayLength());
+
+        var note = body.GetProperty("budget_note").GetString()!;
+        var counts = Regex.Match(note, @"^TRUNCATED: (?<read>[\d,]+) (?<noun>[a-z ]+?) (?<readVerb>was|were) read; only (?<kept>[\d,]+) fit .*?, so (?<left>[\d,]+) (?<leftVerb>was|were) left out\.");
+        Assert.True(counts.Success, note);
+        Assert.Equal("1", counts.Groups["read"].Value);
+        Assert.Equal("0", counts.Groups["kept"].Value);
+        Assert.Equal("1", counts.Groups["left"].Value);
+        Assert.Equal("was", counts.Groups["readVerb"].Value);
+        Assert.Equal("was", counts.Groups["leftVerb"].Value);
+        Assert.False(counts.Groups["noun"].Value.EndsWith('s'));
+    }
+
+    /// <summary>#12519: two matched calls of which the budget leaves one out whole give a note that says one was left out.</summary>
+    [Fact]
+    public async Task OneMatchedCallTheBudgetLeavesOut_GivesANoteWhoseVerbAgreesWithTheCount()
+    {
+        var now = DateTime.UtcNow;
+        await SeedAsync(now, 0);
+        await SeedMatchedCallsAsync(now, 2);
+
+        var (window, samples) = await new LocalDataService(_duckDb).GetAttentionRangeAsync(_serverId, now.AddHours(-1), now, 20);
+        var (_, reading) = ClientTimeoutsRead.Classify(window, now);
+        string Reply(ClientTimeoutsFit fit) => JsonSerializer.Serialize(new { client_timeouts = ClientTimeoutsRead.Payload(reading!, window, samples, 20, 2000, fit) }, McpHelpers.JsonOptions);
+
+        Assert.Equal(2, ClientTimeoutsRead.MatchedCallsReturned(window, 20));
+        var budget = Encoding.UTF8.GetByteCount(Reply(new ClientTimeoutsFit(0, 1)));
+        var json = ClientTimeoutsRead.FitToBudget(ClientTimeoutsRead.EventsReturned(samples, 20), 2, 2000, Reply, budget);
+
+        Assert.True(Encoding.UTF8.GetByteCount(json) <= budget);
+        using var doc = JsonDocument.Parse(json);
+        var body = doc.RootElement.GetProperty("client_timeouts");
+        Assert.True(body.GetProperty("budget_truncated").GetBoolean());
+        Assert.Equal(1, body.GetProperty("matched_calls_returned").GetInt32());
+        Assert.Equal(1, body.GetProperty("matched_calls_left_out_for_budget").GetInt32());
+
+        var left = Regex.Match(body.GetProperty("budget_note").GetString()!, @"and (?<left>[\d,]+) (?<verb>was|were) left out whole");
+        Assert.True(left.Success);
+        Assert.Equal("1", left.Groups["left"].Value);
+        Assert.Equal("was", left.Groups["verb"].Value);
+    }
+
+    /// <summary>One sampled event of <see cref="SeedAsync"/>'s newest run whose application name is 3,000 characters, so the event alone outweighs the note that replaces it.</summary>
+    private async Task SeedOneWideEventAsync(DateTime now)
+    {
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        await ExecAsync(connection,
+            "INSERT INTO attention_events (attention_event_id, collection_time, server_id, server_name, event_kind, attention_count, database_name, client_app_name, statement_fingerprint, statement_text, interrupt_duration_us) VALUES ($1, $2, $3, $4, 'sample', 0, 'sales', $5, 'fp-wide', $6, 30000000)",
+            9_593_900L, now.AddSeconds(-28), _serverId, ServerName, new string('a', 3000), WideStatement(0));
     }
 
     /// <summary>The whole payload, unbudgeted, over the same rows the tool reads.</summary>

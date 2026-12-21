@@ -56,7 +56,7 @@ public static class DatabasesLeftOut
     public static int? Count(IReadOnlyList<string>? all) => all is null || all.Count == 0 ? null : all.Count;
 
     /// <summary>#7726 item 4: "was" for one database, "were" for any other count, for the sentences that say how many databases were left out.</summary>
-    public static string WasOrWere(int count) => count == 1 ? "was" : "were";
+    public static string WasOrWere(int count) => CountText.WasOrWere(count);
 
     /// <summary>The one note beside the names, or null when none were left out.</summary>
     public static string? Note(IReadOnlyList<string>? all)
