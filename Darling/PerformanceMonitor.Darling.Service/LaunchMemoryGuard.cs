@@ -26,16 +26,11 @@ namespace PerformanceMonitor.Darling.Service;
 internal readonly record struct LaunchMemoryReading(long Bytes, long LimitBytes, string Metric, string LimitSource);
 
 /// <summary>
-/// The memory launch guard's state (#1556) and release rule (#5479). Once per sweep pass the worker asks <see cref="MayLaunch"/> whether it may
-/// start new collection bodies. Over the line the answer is no and in-flight bodies drain, but a drained process allocates nothing, so no GC runs
-/// to give memory back, and a guard that only waited held one fleet for 25 hours. So over the line the guard runs a decommitting full collection
-/// (at most once a minute) and measures again in the same pass. A crossing the collection clears is no hold and logs no Critical. A figure still
-/// over holds launches off, with one Critical per episode naming the figure after the collection. A hold ends the pass the figure is under the line,
-/// with no other release path: the stopped-collection alerts report the stop.
+/// The memory launch guard's state (#1556, #5479). Over the line, in-flight bodies drain but a drained process runs no GC,
+/// so the guard runs a decommitting full collection (at most once a minute) and measures again. It holds only if still over.
 /// </summary>
 /// <remarks>
-/// The sampler, collection and clock are injected so a test drives every branch. The clock is monotonic so a wall clock stepped backwards cannot
-/// stop the once-a-minute collection and the five-minute warning.
+/// The sampler, collection and clock are injected for tests. The clock is monotonic so a stepped-back wall clock cannot stall the timers.
 /// </remarks>
 internal sealed class LaunchMemoryGuard
 {
@@ -109,9 +104,8 @@ internal sealed class LaunchMemoryGuard
             logger);
 
     /// <summary>
-    /// Windows (and anything that is not Linux): committed private bytes against the GC's available-memory budget. Private bytes are the metric
-    /// that matched the field incident, a 13GB commit-limit blowout the GC heap alone did not show, and on Windows they are the commit charge the
-    /// commit limit kills on. The GC's budget is the machine's physical memory or the job or container limit.
+    /// Windows and anything not Linux: committed private bytes against the GC's available-memory budget. Private bytes matched
+    /// a field commit-limit blowout (13GB) that the GC heap alone did not show.
     /// </summary>
     private static LaunchMemoryReading SampleWindowsPrivateBytes()
     {
@@ -132,11 +126,9 @@ internal sealed class LaunchMemoryGuard
         => GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 
     /// <summary>
-    /// Whether the fleet sweep may launch new collection bodies this pass, and the guard's whole state machine. Over the line it runs the collection
-    /// first (at most once a minute, and the first after start is never skipped) and holds only if the figure is still over (#5479). A hold logs one
-    /// Critical per episode, then a Warning every five minutes, then an Information line on release. A pass under the line and not holding logs nothing.
+    /// Whether the fleet sweep may launch new collection bodies this pass. Over the line it collects first (#5479), and holds
+    /// only if still over: one Critical per episode, a Warning every five minutes, an Information line on release.
     /// </summary>
-    /// <param name="inFlightBodies">How many collection bodies are still running, for the hold warning.</param>
     internal bool MayLaunch(int inFlightBodies)
     {
         LaunchMemoryReading reading;
@@ -300,11 +292,9 @@ internal sealed class LaunchMemoryGuard
 }
 
 /// <summary>
-/// The Linux launch-guard sampler (#5479): the process's resident memory (<c>VmRSS</c> in <c>/proc/self/status</c>) against the limit that kills
-/// the process, the cgroup memory limit when set and total RAM otherwise. <c>Process.PrivateMemorySize64</c> reads as <c>VmData</c> (every private
-/// writable mapping, resident or not): in the field it read 1426MB while resident memory was about 810MB against a 2Gi limit, so the guard paused
-/// collection far from any kill. The limit is read once, on the first sample, and the figure on every sample. A failed read falls back to
-/// <c>Process.WorkingSet64</c> against the GC's budget, logged once.
+/// The Linux launch-guard sampler (#5479): resident memory (<c>VmRSS</c>) against the cgroup limit, else total RAM.
+/// <c>Process.PrivateMemorySize64</c> reads as <c>VmData</c>, which in the field was 1426MB against about 810MB resident
+/// under a 2Gi limit. A failed read falls back to <c>Process.WorkingSet64</c>, logged once.
 /// </summary>
 internal sealed class LinuxLaunchMemorySampler
 {
@@ -370,11 +360,9 @@ internal sealed class LinuxLaunchMemorySampler
     }
 
     /// <summary>
-    /// The effective limit and where it came from, from the text of <c>/proc/meminfo</c> and the tightest cgroup limit
-    /// of this process's own cgroup and its parents (<see cref="DarlingStoreHostProfile.ResolveCgroupMemoryLimitBytes"/>):
-    /// the cgroup limit when it is set and under total RAM, else total RAM. Null when neither is known. The
-    /// resolver and the min-of-the-two rule are the store host profile's, so the guard and <c>--check-settings</c>
-    /// agree on the limit.
+    /// The effective limit and its source: the tighter of the cgroup limit
+    /// (<see cref="DarlingStoreHostProfile.ResolveCgroupMemoryLimitBytes"/>) and total RAM, so the guard and
+    /// <c>--check-settings</c> agree. Null when neither is known.
     /// </summary>
     internal static (long Bytes, string Source)? ResolveLimit(string? meminfoText, long? cgroupLimitBytes)
     {
