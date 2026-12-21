@@ -18,9 +18,8 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one write of a monitored server's "Databases that get Extended Events sessions" list (#7639, V247), beside
-/// <see cref="MonitoredServerExclusions"/>. Empty means every database. Same bounds as the excluded databases. The service re-reads the
-/// list on its next config poll; no restart.
+/// The one write of a server's "Databases that get Extended Events sessions" list (#7639, V247), beside <see cref="MonitoredServerExclusions"/>.
+/// Empty means every database. Same bounds as the excluded databases.
 /// </summary>
 public static class MonitoredServerXeSessionDatabases
 {
