@@ -246,7 +246,10 @@ public sealed class DarlingMcpPgPlanTools
                     new { reason = "plan_not_json" });
             }
 
-            return BuildAnalysisJson(resolved.DisplayName, capture.QueryId, capture.PlanHash, capture.CollectionTime, captured, PgPlanRules.Analyze(captured, capture.DurationMs), "captured");
+            var estimatedCapture = capture.PlanSource == PgPlanCaptureSource.Generic;
+            return BuildAnalysisJson(
+                resolved.DisplayName, capture.QueryId, capture.PlanHash, capture.CollectionTime, captured,
+                PgPlanRules.Analyze(captured, capture.DurationMs, estimatedCapture), "captured", capture.PlanSource);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -263,7 +266,8 @@ public sealed class DarlingMcpPgPlanTools
 
     /// <summary>The wire shape of one analysis, split out so it is asserted without a store (the <c>BuildPlansJson</c> pattern).</summary>
     internal static string BuildAnalysisJson(
-        string serverName, long? queryId, string? planHash, DateTime? capturedAt, PgPlan plan, PgPlanAnalysis analysis, string source)
+        string serverName, long? queryId, string? planHash, DateTime? capturedAt, PgPlan plan, PgPlanAnalysis analysis, string source,
+        string planSource = PgPlanCaptureSource.AutoExplain)
     {
         static double? R(double? v) => McpHelpers.RoundTo(v, 6);
 
@@ -294,6 +298,9 @@ public sealed class DarlingMcpPgPlanTools
             query_id = queryId?.ToString(CultureInfo.InvariantCulture),
             plan_hash = planHash,
             captured_at = capturedAt is { } at ? McpHelpers.FormatUtcInstant(at) : null,
+            /* #12361: generic is an estimated plan, so its measured rules are in rules_skipped and its evidence holds no actuals. */
+            plan_source = planSource,
+            plan_note = PlanSourceNote(planSource),
             evidence = new
             {
                 actuals = new { present = evidence.NodesWithActuals > 0, nodes = evidence.Nodes, nodes_with_actuals = evidence.NodesWithActuals },
@@ -416,7 +423,9 @@ public sealed class DarlingMcpPgPlanTools
                 captures.Add(capture);
             }
 
-            var comparison = PgPlanCompare.Compare(captures[0].PlanJson, captures[1].PlanJson, captures[0].DurationMs, captures[1].DurationMs);
+            var comparison = PgPlanCompare.Compare(
+                captures[0].PlanJson, captures[1].PlanJson, captures[0].DurationMs, captures[1].DurationMs,
+                captures[0].PlanSource == PgPlanCaptureSource.Generic, captures[1].PlanSource == PgPlanCaptureSource.Generic);
             if (comparison == null)
             {
                 return McpHelpers.Status(
@@ -501,6 +510,10 @@ public sealed class DarlingMcpPgPlanTools
             plan_hash_b = captureB.PlanHash,
             captured_at_a = McpHelpers.FormatUtcInstant(captureA.CollectionTime),
             captured_at_b = McpHelpers.FormatUtcInstant(captureB.CollectionTime),
+            /* #12361: an estimated side has no actual rows, timings or buffers, so a compare of estimated against actual says which side is which. */
+            plan_source_a = captureA.PlanSource,
+            plan_source_b = captureB.PlanSource,
+            plan_note = comparison.EstimateNote,
             counts = new { same = comparison.Same, changed = comparison.Changed, added = comparison.Added, removed = comparison.Removed },
             planning_ms = Figure(comparison.PlanningMs),
             execution_ms = Figure(comparison.ExecutionMs),
@@ -961,15 +974,19 @@ public sealed class DarlingMcpPgPlanTools
             query_text = fullText ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, DarlingMcpPgStatementTools.QueryTextPreviewLength),
             query_text_truncated = !fullText && r.QueryText != null && r.QueryText.Length > DarlingMcpPgStatementTools.QueryTextPreviewLength,
             plan_hash = r.PlanHash,
+            /* #12361: auto_explain is a plan the server ran, generic an estimate from EXPLAIN (GENERIC_PLAN). */
+            plan_source = r.PlanSource,
+            plan_note = PlanSourceNote(r.PlanSource),
             top_node_type = r.TopNodeType,
             node_count = r.NodeCount,
             /* CAPTURES, not executions. The collector reads an overlapping tail of the server log, so one
                execution can be seen twice; get_pg_top_queries.calls is the authority on how often a
                statement actually ran. Named so the difference is visible on the wire. */
             captures = r.Captures,
-            total_duration_ms = Math.Round(r.TotalDurationMs, 3),
-            max_duration_ms = Math.Round(r.MaxDurationMs, 3),
-            avg_duration_ms = Math.Round(r.AvgDurationMs, 3),
+            /* #12361: a generic row has no duration, so it shows none rather than 0 ms. */
+            total_duration_ms = r.PlanSource == PgPlanCaptureSource.Generic ? (double?)null : Math.Round(r.TotalDurationMs, 3),
+            max_duration_ms = r.PlanSource == PgPlanCaptureSource.Generic ? (double?)null : Math.Round(r.MaxDurationMs, 3),
+            avg_duration_ms = r.PlanSource == PgPlanCaptureSource.Generic ? (double?)null : Math.Round(r.AvgDurationMs, 3),
             last_seen = r.LastSeen,
             /* The plan itself, already redacted at collection. Emitted as parsed JSON rather than as a
                string so a consumer can walk the tree without a second parse. */
@@ -1001,6 +1018,10 @@ public sealed class DarlingMcpPgPlanTools
             plans = result,
         }, McpHelpers.JsonOptions), notice);
     }
+
+    /// <summary>#12361: the note on a plan from <c>EXPLAIN (GENERIC_PLAN)</c>, or null for one the server ran.</summary>
+    internal static string? PlanSourceNote(string planSource) =>
+        planSource == PgPlanCaptureSource.Generic ? "estimated plan (EXPLAIN GENERIC_PLAN): no actual rows or timings" : null;
 
     /// <summary>
     /// Emits the stored plan as JSON when it parses and as a raw string when it does not, rather than

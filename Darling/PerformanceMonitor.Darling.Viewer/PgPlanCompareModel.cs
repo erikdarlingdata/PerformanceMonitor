@@ -94,7 +94,10 @@ internal static class PgPlanCompareText
     }
 
     /// <summary>What the compare found, in one sentence a reader can act on.</summary>
-    internal static string Sentence(PgPlanComparison comparison)
+    internal static string Sentence(PgPlanComparison comparison) =>
+        comparison.EstimateNote is { } note ? note + " " + CompareSentence(comparison) : CompareSentence(comparison);
+
+    private static string CompareSentence(PgPlanComparison comparison)
     {
         if (comparison.SameShape)
         {
@@ -186,6 +189,6 @@ internal static class PgPlanCompareChoices
     {
         var hash = string.IsNullOrEmpty(row.PlanHash) ? "(no hash)" : row.PlanHash.Length > 12 ? row.PlanHash[..12] : row.PlanHash;
         return string.Create(CultureInfo.InvariantCulture,
-            $"{hash}: {row.TopNodeType}, seen {row.FirstSeen:yyyy-MM-dd HH:mm} to {row.LastSeen:yyyy-MM-dd HH:mm} UTC, {row.Captures} captures, avg {row.AvgDurationMs} ms");
+            $"{hash}{(row.IsEstimated ? " (Estimated)" : "")}: {row.TopNodeType}, seen {row.FirstSeen:yyyy-MM-dd HH:mm} to {row.LastSeen:yyyy-MM-dd HH:mm} UTC, {row.Captures} captures, avg {row.AvgDurationMs} ms");
     }
 }

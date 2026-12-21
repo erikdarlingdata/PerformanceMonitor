@@ -63,6 +63,7 @@ WITH flipped AS (
     AND   query_id IS NOT NULL
     AND   query_id <> 0
     AND   plan_hash IS NOT NULL
+    AND   plan_source = 'auto_explain'
     GROUP BY query_id
     HAVING COUNT(DISTINCT plan_hash) >= 2
 ),

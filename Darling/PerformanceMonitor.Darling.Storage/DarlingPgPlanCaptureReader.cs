@@ -48,6 +48,9 @@ public static class DarlingPgPlanCaptureReader
     /// <param name="LatestDurationMs">#12352: the <c>duration_ms</c> of the capture <paramref name="PlanJson"/> comes from, null when that
     /// capture stored none. auto_explain JSON carries no Execution Time, so a rule that divides by the statement's time (the JIT share) needs this
     /// beside the plan, the way <see cref="PgPlanLatestCapture.DurationMs"/> serves the MCP compare.</param>
+    /// <param name="PlanSource">#12361: <see cref="PgPlanCaptureSource.AutoExplain"/> for a plan the server ran and logged, <see cref="PgPlanCaptureSource.Generic"/> for an
+    /// estimated plan (no actual rows, timings or buffers, and no duration). A group that holds both reads <c>auto_explain</c>, and its
+    /// <paramref name="PlanJson"/> and <paramref name="LatestDurationMs"/> come from that source: an actual plan beats an estimate.</param>
     public sealed record PgPlanCaptureRow(
         long QueryId,
         string? PlanHash,
@@ -61,7 +64,8 @@ public static class DarlingPgPlanCaptureReader
         DateTime LastSeen,
         string? QueryText = null,
         DateTime FirstSeen = default,
-        double? LatestDurationMs = null);
+        double? LatestDurationMs = null,
+        string PlanSource = PgPlanCaptureSource.AutoExplain);
 
     /* The hash is of the plan's SHAPE (#5114), so the JSON of one group is NOT identical across its captures: they
        differ in costs, row estimates and runtime counters. The group is ranked and cut first, without the JSON, and
@@ -77,7 +81,12 @@ public static class DarlingPgPlanCaptureReader
        #7428: the statement text is joined in the outer query, after the inner cap, so only the page's groups (limit,
        limit + 1 from the tool) look anything up. The text store has (server_id, queryid) as its PRIMARY KEY (#2219),
        so the join is an index lookup per group and cannot multiply one: two plan shapes of one statement carry the same
-       text. Query id 0 and NULL find nothing and read as null. */
+       text. Query id 0 and NULL find nothing and read as null.
+
+       #12361: plan_source rides with the plan. A generic row has no duration, so a group of only generic rows sums to NULL and ranks
+       LAST (PostgreSQL sorts NULL first in a DESC order, which would put every estimate above every measured plan), and a group that holds
+       both sources reads auto_explain, with its plan and duration taken from the newest auto_explain cycle: an actual plan beats an
+       estimate. min(plan_source) is that choice, because 'auto_explain' sorts before 'generic'. */
     public const string PgPlanCaptureSql = """
         SELECT
             g.query_id,
@@ -92,7 +101,8 @@ public static class DarlingPgPlanCaptureReader
             g.last_seen,
             t.query_text,
             g.first_seen,
-            latest.duration_ms
+            latest.duration_ms,
+            g.plan_source
         FROM (
             SELECT
                 query_id,
@@ -104,7 +114,9 @@ public static class DarlingPgPlanCaptureReader
                 max(duration_ms)            AS max_duration_ms,
                 avg(duration_ms)            AS avg_duration_ms,
                 max(collection_time)        AS last_seen,
-                min(collection_time)        AS first_seen
+                min(collection_time)        AS first_seen,
+                min(plan_source)            AS plan_source,
+                max(collection_time) FILTER (WHERE plan_source = 'auto_explain') AS last_actual
             FROM pg_plan_capture
             WHERE server_id = $1
             AND   collection_time > $2
@@ -115,7 +127,7 @@ public static class DarlingPgPlanCaptureReader
                captured". NULL leaves the read as the top-duration page. */
             AND   ($4::bigint IS NULL OR query_id = $4)
             GROUP BY query_id, plan_hash
-            ORDER BY sum(duration_ms) DESC
+            ORDER BY sum(duration_ms) DESC NULLS LAST, max(collection_time) DESC
             LIMIT $5
         ) AS g
         LEFT JOIN LATERAL (
@@ -124,27 +136,31 @@ public static class DarlingPgPlanCaptureReader
                        FILTER (WHERE c.plan_json IS NOT NULL))[1] AS duration_ms
             FROM pg_plan_capture AS c
             WHERE c.server_id = $1
-            AND   c.collection_time = g.last_seen
+            AND   c.collection_time = coalesce(g.last_actual, g.last_seen)
+            AND   c.plan_source = g.plan_source
             AND   c.query_id IS NOT DISTINCT FROM g.query_id
             AND   c.plan_hash IS NOT DISTINCT FROM g.plan_hash
         ) AS latest ON true
         LEFT JOIN collect.pg_statement_text AS t
                ON  t.server_id = $1
                AND t.queryid   = g.query_id
-        ORDER BY g.total_duration_ms DESC
+        ORDER BY g.total_duration_ms DESC NULLS LAST, g.last_seen DESC
         LIMIT $5
         """;
 
     /// <summary>#12275: ONE capture of a statement, as <see cref="GetLatestCaptureAsync"/> returns it. The plan hash covers the shape and
     /// ignores estimates and counters, so a rule runs on this one capture and never on a group of them.</summary>
     /// <param name="DurationMs">The capture's <c>duration_ms</c>: auto_explain JSON carries no Execution Time, so a JIT share divides by this.</param>
+    /// <param name="PlanSource">#12361: where the capture came from, <see cref="PgPlanCaptureSource.AutoExplain"/> or <see cref="PgPlanCaptureSource.Generic"/> (an estimate).</param>
     public sealed record PgPlanLatestCapture(
-        long QueryId, string? PlanHash, string? TopNodeType, double? DurationMs, string? PlanJson, DateTime CollectionTime);
+        long QueryId, string? PlanHash, string? TopNodeType, double? DurationMs, string? PlanJson, DateTime CollectionTime,
+        string PlanSource = PgPlanCaptureSource.AutoExplain);
 
     /* #12275: the newest capture of one statement, and of one plan shape when a hash prefix is given. A capture that holds JSON
        sorts ahead of one that does not, so a newer row with a NULL plan never hides an older readable one. starts_with over
        lower() rather than LIKE, so a prefix cannot carry a wildcard. The window lower bound keeps the read inside the store's
-       (server_id, collection_time) index and inside the 14 day retention. */
+       (server_id, collection_time) index and inside the 14 day retention. #12361: among readable plans an auto_explain capture sorts ahead of a generic
+       one whatever their ages, because an actual plan beats an estimate; the source is returned with the plan. */
     public const string LatestCaptureSql = """
         SELECT
             query_id,
@@ -152,14 +168,15 @@ public static class DarlingPgPlanCaptureReader
             top_node_type,
             duration_ms,
             plan_json,
-            collection_time
+            collection_time,
+            plan_source
         FROM pg_plan_capture
         WHERE server_id = $1
         AND   collection_time > $2
         AND   collection_time <= $3
         AND   query_id = $4
         AND   ($5::text IS NULL OR starts_with(lower(plan_hash), lower($5)))
-        ORDER BY (plan_json IS NOT NULL) DESC, collection_time DESC, duration_ms DESC NULLS LAST
+        ORDER BY (plan_json IS NOT NULL) DESC, (plan_source = 'auto_explain') DESC, collection_time DESC, duration_ms DESC NULLS LAST
         LIMIT 1
         """;
 
@@ -193,7 +210,8 @@ public static class DarlingPgPlanCaptureReader
             TopNodeType: reader.IsDBNull(2) ? null : reader.GetString(2),
             DurationMs: reader.IsDBNull(3) ? null : Convert.ToDouble(reader.GetValue(3)),
             PlanJson: reader.IsDBNull(4) ? null : reader.GetString(4),
-            CollectionTime: DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc));
+            CollectionTime: DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc),
+            PlanSource: reader.IsDBNull(6) ? PgPlanCaptureSource.AutoExplain : reader.GetString(6));
     }
 
     /// <summary>#12275 part 3: how many plan hashes <see cref="GetPlanHashesByPrefixAsync"/> returns. One more than a caller lists, so a cut shows.</summary>
@@ -294,7 +312,8 @@ public static class DarlingPgPlanCaptureReader
                 FirstSeen: reader.IsDBNull(11)
                     ? default
                     : DateTime.SpecifyKind(reader.GetDateTime(11), DateTimeKind.Utc),
-                LatestDurationMs: reader.IsDBNull(12) ? null : Convert.ToDouble(reader.GetValue(12))));
+                LatestDurationMs: reader.IsDBNull(12) ? null : Convert.ToDouble(reader.GetValue(12)),
+                PlanSource: reader.IsDBNull(13) ? PgPlanCaptureSource.AutoExplain : reader.GetString(13)));
         }
 
         return rows;

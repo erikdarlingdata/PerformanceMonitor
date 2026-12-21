@@ -47,6 +47,30 @@ public sealed class PgPlanCompareViewerTests
     }
 
     [Fact]
+    public void AGenericPlanIsMarkedEstimated_InTheGridRow_TheCompareMenu_TheTreeTitle_AndTheCompareHeader()
+    {
+        /* #12361: a row from EXPLAIN (GENERIC_PLAN) reads Estimated, an auto_explain row reads Actual, and the compare of one against the other says which side is which. */
+        PgDisplay.CapturedPlanRow RowFrom(string source) => PgDisplay.CapturedPlan(new PerformanceMonitor.Darling.Storage.DarlingPgPlanCaptureReader.PgPlanCaptureRow(
+            QueryId: 7, PlanHash: "abcdef0123456789", TopNodeType: "Seq Scan", NodeCount: 3, Captures: 1, TotalDurationMs: 0, MaxDurationMs: 0, AvgDurationMs: 0,
+            PlanJson: Accurate, LastSeen: new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc), PlanSource: source));
+        var generic = RowFrom("generic");
+        var actual = RowFrom("auto_explain");
+
+        Assert.True(generic.IsEstimated);
+        Assert.Equal("Estimated", generic.PlanSourceText);
+        Assert.False(actual.IsEstimated);
+        Assert.Equal("Actual", actual.PlanSourceText);
+        Assert.Contains("(Estimated)", PgPlanCompareChoices.Label(generic));
+        Assert.DoesNotContain("Estimated", PgPlanCompareChoices.Label(actual));
+        Assert.Contains("Estimated", PgPlanTreeWindow.PlanTitle(true));
+        Assert.Equal("PostgreSQL plan", PgPlanTreeWindow.PlanTitle(false));
+
+        var comparison = PgPlanCompareWindow.BuildComparison(Accurate, Accurate, null, null, estimatedA: true, estimatedB: false);
+        Assert.NotNull(comparison);
+        Assert.StartsWith("Plan A is an estimated plan", PgPlanCompareText.Sentence(comparison));
+    }
+
+    [Fact]
     public void ASeqScanThatBecomesAnIndexScan_IsRemovedOnSideA_AndAddedOnSideB_AndEachSideKeepsOnlyItsOwnNodes()
     {
         var comparison = Compare(Fixture("nested-loop-loops.json"), Fixture("seq-scan-to-index-scan.json"));
