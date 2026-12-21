@@ -588,12 +588,10 @@ GROUP BY 1";
     }
 
     /// <summary>
-    /// The plan sums of the day files in <paramref name="files"/> for each window, in one read (#11246): a file's <c>Served</c> says which windows take
-    /// its rows. Each plan key's rows are folded in the engine to what <see cref="MergeInto"/> folds them to: the sums for execs, cpu_num, dur_num,
-    /// rc_count, n and rc_num, the largest for last_exec, fail and text_id, and bool_or for forced, each skipping NULLs and NULL when every row is. The
-    /// key is <see cref="MergeInto"/>'s (a NULL is a key value, as in the dictionary). The engine runs on one thread and adds the files' rows in the order
-    /// of <paramref name="files"/> (the day order the merge in .NET follows), so a DOUBLE sum adds in the order it added before. The files are on <paramref name="connection"/> with the replica scope
-    /// filter the interval read applies. A fault is thrown: the caller reads each file by itself.
+    /// The plan sums of the day files in <paramref name="files"/> for each window, in one read (#11246). A file's <c>Served</c> says which windows
+    /// take its rows. Each plan key is folded in the engine as <see cref="MergeInto"/> folds it (NULL keys are key values, NULL sums skipped).
+    /// The engine runs on one thread and adds rows in the order of <paramref name="files"/>, so a DOUBLE sum adds in the day order the .NET merge
+    /// follows. A fault is thrown: the caller reads each file by itself.
     /// </summary>
     internal static async Task<Dictionary<(string, long, string?, long?, string?, string?), BucketPartial>[]> ReadDayFileSumsAsync(
         DuckDBConnection connection, IReadOnlyList<(string Path, bool[] Served)> files, AnalysisContext context, PlanRegressionStoreState strings,
@@ -701,10 +699,9 @@ WHERE server_id = $1
     }
 
     /// <summary>
-    /// The intervals of one hold into e2iv, for both windows in one pass over the source (#11484): each interval's newest row inside the first window
-    /// (<c>w0</c>) and inside the second (<c>w1</c>), by the order <see cref="QueryStoreIntervalNewestSql.NewestIntervalRowSql"/> gives the keyed read. A
-    /// row is read when either window passes it, and the cost statement's own filters apply. The two windows overlap almost whole, so one
-    /// pass reads each row once where one statement for each window read it twice. The bounds are the windows' union, for the scan's zone maps.
+    /// The intervals of one hold into e2iv, for both windows in one pass over the source (#11484): each interval's newest row inside each window
+    /// (<c>w0</c>, <c>w1</c>), by <see cref="QueryStoreIntervalNewestSql.NewestIntervalRowSql"/>. The windows overlap almost whole, so one pass
+    /// reads each row once. The bounds are the windows' union, for the scan's zone maps.
     /// </summary>
     private static string DayIvSql(string rangePredicate, string start0, string end0, string start1, string end1, string low, string high, string skip0, string skip1) => $@"
 CREATE OR REPLACE TEMP TABLE e2iv AS
@@ -724,9 +721,8 @@ AND   ((last_execution_time >= {start0} AND collection_time <= {end0} AND {skip0
 GROUP BY database_name, query_id, plan_id, replica_role, runtime_stats_interval_id, first_execution_time";
 
     /// <summary>
-    /// The plan sums of e2iv by window and plan key (#11484), the columns <c>ReadPartial</c> reads with the window in the first column. An interval
-    /// whose newest rows of the two windows are the same row is one row of window 2, which belongs to both windows: it halves the rows that cross into
-    /// .NET. An interval one window has no row for is a row of the other window alone. The sums are the sums <c>PartialSelectSql</c> gives.
+    /// The plan sums of e2iv by window and plan key (#11484), in the columns <c>ReadPartial</c> reads. An interval whose newest rows of the two
+    /// windows are the same row is one row of window 2, which belongs to both windows.
     /// </summary>
     private const string DayPartialSelectSql = @"
 SELECT win, database_name, query_id, replica_role, w.query_hash, plan_id, w.query_plan_hash,
@@ -744,9 +740,8 @@ FROM
 GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.query_plan_hash";
 
     /// <summary>
-    /// One hold of the read by day, on the hold's connection: builds the reduced source for both windows over the derived files that hold the
-    /// hold's days, then folds the intervals of the hold's range to plan sums for each window in one pass (<see cref="DayIvSql"/>,
-    /// <see cref="DayPartialSelectSql"/>). Returns the intervals read.
+    /// One hold of the read by day, on the hold's connection: builds the reduced source over the derived files for the hold's days, then folds the
+    /// hold's intervals to plan sums for each window (<see cref="DayIvSql"/>, <see cref="DayPartialSelectSql"/>). Returns the intervals read.
     /// </summary>
     private async Task<long> ReadDayHoldAsync(
         DuckDBConnection connection, AnalysisContext context, ArchiveReadPlan plan, PlanRegressionCostWindow both, PlanRegressionCostWindow[] scans,
