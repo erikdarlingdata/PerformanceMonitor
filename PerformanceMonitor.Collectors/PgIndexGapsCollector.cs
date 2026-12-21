@@ -15,22 +15,21 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// PostgreSQL index gaps (#12137): duplicate and overlapping indexes, and foreign keys with no supporting index. Both change only with DDL, so the
-/// collector is daily and per database, the cadence and store shape of <see cref="PgSequenceCapacityCollector"/>: a plain table, one row per finding per
-/// daily run, and the read takes the newest run. No catalog-shaped collector here stores only on change, so none was copied.
+/// PostgreSQL index gaps (#12137): duplicate and overlapping indexes, and foreign keys with no supporting index. Both change only with DDL, so the collector is
+/// daily and per database, with the cadence and store shape of <see cref="PgSequenceCapacityCollector"/>: a plain table, one row per finding per daily run,
+/// and the read takes the newest run.
 ///
-/// <para><b>Three kinds.</b> <c>duplicate_index</c> is two or more indexes on one table with the same access method, key columns, operator classes,
-/// collations, sort options, INCLUDE columns, predicate and expressions: every member but the one worth keeping is a row, reported against that keeper.
-/// <c>overlapping_index</c> is a btree whose key columns are a strict leading prefix of another btree on the same table, with the same operator classes,
-/// collations and options, neither partial nor an expression index, and the shorter one not unique and with no INCLUDE columns: the wider index answers
-/// every query the shorter one does. <c>fk_without_index</c> is a foreign key whose referencing columns are not the leading key columns, in any order, of
-/// a valid non-partial btree or hash index on the referencing table: the parent's DELETE and key UPDATE scan the child, and hold their locks while they do.</para>
+/// <para>Three kinds. <c>duplicate_index</c> is two or more indexes on one table with the same access method, key columns, operator classes, collations, sort
+/// options, INCLUDE columns, predicate and expressions, reported against the keeper. <c>overlapping_index</c> is a btree whose key columns are a strict leading
+/// prefix of another btree on the same table, with the same operator classes, collations and options, neither partial nor an expression index, and the shorter
+/// one not unique and without INCLUDE columns. <c>fk_without_index</c> is a foreign key whose referencing columns are not the leading key columns, in any order,
+/// of a valid non-partial btree or hash index on the referencing table: the parent's DELETE and key UPDATE scan the child and hold their locks while they do.</para>
 ///
-/// <para><b>The index to drop is never the one a constraint needs.</b> The keeper of a duplicate group is the index hardest to drop (backs a constraint,
-/// then is the replica identity, then is unique, then the lowest name), and <c>droppable</c> is false for a redundant index that backs a constraint (primary
-/// key, unique, exclusion, or the target of a foreign key) or is the replica identity, so a pair the DBA cannot resolve by dropping is still reported, never
-/// recommended for a drop. A partitioned parent's foreign key is reported once: the clones on its partitions (<c>conparentid</c>, PostgreSQL 11 and later) are
-/// left out. Only valid indexes count on either side. The scan counts that back a drop come from <c>pg_index_usage_stats</c> at read time.</para>
+/// <para>The index to drop is never the one a constraint needs. The keeper of a duplicate group is the index hardest to drop (backs a constraint, then is the
+/// replica identity, then is unique, then the lowest name). <c>droppable</c> is false for a redundant index that backs a constraint (primary key, unique,
+/// exclusion, or the target of a foreign key) or is the replica identity, so such a pair is reported and never recommended for a drop. A partitioned parent's
+/// foreign key is reported once (the clones on its partitions, <c>conparentid</c>, PostgreSQL 11 and later, are left out). Only valid indexes count.
+/// The scan counts behind a drop come from <c>pg_index_usage_stats</c> at read time.</para>
 /// </summary>
 public sealed class PgIndexGapsCollector : PostgresCollectorDefinitionBase<PgIndexGapsCollector.Row>
 {
@@ -47,9 +46,9 @@ public sealed class PgIndexGapsCollector : PostgresCollectorDefinitionBase<PgInd
     /// <param name="IndexName">The redundant index, the one a drop would remove. NULL for a foreign key.</param>
     /// <param name="CoveringIndexName">The index that makes it redundant (the keeper of a duplicate group, the wider index of an overlap). NULL for a foreign key.</param>
     /// <param name="IndexColumns">The key columns of <paramref name="IndexName"/>, or the referencing columns of a foreign key, as PostgreSQL prints them.</param>
-    /// <param name="TableBytes">The heap size of the table the index or foreign key is on, so the read can rank by what a scan or a write costs.</param>
+    /// <param name="TableBytes">The heap size of the table, so the read can rank by what a scan or a write costs.</param>
     /// <param name="Droppable">False when the redundant index backs a constraint or is the replica identity. NULL for a foreign key.</param>
-    /// <param name="IsPartitioned">True when the redundant index is a partitioned index (relkind I) or the foreign key's table is partitioned. PostgreSQL refuses CONCURRENTLY on both, so the printed fix leaves it out (#12137).</param>
+    /// <param name="IsPartitioned">True when the redundant index is a partitioned index (relkind I) or the foreign key's table is partitioned. PostgreSQL refuses CONCURRENTLY on both (#12137).</param>
     public readonly record struct Row(
         string? DatabaseName,
         string? SchemaName,

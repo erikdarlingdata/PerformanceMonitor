@@ -13,31 +13,21 @@ using System.Text;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// An explicit map of PostgreSQL SERVER encoding name (<c>current_setting('server_encoding')</c>) to a
-/// .NET encoding, for the <c>pg_read_binary_file</c> route (#4062): the binary route must decode the
-/// bytes it reads in the connected database's own encoding, not hard-coded UTF-8, or a database whose
-/// encoding is not UTF8 gets its own non-ASCII text turned into U+FFFD.
+/// An explicit map of PostgreSQL server encoding name (<c>current_setting('server_encoding')</c>) to a .NET encoding, for
+/// the <c>pg_read_binary_file</c> route (#4062). The binary route decodes in the connected database's own encoding, or a
+/// non-UTF8 database gets its non-ASCII text turned into U+FFFD.
 ///
-/// <para><b>Most charsets here are exact; the EUC family is approximate.</b> LATIN1–4 (28591–28594),
-/// LATIN5 (28599, ISO-8859-9), LATIN7 (28603, 8859-13), LATIN9 (28605, 8859-15), ISO_8859_5..8
-/// (28595–28598), WIN866/874/125x, KOI8R (20866) and KOI8U (21866) are PostgreSQL's own encoding, byte
-/// for byte, as a .NET code page. The three EUC entries are not exact, though none of them throws:
-/// <c>EUC_CN → 936</c> is GBK, a superset of GB2312 (an unmapped lead byte can pair with an ASCII byte in
-/// 0x40–0x7E and swallow it as one CJK character); <c>EUC_JP → 51932</c> does not decode 3-byte JIS X 0212
-/// sequences (.NET's own source says it does not use JIS 0212, and treats the 0x8F lead byte as a single
-/// byte instead); <c>EUC_KR → 51949</c> also goes through the same DBCS table path and is approximate for
-/// the same reason. An encoding this type does not map (EUC_TW, EUC_JIS_2004, LATIN6, LATIN8, LATIN10,
-/// MULE_INTERNAL, and anything that fails to resolve on this runtime) stays on the existing text route,
-/// gated exactly as before <see cref="TryGet"/> existed. There is deliberately no UTF-8 fallback for an
-/// unmapped encoding: that would turn the database's own text into U+FFFD just as surely as the bug this
-/// type fixes, only silently.</para>
+/// <para>Most charsets are exact: LATIN1-4 (28591-28594), LATIN5 (28599), LATIN7 (28603), LATIN9 (28605),
+/// ISO_8859_5..8 (28595-28598), WIN866/874/125x, KOI8R (20866) and KOI8U (21866). The EUC entries are approximate and
+/// none throws: <c>EUC_CN</c> to 936 is GBK, a superset of GB2312 (an unmapped lead byte can pair with an ASCII byte in
+/// 0x40-0x7E and swallow it), <c>EUC_JP</c> to 51932 does not decode 3-byte JIS X 0212 sequences, and <c>EUC_KR</c> to
+/// 51949 goes through the same DBCS table path. An unmapped encoding (EUC_TW, EUC_JIS_2004, LATIN6, LATIN8, LATIN10,
+/// MULE_INTERNAL, anything that fails to resolve on this runtime) stays on the text route. There is no UTF-8 fallback for
+/// it, which would turn the text into U+FFFD silently.</para>
 ///
-/// <para><b>Replacement, never a throw.</b> Every <see cref="Encoding"/> this type hands out is built with
-/// <see cref="EncoderFallback.ReplacementFallback"/> and a <see cref="DecoderReplacementFallback"/> whose
-/// replacement string is U+FFFD, not the default <c>"?"</c>
-/// (<see cref="Encoding.GetEncoding(int, EncoderFallback, DecoderFallback)"/>), so a byte the encoding
-/// cannot decode becomes U+FFFD instead of throwing — the same lenient behavior
-/// <see cref="PgBinaryTailText"/> already relies on for <see cref="Encoding.UTF8"/>.</para>
+/// <para>Every <see cref="Encoding"/> handed out uses <see cref="EncoderFallback.ReplacementFallback"/> and a
+/// <see cref="DecoderReplacementFallback"/> of U+FFFD (not <c>"?"</c>), so an undecodable byte becomes U+FFFD instead of
+/// throwing, as <see cref="PgBinaryTailText"/> relies on for <see cref="Encoding.UTF8"/>.</para>
 /// </summary>
 public static class PgServerEncoding
 {
@@ -75,10 +65,9 @@ public static class PgServerEncoding
     private static readonly Dictionary<string, Encoding> s_encodings = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Builds every mapped encoding once, up front, so a later <see cref="TryGet"/> is a dictionary lookup
-    /// and any code page this .NET runtime cannot resolve is dropped here rather than discovered per call.
-    /// Registers <see cref="CodePagesEncodingProvider.Instance"/> first — most of the code pages above (every
-    /// one except UTF8's 65001, which this type does not map) are only available through it.
+    /// Builds every mapped encoding once, so a later <see cref="TryGet"/> is a lookup and an unresolvable code page is
+    /// dropped here. Registers <see cref="CodePagesEncodingProvider.Instance"/> first, because every code page above
+    /// except UTF8's 65001 is available only through it.
     /// </summary>
     static PgServerEncoding()
     {
@@ -108,11 +97,9 @@ public static class PgServerEncoding
     }
 
     /// <summary>
-    /// Looks up the .NET <see cref="Encoding"/> for PostgreSQL's SERVER encoding name
-    /// <paramref name="serverEncoding"/> (as <c>current_setting('server_encoding')</c> returns it —
-    /// upper-case, e.g. <c>"WIN1252"</c>). True and <paramref name="encoding"/> set when this type maps
-    /// the name and this runtime resolved it; false for anything else, including a null or unrecognized
-    /// name — the caller's cue to stay on the existing text route.
+    /// Looks up the .NET <see cref="Encoding"/> for PostgreSQL's server encoding name <paramref name="serverEncoding"/>
+    /// (upper-case, e.g. <c>"WIN1252"</c>). False for a null, unrecognized or unresolvable name, the caller's cue to stay on
+    /// the text route.
     /// </summary>
     public static bool TryGet(string? serverEncoding, out Encoding encoding)
     {

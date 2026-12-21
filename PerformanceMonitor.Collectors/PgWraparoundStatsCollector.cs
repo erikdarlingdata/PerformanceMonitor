@@ -16,25 +16,15 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Transaction ID and MultiXact ID freeze headroom per database — the single most consequential thing
-/// to monitor on a PostgreSQL server, and something SQL Server has no counterpart for at all.
-/// <para>PostgreSQL's transaction ids are 32-bit and wrap. Autovacuum normally keeps the oldest
-/// unfrozen id far from the wrap point, but when it cannot the consequences escalate on a documented
-/// ladder: an anti-wraparound autovacuum is forced at <c>autovacuum_freeze_max_age</c> (200M by
-/// default), a failsafe mode that abandons cost limits and index cleanup engages at
-/// <c>vacuum_failsafe_age</c> (1.6B), warnings begin around 40M remaining ids, and at 3M remaining the
-/// server <b>refuses to assign new transaction ids</b>: writes and DDL stop, reads continue. That last
-/// state is a full write outage that no failover fixes, because every replica shares the condition.</para>
-/// <para><b>MultiXact ids are a second, independent counter that is separately fatal</b> and almost
-/// universally unmonitored. They are consumed when a row is locked by multiple transactions at once, so
-/// a workload heavy on <c>SELECT FOR UPDATE</c>/<c>FOR SHARE</c> or on foreign-key checks burns them far
-/// faster than plain transaction ids — a server can be comfortable on XID age and in trouble on
-/// MultiXact age. Both live on <c>pg_database</c>, so both are collected here rather than pretending
-/// one implies the other.</para>
-/// <para>Not Aurora-gated: this reads only core catalog surfaces, so it works on any PostgreSQL target.
-/// It is the first collector here that does. Aurora does add one escalation worth knowing about, though
-/// it is observed rather than collected — Aurora restarts its read replicas as a cluster approaches
-/// wraparound, so on Aurora read availability degrades <i>before</i> the writer goes read-only.</para>
+/// Transaction ID and MultiXact ID freeze headroom per database. SQL Server has no counterpart.
+/// <para>Transaction ids are 32-bit and wrap. Escalation: an anti-wraparound autovacuum at <c>autovacuum_freeze_max_age</c>,
+/// a failsafe mode at <c>vacuum_failsafe_age</c>, warnings near 40M remaining ids, and at 3M remaining the server refuses
+/// new transaction ids (writes and DDL stop, reads continue). No failover fixes that, because every replica shares it.</para>
+/// <para>MultiXact ids are a second, independent counter that is separately fatal. Row locks by several transactions
+/// (<c>SELECT FOR UPDATE</c>/<c>FOR SHARE</c>, foreign-key checks) burn them faster than plain ids. Both live on
+/// <c>pg_database</c>, so both are collected here.</para>
+/// <para>Not Aurora-gated: it reads only core catalogs. Aurora restarts read replicas as a cluster approaches wraparound,
+/// so read availability degrades <i>before</i> the writer goes read-only. That is observed, not collected.</para>
 /// </summary>
 public sealed class PgWraparoundStatsCollector : PostgresCollectorDefinitionBase<PgWraparoundStatsCollector.Row>
 {
@@ -53,17 +43,14 @@ public sealed class PgWraparoundStatsCollector : PostgresCollectorDefinitionBase
         bool AllowsConnections);
 
     /// <summary>
-    /// The hard ceiling on transaction id age. PostgreSQL stops assigning new ids about 3 million short
-    /// of 2^31, so this is the denominator for "percent of the way to a write outage" — as opposed to
-    /// percent of the way to an emergency vacuum, which is a different and much nearer threshold.
+    /// The hard ceiling on transaction id age. PostgreSQL stops assigning ids about 3 million short of 2^31. This is the
+    /// denominator for percent of the way to a write outage, not to an emergency vacuum (a nearer threshold).
     /// </summary>
     public const long WraparoundCeiling = 2_147_483_648L;
 
     /// <summary>
-    /// The ids PostgreSQL holds back: it stops accepting new write transactions with roughly this many still
-    /// unconsumed, rather than running the counter to the wall. So the useful "how much runway is left"
-    /// figure is <see cref="WraparoundCeiling"/> minus this minus the age — which is also what makes the
-    /// MCP tool's 99.86%-of-space writes-stop point agree with the stored column.
+    /// The ids PostgreSQL holds back: it stops accepting write transactions with roughly this many unconsumed. Runway is
+    /// <see cref="WraparoundCeiling"/> minus this minus the age, which matches the MCP tool's writes-stop point.
     /// </summary>
     public const long StopMargin = 3_000_000L;
 
@@ -173,9 +160,8 @@ ORDER BY age(d.datfrozenxid) DESC";
     }
 
     /// <summary>
-    /// Percentage of <paramref name="ceiling"/> reached, or 0 when the ceiling is unknown. Returning 0
-    /// for an unreadable setting is deliberate: an unknown denominator must not manufacture a
-    /// percentage, and it must not manufacture an alert either.
+    /// Percentage of <paramref name="ceiling"/> reached, or 0 when the ceiling is unknown. An unknown denominator must not
+    /// manufacture a percentage or an alert.
     /// </summary>
     private static double Pct(long age, long ceiling)
         => ceiling > 0 ? (double)age / ceiling * 100.0 : 0.0;

@@ -18,24 +18,23 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The simple least-recently-used (SLRU) caches of a PostgreSQL server (#12136): <c>pg_stat_slru</c>, PostgreSQL 13 and later, one row per
-/// cache. The caches hold transaction status (<c>Xact</c>), subtransaction parents (<c>Subtrans</c>), multixact members and offsets,
-/// commit timestamps, <c>Notify</c> and <c>Serial</c>. A high read share on <c>Subtrans</c> is the signature of a transaction that overflowed its
-/// 64 subtransaction slots, and on the multixact caches of many sessions locking the same rows. Before this the only trace of either was an LWLock
-/// wait with no cache-miss evidence.
+/// The simple least-recently-used (SLRU) caches of a PostgreSQL server (#12136): <c>pg_stat_slru</c>, PostgreSQL 13+, one
+/// row per cache. A high read share on <c>Subtrans</c> is the signature of a transaction that overflowed its 64
+/// subtransaction slots, and on the multixact caches of many sessions locking the same rows.
 ///
-/// <para><b>Stored on change (#12302).</b> A cache's row is stored when one of its seven counters, its <c>stats_reset</c> or its <c>postmaster_start_time</c>
-/// differs from the last row stored for it, when it is the first sample of the cache since the service started, when the cache has no stored row, and when
-/// its last stored row is <see cref="RefreshHours"/> old. Otherwise no row is stored, and the run is still a successful run in <c>collection_log</c>. The last
-/// stored sample of each cache is carried in the collector's state (<see cref="LastStoredStateKey"/>), the same mechanism the wait sampler's tally uses.</para>
+/// <para>Stored on change (#12302): a cache's row is stored when a counter, its <c>stats_reset</c> or its
+/// <c>postmaster_start_time</c> differs from the last stored row, on the first sample since the service started, when the
+/// cache has no stored row, and when the last stored row is <see cref="RefreshHours"/> old. Otherwise the run is still a
+/// success in <c>collection_log</c>. The last stored sample is carried in the collector's state
+/// (<see cref="LastStoredStateKey"/>).</para>
 ///
-/// <para><b>Stored cumulative, differenced when read.</b> Every counter is cumulative since the row's own <c>stats_reset</c>, which is stored on
-/// each row because <c>pg_stat_reset_slru</c> resets one cache at a time. The read compares the stamp row to row per cache and leaves out the
-/// interval a reset (or a restart, which zeroes the counters, or a move to another instance, which the stored <c>postmaster_start_time</c> shows) falls in, so a reset never reads as a negative delta or as pressure. A cache the
-/// server has not named yet is absent, never zero.</para>
+/// <para>Counters are stored cumulative since the row's own <c>stats_reset</c> (<c>pg_stat_reset_slru</c> resets one cache
+/// at a time) and differenced when read. The read leaves out the interval a reset, a restart or a move to another instance
+/// (shown by <c>postmaster_start_time</c>) falls in, so a reset never reads as a negative delta. A cache the server has not
+/// named yet is absent, never zero.</para>
 ///
-/// <para>The view has the same nine columns on 13 through 18. PostgreSQL 17 made the cache sizes settable (<c>subtransaction_buffers</c> and its
-/// siblings), which the advice reads from the config snapshot. Readable by <c>pg_monitor</c> (the view has no privilege gate beyond that).</para>
+/// <para>PostgreSQL 17 made the cache sizes settable (<c>subtransaction_buffers</c> and siblings), which the advice reads
+/// from the config snapshot. <c>pg_monitor</c> can read the view.</para>
 /// </summary>
 public sealed class PgSlruStatsCollector : PostgresCollectorDefinitionBase<PgSlruStatsCollector.Row>
 {
@@ -156,9 +155,10 @@ ORDER BY s.name";
     }
 
     /// <summary>
-    /// The rows to store and, in <paramref name="pendingState"/>, the state to save with them (#12302). A cache is stored when it has no last stored sample, when the
-    /// service run is not the one that stored it, when any column of its row differs (a NULL against a number is a difference), or when its last stored row is
-    /// <see cref="RefreshHours"/> old or newer than <paramref name="collectionTime"/>. State that does not parse reads as no last sample, which stores the cache.
+    /// The rows to store and, in <paramref name="pendingState"/>, the state to save with them (#12302). A cache is stored when
+    /// it has no last stored sample, the service run is not the one that stored it, any column differs (a NULL against a number
+    /// is a difference), or its last stored row is <see cref="RefreshHours"/> old or newer than
+    /// <paramref name="collectionTime"/>. State that does not parse reads as no last sample.
     /// </summary>
     internal static List<Row> SelectChanged(
         IReadOnlyList<Row> read,

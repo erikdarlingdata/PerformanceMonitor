@@ -16,25 +16,22 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// PostgreSQL sequence and key headroom (#12052), the twin of <c>identity_capacity</c>. A sequence that reaches its
-/// maximum stops every insert that draws from it, and a <c>serial</c> or identity column stops earlier than that
-/// when its own type is narrower than the sequence: an <c>int4</c> key ends at 2,147,483,647 whatever the sequence
-/// allows. One row per sequence per database per day, with the facts the headroom is judged from. The percent used,
-/// the rows left and the days to exhaustion are computed in the read and never stored.
+/// maximum stops every insert that draws from it, and a <c>serial</c> or identity column stops earlier when its own
+/// type is narrower than the sequence (an <c>int4</c> key ends at 2,147,483,647). One row per sequence per database per
+/// day. The percent used, rows left and days to exhaustion are computed in the read and never stored.
 ///
-/// <para><b><c>readable</c> separates "never used" from "not allowed to look".</b> <c>last_value</c> is NULL both
-/// for a sequence nobody has drawn from and for a monitoring role without SELECT or USAGE on it. The query asks
-/// <c>has_sequence_privilege</c> with the same test <c>pg_sequences</c> applies, so the read can report the second
-/// case as not readable, with the grant that fixes it, and never as healthy.</para>
+/// <para><c>readable</c> separates "never used" from "not allowed to look": <c>last_value</c> is NULL both for an unused
+/// sequence and for a role without SELECT or USAGE. The query asks <c>has_sequence_privilege</c> with the test
+/// <c>pg_sequences</c> applies, so the read reports the second case as not readable, with the fixing grant.</para>
 ///
-/// <para><b>The owning column comes from <c>pg_depend</c>.</b> A <c>serial</c> sequence is owned by its column with
-/// an automatic dependency and an identity sequence with an internal one. <c>pg_attribute.attidentity</c> names which
-/// of the two it is. A column whose <c>DEFAULT nextval('s')</c> names the sequence with no <c>OWNED BY</c> feeds it too
-/// (<c>owner_kind</c> <c>default</c>, #12052), and when several columns do, the narrowest type is reported. A sequence nothing feeds has NULL owner
-/// columns and is judged by its own type alone.</para>
+/// <para>The owning column comes from <c>pg_depend</c>: a <c>serial</c> sequence has an automatic dependency and an
+/// identity sequence an internal one, and <c>pg_attribute.attidentity</c> says which. A column whose
+/// <c>DEFAULT nextval('s')</c> names the sequence with no <c>OWNED BY</c> feeds it too (<c>owner_kind</c>
+/// <c>default</c>), and with several such columns the narrowest type is reported. A sequence nothing feeds has NULL owner
+/// columns and is judged by its own type.</para>
 ///
-/// <para>Cycling sequences are collected with their <c>cycle</c> flag and left out of the headroom by the read.
-/// Another session's temporary sequences are skipped. Per-database, because the catalogs describe the connected
-/// database only.</para>
+/// <para>Cycling sequences are collected with their <c>cycle</c> flag and left out of the headroom by the read. Another
+/// session's temporary sequences are skipped. Per database, because the catalogs describe the connected database only.</para>
 /// </summary>
 public sealed class PgSequenceCapacityCollector : PostgresCollectorDefinitionBase<PgSequenceCapacityCollector.Row>
 {
@@ -44,8 +41,8 @@ public sealed class PgSequenceCapacityCollector : PostgresCollectorDefinitionBas
     {
     }
 
-    /// <param name="DatabaseName">The database the sequence lives in. The collector runs once per database, so
-    /// two databases that share a schema and a sequence name stay apart (#2599).</param>
+    /// <param name="DatabaseName">The database the sequence lives in, so two databases sharing a schema and sequence name
+    /// stay apart (#2599).</param>
     /// <param name="OwnerKind"><c>identity</c> or <c>serial</c> for a sequence a column owns, NULL otherwise.</param>
     /// <param name="ColumnType">The owning column's type as <c>format_type</c> prints it, which can be narrower
     /// than <paramref name="DataType"/>.</param>

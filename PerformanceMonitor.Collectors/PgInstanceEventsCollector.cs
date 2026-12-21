@@ -14,19 +14,16 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The control-plane events of an Aurora or RDS PostgreSQL instance: failover, restart, parameter change, maintenance and low storage
-/// (#12056). The twins are the service starts and the Availability Group failovers of a SQL Server target.
+/// The control-plane events of an Aurora or RDS PostgreSQL instance: failover, restart, parameter change, maintenance and low storage (#12056).
+/// The twins are the service starts and the Availability Group failovers of a SQL Server target.
 ///
-/// <para><b>There is no SQL for this collector.</b> A failover or a restart is not visible from a database connection. The only source
-/// is the AWS control plane, RDS <c>DescribeEvents</c>, reached over the RDS API with the same role the log and Performance Insights
-/// readers use. The worker dispatches this collector's name straight to <c>DarlingCollectorRunner.IngestPgInstanceEventsAsync</c>, so
-/// <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never run. They exist to satisfy the interface and to let
-/// <see cref="PgSchemaGenerator"/> emit the table from the same column metadata every other collector uses.</para>
+/// <para>There is no SQL. A failover or restart is not visible from a database connection, and the source is RDS <c>DescribeEvents</c> over the RDS API with
+/// the same role the log and Performance Insights readers use. The worker dispatches this collector's name to <c>DarlingCollectorRunner.IngestPgInstanceEventsAsync</c>,
+/// so <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never run. They exist for the interface and so <see cref="PgSchemaGenerator"/> can emit the table.</para>
 ///
-/// <para><b>Stock PostgreSQL has no control plane.</b> <see cref="AppliesTo"/> is false there, so the read reports not collected with
-/// the engine as the reason, never an empty timeline.</para>
+/// <para>Stock PostgreSQL has no control plane, so <see cref="AppliesTo"/> is false there and the read reports not collected, never an empty timeline.</para>
 ///
-/// <para><b>A plain table.</b> One row per event, a handful a day for an instance. The watermark is the newest <c>event_time</c>.</para>
+/// <para>A plain table, one row per event. The watermark is the newest <c>event_time</c>.</para>
 /// </summary>
 public sealed class PgInstanceEventsCollector : PostgresCollectorDefinitionBase<PgInstanceEventsCollector.Row>
 {
