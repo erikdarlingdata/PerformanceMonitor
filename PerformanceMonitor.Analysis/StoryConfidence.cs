@@ -12,70 +12,31 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Story confidence as an EVIDENCE statistic (#3538 A6), and the read-time description of what a
-/// given confidence value rests on.
-///
-/// <para><b>The defect this replaces.</b> Confidence used to be a path-shape statistic:
-/// <c>path.Count == 1 ? 1.0 : (path.Count - 1) / path.Count</c>. A lone symptom with NO corroboration
-/// carried the HIGHEST confidence the engine could express (1.0), a two-node chain 0.5, a ten-node chain
-/// 0.9 — inverted at exactly the point that matters, and exported to LLM consumers under an evidence
-/// name beside <c>severity</c>. An agent ranking findings by severity × confidence preferred the least
-/// evidenced one. Meanwhile the engine already computed real corroboration for every root and threw
-/// it away at this step: the FactScorer evaluates a per-key AMPLIFIER catalogue ("what else should be
-/// true if this symptom is real?") and records each match on <see cref="Fact.AmplifierResults"/>.</para>
-///
-/// <para><b>The formula.</b> Two corroboration terms, each in [0, 1], over a floor for the symptom
-/// itself:</para>
-/// <list type="bullet">
-/// <item><description><c>amplifier share</c> = matched ÷ defined amplifiers for the root fact — the
-/// share of the engine's own "if this is real, X should also be true" checks that came back true.</description></item>
-/// <item><description><c>path depth</c> = (n − 1) ÷ n for an n-node path — each traversed edge is a
-/// fired predicate onto a fact that itself scored, so a deeper chain is more corroborated, with
-/// diminishing weight per extra node (0 for a lone symptom, 0.5 at two nodes, 0.9 at ten).</description></item>
-/// </list>
-/// <para><c>confidence = 0.20 + 0.48 × amplifier share + 0.32 × path depth</c> when the root has an
-/// amplifier catalogue; <c>0.20 + 0.80 × path depth</c> when it has none. The 0.20 floor is the fired
-/// symptom itself: a threshold was crossed by a measured value, which is evidence of something, and a
-/// finding the engine chose to root should never read as 0. The 60/40 split between the two terms
-/// (0.48/0.32 of the 0.80 that corroboration can earn) puts the larger weight on the amplifier
-/// catalogue because those checks are hand-written per key against the things that DISTINGUISH a
-/// real instance of the symptom, while a graph edge is the next question to ask and fires on
-/// presence more often than on distinguishing evidence. When the root has no catalogue the path
-/// term carries the whole 0.80 rather than capping the story at 0.52: no catalogue is the ABSENCE of
-/// evidence and is scored neutrally, whereas a catalogue whose checks all came back false is evidence
-/// AGAINST — the engine looked for this symptom's usual companions and found none — and is scored down.
-/// These weights are design constants, not fleet measurements; the property they were chosen to hold
-/// is the ordering below, which the tests pin.</para>
-///
-/// <para><b>Worked examples.</b> A lone SCH_M (no catalogue, one node): 0.20. A lone PAGEIOLATCH_SH
-/// with 0 of 3 amplifiers matched: 0.20. A lone PAGEIOLATCH_SH with 3 of 3 matched: 0.68.
-/// A three-node chain such as PAGEIOLATCH_SH → RESOURCE_SEMAPHORE → MEMORY_GRANT_PENDING with 2 of 3
-/// matched: 0.20 + 0.32 + 0.21 = 0.73. SCH_M → RUNNING_JOBS (no catalogue, two nodes): 0.60. A ten-node
-/// chain with no catalogue: 0.92; with a fully matched catalogue: 0.968. The deepest path the traversal
-/// builds is eleven nodes (<c>InferenceEngine.MaxPathDepth</c> = 10 hops plus the root), where the two
-/// ceilings are 0.927 and 0.971 — under 1.0, because path depth never reaches 1. Nothing built by this
-/// formula is ever exactly 1.0,
-/// and it is monotonic by construction: one more matched amplifier or one more path node never lowers
-/// it.</para>
-///
-/// <para><b>Legacy rows without a schema change.</b> The persisted <c>confidence</c> column keeps its
-/// name and pre-change rows keep their values; a migration rung to stamp a version marker was ruled
-/// out (one un-landed rung at a time, repo-wide). Instead the basis is RE-DERIVED at read time from the
-/// value and the path length, which is sound because the two formulas' ranges are disjoint at every
-/// path length: the legacy value for n nodes is exactly 1.0 (n = 1) or (n − 1)/n, and this formula
-/// never lands on that number for the same n with any small-integer amplifier catalogue (pinned
-/// exhaustively over every path length the traversal can build — n ≤ <see cref="MaxPathNodes"/> — and
-/// catalogue ≤ 12). <see cref="DescribeBasis"/> therefore labels a
-/// value that equals its path-shape number as <c>path-shape (pre-#3538)</c> and everything else as
-/// corroboration-derived, and the two built-by-construction 1.0s (absolution, the same-statement
-/// pileup detector) are named by their root key so they are never mislabelled as legacy.</para>
+/// Story confidence as an evidence statistic (#3538 A6), and the read-time description of what a given confidence value rests on.
+/// <para>Confidence is corroboration, not path shape: a path-shape statistic gives a lone uncorroborated symptom the highest
+/// confidence the engine can express. Two terms, each in [0, 1], over a floor for the symptom itself: the amplifier share
+/// (matched / defined amplifiers for the root fact, the engine's own "if this is real, X should also be true" checks) and the
+/// path depth ((n - 1) / n for an n-node path, each traversed edge being a fired predicate onto a fact that itself scored).</para>
+/// <para><c>confidence = 0.20 + 0.48 x amplifier share + 0.32 x path depth</c> when the root has an amplifier catalogue, else
+/// <c>0.20 + 0.80 x path depth</c>. The 0.20 floor is the fired symptom itself. The amplifier term weighs more because those
+/// checks are hand-written against what distinguishes a real instance, while a graph edge fires on presence more often. No
+/// catalogue is the absence of evidence and scores neutrally, while a catalogue whose checks all came back false is evidence
+/// against and scores down. The weights are design constants, not measurements, and the tests pin the ordering. The formula is
+/// monotonic and never exactly 1.0, because path depth never reaches 1.</para>
+/// <para><b>Legacy rows without a schema change.</b> The persisted <c>confidence</c> column keeps its name, and rows written by
+/// the path-shape formula keep their values. The basis is re-derived at read time from the value and path length, which is sound
+/// because the two formulas' ranges are disjoint at every path length (legacy: 1.0 for n = 1, else (n - 1)/n), pinned
+/// exhaustively over every path length up to <see cref="MaxPathNodes"/>. <see cref="DescribeBasis"/> labels a value equal to
+/// its path-shape number as <c>path-shape (pre-#3538)</c> and everything else as corroboration-derived. The two
+/// by-construction 1.0s (absolution, the same-statement pileup detector) are named by root key so they are never mislabelled as
+/// legacy.</para>
 /// </summary>
 public static class StoryConfidence
 {
     /// <summary>
     /// The longest story path <see cref="InferenceEngine.BuildStories"/> can produce: the root plus
-    /// <see cref="InferenceEngine.MaxPathDepth"/> hops. The exhaustive pins enumerate to this bound so the
-    /// no-collision guarantee covers every path the engine can actually build, not a round number.
+    /// <see cref="InferenceEngine.MaxPathDepth"/> hops. The exhaustive pins enumerate to this bound so the no-collision guarantee
+    /// covers every path the engine can build.
     /// </summary>
     public const int MaxPathNodes = InferenceEngine.MaxPathDepth + 1;
 
@@ -101,11 +62,9 @@ public static class StoryConfidence
     public const string AbsolutionRootKey = "server_health";
 
     /// <summary>
-    /// Computes a story's confidence from its root fact's amplifier results and its path length. The
-    /// FactScorer must have run first — <see cref="Fact.AmplifierResults"/> is populated there and is
-    /// empty for a key with no catalogue (which is the uncatalogued arm, deliberately). A null root
-    /// (a path whose first key is not in the working set, which BuildStories never produces) is scored
-    /// as uncatalogued.
+    /// Computes a story's confidence from its root fact's amplifier results and its path length. FactScorer must have run first:
+    /// <see cref="Fact.AmplifierResults"/> is populated there and is empty for a key with no catalogue (the uncatalogued arm). A
+    /// null root is scored as uncatalogued.
     /// </summary>
     public static double Compute(Fact? rootFact, int pathLength)
     {
@@ -131,9 +90,8 @@ public static class StoryConfidence
     }
 
     /// <summary>
-    /// The value the PRE-#3538 formula produced for a path of <paramref name="factCount"/> nodes:
-    /// 1.0 for a lone symptom, (n − 1)/n otherwise. Kept only so a persisted row can be recognised as
-    /// legacy at read time; never used to score anything.
+    /// The value the path-shape formula produced for a path of <paramref name="factCount"/> nodes: 1.0 for a lone symptom,
+    /// (n - 1)/n otherwise. Kept only to recognise a persisted row as legacy at read time, never to score.
     /// </summary>
     public static double LegacyPathShape(int factCount)
     {
@@ -142,19 +100,16 @@ public static class StoryConfidence
     }
 
     /// <summary>
-    /// True when <paramref name="confidence"/> is exactly the legacy path-shape number for a path of
-    /// <paramref name="factCount"/> nodes — a row written before confidence measured corroboration.
-    /// Exact to 1e-9: the two formulas' ranges are disjoint (class remarks), so equality IS the test.
+    /// True when <paramref name="confidence"/> is exactly the legacy path-shape number for <paramref name="factCount"/> nodes. Exact
+    /// to 1e-9: the two formulas' ranges are disjoint (class remarks), so equality is the test.
     /// </summary>
     public static bool IsLegacyPathShape(double confidence, int factCount) =>
         Math.Abs(confidence - LegacyPathShape(factCount)) < 1e-9;
 
     /// <summary>
-    /// The <c>confidence_basis</c> string both MCP SKUs publish beside <c>confidence</c> — what the
-    /// number rests on, in words an agent can act on, derived from the finding's own shape so that a
-    /// row persisted before this change is labelled as such rather than read as a corroboration score.
-    /// One sentence per arm; the arms are: the two by-construction 1.0s (named by root key), a legacy
-    /// path-shape row, and a corroboration-derived value.
+    /// The <c>confidence_basis</c> string both MCP SKUs publish beside <c>confidence</c>: what the number rests on, in words an
+    /// agent can act on, derived from the finding's own shape so a legacy path-shape row is labelled as such. One sentence per arm:
+    /// the two by-construction 1.0s (named by root key), a legacy path-shape row, and a corroboration-derived value.
     /// </summary>
     public static string DescribeBasis(string? rootFactKey, double confidence, int factCount)
     {

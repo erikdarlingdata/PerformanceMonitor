@@ -9,11 +9,8 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// Times each enricher of one drill-down phase (#11246). The phase awaits one enricher after another for each result, and a
-/// field log could only say the whole phase was slow (about 4 s of an as_of call), never which enricher it went to. Each
-/// enricher call gets one Debug line with its own elapsed time, and a phase that takes longer than
-/// <see cref="SlowPhaseThreshold"/> gets one Info line naming its three slowest calls, which is the line a default-level log
-/// carries. It is the drill-down's twin of <see cref="CollectorPassTimer"/>, and like it runs nothing beside the work.
+/// Times each enricher of one drill-down phase (#11246). Each call gets one Debug line with its elapsed time, and a phase longer than
+/// <see cref="SlowPhaseThreshold"/> gets one Info line naming its three slowest calls. The drill-down's twin of <see cref="CollectorPassTimer"/>.
 /// </summary>
 internal sealed class DrillDownPassTimer
 {

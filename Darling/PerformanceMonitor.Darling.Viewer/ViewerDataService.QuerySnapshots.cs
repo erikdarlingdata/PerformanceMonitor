@@ -17,18 +17,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One Active-Queries snapshot row — the viewer copy of Lite's <c>QuerySnapshotRow</c>
-/// (LocalDataService.Blocking.cs). Carries the full column set Lite's two grids bind: the Active Queries
-/// grid's columns plus the #1286 memory-grant / tempdb / transaction triage columns Lite's WaitDrillDownWindow
-/// adds (all verified present in the query_snapshots store). A captured
-/// running request from one collection cycle. <see cref="CollectionTime"/> is the collector's naive-UTC
-/// capture time, so <see cref="CollectionTimeLocal"/> converts through <see cref="ViewerTimeHelper.ForDisplay"/>
-/// (Lite's <c>ServerTimeHelper.FormatServerTime</c>). <see cref="HasQueryPlan"/> / <see cref="HasLiveQueryPlan"/>
-/// are independent flags — set directly from the store's presence check on a stored-row read, or from a
-/// non-empty in-row plan on the live DMV read — and gate the grid's Estimated / Actual plan buttons.
-/// <see cref="QueryPlan"/> / <see cref="LiveQueryPlan"/> carry plan XML only for the live path; a stored-row
-/// read leaves them null and fetches on demand via
-/// <see cref="ViewerDataService.GetQuerySnapshotPlanXmlAsync"/> when a plan button is clicked (#4239).
+/// One Active-Queries snapshot row, the viewer copy of Lite's <c>QuerySnapshotRow</c>: the Active Queries grid's columns plus the #1286
+/// memory-grant / tempdb / transaction triage columns. <see cref="CollectionTime"/> is naive UTC, so <see cref="CollectionTimeLocal"/>
+/// converts through <see cref="ViewerTimeHelper.ForDisplay"/>. <see cref="HasQueryPlan"/> / <see cref="HasLiveQueryPlan"/> gate the grid's
+/// Estimated / Actual plan buttons. <see cref="QueryPlan"/> / <see cref="LiveQueryPlan"/> carry plan XML only on the live path. A stored-row read
+/// leaves them null and fetches on click via <see cref="ViewerDataService.GetQuerySnapshotPlanXmlAsync"/> (#4239).
 /// </summary>
 public sealed class ViewerQuerySnapshotRow
 {
@@ -85,14 +78,9 @@ public sealed class ViewerQuerySnapshotRow
         CollectionTime == DateTime.MinValue ? "" : ViewerTimeHelper.FormatForDisplay(CollectionTime, "yyyy-MM-dd HH:mm:ss");
 
     /// <summary>The transaction begin time, empty when the request has no open transaction.
-    /// transaction_begin_time from sys.dm_tran_active_transactions is a SQL-server-local wall-clock time (NOT
-    /// naive UTC), so it converts via <see cref="ViewerDataService.FormatServerClock"/> like the other
-    /// dm_exec_* times (last_execution_time / cached_time), NOT through the naive-UTC ForDisplay.
-    ///
-    /// <para>Lite's <c>QuerySnapshotRow.TranStartTimeLocal</c> is the mirror, through
-    /// <c>ServerTimeHelper.FormatServerClock</c>. It is NOT <c>FormatServerTime</c>: that method takes
-    /// naive UTC and adds the collected offset, so it is the wrong renderer for this frame in either
-    /// SKU.</para></summary>
+    /// <c>transaction_begin_time</c> is a SQL Server local wall-clock time, not naive UTC, so it converts via
+    /// <see cref="ViewerDataService.FormatServerClock"/> like the other dm_exec_* times, not through <c>ForDisplay</c>
+    /// (Lite's <c>ServerTimeHelper.FormatServerTime</c> takes naive UTC and would be wrong here in either SKU).</summary>
     public string TranStartTimeLocal => ViewerDataService.FormatServerClock(TranStartTime);
 }
 
@@ -143,12 +131,10 @@ public sealed partial class ViewerDataService
     private const int MaxLatestQuerySnapshotRows = 1000;
 
     /// <summary>
-    /// The rows of the Active-Queries grid population: the window at $1, $2 and $3, the database filter at $4, the include-monitor switch at $5, and the
-    /// <c>WAITFOR</c> trim over the head blockers (<c>heads</c> in <see cref="LatestQuerySnapshotsSql"/>). The matched count, the page and the scan that reads the page's
-    /// wide columns all take their rows through this one text, so the total always counts the rows the page is cut from and the scan cannot return a row the page's population
-    /// excludes. A head blocker is a membership test on the narrow
-    /// <c>heads</c> keys, not a join: the planner has no join to order, so it cannot hash or sort the window's wide rows to join them, whatever the table's
-    /// statistics say, and the page's top-N sort holds narrow keys only.
+    /// The rows of the Active-Queries grid population: window $1/$2/$3, database filter $4, include-monitor switch $5, and the
+    /// <c>WAITFOR</c> trim over the head blockers (<c>heads</c> in <see cref="LatestQuerySnapshotsSql"/>). The count, the page and the scan of the page's
+    /// wide columns all take their rows through this one text, so they agree on the population. A head blocker is a membership test on the narrow
+    /// <c>heads</c> keys, not a join, so the planner cannot hash or sort the window's wide rows to join them.
     /// </summary>
     private const string QuerySnapshotPopulation = $"""
         FROM query_snapshots
@@ -161,25 +147,20 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The Active-Queries grid read — Lite's <c>GetLatestQuerySnapshotsAsync</c> (v_query_snapshots,
-    /// ORDER BY collection_time DESC, cpu_time_ms DESC, WAITFOR shells dropped) against the base
-    /// <c>query_snapshots</c> table, capped to the newest <see cref="MaxLatestQuerySnapshotRows"/> (#4239) —
-    /// the only one of the three snapshot reads that caps; <c>session_id, request_id</c> break ties so the
-    /// cap is deterministic. The trailing <c>total_count</c> column is the pre-cap match count, read by
-    /// <see cref="ReadQuerySnapshotsWithTotalAsync"/>. $1 server_id, $2 window start, $3 window end (naive UTC).
-    /// A <c>WAITFOR</c> row stays when another row of the SAME capture names it as its blocker: the classic head
-    /// blocker is a session sitting in <c>WAITFOR</c> with an open transaction, and the grid keeps it so the row a
-    /// victim's blocking session id points at is on the grid. Same capture, not same window, because session ids are reused.
-    ///
-    /// <para>The pre-cap count is its own aggregate over the same population (<c>matched_count</c>, built from <see cref="QuerySnapshotPopulation"/> as the page is), and the page is a plain top-N
-    /// <c>ORDER BY ... LIMIT</c> over narrow keys only: its output is <c>collection_time</c> and <c>collection_id</c>, the id the collector stamps on every row, and the sort carries the three further sort columns beside them. No node holds the window's wide rows: the aggregate keeps one counter,
-    /// and the top-N sort keeps at most the newest <see cref="MaxLatestQuerySnapshotRows"/> keys, however the scan feeds it and however wide the query text is. A window aggregate over the grid's columns would hold every matched row, query text
-    /// included, before the cap applied, and a wide window would spill past the store's <c>temp_file_limit</c>. The grid's columns are then read for the page's rows in one more scan of the same window:
-    /// the page's keys are an <c>InitPlan</c> array (<c>collection_id = ANY (ARRAY(SELECT ... FROM page))</c>) and its oldest capture time a lower bound, so the scan keeps the window's chunk exclusion and its index range on
-    /// <c>collection_time</c> and holds no join to the page. A per-row lookup of the page's keys is the shape this read does not take: over compressed chunks every probe decompresses a batch, and the planner prices each at the same
-    /// cost whatever the chunk is. The population text repeats on the scan, so the array test runs on the page's rows (and the boundary capture's) and not on every row of the span, and the array test keeps the scan's sort at the page's
-    /// rows. The scan is ordered as the page is, and its tail <c>LIMIT</c> repeats the cap, so the result is the page's top-N whatever <c>collection_id</c> holds: a row that shares another's id enters the sort and the tail cuts the result at
-    /// the cap. The count rides on each row as a scalar subquery, so the read is one round trip and a window with no row returns no row, as before.</para>
+    /// The Active-Queries grid read, Lite's <c>GetLatestQuerySnapshotsAsync</c> against the base <c>query_snapshots</c> table, capped to the newest
+    /// <see cref="MaxLatestQuerySnapshotRows"/> (#4239), the only snapshot read that caps. <c>session_id, request_id</c> break ties so the cap is
+    /// deterministic. <c>total_count</c> is the pre-cap match count read by <see cref="ReadQuerySnapshotsWithTotalAsync"/>.
+    /// $1 server_id, $2 window start, $3 window end (naive UTC). A <c>WAITFOR</c> row stays when another row of the SAME capture names it as its blocker
+    /// (the classic head blocker sits in <c>WAITFOR</c> with an open transaction). Same capture, not same window, because session ids are reused.
+    /// <para>The count is its own aggregate over <see cref="QuerySnapshotPopulation"/> (<c>matched_count</c>), and the page is a top-N <c>ORDER BY ... LIMIT</c>
+    /// over narrow keys only (<c>collection_time</c> and the collector's <c>collection_id</c>, plus the sort columns). No node holds the window's wide rows:
+    /// a window aggregate over the grid's columns would hold every matched row, query text included, before the cap and spill past <c>temp_file_limit</c>.
+    /// The grid's columns are then read for the page's rows in one more scan of the same window: the page's keys are an <c>InitPlan</c> array
+    /// (<c>collection_id = ANY (ARRAY(SELECT ... FROM page))</c>) and its oldest capture time a lower bound, which keeps chunk exclusion and the
+    /// <c>collection_time</c> index range and holds no join. A per-row lookup is not used: over compressed chunks every probe decompresses a batch.
+    /// The population text repeats on the scan so the array test runs on the page's rows. The scan is ordered as the page is and its tail <c>LIMIT</c> repeats
+    /// the cap, so a row that shares another's <c>collection_id</c> still cannot exceed it. The count rides on each row as a scalar subquery, so the read
+    /// is one round trip and a window with no row returns no row.</para>
     /// </summary>
     public static readonly string LatestQuerySnapshotsSql = $"""
         WITH heads AS (
@@ -212,14 +193,11 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The "Latest Snapshot" button read — the newest STORED capture only (all rows sharing
-    /// MAX(collection_time) for the server). Erik's decision: the viewer reads only what the collector
-    /// stored, so this replaces Lite's live-server query with the newest persisted snapshot batch —
-    /// the closest stored analogue of Lite's point-in-time "currently running" view. $1 server_id, $2 database filter, $3 include the monitor's statements.
-    /// The anchor applies the $3 predicate too (#7573): "latest" is the newest capture that has rows the grid shows, so a capture holding only the monitor's
-    /// statements does not empty the read and read as "No snapshots stored" while older captures hold application rows.
-    /// A <c>WAITFOR</c> row of the capture stays when another row of it names it as its blocker, as <see cref="LatestQuerySnapshotsSql"/> keeps it,
-    /// so the grid this read feeds shows the head blocker too.
+    /// The "Latest Snapshot" button read: the newest STORED capture only (all rows sharing MAX(collection_time) for the server). The viewer reads only what
+    /// the collector stored, so this replaces Lite's live-server query. $1 server_id, $2 database filter, $3 include the monitor's statements.
+    /// The anchor applies the $3 predicate too (#7573): "latest" is the newest capture with rows the grid shows, so a capture holding only the monitor's
+    /// statements does not read as "No snapshots stored". A <c>WAITFOR</c> row of the capture stays when another row names it as its blocker, as
+    /// <see cref="LatestQuerySnapshotsSql"/> keeps it.
     /// </summary>
     public static readonly string LatestQuerySnapshotBatchSql = $"""
         SELECT
@@ -257,12 +235,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The "Show Queries With This Wait" drill-down read (Wait Stats chart right-click) — Lite's
-    /// <c>GetQuerySnapshotsByWaitTypeAsync</c>: the captured running-query snapshots whose <c>wait_type</c>
-    /// matches, over the drill window. Same row shape / column list as the Active Queries grid.
-    /// The match takes the name as given or with one trailing space: SQL Server reports a few wait names
-    /// with a trailing space, which the collector stores trimmed from #4884 on, so a snapshot stored before the
-    /// upgrade still answers the clean name. The column stays bare in the predicate.
+    /// The "Show Queries With This Wait" drill-down read (Wait Stats chart right-click), Lite's <c>GetQuerySnapshotsByWaitTypeAsync</c>: the captured
+    /// snapshots whose <c>wait_type</c> matches over the drill window, in the Active Queries grid's row shape.
+    /// The match takes the name as given or with one trailing space: SQL Server reports a few wait names with one, and the collector stores them trimmed
+    /// from #4884 on, so older snapshots still answer the clean name. The column stays bare in the predicate.
     /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 wait_type.
     /// </summary>
     public static readonly string QuerySnapshotsByWaitTypeSql = $"""
@@ -292,9 +268,7 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The newest stored snapshot batch (rows at MAX(collection_time)) plus that batch's time (null when
-    /// no snapshots are stored) — backs the "Latest Snapshot" button. The batch time is taken from the
-    /// returned rows (all share one collection_time).
+    /// The newest stored snapshot batch (rows at MAX(collection_time)) plus its time (null when no snapshots are stored), for the "Latest Snapshot" button.
     /// </summary>
     #pragma warning disable CA1068 // #7573: includeMonitor trails the token on purpose; putting it before would shift every positional caller
     public async Task<(DateTime? BatchTime, List<ViewerQuerySnapshotRow> Rows)> GetLatestQuerySnapshotBatchAsync(
@@ -312,16 +286,11 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The stored estimated execution plan for one Active-Queries / wait drill-down snapshot row, keyed by
-    /// its natural key (server, collection_time, session_id, request_id). All four key columns are
-    /// equality-bound, so <c>ORDER BY collection_time DESC</c> would be a no-op here; <c>LIMIT 1</c> plus the
-    /// <c>IS NOT NULL</c> guard exist only to protect against a hypothetical duplicate row sharing that key
-    /// (query_snapshots has no enforced uniqueness on it) shadowing the real one.
-    ///
-    /// <para><c>COALESCE(request_id, 0)</c>: <see cref="ReadQuerySnapshotRow"/> maps a NULL
-    /// <c>request_id</c> to 0 for every row it reads (ordinal 34), so a row collected with no request_id
-    /// must be matched the same way here, or it can never be fetched — a plain <c>request_id = $4</c> never
-    /// matches NULL, whatever value 0 is bound as. Mirrors Lite's #4297 fetcher (#4239).</para>
+    /// The stored estimated plan for one Active-Queries / wait drill-down snapshot row, keyed by (server, collection_time, session_id, request_id).
+    /// All four key columns are equality-bound, so <c>LIMIT 1</c> plus the <c>IS NOT NULL</c> guard only protect against a duplicate row sharing the key
+    /// (query_snapshots enforces no uniqueness on it) shadowing the real one.
+    /// <para><c>COALESCE(request_id, 0)</c>: <see cref="ReadQuerySnapshotRow"/> maps a NULL <c>request_id</c> to 0, so a row collected with none must match
+    /// the same way here. A plain <c>request_id = $4</c> never matches NULL. Mirrors Lite's #4297 fetcher (#4239).</para>
     /// </summary>
     public const string QuerySnapshotEstimatedPlanSql = """
         SELECT query_plan
@@ -348,12 +317,9 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// On-demand plan fetch for one Active-Queries / wait drill-down snapshot row (#4239) — a stored-row
-    /// read no longer carries full plan XML in every row (only the has-plan flags), so a plan button click
-    /// fetches the one row's XML by its natural key. <paramref name="collectionTimeUtc"/> must be the row's
-    /// <see cref="ViewerQuerySnapshotRow.CollectionTime"/> exactly (naive UTC, microsecond-preserving) —
-    /// never <c>CollectionTimeLocal</c>, which has already been shifted for display. Returns null when no
-    /// plan was captured for that request.
+    /// On-demand plan fetch for one Active-Queries / wait drill-down snapshot row (#4239): a stored-row read carries only the has-plan flags.
+    /// <paramref name="collectionTimeUtc"/> must be the row's <see cref="ViewerQuerySnapshotRow.CollectionTime"/> exactly (naive UTC, microsecond-preserving),
+    /// never <c>CollectionTimeLocal</c>, which is shifted for display. Returns null when no plan was captured for that request.
     /// </summary>
     public async Task<string?> GetQuerySnapshotPlanXmlAsync(
         int serverId, DateTime collectionTimeUtc, int sessionId, int requestId, bool live, CancellationToken cancellationToken = default)
@@ -369,11 +335,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Maps one <c>query_snapshots</c> row (<see cref="QuerySnapshotColumns"/> shape, ordinals 0-34) — shared
-    /// by every store-read snapshot query. <see cref="ViewerQuerySnapshotRow.HasQueryPlan"/> /
-    /// <see cref="ViewerQuerySnapshotRow.HasLiveQueryPlan"/> come straight from the <c>IS NOT NULL</c> presence
-    /// columns at 18/19 (never DBNull), and the plan XML properties stay null — a stored-row read fetches plan
-    /// text on demand via <see cref="GetQuerySnapshotPlanXmlAsync"/> instead of carrying it in every row (#4239).
+    /// Maps one <c>query_snapshots</c> row (<see cref="QuerySnapshotColumns"/> shape, ordinals 0-34), shared by every store-read snapshot query.
+    /// The has-plan flags come from the <c>IS NOT NULL</c> presence columns at 18/19 (never DBNull), and the plan XML properties stay null:
+    /// <see cref="GetQuerySnapshotPlanXmlAsync"/> fetches plan text on demand (#4239).
     /// </summary>
     private static ViewerQuerySnapshotRow ReadQuerySnapshotRow(NpgsqlDataReader reader)
     {
@@ -453,10 +417,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Hourly Active-Queries buckets for the slicer — Lite's <c>GetActiveQuerySlicerDataAsync</c>
-    /// (Blocking.cs:72) ported. Buckets at the width <see cref="SlicerBuckets"/> picks for the window ($6 minutes, on the grid every
-    /// width of it divides: a minute over a short window, an hour over a day); the default
-    /// metric is session count (Value = SessionCount), matching Lite's "Sessions" slicer label.
+    /// Active-Queries buckets for the slicer, Lite's <c>GetActiveQuerySlicerDataAsync</c> ported, at the width <see cref="SlicerBuckets"/> picks
+    /// for the window ($6 minutes). The default metric is session count (Value = SessionCount).
     /// $1 server_id, $2 window start, $3 window end (naive UTC).
     /// </summary>
     public static readonly string ActiveQuerySlicerSql = $"""
@@ -479,13 +441,9 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Where this server's query_snapshots coverage starts for the range, through the shared probe
-    /// (<see cref="DataWindowFloor"/>): the later of its first collection and the table's retention edge, or its
-    /// first row in the range if that is earlier. The Active Queries tab compares it with the range's start and
-    /// shows "Showing since" when a custom range reaches back past what the store covers. Null when the range holds
-    /// no row and no logged run, and when the range lies wholly before the coverage (the run log outlives the table,
-    /// so a logged run there makes the server count though its rows are purged, and its coverage starts after the
-    /// range ends).
+    /// Where this server's query_snapshots coverage starts for the range, through <see cref="DataWindowFloor"/>. The Active Queries tab shows
+    /// "Showing since" when a custom range reaches back past what the store covers. Null when the range holds no row and no logged run, and when it lies
+    /// wholly before the coverage (the run log outlives the table, so a logged run there makes the server count though its rows are purged).
     /// </summary>
     public Task<DateTime?> GetQuerySnapshotsDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("query_snapshots"), serverId, startUtc, endUtc,

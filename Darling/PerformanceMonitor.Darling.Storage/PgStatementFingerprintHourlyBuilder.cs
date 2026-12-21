@@ -21,32 +21,28 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// The builder of <see cref="PgStatementFingerprintHourly"/> (#12050): a tenant of the hourly store-maintenance tick, built like
 /// <see cref="PgIoStatsHourlyBuilder"/>. One transaction per batch of consecutive hours of one server under a per-server advisory lock, a
-/// <c>statement_timeout</c> on the build, a per-tick time bound (<see cref="TickBudget"/>: no new build starts after it and the next tick
-/// continues from the watermark), and a failed build that is logged and retried by the next tick.
+/// <c>statement_timeout</c> on the build, a per-tick time bound (<see cref="TickBudget"/>), and a failed build that is logged and retried by the next tick.
 ///
-/// <para><b>Order and the state row.</b> The first fill builds NEWEST hour first (#12050): a read of the last week (the tool's default window) is
-/// then covered after a fraction of a 31 day fill. The state row is the block of consecutive built hours [<c>first_hour</c>, <c>built_through</c>):
-/// the newest hour creates it, each older hour moves <c>first_hour</c> back and each newer hour moves <c>built_through</c> (exclusive) to the end of
-/// the batch, in the same transaction as its rows. So a server's older hours are never read as built before they are, and the fleet read leaves a
-/// window's hours before <c>first_hour</c> out and says so. An hour is closed <see cref="CloseMarginMinutes"/> after its end. A tick works in three
-/// phases over every enabled server, so one slow server cannot starve the others: (1) the hours after the watermark (less the rebuild span), and the
-/// newest closed hour of a server with no state row, (2) older hours back to <see cref="RecentHours"/> before the newest closed hour, (3) older hours
-/// back to the fill floor, the oldest raw row but no earlier than <see cref="FillDays"/> back. The per-tick budget ends all three.</para>
+/// <para>Order and the state row: the first fill builds NEWEST hour first, so a read of the last week is covered after a fraction of a 31 day fill.
+/// The state row is the block of consecutive built hours [<c>first_hour</c>, <c>built_through</c>), moved in the same transaction as the rows, so an older hour
+/// is never read as built before it is. An hour is closed <see cref="CloseMarginMinutes"/> after its end. A tick works in three phases over every enabled
+/// server, so one slow server cannot starve the others: (1) the hours after the watermark (less the rebuild span), and the newest closed hour of a server
+/// with no state row, (2) older hours back to <see cref="RecentHours"/> before the newest closed hour, (3) older hours back to the fill floor, the oldest
+/// raw row but no earlier than <see cref="FillDays"/> back.</para>
 ///
-/// <para><b>Why every tick rebuilds the last hours.</b> The fingerprint of a statement comes from the text table, which the hourly text fetch fills after
-/// the stats of the same hour. The rows stored before V371 are stamped by <see cref="PgStatementTextStamp"/> on the maintenance tick, and a server's
-/// older hours are built only after that (see <see cref="ServersSql"/>). The last <see cref="RebuildHours"/> built hours are
-/// rebuilt on every tick, in one transaction (commit both or neither), so a text that arrives within that span moves its hour's rows from the NULL
-/// fingerprint to the real one. A text that arrives later leaves the hour's rows under NULL, counted as withheld by the read.</para>
+/// <para>Every tick rebuilds the last <see cref="RebuildHours"/> built hours in one transaction, because the fingerprint comes from the text table, which the hourly
+/// text fetch fills after the stats of the same hour. A text that arrives within that span moves the hour's rows from the NULL fingerprint to the real one.
+/// A later text leaves them under NULL, counted as withheld by the read. A server's older hours are built only after <see cref="PgStatementTextStamp"/>
+/// has stamped the rows stored before V371 (see <see cref="ServersSql"/>).</para>
 ///
-/// <para><b>The repair pass (#12181).</b> An hour built before the server's stored text was stamped (the hold ran out after <see cref="StampWaitHours"/>, or an
-/// earlier build of the product built it) holds its calls under the NULL fingerprint, and only the last <see cref="RebuildHours"/> hours are rebuilt. Once the
-/// stamp has finished, the repair pass (<see cref="RepairAsync"/>) rebuilds those hours in place, newest first, between passes 2 and 3 and inside the same tick
-/// budget, and records its progress in two <c>collect.collector_state</c> keys per server (<see cref="PgStatementText.RollupRepairCursorStateKey"/> while it
-/// runs, <see cref="PgStatementText.RollupRepairedStateKey"/> when it ended). The block never moves inward and an hour is never read as missing. A batch reads the server's raw edge again
-/// after its builds and rolls back when a retention purge has moved it above the batch (<see cref="RepairOutcome.EdgeMoved"/>), and an hour that has raw rows but builds to no rollup row
-/// (every statement in it is the service's own) does not end the repair. The repair floors at the block's first hour as the tick read it where the repair started (#12215), ends under the server's lock,
-/// and a server whose repair has made no progress for <see cref="RepairStalledHours"/> hours is counted in the tick's result.</para>
+/// <para>The repair pass (#12181): an hour built before the server's stored text was stamped (the hold ran out after <see cref="StampWaitHours"/>, or an older
+/// build built it) holds its calls under NULL. Once the stamp has finished, <see cref="RepairAsync"/> rebuilds those hours in place, newest first, between
+/// passes 2 and 3 inside the same tick budget, and keeps its progress in two <c>collect.collector_state</c> keys per server
+/// (<see cref="PgStatementText.RollupRepairCursorStateKey"/> while it runs, <see cref="PgStatementText.RollupRepairedStateKey"/> when it ended).
+/// A batch reads the server's raw edge again after its builds and rolls back when a retention purge puts it above the batch
+/// (<see cref="RepairOutcome.EdgeMoved"/>). An hour with raw rows that builds to no rollup row (every statement is the service's own) does not end the repair.
+/// The repair floors at the block's first hour as the tick read it where the repair started (#12215), ends under the server's lock, and a server with no progress
+/// for <see cref="RepairStalledHours"/> hours is counted in the tick's result.</para>
 /// </summary>
 public static class PgStatementFingerprintHourlyBuilder
 {
@@ -101,12 +97,11 @@ public static class PgStatementFingerprintHourlyBuilder
 
     /// <summary>
     /// The enabled servers: server_id, the oldest raw time, first_hour and built_through of the state row (NULL when none), whether the server is
-    /// ready for the older hours (#12181), whether its stored text stamp finished, whether its repair pass ended, the stored cursor text (the oldest hour that
-    /// pass has rebuilt so far, NULL when none) with the time it was written, the time the stamp finished and the stored first hour of the repair (#12215, text).
-    /// The state values come back as text and are parsed by the caller, so one value that is not a time is NULL for its server and does not fail the list.
-    /// It is ready when the stored text stamp finished (<see cref="PgStatementText.StoredTextStampedStateKey"/>, key
-    /// existence only), or when V371 was applied at or before `$1`, the tick's time less <see cref="StampWaitHours"/> (naive UTC), so a store that cannot
-    /// finish the stamp does not hold the fill for ever.
+    /// ready for the older hours (#12181), whether its stored text stamp finished, whether its repair pass ended, the stored cursor text with its write time,
+    /// the time the stamp finished and the stored first hour of the repair (#12215). State values come back as text and are parsed by the caller, so one
+    /// value that is not a time is NULL for its server and does not fail the list.
+    /// Ready means the stamp finished (<see cref="PgStatementText.StoredTextStampedStateKey"/>, key existence only), or V371 was applied at or before `$1`, the
+    /// tick's time less <see cref="StampWaitHours"/> (naive UTC), so a store that cannot finish the stamp does not hold the fill for ever.
     /// </summary>
     public static readonly string ServersSql = FormattableString.Invariant($"""
 SELECT sv.server_id, {OldestRawExpression("sv.server_id")},
@@ -215,9 +210,8 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
 """);
 
     /// <summary>
-    /// Whether a server has a rollup row under the NULL fingerprint in the hours its repair would rebuild (#12215): `$1` server id, `$2` the oldest hour, `$3` the end (exclusive). An hour built
-    /// before its text was stamped holds its calls under the NULL fingerprint, so none in the range means there is nothing for the repair to regroup. One EXISTS over the server's
-    /// rows of the range, asked once where a repair starts.
+    /// Whether a server has a rollup row under the NULL fingerprint in the hours its repair would rebuild (#12215): `$1` server id, `$2` the oldest hour,
+    /// `$3` the end (exclusive). None means nothing to regroup. Asked once where a repair starts.
     /// </summary>
     public const string RepairNullRowsSql = """
 SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
@@ -225,9 +219,9 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
 """;
 
     /// <summary>
-    /// What one tick did. Deferred counts hours the tick's time budget did not reach, Held the older hours of servers that wait for the stored text stamp
-    /// (#12181), Repaired the hours the repair pass rebuilt in place, RepairLeft the hours it still has to rebuild and RepairStalled the servers whose repair
-    /// made no progress in the tick and has not moved for <see cref="RepairStalledHours"/> hours (#12215).
+    /// What one tick did. Deferred counts hours the time budget did not reach, Held the older hours of servers that wait for the text stamp (#12181),
+    /// Repaired the hours rebuilt in place, RepairLeft the hours still to rebuild and RepairStalled the servers whose repair made no progress in the tick
+    /// and has not moved for <see cref="RepairStalledHours"/> hours (#12215).
     /// </summary>
     public readonly record struct TickResult(int Built, int Failed, int Skipped, int Deferred, int Held, int Repaired, int RepairLeft, int RepairStalled);
 
@@ -248,9 +242,8 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
     }
 
     /// <summary>
-    /// What a repair batch did: Rebuilt (the hours were rebuilt and the cursor moved), Emptied (an hour that had rows has no raw row left, so the batch was rolled back),
-    /// EdgeMoved (the server's raw edge is now above the batch's oldest hour, or no raw row is left, so the batch was rolled back and the repair goes on next tick)
-    /// or Locked (another builder holds the server).
+    /// What a repair batch did: Rebuilt (the cursor moved), Emptied (an hour that had rows has no raw row left, rolled back),
+    /// EdgeMoved (the raw edge is now above the batch's oldest hour, or no raw row is left, rolled back and retried next tick) or Locked (another builder holds the server).
     /// </summary>
     public enum RepairOutcome
     {
@@ -296,8 +289,8 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
 
     /// <summary>
     /// Builds the given consecutive hours of one server, oldest first, in ONE transaction and widens the built block to include them
-    /// (<paramref name="firstHour"/> is the oldest hour of the block and <paramref name="builtThrough"/> its end as the caller knows it, and neither
-    /// moves inward). Returns the rows inserted, or null when the lock was not free.
+    /// (<paramref name="firstHour"/> and <paramref name="builtThrough"/> are the block as the caller knows it, and neither moves inward).
+    /// Returns the rows inserted, or null when the lock was not free.
     /// </summary>
     public static async Task<long?> BuildHoursAsync(
         NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, CancellationToken cancellationToken)
@@ -307,11 +300,10 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
     }
 
     /// <summary>
-    /// Rebuilds hours inside the server's built block in place (#12181), in ONE transaction under the server's lock: each hour is deleted and built again, so a reader
-    /// sees an hour old or new and never missing, and the block does not move. The oldest hour rebuilt is stored as the repair cursor in the same transaction.
-    /// An hour that had rows and would be left with none while it has no raw row either (its raw rows are gone) rolls the whole batch back and reports
-    /// <see cref="RepairOutcome.Emptied"/>. The batch reads the server's raw edge again after its builds, and one that is above the batch's oldest hour (see <see cref="RepairMarginHours"/>)
-    /// rolls it back too and reports <see cref="RepairOutcome.EdgeMoved"/>.
+    /// Rebuilds hours inside the built block in place (#12181), in ONE transaction under the server's lock: each hour is deleted and built again, so a reader
+    /// sees an hour old or new and never missing. The oldest hour rebuilt is stored as the repair cursor in the same transaction.
+    /// An hour that had rows and would be left with none, with no raw row either, rolls the batch back (<see cref="RepairOutcome.Emptied"/>), and so does a raw
+    /// edge above the batch's oldest hour (see <see cref="RepairMarginHours"/>, <see cref="RepairOutcome.EdgeMoved"/>).
     /// </summary>
     public static Task<(RepairOutcome Outcome, long Inserted)> RepairHoursAsync(
         NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, CancellationToken cancellationToken) =>
@@ -428,8 +420,8 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
 
     /// <summary>
     /// One server's place in a tick: the oldest hour the fill may reach, the built block [first_hour, built_through) as the tick has moved it, and whether
-    /// passes 2 and 3 may build its older hours (#12172, #12181): the hours are grouped by the fingerprint on the server's text rows, so an older hour built
-    /// before those rows are stamped is stored under the NULL fingerprint and only the last <see cref="RebuildHours"/> built hours are ever rebuilt (see <see cref="ServersSql"/>).
+    /// passes 2 and 3 may build its older hours (#12172, #12181). An older hour built before the server's text rows are stamped is stored under the NULL
+    /// fingerprint and only the last <see cref="RebuildHours"/> built hours are ever rebuilt (see <see cref="ServersSql"/>).
     /// </summary>
     private sealed class ServerFill(
         int serverId, DateTime floor, DateTime oldestRaw, DateTime? firstHour, DateTime? builtThrough, bool ready, bool stamped, bool repaired, DateTime? repairCursor,
@@ -498,9 +490,8 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
     }
 
     /// <summary>
-    /// Builds one batch of consecutive hours that touches the server's built block (it starts at or before the block's end and ends at or after the
-    /// block's start), and moves the in-memory block when the transaction committed. False means stop this server for the tick: the lock was not
-    /// free, or the build failed (logged, and the next tick retries from the same block, since the rows and the block commit together).
+    /// Builds one batch of consecutive hours that touches the server's built block, and moves the in-memory block when the transaction committed.
+    /// False means stop this server for the tick: the lock was not free, or the build failed (logged, retried next tick, since the rows and the block commit together).
     /// </summary>
     private static async Task<bool> BuildBatchAsync(
         NpgsqlConnection connection, ServerFill server, List<DateTime> batch, TickCounts counts, ILogger logger, CancellationToken cancellationToken)
@@ -532,19 +523,16 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
     }
 
     /// <summary>
-    /// The repair pass (#12181): rebuilds in place the hours of each server whose stored text stamp finished and whose repair has not ended, newest first, from
-    /// <see cref="RebuildHours"/> before the end of its block (pass 1 rebuilds those on every tick) down to its repair floor, the later of the block's first hour
-    /// and the first whole hour at or after the oldest raw row plus <see cref="RepairMarginHours"/>. The block's first hour is the one the tick read where the repair
-    /// started, stored with the first cursor (#12215), so the hours the older fill builds after that carry the fingerprint already and are not rebuilt. A repair under
-    /// way with no stored hour (a cursor written before it existed) floors at the block's first hour as each tick reads it. Hours below the floor are not
-    /// touched. A batch is <see cref="RepairBatchHours"/> hours in one transaction that also stores the cursor, the due servers take one batch each in turn so
-    /// none of them starves the others, and no batch starts once the tick's budget is spent.
+    /// The repair pass (#12181): rebuilds in place the hours of each server whose text stamp finished and whose repair has not ended, newest first, from
+    /// <see cref="RebuildHours"/> before the end of its block down to its repair floor, the later of the block's first hour and the first whole hour at or after
+    /// the oldest raw row plus <see cref="RepairMarginHours"/>. The block's first hour is the one read where the repair started, stored with the first cursor (#12215),
+    /// so hours the older fill builds after that already carry the fingerprint. A repair with no stored hour (a cursor from before it existed) floors at the
+    /// block's first hour as each tick reads it. A batch is <see cref="RepairBatchHours"/> hours in one transaction that also stores the cursor, the due servers
+    /// take one batch each in turn, and no batch starts once the tick's budget is spent.
     ///
-    /// <para>A server with no block when the tick started (its block was created by pass 1 in this tick, or by no pass yet) has no hour built under the NULL fingerprint, so it ends at
-    /// once. A server that pass 1 deferred or skipped has no block yet and gets the repaired key on a later tick. So does a server whose cursor is at or below its floor
-    /// (the raw edge moved past it). A server whose rollup has no NULL-fingerprint row in the hours the repair would rebuild ends at once too (#12215, one
-    /// <see cref="RepairNullRowsSql"/> where the repair starts, run only while the tick's budget lets a repair start). A stamped server with no raw row in a closed hour is not in the tick's list: every hour of its block has lost
-    /// its raw rows, so the repair has nothing to rebuild, and its repair ends.</para>
+    /// <para>A server ends at once when it had no block when the tick started (no hour built under NULL), or its rollup has no NULL-fingerprint row in the
+    /// hours the repair would rebuild (<see cref="RepairNullRowsSql"/>, #12215), or no closed hour has a raw row (nothing to rebuild). A server pass 1
+    /// deferred or skipped gets the repaired key on a later tick, and so does one whose cursor is at or below its floor (the raw edge moved past it).</para>
     /// </summary>
     private static async Task RepairAsync(
         NpgsqlConnection connection, List<ServerFill> servers, List<int> serversWithoutRaw, DateTime nowUtc, TickCounts counts, Func<TickStep, bool> mayStart, ILogger logger, CancellationToken cancellationToken)
@@ -715,9 +703,9 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
     }
 
     /// <summary>
-    /// Ends a server's repair in a transaction that holds the server's lock (#12215): writes the repaired key and removes the cursor and the first hour in one statement. A batch of
-    /// another builder either commits before this does, and its cursor is removed here, or starts after it and writes none (<see cref="RepairNotEndedSql"/>), so no cursor stays beside the
-    /// repaired key. Returns false when the lock is held (counted as skipped) or the statement failed (logged): the next tick ends the repair.
+    /// Ends a server's repair in a transaction that holds the server's lock (#12215): writes the repaired key and removes the cursor and the first hour in one
+    /// statement. A batch of another builder either commits first, and its cursor is removed here, or starts after and writes none (<see cref="RepairNotEndedSql"/>).
+    /// Returns false when the lock is held (counted as skipped) or the statement failed (logged): the next tick ends the repair.
     /// </summary>
     private static async Task<bool> EndRepairAsync(NpgsqlConnection connection, int serverId, TickCounts counts, ILogger logger, CancellationToken cancellationToken)
     {
@@ -758,10 +746,10 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
     /// <summary>
     /// One tick: drop disabled servers' rows, then three passes over the enabled servers (#12050). (1) The newest closed hour of a server with no built
     /// block, or the hours after its block's end (less <see cref="RebuildHours"/>) in order. (2) Older hours, newest first, back to <see cref="RecentHours"/>
-    /// before the newest closed hour. (3) Older hours back to the fill floor. Passes 2 and 3 skip a server until its stored text is stamped (#12181, see <see cref="ServersSql"/>), and pass 3 alone counts its unbuilt hours as held.
-    /// Every batch is one hour (the rebuild span aside) in one transaction with its block move, so a tick that ends anywhere, or a service that stops, leaves a block with no unbuilt hour in it, and the next tick resumes at its
-    /// edges. The tick's time budget ends every pass; a server that is not reached in one pass is reached in the next tick, and the earlier passes
-    /// run first, so a slow server cannot keep another server's recent hours from being built.
+    /// before the newest closed hour. (3) Older hours back to the fill floor. Passes 2 and 3 skip a server until its text is stamped (#12181, see <see cref="ServersSql"/>),
+    /// and pass 3 alone counts its unbuilt hours as held.
+    /// Every batch is one hour (the rebuild span aside) in one transaction with its block move, so a tick that ends anywhere leaves a block with no unbuilt hour in it.
+    /// The time budget ends every pass, and the earlier passes run first, so a slow server cannot keep another server's recent hours from being built.
     /// </summary>
     public static Task<TickResult> RunTickAsync(NpgsqlDataSource dataSource, DateTime nowUtc, ILogger logger, CancellationToken cancellationToken)
     {

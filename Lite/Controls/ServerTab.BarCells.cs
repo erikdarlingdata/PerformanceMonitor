@@ -20,13 +20,10 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls
 {
     /// <summary>
-    /// Column maxima for the in-grid <see cref="PerformanceMonitor.Ui.BarChartCell"/>s on the
-    /// top-queries grid (mirror of Dashboard's QueryPerformanceContent.BarCells). Each bar fills to
-    /// <c>value / max</c> for its column; recomputed whenever the grid's ItemsSource changes (initial
-    /// load + every filter) via a DependencyPropertyDescriptor so we don't hook each setter. The
-    /// cells bind these by RelativeSource to the host ServerTab. The descriptor is watched only while
-    /// the tab is loaded (#8566), and each load recomputes, so rows a refresh set while the tab was
-    /// switched away from are counted when it is selected again.
+    /// Column maxima for the in-grid <see cref="PerformanceMonitor.Ui.BarChartCell"/>s on the top-queries grid (mirror of
+    /// Dashboard's QueryPerformanceContent.BarCells). Each bar fills to <c>value / max</c>, recomputed whenever the grid's
+    /// ItemsSource changes via a DependencyPropertyDescriptor. The descriptor is watched only while the tab is loaded (#8566),
+    /// and each load recomputes, so rows set while the tab was switched away are counted when it is selected again.
     /// </summary>
     public partial class ServerTab
     {
@@ -90,10 +87,8 @@ namespace PerformanceMonitorLite.Controls
         }
 
         /// <summary>
-        /// Builds the per-database CPU bar-cards (A.6) from the currently displayed query rows — no
-        /// new query, just an aggregation of what the grid already holds. A database's color is a
-        /// STABLE alphabetical index (D4), so it keeps its color no matter how the bars are ranked;
-        /// the bars themselves are ordered by value (largest first). Mirror of Dashboard's.
+        /// Builds the per-database CPU bar-cards from the displayed query rows, with no new query. A database's color is a stable
+        /// alphabetical index so it survives re-ranking, and the bars are ordered by value. Mirror of Dashboard's.
         /// </summary>
         private void RefreshByDbCards(List<QueryStatsRow> items)
         {

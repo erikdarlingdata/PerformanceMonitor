@@ -21,20 +21,14 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// Lite's twin of Darling's <c>PgPileupSnapshotReader</c>: reads the same-statement-pileup
-/// evaluation window from <c>v_query_snapshots</c> — the newest snapshot instants plus the baseline
-/// lookback behind them — and projects the rows the shared
-/// <see cref="SameStatementPileupDetector"/> evaluates (#3467). Lite's active-query snapshots feed
-/// the same seam as Darling's (one collector definition, one table shape), which is what makes the
-/// finding shippable on both SKUs from one detector.
+/// Lite's twin of Darling's <c>PgPileupSnapshotReader</c>: reads the same-statement-pileup evaluation window from
+/// <c>v_query_snapshots</c> (the newest snapshot instants plus the baseline lookback behind them) and projects the rows the
+/// shared <see cref="SameStatementPileupDetector"/> evaluates (#3467).
 ///
-/// <para>One table, on purpose: the trigger must be computable where the Query Store readers are
-/// disabled (#2296), so this read names <c>v_query_snapshots</c> alone — pinned from source by
-/// <c>SameStatementPileupSourceCensusTests</c>. Plan-XML columns are deliberately not projected
-/// (they expand ~30× on read — the ParquetCompaction lesson) and the text is capped: the identity
-/// key is <c>query_hash</c>, the text serves only the null-hash surrogate and the drill-down
-/// preview. Row filters mirror the long-running-query alert's read of this table (user sessions,
-/// no CDC capture); the text/wait noise filters live in the shared detector.</para>
+/// <para>The read names <c>v_query_snapshots</c> alone because the trigger must be computable where the Query Store readers
+/// are disabled (#2296). Plan-XML columns are not projected (they expand about 30x on read) and the text is capped: the
+/// identity key is <c>query_hash</c>, the text serves only the null-hash surrogate and the drill-down preview. Row filters
+/// mirror the long-running-query alert's read (user sessions, no CDC capture). The shared detector holds the noise filters.</para>
 /// </summary>
 public class PileupSnapshotReader
 {
@@ -58,16 +52,12 @@ public class PileupSnapshotReader
     }
 
     /// <summary>
-    /// The evaluation window's rows, newest first, or an empty list on a read fault — the pileup
-    /// sweep is a per-collection best-effort evaluation; a failed read costs one log line and this
-    /// cycle, never the collection loop. The row cap (<see cref="SameStatementPileupDetector.WindowRowCap"/>,
-    /// the one Darling's reader binds) is a tripwire against a runaway session count, not a working bound. The
-    /// read binds one row more than the cap, so more than cap rows means the cap cut the window, and exactly
-    /// cap rows is a whole window that stands. A cut short of the baseline floor the finding would state
-    /// returns the empty list too, with one log line, rather than hand the detector a baseline shorter than the
-    /// one its finding describes; a cut past the floor drops the extra row (#8157). The trip is read off the
-    /// rows the read returned, the same way Darling's reader reads it: the read delegate below can run twice
-    /// (#7256), so it keeps no state outside its return value.
+    /// The evaluation window's rows, newest first, or an empty list on a read fault: a failed read costs one log line and this
+    /// cycle, never the collection loop. The row cap (<see cref="SameStatementPileupDetector.WindowRowCap"/>, the one Darling's
+    /// reader binds) is a tripwire against a runaway session count. The read binds one row more than the cap, so more than cap
+    /// rows means the cap cut the window. A cut short of the baseline floor the finding states returns the empty list with one
+    /// log line, and a cut past the floor drops the extra row (#8157). The trip is read off the returned rows, as in Darling's
+    /// reader, because the read delegate can run twice (#7256) and keeps no state outside its return value.
     /// </summary>
     public async Task<List<SameStatementPileupDetector.SnapshotRow>> ReadWindowAsync(
         int serverId, DateTime windowFloorUtc, CancellationToken cancellationToken)

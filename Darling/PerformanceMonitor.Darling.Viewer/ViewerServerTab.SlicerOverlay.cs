@@ -14,22 +14,14 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The slicer overlay-on-select (#683) — a port of Lite's <c>ServerTab.Grids.cs</c> grid→slicer overlay:
-/// selecting a Top Queries / Top Procedures / Query Store row overlays THAT item's execution timeline as a
-/// curve on the sub-tab's slicer (<see cref="TimeRangeSlicerControl.SetOverlay"/> / <c>ClearOverlay</c>, which
-/// were ported earlier but left dead). The per-item timeline comes from
-/// <see cref="ViewerDataService"/> (<c>ItemTimeline</c> partial); the metric shown tracks the slicer's current
-/// sort metric via <see cref="ComputeOverlayPoints"/>. Darling's <c>delta_*</c> reads
-/// are already per-interval, so no C# row-over-row differencing is needed (Lite's history rows carry the same deltas and,
-/// since #5449, its overlay plots them as they are).
+/// The slicer overlay-on-select (#683): selecting a Top Queries / Top Procedures / Query Store row draws that
+/// item's execution timeline (<see cref="TimeRangeSlicerControl.SetOverlay"/> / <c>ClearOverlay</c>) on the
+/// sub-tab's slicer, in the slicer's current sort metric (<see cref="ComputeOverlayPoints"/>). The <c>delta_*</c>
+/// reads are already per-interval, so no row-over-row differencing is needed.
 /// </summary>
 public partial class ViewerServerTab
 {
-    /// <summary>
-    /// Wires the three query grids' SelectionChanged to their slicer overlay. Called from the constructor
-    /// after InitializeComponent, so the named grids exist. Subscribed for the life of the tab (the grids
-    /// are never re-created); no unsubscribe needed.
-    /// </summary>
+    /// <summary>Wires the three query grids' SelectionChanged to their slicer overlay. Called once from the constructor.</summary>
     private void WireSlicerOverlays()
     {
         QueryStatsGrid.SelectionChanged += QueryStatsGrid_SelectionChanged;
@@ -107,10 +99,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Projects an item's timeline to the (naive-UTC time, value) points the slicer overlays, picking the
-    /// magnitude field that matches the slicer's current sort metric (Lite's ComputeQueryOverlayPoints
-    /// selector). Zero-value cycles are dropped so an idle stretch doesn't draw a flat baseline. Pure +
-    /// static for unit testing.
+    /// Projects an item's timeline to the (naive-UTC time, value) points the slicer overlays, using the field that
+    /// matches the slicer's sort metric. Zero-value cycles are dropped so an idle stretch draws no flat baseline.
     /// </summary>
     internal static List<(DateTime TimeUtc, double Value)> ComputeOverlayPoints(
         IReadOnlyList<ViewerDataService.ItemTimelinePoint> timeline, string slicerMetric)

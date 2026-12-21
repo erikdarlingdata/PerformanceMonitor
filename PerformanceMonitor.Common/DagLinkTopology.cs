@@ -27,7 +27,8 @@ namespace PerformanceMonitor.Common;
 /// with <c>is_local = true</c> is the LOCAL group, the other is the REMOTE group. A row whose <c>is_local</c> is NULL (quorum loss) is
 /// neither: it shows as the remote side only when no row is known remote, flagged as side unknown. The connection state and the
 /// synchronization health shown for the link are the REMOTE row's when there is one (on the global primary that is the forwarder's
-/// row, the state of the link itself) and the local row's otherwise (a forwarder sees only its own side of the link).</para>
+/// row, the state of the link itself), else the side-unknown row's, and the local row's only when neither exists (a forwarder sees only
+/// its own side of the link). See <see cref="JudgedRowIndex"/>.</para>
 ///
 /// <para><b>Worst database lag</b> is the largest <c>secondary_lag_seconds</c> among databases whose data movement is not suspended:
 /// the DMV measures staleness, not volume at risk, while a database is suspended. Suspended databases are counted beside it and
@@ -63,7 +64,7 @@ public static class DagLinkTopology
             var local = rows.FirstOrDefault(r => r.IsLocal == true);
             var remote = rows.FirstOrDefault(r => r.IsLocal == false);
             var unknownSide = rows.FirstOrDefault(r => r.IsLocal is null);
-            var judged = remote ?? local ?? unknownSide ?? first;
+            var judged = rows[JudgedRowIndex(rows)];
 
             var modeByMember = rows
                 .Where(r => !string.IsNullOrWhiteSpace(r.MemberAgName))
@@ -156,6 +157,42 @@ public static class DagLinkTopology
         });
 
         return views;
+    }
+
+    /// <summary>
+    /// The index of the row whose connection state and synchronization health judge a link (#12377): the remote row, else a row whose side is
+    /// unknown, else the local row, else the first. A NULL-side row (quorum loss) is never outranked by the local row: the local row's state
+    /// says nothing about a link whose far side cannot be told. Darling's MCP read takes its link fields from this same row, so the band and
+    /// the fields always describe one row.
+    /// </summary>
+    public static int JudgedRowIndex(IReadOnlyList<DagLinkRow> rows)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].IsLocal == false)
+            {
+                return i;
+            }
+        }
+
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].IsLocal is null)
+            {
+                return i;
+            }
+        }
+
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].IsLocal == true)
+            {
+                return i;
+            }
+        }
+
+        return 0;
     }
 
     /// <summary>The section header's counts: the links, and how many band Critical or Warning. Shared so Lite's header and Darling's cannot drift.</summary>

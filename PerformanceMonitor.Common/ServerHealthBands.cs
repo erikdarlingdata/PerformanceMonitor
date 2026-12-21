@@ -2279,7 +2279,8 @@ namespace PerformanceMonitor.Common
         /// event sentence's "stores a row only when an event occurs" is not said of them. Same polarity rule as the event
         /// list: a name is added only for a source that is genuinely empty by default, so an omission fails loud (the
         /// "needs a look" sentence) rather than reassuring over a broken zero. Pinned against the catalog's real names by
-        /// both suites. The AG state collectors are handled separately (a not-applicable row where Always On is off).
+        /// both suites. The AG state collectors are handled separately: a not-applicable row where Always On is off, and
+        /// <see cref="EmptyWithoutFeatureCollectorNames"/> where it is on.
         /// </summary>
         private static readonly HashSet<string> ZeroIsNormalCollectorNames = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -2303,8 +2304,35 @@ namespace PerformanceMonitor.Common
             collectorName is not null && ZeroIsNormalCollectorNames.Contains(collectorName);
 
         /// <summary>
+        /// #12396: collectors whose source holds no row on a server without the feature (the availability group reads and their distributed links).
+        /// Kept out of <see cref="ZeroIsNormalCollectorNames"/> so <see cref="CanProduceThenStop"/> still judges a read that stored rows and then stopped.
+        /// Without VIEW ANY DEFINITION the AG views hide their rows instead of failing, so a server that has the feature also reads zero:
+        /// a listed collector reads as explained, and its sentence names that grant instead of claiming the feature is absent.
+        /// </summary>
+        private static readonly HashSet<string> EmptyWithoutFeatureCollectorNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "ag_replica_states",
+            "ag_database_replica_states",
+            "dag_link_states",
+            "dag_link_db_states",
+        };
+
+        /// <summary>True when a zero-row window is the normal answer for this collector's source (<see cref="IsZeroNormalCollector"/>
+        /// or <see cref="EmptyWithoutFeatureCollectorNames"/>, #12396). False for every other collector and for a null name.</summary>
+        public static bool IsZeroAnswerNormal(string? collectorName) =>
+            IsZeroNormalCollector(collectorName)
+            || IsEmptyWithoutFeatureCollector(collectorName);
+
+        /// <summary>True for a collector in <see cref="EmptyWithoutFeatureCollectorNames"/> (#12396). False for every other collector and for a null name.</summary>
+        public static bool IsEmptyWithoutFeatureCollector(string? collectorName) =>
+            collectorName is not null && EmptyWithoutFeatureCollectorNames.Contains(collectorName);
+
+        /// <summary>The names in <see cref="EmptyWithoutFeatureCollectorNames"/>, so both suites can pin them against the catalog.</summary>
+        public static IReadOnlyCollection<string> EmptyWithoutFeatureCollectorNamesForPinning => EmptyWithoutFeatureCollectorNames;
+
+        /// <summary>
         /// #9086: a HEALTHY row whose only remark is a zero the finding explains - a collector whose zero-row window is its normal answer
-        /// (<see cref="IsZeroNormalCollector"/>, a trace-flag list with no flag set, a job snapshot with no job running) with runs behind
+        /// (<see cref="IsZeroAnswerNormal"/>, a trace-flag list with no flag set, a job snapshot with no job running) with runs behind
         /// it, no error, denial, missing-session, missing-extension or abandoned run and no recorded note, so <see cref="FormatOutputFinding"/>
         /// says it read and found nothing. It is not "a look": get_collection_health keeps it in the partial_detail shape so its
         /// output_finding still shows, and counts it apart from the collectors that need one. An event collector is not here: it already
@@ -2314,7 +2342,7 @@ namespace PerformanceMonitor.Common
             string? healthStatus, string? collectorName, long rowsStored, long totalRuns, long errorCount, long sessionMissingCount,
             long extensionMissingCount, long permissionDeniedCount, long abandonedCount, long noteCount) =>
             string.Equals(healthStatus, Healthy, StringComparison.Ordinal)
-            && IsZeroNormalCollector(collectorName)
+            && IsZeroAnswerNormal(collectorName)
             && rowsStored == 0
             && totalRuns > 0
             && errorCount == 0
@@ -2887,7 +2915,8 @@ namespace PerformanceMonitor.Common
         ///
         /// <para><b>Disjoint from both regressions.</b> <see cref="RegressedFromProductive"/> and
         /// <see cref="ProducedThenStopped"/> need a productive run inside the window and this needs none, so a
-        /// collector that stored rows and then lost its extension keeps its band. The one exception is <c>pg_cpu_utilization</c> (#11926): Performance Insights off is the operator's setting,
+        /// collector that stored rows and then lost its extension keeps its band. The exception is a Performance Insights collector (#11926, #12431,
+        /// <see cref="IsPerformanceInsightsCollector"/>): Performance Insights off is the operator's setting,
         /// so once its last success is past the STALE cutoff the stored rows no longer keep the band. A success after the skips is
         /// the newest non-skip run, so it counts as a success.</para>
         /// </summary>
@@ -2897,11 +2926,11 @@ namespace PerformanceMonitor.Common
         /// <param name="lastRunTimeUtc">The newest run of any status (<c>last_run_time</c>).</param>
         /// <param name="lastNonSkipTimeUtc">The newest run that was not a named skip (<c>last_non_skip_time</c>).</param>
         /// <param name="lastProductiveTimeUtc">The newest run that stored rows (<c>last_productive_time</c>).</param>
-        /// <param name="collectorName">The collector the window belongs to. Only <c>pg_cpu_utilization</c>
-        /// reads it (#11926).</param>
+        /// <param name="collectorName">The collector the window belongs to. Only a Performance Insights collector
+        /// reads it (#11926, #12431).</param>
         /// <param name="hoursSinceLastSuccess">The caller's elapsed hours since the newest success, read only for
-        /// <c>pg_cpu_utilization</c>.</param>
-        /// <param name="frequencyMinutes">The collector's cadence, read only for <c>pg_cpu_utilization</c>.</param>
+        /// a Performance Insights collector.</param>
+        /// <param name="frequencyMinutes">The collector's cadence, read only for a Performance Insights collector.</param>
         public static bool EmptySuccessesBeforeExtensionMissing(
             long totalRuns,
             long successCount,
@@ -2923,11 +2952,11 @@ namespace PerformanceMonitor.Common
                 return false;
             }
 
-            /* #11926. The one collector whose setting the skip message names: Performance Insights off is an operator's
+            /* #11926, #12431. The collectors whose setting the skip message names: Performance Insights off is an operator's
                choice, so a window of successes (stored rows or not) then only EXTENSION_MISSING is the setup state once the
                last success is stale. Within the stale threshold the ordinary ladder keeps its WARNING regression floor.
                Every other collector keeps #9101: a lost extension after stored rows is a regression that stays loud. */
-            var productiveAllowed = string.Equals(collectorName, PgCpuUtilizationCollectorName, StringComparison.Ordinal)
+            var productiveAllowed = IsPerformanceInsightsCollector(collectorName)
                 && hoursSinceLastSuccess > StaleThresholdHours(frequencyMinutes);
             if (lastProductiveTimeUtc is not null && !productiveAllowed)
             {
@@ -2938,8 +2967,16 @@ namespace PerformanceMonitor.Common
             return lastRunTimeUtc.Value > lastNonSkipTimeUtc.Value;
         }
 
-        /// <summary>The collector #11926 reads as a setup state when its last success is stale: Performance Insights off.</summary>
+        /// <summary>The first collector #11926 reads as a setup state when its last success is stale: Performance Insights off.</summary>
         public const string PgCpuUtilizationCollectorName = "pg_cpu_utilization";
+
+        /// <summary>The second collector whose <c>EXTENSION_MISSING</c> run means Performance Insights is off (#12407, #12431).</summary>
+        public const string PgWaitInsightsCollectorName = "pg_wait_insights";
+
+        /// <summary>True for the collectors that record <c>EXTENSION_MISSING</c> when Performance Insights is off (#12407).</summary>
+        public static bool IsPerformanceInsightsCollector(string? collectorName) =>
+            string.Equals(collectorName, PgCpuUtilizationCollectorName, StringComparison.Ordinal)
+            || string.Equals(collectorName, PgWaitInsightsCollectorName, StringComparison.Ordinal);
 
         /// <summary>
         /// The success count <see cref="Classify"/> is given (#9101): zero when
@@ -2947,8 +2984,8 @@ namespace PerformanceMonitor.Common
         /// alone and returns <see cref="ExtensionMissing"/>, and <paramref name="successCount"/> otherwise.
         /// Resolved by the caller, like the cadence, so the ladder stays a function of run-class counts. Every
         /// surface passes this to <see cref="Classify"/> and <see cref="RecoveryCouldChangeBand"/>, and keeps
-        /// reporting the raw count. The last three parameters are the #11926 collector rule, see
-        /// <see cref="EmptySuccessesBeforeExtensionMissing"/>.
+        /// reporting the raw count. The collector name, hours and cadence are the #11926 collector rule, see
+        /// <see cref="EmptySuccessesBeforeExtensionMissing"/>, and the error count is the #12407 one, see <see cref="SetupStateAfterErrors"/>.
         /// </summary>
         public static long SuccessCountForLadder(
             long totalRuns,
@@ -2959,12 +2996,68 @@ namespace PerformanceMonitor.Common
             DateTime? lastProductiveTimeUtc,
             string? collectorName,
             double hoursSinceLastSuccess,
-            int frequencyMinutes = 0) =>
+            int frequencyMinutes = 0,
+            long errorCount = 0,
+            double hoursSinceLastNonSkip = 0) =>
             EmptySuccessesBeforeExtensionMissing(
                 totalRuns, successCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc, lastProductiveTimeUtc,
                 collectorName, hoursSinceLastSuccess, frequencyMinutes)
+                || SetupStateAfterErrors(
+                    collectorName, totalRuns, successCount, errorCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc,
+                    hoursSinceLastNonSkip, frequencyMinutes)
                 ? 0
                 : successCount;
+
+        /// <summary>
+        /// The error count <see cref="Classify"/> is given: zero when <see cref="SetupStateAfterErrors"/> holds, so the
+        /// errors left in the window do not keep the setup state off the band, and <paramref name="errorCount"/> otherwise (#12407).
+        /// </summary>
+        public static long ErrorCountForLadder(
+            long totalRuns,
+            long successCount,
+            long errorCount,
+            long extensionMissingCount,
+            DateTime? lastRunTimeUtc,
+            DateTime? lastNonSkipTimeUtc,
+            string? collectorName,
+            double hoursSinceLastNonSkip,
+            int frequencyMinutes = 0) =>
+            SetupStateAfterErrors(
+                collectorName, totalRuns, successCount, errorCount, extensionMissingCount, lastRunTimeUtc, lastNonSkipTimeUtc,
+                hoursSinceLastNonSkip, frequencyMinutes)
+                ? 0
+                : errorCount;
+
+        /// <summary>
+        /// Whether a window of successes, errors and <c>EXTENSION_MISSING</c> runs for a Performance Insights collector
+        /// (<see cref="IsPerformanceInsightsCollector"/>) ends in the setup state (#12407). The newest run is the named skip and the newest
+        /// error or success is past the STALE cutoff, so no error is recent and the collector is not failing now. A window that also
+        /// holds a refusal, an abandoned or a yielded run keeps the ordinary ladder, and so does one with an error inside the cutoff.
+        /// </summary>
+        public static bool SetupStateAfterErrors(
+            string? collectorName,
+            long totalRuns,
+            long successCount,
+            long errorCount,
+            long extensionMissingCount,
+            DateTime? lastRunTimeUtc,
+            DateTime? lastNonSkipTimeUtc,
+            double hoursSinceLastNonSkip,
+            int frequencyMinutes)
+        {
+            if (!IsPerformanceInsightsCollector(collectorName)
+                || errorCount <= 0
+                || extensionMissingCount <= 0
+                || totalRuns != successCount + errorCount + extensionMissingCount
+                || lastRunTimeUtc is null
+                || lastNonSkipTimeUtc is null)
+            {
+                return false;
+            }
+
+            return lastRunTimeUtc.Value > lastNonSkipTimeUtc.Value
+                && hoursSinceLastNonSkip > StaleThresholdHours(frequencyMinutes);
+        }
 
         /// <summary>True for the Always On collectors (the two ordinary AG ones and the two distributed AG link ones, #12342). On a SQL Server without Always On they run, find nothing and log HEALTHY
         /// with zero rows (#6828, click-through 5).</summary>
@@ -3776,7 +3869,39 @@ namespace PerformanceMonitor.Common
             bool isEventCollector,
             bool isZeroNormal = false,
             bool bandedNoPermissions = false,
-            bool newestRunDidNotLook = false)
+            bool newestRunDidNotLook = false) =>
+            FormatOutputFindingCore(
+                rowsStored, totalRuns, deniedSinceLastSuccess, noteCount, faultedRuns, isEventCollector, isZeroNormal,
+                bandedNoPermissions, newestRunDidNotLook, isEmptyWithoutFeature: false);
+
+        /// <summary>
+        /// <see cref="FormatOutputFinding"/> for a named collector (#12396): the event, zero-is-normal and empty-without-feature readings
+        /// come from the collector's name, so the availability group and link reads get the sentence that names the VIEW ANY DEFINITION grant.
+        /// </summary>
+        public static string FormatOutputFindingForCollector(
+            string? collectorName,
+            long rowsStored,
+            long totalRuns,
+            bool deniedSinceLastSuccess,
+            long noteCount,
+            long faultedRuns,
+            bool bandedNoPermissions = false,
+            bool newestRunDidNotLook = false) =>
+            FormatOutputFindingCore(
+                rowsStored, totalRuns, deniedSinceLastSuccess, noteCount, faultedRuns, IsEventCollector(collectorName),
+                IsZeroAnswerNormal(collectorName), bandedNoPermissions, newestRunDidNotLook, IsEmptyWithoutFeatureCollector(collectorName));
+
+        private static string FormatOutputFindingCore(
+            long rowsStored,
+            long totalRuns,
+            bool deniedSinceLastSuccess,
+            long noteCount,
+            long faultedRuns,
+            bool isEventCollector,
+            bool isZeroNormal,
+            bool bandedNoPermissions,
+            bool newestRunDidNotLook,
+            bool isEmptyWithoutFeature)
         {
             if (rowsStored > 0 || totalRuns <= 0)
             {
@@ -3897,22 +4022,32 @@ namespace PerformanceMonitor.Common
                     totalRuns);
             }
 
+            /* #12396: the availability group and distributed link reads (EmptyWithoutFeatureCollectorNames). Without VIEW ANY
+               DEFINITION the AG views hide rows instead of failing, so a zero can mean no group or a login that cannot see
+               one. The sentence leads with the reason, names the grant, claims no certainty and fits the 200-character
+               partial-row preview whole at any run count a 7-day window holds. */
+            if (isEmptyWithoutFeature)
+            {
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Zero needs no action if the server has no availability group or distributed link, but a login without "
+                    + "VIEW ANY DEFINITION sees none even where they exist. {0:N0} runs read and found nothing.",
+                    totalRuns);
+            }
+
             /* #5644 W13: a source that is empty unless something is enabled or running (ZeroIsNormalCollectorNames). Same
                preconditions as the event sentence above (no denial, no fault, no note), so the reading rests on the same
                facts; what differs is the reason a zero is fine - there is nothing set up to report - and it does not
-               claim the collector waits for an event. The sentence names no cause that fits only some of the set: #11009
-               put server_config here, where an hourly check that found no change stores nothing, so trace flags and
-               running jobs alone no longer explain every member. */
+               claim the collector waits for an event. Each member has an example: a flag (trace_flags), a job (running_jobs),
+               a slot (pg_replication_slots), a standby (pg_replication_stats), a subscription (pg_subscription_stats), a
+               recommendation (plan_correction) and a change (server_config, pg_slru_stats, #11009). The reason and the run
+               count lead, ahead of the shared caveat, so the 200-character partial-row preview keeps them and cuts inside it. */
             if (isZeroNormal)
             {
                 return string.Format(
                     CultureInfo.InvariantCulture,
-                    "Stored 0 rows across {0:N0} runs with no current denial (denied_since_last_success is "
-                    + "false), so this collector read and found nothing rather than being unable to read. "
-                    + "It stores a row only when there is something to store - a trace flag turned on, a "
-                    + "job in progress, a tuning recommendation, a replication slot, a setting that changed "
-                    + "since the last capture - so zero is a normal answer and needs no action. No run "
-                    + "recorded a note or a fault, which is what that reading rests on. "
+                    "Zero is a normal answer and needs no action: a row is stored only when one exists "
+                    + "(a flag, a job, a slot, a standby, a subscription, a recommendation, a change). {0:N0} runs read and found nothing. "
                     + ZeroOutputCaveat,
                     totalRuns);
             }

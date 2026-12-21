@@ -93,6 +93,7 @@ export function pgVacuumAdviceBelow(data) {
   const lines = [];
   if (section.status === "unavailable" && section.reason) lines.push(String(section.reason));
   if (section.tables_truncated === true) lines.push("More tables fell behind than shown.");
+  if (typeof section.freeze_list_note === "string" && section.freeze_list_note) lines.push(section.freeze_list_note);
   if (Array.isArray(section.items) && section.items.length > 0 && section.large_table_note) lines.push(String(section.large_table_note));
   return lines.length ? lines.join(" ") : null;
 }

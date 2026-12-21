@@ -13,18 +13,12 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The user-set <c>memory_limit</c> of Lite's main DuckDB connection (#5457, owner ruling 2026-10-08). It was a
-/// hard-coded constant, so a user whose archive made a read run out of memory could not do anything about it.
-///
-/// <para>Stored in settings.json as <see cref="SettingsKey"/>, a whole number of GB. The default is
-/// <see cref="DefaultGb"/> (2 GB, #5381), the minimum 1 GB, the maximum 80% of physical memory rounded down
-/// (DuckDB's own default ceiling), never below the minimum. A missing, unparsable or out-of-range stored value
-/// falls back to the default and says so in the log. The value is applied once at startup
-/// (<see cref="LoadAtStartup"/>): <c>memory_limit</c> belongs to a DuckDB instance, so a changed value takes
-/// effect at the next start.</para>
-///
-/// <para>Compaction's own in-memory 4 GB instance and the data importer's plain connection are separate DuckDB
-/// instances and do not follow this setting.</para>
+/// The user-set <c>memory_limit</c> of Lite's main DuckDB connection (#5457).
+/// <para>Stored in settings.json as <see cref="SettingsKey"/>, a whole number of GB: default <see cref="DefaultGb"/>
+/// (#5381), minimum 1, maximum 80% of physical memory rounded down. A missing, unparsable or out-of-range value falls
+/// back to the default and says so in the log. Applied once at startup (<see cref="LoadAtStartup"/>) because
+/// <c>memory_limit</c> belongs to a DuckDB instance.</para>
+/// <para>Compaction's in-memory instance and the data importer's connection are separate and do not follow it.</para>
 /// </summary>
 internal static class DuckDbMemoryLimitSetting
 {

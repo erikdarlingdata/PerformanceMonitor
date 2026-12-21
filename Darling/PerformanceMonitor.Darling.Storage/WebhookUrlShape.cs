@@ -11,9 +11,8 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one copy of the URL shape rule (#6231): an absolute http or https URL with a host and no user info. The heartbeat URL
-/// check and every writer of a webhook URL (the Viewer's settings and route windows, the MCP route tools) use it, so a value
-/// that cannot be sent to is refused at save with the same words.
+/// The one copy of the URL shape rule (#6231): an absolute http or https URL with a host and no user info. Every
+/// writer of a webhook URL and the heartbeat URL check use it, so an unsendable value is refused at save with the same words.
 /// </summary>
 public static class WebhookUrlShape
 {

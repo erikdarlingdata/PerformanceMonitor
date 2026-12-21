@@ -24,9 +24,8 @@ public sealed record PerfCastConsumerRead(
     Func<NpgsqlDataSource, int, DateTime, DateTime, int, CancellationToken, Task<IReadOnlyList<PerfCastHourOfWeekConsumer>>> Read);
 
 /// <summary>
-/// The top consumers behind a saved PerfCast projection (#10531): per hour of the week (UTC), the top <see cref="TopPerKind"/> of each kind
-/// measured in that hour of the week over the lookback. Each kind reads the source its existing reader reads, grouped by hour of the week
-/// instead of over the whole window.
+/// The top consumers behind a saved PerfCast projection (#10531): per hour of the week (UTC), the top <see cref="TopPerKind"/> of each
+/// kind over the lookback, read from the source its existing reader reads.
 /// </summary>
 public static class PerfCastConsumerReader
 {
@@ -212,11 +211,10 @@ FROM snapshots AS s
 JOIN collect.database_size_stats AS d ON d.server_id = $1 AND d.collection_time = s.collection_time
 GROUP BY 1, 2");
 
-    /// <summary>wait: wait ms by wait type (trailing spaces trimmed, as the wait stats reader groups them), from wait_stats, collection_time in
-    /// ($2, $3]. The wait reader reads the raw rows: the hourly wait rollup keeps 5 days, shorter than a lookback. Each row counts by the CPU
-    /// kinds' rule (<see cref="PerfCastRawCpu"/>, #10910) over its sample_interval_seconds: in an edge hour only the part of its interval
-    /// inside the window and inside that hour, and in a whole hour the whole row. A row with a zero sample interval is left out, as
-    /// <see cref="DatabaseIoSql"/> and the CPU kinds leave it, and a row with no interval (collected before V127) counts whole.</summary>
+    /// <summary>wait: wait ms by wait type (trailing spaces trimmed), from wait_stats, collection_time in ($2, $3]. Reads raw rows because the
+    /// hourly wait rollup keeps 5 days, shorter than a lookback. Rows count by the CPU kinds' rule (<see cref="PerfCastRawCpu"/>, #10910).
+    /// A row with a zero sample interval is left out, as <see cref="DatabaseIoSql"/> leaves it, and a row with no interval (before V127)
+    /// counts whole.</summary>
     public static readonly string WaitSql = Ranked($@"
 SELECT {HowOf("collection_time")} AS how, rtrim(wait_type) AS name, {PerfCastRawCpu.Sum("", "delta_wait_time_ms")}::double precision AS v
 FROM collect.wait_stats
@@ -268,12 +266,11 @@ ORDER BY 1";
 
     /// <summary>
     /// How one hourly kind reads [<paramref name="startUtc"/>, <paramref name="endUtc"/>] over <paramref name="coverage"/>, as the query heat map
-    /// plans its rollup read: the relation <see cref="RollupCoverage.IoServedHourlyFor"/> names for <paramref name="legacyHourly"/> (the io hourly
-    /// where it serves, since the interval hourlies are frozen behind it, #10226), read through <see cref="RollupCoverage.StitchedRelationSql"/>
-    /// from the hourly tier's floor (<see cref="RollupCoverage.For"/>) to below its ceiling (<see cref="RollupCoverage.HourlyEndCeiling"/>), each
-    /// cut to whole hours, with the raw rows outside them. <c>Measured</c> is false when the coverage has no floor or no ceiling for the
-    /// relation (a store without TimescaleDB, a failed probe). A measured coverage whose rollup serves no whole hour of the window has no plan:
-    /// the whole window reads raw.
+    /// plans its rollup read: the relation <see cref="RollupCoverage.IoServedHourlyFor"/> names for <paramref name="legacyHourly"/> (#10226),
+    /// read through <see cref="RollupCoverage.StitchedRelationSql"/> from the hourly tier's floor (<see cref="RollupCoverage.For"/>) to below
+    /// its ceiling (<see cref="RollupCoverage.HourlyEndCeiling"/>), cut to whole hours, with raw rows outside them. <c>Measured</c> is false
+    /// when the coverage has no floor or ceiling (a store without TimescaleDB, a failed probe). A measured coverage that serves no whole hour
+    /// has no plan, so the whole window reads raw.
     /// </summary>
     internal static (bool Measured, HourlyPlan? Plan) PlanHourly(RollupCoverage coverage, string legacyHourly, DateTime startUtc, DateTime endUtc)
     {
@@ -312,10 +309,9 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// A kind read as the other readers of its hourly read it (#10531): the stitched hourly for the whole hours it serves and the raw rows
-    /// at the edges, so an hourly younger than the lookback and the hours above its refresh ceiling are read from raw. Where the coverage
-    /// is not measured, the rollup <paramref name="rollup"/> alone where the store holds it, and the raw rows where it does not (a store
-    /// without TimescaleDB builds none of them).
+    /// A kind read as the other readers of its hourly read it (#10531): the stitched hourly for the whole hours it serves and raw rows at
+    /// the edges. Where the coverage is not measured, <paramref name="rollup"/> alone where the store holds it, else raw rows (a store
+    /// without TimescaleDB builds no rollups).
     /// </summary>
     private static PerfCastConsumerRead Hourly(
         string kind, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf, string legacyHourly, string rollup,

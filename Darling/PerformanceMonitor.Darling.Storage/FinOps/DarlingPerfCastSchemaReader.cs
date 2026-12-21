@@ -32,10 +32,9 @@ public sealed record PerfCastSchemaSize(
     string DatabaseName, string SchemaName, double ReservedBytes, double UsedBytes, double? GrowthBytesPerDay, int Samples, DateTime LatestDayUtc);
 
 /// <summary>
-/// The schema read for one server (#10539): every UTC hour the window (as_of minus lookback, as_of] touches, oldest first, each schema's
-/// module CPU per hour, each schema's size and growth, the server's statement CPU per hour (the floor's denominator, the #10528 CPU tied
-/// to databases), and what the procedure stats collection left out. <see cref="CpuSource"/> names the procedure relations read and
-/// <see cref="StatementCpuSource"/> the query stats relations.
+/// The schema read for one server (#10539): every UTC hour the window (as_of minus lookback, as_of] touches, oldest first, each schema's module CPU per hour,
+/// each schema's size and growth, the server's statement CPU per hour (the floor's denominator, the #10528 CPU tied to databases), and what the procedure stats collection left out.
+/// <see cref="CpuSource"/> names the procedure relations read and <see cref="StatementCpuSource"/> the query stats relations.
 /// </summary>
 public sealed record PerfCastSchemaRead(
     IReadOnlyList<DateTime> HoursUtc,
@@ -93,12 +92,11 @@ public sealed record PerfCastSchemaRead(
 }
 
 /// <summary>
-/// The store read behind PerfCast's tenants-as-schemas growth unit (#10539). A schema's CPU is the module CPU procedure stats place in
-/// the module's schema (<c>collect.procedure_stats</c> and its io hourly rollup), read on the hours <see cref="PerfCastConsumerReader.PlanHourly"/>
-/// plans, the rules <see cref="DarlingPerfCastTenantReader"/> follows for statement CPU with the raw and rollup relations swapped.
-/// Procedure CPU is the load alone: the statement CPU the tenant reader reads is only the placement floor's denominator, and the two
-/// are never added. A module whose schema did not resolve is read in dbo, the collector's own default. Sizes come from
-/// <c>collect.index_object_stats</c>, one sample per UTC day per schema. The clock reading is the caller's.
+/// The store read behind PerfCast's tenants-as-schemas growth unit (#10539). A schema's CPU is the module CPU procedure stats place in the module's schema
+/// (<c>collect.procedure_stats</c> and its io hourly rollup), read on the hours <see cref="PerfCastConsumerReader.PlanHourly"/> plans, by the rules
+/// <see cref="DarlingPerfCastTenantReader"/> follows for statement CPU with raw and rollup swapped. Procedure CPU is the load alone: the tenant reader's statement CPU is only the
+/// placement floor's denominator, and the two are never added. A module whose schema did not resolve is read in dbo, the collector's default.
+/// Sizes come from <c>collect.index_object_stats</c>, one sample per UTC day per schema. The clock reading is the caller's.
 /// </summary>
 public static class DarlingPerfCastSchemaReader
 {
@@ -133,12 +131,10 @@ FROM collect.procedure_stats
 WHERE server_id = $1 AND {time}
 GROUP BY 1, 2, 3";
 
-    /// <summary>The rollup arm: the procedure rollup's whole-hour buckets in <paramref name="buckets"/>, each row counted whole. #10998: a
-    /// rollup row counts CPU the way the raw arm counts its rows. A row with a positive delta counts its sum. A row whose largest delta is
-    /// 0 is a measured 0 where <see cref="MeasuredPlaceholder"/> holds (the interval and io hourlies leave baseline rows out, so each of
-    /// their rows is measured), and counts 0. The legacy hourly keeps baseline rows (a delta of 0) and carries no sample interval, so its
-    /// row of largest delta 0 cannot be told from a baseline row and counts no CPU. A row of only negative deltas counts no CPU. A bucket
-    /// with no counted row reads null, not 0 or below, and makes no unit.</summary>
+    /// <summary>The rollup arm: the procedure rollup's whole-hour buckets in <paramref name="buckets"/>, each row counted whole. #10998: a rollup row counts CPU
+    /// as the raw arm counts its rows. A positive delta counts its sum. A row whose largest delta is 0 is a measured 0 where <see cref="MeasuredPlaceholder"/> holds
+    /// (the interval and io hourlies leave baseline rows out) and counts 0. The legacy hourly keeps baseline rows and carries no sample interval, so a row of largest delta 0
+    /// cannot be told from a baseline and counts no CPU. A row of only negative deltas counts no CPU. A bucket with no counted row reads null and makes no unit.</summary>
     private static string RollupArm(string buckets) => $@"
 SELECT coalesce(f.database_name, '') AS database_name, coalesce(f.schema_name, 'dbo') AS schema_name, f.bucket AS hour_utc,
        sum(CASE WHEN f.worker_time_max > 0 THEN f.worker_time_sum WHEN f.worker_time_max = 0 AND {MeasuredPlaceholder} THEN 0 END)::double precision / 1000.0 AS cpu_ms,
@@ -168,8 +164,7 @@ ORDER BY 1, 2, 3";
 
     /// <summary>
     /// $1 server_id, $2/$3 the size window: one row per (database, schema, UTC day), the sums over each index's newest row of the day.
-    /// An index missing from its database's newest run in the window is left out of every day, the rule the size read applies to a
-    /// dropped file.
+    /// An index missing from its database's newest run in the window is left out of every day, as the size read does for a dropped file.
     /// </summary>
     public const string SizeSql = @"
 WITH src AS (
@@ -425,9 +420,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Each schema's size now (its latest day's sums) and its growth (the slope of the daily used size over the
-    /// <see cref="StorageHeadroomProjection.ShortLineDays"/> days before as_of, null under <see cref="MinGrowthSamples"/> days). A schema
-    /// with no day in the <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before as_of is left out and named.
+    /// Each schema's size now (its latest day's sums) and its growth (the slope of the daily used size over the <see cref="StorageHeadroomProjection.ShortLineDays"/> days
+    /// before as_of, null under <see cref="MinGrowthSamples"/> days). A schema with no day in the <see cref="StorageHeadroomProjection.RecentSampleDays"/> days before as_of is left out and named.
     /// </summary>
     internal static (List<PerfCastSchemaSize> Sizes, List<string> LeftOut) SizesOf(IReadOnlyList<SizeRow> rows, DateTime asOfUtc)
     {

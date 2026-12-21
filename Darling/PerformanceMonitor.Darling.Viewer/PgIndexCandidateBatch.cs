@@ -120,9 +120,9 @@ public sealed class PgIndexCandidateSelection
     public const string NothingCheckedText = "Tick at least one candidate first.";
 
     /// <summary>
-    /// How long the Viewer waits for the batch (#12336): the service's worst case is 275 s from the claim (15 s sign-in, the 120 s time budget, then cleanup), and the command lease
-    /// (<c>DarlingCommandExecutor.StaleCommandTimeout</c>, 300 s) reclaims the command after that. The wait outlasts the worst case by 10 s and ends 15 s before the lease, so a wait that gives
-    /// up has not raced the reclaim.
+    /// How long the Viewer waits for the batch (#12336). The service's worst case is 275 s from the claim (15 s sign-in, 120 s
+    /// time budget, cleanup) and the command lease (<c>DarlingCommandExecutor.StaleCommandTimeout</c>, 300 s) reclaims it after
+    /// that. 285 s outlasts the worst case and ends 15 s before the lease, so giving up does not race the reclaim.
     /// </summary>
     public static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(285);
 

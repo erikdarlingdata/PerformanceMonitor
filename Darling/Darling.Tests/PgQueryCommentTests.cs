@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Linq;
 using PerformanceMonitor.Common.QueryTags;
 using Xunit;
@@ -82,5 +83,57 @@ public sealed class PgQueryCommentTests
         var pairs = PgQueryComment.Parse("SELECT 1 /* a='100%' */");
 
         Assert.Equal("100%", pairs[0].Value);
+    }
+
+    /// <summary>#12363: the stored tags read the leading and the trailing comment, the first value of a repeated key wins, and nothing else of the text is kept.</summary>
+    [Fact]
+    public void TagsJson_ReadsBothEnds_FirstValueWins_AndKeepsNoText()
+    {
+        Assert.Equal("""{"a":"1","b":"2","c":"3"}""", PgQueryComment.TagsJson("/* a:1,b:2 */ SELECT 'x' /* b='9',c='3' */ ;"));
+        Assert.Equal("""{"a":"1"}""", PgQueryComment.TagsJson("/* a='1' */ SELECT 1"));
+        Assert.Null(PgQueryComment.TagsJson("SELECT 1 /* just a remark */"));
+        Assert.Null(PgQueryComment.TagsJson(null));
+    }
+
+    /// <summary>
+    /// #12363: a decoded <c>%00</c> is U+0000, which serializes as <c>\u0000</c> and which jsonb refuses (22P05), so it never reaches a stored key or
+    /// value. A value that is only <c>%00</c> is kept as an empty string, and a key that is only a NUL is skipped.
+    /// </summary>
+    [Fact]
+    public void ADecodedNul_IsDroppedFromKeysAndValues_BeforeTheJsonIsBuilt()
+    {
+        Assert.Equal("""{"a":"b"}""", PgQueryComment.TagsJson("/* a='%00b' */ SELECT 1"));
+        Assert.Equal("""{"a":""}""", PgQueryComment.TagsJson("/* a='%00' */ SELECT 1"));
+        Assert.Equal("""{"k":"v"}""", PgQueryComment.TagsJson("/* \0='x',k='v' */ SELECT 1"));
+        Assert.DoesNotContain("u0000", PgQueryComment.TagsJson("/* a='x%00y',b='%00' */ SELECT 1")!, StringComparison.Ordinal);
+    }
+
+    /// <summary>#12363: sqlcommenter's trace keys are unique to each request, so the collector keeps neither, in any case, and the pairs beside them stay.</summary>
+    [Fact]
+    public void TheTraceKeys_AreNotKept_ButTheOtherPairsAre()
+    {
+        var json = PgQueryComment.TagsJson("SELECT 1 /* route='/a',traceparent='00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',TraceState='x=y',app='web' */");
+
+        Assert.Equal("""{"route":"/a","app":"web"}""", json);
+        Assert.Null(PgQueryComment.TagsJson("SELECT 1 /* traceparent='00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' */"));
+        Assert.Equal(QueryTagRuleError.TraceKeyNotKept, QueryTagRuleValidator.Validate(new QueryTagRule(0, QueryTagRuleField.Comment, "TraceParent=00-*", 10, true, 1)));
+        Assert.Equal(QueryTagRuleError.TraceKeyNotKept, QueryTagRuleValidator.Validate(new QueryTagRule(0, QueryTagRuleField.Comment, "tracestate", 10, true, 1)));
+        Assert.Equal(QueryTagRuleError.None, QueryTagRuleValidator.Validate(new QueryTagRule(0, QueryTagRuleField.Comment, "route=/a", 10, true, 1)));
+        Assert.Equal(QueryTagRuleError.None, QueryTagRuleValidator.Validate(new QueryTagRule(0, QueryTagRuleField.Application, "traceparent", 10, true, 1)));
+    }
+
+    /// <summary>#12363: a rule pattern is key=value (whole value, ignoring case, * wildcard) or key alone.</summary>
+    [Theory]
+    [InlineData("route=/cart", true)]
+    [InlineData("ROUTE=/CART", true)]
+    [InlineData("route=/ca*", true)]
+    [InlineData("route=/ord*", false)]
+    [InlineData("route", true)]
+    [InlineData("team", false)]
+    public void Matches_TakesKeyValueOrKeyAlone(string pattern, bool expected)
+    {
+        var tags = PgQueryComment.FromJson("""{"route":"/cart"}""");
+
+        Assert.Equal(expected, PgQueryComment.Matches(pattern, tags, out _));
     }
 }

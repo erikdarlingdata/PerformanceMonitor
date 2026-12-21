@@ -15,20 +15,14 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The DuckDB execution of <see cref="BaselineDiscontinuities"/> (#3653 A5): the two shared SQL texts run
-/// unchanged against Lite's store, and the rows go to <see cref="BaselineDiscontinuities.Compose"/>, which
-/// holds the whole read-side rule. Read by Lite's trend MCP tools (the payload's trailing
-/// <c>discontinuities[]</c>) and by the server tab's four Performance Trends charts (a dashed marker per
-/// event), so the two surfaces mark the same instants. Darling's twin is the Storage-side
-/// <c>BaselineDiscontinuityReader</c>, which its MCP trend tools and desktop viewer share.
+/// The DuckDB execution of <see cref="BaselineDiscontinuities"/> (#3653 A5): the two shared SQL texts run against Lite's store and the rows go
+/// to <see cref="BaselineDiscontinuities.Compose"/>, which holds the read-side rule. Read by Lite's trend MCP tools and the server tab's
+/// Performance Trends charts, so both mark the same instants. Darling's twin is <c>BaselineDiscontinuityReader</c>.
 /// </summary>
 public partial class LocalDataService
 {
-    /// <summary>
-    /// The baseline discontinuities inside the window every other trend read here takes
-    /// (<c>GetTimeRange</c>: hours back from now, a custom range of naive-UTC bounds, or an MCP <c>as_of</c> anchor),
-    /// oldest first; empty when none. The pair read runs only when a marker row came back.
-    /// </summary>
+    /// <summary>The baseline discontinuities inside the window every other trend read here takes (<c>GetTimeRange</c>), oldest first, empty
+    /// when none. The pair read runs only when a marker row came back.</summary>
     public async Task<IReadOnlyList<BaselineDiscontinuity>> GetBaselineDiscontinuitiesAsync(
         int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {

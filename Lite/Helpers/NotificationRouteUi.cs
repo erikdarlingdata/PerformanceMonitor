@@ -30,9 +30,7 @@ internal sealed record RouteScopeOption(RouteScopeKind Kind, int? Id, string Lab
 }
 
 /// <summary>
-/// The window-free logic behind the Notification Routes window and its edit dialog (#5750), kept here so tests can drive it
-/// without a window: the scope picker's options, the scope and status text, the per-channel set markers, which metric
-/// choices a scope allows, and the keep-or-clear rule for a saved destination.
+/// The window-free logic behind the Notification Routes window and its edit dialog (#5750), so tests can drive it without a window.
 /// </summary>
 internal static class NotificationRouteUi
 {
@@ -256,23 +254,22 @@ internal static class NotificationRouteUi
         string.IsNullOrWhiteSpace(stored) && !unreadable ? "" : KeepMask;
 
     /// <summary>True when a channel's saved destination could not be read (<paramref name="unreadable"/>, empty
-    /// <paramref name="stored"/>) and its box still holds the mask: the user left it alone. The route then names the channel in
-    /// <see cref="NotificationRoute.OffChannels"/> and the store keeps the has-value flag, so the channel stays off for the
-    /// route (#5366) rather than falling through to the fleet-wide route or the app-wide URL. Clearing the box is the explicit
-    /// remove; typing replaces it (#5750).</summary>
+    /// <paramref name="stored"/>) and its box still holds the mask. The route then names the channel in
+    /// <see cref="NotificationRoute.OffChannels"/> and the store keeps the has-value flag, so the channel stays off for the route (#5366)
+    /// and does not fall through to the fleet-wide route or the app-wide URL. Clearing the box removes it, typing replaces it (#5750).</summary>
     internal static bool KeepsUnreadable(string? boxText, string? stored, bool unreadable) =>
         unreadable && string.IsNullOrWhiteSpace(stored) && (boxText ?? "").Trim() == KeepMask;
 
     /// <summary>
-    /// What to save for one destination box. <c>UpdateAsync</c> replaces a route's destinations whole, and an empty value
-    /// removes that channel's credential, so "keep" means passing the saved value back in:
+    /// What to save for one destination box. <c>UpdateAsync</c> replaces a route's destinations whole and an empty value removes that channel's credential,
+    /// so "keep" means passing the saved value back in:
     /// <list type="bullet">
     /// <item>the box still holds the mask: keep <paramref name="stored"/>;</item>
     /// <item>the box is empty: remove the destination;</item>
     /// <item>anything else: that is the new value (a mask the user typed over keeps only what follows it).</item>
     /// </list>
-    /// A channel whose saved destination was unreadable has an empty <paramref name="stored"/>, so this returns empty for it;
-    /// <see cref="KeepsUnreadable"/> is what tells the store to keep that channel's flag instead of removing it.
+    /// An unreadable saved destination has an empty <paramref name="stored"/>, so this returns empty for it.
+    /// <see cref="KeepsUnreadable"/> tells the store to keep that channel's flag instead of removing it.
     /// </summary>
     internal static string ResolveSecret(string? boxText, string? stored)
     {

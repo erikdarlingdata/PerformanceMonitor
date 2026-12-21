@@ -18,13 +18,10 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Blocked Process Reports block-chain viewer (W1e) — copied from Lite's <c>ServerTab.BlockChain.cs</c>
-/// with the store rewired to Postgres. Fetch + reconstruct + tree-build run off the UI thread; only the
-/// render touches the UI. The window is derived straight from the clicked row's event_time with NO clock
-/// conversion (the reconstruction query filters on the same naive-UTC column). Reuses the shared .Ui
-/// <see cref="BlockingChainControl"/> + <see cref="GraphViewerWindow"/> and the shared
-/// <see cref="BlockingChainReconstructor"/>, bridged to the Common model by the viewer's copied
-/// <see cref="BlockingChainViewerProjection"/>.
+/// The Blocked Process Reports block-chain viewer, copied from Lite's <c>ServerTab.BlockChain.cs</c> with the store on Postgres.
+/// Fetch, reconstruct and tree-build run off the UI thread. The window comes from the clicked row's event_time with no clock
+/// conversion (the reconstruction filters the same naive-UTC column). Reuses <see cref="BlockingChainControl"/>,
+/// <see cref="GraphViewerWindow"/> and <see cref="BlockingChainReconstructor"/>, bridged by <see cref="BlockingChainViewerProjection"/>.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -50,9 +47,8 @@ public partial class ViewerServerTab
     private const int ChainWindowMinutes = 5;
 
     /// <summary>
-    /// Opens the block-chain viewer scoped to ONE chain — the chain the clicked session belongs to, rooted
-    /// at its lead blocker, with the clicked session highlighted. Fetch + reconstruct + tree-build run off
-    /// the UI thread; only the render touches the UI.
+    /// Opens the block-chain viewer for the one chain the clicked session belongs to, rooted at its lead blocker with the
+    /// clicked session highlighted. Fetch, reconstruct and tree-build run off the UI thread.
     /// </summary>
     private async Task OpenBlockChainForRowAsync(ViewerBlockedProcessRow row)
     {

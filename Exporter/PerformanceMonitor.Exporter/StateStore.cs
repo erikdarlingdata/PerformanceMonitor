@@ -7,9 +7,8 @@ public sealed record PlanFetchCandidate(
     string? ServerName, string QueryPlanHash, string Origin, long Executions, long CpuUs, DateTime FirstSeen, DateTime LastSeen);
 
 /// <summary>
-/// The plan-fetch gate's verdict for one key: totals accumulated over every window counted so far (including this
-/// one), the merged first_seen / last_seen, whether the key now qualifies for a plan XML fetch, and whether it
-/// already had a pending row (an earlier window counted for it).
+/// The plan-fetch gate's verdict for one key: totals over every window counted so far (this one included), the merged
+/// first_seen / last_seen, whether the key qualifies for a plan XML fetch, and whether it already had a pending row.
 /// </summary>
 public sealed record PlanFetchDecision(
     string? ServerName, string QueryPlanHash, string Origin, long Executions, long CpuUs, DateTime FirstSeen, DateTime LastSeen,
@@ -29,15 +28,11 @@ public static class PlanFetchThreshold
 }
 
 /// <summary>
-/// Tracks which dimension keys (plan_shape / query_text) have already been exported for a source_store, in a small
-/// on-disk DuckDB file at `&lt;StateDir&gt;/exported_keys.duckdb`. The exporter is one small process run repeatedly
-/// against a store that keeps generating a huge number of distinct plan/text keys per day, of which only a fraction
-/// are new; without this, every run would re-fetch and re-write full plan XML / query text for keys already exported
-/// in a previous run.: every `FilterUnknown*` call used to read every row for the store into a.NET HashSet, which does
-/// not scale once the exporter runs hourly instead of daily (48 reads a day per box, and `procedure_digests` alone
-/// gains about 110K rows a day on a large store). Each filter now loads only the candidate keys into a DuckDB temp
-/// table (via the appender) and anti-joins it against the known-keys table inside DuckDB, so only the unknown rows
-/// ever cross into managed memory. Method signatures and outputs are unchanged.
+/// Tracks which dimension keys (plan_shape / query_text) are already exported for a source_store, in a small on-disk DuckDB
+/// file at `&lt;StateDir&gt;/exported_keys.duckdb`. A store keeps generating many distinct plan/text keys per day, few of them
+/// new, so without this every run would re-fetch and re-write plan XML / query text for known keys. Each filter loads only
+/// the candidate keys into a DuckDB temp table (via the appender) and anti-joins it against the known-keys table, so only
+/// unknown rows cross into managed memory.
 /// </summary>
 public sealed class StateStore : IDisposable
 {
@@ -101,8 +96,7 @@ public sealed class StateStore : IDisposable
 
     /// <summary>
     /// True only for DuckDB errors that say the file's contents are damaged. A lock conflict ("Could not set lock on file ...
-    /// Conflicting lock is held in ...") is an IO Error too, so the match is on the corruption wording, not on the error
-    /// class. An error this does not know is not corruption.
+    /// Conflicting lock is held in ...") is an IO Error too, so the match is on the corruption wording, not the error class.
     /// </summary>
     internal static bool IsCorruption(Exception exception) => exception is DuckDBException && IsCorruptionMessage(exception.Message);
 
@@ -181,10 +175,9 @@ public sealed class StateStore : IDisposable
     private string NextTempTableName(string prefix) => $"{prefix}_{Interlocked.Increment(ref _tempTableSeq)}";
 
     /// <summary>
-    /// Returns the subset of (server_name, query_plan_hash) pairs in <paramref name="keys"/> that are NOT already
-    /// recorded as exported for <paramref name="sourceStore"/>. The candidate keys are loaded into a DuckDB temp table
-    /// and anti-joined against `plan_keys` inside DuckDB, so only unknown keys are ever materialized in managed
-    /// memory.
+    /// Returns the (server_name, query_plan_hash) pairs in <paramref name="keys"/> NOT already recorded as exported for
+    /// <paramref name="sourceStore"/>. The candidates go into a DuckDB temp table and anti-join against `plan_keys`, so only
+    /// unknown keys reach managed memory.
     /// </summary>
     public HashSet<(string? ServerName, string QueryPlanHash)> FilterUnknownPlanKeys(
         string sourceStore, IEnumerable<(string? ServerName, string QueryPlanHash)> keys)
@@ -233,10 +226,9 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// Returns the subset of (server_name, database_name, query_hash) triples in <paramref name="keys"/> that are NOT
-    /// already recorded as exported for <paramref name="sourceStore"/>. `database_name` compares NULL-safely: a NULL
-    /// database is a valid key of its own, not a wildcard. anti-join in DuckDB, see <see
-    /// cref="FilterUnknownPlanKeys"/>.
+    /// Returns the (server_name, database_name, query_hash) triples in <paramref name="keys"/> NOT already recorded as exported
+    /// for <paramref name="sourceStore"/>. `database_name` compares NULL-safely: a NULL database is a key of its own, not a
+    /// wildcard. Anti-join in DuckDB, see <see cref="FilterUnknownPlanKeys"/>.
     /// </summary>
     public HashSet<(string? ServerName, string? DatabaseName, string? QueryHash)> FilterUnknownTextKeys(
         string sourceStore, IEnumerable<(string? ServerName, string? DatabaseName, string? QueryHash)> keys)
@@ -289,10 +281,9 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// Returns the subset of plan digests in <paramref name="digestHex"/> that are NOT already recorded as parsed for
-    /// <paramref name="sourceStore"/> at <paramref name="featureVersion"/>. A digest recorded under a different
-    /// feature_version is treated as unknown, so bumping the version reparses everything. anti-join in DuckDB, see
-    /// <see cref="FilterUnknownPlanKeys"/>.
+    /// Returns the plan digests in <paramref name="digestHex"/> NOT already recorded as parsed for
+    /// <paramref name="sourceStore"/> at <paramref name="featureVersion"/>. A digest recorded under another feature_version is
+    /// unknown, so bumping the version reparses everything. Anti-join in DuckDB, see <see cref="FilterUnknownPlanKeys"/>.
     /// </summary>
     public HashSet<string> FilterUnknownFeatureDigests(string sourceStore, IEnumerable<string> digestHex, int featureVersion)
     {
@@ -338,11 +329,9 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// Returns the subset of plan digests (hex) in <paramref name="digestHex"/> that are NOT already recorded in
-    /// `procedure_digests` for <paramref name="sourceStore"/>. A known digest's shape is looked up too, so the caller
-    /// can skip fetching its content for the shape-hash computation. anti-join in DuckDB for the unknown set, and a
-    /// separate scoped lookup for the known shapes -- both scans are bounded by the candidate digest set, not by the
-    /// whole table.
+    /// Returns the plan digests (hex) in <paramref name="digestHex"/> NOT already recorded in `procedure_digests` for
+    /// <paramref name="sourceStore"/>. A known digest's shape is looked up too, so the caller can skip fetching its content for
+    /// the shape-hash computation. Both scans (the anti-join and the scoped shape lookup) are bounded by the candidate set.
     /// </summary>
     public (HashSet<string> Unknown, Dictionary<string, string> KnownShapeByDigest) FilterUnknownProcedureDigests(
         string sourceStore, IEnumerable<string> digestHex)
@@ -403,9 +392,8 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// Returns the subset of (server_name, database_name, schema_name, object_name, shape_hash) keys in <paramref
-    /// name="keys"/> that are NOT already recorded as exported for <paramref name="sourceStore"/>. anti-join in
-    /// DuckDB, see <see cref="FilterUnknownPlanKeys"/>.
+    /// Returns the (server_name, database_name, schema_name, object_name, shape_hash) keys in <paramref name="keys"/> NOT already
+    /// recorded as exported for <paramref name="sourceStore"/>. Anti-join in DuckDB, see <see cref="FilterUnknownPlanKeys"/>.
     /// </summary>
     public HashSet<(string? ServerName, string? DatabaseName, string? SchemaName, string? ObjectName, string ShapeHash)> FilterUnknownProcedurePlanKeys(
         string sourceStore,
@@ -466,10 +454,9 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// Returns when each of <paramref name="identities"/> that is recorded in `procedure_plan_identity` for
-    /// <paramref name="sourceStore"/> last had its plan XML fetched. An identity that is not recorded is absent from
-    /// the result. The name columns match NULL-safe (a NULL name is a value, not a wildcard). Anti-join style, in
-    /// DuckDB: the candidates go into a temp table and only the matching state rows come back.
+    /// Returns when each of <paramref name="identities"/> recorded in `procedure_plan_identity` for
+    /// <paramref name="sourceStore"/> last had its plan XML fetched. An unrecorded identity is absent from the result. The name
+    /// columns match NULL-safe (a NULL name is a value, not a wildcard). The candidates go into a DuckDB temp table.
     /// </summary>
     public Dictionary<ProcedurePlanIdentity, DateTime> LookupProcedurePlanIdentities(
         string sourceStore, IEnumerable<ProcedurePlanIdentity> identities)
@@ -537,10 +524,10 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// For each of <paramref name="identities"/> that is in `procedure_plan_identity`, the shape_hash that
-    /// `procedure_digests` holds for the identity's `last_digest`, or null when that digest has no shape (pruned at
-    /// 14 days, or its content was missing). An identity not in state is absent from the result. Reads the local
-    /// state file only; one batched lookup, like <see cref="LookupProcedurePlanIdentities"/>.
+    /// For each of <paramref name="identities"/> in `procedure_plan_identity`, the shape_hash that `procedure_digests` holds for
+    /// the identity's `last_digest`, or null when that digest has no shape (pruned at 14 days, or its content was missing). An
+    /// identity not in state is absent. Reads the local state file in one batched lookup, like
+    /// <see cref="LookupProcedurePlanIdentities"/>.
     /// </summary>
     public Dictionary<ProcedurePlanIdentity, string?> LookupProcedurePlanPreviousShapes(
         string sourceStore, IEnumerable<ProcedurePlanIdentity> identities)
@@ -612,9 +599,8 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// Deletes `procedure_plan_identity` rows whose `last_fetch_utc` is more than <paramref name="retentionDays"/> days
-    /// before <paramref name="nowUtc"/>, and returns the number deleted. Called once per run. A pruned identity is at
-    /// worst fetched again as new. The clock is a parameter so tests do not depend on the real one.
+    /// Deletes `procedure_plan_identity` rows whose `last_fetch_utc` is more than <paramref name="retentionDays"/> days before
+    /// <paramref name="nowUtc"/>, and returns the number deleted. A pruned identity is at worst fetched again as new.
     /// </summary>
     public long PruneOldProcedurePlanIdentities(DateTime nowUtc, int retentionDays = 14)
     {
@@ -639,14 +625,11 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// Deletes `procedure_digests` rows whose `recorded_at` is more than 14 days old. That
-    /// matches the store's plan retention window: a pruned digest is at worst shaped again on its next sighting, which
-    /// only costs one re-fetch. Idempotent -- a run with nothing older than the cutoff deletes 0 rows. Returns the
-    /// number of rows deleted, which callers log. `plan_keys`, `text_keys`, `feature_digests` and
-    /// `procedure_plan_keys` do NOT get a TTL: a downstream loader treats plan_shape and query_text as insert-if-absent
-    /// keyed by (server, hash) with no re-export path, so "known key never re-fetched" must hold forever for those
-    /// tables. Only `procedure_digests` is a pure digest-to-shape cache with no export semantics of its own, so
-    /// pruning it is safe.
+    /// Deletes `procedure_digests` rows whose `recorded_at` is more than 14 days old, matching the store's plan retention. A
+    /// pruned digest is at worst shaped again on its next sighting. Returns the number of rows deleted. `plan_keys`, `text_keys`,
+    /// `feature_digests` and `procedure_plan_keys` get no TTL: a downstream loader treats plan_shape and query_text as
+    /// insert-if-absent keyed by (server, hash) with no re-export path, so a known key must never be re-fetched. Only
+    /// `procedure_digests` is a pure digest-to-shape cache, so pruning it is safe.
     /// </summary>
     public long PruneOldProcedureDigests(DateTime nowUtc, int retentionDays = 14)
     {
@@ -658,10 +641,9 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// Deletes `plan_fetch_pending` rows not updated for <paramref name="retentionDays"/> days, in DuckDB, and
-    /// returns the number deleted. Called once per run, before <see cref="EvaluatePlanFetchGate"/>, so the state
-    /// stays bounded: a plan that has not shown up for two weeks is no longer running, and if it comes back its
-    /// totals start again from zero. The clock is a parameter so tests do not depend on the real one.
+    /// Deletes `plan_fetch_pending` rows not updated for <paramref name="retentionDays"/> days, and returns the number deleted.
+    /// Called before <see cref="EvaluatePlanFetchGate"/>. A plan absent for two weeks has stopped running, and if it comes back
+    /// its totals start from zero.
     /// </summary>
     public long PrunePlanFetchPending(DateTime nowUtc, int retentionDays = PlanFetchThreshold.PendingRetentionDays)
     {
@@ -672,13 +654,11 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// The plan-fetch gate. Adds each candidate's totals for this window to its `plan_fetch_pending` row (no row yet
-    /// counts as zero) and reports whether the new totals qualify: executions &gt;= <paramref name="minExecutions"/>
-    /// OR cpu_us &gt;= <paramref name="minCpuUs"/>. The join is NULL-safe on server_name like every other key here,
-    /// and runs in DuckDB over a temp table of the candidates. Read-only. Like every other key in this file, the new
-    /// totals are written by <see cref="RecordExportedKeys"/> only after the whole run succeeded, so a failed run that
-    /// is retried cannot count its window twice. first_seen is the earlier of the pending row's and this window's,
-    /// last_seen the later.
+    /// The plan-fetch gate. Adds each candidate's totals for this window to its `plan_fetch_pending` row (no row counts as
+    /// zero) and reports whether the new totals qualify: executions &gt;= <paramref name="minExecutions"/> OR cpu_us &gt;=
+    /// <paramref name="minCpuUs"/>. The join is NULL-safe on server_name. Read-only: <see cref="RecordExportedKeys"/> writes the
+    /// new totals only after the whole run succeeded, so a retried failed run cannot count its window twice. first_seen is the
+    /// earlier of the pending row's and this window's, last_seen the later.
     /// </summary>
     public List<PlanFetchDecision> EvaluatePlanFetchGate(
         string sourceStore, IEnumerable<PlanFetchCandidate> candidates, long minExecutions, long minCpuUs)
@@ -771,10 +751,9 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// Records newly exported plan keys and text keys in one transaction, so a crash between
-    /// the two inserts cannot leave the state half-updated. Callers must only call this after
-    /// the whole run has succeeded (and, when --upload is given, after the upload succeeded):
-    /// a failed run must record nothing, because its output was never delivered.
+    /// Records newly exported plan keys and text keys in one transaction, so a crash between the two inserts cannot leave the
+    /// state half-updated. Call it only after the whole run succeeded (and the upload, when --upload is given): a failed run
+    /// must record nothing, because its output was never delivered.
     /// </summary>
     public void RecordExportedKeys(
         string sourceStore,
@@ -941,9 +920,9 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// Replaces the `procedure_plan_identity` row of each identity in <paramref name="fetches"/> (delete, then insert).
-    /// When one identity appears twice, the entry with the smallest digest wins, so the result does not depend on
-    /// the order of the input. Must run inside the caller's transaction.
+    /// Replaces the `procedure_plan_identity` row of each identity in <paramref name="fetches"/> (delete, then insert). When an
+    /// identity appears twice, the entry with the smallest digest wins, so the result does not depend on input order. Must run
+    /// inside the caller's transaction.
     /// </summary>
     private void UpsertProcedurePlanIdentities(string sourceStore, List<ProcedurePlanIdentityFetch> fetches)
     {
@@ -1068,10 +1047,9 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// Returns the subset of (server_name, queryid) pairs in <paramref name="keys"/> that are NOT already recorded as
-    /// fetched for <paramref name="sourceStore"/>: the Postgres store's `pg_statement_text` dimension keys, computed
-    /// in DuckDB from the hour's already-streamed `pg_statement_stats` rows, never re-fetched once known. anti-join in
-    /// DuckDB, see <see cref="FilterUnknownPlanKeys"/>.
+    /// Returns the (server_name, queryid) pairs in <paramref name="keys"/> NOT already recorded as fetched for
+    /// <paramref name="sourceStore"/>: the Postgres store's `pg_statement_text` dimension keys, never re-fetched once known.
+    /// Anti-join in DuckDB, see <see cref="FilterUnknownPlanKeys"/>.
     /// </summary>
     public HashSet<(string? ServerName, long QueryId)> FilterUnknownPgTextKeys(
         string sourceStore, IEnumerable<(string? ServerName, long QueryId)> keys)
@@ -1120,9 +1098,8 @@ public sealed class StateStore : IDisposable
     }
 
     /// <summary>
-    /// Records newly fetched `pg_statement_text` keys for <paramref name="sourceStore"/>, in its own small transaction
-    /// -- separate from <see cref="RecordExportedKeys"/> because this state is written by
-    /// <c>PgStatementTextExporter</c>, not the core dimension path.
+    /// Records newly fetched `pg_statement_text` keys for <paramref name="sourceStore"/> in its own small transaction, separate
+    /// from <see cref="RecordExportedKeys"/> because <c>PgStatementTextExporter</c> writes this state, not the core dimension path.
     /// </summary>
     public void RecordPgTextKeys(string sourceStore, IEnumerable<(string? ServerName, long QueryId)> newKeys)
     {

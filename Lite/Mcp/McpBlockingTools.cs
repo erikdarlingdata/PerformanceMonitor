@@ -125,10 +125,8 @@ public sealed class McpBlockingTools
     }
 
     /// <summary>
-    /// #4198: deadlock_graph_xml is the wide field on this tool — see Darling's
-    /// <c>DarlingMcpBlockingTools.DeadlockGraphPreviewLength</c> twin for the measured bytes. Previewed to
-    /// this length per graph at default (<c>full_graph: true</c> opts back in), the same shape
-    /// <c>get_store_query_stats</c> uses for <c>full_text</c>.
+    /// #4198: deadlock_graph_xml is the wide field on this tool, see Darling's <c>DarlingMcpBlockingTools.DeadlockGraphPreviewLength</c>.
+    /// Previewed to this length per graph at default (<c>full_graph: true</c> opts back in).
     /// </summary>
     private const int DeadlockGraphPreviewLength = 2000;
 
@@ -776,9 +774,8 @@ public sealed class McpBlockingTools
     }
 
     /// <summary>
-    /// #5244: the empty answers of get_blocking_trend carry <c>source: null</c> -- the same key a non-empty answer names its collector in,
-    /// and the value get_blocking_stats gives when its blocking series has no rows -- so a caller reads one shape for "which collector
-    /// answered" whether or not any collector did. Appended to the status envelope; the deadlock trend shares EmptyTrend and does not call this.
+    /// #5244: the empty answers of get_blocking_trend carry <c>source: null</c>, the key a non-empty answer names its collector in.
+    /// The deadlock trend shares EmptyTrend and does not call this.
     /// </summary>
     private static string WithNullSource(string statusAnswer)
     {
@@ -788,20 +785,10 @@ public sealed class McpBlockingTools
     }
 
     /// <summary>
-    /// The empty answer both trends give, and the whole point of #2485: <c>trend: []</c> is the same bytes
-    /// on a server that had no blocking and on one that collected nothing, and an agent holding only the
-    /// JSON cannot tell a clean bill of health from a hole in coverage.
-    ///
-    /// <para>Two statuses, picked by the denominator rather than by the edge rows. <c>empty</c> means
-    /// captures ran in this window and none of them saw the event — a real all-clear, bounded by the
-    /// sampling interval. <c>unavailable</c> means no capture ran, so the window says nothing either way;
-    /// the existence probe then separates a server that has never collected this at all from one with a
-    /// GAP, because "check that collection is running" and "widen the window" are different next
-    /// moves.</para>
-    ///
-    /// <para>The hints carry the per-collector run counts: three events mean something different in a
-    /// window of 60 captures than in a window of 4, and the caller cannot supply that number itself.
-    /// Darling's <c>DarlingMcpBlockingTools.EmptyTrend</c> returns the SAME sentences word for word.</para>
+    /// The empty answer both trends give (#2485): <c>trend: []</c> alone cannot tell a clean bill of health from a hole in coverage.
+    /// <c>empty</c> means captures ran and none saw the event. <c>unavailable</c> means no capture ran, and the existence probe
+    /// then separates a never-collected server from a gap. The hints carry per-collector run counts.
+    /// Darling's <c>DarlingMcpBlockingTools.EmptyTrend</c> returns the same sentences.
     /// </summary>
     private static async Task<string> EmptyTrend(
         /* SINGULAR ("blocking", "deadlock"): it is the subject of "No {subject} was recorded". */
@@ -851,9 +838,7 @@ public sealed class McpBlockingTools
 
     /// <summary>
     /// What a database selection adds to an empty answer's sentence (#5244): nothing for every database, " for the database X"
-    /// for one, built by <see cref="McpDatabaseSelection.ForChosen"/> so it says what Darling's
-    /// <c>DarlingMcpBlockingTools.ForChosenDatabases</c> says for one name and for two or more. An empty answer under a selection is
-    /// about the CHOSEN databases only and says nothing about the rest.
+    /// for one, via <see cref="McpDatabaseSelection.ForChosen"/>, matching Darling's <c>DarlingMcpBlockingTools.ForChosenDatabases</c>.
     /// </summary>
     internal static string ForChosenDatabase(string? database) =>
         McpDatabaseSelection.ForChosen(database == null ? null : new[] { database });

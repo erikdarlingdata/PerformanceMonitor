@@ -9,16 +9,15 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V369 (#12054): the JIT counters and the spread of execution time on <c>collect.pg_statement_stats</c>. Three nullable columns, no default and no
-/// backfill, a catalog change only (V249's shape): <c>jit_functions</c> and <c>jit_time_ms</c> are pg_stat_statements 1.10 (PostgreSQL 15) and later,
-/// and <c>stddev_exec_time_ms</c> is the extension's own standard deviation (<c>stddev_time</c> before 1.8). <c>jit_time_ms</c> is one figure,
-/// generation plus inlining plus optimization plus emission and never the deform time, which PostgreSQL 17 already counts inside generation. The
-/// store is written every minute, so the rung stores one column for the JIT time instead of one per phase (about 10 percent growth per row).
-/// NULL is the honest value for a row stored before this rung and for a target whose extension has no such column, and zero is never written
-/// for a column the source does not report. The JIT figures are cumulative like <c>wal_bytes</c> and the reader differences them over the
-/// window. A standard deviation cannot be summed or differenced, so the reader rebuilds the window's spread from a sum of squares,
-/// <c>calls x (stddev^2 + mean^2)</c>, which adds and subtracts like a sum, from the stddev and the <c>mean_exec_time_ms</c> and <c>calls</c> already
-/// stored beside it. An older build writes its own column list, so the columns stay NULL for the rows it writes.
+/// V369 (#12054): the JIT counters and the spread of execution time on <c>collect.pg_statement_stats</c>. Three nullable columns, no
+/// default and no backfill, a catalog change only (V249's shape). <c>jit_functions</c> and <c>jit_time_ms</c> need pg_stat_statements
+/// 1.10 (PostgreSQL 15) and later. <c>stddev_exec_time_ms</c> is the extension's standard deviation (<c>stddev_time</c> before 1.8).
+/// <c>jit_time_ms</c> is generation plus inlining plus optimization plus emission, never the deform time (PostgreSQL 17 already counts
+/// it inside generation), as one column instead of one per phase to limit growth of a table written every minute. NULL means the row
+/// predates the rung or the extension lacks the column. Zero is never written for a column the source does not report.
+/// The JIT figures are cumulative like <c>wal_bytes</c> and the reader differences them over the window. A standard deviation cannot
+/// be summed or differenced, so the reader rebuilds the window's spread from a sum of squares, <c>calls x (stddev^2 + mean^2)</c>,
+/// using the stored <c>mean_exec_time_ms</c> and <c>calls</c>. An older build's column list leaves the columns NULL.
 /// </summary>
 public static class StatementStatsJit
 {

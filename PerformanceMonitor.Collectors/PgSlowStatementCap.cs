@@ -13,12 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The per-cycle bound on slow-statement rows (#12049). On a target whose <c>log_min_duration_statement</c> is 0 every
-/// statement is a log line and so a stored row, and one 5-minute read can hold more of them than any reader can page. A
-/// read that finds more than <see cref="MaxRowsPerCycle"/> keeps the slowest <see cref="MaxRowsPerCycle"/> (the ones an
-/// operator turned the threshold on to see), drops the rest, and records how many on its collection-log row under
-/// <see cref="PgLogEventsCollector.SlowStatementsDroppedMeasurement"/>, which <c>get_pg_log_events</c> reads back so a quiet-looking window says it was cut.
-/// Other families are never touched: their volume is bounded by their own settings.
+/// The per-cycle bound on slow-statement rows (#12049). With <c>log_min_duration_statement</c> at 0 every statement is a
+/// row. A read with more than <see cref="MaxRowsPerCycle"/> keeps the slowest, drops the rest, and records the count under
+/// <see cref="PgLogEventsCollector.SlowStatementsDroppedMeasurement"/>, which <c>get_pg_log_events</c> reads back so a cut
+/// window says so. Other families are untouched: their own settings bound them.
 /// </summary>
 public static class PgSlowStatementCap
 {
@@ -26,9 +24,9 @@ public static class PgSlowStatementCap
     public const int MaxRowsPerCycle = 500;
 
     /// <summary>
-    /// The identity hash of the last slow-statement row in <paramref name="events"/> (log order), or null when there is none. A self-hosted
-    /// read stages it so the next read, which covers the last <see cref="PgServerLogTail.ResumeOverlapBytes"/> of this one again, can tell
-    /// which slow rows this read already stored or dropped (#12049).
+    /// The identity hash of the last slow-statement row in <paramref name="events"/> (log order), or null when there is none.
+    /// A self-hosted read stages it so the next read, which re-covers <see cref="PgServerLogTail.ResumeOverlapBytes"/>, can
+    /// tell which slow rows this read already stored or dropped (#12049).
     /// </summary>
     public static string? LastSlowHash(IReadOnlyList<PgLogEvent> events)
     {
@@ -46,11 +44,10 @@ public static class PgSlowStatementCap
     }
 
     /// <summary>
-    /// Removes the slow-statement rows the previous read already covered (#12049): every slow row up to and including the first one whose
-    /// <c>RawLineHash</c> is <paramref name="coveredThroughHash"/>, the last slow row the previous read saw. The resume overlap hands those
-    /// rows back, each already stored or already counted as dropped, so ranking them again would count the same rows as dropped every
-    /// cycle and let them take cap slots from new rows. A hash that is not in the read (rotation, a gap, nothing staged yet) removes
-    /// nothing. Other families are untouched: the store dedupes them on their identity hash. Returns how many rows were removed.
+    /// Removes the slow-statement rows the previous read covered (#12049): every slow row up to and including the first whose
+    /// <c>RawLineHash</c> is <paramref name="coveredThroughHash"/>. The resume overlap hands them back, and ranking them again
+    /// would recount them as dropped each cycle and let them take cap slots from new rows. A hash not in the read removes
+    /// nothing. Other families are untouched, the store dedupes them. Returns the number removed.
     /// </summary>
     public static int DropCovered(List<PgLogEvent> events, string? coveredThroughHash)
     {
@@ -87,9 +84,8 @@ public static class PgSlowStatementCap
     }
 
     /// <summary>
-    /// Cuts the slow-statement rows in <paramref name="events"/> to <see cref="MaxRowsPerCycle"/>, keeping the slowest (a row with no
-    /// duration ranks last, ties keep the earlier line) and leaving every row in its log order. Returns how many were dropped, 0 when
-    /// the cycle was under the cap and nothing changed.
+    /// Cuts the slow-statement rows in <paramref name="events"/> to <see cref="MaxRowsPerCycle"/>, keeping the slowest (no
+    /// duration ranks last, ties keep the earlier line) in log order. Returns how many were dropped.
     /// </summary>
     public static int Apply(List<PgLogEvent> events, int maxRows = MaxRowsPerCycle)
     {

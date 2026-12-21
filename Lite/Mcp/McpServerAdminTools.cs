@@ -20,11 +20,10 @@ using PerformanceMonitorLite.Windows;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// #9640: the server registry writes Lite's Manage Servers window already has, as twins of Darling's
-/// <c>edit_server</c> and <c>set_server_excluded_databases</c>. Each saves through the code the window's Save uses
-/// (<see cref="ServerEditSave"/> for an edit, <see cref="ExcludedDatabasesDialog.PersistSelection"/> for the excluded
-/// databases), on the running app's own <see cref="ServerManager"/>, so the app picks the change up as it does after a Save.
-/// <c>edit_server</c> is in <see cref="McpWritePolicy.ServerAdminTools"/> (served only with mcp_allow_server_admin as well);
+/// #9640: the server registry writes Lite's Manage Servers window has, as twins of Darling's <c>edit_server</c> and
+/// <c>set_server_excluded_databases</c>. Each saves through the window's Save code (<see cref="ServerEditSave"/>,
+/// <see cref="ExcludedDatabasesDialog.PersistSelection"/>) on the running app's <see cref="ServerManager"/>.
+/// <c>edit_server</c> is in <see cref="McpWritePolicy.ServerAdminTools"/> (served only with mcp_allow_server_admin as well).
 /// <c>set_server_excluded_databases</c> is a plain write.
 /// </summary>
 [McpServerToolType]
@@ -120,10 +119,9 @@ public sealed class McpServerAdminTools
     }
 
     /// <summary>
-    /// The one server a name picks for <c>edit_server</c> over EVERY listed server (a disabled one too), or the answer to return
-    /// (#9693). The name goes through <see cref="ServerResolver.MatchForEdit"/>: an edit can change where a saved password is
-    /// sent, so a name that more than one server answers to is refused as <c>ambiguous</c> with each candidate's
-    /// <c>server_id</c>, and <c>id:&lt;server_id&gt;</c> names one of them.
+    /// The one server a name picks for <c>edit_server</c> over every listed server (a disabled one too), or the answer to return (#9693).
+    /// An edit can change where a saved password is sent, so a name that more than one server answers to is refused through
+    /// <see cref="ServerResolver.MatchForEdit"/> as <c>ambiguous</c> with each <c>server_id</c>, and <c>id:&lt;server_id&gt;</c> names one.
     /// </summary>
     private static (ServerConnection? Server, string? Error) FindForEdit(ServerManager serverManager, string? serverName)
     {

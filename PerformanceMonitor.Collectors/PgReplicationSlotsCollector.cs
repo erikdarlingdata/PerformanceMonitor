@@ -15,20 +15,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Replication slot state — an abandoned slot is one of the few PostgreSQL conditions that can take a
-/// server down by itself, and it can do so two independent ways.
-/// <para><b>Disk exhaustion.</b> A slot retains every WAL segment its consumer has not confirmed. With
-/// <c>max_slot_wal_keep_size</c> at its default of <c>-1</c> that retention is <i>unbounded</i>: an
-/// inactive slot will hold WAL until the volume fills, and a full WAL volume stops the server. This is
-/// the failure mode <see cref="PgXminHorizonCollector"/> cannot see, which is why slots get their own
-/// collector even though that one already reads them for the horizon.</para>
-/// <para><b>Vacuum starvation.</b> The same slot pins <c>xmin</c>/<c>catalog_xmin</c>, so nothing can be
-/// reclaimed cluster-wide. Both counters are recorded here as well, so slot state is legible on its own
-/// without a join.</para>
-/// <para>The orphans are rarely deliberate: a removed CDC task, a finished blue/green deployment (which
-/// creates one slot per database), a Debezium consumer that was decommissioned, or a failed major-version
-/// upgrade. Nothing complains — the slot simply keeps its promise to retain WAL for a consumer that is
-/// never coming back.</para>
+/// Replication slot state. An abandoned slot can take a server down by itself in two independent ways.
+/// <para>Disk exhaustion: a slot retains every WAL segment its consumer has not confirmed. With
+/// <c>max_slot_wal_keep_size</c> at its default of <c>-1</c> an inactive slot holds WAL until the volume fills, which
+/// <see cref="PgXminHorizonCollector"/> cannot see.</para>
+/// <para>Vacuum starvation: the slot pins <c>xmin</c>/<c>catalog_xmin</c>, so nothing is reclaimed cluster-wide. Both
+/// counters are recorded here so slot state is legible without a join.</para>
+/// <para>Orphans are rarely deliberate: a removed CDC task, a finished blue/green deployment (one slot per database),
+/// a decommissioned Debezium consumer, a failed major-version upgrade.</para>
 /// <para>Core catalog only, so it runs on any PostgreSQL target.</para>
 /// </summary>
 public sealed class PgReplicationSlotsCollector : PostgresCollectorDefinitionBase<PgReplicationSlotsCollector.Row>
@@ -127,18 +121,12 @@ ORDER BY s.slot_name";
     public override string Name => "pg_replication_slots";
 
     /// <summary>
-    /// NOT <c>pg_replication_slots</c> — that name is taken by <c>pg_catalog.pg_replication_slots</c>, the
-    /// system view this collector READS, and a store table cannot share it.
-    /// <para><c>pg_catalog</c> is searched implicitly and FIRST, ahead of every entry in <c>search_path</c>,
-    /// so an unqualified reference to that name resolves to the system view no matter what the store
-    /// contains. It fails loudly in one place — <c>CREATE INDEX</c> on a view is 42809, which aborted the
-    /// whole migration and left the store unusable — and SILENTLY everywhere else: a reader's
-    /// <c>FROM pg_replication_slots</c> would have returned the MONITORING STORE's own (empty) slot list
-    /// instead of collected history, so the tool would always report no slots and the retention alert would
-    /// never fire. A muted outage predictor is worse than none, which is why the name changes rather than
-    /// every reference being schema-qualified and hoped over.</para>
-    /// <para>Name and TargetTable differing is established practice here (query_store → query_store_stats,
-    /// cpu_utilization → cpu_utilization_stats, and two more), so the collector keeps naming its source.</para>
+    /// Not <c>pg_replication_slots</c>, which is the system view <c>pg_catalog.pg_replication_slots</c> this collector reads.
+    /// <c>pg_catalog</c> is searched first, so an unqualified reference resolves to the view whatever the store contains:
+    /// <c>CREATE INDEX</c> on it fails loudly (42809), and a reader's <c>FROM pg_replication_slots</c> silently returns the
+    /// store's own empty slot list, so the retention alert would never fire.
+    /// <para>Name and TargetTable differ elsewhere too (query_store to query_store_stats, cpu_utilization to
+    /// cpu_utilization_stats).</para>
     /// </summary>
     public override string TargetTable => "pg_replication_slot_stats";
 

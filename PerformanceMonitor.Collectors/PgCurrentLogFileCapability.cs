@@ -19,14 +19,11 @@ namespace PerformanceMonitor.Collectors;
 /// Whether the monitoring login can execute <c>pg_current_logfile(text)</c> (#12102), cached per target for an
 /// hour, the same shape and lifetime as <see cref="PgReadBinaryFileCapability"/>.
 ///
-/// <para><b>Why a probe and not a guard in the tail.</b> The log tail names the file the server is writing through
-/// <c>pg_current_logfile</c>, and <c>pg_monitor</c> holds EXECUTE on it. A login that was granted <c>pg_ls_logdir()</c>
-/// and <c>pg_read_file</c> one by one has no such right, and PostgreSQL checks a function's EXECUTE when the statement
-/// starts, so a <c>CASE</c> or a <c>has_function_privilege</c> inside the tail text still fails the whole statement
-/// with 42501. The check is therefore its own statement, made first, and
-/// <see cref="PgServerLogTail.WithResume"/> sends the tail without the call (<see cref="WithoutCurrentFile"/>) when the
-/// answer is no. That text is the listing-only pick the tail used before #12102, so a login without the grant keeps
-/// reading the log exactly as it did.</para>
+/// <para>A probe and not a guard in the tail. <c>pg_monitor</c> holds EXECUTE on it, but a login granted
+/// <c>pg_ls_logdir()</c> and <c>pg_read_file</c> one by one has no such right. PostgreSQL checks EXECUTE when the
+/// statement starts, so a <c>CASE</c> or <c>has_function_privilege</c> in the tail still fails with 42501. The
+/// check is its own statement, and <see cref="PgServerLogTail.WithResume"/> sends the tail through
+/// <see cref="WithoutCurrentFile"/> when the answer is no.</para>
 /// </summary>
 public static class PgCurrentLogFileCapability
 {
@@ -46,9 +43,9 @@ public static class PgCurrentLogFileCapability
         RegexOptions.CultureInvariant | RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     /// <summary>
-    /// <paramref name="text"/> with every <c>pg_current_logfile(...)</c> call replaced by a NULL text, so the tail never
-    /// references the function. NULL is what the call answers when the server names no file, so <c>newest</c> then falls
-    /// back to <c>modification DESC, name DESC</c> exactly as before #12102.
+    /// <paramref name="text"/> with every <c>pg_current_logfile(...)</c> call replaced by a NULL text, so the tail
+    /// never references the function. NULL is what the call answers when the server names no file, so
+    /// <c>newest</c> falls back to <c>modification DESC, name DESC</c>.
     /// </summary>
     public static string WithoutCurrentFile(string text)
     {
@@ -83,9 +80,8 @@ public static class PgCurrentLogFileCapability
     public static void Reset() => s_cache.Clear();
 
     /// <summary>
-    /// Drops <paramref name="targetKey"/>'s verdict when it says granted, for a caller that has just seen a 42501: the grant
-    /// was revoked, or the login changed, since the check. A verdict of not granted is left alone, so a target that never
-    /// granted it is not re-probed every cycle.
+    /// Drops <paramref name="targetKey"/>'s verdict when it says granted, for a caller that just saw a 42501 (the
+    /// grant was revoked). A not-granted verdict stays, so it is not re-probed every cycle.
     /// </summary>
     public static void InvalidateIfGranted(string targetKey)
     {

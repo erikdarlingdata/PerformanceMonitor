@@ -15,30 +15,25 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #10202: the grant a per-database Azure SQL Database read needs to SEE anything, as a runtime precondition.
+/// #10202: the grant a per-database Azure SQL Database read needs to see anything, as a runtime precondition.
 ///
 /// <para><b>The silent shape.</b> Azure SQL Database has no server-level GRANT, so the monitoring login's user in each database
-/// needs VIEW DEFINITION, either granted in that database or inherited from the fixed server role <c>##MS_DefinitionReader##</c>
-/// (Microsoft: its members "can read all catalog views that are covered by VIEW ANY DEFINITION, respectively VIEW DEFINITION on any
-/// database on which the member of this role has a user account", from learn.microsoft.com/azure/azure-sql/database/security-server-roles).
-/// Metadata visibility then filters <c>sys.objects</c>, <c>sys.indexes</c>, <c>sys.tables</c> and the other catalog
-/// views down to what that user holds some permission on: without <c>VIEW DEFINITION</c> a join of a DMV to <c>sys.objects</c> returns
-/// no rows and no error, and the run recorded SUCCESS with 0 rows, which every read then answered as <c>empty</c> ("nothing to
-/// find"). The DMVs' own grant (VIEW DATABASE STATE) is not the silent one: a login without it is refused with a permission error
-/// that already records PERMISSIONS.</para>
+/// needs VIEW DEFINITION, granted there or inherited from the fixed server role <c>##MS_DefinitionReader##</c>
+/// (learn.microsoft.com/azure/azure-sql/database/security-server-roles). Without it metadata visibility filters
+/// <c>sys.objects</c> and the other catalog views to nothing, so a join of a DMV to them returns no rows and no error. The run
+/// records SUCCESS with 0 rows and every read answers <c>empty</c>. VIEW DATABASE STATE is not the silent one: without it the
+/// login is refused with a permission error that records PERMISSIONS.</para>
 ///
-/// <para><b>The pattern.</b> A collector appends <see cref="ProbeSql"/> to its Azure per-database batch, so the answer comes back
-/// as a trailing result set on the same connection (no second round trip), and calls <see cref="ThrowIfCatalogHiddenAsync"/> after it
-/// has read its rows. The exception is the database's failure: the per-database loop in each host counts that database as failed and
-/// keeps the rows the other databases returned, naming the failed databases in the run's note, and when every database lacks the
-/// grant it rethrows the first so the run records <c>PERMISSIONS</c> (<see cref="CollectorRuntimePrecondition.DegradedStatus"/>),
-/// with this message as the stored sentence the reads quote. A database that returned rows is left alone: some rows is not the
-/// silent-empty shape, and discarding data that was flowing is not the fix.</para>
+/// <para><b>The pattern.</b> A collector appends <see cref="ProbeSql"/> to its Azure per-database batch, so the answer is a
+/// trailing result set on the same connection, and calls <see cref="ThrowIfCatalogHiddenAsync"/> after it reads its rows. The
+/// per-database loop in each host counts that database as failed, keeps the other databases' rows, and names the failed ones
+/// in the run's note. When every database lacks the grant it rethrows the first so the run records <c>PERMISSIONS</c>
+/// (<see cref="CollectorRuntimePrecondition.DegradedStatus"/>) with this message as the stored sentence. A database that
+/// returned rows is left alone.</para>
 ///
-/// <para><b>master.</b> A logical server lists master beside its user databases, and master holds no user objects there, so
-/// a grant missing in master says nothing about the monitored data. <see cref="AzureGrantFanout"/> is the one place both
-/// hosts keep that rule: master's missing grant is not a failed database and is not counted as an attempt, and the run
-/// is all-failed when every USER database lacks the grant, whatever master answered.</para>
+/// <para><b>master.</b> A logical server lists master beside its user databases, and master holds no user objects, so a
+/// missing grant there says nothing about the monitored data. <see cref="AzureGrantFanout"/> keeps that rule for both hosts:
+/// master is not a failed database and not an attempt, and the run is all-failed when every user database lacks the grant.</para>
 /// </summary>
 public static class AzureDatabaseGrantProbe
 {
@@ -66,10 +61,10 @@ SELECT
     has_select = CAST(ISNULL(HAS_PERMS_BY_NAME(N'sys.sql_expression_dependencies', N'OBJECT', N'SELECT'), 0) AS int);";
 
     /// <summary>
-    /// Reads <see cref="DependenciesProbeSql"/>, which the dependencies batch puts FIRST (its body ends early when SELECT is missing, so a trailing
-    /// probe would never run), and leaves the reader on the batch's row set. Returns the failure to throw when the read then comes back with no rows
-    /// and the user lacks VIEW DEFINITION (the catalog is hidden, with no error). SELECT on the view is optional (docs/permissions.md): missing alone
-    /// is the documented "no rows stored for that database" and returns null, and missing beside VIEW DEFINITION the message only mentions it.
+    /// Reads <see cref="DependenciesProbeSql"/>, which the dependencies batch puts FIRST (its body ends early when SELECT is
+    /// missing), and leaves the reader on the batch's row set. Returns the failure to throw when the read has no rows and the
+    /// user lacks VIEW DEFINITION. SELECT on the view is optional (docs/permissions.md): missing alone returns null, and beside
+    /// VIEW DEFINITION the message only mentions it.
     /// </summary>
     public static async Task<AzureDatabaseGrantMissingException?> ReadDependenciesProbeAsync(DbDataReader reader, CancellationToken cancellationToken)
     {
@@ -120,8 +115,7 @@ SELECT
 
 /// <summary>
 /// A per-database Azure SQL Database read came back empty because the monitoring user lacks <c>VIEW DEFINITION</c> there (#10202).
-/// The message is the sentence stored on the run and quoted by the reads: it names the database and the two statements that fix it,
-/// the grant in that database and the one-statement fix per logical server (run in master).
+/// The message is the sentence the run stores and the reads quote: the database and the two fixing statements.
 /// </summary>
 public sealed class AzureDatabaseGrantMissingException : Exception
 {
@@ -158,11 +152,9 @@ public sealed class AzureDatabaseGrantMissingException : Exception
 }
 
 /// <summary>
-/// The per-database loop's grant accounting, shared by both hosts (#10202). A collector that appends
-/// <see cref="AzureDatabaseGrantProbe.ProbeSql"/> hands each database's outcome here: the loop skips master's missing grant
-/// (see <see cref="IsMastersMissingGrant"/>) and counts every other database as it always did, and
-/// <see cref="EveryUserDatabaseLacksGrant"/> gives the failure for an all-failed run even when master answered, because master's empty answer is
-/// no evidence about the user databases.
+/// The per-database loop's grant accounting, shared by both hosts (#10202). The loop skips master's missing grant
+/// (<see cref="IsMastersMissingGrant"/>), and <see cref="EveryUserDatabaseLacksGrant"/> gives the failure for an all-failed run
+/// even when master answered, because master's empty answer is no evidence about the user databases.
 /// </summary>
 public sealed class AzureGrantFanout
 {

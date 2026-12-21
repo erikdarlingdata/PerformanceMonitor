@@ -6,9 +6,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The max server memory and MAXDOP sentences the configuration audit and the max-memory fact card share, so the
-/// Darling tool, the Lite tool and <see cref="FactAdvice"/> state one figure and one basis (#7400). Before this, three
-/// copies computed <c>total - max(4096, 10% of total)</c> with no floor, so a server under 4 GB suggested a negative cap.
+/// The max server memory and MAXDOP sentences the configuration audit and the max-memory fact card share, so the Darling
+/// tool, the Lite tool and <see cref="FactAdvice"/> state one figure and one basis (#7400). Separate copies computed
+/// <c>total - max(4096, 10% of total)</c> with no floor, so a server under 4 GB suggested a negative cap.
 /// </summary>
 public static class ConfigAuditGuidance
 {
@@ -16,9 +16,8 @@ public static class ConfigAuditGuidance
     public const double OsReserveFloorMb = 4096;
 
     /// <summary>
-    /// What to leave for the OS and everything else on the box: the larger of 4,096 MB and 10% of RAM, but never more
-    /// than half of RAM, so a small server still gets a positive suggestion. Unchanged at 8 GB and above, where half of
-    /// RAM is already at least 4,096 MB. Zero when the RAM is unknown.
+    /// What to leave for the OS and everything else: the larger of 4,096 MB and 10% of RAM, but never more than half of RAM, so
+    /// a small server still gets a positive suggestion. Zero when the RAM is unknown.
     /// </summary>
     public static double OsReserveMb(double totalMb)
     {
@@ -39,10 +38,9 @@ public static class ConfigAuditGuidance
     public readonly record struct MaxMemoryAudit(int Suggested, string Status, string Message);
 
     /// <summary>
-    /// Grades max server memory against physical RAM (<paramref name="totalMb"/>, 0 when unknown). Same statuses and
-    /// thresholds the audit always used, with the suggestion from <see cref="SuggestedMaxMemoryMb"/> and the reserve the
-    /// text states being the one the suggestion used. A server already at or under the suggestion cannot reach the
-    /// "reduce" branch: that needs more than 95% of RAM, and the suggestion is at most half of it.
+    /// Grades max server memory against physical RAM (<paramref name="totalMb"/>, 0 when unknown), with the suggestion from
+    /// <see cref="SuggestedMaxMemoryMb"/> and the reserve the text states being the one the suggestion used. A server at or under
+    /// the suggestion cannot reach the "reduce" branch: that needs more than 95% of RAM, and the suggestion is at most half.
     /// </summary>
     public static MaxMemoryAudit AuditMaxMemory(int maxMemory, double totalMb)
     {

@@ -15,45 +15,16 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Database-scoped configurations from sys.database_scoped_configurations for each online user
-/// database (on-load only). Extracted verbatim from Lite's RemoteCollectorService.ServerConfig.cs.
+/// Database-scoped configurations from sys.database_scoped_configurations for each online user database (on-load only).
 ///
-/// <para>TWO execution shapes, ONE payload (#3755). On-prem, RDS and Managed Instance — every target that
-/// honors a cross-database three-part reference — keep the enumeration shape: list databases first
-/// (non-AG or primary-replica databases the login can actually enter), then EXECUTE
-/// <c>[db].sys.sp_executesql</c> per database on the same connection, the idiom query_store_health and
-/// plan_correction share. Azure SQL DB cannot do that. A three-part reference there resolves only when
-/// the named database IS the connection's current database, so on a logical-server registration — the
-/// connection sits in master and every enumerated database is some other database — every fan-out item
-/// was rejected: "Reference to database and/or server name in 'xedb1.sys.sp_executesql' is not supported
-/// in this version of SQL Server". Because the host tolerates a failing database as a skip, the run
-/// logged SUCCESS with zero rows and Collection Health read HEALTHY (that swallowing is #3754's). The
-/// Azure case had been considered here, but only for the database LIST: this collector carried a
-/// master-side list query for Azure and then executed each item through the on-prem idiom, under a
-/// comment asserting the idiom was Azure-compatible. A registration that names a database was the
-/// accidental exception — its list held only the connected database, and a three-part name that names
-/// the current database is the one form Azure accepts — which is how the comment survived.</para>
+/// <para>On-prem, RDS and Managed Instance list databases, then EXECUTE <c>[db].sys.sp_executesql</c> per database on one
+/// connection (#3755). Azure SQL DB rejects a three-part reference to any database but the current one, so the host
+/// connects per database (<see cref="RunsPerDatabase"/>) and <see cref="BuildQuery"/> runs the payload bare.
+/// Hosts test <c>RunsPerDatabase</c> before asking for an enumeration, and <see cref="BuildEnumerationQuery"/> returns null
+/// on Azure. Both shapes are built from the single <see cref="PayloadBodyText"/>.</para>
 ///
-/// <para>So on Azure SQL DB the host now connects per database (<see cref="RunsPerDatabase"/>) and
-/// <see cref="BuildQuery"/> runs the payload bare against the connected database — the same override,
-/// for the same reason, as query_store (#1836), plan_correction, index_object_stats and procedure_stats
-/// (#1833). Both hosts test <c>RunsPerDatabase</c> BEFORE they ask for an enumeration, so a definition
-/// that is per-database on a target never enumerates there; <see cref="BuildEnumerationQuery"/> returns
-/// null on Azure to say the same thing from this side, and the Azure list query is deleted rather than
-/// left unreachable, so it cannot be revived by a future edit that flips the gate. Both shapes are built
-/// from the SINGLE <see cref="PayloadBodyText"/> — the on-prem wrapper only quote-doubles it for nesting —
-/// so there is no second copy of the SELECT for the two paths to drift on.</para>
-///
-/// <para>The database SET is the same on both paths, and that is held by a predicate rather than by a
-/// list. On the per-database branch the HOST owns the database list: a registration that names a database
-/// sweeps that database alone (#2220), and a logical-server registration lists every online database from
-/// master — master included, since that list is <c>database_id > 0</c> and serves every per-database
-/// collector on the target, some of whose on-prem enumerations admit master too. This collector's on-prem
-/// list screens the system databases out (<c>database_id > 4 OR database_id = 2</c>: user databases plus
-/// tempdb), and the payload carries the same screen on <c>DB_ID()</c>, so master's read-only defaults
-/// never land beside the user databases' settings on Azure. Redundant on-prem, where the list already
-/// applied it; load-bearing on an Azure logical-server registration, where it is the only thing that
-/// does. A database that fails is skipped with a warning by the host on either path.</para>
+/// <para>The payload screens system databases on <c>DB_ID()</c> (<c>database_id > 4 OR database_id = 2</c>). Redundant
+/// on-prem, where the list applies it. Load-bearing on an Azure logical-server registration, whose list includes master.</para>
 /// </summary>
 public sealed class DatabaseScopedConfigCollector : CollectorDefinitionBase<DatabaseScopedConfigCollector.Row>
 {
@@ -88,16 +59,9 @@ ORDER BY d.name
 OPTION(RECOMPILE);" + NoDatabaseAccessNote.ScopeResults;
 
     /// <summary>
-    /// The per-database read — the ONE body both execution paths run (#3755). Written as ordinary T-SQL
-    /// because that is what Azure SQL DB's per-database connection executes verbatim;
-    /// <see cref="BuildPerItemQuery"/> quote-doubles the same string to nest it inside
-    /// <c>[db].sys.sp_executesql N'...'</c> for on-prem. Both forms therefore select the identical three
-    /// reader ordinals in the identical order, and the shared row loop reads them the same way.
-    ///
-    /// <para>The <c>DB_ID()</c> screen is the on-prem list's system-database predicate carried onto the row
-    /// read — see the class remarks. On-prem the list has already excluded every database this would
-    /// exclude, so it filters nothing; on an Azure logical-server registration the host's list includes
-    /// master and this is what keeps master out of the payload.</para>
+    /// The per-database read, the ONE body both execution paths run (#3755). Plain T-SQL for Azure SQL DB's per-database
+    /// connection. <see cref="BuildPerItemQuery"/> quote-doubles it to nest inside <c>[db].sys.sp_executesql N'...'</c> on-prem,
+    /// so both select the same reader ordinals in the same order. The <c>DB_ID()</c> screen is described in the class remarks.
     /// </summary>
     private const string PayloadBodyText = @"
 SELECT /* PerformanceMonitorLite */
@@ -110,9 +74,9 @@ ORDER BY PerformanceMonitorLite.name
 OPTION(RECOMPILE);";
 
     /// <summary>
-    /// Whole-collector version floor (#9099): the SQL below reads columns or objects that SQL Server 2014 and older do not have
-    /// (sys.database_scoped_configurations), so on a target below the supported floor the collector does not run and reads as not collected, instead of failing
-    /// every cycle. Unknown version (0) assumes newest, and Azure SQL Database and Managed Instance are never version-gated.
+    /// Whole-collector version floor (#9099): the SQL reads sys.database_scoped_configurations, which SQL Server 2014 and older
+    /// lack, so below the floor the collector reads as not collected instead of failing every cycle. Unknown version (0)
+    /// assumes newest, and Azure SQL Database and Managed Instance are never version-gated.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
         target.MeetsMinimumVersion(CollectorTargetInfo.SupportedFloorMajorVersion, unknownIsNewest: true);
@@ -127,20 +91,14 @@ OPTION(RECOMPILE);";
     public override string PrefixTimeColumnName => "capture_time";
 
     /// <summary>
-    /// Azure SQL DB only (#3755): the host opens one connection per database and drives
-    /// <see cref="BuildQuery"/>. Every other target — box SQL Server, RDS, and Managed Instance, all of
-    /// which honor the cross-database <c>[db].sys.sp_executesql</c> reference — keeps the single connection
-    /// and the enumeration/per-item pair. Same override, same reasoning, as query_store (#1836) and
-    /// plan_correction.
+    /// Azure SQL DB only (#3755): the host opens one connection per database and drives <see cref="BuildQuery"/>.
+    /// Every other target keeps the single connection and the enumeration/per-item pair.
     /// </summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
 
     /// <summary>
-    /// The Azure SQL DB per-database query (#3755): the shared payload, bare, against the CURRENT database —
-    /// the one the host's per-database connection is attached to. Never reached on any other target: there
-    /// the enumeration/per-item pair drives the cycle, and this throws to say so rather than silently
-    /// collecting the connection's own catalog (master, when the server entry leaves its Database field
-    /// blank) as if it were the whole instance.
+    /// The Azure SQL DB per-database query (#3755): the shared payload, bare, against the connected database. It throws on
+    /// any other target rather than silently collecting the connection's own catalog as if it were the whole instance.
     /// </summary>
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
@@ -153,10 +111,8 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// On-prem / RDS / Managed Instance only: list the online user databases the login can enter (AG-aware),
-    /// then collect each through <see cref="BuildPerItemQuery"/>. Null on Azure SQL DB — enumeration is not
-    /// how that target is collected (<see cref="RunsPerDatabase"/>), and the per-item query this would feed
-    /// is the three-part reference Azure SQL DB rejects for every database (#3755).
+    /// On-prem / RDS / Managed Instance only: list the online user databases the login can enter (AG-aware), then collect
+    /// each through <see cref="BuildPerItemQuery"/>. Null on Azure SQL DB, which rejects the per-item three-part reference (#3755).
     /// </summary>
     public override CollectorQuery? BuildEnumerationQuery(CollectorContext context)
     {
@@ -176,12 +132,9 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// On-prem / RDS / Managed Instance: the SAME body <see cref="BuildQuery"/> runs on Azure, only
-    /// quote-doubled and nested inside <c>[db].sys.sp_executesql</c> so one connection can reach every
-    /// database. The single <c>Replace</c> is the whole difference between the two paths' SQL — there is
-    /// no second copy of the payload to keep in step (the query_store / plan_correction precedent). Not
-    /// Azure SQL DB compatible, and never was: a three-part reference is rejected there for every
-    /// database, which is why <see cref="RunsPerDatabase"/> routes Azure around this method (#3755).
+    /// On-prem / RDS / Managed Instance: the body <see cref="BuildQuery"/> runs on Azure, quote-doubled and nested inside
+    /// <c>[db].sys.sp_executesql</c> so one connection reaches every database. Azure SQL DB rejects the three-part reference,
+    /// so <see cref="RunsPerDatabase"/> routes it around this method (#3755).
     /// </summary>
     public override CollectorQuery BuildPerItemQuery(string item, CollectorContext context)
     {
@@ -201,17 +154,11 @@ EXECUTE [{escapedDbName}].sys.sp_executesql
         => new(ReadRowsAsync(item, reader, rows, cancellationToken));
 
     /// <summary>
-    /// Azure SQL DB per-database path (#3755). The payload carries no database_name column — the on-prem
-    /// path takes it from the enumerated item — so here it comes from
-    /// <see cref="CollectorContext.CurrentDatabaseName"/>, the database the host's per-database loop
-    /// connected to, which for a per-database connection IS the rows' database. Same reader contract as
-    /// the enumerated path: one loop serves both.
+    /// Azure SQL DB per-database path (#3755). The payload has no database_name column, so it comes from
+    /// <see cref="CollectorContext.CurrentDatabaseName"/>, the database the host connected to. Same reader contract as the enumerated path.
     ///
-    /// <para>Throws rather than defaulting when the host left CurrentDatabaseName unset (the query_store
-    /// rule): an empty database_name is not a survivable fallback for a latest-snapshot collector whose
-    /// readers group and filter by database — those rows would land in the Scoped Configuration grid and
-    /// <c>get_database_scoped_config</c> under a blank database, indistinguishable from each other. A
-    /// wiring mistake surfaces as one loud, classified failure instead.</para>
+    /// <para>Throws when CurrentDatabaseName is unset: rows under a blank database would be indistinguishable from each other in the
+    /// Scoped Configuration grid and <c>get_database_scoped_config</c>.</para>
     /// </summary>
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {

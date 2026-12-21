@@ -327,8 +327,9 @@ public sealed class DarlingMcpThresholdOverrideTools
     /// The <c>get_alert_settings</c> view for one server (#5916): every tunable threshold with its global value, the value in effect for
     /// this server and where it comes from (<c>global</c>, <c>tag_override</c> naming the tag, or <c>server_override</c>), and the database
     /// overrides. It reads the overrides table, so it shows what the service applies after its next reload.
+    /// <para>Also returns each key's effective value (#12412), the numbers the PostgreSQL alert families show as their bars for this server.</para>
     /// </summary>
-    internal static async Task<object> BuildServerViewAsync(
+    internal static async Task<(object View, IReadOnlyDictionary<string, int> Effective)> BuildServerViewAsync(
         NpgsqlDataSource postgres, DarlingAlertReader.AlertSettingsReadRow s, int serverId, string serverName,
         CancellationToken cancellationToken)
     {
@@ -421,11 +422,13 @@ public sealed class DarlingMcpThresholdOverrideTools
         int? TagOverride(string wire) => tagWinners.TryGetValue(wire, out var t) ? (int)t.Value : null;
 
         var thresholds = new System.Collections.Generic.List<object>();
+        var effectiveByKey = new System.Collections.Generic.Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var entry in DarlingThresholdKeys.Entries)
         {
             var global = GlobalValueAsEngineReadsIt(s, entry.Wire);
             var server = ServerOverride(entry.Wire);
             var effective = Evaluated(entry.Wire, w => ServerOverride(w) ?? TagOverride(w) ?? GlobalValue(s, w));
+            effectiveByKey[entry.Wire] = effective;
             var found = tagWinners.TryGetValue(entry.Wire, out var tw);
             var tagHit = server is null && found;
 
@@ -453,7 +456,7 @@ public sealed class DarlingMcpThresholdOverrideTools
             (r.Database is null ? serverOverrides : databaseOverrides).Add(row);
         }
 
-        return new
+        var view = new
         {
             server = serverName,
             server_id = serverId,
@@ -467,6 +470,7 @@ public sealed class DarlingMcpThresholdOverrideTools
                 updated_at = t.Value.UpdatedAt.ToString("o", CultureInfo.InvariantCulture)
             }).ToList()
         };
+        return (view, effectiveByKey);
     }
 
     /// <summary>The global value of <paramref name="wire"/> as the engine evaluates it: the stored column, with the two

@@ -82,6 +82,18 @@ public sealed class ZeroIsNormalCollectorTests
             Assert.False(CollectorHealthClassifier.IsEventCollector(name), name);
         }
 
+        /* #12396: the empty-without-feature list is real too, is not on the zero-is-normal list (a stopped-producing read stays judged), and is no event capture. */
+        Assert.NotEmpty(CollectorHealthClassifier.EmptyWithoutFeatureCollectorNamesForPinning);
+        foreach (var name in CollectorHealthClassifier.EmptyWithoutFeatureCollectorNamesForPinning)
+        {
+            Assert.Contains(name, catalog);
+            Assert.True(CollectorHealthClassifier.IsEmptyWithoutFeatureCollector(name), name);
+            Assert.True(CollectorHealthClassifier.IsZeroAnswerNormal(name), name);
+            Assert.False(CollectorHealthClassifier.IsZeroNormalCollector(name), name);
+            Assert.False(CollectorHealthClassifier.IsEventCollector(name), name);
+            Assert.True(CollectorHealthClassifier.CanProduceThenStop(name), name);
+        }
+
         foreach (var described in new[] { "trace_flags", "running_jobs", "pg_subscription_stats" })
         {
             Assert.True(CollectorHealthClassifier.IsZeroNormalCollector(described), described);

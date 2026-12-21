@@ -46,12 +46,11 @@ public enum InvestigationPracticeOutcome
 public sealed record InvestigationPracticeResult(InvestigationPracticeOutcome Outcome, Guid? RequestId, string? Message);
 
 /// <summary>
-/// One agent's practice score (#5918). <see cref="Cases"/> are the replayed cases the agent reported on (its newest practice
-/// report per case); <see cref="Scored"/> those with a known answer; <see cref="Unscored"/> those without one (feedback says
-/// wrong with no corrected verdict, or the replayed case is gone). <see cref="Possible"/> is the credit the scored cases carry,
-/// <see cref="Points"/> what the agent earned, <see cref="Percent"/> their ratio (null when nothing was scored).
-/// <see cref="MissedStepCases"/> counts the cases whose feedback names a missed step, for a person to read the practice report
-/// against. Advisory: nothing reads it to turn a route on or off.
+/// One agent's practice score (#5918). <see cref="Cases"/> are the replayed cases the agent reported on (its newest
+/// report per case), <see cref="Scored"/> those with a known answer, <see cref="Unscored"/> those without one.
+/// <see cref="Possible"/> is the credit the scored cases carry, <see cref="Points"/> what the agent earned,
+/// <see cref="Percent"/> their ratio (null when nothing was scored). <see cref="MissedStepCases"/> counts cases whose
+/// feedback names a missed step. Advisory: nothing reads it to turn a route on or off.
 /// </summary>
 public sealed record InvestigationPracticeScore(
     string AgentId, int Cases, int Scored, int Unscored, int Matched, double Points, double Possible, double? Percent, int MissedStepCases);
@@ -62,11 +61,10 @@ public sealed record InvestigationPracticeRun(
     DateTime ReportedAtUtc, string? ExpectedVerdict, double Credit, double Points, bool? Matched, bool HasMissedStep);
 
 /// <summary>
-/// The pure scoring of a practice report against the feedback on the case it replays (#5918). What the feedback says, newest
-/// record first: a corrected verdict, when any record gave one, is the answer and carries full credit; else a verdict of
-/// <c>right</c> makes the original report's verdict the answer at full credit, and <c>partly</c> at half credit (the report
-/// was only partly right, so matching it earns half); <c>wrong</c> with no corrected verdict names no answer, so the case
-/// cannot be scored. A practice report earns the credit when its verdict equals the answer and nothing otherwise.
+/// The pure scoring of a practice report against the feedback on the case it replays (#5918). Newest feedback first: a
+/// corrected verdict is the answer at full credit, else <c>right</c> makes the original report's verdict the answer at
+/// full credit and <c>partly</c> at half credit, and <c>wrong</c> with no corrected verdict names no answer, so the case
+/// cannot be scored. A practice report earns the credit when its verdict equals the answer.
 /// </summary>
 public static class InvestigationPracticeScoring
 {
@@ -132,14 +130,12 @@ public static class InvestigationPracticeScoring
 }
 
 /// <summary>
-/// Opens practice requests and reads their runs (#5918, #5632 Phase B). A practice request replays a reported case that has
-/// feedback: the new request copies the case's route, server, family, first metric, story path, alert times, alert count and the alert
-/// rows' values (so the brief's alerts section reads what the original brief read), and carries <c>practice_of</c>. It copies
-/// no report, verdict, feedback or note. It is stamped level 1 like any request; the gate refuses every action on it with
-/// <c>practice</c> whatever its level, and a live alert never joins it nor counts it against a route's limits.
-///
-/// <para><b>Who may write.</b> The desktop Viewer's admin role (provisioning's INSERT grants on the request and alert-link
-/// tables). A viewer-role login throws <see cref="PostgresException"/> with SQLSTATE 42501.</para>
+/// Opens practice requests and reads their runs (#5918, #5632). A practice request replays a reported case that has
+/// feedback: it copies the case's route, server, family, first metric, story path, alert times, alert count and the alert
+/// rows' values, and carries <c>practice_of</c>. It copies no report, verdict, feedback or note. The gate refuses every
+/// action on it with <c>practice</c> whatever its level, and a live alert never joins it nor counts it against a route's limits.
+/// <para>Writes need the desktop Viewer's admin role. A viewer-role login throws <see cref="PostgresException"/> with
+/// SQLSTATE 42501.</para>
 /// </summary>
 public sealed class InvestigationPracticeStore
 {
@@ -148,9 +144,8 @@ public sealed class InvestigationPracticeStore
     private readonly Func<DateTime> _utcNow;
 
     /// <summary>
-    /// The case to replay. <c>FOR SHARE OF r</c> locks the case's REQUEST row, so the case cannot be deleted under the copy (its
-    /// reports, feedback and alert rows reference it ON DELETE CASCADE). It does not lock the feedback table: a direct delete of
-    /// the case's feedback rows can still commit between this read and the insert, and the copy reads no feedback. $1 request.
+    /// The case to replay. <c>FOR SHARE OF r</c> locks the case's request row so it cannot be deleted under the copy (its
+    /// reports, feedback and alert rows cascade). It does not lock the feedback table, and the copy reads no feedback. $1 request.
     /// </summary>
     internal const string SourceSql = @"
 SELECT r.route_id, r.server_id, r.server_name, r.family, r.first_metric, r.story_path_hash, r.first_alert_at, r.last_alert_at,
@@ -162,9 +157,9 @@ WHERE r.request_id = $1
 FOR SHARE OF r";
 
     /// <summary>
-    /// A LIVE practice request of the case: the same computed state (<see cref="InvestigationRequestStore.LivePracticeRequestsSql"/>)
-    /// that hides the case's answers, so a practice that is dead (claimed three times, lease lapsed) no longer blocks a fresh
-    /// replay. $1 case, $2 now.
+    /// A LIVE practice request of the case, by the same computed state (<see cref="InvestigationRequestStore.LivePracticeRequestsSql"/>)
+    /// that hides the case's answers, so a dead practice (claimed three times, lease lapsed) does not block a fresh replay.
+    /// $1 case, $2 now.
     /// </summary>
     internal static readonly string LiveSql =
         "SELECT lp.request_id FROM (" + InvestigationRequestStore.LivePracticeRequestsSql("$2") + ") AS lp "
@@ -205,8 +200,7 @@ ORDER BY rp.submitted_at DESC, p.request_id";
     /// <summary>
     /// Opens a practice request replaying <paramref name="sourceRequestId"/>, with an <c>opened</c> journal row naming
     /// <paramref name="actor"/>. Refused, writing nothing, for an unknown case, a practice request, a case with no report or
-    /// no feedback, or a case that already has a live practice request. A login that may not write throws
-    /// <see cref="PostgresException"/> (42501).
+    /// feedback, or a case with a live practice request. A login that may not write throws <see cref="PostgresException"/> (42501).
     /// </summary>
     public async Task<InvestigationPracticeResult> OpenAsync(Guid sourceRequestId, string actor, CancellationToken cancellationToken = default)
     {

@@ -19,18 +19,12 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Queries → Query Heatmap sub-tab (W1f-2): the metric combo + heatmap of query counts per
-/// (5-minute bin × per-execution magnitude bucket), copied from Lite's <c>ServerTab.Charts.cs</c>
-/// (<c>UpdateQueryHeatmapChart</c> + the hover, :1095-1252) with the read rewired to
-/// <see cref="ViewerDataService.GetQueryHeatmapAsync"/> Postgres. The only render-body change is the
-/// time axis (Lite's per-server <c>UtcOffsetMinutes</c> shift → <see cref="ViewerTimeHelper.ForDisplay"/> on each
-/// bin's naive-UTC start; X is the column index, so those are text labels).
-/// The right-click "Show Active Queries at This Time" drill-down IS wired here (the task calls for it, and
-/// Active Queries is a sibling sub-tab of this one), built inline (Lite's <c>ContextMenuHelper</c> is
-/// Lite-only and can't be referenced): ScottPlot's default right-click responses are removed
-/// (<see cref="RemoveScottPlotContextMenuResponses"/>) and a single-item WPF menu takes over, dropping Lite's
-/// save/export items (the viewer never ported chart save/export). The other charts' drill-downs share this
-/// path — see <c>ViewerServerTab.DrillDown.cs</c>.
+/// The Queries, Query Heatmap sub-tab: the metric combo and a heatmap of query counts per (5-minute bin x per-execution magnitude
+/// bucket), copied from Lite's <c>ServerTab.Charts.cs</c> (<c>UpdateQueryHeatmapChart</c>) with the read rewired to
+/// <see cref="ViewerDataService.GetQueryHeatmapAsync"/>. X is the column index, so the bins' naive-UTC starts are shown as text
+/// labels through <see cref="ViewerTimeHelper.ForDisplay"/>. The right-click "Show Active Queries at This Time" menu is built
+/// inline (Lite's <c>ContextMenuHelper</c> is Lite-only) with ScottPlot's default right-click responses removed
+/// (<see cref="RemoveScottPlotContextMenuResponses"/>). The other charts' drill-downs are in <c>ViewerServerTab.DrillDown.cs</c>.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -76,12 +70,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Builds the heatmap's right-click menu — Lite's heatmap drill-down (ServerTab.xaml.cs:285-315): the
-    /// "Show Active Queries at This Time" item Inserted at the TOP of the chart's copy/save/export menu
-    /// (<see cref="BuildChartContextMenu"/>), so it reads [drill-down] [separator] [Copy/Save/Export] like
-    /// every other drill-down chart. BuildChartContextMenu already takes right-click over from ScottPlot; the
-    /// Opened handler resolves the time bin under the cursor and the Click routes it to
-    /// <see cref="OnHeatmapDrillDown"/>.
+    /// Builds the heatmap's right-click menu: the "Show Active Queries at This Time" item at the TOP of the chart's copy/save/export
+    /// menu (<see cref="BuildChartContextMenu"/>, which already takes right-click over from ScottPlot). The Opened handler
+    /// resolves the time bin under the cursor and the Click routes it to <see cref="OnHeatmapDrillDown"/>.
     /// </summary>
     private void WireHeatmapDrillDownMenu()
     {
@@ -130,10 +121,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Reads the heatmap for <paramref name="metric"/> over the window, draws it, and raises the "Showing since" banner (#4966):
-    /// the one read of the heatmap, behind the range load and the metric change. The chart draws one column per 5-minute bin that
-    /// holds a row, so a stretch with no row has no column and cannot tell a server that did not exist yet from a quiet one; the
-    /// banner names the earlier of the coverage start and the first column drawn. The read has no row cap, so only that rule applies.
+    /// Reads the heatmap for <paramref name="metric"/> over the window, draws it, and raises the "Showing since" banner (#4966).
+    /// The chart draws one column per 5-minute bin that holds a row, so a stretch with no row cannot tell a server that did not
+    /// exist yet from a quiet one. The banner names the earlier of the coverage start and the first column drawn. The read has
+    /// no row cap, so only that rule applies.
     /// </summary>
     private async Task ReadAndDrawQueryHeatmapAsync(HeatmapMetric metric, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
@@ -326,11 +317,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Heatmap → Active Queries drill-down: opens the Active Queries sub-tab filtered to a window around
-    /// the clicked 5-minute bin (-5/+10 min, covering the bin and its neighbours — Lite's OnHeatmapDrillDown).
-    /// The bin time is naive UTC (date_bin over collection_time), which the Active Queries read takes
-    /// directly, so the window is built from it as is; only the indicator's words are in the display zone
-    /// (<see cref="DrillDownIndicatorText"/>).
+    /// Heatmap to Active Queries drill-down: opens Active Queries over a window around the clicked 5-minute bin (-5/+10 min, so
+    /// the bin and its neighbours). The bin time is naive UTC (date_bin over collection_time), which the Active Queries read takes
+    /// as is, and only the indicator's words are in the display zone (<see cref="DrillDownIndicatorText"/>).
     /// </summary>
     private async Task OnHeatmapDrillDown(DateTime bucketTimeUtc)
     {

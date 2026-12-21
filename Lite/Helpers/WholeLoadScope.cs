@@ -12,13 +12,11 @@ using System.Threading;
 namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
-/// Gives each whole-tab load a cancellation token and cancels the token of the load before it (#9058). A load that a newer
-/// one has superseded drops its paint (<c>ScopedLoadGenerations</c>), but the reads it started still ran to the end and held
-/// their store read locks the whole time, so a server switch or a collection refresh during a slow load stacked a second set
-/// of long reads on the first. The token reaches those reads, which stop and release their connection and lock.
-/// <para>Not thread-safe, deliberately: <see cref="Begin"/> and <see cref="Lease.Dispose"/> run on the dispatcher, like the
-/// load claims. A lease that a newer one cancelled is no longer the current source when it is disposed, and a lease that is
-/// still the current one is cleared on dispose, so <see cref="Begin"/> never cancels a disposed source.</para>
+/// Gives each whole-tab load a cancellation token and cancels the token of the load before it (#9058). A superseded load drops its paint
+/// (<c>ScopedLoadGenerations</c>), but its reads would still run to the end holding their store read locks, so a server switch or collection refresh
+/// during a slow load stacked a second set of long reads on the first. The token reaches those reads, which stop and release their connection and lock.
+/// <para>Not thread-safe: <see cref="Begin"/> and <see cref="Lease.Dispose"/> run on the dispatcher, like the load claims. A lease a newer one cancelled
+/// is not the current source when disposed, and the current one is cleared on dispose, so <see cref="Begin"/> never cancels a disposed source.</para>
 /// </summary>
 internal sealed class WholeLoadScope
 {

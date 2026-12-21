@@ -3,14 +3,11 @@ using Npgsql;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Run-scoped cache around one query_stats raw-window DuckDB temp file (<see
-/// cref="QueryStatsWindow.BuildRawWindowFileAsync"/>). Built at most once per <see
-/// cref="ExportRunner.RunAsync"/>, lazily, by whichever of `query_stats_hourly`, plan_shape or
-/// query_text (under `--dimension-origin` `query_stats` or `both`) actually needs it, so a run
-/// that needs none of the three never reads `collect.query_stats` at all, and a run that needs
-/// several still triggers exactly one read. The temp file is deleted once, in the caller's
-/// `finally`, when <see cref="DisposeAsync"/> (or <see cref="Dispose"/>) runs -- never
-/// per-consumer. Mirrors <see cref="QueryStoreRawWindowCache"/>.
+/// Run-scoped cache around one query_stats raw-window DuckDB temp file (<see cref="QueryStatsWindow.BuildRawWindowFileAsync"/>).
+/// Built lazily at most once per <see cref="ExportRunner.RunAsync"/> by whichever of `query_stats_hourly`, plan_shape or
+/// query_text (under `--dimension-origin` `query_stats` or `both`) needs it, so a run that needs none never reads
+/// `collect.query_stats`. The temp file is deleted once, in the caller's `finally`, by <see cref="DisposeAsync"/> or
+/// <see cref="Dispose"/>, never per consumer. Mirrors <see cref="QueryStoreRawWindowCache"/>.
 /// </summary>
 public sealed class QueryStatsWindowCache : IDisposable
 {
@@ -36,9 +33,8 @@ public sealed class QueryStatsWindowCache : IDisposable
     public Task<string> GetOrBuildAsync(CancellationToken ct) => GetOrBuildAsync(null, ct);
 
     /// <summary>
-    /// Same as <see cref="GetOrBuildAsync(CancellationToken)"/>, and when THIS call runs the build, adds its
-    /// wall time to <paramref name="timings"/> (<c>window_cache_build_ms</c>). A call that finds the window
-    /// already built, by this or another exporter, adds nothing.
+    /// Same as <see cref="GetOrBuildAsync(CancellationToken)"/>, and when THIS call runs the build, adds its wall time to
+    /// <paramref name="timings"/> (<c>window_cache_build_ms</c>). A call that finds the window already built adds nothing.
     /// </summary>
     public async Task<string> GetOrBuildAsync(ExportTimings? timings, CancellationToken ct)
     {

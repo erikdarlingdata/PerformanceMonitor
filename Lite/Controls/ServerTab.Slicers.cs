@@ -36,11 +36,9 @@ namespace PerformanceMonitorLite.Controls;
 public partial class ServerTab : UserControl
 {
     /// <summary>
-    /// #11757: a range the user picks on a strip is a load the user started, so it is timed and written like a Refresh's, as a
-    /// range pick. The read hands its rows with <see cref="TabFirstLoad.RowsHanded"/>, and what follows (the comparison, the banner) is
-    /// the rest of the load. A pick a newer pick replaced writes nothing. A selection the strip carried across its own reload
-    /// (<see cref="SlicerRangeEventArgs.Carried"/>) is not a pick: it runs the read and writes no line, because the pass that reloaded
-    /// the strip has its own.
+    /// #11757: a range the user picks on a strip is a user-started load, timed and written as a range pick. The read hands its
+    /// rows with <see cref="TabFirstLoad.RowsHanded"/>. A pick a newer pick replaced writes nothing. A selection the strip carried
+    /// across its own reload (<see cref="SlicerRangeEventArgs.Carried"/>) runs the read and writes no line.
     /// </summary>
     private async System.Threading.Tasks.Task RunSlicerPickAsync(Controls.SlicerRangeEventArgs e, Func<System.Threading.Tasks.Task> read)
     {
@@ -161,10 +159,9 @@ public partial class ServerTab : UserControl
     private int _queryStatsRowCount;
 
     /// <summary>
-    /// The Top Queries grid's own empty sentence (<see cref="PerformanceMonitor.Ui.TopQueriesEmptyText"/>): the strip above it has
-    /// samples, so its sentence is not showing, and the ranking returned no row. Called after each grid read with the row count,
-    /// and after each strip load, which decides whether the strip's sentence or the grid's shows. The strip's own sentence stands
-    /// when the window holds no samples, and nothing shows over the comparison grid.
+    /// The Top Queries grid's own empty sentence (<see cref="PerformanceMonitor.Ui.TopQueriesEmptyText"/>), shown when the strip has
+    /// samples and the ranking returned no row. Called after each grid read and each strip load. The strip's own sentence stands when
+    /// the window holds no samples, and nothing shows over the comparison grid.
     /// </summary>
     private void UpdateQueryStatsEmptyMessage(int? rowCount = null)
     {
@@ -283,14 +280,12 @@ public partial class ServerTab : UserControl
     internal const string QueryStoreEmptyWindowText = "No Query Store data in the selected time window.";
 
     /// <summary>
-    /// #8541: the step that follows the Query Store panel saying its window is empty. It asks the store why and shows the answer on
-    /// the same slicer. A readable secondary Lite does not collect Query Store from gets the sentence <c>get_query_store_top</c>
-    /// gives, in place of the empty-window sentence. Otherwise a server whose newest <c>query_store_health</c> capture is older
-    /// than <see cref="QueryStoreSnapshotStaleness.Threshold"/> gets the stale-capture sentence after it, which says whether that
-    /// collector's schedule still takes a capture (<paramref name="healthCollectorEnabled"/>) and at what cadence
-    /// (<paramref name="healthIntervalMinutes"/>). Both store reads run off the UI thread. The empty-window sentence shows first
-    /// and stays when the store has no reason to give or a read fails. Nothing is shown when the slicer moved on while the store
-    /// was asked (it loaded data, or says something else).
+    /// #8541: the step after the Query Store panel says its window is empty. It asks the store why and shows the answer on the
+    /// slicer. A readable secondary Lite does not collect Query Store from gets the <c>get_query_store_top</c> sentence. Otherwise
+    /// a server whose newest <c>query_store_health</c> capture is older than <see cref="QueryStoreSnapshotStaleness.Threshold"/>
+    /// gets the stale-capture sentence, with the schedule state (<paramref name="healthCollectorEnabled"/>) and cadence
+    /// (<paramref name="healthIntervalMinutes"/>). Reads run off the UI thread. The empty-window sentence stays when the store has
+    /// no reason or a read fails, and nothing shows when the slicer moved on meanwhile.
     /// </summary>
     internal static async System.Threading.Tasks.Task ShowQueryStoreEmptyReasonAsync(
         Controls.TimeRangeSlicerControl slicer, LocalDataService dataService, int serverId, string serverName, bool healthCollectorEnabled, int healthIntervalMinutes)

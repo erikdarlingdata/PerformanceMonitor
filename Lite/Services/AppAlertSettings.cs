@@ -12,11 +12,8 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Adapts Lite's App.* static settings to IAlertSettings. Pass-through only —
-/// reads live App values on each access so a settings reload is seen immediately.
-/// Stateless; safe to construct once and share. Plan D delivers this; swapping
-/// the backing store for a real preferences file is a later, separate change
-/// that will not touch the alert services.
+/// Adapts Lite's App.* static settings to IAlertSettings. Pass-through: reads live App values on each access so a
+/// settings reload is seen immediately. Stateless.
 /// </summary>
 public sealed class AppAlertSettings : IAlertSettings
 {

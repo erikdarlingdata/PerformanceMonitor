@@ -15,35 +15,29 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The replica's own view of replication (#12099): what a PostgreSQL standby knows about itself, the other half of
-/// <see cref="PgReplicationStatsCollector"/>, which is a primary-side view and is empty on a standby. One row per cycle on a server
-/// that is in recovery.
+/// The replica's own view of replication (#12099), the other half of <see cref="PgReplicationStatsCollector"/>, which is
+/// primary-side and empty on a standby. One row per cycle on a server in recovery.
 ///
-/// <para><b>What the standby can say that the primary cannot.</b> The primary's <c>pg_stat_replication</c> shows a standby streaming and
-/// how far behind it is. Only the standby knows whether its WAL receiver is running (<c>pg_stat_wal_receiver</c>), whether replay is
-/// paused (a paused replay leaves the receiver streaming and the primary's <c>state</c> reading <c>streaming</c>), how much it has
-/// received and not yet replayed, and how many queries recovery cancelled to get its WAL applied
-/// (<c>pg_stat_database_conflicts</c>).</para>
+/// <para>Only the standby knows whether its WAL receiver is running (<c>pg_stat_wal_receiver</c>), whether replay is paused
+/// (the primary's <c>state</c> still reads <c>streaming</c>), how much WAL it received and not yet replayed, and how many
+/// queries recovery cancelled (<c>pg_stat_database_conflicts</c>).</para>
 ///
-/// <para><b>A row is written even with no WAL receiver.</b> A standby fed from an archive, or one whose receiver has stopped, has no row in
-/// <c>pg_stat_wal_receiver</c>. The query starts from a single constant row and left-joins the view, so that case is stored with a NULL
-/// <c>receiver_status</c> and the read says "no receiver" rather than showing nothing.</para>
+/// <para>A row is written even with no WAL receiver (an archive standby, or a stopped receiver). The query starts from a
+/// single constant row and left-joins the view, so <c>receiver_status</c> is NULL and the read says "no receiver".</para>
 ///
-/// <para><b>Replay lag in bytes and in seconds, and why neither stands alone.</b> The byte figure is received-but-not-replayed WAL
-/// (<c>pg_last_wal_receive_lsn</c> against <c>pg_last_wal_replay_lsn</c>). The seconds figure is the age of the last replayed
-/// transaction, <c>now() - pg_last_xact_replay_timestamp()</c>, which also grows on a primary that is simply idle. A large age with zero
-/// bytes behind is an idle primary, not a stall, so the analysis fact reads the two together.</para>
+/// <para>Replay lag is stored in bytes (<c>pg_last_wal_receive_lsn</c> against <c>pg_last_wal_replay_lsn</c>) and seconds
+/// (<c>now() - pg_last_xact_replay_timestamp()</c>). The seconds figure also grows on an idle primary, so a large age with
+/// zero bytes behind is not a stall, and the analysis fact reads the two together.</para>
 ///
-/// <para><b>Conflict cancels are stored cumulative</b>, summed over every database, and differenced when read, the same rule as the other
-/// cumulative PostgreSQL counters (<c>pg_database_stats</c>). A dropped database lowers the sum, and the read treats that as a reset.</para>
+/// <para>Conflict cancels are stored cumulative, summed over every database, and differenced when read. A dropped database
+/// lowers the sum, and the read treats that as a reset.</para>
 ///
-/// <para><b>The sender host is the one address stored</b>, the upstream the receiver is connected to, which is the same kind of value
-/// <c>pg_replication_stats.client_addr</c> already holds for a downstream. The connection string (<c>conninfo</c>) is never read: it
-/// can carry a password.</para>
+/// <para>The sender host (the upstream the receiver connects to) is the one address stored. <c>conninfo</c> is never read:
+/// it can carry a password.</para>
 ///
-/// <para>Readable by <c>pg_monitor</c> (it holds <c>pg_read_all_stats</c>, which <c>pg_stat_wal_receiver</c> needs for anything beyond the
-/// process id). Runs only when the target is in recovery and is not Aurora: an Aurora reader reports recovery but reads shared storage and
-/// has no WAL receiver by design, so the read answers not collected there.</para>
+/// <para><c>pg_monitor</c> holds <c>pg_read_all_stats</c>, which <c>pg_stat_wal_receiver</c> needs beyond the process id.
+/// It runs only when the target is in recovery and is not Aurora: an Aurora reader reports recovery but has no WAL
+/// receiver, so the read answers not collected.</para>
 /// </summary>
 public sealed class PgStandbyStatsCollector : PostgresCollectorDefinitionBase<PgStandbyStatsCollector.Row>
 {
@@ -53,17 +47,15 @@ public sealed class PgStandbyStatsCollector : PostgresCollectorDefinitionBase<Pg
     {
     }
 
-    /// <param name="ReceiverStatus">The WAL receiver's status (<c>streaming</c>, <c>starting</c>, <c>stopping</c>, <c>waiting</c>,
-    /// <c>restarting</c>, <c>stopped</c>). NULL when there is no receiver process at all.</param>
-    /// <param name="ReplayPauseState"><c>not paused</c>, <c>pause requested</c> or <c>paused</c>. On PostgreSQL 13 only the first and
-    /// last exist (<c>pg_is_wal_replay_paused</c>).</param>
+    /// <param name="ReceiverStatus">The WAL receiver's status. NULL when there is no receiver process.</param>
+    /// <param name="ReplayPauseState"><c>not paused</c>, <c>pause requested</c> or <c>paused</c>. PostgreSQL 13 has only the
+    /// first and last (<c>pg_is_wal_replay_paused</c>).</param>
     /// <param name="ReplayLagBytes">WAL received and not yet replayed. NULL when nothing has been received (an archive standby).</param>
     /// <param name="ReplayLagSeconds">Age of the last replayed transaction. NULL until one has been replayed. Grows on an idle primary.</param>
-    /// <param name="ApplyDelaySeconds"><c>recovery_min_apply_delay</c> in seconds (#12099): how long the standby deliberately waits before applying WAL, so
-    /// the age of its last replayed transaction is at least this much on a healthy delayed standby. 0 when unset. NULL on PostgreSQL 10 and 11, where the
-    /// setting lives in <c>recovery.conf</c> and is not readable.</param>
-    /// <param name="ConflRecordedAll">The six cancel counters summed over every database, cumulative. <c>ConflLogicalSlot</c> is NULL
-    /// below PostgreSQL 16, where the column does not exist.</param>
+    /// <param name="ApplyDelaySeconds"><c>recovery_min_apply_delay</c> in seconds (#12099), so a healthy delayed standby's
+    /// replay age is at least this much. 0 when unset. NULL on PostgreSQL 10 and 11, where the setting is not readable.</param>
+    /// <param name="ConflRecordedAll">The cancel counters summed over every database, cumulative. <c>ConflLogicalSlot</c> is
+    /// NULL below PostgreSQL 16, where the column does not exist.</param>
     public readonly record struct Row(
         string? ReceiverStatus,
         string? SenderHost,
@@ -156,9 +148,9 @@ WHERE pg_catalog.pg_is_in_recovery()";
     public override bool IsDarlingOnly => true;
 
     /// <summary>
-    /// A server that is in recovery and is not Aurora (#12099). The role is a fact that changes on a failover and is probed at connect, so a standby
-    /// promoted since then still passes this gate until its next connect. The query itself returns no rows once the server is out of recovery. Aurora reports recovery on every reader, but a reader has no WAL
-    /// receiver by design, so it is left out and the read says so.
+    /// A server in recovery that is not Aurora (#12099). The role is probed at connect, so a promoted standby passes this gate
+    /// until its next connect, and the query returns no rows once out of recovery. An Aurora reader reports recovery but has no
+    /// WAL receiver, so it is left out.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => target.IsInRecovery && !target.IsAurora;
 

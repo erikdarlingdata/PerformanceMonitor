@@ -13,9 +13,8 @@ using PerformanceMonitor.Darling.Analysis;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #12277: the sentence above the Index candidates grid. It words each source state the way the web panel does (<c>empty</c>, <c>not_collected</c>, <c>precondition</c>,
-/// <c>unavailable</c>), so an empty list is called "no candidate" only when every source that can run read clean, and a list cut at the panel's limit says how many there are.
-/// A pure function so each state is tested without a window.
+/// #12277: the sentence above the Index candidates grid. It words each source state as the web panel does, so an empty list
+/// says "no candidate" only when every source that can run read clean, and a list cut at the panel's limit says how many exist.
 /// </summary>
 public static class PgIndexCandidateNote
 {

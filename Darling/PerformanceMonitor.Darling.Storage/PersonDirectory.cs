@@ -22,8 +22,8 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The journal events of the people directory (#7107). Only the store owner journals them: <see cref="PersonDirectory"/> writes each in the
-/// transaction of its change, on the owner connection, and the journal's owner-only trigger refuses every one of them from the <c>mcp</c>,
-/// <c>admin</c>, <c>viewer</c> and <c>web</c> logins, so no other login can write a row that says an administrator mapped or granted somebody.
+/// transaction of its change, and the journal's owner-only trigger refuses them from the <c>mcp</c>, <c>admin</c>, <c>viewer</c> and
+/// <c>web</c> logins, so no other login can write a row that says an administrator mapped or granted somebody.
 /// </summary>
 public static class PersonEvents
 {
@@ -103,12 +103,11 @@ public sealed record PersonRow(long PersonId, string DisplayName, bool Enabled, 
     IReadOnlyList<PersonIdentityRow> Identities, IReadOnlyList<PersonGrantRow> Grants);
 
 /// <summary>
-/// The one writer of <c>config.person</c>, <c>config.person_identity</c> and <c>config.person_grant</c> (#7107). Every surface (the Viewer's
-/// people commands through the command plane, the signed-in admin web seat) calls it with the store OWNER's data source: no other role holds
-/// a write on the three tables, and none is given one. No MCP tool, chat message or agent token reaches it. Each write checks its input,
-/// changes the row and journals its event (<see cref="PersonEvents"/>) in ONE transaction, with the administrator as the actor
-/// (<c>person:&lt;login&gt;</c>) and the surface in the detail. A refusal changes nothing and never throws.
-/// <para>Only an <c>approve</c> grant is read (#7109): it decides who can approve an agent-proposed action. The other grants change what no path may do yet.</para>
+/// The one writer of <c>config.person</c>, <c>config.person_identity</c> and <c>config.person_grant</c> (#7107). Every surface calls it
+/// with the store owner's data source, because no other role holds a write on the three tables. No MCP tool, chat message or agent token
+/// reaches it. Each write checks its input, changes the row and journals its event (<see cref="PersonEvents"/>) in one transaction, with the
+/// administrator as the actor (<c>person:&lt;login&gt;</c>) and the surface in the detail. A refusal changes nothing and never throws.
+/// <para>Only an <c>approve</c> grant is read (#7109): it decides who can approve an agent-proposed action.</para>
 /// </summary>
 public static class PersonDirectory
 {
@@ -219,13 +218,13 @@ SELECT EXISTS (SELECT 1 FROM config.person_identity WHERE person_id = $1)
     OR EXISTS (SELECT 1 FROM config.person_grant WHERE person_id = $1)";
 
     /// <summary>
-    /// Deletes a person with nothing attached (#8777). A person with history, a row in <c>config.investigation_request_askers</c> or
-    /// <c>config.investigation_person_messages</c>, is refused with <see cref="PersonHasHistoryCode"/>: the first table's foreign key cascades
-    /// and the second's sets null, so a delete would take or orphan that history. History is checked first, because removing sign-ins and grants
-    /// does not make such a person deletable. A person with a sign-in or a grant is refused with <see cref="PersonInUseCode"/>.
-    /// <para>The row lock comes before the checks. Every insert that references the person takes a key-share lock on the person's row, which
-    /// the row lock conflicts with: a sign-in, grant, asker or message row added at the same moment either commits first, and the checks read
-    /// it, or waits for the delete and then fails on its own foreign key. Nothing is left pointing at a deleted person.</para>
+    /// Deletes a person with nothing attached (#8777). A person with history (a row in <c>config.investigation_request_askers</c> or
+    /// <c>config.investigation_person_messages</c>) is refused with <see cref="PersonHasHistoryCode"/>, because the first table's foreign key
+    /// cascades and the second's sets null. History is checked first, since removing sign-ins and grants does not make such a person
+    /// deletable. A person with a sign-in or grant is refused with <see cref="PersonInUseCode"/>.
+    /// <para>The row lock comes before the checks. An insert that references the person takes a key-share lock the row lock conflicts with,
+    /// so a concurrent sign-in, grant, asker or message row either commits first and the checks read it, or waits and then fails on its
+    /// foreign key.</para>
     /// </summary>
     public static Task<PersonWriteResult> DeletePersonAsync(NpgsqlDataSource owner, long personId, string actor, string surface,
         CancellationToken cancellationToken = default) =>
@@ -327,9 +326,9 @@ SELECT EXISTS (SELECT 1 FROM config.person_identity WHERE person_id = $1)
         }, cancellationToken);
 
     /// <summary>
-    /// Grants a person one capability for one scope: one server (<paramref name="scopeServerId"/>), one tag (<paramref name="scopeTagId"/>) or the
-    /// fleet (neither). <paramref name="kinds"/> is required for <c>request_level_3</c> and <c>approve</c> and refused for the rest. One grant per
-    /// person, capability and scope: a second is refused with <c>grant_exists</c> (remove the first to change its kinds).
+    /// Grants a person one capability for one scope: one server (<paramref name="scopeServerId"/>), one tag (<paramref name="scopeTagId"/>) or
+    /// the fleet (neither). <paramref name="kinds"/> is required for <c>request_level_3</c> and <c>approve</c> and refused for the rest. A
+    /// second grant for the same person, capability and scope is refused with <c>grant_exists</c>.
     /// </summary>
     public static Task<PersonWriteResult> AddGrantAsync(NpgsqlDataSource owner, long personId, int? scopeServerId, int? scopeTagId, string? capability,
         IReadOnlyCollection<string>? kinds, string actor, string surface, CancellationToken cancellationToken = default)
@@ -490,10 +489,9 @@ UNION
 SELECT person_id FROM config.investigation_person_messages WHERE person_id IS NOT NULL";
 
     /// <summary>
-    /// The ids of the people with history, the people <see cref="DeletePersonAsync"/> refuses with <see cref="PersonHasHistoryCode"/>. Reads
-    /// <c>config.investigation_request_askers</c> and <c>config.investigation_person_messages</c>, which the store owner and the admin role
-    /// read and the viewer, web and mcp roles do not. Answers null when the login may not read them or the store has no such tables: the
-    /// caller then does not know who has history, and the delete itself still refuses.
+    /// The ids of the people <see cref="DeletePersonAsync"/> refuses with <see cref="PersonHasHistoryCode"/>, read from
+    /// <c>config.investigation_request_askers</c> and <c>config.investigation_person_messages</c>, which the store owner and admin role read and
+    /// the viewer, web and mcp roles do not. Null when the login may not read them or the store lacks the tables: the delete itself still refuses.
     /// </summary>
     public static async Task<IReadOnlySet<long>?> PeopleWithHistoryAsync(NpgsqlDataSource source, CancellationToken cancellationToken = default)
     {

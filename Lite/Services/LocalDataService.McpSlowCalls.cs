@@ -14,26 +14,25 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// One MCP tool call that took over the slow-call threshold (#9423, #9424). Never carries an argument value: the only argument
-/// kept is the window the call asked for.
+/// One MCP tool call that took over the slow-call threshold (#9423, #9424). Carries no argument value except the window.
 /// </summary>
 /// <param name="CallTimeUtc">When the call started, UTC.</param>
 /// <param name="Tool">The tool name.</param>
-/// <param name="Outcome">ok, error (the tool answered with an error envelope or flagged an error), exception (a throw reached the caller) or cancelled.</param>
+/// <param name="Outcome">ok, error (an error envelope), exception (a throw reached the caller) or cancelled.</param>
 /// <param name="TotalMs">Whole call time in milliseconds, from the call filter's entry to the tool's return.</param>
-/// <param name="LockWaitMs">Time spent waiting for the store's read lock, added up over every connection the call opened.</param>
+/// <param name="LockWaitMs">Time spent waiting for the store's read lock, summed over every connection the call opened.</param>
 /// <param name="HotMs">Read time that is not an archive span read, inside the total. NULL when the tool keeps no phase split.</param>
 /// <param name="ArchiveMs">Time spent reading archive spans, inside the total. NULL when the tool keeps no phase split.</param>
 /// <param name="ArchiveFiles">Archive files those span reads opened. NULL when the tool keeps no phase split.</param>
 /// <param name="ResponseBytes">UTF-8 bytes of the text the call returned.</param>
 /// <param name="HoursBack">The hours_back (or hours) the call asked for, when it had one.</param>
-/// <param name="ProcessPeakWorkingSetBytes">The highest working set of the whole Lite process while the call ran (the compaction history's figure, read the same way). Calls that overlap share it. Stored in the <c>peak_working_set_bytes</c> column.</param>
-/// <param name="DuckDbPeakMemoryBytes">The highest duckdb_memory() total read while the call ran. NULL when the store lock was busy at every read. Calls that overlap share it. Stored in the <c>duckdb_memory_bytes</c> column.</param>
-/// <param name="MemorySource">Where the two memory figures came from, in words, including what the sampling can miss.</param>
+/// <param name="ProcessPeakWorkingSetBytes">Highest working set of the Lite process while the call ran. Overlapping calls share it. Stored in <c>peak_working_set_bytes</c>.</param>
+/// <param name="DuckDbPeakMemoryBytes">Highest duckdb_memory() total read while the call ran. NULL when the store lock was busy at every read. Overlapping calls share it. Stored in <c>duckdb_memory_bytes</c>.</param>
+/// <param name="MemorySource">Where the two memory figures came from, including what the sampling can miss.</param>
 /// <param name="ServerName">The server the reply names, else the server_name the call carried. NULL when the call named none.</param>
-/// <param name="RowsReturned">Rows the reply holds, read from its count or its one array. NULL when the reply carries neither.</param>
-/// <param name="AnsweredFrom">Which read answered the call (#9885): <c>chain</c>, or <c>fold: </c> and its short reason, as <c>get_object_usage</c> says it in its reply. NULL for a tool that records none.</param>
-/// <param name="PhaseSplit">The call's phases in words, the line <c>ReadPhaseSplit.Describe</c> writes (#9885). NULL for a tool that records none.</param>
+/// <param name="RowsReturned">Rows the reply holds, from its count or its one array. NULL when the reply carries neither.</param>
+/// <param name="AnsweredFrom">Which read answered the call (#9885): <c>chain</c>, or <c>fold: </c> and its short reason. NULL for a tool that records none.</param>
+/// <param name="PhaseSplit">The call's phases in words, from <c>ReadPhaseSplit.Describe</c> (#9885). NULL for a tool that records none.</param>
 public sealed record McpSlowCall(
     DateTime CallTimeUtc,
     string Tool,

@@ -15,11 +15,11 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #10959: a monitored server whose clock runs ahead of the store's writes rows whose interval starts later than they were collected. The raw
-/// Query Store reads place a window by the interval's start and bound <c>collection_time</c> below by the window's start less an hour of slack
-/// (<see cref="QueryStoreIntervalWide.CollectionFloorSlackSql"/>), so a row collected more than that before its interval started falls under the
-/// floor and the read drops it. The skew is measured once from the server's newest collected hour (<see cref="ReadAsync"/>, <see cref="ReadRawAsync"/>), and the floor
-/// moves down by it for the read's own transaction (<see cref="ApplyAsync"/>). Both products read the one probe.
+/// #10959: a monitored server whose clock runs ahead of the store's writes rows whose interval starts later than they were collected.
+/// The raw Query Store reads floor <c>collection_time</c> at the window's start less an hour
+/// (<see cref="QueryStoreIntervalWide.CollectionFloorSlackSql"/>), so such a row falls under the floor and is dropped. The skew is
+/// measured once from the server's newest collected hour (<see cref="ReadAsync"/>, <see cref="ReadRawAsync"/>) and moves the floor
+/// down for the read's transaction (<see cref="ApplyAsync"/>). Both products read the one probe.
 /// </summary>
 public static class QueryStoreClockAhead
 {
@@ -32,8 +32,7 @@ public static class QueryStoreClockAhead
 
     /// <summary>
     /// The raw reads' <c>collection_time</c> floor interval: <see cref="QueryStoreIntervalWide.CollectionFloorSlackSql"/> plus the skew
-    /// <see cref="ApplyAsync"/> set in the read's transaction. With no skew set the setting is NULL (or empty after a rolled-back set) and the
-    /// floor is the hour alone, so every other caller of the statement reads what it always did.
+    /// <see cref="ApplyAsync"/> set in the read's transaction. With no skew the setting is NULL (or empty after a rollback), so the floor is the hour alone.
     /// </summary>
     public const string CollectionFloorSql =
         "(" + QueryStoreIntervalWide.CollectionFloorSlackSql
@@ -49,12 +48,10 @@ public static class QueryStoreClockAhead
             : null;
 
     /// <summary>
-    /// The probe, over ONE server's newest collected hour: $1 the server. <c>first_execution_time</c> is bound below by the coverage watermark less
-    /// the edge margin (every stored row has <c>first_execution_time &gt; collection_time - margin</c>, so the newest hour's rows are in it) and not
-    /// above, so the existing <c>first_execution_time</c> index drives the read and a fast clock's rows are kept. The newest collection time is
-    /// taken from those rows, and the newest interval start is read over the collections within an hour of it. Returns one row (newest collection,
-    /// newest interval start), or none when the server has no row in range. The summary route's probe, which has already resolved the margin
-    /// for its own read and so reads the wide table and its coverage row anyway. The raw route reads <see cref="RawProbeSql"/> instead.
+    /// The probe over ONE server's newest collected hour: $1 the server. <c>first_execution_time</c> is bound below by the coverage
+    /// watermark less the edge margin (every stored row has <c>first_execution_time &gt; collection_time - margin</c>) and not above, so
+    /// the <c>first_execution_time</c> index drives the read and a fast clock's rows are kept. Returns one row (newest collection, newest
+    /// interval start), or none. The summary route's probe, which already has the margin. The raw route reads <see cref="RawProbeSql"/>.
     /// </summary>
     public static string ProbeSql(TimeSpan edgeMargin) => $"""
         WITH recent AS
@@ -89,16 +86,13 @@ public static class QueryStoreClockAhead
         await RunAsync(ProbeSql(edgeMargin), connection, transaction, serverId, commandTimeoutSeconds, cancellationToken);
 
     /// <summary>
-    /// The raw route's probe: $1 the server. The raw reads depend on <c>collect.query_store_stats</c> alone, so the probe reads that table and
-    /// nothing else: no wide table and no coverage row, which a store can lack or deny without taking a raw read down (the raw route is what a
-    /// refused or faulted table read falls back to). The server's newest <c>collection_time</c> comes first, from the table's
-    /// <c>(server_id, collection_time)</c> index read backward for one row, and the newest interval start is read over the collections within an
-    /// hour of it, by the same index. Neither step reads a margin's worth of rows, so the cost does not grow with the interval length or with a
-    /// server that stopped collecting. The hour's lower bound is a scalar subquery (an InitPlan), not a join condition on the newest-row CTE
-    /// (#10959): a join condition on a CTE row is no index bound and no chunk exclusion, so the hypertable's Append read every chunk of the server
-    /// (3.2 million rows to keep 20,689), while a scalar bound lets ChunkAppend exclude chunks at run time. The newest collection is
-    /// <c>max(r.collection_time)</c> and the upper bound is implied. Returns one row (newest collection, newest interval start), both NULL
-    /// when the server has no raw row.
+    /// The raw route's probe: $1 the server. It reads <c>collect.query_store_stats</c> alone, with no wide table or coverage row, which a
+    /// store can lack or deny without taking a raw read down (the raw route is the fallback for a refused table read). The newest
+    /// <c>collection_time</c> comes from the <c>(server_id, collection_time)</c> index read backward for one row, then the newest interval
+    /// start over the collections within an hour of it, so the cost does not grow with the interval length.
+    /// The hour's lower bound is a scalar subquery (an InitPlan), not a join condition on the newest-row CTE (#10959): a join
+    /// condition is no index bound and no chunk exclusion, so the hypertable's Append read every chunk (3.2 million rows to keep
+    /// 20,689), while a scalar bound lets ChunkAppend exclude chunks at run time. Returns one row, both NULL when the server has no raw row.
     /// </summary>
     public static readonly string RawProbeSql = $"""
         SELECT max(r.collection_time), max(r.interval_start_time_utc)
@@ -140,8 +134,8 @@ public static class QueryStoreClockAhead
 
     /// <summary>
     /// Measures the server's skew from the raw table (<see cref="RawProbeSql"/>) and, when it runs ahead, sets it for the rest of
-    /// <paramref name="transaction"/>, so a raw read in it floors <c>collection_time</c> by <see cref="CollectionFloorSql"/>. A server with no skew
-    /// pays the probe and nothing else, and reads the statement as it always was. Returns the skew, for the answer's note.
+    /// <paramref name="transaction"/>, so a raw read in it floors <c>collection_time</c> by <see cref="CollectionFloorSql"/>.
+    /// Returns the skew, for the answer's note.
     /// </summary>
     public static async Task<TimeSpan?> ApplyAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)

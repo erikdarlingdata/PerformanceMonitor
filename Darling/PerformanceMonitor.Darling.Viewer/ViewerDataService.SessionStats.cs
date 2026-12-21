@@ -17,19 +17,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One point on the Session Stats trend: a single server-wide session-summary snapshot from
-/// <c>session_summary_stats</c> — the status-count breakdown that drives the chart's seven series plus the
-/// attribution columns (top application / top host / distinct databases) the summary panel shows.
+/// One point on the Session Stats trend: a server-wide session-summary snapshot from <c>session_summary_stats</c>, the status-count breakdown behind the chart's seven series
+/// plus the attribution columns (top application, top host, distinct databases) the summary panel shows.
 /// </summary>
 /// <remarks>
-/// <b>Source note (verified).</b> This is the server-wide <c>session_summary_stats</c> table (view
-/// <c>v_session_summary_stats</c>), the <see cref="PerformanceMonitor.Collectors.SessionSummaryStatsCollector"/>
-/// that is the 1:1 Dashboard-parity port of <c>install/36_collect_session_stats.sql</c> — one aggregate row
-/// per collection with all twelve columns the Dashboard's <c>SessionStatsItem</c> carries. It is deliberately
-/// NOT the per-application <c>session_stats</c> table (view <c>v_session_stats</c>, one row per
-/// <c>program_name</c>) that FinOps' Application Connections read uses — that table has no
-/// background/idle/waiting-for-memory/host/database columns, so it cannot feed the Dashboard's chart or
-/// summary. The names are intentionally distinct so the two never collide.
+/// The source is the server-wide <c>session_summary_stats</c> table (view <c>v_session_summary_stats</c>, <see cref="PerformanceMonitor.Collectors.SessionSummaryStatsCollector"/>,
+/// the port of <c>install/36_collect_session_stats.sql</c>), one aggregate row per collection with all twelve columns of the Dashboard's <c>SessionStatsItem</c>.
+/// It is not the per-application <c>session_stats</c> table (view <c>v_session_stats</c>) that FinOps' Application Connections read uses, which lacks the
+/// background, idle, waiting-for-memory, host and database columns. The names differ so the two never collide.
 /// </remarks>
 public sealed record SessionStatsPoint(
     DateTime CollectionTime,
@@ -50,29 +45,19 @@ public sealed record SessionStatsPoint(
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The Session Stats trend read: every server-wide session-summary snapshot in the settable window,
-    /// bucketed to <see cref="TrendBudget.Chart"/>'s point budget (#4234), so the chart plots the seven
-    /// status counts over time and the summary panel reads the latest bucket's attribution columns (the
-    /// same shape the Dashboard's <c>GetSessionStatsAsync</c> returns). Runs on the
-    /// <c>v_session_summary_stats</c> passthrough view; both bounds are inclusive (<c>&gt;= $2 AND
-    /// &lt;= $3</c>, naive UTC via <see cref="AddWindowParameters"/>). 2,016 rows over 7 days at the
-    /// collector's 5-minute cadence, with no cap, is the issue's own measured number.
-    /// <para>#4234: the eight status/count columns are gauges (ruling item 2) — a bucket's value is the
-    /// plain average of its collections. The four attribution columns (top application/host name and
-    /// their connection counts) cannot be averaged, so <c>latest</c> carries forward the LAST physical
-    /// collection's own values inside each bucket (<c>DISTINCT ON</c>, newest first) rather than any
-    /// blended or dropped answer — matching what the pre-bucket read's own newest row inside a would-be
-    /// bucket already showed. <c>first_collection_time</c>/<c>collection_count</c> let the C# reader stamp
-    /// a bucket that merged nothing at its one collection's own raw time (ruling item 3). $4 the bucket
-    /// width in minutes.</para>
+    /// The Session Stats trend read: every server-wide session-summary snapshot in the window, bucketed to <see cref="TrendBudget.Chart"/>'s point budget (#4234),
+    /// so the chart plots the status counts and the summary panel reads the latest bucket's attribution columns (the shape of the Dashboard's <c>GetSessionStatsAsync</c>).
+    /// Runs on the <c>v_session_summary_stats</c> passthrough view. Both bounds are inclusive (<c>&gt;= $2 AND &lt;= $3</c>, naive UTC via <see cref="AddWindowParameters"/>).
+    /// <para>#4234: the eight status/count columns are gauges (ruling item 2), so a bucket's value is the average of its collections.
+    /// The four attribution columns (top application/host and their connection counts) cannot be averaged, so <c>latest</c> carries the last physical collection's
+    /// values inside each bucket (<c>DISTINCT ON</c>, newest first). <c>first_collection_time</c>/<c>collection_count</c> let the C# reader stamp a bucket that
+    /// merged nothing at its one collection's raw time (ruling item 3). $4 the bucket width in minutes.</para>
     /// </summary>
     public static readonly string SessionStatsSql = ServerTrendSql.SessionSummary;
 
     /// <summary>
-    /// The server-wide session-summary trend over the window, bucketed to <see cref="TrendBudget.Chart"/>'s
-    /// point budget (#4234). A bucket holding exactly one physical collection is stamped at that
-    /// collection's own raw time rather than the bucket grid when EVERY bucket this call returned is such
-    /// a singleton (ruling item 3).
+    /// The server-wide session-summary trend over the window, bucketed to <see cref="TrendBudget.Chart"/>'s point budget (#4234).
+    /// A bucket holding one physical collection is stamped at that collection's raw time instead of the bucket grid when every bucket returned is such a singleton (ruling item 3).
     /// </summary>
     public async Task<List<SessionStatsPoint>> GetSessionStatsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)

@@ -33,17 +33,13 @@ public enum DataImportOpenFailure
 }
 
 /// <summary>
-/// Sorts a failure to open the old store into the one cause a retry can fix (a lock) and the two known causes no retry
-/// can fix, so Import Data asks the user to close the previous application only when that is the remedy.
-/// <para>A lock is read from the whole exception chain, in three forms. DuckDB's own text: "Could not set lock on file"
-/// and "Conflicting lock" (Unix), "being used by another process" (English Windows) and "File is already open in", the
-/// suffix DuckDB appends on Windows when it can name the holder, which survives an OS message in another language. A
-/// Win32 sharing-violation (32) or lock-violation (33) code carried as an exception HResult. The same code on an inner
-/// <see cref="Win32Exception"/>.</para>
-/// <para>A storage mismatch reports "Trying to read a database file with version number", "Failed to deserialize" or
-/// the bare words "storage version". Corruption reports "not a valid DuckDB database file" or "Corrupt database file".
-/// The phrases are matched over the exception messages, inner exceptions included, with quoted file paths blanked (#7824). Anything else is
-/// <see cref="DataImportOpenFailure.Unknown"/>. Pure, so a test drives it with the exception shapes alone.</para>
+/// Sorts a failure to open the old store into a lock (a retry can fix it) or a cause no retry can fix, so Import Data
+/// asks the user to close the previous application only when that helps.
+/// <para>A lock is read from the whole exception chain: DuckDB's text ("Could not set lock on file", "Conflicting lock",
+/// "being used by another process", and "File is already open in", which survives a non-English OS message), a Win32
+/// sharing-violation (32) or lock-violation (33) HResult, or the same code on an inner <see cref="Win32Exception"/>.</para>
+/// <para>A storage mismatch or corruption is matched by DuckDB's phrases over every exception message, with quoted file
+/// paths blanked (#7824). Anything else is <see cref="DataImportOpenFailure.Unknown"/>.</para>
 /// </summary>
 public static class DataImportOpenFailureClassifier
 {
@@ -91,10 +87,8 @@ public static class DataImportOpenFailureClassifier
     private static bool IsSharingOrLockViolation(int code) => code is SharingViolation or LockViolation;
 
     /// <summary>
-    /// The message the import reports for a failure no retry can fix, built after the archive copy so it states what
-    /// the import did: the parquet files copied from the previous install's archive folder, or that there were none,
-    /// and that the data the old install had not yet archived was not imported. It names the cause and carries
-    /// DuckDB's own text.
+    /// The message for a failure no retry can fix, built after the archive copy: how many parquet files were copied
+    /// (or none), that data the old install had not archived was not imported, the cause and DuckDB's own text.
     /// </summary>
     public static string UserMessage(DataImportOpenFailure failure, Exception ex, int filesCopied)
     {

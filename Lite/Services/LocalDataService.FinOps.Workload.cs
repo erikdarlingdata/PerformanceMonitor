@@ -145,12 +145,9 @@ ORDER BY c.cpu_time_ms DESC";
         }
     }
 
-    /// <summary>
-    /// Gets per-application connection counts plus the collected per-app resource + session-status metrics
-    /// from session_stats (last 24 hours). Aggregates snapshots of sys.dm_exec_sessions grouped by
-    /// program_name: AVG/MAX for connection/running/sleeping/dormant counts and CPU/reads/writes/logical-reads
-    /// (the resource columns are nullable, so AVG/MAX yield NULL until populated).
-    /// </summary>
+    /// <summary>Gets per-application connection counts plus the per-app resource and session-status metrics from session_stats (last 24 hours),
+    /// aggregated from sys.dm_exec_sessions snapshots grouped by program_name: AVG/MAX for the counts and the resource columns, which are
+    /// nullable, so AVG/MAX yield NULL until populated.</summary>
     public async Task<List<ApplicationConnectionRow>> GetApplicationConnectionsAsync(int serverId, CancellationToken cancellationToken = default)
     {
         using var connection = await OpenConnectionAsync(null, cancellationToken);
@@ -221,14 +218,8 @@ ORDER BY max_connections DESC";
         return items;
     }
 
-    /// <summary>
-    /// Both top-consumer grids (by total CPU, by average CPU per execution) for the utilization summary, from
-    /// ONE pass over query_stats/file_io_stats (#4227 Lite parity with Darling's merge). Measured on a seeded
-    /// DuckDB (one server, 4,800 query_stats + 960 file_io_stats rows in the 24h window): the old two-statement
-    /// pair averaged ~130-220ms (two <see cref="OpenConnectionAsync"/> calls, two read-lock acquisitions, two
-    /// full aggregations of the same window); this one statement plus client-side ranking averaged ~60-110ms —
-    /// roughly half, mostly the second connection-open/read-lock it no longer pays for.
-    /// </summary>
+    /// <summary>Both top-consumer grids (by total CPU, by average CPU per execution) for the utilization summary, from ONE pass over
+    /// query_stats/file_io_stats (#4227, parity with Darling's merge), so the window is aggregated and the connection and read lock taken once.</summary>
     public async Task<(List<TopResourceConsumerRow> ByTotal, List<TopResourceConsumerRow> ByAvg)> GetTopResourceConsumersAsync(int serverId, int hoursBack = 24, int topN = 5, CancellationToken cancellationToken = default)
     {
         var cutoff = DateTime.UtcNow.AddHours(-hoursBack);
@@ -534,12 +525,11 @@ LIMIT $3";
     }
 
     /// <summary>
-    /// High-impact queries: 80/20 analysis across CPU/duration/reads/writes/memory/executions. Aggregates to query_hash
-    /// level, keeps the hashes the scorer can keep (the top $3 on each of its six measures), looks up the sample text
-    /// for those alone, and ships them to <see cref="HighImpactScorer"/> (#8117, the shape Darling's
-    /// HighImpactQueriesSql took in #8084 and #6803). $1 server_id, $2 cutoff, $3 the scorer's per-measure keep count, $4 where the
-    /// sample text span starts (<see cref="SampleSpanStart"/>).
-    /// Names <c>v_query_stats</c> wherever it reads the window, so the archive relation swap finds every read.
+    /// High-impact queries: 80/20 analysis across CPU/duration/reads/writes/memory/executions. Aggregates to query_hash level, keeps the hashes
+    /// the scorer can keep (the top $3 on each of its six measures), looks up the sample text for those alone, and ships them to
+    /// <see cref="HighImpactScorer"/> (#8117, same shape as Darling's HighImpactQueriesSql, #8084 and #6803). $1 server_id, $2 cutoff, $3 the
+    /// scorer's per-measure keep count, $4 where the sample text span starts (<see cref="SampleSpanStart"/>). Names <c>v_query_stats</c>
+    /// wherever it reads the window, so the archive relation swap finds every read.
     /// </summary>
     internal const string HighImpactQueriesSql = @"
 WITH win AS MATERIALIZED

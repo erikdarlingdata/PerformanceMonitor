@@ -21,16 +21,12 @@ namespace PerformanceMonitorLite.Mcp;
 /// <summary>
 /// Asks the user to confirm Lite's destructive write tools before they run (#9562): <c>delete_mute_rule</c>, <c>delete_notification_route</c>,
 /// <c>delete_query_tag</c>, <c>delete_query_tag_rule</c>, <c>reset_collector_schedules</c> and <c>remove_server</c>. The flow is the shared
-/// <see cref="McpWriteConfirmation"/> (the same one Darling's tools use), so the rules are the same: ask only when the client negotiated
-/// the multi round-trip flow and declares elicitation, count a yes only on a call that echoes the question's <c>requestState</c> for the
-/// same tool and arguments (once), answer <c>status: declined</c> as a normal result on no or a dismissed question, and run as before
-/// for every other client. <c>delete_query_tag</c> keeps its own <c>confirm_required</c> step for a tag with children, assignments or
-/// rules: a yes to the question does not set its <c>confirm</c>. The write gates
-/// (<c>mcp_allow_writes</c>, <c>mcp_allow_server_admin</c>) still decide whether a tool is served at all, and a tool that is not
-/// served never asks.
+/// <see cref="McpWriteConfirmation"/> that Darling's tools use: ask only when the client negotiated the multi round-trip flow and declares
+/// elicitation, count a yes once, only on a call that echoes the question's <c>requestState</c> for the same tool and arguments, answer
+/// <c>status: declined</c> on no or a dismissed question, and run unasked for every other client. <c>delete_query_tag</c> keeps its own
+/// <c>confirm_required</c> step for a tag with children, assignments or rules. The write gates still decide whether a tool is served.
 ///
-/// <para>Lite has no agent-action calls (no <c>agent_action</c> argument, no token that is not the user's), and a call that reaches a
-/// served write tool is made with the one token the user set, so no call is skipped as an agent's.</para>
+/// <para>Lite has no <c>agent_action</c> calls, and a served write tool is called with the one token the user set, so no call is skipped as an agent's.</para>
 /// </summary>
 internal static class McpWriteConfirmationLite
 {

@@ -16,23 +16,21 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// Keeps <c>qs_interval_newest</c>, the newest Regular row of every Query Store interval of the hot table, with the bounds a reduced
-/// read needs (#9994 part 2, <see cref="QueryStoreIntervalNewestSql"/>). The collector never touches the newest table: its publish
-/// appends the batch's Regular rows to <c>qs_interval_pending</c> in the transaction that inserts them into query_store_stats, and a
-/// refresh on the housekeeping tick folds the pending rows in. A reader that wants every hot key's newest row reads the newest table
-/// plus the pending tail.
+/// Keeps <c>qs_interval_newest</c>, the newest Regular row of every Query Store interval of the hot table, with the bounds a
+/// reduced read needs (#9994 part 2, <see cref="QueryStoreIntervalNewestSql"/>). The collector's publish appends the batch's
+/// Regular rows to <c>qs_interval_pending</c> in the transaction that inserts them into query_store_stats, and a refresh on the
+/// housekeeping tick folds them in. A reader reads the newest table plus the pending tail.
 ///
-/// <para><b>Why the collector appends and a tick merges.</b> A MERGE per publish would put a join, an update and a conflict surface in
-/// the collector's transaction, and a failure there would lose the tick's batch. The append cannot conflict with anything.</para>
+/// <para>The collector only appends because a MERGE per publish would put a join, an update and a conflict surface in the
+/// collector's transaction, where a failure would lose the tick's batch.</para>
 ///
-/// <para><b>The refresh drains only what it merged.</b> It aggregates the pending rows, MERGEs them into the newest table and deletes
-/// the pending rows in ONE transaction. A collector commit during the refresh is not in the transaction's snapshot, so the DELETE does
-/// not see it and its rows stay pending for the next refresh. A collection_id watermark was rejected: ids are assigned before commit, so
-/// a slow batch would commit under the mark.</para>
+/// <para>The refresh aggregates the pending rows, MERGEs them and deletes them in ONE transaction. A collector commit during the
+/// refresh is outside the snapshot, so its rows stay pending for the next refresh. A collection_id watermark does not work: ids
+/// are assigned before commit, so a slow batch would commit under the mark.</para>
 ///
-/// <para><b>Every mutation of the newest table or of the hot rows holds the store's write lock</b>: the refresh, <see cref="Rebuild"/>,
-/// the archive's DELETE (<see cref="DeleteBefore"/>) and the slice repair. The backfill holds the read lock across its write and its
-/// copy removal, which keeps the refresh out until the copies' pending rows are gone (<see cref="RemovePendingCopies"/>).</para>
+/// <para>Every mutation of the newest table or of the hot rows holds the store's write lock: the refresh, <see cref="Rebuild"/>,
+/// <see cref="DeleteBefore"/> and the slice repair. The backfill holds the read lock across its write and its copy removal, which
+/// keeps the refresh out until the copies' pending rows are gone (<see cref="RemovePendingCopies"/>).</para>
 /// </summary>
 internal static class QueryStoreIntervalNewest
 {
@@ -52,9 +50,9 @@ internal static class QueryStoreIntervalNewest
         Rebuilt,
 
         /// <summary>
-        /// The store is not ready and <c>query_store_stats</c> still takes the positional write (its digest columns are missing), whose rows
-        /// never reach the pending table. A rebuild now would mark the store ready over a table the next batch makes stale, so it waits for
-        /// the columns. The reader keeps reading the raw rows.
+        /// The store is not ready and <c>query_store_stats</c> still takes the positional write (its digest columns are missing),
+        /// whose rows never reach the pending table. A rebuild now would mark the store ready over a table the next batch makes
+        /// stale, so it waits for the columns and the reader keeps reading the raw rows.
         /// </summary>
         Deferred,
     }
@@ -105,10 +103,9 @@ internal static class QueryStoreIntervalNewest
 
     /// <summary>
     /// Marks the store not ready when it is ready, before a write that skips the pending append (the positional write of a
-    /// <c>query_store_stats</c> that has no digest columns, #9994 part 2). Marked before the write, not after: a crash between the two
-    /// leaves a store that rebuilds for nothing, where the other order leaves rows no refresh ever merges. Two such writers (two servers'
-    /// collectors) can both find it ready and update the one state row at once, and the second fails with a write conflict: that failure
-    /// is fine when the row now says not ready.
+    /// <c>query_store_stats</c> with no digest columns, #9994 part 2). Marking before the write means a crash leaves a store
+    /// that rebuilds for nothing, where the other order leaves rows no refresh merges. Two collectors can both find it ready and
+    /// update the one state row at once. The second fails with a write conflict, which is fine because the row now says not ready.
     /// </summary>
     internal static void MarkNotReadyIfReady(DuckDBConnection connection)
     {
@@ -136,9 +133,9 @@ internal static class QueryStoreIntervalNewest
     }
 
     /// <summary>
-    /// Rebuilds the newest table from the hot rows, empties the pending table and marks the store ready, in one transaction: a failure
-    /// leaves every table as it was. The caller holds the write lock (or is the init connection). Returns the keys written. Rows a
-    /// collector commits after the transaction's snapshot stay pending, because the DELETE sees only what the aggregate saw.
+    /// Rebuilds the newest table from the hot rows, empties the pending table and marks the store ready, in one transaction, so a
+    /// failure leaves every table as it was. The caller holds the write lock (or is the init connection). Returns the keys written.
+    /// Rows committed after the transaction's snapshot stay pending, because the DELETE sees only what the aggregate saw.
     /// </summary>
     internal static long Rebuild(DuckDBConnection connection)
     {
@@ -171,9 +168,9 @@ internal static class QueryStoreIntervalNewest
             $"INSERT INTO {QueryStoreIntervalNewestSql.PendingTable} BY NAME SELECT {s_rowColumns} FROM {stage} WHERE execution_type_desc = 'Regular'");
 
     /// <summary>
-    /// Removes the keys the archive just moved out of the hot table. A key whose newest row is older than the cutoff has all its hot rows
-    /// archived and leaves; a key with a row at or after it keeps its row, because that row is still hot. A pending row older than the
-    /// cutoff goes with its hot row. The caller holds the write lock. Returns the newest rows removed.
+    /// Removes the keys the archive just moved out of the hot table. A key whose newest row is older than the cutoff leaves, and a
+    /// key with a row at or after it keeps its row. A pending row older than the cutoff goes with its hot row. The caller holds
+    /// the write lock. Returns the newest rows removed.
     /// </summary>
     internal static int DeleteBefore(DuckDBConnection connection, DateTime cutoff)
     {
@@ -183,8 +180,8 @@ internal static class QueryStoreIntervalNewest
 
     /// <summary>
     /// Removes the pending rows of a backfill slice's copies that the backfill just deleted from the hot table
-    /// (<c>RemoveStoredBackfillCopies</c>), so no refresh merges a row the store no longer holds. The caller holds the shared read lock,
-    /// which keeps the refresh (a write-lock holder) out between the slice's write and this.
+    /// (<c>RemoveStoredBackfillCopies</c>), so no refresh merges a row the store does not hold. The caller holds the shared read
+    /// lock, which keeps the refresh (a write-lock holder) out between the slice's write and this.
     /// </summary>
     internal static int RemovePendingCopies(DuckDBConnection connection, int serverId, string databaseName, DateTime stamp) =>
         Execute(connection,
@@ -193,8 +190,8 @@ internal static class QueryStoreIntervalNewest
             serverId, databaseName, stamp);
 
     /// <summary>
-    /// Folds the pending rows into the newest table under the write lock, waiting at most <paramref name="lockBudget"/> for it. A
-    /// store that is not ready is rebuilt instead. Skips, without error, when the lock stays busy: the next tick retries and a reader
+    /// Folds the pending rows into the newest table under the write lock, waiting at most <paramref name="lockBudget"/>. A store
+    /// that is not ready is rebuilt instead. Skips without error when the lock stays busy, since the next tick retries and a reader
     /// only reads a longer tail. A failure inside the transaction rolls it back and throws.
     /// </summary>
     /// <param name="betweenMergeAndDrain">Test seam: runs inside the transaction after the MERGE and before the pending rows are deleted.</param>

@@ -16,10 +16,7 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects per-file database sizes via the shared <see cref="DatabaseSizeStatsCollector"/>
-    /// definition (the server-side cursor + FILEPROPERTY staging batch, the two-site exclusion
-    /// splice, volume stats, and the Azure per-database variant live there — the cross-SKU
-    /// parity contract).
+    /// Collects per-file database sizes via the shared <see cref="DatabaseSizeStatsCollector"/> definition.
     /// </summary>
     private Task<int> CollectDatabaseSizeStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(DatabaseSizeStatsCollector.Instance, server, cancellationToken);

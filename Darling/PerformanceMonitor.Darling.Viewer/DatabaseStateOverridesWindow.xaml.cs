@@ -19,12 +19,8 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Per-database expected-state editor for the baseline-deviation database-state alert (the Viewer twin
-/// of Lite's window). Lists every database in the selected server's latest snapshot with its current
-/// state and its expected state (auto-seeded baseline or user override), lets the operator change the
-/// expected state — including the <c>(ignore)</c> opt-out — and re-baseline a database to its current
-/// state. Writes flow through <see cref="ViewerDataService"/> so a read-only seat surfaces a message
-/// rather than a raw 42501.
+/// Per-database expected-state editor for the baseline-deviation database-state alert (the Viewer twin of Lite's window).
+/// Writes flow through <see cref="ViewerDataService"/> so a read-only seat surfaces a message rather than a raw 42501.
 /// </summary>
 public partial class DatabaseStateOverridesWindow : Window
 {
@@ -91,11 +87,9 @@ public partial class DatabaseStateOverridesWindow : Window
 
     /// <summary>
     /// The note for a server whose engine does not run the database_states collector (an Azure SQL Database, or a PostgreSQL
-    /// target) or on which it has never run, or null where it runs, where the engine has not been read yet, or for a server
-    /// that is not in <paramref name="picks"/>. This editor lists every server in the fleet, so a PostgreSQL target shows the
-    /// sentence too (the collector reads sys.databases, which PostgreSQL does not have) in place of a count of zero databases.
-    /// Looked up by the server id a load captured, not by re-reading the combo. Static, with the <c>collection_log</c> read
-    /// passed in, and the latest-run read too, so a database_states run that recorded a named skip such as PERMISSIONS is explained here like on every other surface (#6861). A test drives the same path a load takes without a window or a store.
+    /// target) or on which it has never run, or null where it runs, where the engine is not read yet, or for a server not in
+    /// <paramref name="picks"/>. Looked up by the server id a load captured, not by re-reading the combo. The latest-run read is
+    /// passed in so a named skip such as PERMISSIONS is explained like on every other surface (#6861).
     /// </summary>
     internal static async System.Threading.Tasks.Task<string?> GapNoteForAsync(
         IEnumerable<ServerPick> picks, ViewerServerTab.CollectorLastRunReader readLastRun,
@@ -123,28 +117,13 @@ public partial class DatabaseStateOverridesWindow : Window
     /// <summary>
     /// Loads the selected server's database states into the grid.
     ///
-    /// <para><b>The scope is captured before the read and verified after it</b> (#2924). One grid, one
-    /// dropdown and one <see cref="_rows"/> model carry every server's answer, and
-    /// <see cref="ServerCombo_SelectionChanged"/> starts a load without a single-flight guard — so two
-    /// combo changes inside one store read leave two loads in flight and the last to COMPLETE painting,
-    /// which need not be the last one requested.</para>
+    /// <para>The scope is captured before the read and verified after it (#2924): <see cref="ServerCombo_SelectionChanged"/> has no
+    /// single-flight guard, so two loads can be in flight and the last to complete paints. A mismatching answer is dropped because
+    /// the handler already started the replacement. <see cref="_rows"/> is what <see cref="Save_Click"/> writes from, so rows of
+    /// one server must not be saved against another's selection.</para>
     ///
-    /// <para>Verifying rather than replaying, because the combo change is itself the re-read: the handler
-    /// has already started a load for the new server, so a mismatching answer is stale by definition and
-    /// its replacement is in flight. Dropping leaves the newest load — the only one whose scope can still
-    /// match when it lands — to paint.</para>
-    ///
-    /// <para><see cref="_rows"/> is the reason this is not only cosmetic. It is the model
-    /// <see cref="Save_Click"/> writes from, while that method resolves <see cref="SelectedServerId"/>
-    /// fresh: rows belonging to one server, edited under another server's selection, would be saved
-    /// against the server the combo names.</para>
-    ///
-    /// <para><b>And the read is ordered by generation</b> (#2933), because the scope verify above cannot
-    /// separate two reads that carry the SAME scope: after server A to B and back to A, the third read's
-    /// scope equals the first's, so an answer still in flight for the first compares current and lands
-    /// last. The two tests are not redundant — a load can be the newest and still answer for a departed
-    /// scope, and a load can carry a matching scope and still be superseded. This one is the same
-    /// generation idiom Lite's picker charts use (<c>ServerTab.Pickers.cs</c>).</para>
+    /// <para>The read is also ordered by generation (#2933): after server A to B and back to A, an answer in flight for the first
+    /// A load carries the same scope as the third and would land last. Same idiom as Lite's picker charts.</para>
     /// </summary>
     private async System.Threading.Tasks.Task LoadAsync()
     {

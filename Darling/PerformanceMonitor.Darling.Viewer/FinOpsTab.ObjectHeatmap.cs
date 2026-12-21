@@ -21,12 +21,8 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// FinOps Storage Growth sub-tab (parent → object → index drill) — a COPY of Lite's
-/// <c>FinOpsTab.ObjectHeatmap.cs</c> (#1138). The parent grid (per-database growth) drills into a database's
-/// object-growth heatmap (top-N objects by reserved-MB growth × daily buckets, colored by absolute reserved
-/// MB) plus a companion grid, and an object drills to its per-index detail. Heatmap shaping/rendering flow
-/// through the SHARED <see cref="FinOpsHeatmapBuilder"/> / <see cref="FinOpsHeatmapRenderer"/> so the viewer
-/// renders identically to Dashboard/Lite; reads are rewired to the viewer's Postgres reads.
+/// FinOps Storage Growth sub-tab (parent, object, index drill), a copy of Lite's <c>FinOpsTab.ObjectHeatmap.cs</c> (#1138).
+/// Heatmap shaping and rendering use the shared <see cref="FinOpsHeatmapBuilder"/> and <see cref="FinOpsHeatmapRenderer"/>.
 /// </summary>
 public partial class FinOpsTab
 {

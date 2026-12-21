@@ -347,11 +347,8 @@ public sealed class DarlingMcpPgAutovacuumTools
     {
         var section = await DarlingPgVacuumAdvice.ReadAsync(
             postgres, serverId, start, end,
-            async ct =>
-            {
-                var (_, engineKind, awsRdsKind, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, ct);
-                return new DarlingPgVacuumAdvice.EngineFacts(engineKind, awsRdsKind);
-            },
+            /* The same engine read the Viewer makes, so both decide "managed engine" alike (#12362). */
+            ct => DarlingPgVacuumAdvice.ReadEngineAsync(postgres, serverId, ct),
             (what, ex) => logger?.LogDebug(ex, "get_pg_autovacuum_health: {What}", what),
             cancellationToken);
         return RecommendationsShape(section);
@@ -366,6 +363,7 @@ public sealed class DarlingMcpPgAutovacuumTools
             basis = result.Basis,
             progress_collected = result.ProgressCollected,
             large_table_note = result.LargeTableNote,
+            freeze_list_note = result.FreezeListNote,
             advice_only = "Nothing here is run by the product. Each sql is for a DBA to review and apply.",
             count = result.Items.Count,
             tables_truncated = section.TablesTruncated,

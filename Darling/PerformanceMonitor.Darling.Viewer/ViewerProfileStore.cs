@@ -16,21 +16,13 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's registry of named, reusable <see cref="ViewerCredentialProfile"/> records — the Darling
-/// port of Lite's <c>ProfileManager</c>, backing the Add / Edit / Delete surfaces launched from
-/// <see cref="ManageServersWindow"/>. Persists a bare list as indented JSON in the viewer's per-user
-/// directory (%APPDATA%\PerformanceMonitorDarling\viewer-profiles.json), alongside
-/// <see cref="ViewerServerStore"/>'s registry, and stores each profile's secret in Windows Credential
-/// Manager keyed by <c>profile_{id}</c> (never in the JSON) through the SAME
-/// <see cref="IViewerServerSecretStore"/> the server store uses — the <c>profile_</c> prefix keeps
-/// profile secrets from colliding with per-server secrets (bare GUID keys).
+/// The registry of named <see cref="ViewerCredentialProfile"/> records, the port of Lite's <c>ProfileManager</c>, used by
+/// <see cref="ManageServersWindow"/>. Stored as JSON in %APPDATA%\PerformanceMonitorDarling\viewer-profiles.json, with
+/// each secret in Credential Manager under <c>profile_{id}</c> through the same <see cref="IViewerServerSecretStore"/> as
+/// the server store (the prefix avoids collisions with bare-GUID server keys).
 ///
-/// <para>Holds a ONE-WAY reference to <see cref="ViewerServerStore"/> for the referential-integrity
-/// (in-use) query only: a profile can't be deleted while a server still references it. Both the on-disk
-/// path and the secret store are injectable so tests round-trip against a temp file and an in-memory
-/// secret fake without touching the real registry or vault. As with the rest of the Lite→Darling port,
-/// this persists faithfully; the running SERVICE resolving a profile-backed connection is separate wiring
-/// flagged in the PR (the viewer itself never opens SqlClient — only credential MANAGEMENT lives here).</para>
+/// <para>Holds a one-way reference to <see cref="ViewerServerStore"/> for the in-use check only: a profile cannot be deleted
+/// while a server references it. The path and the secret store are injectable for tests. The viewer never opens SqlClient.</para>
 /// </summary>
 public sealed class ViewerProfileStore
 {
@@ -88,9 +80,8 @@ public sealed class ViewerProfileStore
     }
 
     /// <summary>
-    /// Adds a new profile and stores its secret. For SqlServer/ServicePrincipal the secret goes to
-    /// Credential Manager under <c>profile_{id}</c>; ManagedIdentity stores none. Rejects a duplicate id
-    /// or (per-process) a duplicate display name.
+    /// Adds a profile and stores its secret in Credential Manager under <c>profile_{id}</c> (SqlServer and
+    /// ServicePrincipal only). Rejects a duplicate id or, per process, a duplicate display name.
     /// </summary>
     public void AddProfile(ViewerCredentialProfile profile, string? username = null, string? secret = null)
     {
@@ -122,9 +113,8 @@ public sealed class ViewerProfileStore
     }
 
     /// <summary>
-    /// Updates an existing profile (and re-stores its secret when a fresh one is supplied). Editing a
-    /// profile's secret intentionally affects ALL servers that reference it. A blank secret on edit leaves
-    /// the stored secret unchanged; switching to ManagedIdentity clears any stale stored secret.
+    /// Updates a profile, re-storing the secret when a fresh one is supplied. Editing the secret affects ALL servers
+    /// that reference it. A blank secret keeps the stored one. Switching to ManagedIdentity clears it.
     /// </summary>
     public void UpdateProfile(ViewerCredentialProfile profile, string? username = null, string? secret = null)
     {
@@ -239,12 +229,9 @@ public sealed class ViewerProfileStore
     }
 
     /// <summary>
-    /// Reads the profile list through the same guard the server registry and viewer-settings.json use. A
-    /// file that exists but cannot be read (a torn write, a hand-edit with a trailing comma, a backup or
-    /// antivirus lock) still starts the viewer with an empty list, but it is logged and left on disk, and
-    /// <see cref="Save"/> copies it aside before replacing it. Before #7209 the first Add after such a
-    /// failure overwrote the file with a one-profile list and every other profile was gone (#2434 fixed the
-    /// same thing for the server registry).
+    /// Reads the profile list through the guard the server registry uses. An unreadable file (torn write, trailing
+    /// comma, antivirus lock) starts the viewer with an empty list, is logged and left on disk, and <see cref="Save"/>
+    /// copies it aside before replacing it, so the next Add does not erase every profile (#7209, #2434).
     /// </summary>
     private List<ViewerCredentialProfile> LoadFromDisk() =>
         ViewerSettingsFile.Load<List<ViewerCredentialProfile>>(_filePath, LogSource, s_jsonOptions).Value!;

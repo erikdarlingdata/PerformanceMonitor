@@ -12,21 +12,17 @@ using System.Globalization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the memory-composition family (design §4b; filled by lane 32 of #3691; since lane 47 the overcommit card
-/// has three shapes — graded at the window's peak backend count with the configured permission as its own sentence,
-/// graded on the configured permission because no backend count was sampled, and the fact-less static). Value-stated from the facts —
-/// each knob's value as read (<c>shared_buffers</c>, <c>max_connections</c>, <c>work_mem</c>,
-/// <c>max_parallel_workers_per_gather</c>, <c>maintenance_work_mem</c> / <c>autovacuum_work_mem</c>,
-/// <c>autovacuum_max_workers</c>, <c>wal_buffers</c>), each term's product, the sum, and the host's
-/// <c>memory_total_bytes</c> it is measured against (the window's minimum, with the Serverless range when the instance
-/// scaled); the reclaimable share when the pressure fact fired — with the counter-objective named on every
-/// recommendation (a smaller <c>work_mem</c> spills sorts to disk; fewer connections queue the application; a smaller
-/// <c>shared_buffers</c> loses cache hits to the OS). The advice says that <c>work_mem</c> is per sort/hash node, not per
-/// connection, so the product is a CEILING the workload may never approach — which is why the card is advisory at 0.4
-/// until a workload co-fire lifts it (D5) — and that raising <c>work_mem</c> globally is the classic overcommit path.
-/// Never touches <c>fsync</c> / <c>synchronous_commit</c> / <c>full_page_writes</c> (posture is the posture family's
-/// alone). No DDL (D8). The static shape claims no figure.
+/// Advice for the memory-composition family (#3691). The overcommit card has three shapes: graded at the window's peak
+/// backend count with the configured permission as its own sentence, graded on the configured permission when no
+/// backend count was sampled, and the fact-less static.
 /// </summary>
+/// <remarks>
+/// Value-stated from each knob's value as read, each term's product, the sum, and the host's <c>memory_total_bytes</c>
+/// (the window's minimum, with the Serverless range when the instance scaled). Every recommendation names its
+/// counter-objective. <c>work_mem</c> is per sort/hash node, not per connection, so the product is a CEILING the
+/// workload may never approach, which is why the card is advisory at 0.4 until a workload co-fire lifts it. Never
+/// touches <c>fsync</c> / <c>synchronous_commit</c> / <c>full_page_writes</c> (the posture family's alone). No DDL.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static readonly AdviceBlock s_memoryOvercommitStatic = new(

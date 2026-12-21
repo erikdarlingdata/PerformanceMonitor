@@ -17,11 +17,11 @@ using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 
-/// <summary>What <see cref="NotificationRouteScopeExpander.Expand"/> needs besides the routes themselves (#5750):
-/// the configured servers' hash ids, the tag parent map and the server-to-tags map. One value so the parity pin
-/// can feed Lite's real gathered inputs to the same expander Darling's loader calls. <see cref="TagsReadable"/> is false
-/// when the tag tables could not be read: the tag maps are then empty and
-/// <see cref="DuckDbNotificationRouteStore.ExpandRoutes"/> leaves a tag-scoped route unexpanded, as Darling's loader does.</summary>
+/// <summary>What <see cref="NotificationRouteScopeExpander.Expand"/> needs besides the routes (#5750): the configured
+/// servers' hash ids, the tag parent map and the server-to-tags map. One value so the parity pin can feed Lite's real
+/// inputs to the expander Darling's loader calls. <see cref="TagsReadable"/> is false when the tag tables could not be
+/// read: the tag maps are then empty and <see cref="DuckDbNotificationRouteStore.ExpandRoutes"/> leaves a tag-scoped
+/// route unexpanded, as Darling's loader does.</summary>
 public sealed record NotificationRouteScopeInputs(
     IReadOnlyCollection<int> KnownServerIds,
     IReadOnlyDictionary<int, int?> TagParents,
@@ -29,41 +29,32 @@ public sealed record NotificationRouteScopeInputs(
     bool TagsReadable = true);
 
 /// <summary>
-/// DuckDB-backed store for the scoped notification routes (#5750) over <c>notification_routes</c> (schema v69), with
-/// the destinations kept in Windows Credential Manager.
-///
-/// <para><b>Secrets (ruling 6).</b> A route's Teams, Slack and Generic URLs and its PagerDuty key never reach DuckDB.
-/// Each goes to Credential Manager under <c>NotificationRoute_&lt;routeId&gt;_&lt;Teams|Slack|Generic|PagerDuty&gt;_&lt;gen&gt;</c>
-/// (Lite's <c>CredentialService</c> prefixes it with <c>PerformanceMonitorLite_</c>), through a <see cref="RouteSecretAccess"/>
-/// (read, write, delete, list), so a test passes an in-memory fake and never touches the real Credential Manager.</para>
-///
-/// <para><b>Generations (#5775).</b> The row cannot be changed in the same step as Credential Manager, so the two are tied
-/// together by a token, not by order of writes. Each channel has a nullable <c>*_secret_gen</c> column holding the token
-/// of the key the row currently reads; every write of a value goes to a NEW random token, and only the row's one UPDATE
-/// moves the route to it. A crash at any point therefore leaves the row and the key it points at in agreement: before the
-/// UPDATE the old row reads the old keys, after it the new row reads the new keys, and whichever keys the row does not
-/// point at are harmless leftovers that <see cref="SweepOrphanedSecretsAsync"/> removes at start. A random token also means
-/// a reused route id can never inherit a leftover key. The order is: (1) write each changed value under a new token and
-/// read it back; (2) one UPDATE (or INSERT) of scope, flags and tokens; (3) delete the old tokens' keys, leniently. A channel
-/// the user left alone because it was unreadable is never copied: it keeps its token and its (missing) key.</para>
-///
-/// <para>The table keeps a has-value flag per channel: a flag that says "saved" with no readable credential at its token turns
-/// that channel OFF for the route (<see cref="NotificationRoute.OffChannels"/>, #5366) rather than falling through to the
-/// app-wide URL, which would send the alert somewhere it was not configured to go. SMTP recipients are not secrets and are
-/// stored in the table, the way the app-wide recipients are a plain setting. Generic headers and the body template stay
-/// app-wide (ruling 7).</para>
-///
-/// <para><b>Validation is in the store as well as in the table's CHECKs</b> (DuckDB enforces both): a route with both
-/// scopes, or the <c>*</c> match without a scope, is refused with an <see cref="ArgumentException"/> before the
-/// statement runs, so the caller gets a message instead of a constraint error.</para>
-///
-/// <para><b>Locks.</b> Modeled on <see cref="DuckDbMuteRuleStore"/>: every write takes the write lock (and holds it across
-/// the secret writes and the sweep, so none can interleave) and refuses while a restore of the table is pending, every read
-/// takes the read lock, the secret reads of a load included. The rule and the measurements are in #2463 and on
-/// <c>DuckDbInitializer.s_dbLock</c>. Ids are max + 1 under that lock, like <c>server_tags</c>.</para>
-///
-/// <para><b>Reload.</b> Every write here calls <see cref="NotificationRouteCache.Invalidate"/>; so do the tag writers and
-/// the server writers (see <see cref="NotificationRouteCache"/>).</para>
+/// DuckDB-backed store for the scoped notification routes (#5750) over <c>notification_routes</c>, with the
+/// destinations kept in Windows Credential Manager.
+/// <para><b>Secrets.</b> A route's Teams, Slack and Generic URLs and its PagerDuty key never reach DuckDB. Each goes to
+/// Credential Manager under <c>NotificationRoute_&lt;routeId&gt;_&lt;Teams|Slack|Generic|PagerDuty&gt;_&lt;gen&gt;</c>
+/// (Lite's <c>CredentialService</c> adds the <c>PerformanceMonitorLite_</c> prefix) through a
+/// <see cref="RouteSecretAccess"/>, so a test passes an in-memory fake.</para>
+/// <para><b>Generations (#5775).</b> The row cannot change in the same step as Credential Manager, so a token ties them,
+/// not write order. Each channel's nullable <c>*_secret_gen</c> column holds the token of the key the row reads. Every
+/// value write goes to a NEW random token and only the row's one UPDATE moves the route to it, so a crash leaves the row
+/// and the key it points at in agreement. Keys the row does not point at are leftovers that
+/// <see cref="SweepOrphanedSecretsAsync"/> removes at start, and a random token means a reused route id never inherits
+/// one. Order: (1) write each changed value under a new token and read it back, (2) one UPDATE (or INSERT) of scope,
+/// flags and tokens, (3) delete the old tokens' keys, leniently. A channel left alone because it was unreadable keeps
+/// its token and its missing key.</para>
+/// <para>The table keeps a has-value flag per channel. A flag saying "saved" with no readable credential turns that
+/// channel OFF for the route (<see cref="NotificationRoute.OffChannels"/>, #5366), because falling through to the
+/// app-wide URL would send the alert somewhere it was not configured to go. SMTP recipients are not secrets and live in
+/// the table. Generic headers and the body template stay app-wide.</para>
+/// <para><b>Validation</b> runs in the store as well as in the table's CHECKs: a route with both scopes, or the <c>*</c>
+/// match without a scope, is refused with an <see cref="ArgumentException"/> so the caller gets a message instead of a
+/// constraint error.</para>
+/// <para><b>Locks</b> follow <see cref="DuckDbMuteRuleStore"/> (#2463, <c>DuckDbInitializer.s_dbLock</c>): every write
+/// takes the write lock, holds it across the secret writes and the sweep, and refuses while a restore of the table is
+/// pending. Every read, the secret reads of a load included, takes the read lock. Ids are max + 1 under that lock, like
+/// <c>server_tags</c>.</para>
+/// <para>Every write calls <see cref="NotificationRouteCache.Invalidate"/>, as do the tag and server writers.</para>
 /// </summary>
 public sealed class DuckDbNotificationRouteStore
 {
@@ -123,11 +114,11 @@ public sealed class DuckDbNotificationRouteStore
     /// <summary>A fresh generation token. Random, so a reused route id can never collide with a leftover key.</summary>
     private static string NewGeneration() => Guid.NewGuid().ToString("N");
 
-    /// <summary>Removes every key this store wrote that no row points at (#5775): keys a crash left between writing a new token
-    /// and committing the row, and old tokens whose delete failed. Run once after the database is initialized (the constructor
-    /// cannot: the file is not open yet). It holds the write lock for the whole pass so a save cannot interleave, does nothing
-    /// when a restore of the table is pending (the rows are not back yet, and every key would look orphaned) or when the rows
-    /// cannot be read, and logs only the count. Returns how many keys it removed.</summary>
+    /// <summary>Removes every key this store wrote that no row points at (#5775): keys a crash left between writing a new
+    /// token and committing the row, and old tokens whose delete failed. Run once after the database is initialized (the
+    /// constructor cannot: the file is not open yet). Holds the write lock for the whole pass, does nothing when a restore
+    /// of the table is pending (every key would look orphaned) or when the rows cannot be read, and logs only the count.
+    /// Returns how many keys it removed.</summary>
     public async Task<int> SweepOrphanedSecretsAsync()
     {
         try
@@ -223,12 +214,11 @@ public sealed class DuckDbNotificationRouteStore
     public async Task<NotificationRoute?> GetAsync(int routeId, CancellationToken cancellationToken = default) =>
         (await ListAsync(cancellationToken)).FirstOrDefault(r => r.RouteId == routeId);
 
-    /// <summary>The three inputs <see cref="NotificationRouteScopeExpander.Expand"/> takes besides the routes: the configured
-    /// servers' hash ids, the tag parent map (<c>server_tags</c>) and the server-to-tags map (<c>server_tag_map</c>). A failed
-    /// tag read is logged and reported through <see cref="NotificationRouteScopeInputs.TagsReadable"/> (the tag maps are then
-    /// empty), the same as Darling's <c>ReadRouteScopeInputsAsync</c>: a transient failure there must narrow what a route
-    /// matches, never widen it, and the server list does not come from the tag tables. The one place Lite gathers them; the
-    /// parity pin calls it.</summary>
+    /// <summary>The inputs <see cref="NotificationRouteScopeExpander.Expand"/> takes besides the routes: the configured
+    /// servers' hash ids, the tag parent map (<c>server_tags</c>) and the server-to-tags map (<c>server_tag_map</c>). A
+    /// failed tag read is logged and reported through <see cref="NotificationRouteScopeInputs.TagsReadable"/> (the tag
+    /// maps are then empty), as in Darling's <c>ReadRouteScopeInputsAsync</c>: a transient failure must narrow what a
+    /// route matches, never widen it. The one place Lite gathers them.</summary>
     public async Task<NotificationRouteScopeInputs> GatherScopeInputsAsync(CancellationToken cancellationToken = default)
     {
         var known = _knownServerIds().ToArray();
@@ -336,17 +326,15 @@ public sealed class DuckDbNotificationRouteStore
         return id;
     }
 
-    /// <summary>Replaces a route's match, scope, destinations and enabled flag. An empty destination removes that channel's
-    /// credential, except a channel named in <see cref="NotificationRoute.OffChannels"/> whose saved flag is still set: that
-    /// destination was unreadable when the route was loaded, so leaving it alone keeps the flag and the generation (the channel
-    /// stays off for the route, #5366) instead of letting an untouched save clear it into the fleet-wide route or the app-wide
-    /// URL. Returns false when no such route exists. A destination Credential Manager refuses throws
-    /// <see cref="RouteSecretException"/> and the route is unchanged.
-    /// <para>Order (#5775): (1) every CHANGED destination is written under a new generation and read back (a failure removes
-    /// the new keys and throws, row and old keys untouched); (2) one UPDATE writes scope, flags and generations (if it throws,
-    /// the row is read again: new generations mean it committed and the save goes on, otherwise the new keys are removed and
-    /// the exception is rethrown); (3) the old generations of the changed and cleared channels are deleted, leniently, since an
-    /// orphaned key is harmless.</para></summary>
+    /// <summary>Replaces a route's match, scope, destinations and enabled flag. An empty destination removes that
+    /// channel's credential, except a channel in <see cref="NotificationRoute.OffChannels"/> whose saved flag is still set:
+    /// it was unreadable at load, so it keeps its flag and generation (#5366) instead of an untouched save clearing it into
+    /// the fleet-wide route or the app-wide URL. Returns false when no such route exists. A destination Credential Manager
+    /// refuses throws <see cref="RouteSecretException"/> and the route is unchanged.
+    /// <para>Order (#5775): (1) write every CHANGED destination under a new generation and read it back (a failure removes
+    /// the new keys and throws, row and old keys untouched), (2) one UPDATE of scope, flags and generations (if it throws,
+    /// the row is read again: new generations mean it committed, otherwise the new keys are removed and the exception is
+    /// rethrown), (3) delete the old generations of changed and cleared channels, leniently.</para></summary>
     public async Task<bool> UpdateAsync(NotificationRoute route)
     {
         var normalized = Validate(route);
@@ -624,11 +612,11 @@ public sealed class DuckDbNotificationRouteStore
     }
 
     /// <summary>
-    /// Makes a signing key for a route's own generic URL, or rotates it (#6012, Darling's #5998 D2 and D3): the current key
-    /// becomes the previous one for <see cref="WebhookSigning.RotationOverlap"/>. Returns the new key, to be shown once, or a
-    /// sentence saying why not (no such route, no saved generic URL, Credential Manager refused). The key goes only to Credential
-    /// Manager; the row keeps the flag and the rotation's end. A URL change keeps the key: Credential Manager does not bind a key
-    /// to the URL text as Darling's seal does.
+    /// Makes a signing key for a route's own generic URL, or rotates it (#6012, Darling's #5998 D2 and D3): the current
+    /// key becomes the previous one for <see cref="WebhookSigning.RotationOverlap"/>. Returns the new key, to be shown
+    /// once, or a sentence saying why not. The key goes only to Credential Manager and the row keeps the flag and the
+    /// rotation's end. A URL change keeps the key, since Credential Manager does not bind a key to the URL text as
+    /// Darling's seal does.
     /// </summary>
     public async Task<(string? Key, string? Error)> GenerateSigningKeyAsync(int routeId)
     {
@@ -665,10 +653,9 @@ public sealed class DuckDbNotificationRouteStore
     }
 
     /// <summary>
-    /// What the route's row says about its key and whether that key opens (#6012, round 2), for the route dialog: the saved flag,
-    /// the rotation's end, and <see cref="LiteRouteSigning.Unreadable"/> when the flag is set and the current key will not open.
-    /// Independent of the destination URL: a generic channel that is off because its URL will not open, with no flag, is not an
-    /// unreadable key. Null when no such route exists.
+    /// What the route's row says about its key and whether that key opens (#6012), for the route dialog: the saved flag,
+    /// the rotation's end, and <see cref="LiteRouteSigning.Unreadable"/> when the flag is set and the current key will not
+    /// open. Independent of the destination URL. Null when no such route exists.
     /// </summary>
     public async Task<LiteRouteSigning?> SigningStateAsync(int routeId)
     {
@@ -871,10 +858,9 @@ public sealed class DuckDbNotificationRouteStore
     }
 
     /// <summary>Step 2 failed with <paramref name="error"/> (#5775). Reads the row again to learn whether the statement
-    /// committed. Committed (the row holds what was meant to be written): returns true, the caller goes on to delete the old
-    /// keys, and nothing is rolled back. Not committed: deletes the new keys and returns false, and the caller rethrows. The
-    /// row cannot be read: returns false and deletes nothing, because neither side is known to be garbage; the sweep at the
-    /// next start keeps whichever keys the row points at.</summary>
+    /// committed. Committed: returns true and the caller deletes the old keys. Not committed: deletes the new keys and
+    /// returns false, and the caller rethrows. Row unreadable: returns false and deletes nothing, because neither side is
+    /// known to be garbage and the sweep at next start keeps whichever keys the row points at.</summary>
     private async Task<bool> RowCommittedAsync(
         DuckDBConnection connection, int routeId, NotificationRoute r, List<ChannelPlan> plans,
         List<(string Channel, string Key)> written, Exception error)

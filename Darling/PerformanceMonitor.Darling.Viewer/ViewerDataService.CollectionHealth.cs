@@ -19,43 +19,26 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Collection Health tab's three ported reads (W1i), copied from Lite's
-/// <c>LocalDataService.CollectionHealth.cs</c> and run on the <c>v_collection_log</c> passthrough view.
-/// This REPLACES the shell's placeholder Collection Health read (the DISTINCT-ON latest-run-per-collector
-/// query and its simple <c>CollectorHealthRow</c> record, both removed from <c>ViewerDataService.cs</c>)
-/// with Lite's rich 7-day aggregate: per-collector run/success/error counts, average duration, last
-/// success / last run / last error timestamps, and the <see cref="CollectorHealthRow.HealthStatus"/>
-/// banding. The SQL is byte-portable between DuckDB and Postgres (positional params, plain aggregates),
-/// so only the parameter binding differs: window <see cref="DateTime"/>s go in with
-/// <c>DateTimeKind.Unspecified</c> (the naive-UTC store convention), and the SUM/COUNT/AVG results are
-/// read type-agnostically (Postgres returns <c>bigint</c> for the counts and <c>numeric</c> for AVG,
-/// where DuckDB returned HUGEINT/DECIMAL) — the same intent as Lite's <c>ToInt64</c>/<c>ToDouble</c>
-/// helpers, minus the DuckDB BigInteger case Postgres never produces.
+/// The Collection Health tab's reads, copied from Lite's <c>LocalDataService.CollectionHealth.cs</c> and run on
+/// the <c>v_collection_log</c> passthrough view. The SQL is byte-portable between DuckDB and Postgres, so only the
+/// parameter binding differs: window <see cref="DateTime"/>s go in as <c>DateTimeKind.Unspecified</c> (naive UTC),
+/// and Postgres returns <c>bigint</c> counts and <c>numeric</c> AVG, so results are read type-agnostically.
 /// <para>
-/// The <b>Health Summary</b> aggregate keeps Lite's fixed 7-day horizon (its staleness banding needs a
-/// stable window regardless of the toolbar). The <b>Collection Log</b> read (feeding the log grid) diverges
-/// from Lite in ONE deliberate way: it bounds <c>collection_time</c> on
-/// BOTH sides so the per-server toolbar's custom From/To is honored EXACTLY — Lite (and this file's first
-/// port) took a single now-relative <c>hoursBack</c> lower bound, which rounded a custom range to a
-/// hours-back-from-now span. The <b>Duration Trends</b> chart does not draw that page (#4966): it has its own
-/// bucketed read over the whole range (<see cref="GetCollectorDurationTrendAsync"/>).
+/// The Health Summary keeps Lite's fixed 7-day horizon, which its staleness banding needs regardless of the toolbar.
+/// The Collection Log read bounds <c>collection_time</c> on both sides so a custom From/To is honored exactly.
+/// The Duration Trends chart has its own bucketed read (<see cref="GetCollectorDurationTrendAsync"/>, #4966).
 /// </para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Lite's 7-day per-collector health aggregate (<c>GetCollectionHealthAsync</c>) verbatim: one row
-    /// per collector over the trailing window, with the SKIPPED-counts-as-a-healthy-run rule baked into
-    /// the last-success MAX and the PERMISSIONS bucket split out for the NO_PERMISSIONS banding. $1
-    /// server_id, $2 window start (naive UTC).
-    ///
-    /// <para><b>Keyed lookups, not ranks (#4955).</b> The three newest-row columns — last_error, last_note and
-    /// latest_run_note — used to come from three <c>ROW_NUMBER()</c> ranks over every run of the window, which
-    /// sorted the whole seven days to read one row per collector. They are lookups now: the plain aggregate
-    /// finds the instant each one needs, and a LATERAL join reads the winning row of that collector at that
-    /// instant through <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c>.
-    /// The columns, their order, their types and their values are the ranks' own, tie-breaks included
-    /// (<c>CollectionHealthKeyedLookupParityTests</c> holds each to the pre-change statement).</para>
+    /// Lite's 7-day per-collector health aggregate (<c>GetCollectionHealthAsync</c>): one row per collector over the
+    /// trailing window, with SKIPPED counted as a healthy run in the last-success MAX and the PERMISSIONS bucket
+    /// split out for the NO_PERMISSIONS banding. $1 server_id, $2 window start (naive UTC).
+    /// <para>The newest-row columns last_error, last_note and latest_run_note are keyed lookups, not ranks (#4955): the
+    /// aggregate finds the instant and a LATERAL join reads that row through
+    /// <c>idx_collection_log_watermark</c>. Values and tie-breaks match the ranks
+    /// (<c>CollectionHealthKeyedLookupParityTests</c>).</para>
     /// </summary>
     public const string CollectionHealthSql = $"""
         WITH health AS
@@ -310,12 +293,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Reads <see cref="CollectionCaveatsSql"/> for one server — gated on the same connect-time schema probe
-    /// every other rung-dependent Viewer read uses (<see cref="GetStoreSchemaVersionAsync"/>), because V141
-    /// is the newest rung and a store behind it has no <c>collect.analysis_collection_caveats</c> table at
-    /// all. Returns an empty list both below V141 and on any read failure, rather than letting a lagging
-    /// store's missing-relation error (42P01) reach the Collection Health tab: this section is purely
-    /// informational, so a store that can't answer reads the same as a store with nothing to report.
+    /// Reads <see cref="CollectionCaveatsSql"/> for one server, gated on the connect-time schema probe
+    /// (<see cref="GetStoreSchemaVersionAsync"/>) because a store behind V141 has no
+    /// <c>collect.analysis_collection_caveats</c> table. Returns an empty list below V141 and on any read failure,
+    /// so a missing-relation error (42P01) never reaches the tab.
     /// </summary>
     public async Task<List<CollectionCaveatRow>> GetCollectionCaveatsAsync(int serverId, CancellationToken cancellationToken = default)
     {
@@ -358,21 +339,16 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The Collection Health tab header's count (#1591, #7241): how many collectors were refused on their latest attempt after
+    /// The Collection Health tab header's count (#1591, #7241): collectors refused on their latest attempt after
     /// their last success, the rule <c>get_collection_health</c> exposes as <c>denied_since_last_success</c>
-    /// (<see cref="CollectorHealthClassifier.DeniedSinceLastSuccess"/>). One refused, then successful since, is not counted. One
-    /// refused on every run and never successful is, and so is one that succeeded earlier and has been refused on every run since
-    /// (a revoked grant), from its first refused run. A collector the server's engine does not run (<c>EngineGated</c>) is never
-    /// counted, as Lite's badge has it. Reads the same 7-day aggregate as the fleet-by-server read (#4226), filtered to this one server
-    /// (<see cref="ReadServerCollectionHealthForBadgeAsync"/>, #10111).
-    ///
-    /// <para>The fleet rows carry no last-refusal time: the hourly aggregate behind them does not hold one, and adding it means
-    /// rebuilding that aggregate. <see cref="CollectorHealthRow.LastRunTime"/> stands in for it, and only the rule's own
-    /// preconditions let it: at least one refusal in the window and no ERROR at all. Then a latest run later than the last
-    /// success is a refusal for a SQL Server target. The other non-success statuses a run can end on there are SESSION_MISSING,
-    /// YIELDED and ABANDONED, and EXTENSION_MISSING exists only for PostgreSQL targets, which skip this badge. The answer
-    /// differs from the MCP field only when a collector refused earlier, succeeded since, and its newest run is one of those
-    /// three, which the fleet banding already shows as its own problem.</para>
+    /// (<see cref="CollectorHealthClassifier.DeniedSinceLastSuccess"/>). Counted: refused on every run and never
+    /// successful, or succeeded earlier and refused on every run since. Not counted: refused then successful since,
+    /// or a collector the engine does not run (<c>EngineGated</c>). Reads the 7-day fleet aggregate (#4226), filtered
+    /// to this server (<see cref="ReadServerCollectionHealthForBadgeAsync"/>, #10111).
+    /// <para>The fleet rows hold no last-refusal time, so <see cref="CollectorHealthRow.LastRunTime"/> stands in for it
+    /// when the window has at least one refusal and no ERROR: a latest run later than the last success is then a refusal
+    /// for a SQL Server target. The answer differs from the MCP field only when a collector refused earlier, succeeded
+    /// since, and its newest run ended SESSION_MISSING, YIELDED or ABANDONED, which the fleet banding already shows.</para>
     /// </summary>
     public async Task<int> GetPermissionDeniedCollectorCountAsync(int serverId, CancellationToken cancellationToken = default)
     {
@@ -391,12 +367,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #10111: the one server's rows of <see cref="FleetCollectionHealthByServerSql"/> (or its rollup-composed form), for the tab header's count. Opening one
-    /// server's tab used to wait on the fleet-wide read, which groups every server's 7 days of the log (the shared 20 s cache of
-    /// <see cref="GetFleetCollectionHealthByServerAsync"/> is for the Overview cards and the status bar, which want every server). The statement is
-    /// wrapped and filtered on <c>server_id</c>, a grouping column, so PostgreSQL pushes the filter into every part of the statement and no other server's
-    /// rows are read. The count needs only the 14 aggregate columns and the engine gate, not the cadence, trailing-run and quiet-run follow-ups the
-    /// fleet read adds for the cards, so none run. The rollup plan, the work memory scope and the row mapper are the fleet read's own.
+    /// #10111: the one server's rows of <see cref="FleetCollectionHealthByServerSql"/> (or its rollup-composed form), for the
+    /// tab header's count. Wrapped and filtered on <c>server_id</c>, a grouping column, so PostgreSQL pushes the filter into
+    /// every part and reads no other server's rows. The count needs only the aggregate columns and the engine gate, so the
+    /// cadence, trailing-run and quiet-run follow-ups of the fleet read do not run.
     /// </summary>
     private async Task<List<CollectorHealthRow>> ReadServerCollectionHealthForBadgeAsync(int serverId, CancellationToken cancellationToken)
     {
@@ -441,13 +415,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The Collection Log sub-tab's recent-log read, adapted from Lite's <c>GetRecentCollectionLogAsync</c>
-    /// to honor the per-server toolbar's settable window EXACTLY: the collection_log rows for one server
-    /// between the window's start and end bounds, newest first, capped. Where Lite (and the shell's first
-    /// port) passed a single now-relative <c>hoursBack</c> lower bound — so a custom From/To rounded to a
-    /// hours-back-from-now span — this bounds <c>collection_time</c> on BOTH sides, matching how the Wait
-    /// Stats / Blocking tabs window their reads. $1 server_id, $2 window start, $3 window end (all naive
-    /// UTC), $4 row cap.
+    /// The Collection Log sub-tab's recent-log read, adapted from Lite's <c>GetRecentCollectionLogAsync</c>: the
+    /// collection_log rows for one server between the window's start and end, newest first, capped. Bounds
+    /// <c>collection_time</c> on both sides so a custom From/To is honored exactly. $1 server_id, $2 window start,
+    /// $3 window end (all naive UTC), $4 row cap.
     /// </summary>
     public const string RecentCollectionLogSql = """
         SELECT
@@ -470,16 +441,13 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The Duration Trends chart's own read (#4966): the successful runs of one server over the WHOLE toolbar range, per
-    /// collector and bucket, as the bucket's longest and average duration and its run count. The chart used to draw the
-    /// Collection Log grid's page (<see cref="RecentCollectionLogSql"/>, the newest <see cref="CollectionLogRowCap"/> runs),
-    /// so a server logging about 20 runs a minute drew the newest ~25 minutes of "Last 24 hours" and left the rest of the
-    /// axis empty. This read has no row cap: a bucket is the unit, <see cref="CollectorDurationBucketMinutes"/> widens it
-    /// until the range fits the chart budget, and the bucket origin is the one every trend read shares
-    /// (<see cref="TrendBucketSql.OriginSql"/>), so a width bins the same runs the same way as the other trends. The first
-    /// bucket's start is clamped to the window's start, as the other trend reads clamp it. A run counts when the chart
-    /// counted it before: status SUCCESS with a duration. $1 server_id, $2 window start, $3 window end (naive UTC),
-    /// $4 bucket width in minutes.
+    /// The Duration Trends chart's own read (#4966): successful runs of one server over the whole toolbar range, per
+    /// collector and bucket, as the bucket's longest and average duration and run count. It has no row cap
+    /// (<see cref="RecentCollectionLogSql"/> would draw only the newest <see cref="CollectionLogRowCap"/> runs).
+    /// <see cref="CollectorDurationBucketMinutes"/> widens the bucket until the range fits the chart budget, on the
+    /// shared origin (<see cref="TrendBucketSql.OriginSql"/>). The first bucket's start is clamped to the window's start.
+    /// A run counts when its status is SUCCESS and it has a duration. $1 server_id, $2 window start, $3 window end
+    /// (naive UTC), $4 bucket width in minutes.
     /// </summary>
     public const string CollectorDurationTrendSql = $$"""
         SELECT
@@ -499,10 +467,9 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Lite's per-collector drill read (<c>GetCollectionLogByCollectorAsync</c>), bounded on both sides as the Collection Log
-    /// grid's read is (<see cref="RecentCollectionLogSql"/>, #4966): every collection_log row for one collector on one server
-    /// between the window's start and end, newest first. Feeds the CollectionLogWindow the Health Summary grid opens on
-    /// double-click. $1 server_id, $2 collector_name, $3 window start, $4 window end (naive UTC).
+    /// Lite's per-collector drill read (<c>GetCollectionLogByCollectorAsync</c>), bounded on both sides like
+    /// <see cref="RecentCollectionLogSql"/> (#4966): every collection_log row for one collector on one server between
+    /// the window's start and end, newest first. $1 server_id, $2 collector_name, $3 window start, $4 window end (naive UTC).
     /// </summary>
     public const string CollectionLogByCollectorSql = """
         SELECT
@@ -567,15 +534,15 @@ public sealed partial class ViewerDataService
     internal const byte SweepPressureCaptionDays = CollectionHealthWindow.Days == 7 ? 7 : -1;
 
     /// <summary>
-    /// #6384: the Sweep Pressure and Heaviest Collectors panels' data, the same trailing 7 days <c>get_collection_health</c> reads on the web.
-    /// It runs the web's own statement (<see cref="CollectionHealthStatements.ComposedSql"/>, which the service's reader points at too) and
-    /// feeds the average, p95 and max duration it returns (null when the window holds no collection log row), with each collector's cadence on this server (the schedule override, else the
-    /// shipped default, as <see cref="ApplyScheduledFrequencies"/> resolves it), to <see cref="SweepPressureReport"/>, the arithmetic the web's
-    /// tool uses. A failure to read the schedule overrides costs the panels nothing but the overrides (the shipped cadences are used).
+    /// #6384: the Sweep Pressure and Heaviest Collectors panels' data, from the trailing 7 days <c>get_collection_health</c> reads.
+    /// Runs the web's statement (<see cref="CollectionHealthStatements.ComposedSql"/>) and feeds its average, p95 and max
+    /// duration (null when the window holds no row) and each collector's cadence on this server
+    /// (<see cref="ApplyScheduledFrequencies"/>) to <see cref="SweepPressureReport"/>. A failed schedule-override read
+    /// falls back to the shipped cadences.
     /// </summary>
-    /// <param name="engineGated">#6912: the collectors this server's engine does not run (<see cref="FleetEngineGatedCollectors.For"/>). Their
-    /// pre-gate runs are left out of both panels, as <c>get_collection_health</c> computes its figures from the running rows only, so the
-    /// panel and the tool name the same peak collector for the same server. Null leaves every row in.</param>
+    /// <param name="engineGated">#6912: collectors this server's engine does not run (<see cref="FleetEngineGatedCollectors.For"/>).
+    /// Their pre-gate runs are left out, as <c>get_collection_health</c> does, so the panel and the tool name the same
+    /// peak collector. Null leaves every row in.</param>
     public async Task<SweepPressureReport?> GetSweepPressureAsync(
         int serverId, IReadOnlySet<string>? engineGated = null, CancellationToken cancellationToken = default)
     {
@@ -634,9 +601,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #6254: the newest Query Store run's <c>read_source</c> on this server in the trailing 7 days. The newest run, not the newest run
-    /// that had one, so a server whose Query Store replica setting was turned off stops showing a source as soon as its runs stop writing
-    /// one. One keyed index walk that stops at the first row.
+    /// #6254: the newest Query Store run's <c>read_source</c> on this server in the trailing 7 days. The newest run, not the
+    /// newest that had one, so a server whose replica setting was turned off stops showing a source once its runs stop writing one.
     /// </summary>
     internal const string CollectionHealthReadSourceSql = @"
 SELECT read_source
@@ -648,9 +614,8 @@ ORDER BY collection_time DESC, log_id DESC
 LIMIT 1";
 
     /// <summary>
-    /// #6254: stamps the Query Store row with <see cref="CollectionHealthReadSourceSql"/>'s value. Null everywhere with the setting off
-    /// (every server until an operator sets it), and then no row changes and the grid is what it was. A failed read leaves the rows
-    /// unstamped: the health view answers without the extra note. A cancellation is not swallowed.
+    /// #6254: stamps the Query Store row with <see cref="CollectionHealthReadSourceSql"/>'s value. A failed read leaves
+    /// the rows unstamped. A cancellation is not swallowed.
     /// </summary>
     private async Task ApplyReadSourceAsync(List<CollectorHealthRow> rows, int serverId, CancellationToken cancellationToken)
     {
@@ -691,9 +656,9 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #11009: the schedule rows with each row's run time laid on it (<see cref="CollectorScheduleOverlay.WithRunTimes"/>), for every
-    /// read that resolves a collector's interval, so a <c>server_config</c> row that sets only a run time resolves daily here as it
-    /// does in the service. A schedule read that fails propagates. A run-time read that fails costs only the run times.
+    /// #11009: the schedule rows with each row's run time laid on it (<see cref="CollectorScheduleOverlay.WithRunTimes"/>),
+    /// so a <c>server_config</c> row that sets only a run time resolves daily here as in the service. A failed schedule
+    /// read propagates. A failed run-time read costs only the run times.
     /// </summary>
     public async Task<IReadOnlyList<CollectorScheduleRow>> GetCollectorSchedulesWithRunTimesAsync(CancellationToken cancellationToken = default)
     {
@@ -710,11 +675,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #4999: every collector schedule override row, the fleet-wide ones and every server's own, for the
-    /// collection-health reads, which band a collector against the interval it is scheduled at. The same rows the
-    /// schedule editor reads (<see cref="GetCollectorSchedulesAsync"/>); the table is sparse. A failure to read costs
-    /// the health view nothing but the overrides: every row then keeps the shipped cadence it was judged by before,
-    /// and the view still answers. A cancellation is not swallowed.
+    /// #4999: every collector schedule override row (fleet-wide and per server) for the collection-health reads, which band a
+    /// collector against its scheduled interval. A failed read keeps the shipped cadences. A cancellation is not swallowed.
     /// </summary>
     private async Task<IReadOnlyList<CollectorScheduleRow>> ReadScheduleOverridesForHealthAsync(CancellationToken cancellationToken)
     {
@@ -730,12 +692,10 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #4999: stamps each catalog collector's row with the interval it is scheduled at on
-    /// <paramref name="serverId"/>: the per-server override, else the fleet-wide one, else the shipped default, through
-    /// <see cref="CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes{T}"/>, the rule the service's own schedule
-    /// resolution is built on (the viewer cannot reach the service's resolver, so the rule lives in
-    /// <c>PerformanceMonitor.Collectors</c>, which both reference). A name the catalog does not know is left
-    /// unstamped. Pure, so a test applies a set of overrides without a store.
+    /// #4999: stamps each catalog collector's row with its interval on <paramref name="serverId"/>: the per-server override,
+    /// else the fleet-wide one, else the shipped default, through <see cref="CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes{T}"/>
+    /// (in <c>PerformanceMonitor.Collectors</c> because the viewer cannot reach the service's resolver). A name the catalog
+    /// does not know is left unstamped.
     /// </summary>
     internal static void ApplyScheduledFrequencies(
         IEnumerable<CollectorHealthRow> rows, int serverId, IReadOnlyList<CollectorScheduleRow> overrides)
@@ -747,34 +707,15 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The per-(server, collector) breakdown the status bar's old fleet-cumulative read grouped by but did not
-    /// project (#4226, #4999): the same eleven aggregates, with <c>server_id</c> added as column 0 so the Overview
-    /// cards, the status bar and the server-tab badge can take their per-server counts from ONE fleet-wide
-    /// read instead of one raw <c>CollectionHealthSql</c>
-    /// scan per server. Shaped for <see cref="CollectionHealthRollupSupport.ComposeFleetSql"/> — fourteen
-    /// columns (#4812 appended the newest run note), in the order it requires.
-    ///
-    /// <para><b>Scoped to <c>server_id &lt;&gt; 0</c> (the fleet-maintenance sentinel), NOT to
-    /// <c>config_monitored_servers.is_enabled</c> — a #4226 regression, found by
-    /// <c>ServerSummary_ReadsEnrichedThreadsMemoryBlockingCollectors_AgainstDevPostgres</c>.</b> An earlier
-    /// version of this statement copied the old fleet-cumulative read's <c>is_enabled</c> scope,
-    /// on the reasoning that the two shared "identical" scope — but that scope belongs to a DIFFERENT
-    /// consumer (the status bar's fleet-cumulative total, where a removed server's aged-out rows should
-    /// not read as erroring). Every caller of THIS statement, through
-    /// <see cref="GetFleetCollectionHealthByServerAsync"/>, keys its lookup by ONE server's own
-    /// <c>server_id</c> — the Overview card, the badge, and a per-server status-bar tab all need that
-    /// server's exact rows whether or not it is currently enabled, or even registered in
-    /// <c>config_monitored_servers</c> yet (the bootstrap window before the config store is seeded, see
-    /// <c>IsConfigSeededAsync</c>), exactly as their old raw per-server scan (<see cref="CollectionHealthSql"/>)
-    /// never filtered by enable state either. The right
-    /// precedent was the service's own by-server fleet read this statement mirrors
-    /// (<c>DarlingFleetReader.FleetCollectionHealthSql</c>, moved here via <see cref="CollectionHealthRollupSupport"/>):
-    /// <c>server_id &lt;&gt; 0</c> only, same as the aggregate this composes with
-    /// (<see cref="TimescaleSupport.CreateCollectionHealthHourlySql"/>). The one caller that still wants
-    /// "enabled fleet only" — the status bar's cumulative branch, no tab scope selected — applies that
-    /// filter itself against the registry already in memory (<c>MainWindow.ServerManagement.cs</c>'s
-    /// <c>UpdateCollectorHealthTextAsync</c>), rather than baking it into the shared read every other
-    /// caller also pays for.</para>
+    /// The per-(server, collector) health breakdown (#4226, #4999) with <c>server_id</c> as column 0, so the Overview cards,
+    /// status bar and server-tab badge take per-server counts from one fleet-wide read. Shaped for
+    /// <see cref="CollectionHealthRollupSupport.ComposeFleetSql"/>, in the column order it requires (#4812 appended the newest run note).
+    /// <para>Scoped to <c>server_id &lt;&gt; 0</c> (the fleet-maintenance sentinel), not to <c>config_monitored_servers.is_enabled</c>
+    /// (#4226). Every caller keys its lookup by one server's <c>server_id</c> and needs that server's rows whether or not it is
+    /// enabled or yet registered (the bootstrap window before the config store is seeded, <c>IsConfigSeededAsync</c>). The status
+    /// bar's cumulative branch filters to enabled servers itself (<c>UpdateCollectorHealthTextAsync</c>).
+    /// Mirrors <c>DarlingFleetReader.FleetCollectionHealthSql</c> and
+    /// <see cref="TimescaleSupport.CreateCollectionHealthHourlySql"/>.</para>
     /// </summary>
     public const string FleetCollectionHealthByServerSql = CollectionHealthRollupSupport.FleetCollectionHealthRawSql;
 
@@ -784,32 +725,23 @@ LIMIT 1";
     private static readonly string FleetCollectionHealthByServerComposedSql =
         CollectionHealthRollupSupport.ComposeFleetSql(FleetCollectionHealthByServerSql);
 
-    /// <summary>#4477: the single-flight, TTL-memoized gate <see cref="GetFleetCollectionHealthByServerAsync"/>
-    /// reads through — <see cref="SingleFlightTtlCache{T}"/> in <c>PerformanceMonitor.Common</c>. The old
-    /// "benignly racy" TTL cache let every concurrent caller that missed a cold cache start its OWN fleet-wide
-    /// scan, because nothing was shared until the first one finished and wrote back — on a production fleet
-    /// the Overview loader's per-server lanes did this once per card, measured at 40 store round trips in one
-    /// 4.5-minute session (#4477). Re-probed at most every 20 s (#4226): a fresh call within the window is
-    /// served from memory with no store round trip at all.</summary>
+    /// <summary>#4477: the single-flight, TTL-memoized gate <see cref="GetFleetCollectionHealthByServerAsync"/> reads
+    /// through (<see cref="SingleFlightTtlCache{T}"/> in <c>PerformanceMonitor.Common</c>). Concurrent callers that miss a
+    /// cold cache share one fleet-wide scan. Re-probed at most every 20 s (#4226).</summary>
     private readonly SingleFlightTtlCache<Dictionary<int, List<CollectorHealthRow>>> _fleetHealthByServerCache =
         new(TimeSpan.FromSeconds(20));
 
     /// <summary>
-    /// The 7-day per-(server, collector) health breakdown, ONE store round trip (rollup-backed when usable,
-    /// else the exact raw scan), grouped by server for the caller — the read #4226 gives the Overview cards and
-    /// the status bar so a 30 s refresh tick costs one fleet-wide read instead of 43 per-server raw scans plus a
-    /// second raw fleet scan. Memoized for the 20 s TTL <see cref="_fleetHealthByServerCache"/> carries, and
-    /// single-flighted (#4477) so a whole Overview refresh — every card's lane racing a cold cache at once —
-    /// still issues exactly one fleet-wide statement rather than one per racing lane.
+    /// The 7-day per-(server, collector) health breakdown in one store round trip (rollup-backed when usable, else the
+    /// raw scan), grouped by server, for the Overview cards and status bar (#4226). Memoized for the 20 s TTL of
+    /// <see cref="_fleetHealthByServerCache"/> and single-flighted (#4477).
     /// </summary>
     public Task<Dictionary<int, List<CollectorHealthRow>>> GetFleetCollectionHealthByServerAsync(CancellationToken cancellationToken = default)
         => _fleetHealthByServerCache.GetOrStartAsync(FetchFleetCollectionHealthByServerAsync, cancellationToken);
 
-    /// <summary>The actual fleet-wide fetch behind <see cref="GetFleetCollectionHealthByServerAsync"/>'s
-    /// single-flight gate — runs exactly once per cold cache regardless of how many callers are racing it.
-    /// Runs with <see cref="CancellationToken.None"/> (via <see cref="SingleFlightTtlCache{T}"/>): it is
-    /// shared work, not any one caller's, so one caller cancelling its own wait must not cancel the read for
-    /// the others still waiting on it.</summary>
+    /// <summary>The fleet-wide fetch behind <see cref="GetFleetCollectionHealthByServerAsync"/>'s single-flight gate.
+    /// Runs with <see cref="CancellationToken.None"/> (via <see cref="SingleFlightTtlCache{T}"/>) because it is shared
+    /// work, so one caller cancelling its wait must not cancel the read for the others.</summary>
     private async Task<Dictionary<int, List<CollectorHealthRow>>> FetchFleetCollectionHealthByServerAsync()
     {
         /* #9194: shared work, so it does not take the ambient token of whichever tab load started it. */
@@ -888,10 +820,10 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #7242: sets <see cref="CollectorHealthRow.ObservedQuietRuns"/> and <see cref="CollectorHealthRow.ObservedQuietGaps"/> on the rows (the fleet's, and the server tab's) the activity quiet bar turns on
-    /// (<see cref="CollectorHealthClassifier.NeedsObservedQuietRuns"/>), through <see cref="CollectorObservedQuietRuns"/>, the read the
-    /// service's fleet card shares, so the Overview card and the service agree for a server the service was stopped on. One follow-up
-    /// statement after the aggregate's reader has closed, and none when no row needs it.
+    /// #7242: sets <see cref="CollectorHealthRow.ObservedQuietRuns"/> and <see cref="CollectorHealthRow.ObservedQuietGaps"/>
+    /// on the rows the activity quiet bar turns on (<see cref="CollectorHealthClassifier.NeedsObservedQuietRuns"/>), through
+    /// <see cref="CollectorObservedQuietRuns"/>, which the service's fleet card shares. One follow-up statement after the
+    /// aggregate's reader has closed, and none when no row needs it.
     /// </summary>
     internal static async Task ApplyObservedQuietRunsAsync(
         NpgsqlDataSource dataSource,
@@ -934,11 +866,9 @@ LIMIT 1";
 
     /// <summary>
     /// #5666: sets <see cref="CollectorHealthRow.TrailingSuccessRuns"/> on the fleet rows whose band the newest runs could change
-    /// (<see cref="CollectorHealthClassifier.RecoveryCouldChangeBand"/>), so a collector that recovered bands HEALTHY on the
-    /// Overview card as it does on its own Collection Health tab. The aggregate stays plain (#3735): the streak
-    /// comes from ONE follow-up statement through <see cref="CollectorTrailingRuns"/>, the definition the per-server read
-    /// shares, asked for just those rows and not run at all when none needs it. A row left unset keeps 0, the right
-    /// value for a row whose band does not turn on the streak.
+    /// (<see cref="CollectorHealthClassifier.RecoveryCouldChangeBand"/>), so a recovered collector bands HEALTHY on the Overview
+    /// card as on its own tab. One follow-up statement through <see cref="CollectorTrailingRuns"/> (#3735), none when no row
+    /// needs it. A row left unset keeps 0.
     /// </summary>
     internal static async Task ApplyTrailingSuccessRunsAsync(
         NpgsqlDataSource dataSource,
@@ -977,12 +907,10 @@ LIMIT 1";
         }
     }
 
-    /// <summary>Maps one row of <see cref="FleetCollectionHealthByServerSql"/> / its composed twin (ordinals
-    /// 0-13) to a <see cref="CollectorHealthRow"/>. Only the fields <see cref="CollectorHealthRow.HealthStatus"/>
-    /// and <see cref="CollectorHealthRow.RegressedFromProductive"/> read are populated — the Overview cards and
-    /// the status bar band collectors and count them, and render neither an exemplar message nor a note
-    /// (#4226); AvgDurationMs, LastError(Time), YieldCount, LastNote, NoteCount and TargetHasUserDatabases stay
-    /// at their defaults, as they never reach this projection.</summary>
+    /// <summary>Maps one row of <see cref="FleetCollectionHealthByServerSql"/> or its composed twin (ordinals 0-13) to a
+    /// <see cref="CollectorHealthRow"/>. Only the fields <see cref="CollectorHealthRow.HealthStatus"/> and
+    /// <see cref="CollectorHealthRow.RegressedFromProductive"/> read are populated (#4226), since the cards and status bar
+    /// render no exemplar message or note.</summary>
     internal static CollectorHealthRow MapFleetByServerRow(System.Data.Common.DbDataReader reader) => new()
     {
         CollectorName = reader.GetString(1),
@@ -1004,11 +932,9 @@ LIMIT 1";
         LastZeroRowStreakBreakTime = reader.IsDBNull(12) ? null : reader.GetDateTime(12),
     };
 
-    /// <summary>Maps one row of the 21-column per-server health projection (<see cref="CollectionHealthSql"/>, ordinals 0-20)
-    /// to a <see cref="CollectorHealthRow"/>. The count is load-bearing: the projection is read POSITIONALLY
-    /// through this one mapper, so it must match it exactly (21 since #6828 appended last_zero_row_streak_break_time at ordinal 20, 20 since #5646 appended trailing_success_runs at
-    /// ordinal 19; #4748's latest_run_note sits at ordinal 18; #3819's last_non_skip_time and last_productive_time sit at ordinals 16-17,
-    /// #3240's extension_missing_count at 15 and #2804's abandoned_count at 14).</summary>
+    /// <summary>Maps one row of the per-server health projection (<see cref="CollectionHealthSql"/>) to a
+    /// <see cref="CollectorHealthRow"/>. The projection is read positionally through this one mapper, so the ordinals
+    /// must match it exactly.</summary>
     private static CollectorHealthRow MapHealthRow(NpgsqlDataReader reader) => new()
     {
         CollectorName = reader.GetString(0),
@@ -1045,38 +971,34 @@ LIMIT 1";
     };
 
     /// <summary>
-    /// The Collection Log grid's row cap: the newest 500 runs by collection time. <see cref="GetRecentCollectionLogAsync"/> binds it to
-    /// <see cref="RecentCollectionLogSql"/>'s <c>LIMIT $4</c> by default, and the tab names the same number to the "Showing since"
-    /// note (#4966), so a read that returned this many runs names its oldest one: the grid reaches back no further.
+    /// The Collection Log grid's row cap. <see cref="GetRecentCollectionLogAsync"/> binds it to <see cref="RecentCollectionLogSql"/>'s
+    /// <c>LIMIT $4</c>, and the tab names the same number to the "Showing since" note (#4966): a read that returned this many
+    /// runs names its oldest one, since the grid reaches back no further.
     /// </summary>
     public const int CollectionLogRowCap = 500;
 
     /// <summary>
-    /// The per-collector drill's window in hours (the trailing 7 days): <see cref="GetCollectionLogByCollectorAsync(int, string, int, CancellationToken)"/>
-    /// reads from this far back by default, and the drill window works one start and one end out of it for both its read and the
-    /// "Showing since" probe (#4966). The read has no row cap, so the note follows the coverage rule.
+    /// The per-collector drill's window in hours (the trailing 7 days), the default of
+    /// <see cref="GetCollectionLogByCollectorAsync(int, string, int, CancellationToken)"/> and the source of the drill window's
+    /// start and end for both its read and the "Showing since" probe (#4966). The read has no row cap.
     /// </summary>
     public const int CollectionLogDrillHours = 168;
 
     /// <summary>
-    /// Where this server's collection log starts for the window (#4966), through the shared probe (<see cref="DataWindowFloor"/>)
-    /// over the log's own source (<see cref="DataWindowFloor.Source.ForCollectionLog"/>): the later of the server's first collection
-    /// and the log's own retention edge, or its first run in the window if that is earlier. Both Collection Log surfaces ask it, the
-    /// grid over the toolbar's range and the per-collector drill over its trailing week. Null when the window holds no logged run,
-    /// when it lies wholly before the coverage, and for a window of 90 minutes or less (the probe starts no query for one).
+    /// Where this server's collection log starts for the window (#4966), through <see cref="DataWindowFloor"/> over
+    /// <see cref="DataWindowFloor.Source.ForCollectionLog"/>: the later of the server's first collection and the log's
+    /// retention edge, or its first run in the window if that is earlier. Null when the window holds no logged run,
+    /// lies wholly before the coverage, or is 90 minutes or less (the probe starts no query for one).
     /// </summary>
     public Task<DateTime?> GetCollectionLogDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectionLog(), serverId, startUtc, endUtc,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
     /// <summary>
-    /// Collection_log entries for one server between the window's naive-UTC start/end bounds, most recent
-    /// first (<see cref="CollectionLogRowCap"/>-row cap). Feeds the Collection Log sub-tab grid, and only the grid: the Duration Trends
-    /// chart reads its own buckets over the whole range (<see cref="GetCollectorDurationTrendAsync"/>, #4966), because this page ends
-    /// wherever the 500th newest run falls. The window
-    /// is the per-server toolbar's settable range (<c>GetWindowUtc</c>): a preset ends "now", a custom
-    /// From/To bounds EXACTLY — unlike the old hours-back read, a custom range no longer rounds to a
-    /// hours-back-from-now span. Mirrors how <see cref="GetDistinctWaitTypesAsync"/> windows its read.
+    /// Collection_log entries for one server between the window's naive-UTC bounds, newest first
+    /// (<see cref="CollectionLogRowCap"/>-row cap). Feeds the Collection Log grid only: the Duration Trends chart reads
+    /// its own buckets (<see cref="GetCollectorDurationTrendAsync"/>, #4966). A custom From/To bounds exactly, as
+    /// <see cref="GetDistinctWaitTypesAsync"/> does.
     /// </summary>
     public async Task<List<CollectionLogRow>> GetRecentCollectionLogAsync(int serverId, DateTime startUtc, DateTime endUtc, int maxRows = CollectionLogRowCap, CancellationToken cancellationToken = default)
     {
@@ -1097,13 +1019,10 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The bucket width, in minutes, the Duration Trends chart reads at for the range (#4966): the shared ladder's narrowest width that
-    /// keeps the range within <see cref="TrendBudget.Chart"/>'s point budget, sized as <see cref="GetCpuUtilizationAsync"/> and the
-    /// blocking trends size theirs (one series, so a collector's line holds at most that many points). A minute for 24 hours, ten
-    /// for 7 days. A function of its own so a test holds it to the shared helper without a store.
+    /// The bucket width in minutes the Duration Trends chart reads at (#4966): the shared ladder's narrowest width that keeps
+    /// the range within <see cref="TrendBudget.Chart"/>'s point budget, sized like <see cref="GetCpuUtilizationAsync"/> and
+    /// the blocking trends (one series). A function of its own so a test holds it to the shared helper without a store.
     /// </summary>
-    /// <param name="startUtc">The range's start.</param>
-    /// <param name="endUtc">The range's end.</param>
     public static int CollectorDurationBucketMinutes(DateTime startUtc, DateTime endUtc)
     {
         var windowMinutes = Math.Max(1, (int)Math.Ceiling((endUtc - startUtc).TotalMinutes));
@@ -1111,10 +1030,10 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The Duration Trends chart's feed (#4966): per collector and bucket, the longest and average duration of the successful runs
-    /// and their count, over the whole range (<see cref="CollectorDurationTrendSql"/>), in collector then time order. Read beside
-    /// <see cref="GetRecentCollectionLogAsync"/>, not from it: the grid's page keeps the newest <see cref="CollectionLogRowCap"/>
-    /// runs, and the chart's axis spans the range. Each bucket is <see cref="CollectorDurationBucketMinutes"/> wide.
+    /// The Duration Trends chart's feed (#4966): per collector and bucket, the longest and average duration of the successful
+    /// runs and their count over the whole range (<see cref="CollectorDurationTrendSql"/>), in collector then time order.
+    /// Read beside <see cref="GetRecentCollectionLogAsync"/> because the grid's page holds only the newest
+    /// <see cref="CollectionLogRowCap"/> runs. Each bucket is <see cref="CollectorDurationBucketMinutes"/> wide.
     /// </summary>
     public async Task<List<CollectorDurationBucket>> GetCollectorDurationTrendAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
@@ -1150,10 +1069,8 @@ LIMIT 1";
 
     /// <summary>
     /// Collection_log entries for a specific collector on one server, most recent first, from <paramref name="hoursBack"/> hours
-    /// before now. Copied from Lite's <c>GetCollectionLogByCollectorAsync</c> (default 168-hour / 7-day window). It reads the window
-    /// <see cref="GetCollectionLogByCollectorAsync(int, string, DateTime, DateTime, CancellationToken)"/> takes, which ends now, and
-    /// the clock is read once for both of its bounds. A caller that also asks the "Showing since" probe about the window names its
-    /// start and its end for both.
+    /// before now. Copied from Lite's <c>GetCollectionLogByCollectorAsync</c>. Reads the window
+    /// <see cref="GetCollectionLogByCollectorAsync(int, string, DateTime, DateTime, CancellationToken)"/> takes, with one clock read for both bounds.
     /// </summary>
     public Task<List<CollectionLogRow>> GetCollectionLogByCollectorAsync(int serverId, string collectorName, int hoursBack = CollectionLogDrillHours, CancellationToken cancellationToken = default)
     {
@@ -1164,9 +1081,8 @@ LIMIT 1";
     /// <summary>
     /// Collection_log entries for a specific collector on one server between <paramref name="startUtc"/> and
     /// <paramref name="endUtc"/> (naive UTC, both inclusive), most recent first, with no row cap. Feeds the CollectionLogWindow
-    /// drill, which passes the window its <see cref="GetCollectionLogDataStartAsync"/> probe asks about (#4966), and bounds it on
-    /// both sides as <see cref="GetRecentCollectionLogAsync"/> does for the grid: a read with no end would list the runs after a
-    /// pinned end while its probe and its note spoke of the window before it.
+    /// drill. Bounded on both sides like <see cref="GetRecentCollectionLogAsync"/> so the list, the
+    /// <see cref="GetCollectionLogDataStartAsync"/> probe and its note describe the same window (#4966).
     /// </summary>
     public async Task<List<CollectionLogRow>> GetCollectionLogByCollectorAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
@@ -1187,14 +1103,12 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #4825: the run records a manual <c>purge_now</c> writes when its background run finishes. The purge is fleet-wide,
-    /// so they sit under the reserved fleet server_id (0, <c>DarlingObservability.FleetServerId</c>) as
-    /// <c>data_retention</c> rows, which is why this reads the table rather than the per-server
-    /// <c>v_collection_log</c> reads above. Two records per run: the sweep's totals, then (on a TimescaleDB store)
-    /// the raw-table line whose text contains <c>, raw tables:</c>. Both lead with the run label, "Manual purge
-    /// (purge_now" plus a custom horizon when one was set, which is what tells them apart from the daily purge's
-    /// rows. Oldest first. $1 is the lower bound: the <c>startedAtUtc</c> the service answered the command with
-    /// (naive UTC, the service's own clock, the one <c>collection_time</c> is written from).
+    /// #4825: the run records a manual <c>purge_now</c> writes when its background run finishes. The purge is fleet-wide, so
+    /// they sit under the reserved fleet server_id (0, <c>DarlingObservability.FleetServerId</c>) as <c>data_retention</c>
+    /// rows, which the per-server <c>v_collection_log</c> reads above do not return. Two records per run: the sweep's totals,
+    /// then (on a TimescaleDB store) the raw-table line whose text contains <c>, raw tables:</c>. Both lead with the run label
+    /// "Manual purge (purge_now", which tells them apart from the daily purge. Oldest first. $1 is the lower bound: the
+    /// <c>startedAtUtc</c> the service answered with (naive UTC, the clock <c>collection_time</c> is written from).
     /// </summary>
     public const string ManualPurgeRunRecordsSql = """
         SELECT
@@ -1212,9 +1126,8 @@ LIMIT 1";
         """;
 
     /// <summary>
-    /// The manual purge's run records written at or after <paramref name="sinceUtc"/> (see
-    /// <see cref="ManualPurgeRunRecordsSql"/>), oldest first. <paramref name="sinceUtc"/> is the service's
-    /// <c>startedAtUtc</c>; it goes in as naive UTC.
+    /// The manual purge's run records written at or after <paramref name="sinceUtc"/> (<see cref="ManualPurgeRunRecordsSql"/>),
+    /// oldest first. <paramref name="sinceUtc"/> is the service's <c>startedAtUtc</c>, bound as naive UTC.
     /// </summary>
     public async Task<List<ManualPurgeRunRecord>> GetManualPurgeRunRecordsAsync(DateTime sinceUtc, CancellationToken cancellationToken = default)
     {
@@ -1267,33 +1180,27 @@ LIMIT 1";
 }
 
 /// <summary>
-/// One <c>data_retention</c> run record a manual <c>purge_now</c> wrote to collection_log (#4825): the sweep's
-/// totals line, or the raw-table line written after the gated raw step. <see cref="ErrorMessage"/> carries the
-/// summary text (the column holds the message for every status, not only failures); the raw-table record is the
-/// one whose text contains <c>, raw tables:</c>.
+/// One <c>data_retention</c> run record a manual <c>purge_now</c> wrote to collection_log (#4825): the sweep's totals
+/// line, or the raw-table line (text contains <c>, raw tables:</c>). <see cref="ErrorMessage"/> carries the summary
+/// text for every status, not only failures.
 /// </summary>
 public sealed record ManualPurgeRunRecord(
     DateTime CollectionTime, string Status, string? ErrorMessage, int? RowsCollected, int? DurationMs);
 
 /// <summary>
-/// One collector's successful runs in one bucket of the Duration Trends chart (#4966): the longest and the average duration among
-/// them and how many runs that is. <see cref="BucketStart"/> is the bucket's start in the store's naive UTC, clamped to the range's
-/// start for the first bucket. The chart draws <see cref="MaxDurationMs"/>, so a slow run shows however wide the bucket is.
+/// One collector's successful runs in one bucket of the Duration Trends chart (#4966). <see cref="BucketStart"/> is
+/// the bucket's start in naive UTC, clamped to the range's start for the first bucket. The chart draws
+/// <see cref="MaxDurationMs"/>, so a slow run shows however wide the bucket is.
 /// </summary>
 public sealed record CollectorDurationBucket(
     string CollectorName, DateTime BucketStart, int MaxDurationMs, double AvgDurationMs, long RunCount);
 
 /// <summary>
-/// One row of the Collection Log grid / drill window — a single collector run's outcome. Copied
-/// VERBATIM from Lite's <c>CollectionLogRow</c> (LocalDataService.CollectionHealth.cs): every display
-/// property is a pure format of stored values, and <see cref="CollectionTimeFormatted"/> routes the
-/// store's naive-UTC collection_time through <see cref="ViewerTimeHelper.ForDisplay"/> — the viewer's
-/// mode-aware Server/Local/UTC conversion for text, which every other Darling grid timestamp also uses. The
-/// collector-duration chart does not use it: it plots <c>CollectionTime</c> itself as X, the naive-UTC
-/// instant, and draws it in the display zone (#4766).
-/// <see cref="DuckDbDurationMs"/> keeps its store column name (<c>duckdb_duration_ms</c>)
-/// but in the Darling store that column records the POSTGRES write phase — the Collection Log grid
-/// labels it "Store (ms)".
+/// One row of the Collection Log grid / drill window, copied from Lite's <c>CollectionLogRow</c>. Display properties
+/// are pure formats of stored values. <see cref="CollectionTimeFormatted"/> routes the naive-UTC collection_time
+/// through <see cref="ViewerTimeHelper.ForDisplay"/>. The duration chart plots <c>CollectionTime</c> itself as X (#4766).
+/// <see cref="DuckDbDurationMs"/> keeps its column name (<c>duckdb_duration_ms</c>) but records the Postgres write
+/// phase in the Darling store, labeled "Store (ms)" in the grid.
 /// </summary>
 public class CollectionLogRow
 {
@@ -1336,16 +1243,12 @@ public class CollectionLogRow
 }
 
 /// <summary>
-/// One Collection Health "Health Summary" grid row — a collector's 7-day roll-up with its health band.
-/// Copied VERBATIM from Lite's rich <c>CollectorHealthRow</c> (LocalDataService.CollectionHealth.cs);
-/// it REPLACES the shell's placeholder <c>CollectorHealthRow</c> record (a single latest-run snapshot).
-/// Every property is a pure computation over the aggregate — <see cref="HealthStatus"/> delegates to the
-/// shared <see cref="CollectorHealthClassifier"/> in PerformanceMonitor.Common (#1573), so Lite, this
-/// viewer, and the service band identically and cannot drift; it resolves the collector's cadence from the
-/// shared <see cref="CollectorScheduleDefaults"/> so a healthy DAILY collector is no longer flagged
-/// stale/failing on the frequent-collector thresholds. The <see cref="DateTime.UtcNow"/> arithmetic in
-/// <see cref="HoursSinceLastSuccess"/> is correct against the store's naive-UTC timestamps because both
-/// sides are UTC instants (tick subtraction ignores Kind), matching Lite.
+/// One Collection Health "Health Summary" grid row: a collector's 7-day roll-up with its health band, copied from
+/// Lite's <c>CollectorHealthRow</c>. <see cref="HealthStatus"/> delegates to the shared
+/// <see cref="CollectorHealthClassifier"/> in PerformanceMonitor.Common (#1573) so Lite, this viewer and the service
+/// band identically, and the cadence comes from <see cref="CollectorScheduleDefaults"/>. The
+/// <see cref="DateTime.UtcNow"/> arithmetic in <see cref="HoursSinceLastSuccess"/> is correct against naive-UTC
+/// timestamps because tick subtraction ignores Kind.
 /// </summary>
 public class CollectorHealthRow
 {
@@ -1373,25 +1276,21 @@ public class CollectorHealthRow
        the two surfaces that have a rows_stored to count and a field to render it in. */
 
     /// <summary>
-    /// The newest run whose status was NOT one of <c>CollectorRuntimePrecondition.NamedSkipStatuses</c>
-    /// (<c>last_non_skip_time</c>) — the instant the current skip streak began after. Null when every
-    /// run in the window was a skip, which is the never-produced-here case the benign band already
-    /// describes correctly.
+    /// The newest run whose status was not one of <c>CollectorRuntimePrecondition.NamedSkipStatuses</c>
+    /// (<c>last_non_skip_time</c>), the instant the current skip streak began after. Null when every run in the
+    /// window was a skip.
     /// </summary>
     public DateTime? LastNonSkipTime { get; set; }
 
     /// <summary>
-    /// The newest run that stored anything (<c>last_productive_time</c>). Its ORDER against
-    /// <see cref="LastNonSkipTime"/> is what makes a regression a regression rather than two unrelated
-    /// facts.
+    /// The newest run that stored anything (<c>last_productive_time</c>). Its order against
+    /// <see cref="LastNonSkipTime"/> separates a regression from two unrelated facts.
     /// </summary>
     public DateTime? LastProductiveTime { get; set; }
 
     /// <summary>
-    /// Whether this collector WAS producing rows and now reports a named skip every cycle (#3819) — the
-    /// distinction <see cref="HealthStatus"/> could not make on its own, because the benign skip bands
-    /// are gated on the window holding no success and a regressed collector's window holds its
-    /// productive days.
+    /// Whether this collector was producing rows and now reports a named skip every cycle (#3819). The benign skip
+    /// bands in <see cref="HealthStatus"/> need a window with no success, which a regressed collector's window lacks.
     /// </summary>
     public bool RegressedFromProductive => CollectorHealthClassifier.RegressedFromProductive(
         LastRunTime, LastNonSkipTime, LastProductiveTime);
@@ -1403,18 +1302,18 @@ public class CollectorHealthRow
     public DateTime? LastZeroRowStreakBreakTime { get; set; }
 
     /// <summary>
-    /// #6828: how many runs, counting back from the newest, were SUCCESS with zero rows, as the service's fleet read estimates it
-    /// (<see cref="CollectorHealthClassifier.EstimateTrailingZeroRowSuccessRuns"/>) from the same aggregate and the cadence this row is
-    /// banded against. Computed where it is read, so it always follows the cadence <see cref="ViewerDataService.ApplyScheduledFrequencies"/> stamped.
+    /// #6828: how many runs, counting back from the newest, were SUCCESS with zero rows, estimated like the service's
+    /// fleet read (<see cref="CollectorHealthClassifier.EstimateTrailingZeroRowSuccessRuns"/>) at the cadence
+    /// <see cref="ViewerDataService.ApplyScheduledFrequencies"/> stamped.
     /// </summary>
     public long TrailingZeroRowSuccessRuns => ObservedQuietRuns
         ?? CollectorHealthClassifier.EstimateTrailingZeroRowSuccessRuns(
             LastRunTime, LastZeroRowStreakBreakTime, TotalRuns, FrequencyMinutes);
 
     /// <summary>
-    /// #7242: the EXACT count of zero-row runs after <see cref="LastZeroRowStreakBreakTime"/>, set for the rows the activity quiet bar turns
-    /// on (<see cref="CollectorHealthClassifier.NeedsObservedQuietRuns"/>) and null for every other. The estimate above divides elapsed time
-    /// by the cadence, so for such a row it would hand the wall clock back, hours the service was stopped included.
+    /// #7242: the exact count of zero-row runs after <see cref="LastZeroRowStreakBreakTime"/>, set for the rows the
+    /// activity quiet bar turns on (<see cref="CollectorHealthClassifier.NeedsObservedQuietRuns"/>) and null otherwise.
+    /// The estimate above divides elapsed time by the cadence, which counts hours the service was stopped.
     /// </summary>
     internal long? ObservedQuietRuns { get; set; }
 
@@ -1425,9 +1324,9 @@ public class CollectorHealthRow
     internal ObservedQuietGaps? ObservedQuietGaps { get; set; }
 
     /// <summary>
-    /// #6828: whether this collector WAS producing rows and now records SUCCESS with zero rows every cycle (#3885). Left off this row
-    /// until now, so the Viewer banded HEALTHY a collector that <c>get_collection_health</c> banded WARNING. Event and on-load collectors are
-    /// excluded inside the shared predicate.
+    /// #6828: whether this collector was producing rows and now records SUCCESS with zero rows every cycle (#3885),
+    /// matching the WARNING band <c>get_collection_health</c> gives it. Event and on-load collectors are excluded
+    /// inside the shared predicate.
     /// </summary>
     public bool ProducedThenStopped => CollectorHealthClassifier.ProducedThenStopped(
         CollectorName, TrailingZeroRowSuccessRuns, LastProductiveTime, FrequencyMinutes,
@@ -1462,9 +1361,8 @@ public class CollectorHealthRow
     public long AbandonedCount { get; set; }
 
     /// <summary>
-    /// The note a non-failing run left behind (#1837): an enumeration that yielded 0 items, items whose
-    /// enumeration probe failed. Null for the ordinary run, which is why the column reads blank for a
-    /// plainly healthy collector. Informational only — see <see cref="NoteFormatted"/>.
+    /// The note a non-failing run left behind (#1837), such as an enumeration that yielded 0 items. Null for an ordinary
+    /// run. Informational only, see <see cref="NoteFormatted"/>.
     /// </summary>
     public string? LastNote { get; set; }
 
@@ -1472,19 +1370,18 @@ public class CollectorHealthRow
     public long NoteCount { get; set; }
 
     /// <summary>
-    /// The note the collector's NEWEST run left (#4748), or null when that run left none. Unlike
-    /// <see cref="LastNote"/>, which is the newest note in the window whatever run wrote it, this is the
-    /// newest RUN's, so a clean run after a partial-failure cycle clears it. It is the one note the band reads
-    /// (<see cref="CollectorHealthClassifier.Classify"/>): a cycle that lost half or more of its databases
-    /// still records SUCCESS, and the note is the only record of the loss.
+    /// The note the collector's newest run left (#4748), or null. Unlike <see cref="LastNote"/>, the newest note in the
+    /// window from any run, a clean run after a partial-failure cycle clears it. The band reads it
+    /// (<see cref="CollectorHealthClassifier.Classify"/>) because a cycle that lost half or more of its databases still
+    /// records SUCCESS and the note is the only record of the loss.
     /// </summary>
     public string? LatestRunNote { get; set; }
 
     /// <summary>
     /// #5646: how many of the collector's newest runs in a row succeeded, counted to
-    /// <see cref="CollectorHealthClassifier.RecoveryTrailingSuccessRuns"/> and no further. The per-server read
-    /// sets it from the newest runs (full timestamp precision, then the unique log id, newest first). A row
-    /// built from plain aggregates (the fleet roll-up) starts at 0 and the roll-up sets it (#5666) for the rows whose band it could change, so the fleet card and the server's tab band alike.
+    /// <see cref="CollectorHealthClassifier.RecoveryTrailingSuccessRuns"/> and no further. The per-server read sets it
+    /// from the newest runs (full timestamp precision, then the unique log id). Rows from plain aggregates (the fleet
+    /// roll-up) start at 0 and the roll-up sets it (#5666) where the band could change.
     /// </summary>
     public long TrailingSuccessRuns { get; set; }
 
@@ -1496,11 +1393,9 @@ public class CollectorHealthRow
         HealthStatus, TotalRuns, ErrorCount, TrailingSuccessRuns, LastErrorTime, FrequencyMinutes);
 
     /// <summary>
-    /// #1852: whether the store saw user databases on this target inside the health window
-    /// (<c>has_user_databases</c>) — what tells a legitimately empty server apart from one that is
-    /// enumerating nothing despite having databases. False also covers "no inventory to go on" (the fleet
-    /// read's NULL, an install without size stats), which deliberately reads the same as "nothing to say".
-    /// Informational, like <see cref="LastNote"/>: <see cref="HealthStatus"/> never sees it.
+    /// #1852: whether the store saw user databases on this target inside the health window (<c>has_user_databases</c>),
+    /// which tells a legitimately empty server from one enumerating nothing despite having databases. False also covers
+    /// "no inventory" (a NULL in the fleet read). Informational like <see cref="LastNote"/>: <see cref="HealthStatus"/> never sees it.
     /// </summary>
     public bool TargetHasUserDatabases { get; set; }
 
@@ -1514,29 +1409,22 @@ public class CollectorHealthRow
         ? (DateTime.UtcNow - LastSuccessTime.Value).TotalHours
         : 999;
 
-    /// <summary>Hours since the newest run of ANY status — the input <see cref="CollectorHealthClassifier"/>'s
-    /// STOPPED band reads. Distinct from <see cref="HoursSinceLastSuccess"/>: a collector that keeps being
-    /// invoked and keeps failing has a small value here even while its success clock runs out; a collector
-    /// whose gate flipped off and stopped being invoked entirely has a large value here too, which is what
-    /// tells the two apart. Falls back to <see cref="HoursSinceLastSuccess"/> rather than the bare 999
-    /// sentinel when the column is unset: a run can never be MORE certain than a known success, so absent
-    /// better information this must not read more dormant than the success clock alone already says.</summary>
+    /// <summary>Hours since the newest run of any status, the input of <see cref="CollectorHealthClassifier"/>'s STOPPED band.
+    /// Unlike <see cref="HoursSinceLastSuccess"/>, a collector that keeps failing has a small value here and one that
+    /// stopped being invoked has a large one. Falls back to <see cref="HoursSinceLastSuccess"/> when the column is unset, so
+    /// it never reads more dormant than the success clock says.</summary>
     public double HoursSinceLastRun => LastRunTime.HasValue
         ? (DateTime.UtcNow - LastRunTime.Value).TotalHours
         : HoursSinceLastSuccess;
 
-    /// <summary>The collector's cadence, routed through <c>EffectiveRecurringIntervalMinutes</c> (#4000) so an
-    /// on-load collector's catalog 0 reads as the daily recapture interval, which is what lets
-    /// <see cref="CollectorHealthClassifier.Classify"/> band it on the SAME ladder as any other. A name the
-    /// catalog doesn't know keeps 0 and the classifier's floor thresholds, as before #4000: resolving it to
-    /// daily too would leave a collector that went dark HEALTHY for a day and a half.
-    ///
-    /// <para>#4999: the cadence the collector RUNS at on this server, when the read that built the row stamped it
-    /// (<see cref="EffectiveFrequencyMinutes"/>): the per-server schedule override, else the fleet-wide one, else
-    /// the shipped default, resolved by <c>CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes</c>, the
-    /// rule the service's own schedule resolution is built on, so this band, the fleet roll-up's and
-    /// get_collection_health's judge a collector against the same interval. A row nothing stamped keeps the
-    /// shipped default.</para></summary>
+    /// <summary>The collector's cadence, routed through <c>EffectiveRecurringIntervalMinutes</c> (#4000) so an on-load
+    /// collector's catalog 0 reads as the daily recapture interval and bands on the same ladder as the rest. A name the
+    /// catalog does not know keeps 0 and the classifier's floor thresholds, because resolving it to daily would leave a
+    /// collector that went dark HEALTHY for a day and a half.
+    /// <para>#4999: when the row's read stamped <see cref="EffectiveFrequencyMinutes"/> (per-server override, else
+    /// fleet-wide, else shipped default, through <c>CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes</c>), that
+    /// is the cadence, so this band, the fleet roll-up's and get_collection_health's judge the same interval. An unstamped
+    /// row keeps the shipped default.</para></summary>
     internal int FrequencyMinutes =>
         EffectiveFrequencyMinutes
         ?? (CollectorScheduleDefaults.All.TryGetValue(CollectorName, out var schedule)
@@ -1546,36 +1434,43 @@ public class CollectorHealthRow
     /// <summary>#5666: whether the newest-runs streak could move this row's band
     /// (<see cref="CollectorHealthClassifier.RecoveryCouldChangeBand"/>), over the same inputs <see cref="HealthStatus"/> reads.</summary>
     internal bool RecoveryCouldChangeBand => CollectorHealthClassifier.RecoveryCouldChangeBand(
-        TotalRuns, LadderSuccessCount, ErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
+        TotalRuns, LadderSuccessCount, LadderErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
         HoursSinceLastSuccess, HoursSinceLastRun, FrequencyMinutes, LatestRunNote);
 
     /// <summary>
-    /// #4999: the interval, in minutes, this collector is scheduled at on the server the row was read for, as
-    /// <see cref="ViewerDataService.ApplyScheduledFrequencies"/> resolves it, or null when nothing resolved one (an
-    /// unknown collector name, a row built outside the health reads). Set once, inside the read that builds the row,
-    /// because the fleet read is cached and its rows are shared between callers.
+    /// #4999: the interval in minutes this collector is scheduled at on the row's server, as
+    /// <see cref="ViewerDataService.ApplyScheduledFrequencies"/> resolves it, or null when nothing resolved one. Set inside the
+    /// read that builds the row because the fleet read is cached and its rows are shared between callers.
     /// </summary>
     internal int? EffectiveFrequencyMinutes { get; set; }
 
     /// <summary>
-    /// #9101: the success count the ladder reads (<see cref="CollectorHealthClassifier.SuccessCountForLadder"/>):
-    /// zero when the window's successes all stored nothing and every run since is EXTENSION_MISSING, so the row
-    /// bands EXTENSION_MISSING, and <see cref="SuccessCount"/> otherwise.
+    /// #9101: the success count the ladder reads (<see cref="CollectorHealthClassifier.SuccessCountForLadder"/>): zero when
+    /// the window's successes all stored nothing and every run since is EXTENSION_MISSING, else <see cref="SuccessCount"/>.
     /// </summary>
     internal long LadderSuccessCount => CollectorHealthClassifier.SuccessCountForLadder(
         TotalRuns, SuccessCount, ExtensionMissingCount, LastRunTime, LastNonSkipTime, LastProductiveTime,
-        CollectorName, HoursSinceLastSuccess, FrequencyMinutes);
+        CollectorName, HoursSinceLastSuccess, FrequencyMinutes, ErrorCount, HoursSinceLastNonSkip);
+
+    /// <summary>#12407: hours since the newest run that was not a named skip (an error or a success), 999 when there is none.</summary>
+    internal double HoursSinceLastNonSkip => LastNonSkipTime.HasValue
+        ? (DateTime.UtcNow - LastNonSkipTime.Value).TotalHours
+        : 999;
+
+    /// <summary>#12407: the error count the ladder reads (<see cref="CollectorHealthClassifier.ErrorCountForLadder"/>): zero for a
+    /// Performance Insights collector whose window ends in the setup state, else <see cref="ErrorCount"/>.</summary>
+    internal long LadderErrorCount => CollectorHealthClassifier.ErrorCountForLadder(
+        TotalRuns, SuccessCount, ErrorCount, ExtensionMissingCount, LastRunTime, LastNonSkipTime,
+        CollectorName, HoursSinceLastNonSkip, FrequencyMinutes);
 
     /// <summary>
-    /// The row's band: the shared ladder's verdict, with #3819's regression FLOOR applied over it —
-    /// WARNING where the ladder said HEALTHY and this collector stopped producing, the ladder's own
-    /// answer everywhere else. Applied outside <c>Classify</c> because that signature takes RUN-CLASS
-    /// COUNTS (plus, since #4748, the newest run's partial-failure note - the run's own outcome) and nothing
-    /// about output, a discipline both suites pin off the type.
+    /// The row's band: the shared ladder's verdict with #3819's regression floor applied over it (WARNING where the ladder
+    /// said HEALTHY and this collector stopped producing). Applied outside <c>Classify</c> because that signature takes
+    /// run-class counts and the newest run's note (#4748), nothing about output, a discipline both suites pin.
     /// </summary>
     public string HealthStatus => CollectorHealthClassifier.BandWithRegression(
         CollectorHealthClassifier.Classify(
-            TotalRuns, LadderSuccessCount, ErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
+            TotalRuns, LadderSuccessCount, LadderErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
             HoursSinceLastSuccess, HoursSinceLastRun, FrequencyMinutes, LatestRunNote, TrailingSuccessRuns),
         RegressedFromProductive || ProducedThenStopped);
 
@@ -1596,11 +1491,9 @@ public class CollectorHealthRow
         : "";
 
     /// <summary>
-    /// The informational note plus its "all N runs" / "N of M runs" qualifier (#1837) and, when a
-    /// persistently empty enumeration lands on a target the store has seen user databases on, #1852's
-    /// "target has user databases" — or blank. Shared with Lite through
-    /// <see cref="CollectorHealthClassifier.FormatCollectionNote"/> so the two apps' health grids read
-    /// identically. Never feeds <see cref="HealthStatus"/>.
+    /// The informational note plus its "all N runs" / "N of M runs" qualifier (#1837) and, for a persistently empty
+    /// enumeration on a target with user databases, #1852's "target has user databases", or blank. Shared with Lite
+    /// through <see cref="CollectorHealthClassifier.FormatCollectionNote"/>. Never feeds <see cref="HealthStatus"/>.
     /// </summary>
     public string NoteFormatted =>
         EngineGated && EngineNotCollectedMessage is not null ? EngineNotCollectedMessage : CollectorHealthClassifier.FormatCollectionNoteForDisplay(LastNote, NoteCount, TotalRuns, CollectorName, TargetHasUserDatabases, RecoveredNote, ReadSource);
@@ -1611,9 +1504,8 @@ public class CollectorHealthRow
 }
 
 /// <summary>
-/// One row of <see cref="ViewerDataService.CollectionCaveatsSql"/> (#3691 part a2) — a data family the
-/// analysis pass currently cannot read on this server, and why. Feeds the Collection Health tab's
-/// "Analysis could not read these data families" section.
+/// One row of <see cref="ViewerDataService.CollectionCaveatsSql"/> (#3691): a data family the analysis pass cannot read
+/// on this server, and why. Feeds the Collection Health tab's "Analysis could not read these data families" section.
 /// </summary>
 public class CollectionCaveatRow
 {

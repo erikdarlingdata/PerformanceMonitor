@@ -14,25 +14,18 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the <c>CONFIG_PG_*</c> checks (lane 2; lanes 3/4/6 for the keys their families own): state the
-/// current setting in its own unit, the measured evidence that fired beside it, and the value the evidence
-/// argues for — the <c>ComposeConfigMaxdop</c> pattern.
-///
-/// <para><b>This file composes the PURE convention cards</b> — <c>effective_cache_size</c>,
-/// <c>random_page_cost</c>, <c>track_io_timing</c> — and the two context keys the write chain states
-/// (<c>checkpoint_timeout</c>, <c>wal_compression</c>). The two knobs compose in the family files whose
-/// evidence they cite: <c>CONFIG_PG_SHARED_BUFFERS</c> in <c>PgTargetAdvice.Buffer.cs</c> beside the
-/// composite, <c>CONFIG_PG_MAX_WAL_SIZE</c> in <c>PgTargetAdvice.Write.cs</c> beside the checkpoint fact. Every
-/// block here names its counter-objective (the OtterTune rule: no knob is free), states the value read from
-/// the fact rather than assuming the default, and contains no DDL (D8). The static shape — what the block says
-/// with no fact to read — is the same composer over an empty set, so "the default" is named without a number
-/// rather than with a fabricated one.</para>
-///
-/// <para><b>The one word this family polices.</b> <c>effective_cache_size</c> is a planner HINT, not memory;
-/// the design's adversarial pass (§6 D) names treating it as an available-memory figure as the way v1 would
-/// embarrass itself, so the string appears in ITS OWN card and nowhere else in this advice family — pinned by
-/// <c>PgTargetKnobsTests</c>.</para>
+/// Advice for the <c>CONFIG_PG_*</c> checks: the current setting in its own unit, the evidence that fired beside it,
+/// and the value the evidence argues for (the <c>ComposeConfigMaxdop</c> pattern).
 /// </summary>
+/// <remarks>
+/// This file composes the convention cards (<c>effective_cache_size</c>, <c>random_page_cost</c>,
+/// <c>track_io_timing</c>) and the context keys <c>checkpoint_timeout</c> and <c>wal_compression</c>.
+/// <c>CONFIG_PG_SHARED_BUFFERS</c> composes in <c>PgTargetAdvice.Buffer.cs</c> and <c>CONFIG_PG_MAX_WAL_SIZE</c> in
+/// <c>PgTargetAdvice.Write.cs</c>. Every block names its counter-objective and has no DDL. The static shape names "the
+/// default" without a number.
+/// <c>effective_cache_size</c> is a planner HINT, not memory, so the string appears only in its own card
+/// (pinned by <c>PgTargetKnobsTests</c>).
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static partial AdviceBlock? ComposeConfig(string key, IReadOnlyDictionary<string, Fact> factsByKey)
@@ -115,9 +108,8 @@ public static partial class PgTargetAdvice
     public const string MaxStandbyArchiveDelayMsKey = "max_standby_archive_delay_ms";
 
     /// <summary>
-    /// #12188: recovery conflicts on a standby. One paragraph per kind that was counted, because each kind has a different cause and a different lever: snapshot and lock
-    /// conflicts answer to <c>hot_standby_feedback</c> and the two replay delays, a buffer pin conflict answers to the length of the standby's queries alone, and the deadlock
-    /// and logical slot kinds have their own cause. A setting is suggested as a line only when the standby's own snapshot shows it is not already that value.
+    /// #12188: recovery conflicts on a standby, one paragraph per counted kind because each has its own lever. A
+    /// setting is suggested as a line only when the standby's own snapshot shows it is not already that value.
     /// </summary>
     private static AdviceBlock ComposeStandbyConflicts(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -229,9 +221,9 @@ public static partial class PgTargetAdvice
     public const string SyncCommitsWaitKey = "commits_wait";
 
     /// <summary>
-    /// #12188: <c>synchronous_standby_names</c> asks for more synchronous standbys than are connected. With <c>synchronous_commit</c> at its default every commit on the primary waits, and the advice
-    /// states the trade the DBA is making: reconnect the standby, or make it async and accept that a failover can lose commits the standby never received. With <c>synchronous_commit</c> off or local
-    /// server-wide no commit waits, and the advice says the durability the setting implies is not in force.
+    /// #12188: <c>synchronous_standby_names</c> asks for more synchronous standbys than are connected. States the
+    /// trade (reconnect, or go async and risk losing commits on failover). With <c>synchronous_commit</c> off or local
+    /// no commit waits, and the advice says the implied durability is not in force.
     /// </summary>
     private static AdviceBlock ComposeSyncStandbyMissing(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -765,9 +757,8 @@ public static partial class PgTargetAdvice
     public const string PreparedCountKey = "prepared_count";
 
     /// <summary>
-    /// #12134: the fixed-capacity limits (<c>max_wal_senders</c>, <c>max_replication_slots</c>, the shared lock table, <c>max_worker_processes</c>, <c>max_prepared_transactions</c>)
-    /// are fixed at server start, so the advice says that, what the server answers at the limit, the value now and the line that raises it. On Aurora the setting is a parameter
-    /// group's and <c>ALTER SYSTEM</c> is not available, so the line is replaced by the parameter group.
+    /// #12134: the fixed-capacity limits are fixed at server start. The advice names the limit, the value now and the
+    /// line that raises it. On Aurora the setting is a parameter group's, so that replaces the <c>ALTER SYSTEM</c> line.
     /// </summary>
     private static AdviceBlock ComposeCapacityHeadroom(string key, IReadOnlyDictionary<string, Fact> facts)
     {

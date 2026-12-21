@@ -42,20 +42,16 @@ public sealed record BuildStartEntry(
     DateTime? LastSeenUtc = null);
 
 /// <summary>
-/// Lite's build history (#9425): one row per start, so a change in timings or in the archive can be lined up with the build that
-/// brought it. Kept in <c>build-history.json</c> at the data root beside <c>store-health-history.json</c>.
+/// Lite's build history (#9425): one row per start, so a change in timings or in the archive can be lined up with the build
+/// that brought it. Kept in <c>build-history.json</c> at the data root beside <c>store-health-history.json</c>.
 ///
-/// <para><b>Why a file and not a table.</b> The same reasons as <see cref="StoreHousekeepingHistory"/> (#8788). The size reset
-/// deletes <c>monitor.duckdb</c> and builds a fresh one, and a table would need a place in the reset's fixed list of restored
-/// tables. A file beside the store is not touched by the reset, needs no schema version and no archive, and a start that cannot
-/// open the store can still be read from it.</para>
+/// <para>A file and not a table, for the reasons of <see cref="StoreHousekeepingHistory"/> (#8788): the size reset deletes
+/// <c>monitor.duckdb</c>, a file beside the store survives it, and a start that cannot open the store can still be read from it.</para>
 ///
-/// <para><b>Last seen.</b> Lite writes no stop time on a clean exit. The next start fills the previous row's
-/// <see cref="BuildStartEntry.LastSeenUtc"/> with the newest of the last housekeeping entry and the last collection log row
-/// (see <see cref="RecordStartAsync"/>).</para>
+/// <para>Lite writes no stop time on a clean exit. The next start fills the previous row's <see cref="BuildStartEntry.LastSeenUtc"/>
+/// with the newest of the last housekeeping entry and the last collection log row (see <see cref="RecordStartAsync"/>).</para>
 ///
-/// <para>Best effort: a read of a missing or damaged file is an empty history, and a write that fails is logged at Debug and
-/// dropped. It must never fail the start it describes.</para>
+/// <para>Best effort: a missing or damaged file reads as an empty history, and a failed write is logged at Debug and dropped.</para>
 /// </summary>
 public sealed class BuildHistory
 {
@@ -172,10 +168,9 @@ public sealed class BuildHistory
     }
 
     /// <summary>
-    /// Records this start: the build, the schema versions and migration time the store's initializer measured, the archive
-    /// folder's file count, and the previous run's last sighting. The sighting is the newest of the latest housekeeping entry and
-    /// the latest collection log row, whichever the previous run wrote last. Call it once the store is open and before collection
-    /// starts. Never throws, so a failure here never fails the start. A store that is busy leaves the collection source out.
+    /// Records this start: the build, the schema versions and migration time the initializer measured, the archive folder's file
+    /// count, and the previous run's last sighting (the newest of its latest housekeeping entry and collection log row). Call it
+    /// once the store is open and before collection starts. Never throws. A busy store leaves the collection source out.
     /// </summary>
     public static async Task RecordStartAsync(
         DuckDbInitializer duckDb, BuildHistory history, StoreHousekeepingHistory housekeeping, string build, string fullVersion, DateTime nowUtc)

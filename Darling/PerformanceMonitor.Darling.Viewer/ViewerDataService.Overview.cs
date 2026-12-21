@@ -22,43 +22,28 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Overview server-cards read (W2a viewer copy-parity), copied from Lite's
-/// <c>LocalDataService.Overview.cs</c> (GetServerSummaryAsync + ServerSummaryItem) and rewired to the
-/// Darling Postgres store, then ENRICHED toward the Dashboard's richer <c>ServerHealthCard</c>
-/// (Dashboard/Controls/ServerHealthCard.xaml + Dashboard/Models/ServerHealthStatus.cs). Alongside Lite's
-/// original five per-server reads — latest CPU (SQL + other), latest total server memory, blocking count
-/// in the last hour (XE blocked-process reports, falling back to the always-on DMV snapshot when the XE
-/// count is zero), deadlock count in the last hour, and the last collection time — the card now also
-/// surfaces the Dashboard's <b>Threads</b> row (worker-thread pressure from the latest
-/// <c>cpu_scheduler_stats</c> snapshot), <b>Collectors</b> row (healthy / failing counts reusing the
-/// viewer's own <see cref="CollectorHealthRow.HealthStatus"/> banding), a richer <b>Memory</b> signal
-/// (resource-semaphore waiters / timeouts / forced grants from <c>memory_grant_stats</c>, not just total
-/// MB), and a <b>Blocking</b> duration (max wait in the window). Every metric drives a per-row severity
-/// band that mirrors <c>ServerHealthStatus</c>'s deterministic CASE logic. All reads run over the same
-/// <c>v_*</c> passthrough views the other viewer tabs read; the SQL lives in public constants so tests can
+/// The Overview server-cards read, from Lite's <c>LocalDataService.Overview.cs</c> (GetServerSummaryAsync and
+/// ServerSummaryItem) on the Darling Postgres store, enriched toward the Dashboard's <c>ServerHealthCard</c>: Threads
+/// (worker-thread pressure from the latest <c>cpu_scheduler_stats</c>), Collectors (healthy and failing counts via
+/// <see cref="CollectorHealthRow.HealthStatus"/>), Memory (resource-semaphore waiters, timeouts, forced grants from
+/// <c>memory_grant_stats</c>), and a Blocking duration (max wait in the window). Each metric's severity band mirrors
+/// <c>ServerHealthStatus</c>. The reads run over the <c>v_*</c> passthrough views, with SQL in public constants so tests
 /// pin the load-bearing clauses without a live Postgres.
 ///
-/// <para><b>The viewer adaptations (#1262 headless plan).</b> (1) Lite's <c>IsOnline</c> comes from a live
-/// per-server connection ping; the viewer has no live connection to the monitored servers, so it derives
-/// the card's status from COLLECTION FRESHNESS instead — how old the newest <c>v_collection_log</c> row
-/// is (see <see cref="ServerSummaryItem.ClassifyFreshness"/>): fresh → Online (green), stale (older than
-/// twice the fastest collector's cadence) → Warning (amber), and no collection / long-dead → Offline
-/// (the red border and status word). (2) The Dashboard's health card live-queries currently-blocked sessions / current
-/// scheduler state; the viewer reads the newest COLLECTED snapshot instead (the freshness band already
-/// answers "is this server reporting"). The severity BANDS themselves are reproduced verbatim from
-/// <c>ServerHealthStatus</c> so a viewer card colours a metric exactly as the Dashboard would.</para>
+/// <para>The viewer has no live connection to monitored servers (#1262), so Lite's <c>IsOnline</c> ping is replaced by
+/// collection freshness, the age of the newest <c>v_collection_log</c> row (<see cref="ServerSummaryItem.ClassifyFreshness"/>):
+/// fresh is Online, older than twice the fastest collector's cadence is Warning, and no collection or long-dead is Offline.
+/// Live-queried Dashboard state (blocked sessions, scheduler state) is read from the newest collected snapshot.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
-    /// <summary>Latest SQL + other-process CPU for one server (newest ring-buffer sample). $1 server_id, $2 now
-    /// (naive UTC), $3 the freshness floor in minutes. The read is cut off on <c>collection_time</c> at now minus the
-    /// larger of the floor and twice this server's <c>cpu_utilization</c> interval (<see cref="CpuReadingFreshnessSql"/>), so a reading from a collector that stopped days ago is not shown as current (#7196). The fleet
-    /// card (<c>DarlingFleetReader.FleetCpuSql</c>) carries the same bound, so the two cards agree.
-    /// Ordered on <c>collection_time</c> — the hypertable's partition column, which earns TimescaleDB's
-    /// ordered ChunkAppend and so touches ONE chunk instead of appending and top-N sorting the server's whole
-    /// retained history — with <c>sample_time</c> as the within-batch tiebreak. Carries no predicate on <c>sample_time</c>:
-    /// <c>sample_time</c> is the monitored server's local wall clock, so bounding on it against store time
-    /// returns zero rows for any server behind the store. Full reasoning on
+    /// <summary>Latest SQL and other-process CPU for one server (newest ring-buffer sample). $1 server_id, $2 now
+    /// (naive UTC), $3 the freshness floor in minutes. The read is cut off on <c>collection_time</c> at now minus the larger of
+    /// the floor and twice this server's <c>cpu_utilization</c> interval (<see cref="CpuReadingFreshnessSql"/>), so a stopped
+    /// collector's reading is not shown as current (#7196). <c>DarlingFleetReader.FleetCpuSql</c> carries the same bound.
+    /// Ordered on <c>collection_time</c>, the hypertable's partition column, which earns TimescaleDB's ordered ChunkAppend and
+    /// touches one chunk, with <c>sample_time</c> as the tiebreak. No predicate on <c>sample_time</c>: it is the monitored
+    /// server's local wall clock, so bounding on it against store time returns zero rows for a server behind the store. See
     /// <c>DarlingWorker.LatestCpuSql</c>.</summary>
     public static readonly string ServerSummaryCpuSql = $@"
 SELECT sqlserver_cpu_utilization, other_process_cpu_utilization
@@ -68,18 +53,13 @@ AND   collection_time >= {CpuReadingFreshnessSql.Cutoff("$1", "$2", "$3")}
 ORDER BY collection_time DESC, sample_time DESC
 LIMIT 1";
 
-    /// <summary>The newest current instance-CPU reading for one PostgreSQL/Aurora target — Performance
-    /// Insights' <c>os.cpuUtilization.total.avg</c> (#2719). $1 server_id, $2 the freshness cutoff (naive
-    /// UTC).
+    /// <summary>The newest instance-CPU reading for one PostgreSQL/Aurora target, from Performance Insights'
+    /// <c>os.cpuUtilization.total.avg</c> (#2719). $1 server_id, $2 the freshness cutoff (naive UTC).
     ///
-    /// <para>A SECOND read rather than a widened first one, because a PostgreSQL target has no row in
-    /// <c>v_cpu_utilization_stats</c> at all and this table has different columns (#3267). Run
-    /// unconditionally: the per-server summary reads carry no engine column, and a SQL Server target has no
-    /// row here either, so the read gates itself rather than needing the engine threaded into this method.
-    /// The bound, the two predicates and why falling out of it is the right answer are all
-    /// <c>DarlingFleetReader.FleetPgCpuSql</c>'s — the same reading for the same card, so the service and
-    /// the viewer share the shape and the <c>DarlingPgCpuUtilizationReader.Freshness</c> constant rather
-    /// than each picking a staleness window.</para></summary>
+    /// <para>A second read because a PostgreSQL target has no row in <c>v_cpu_utilization_stats</c> and this table has
+    /// different columns (#3267). It runs unconditionally and gates itself, since the summary reads carry no engine column.
+    /// The bound and predicates are <c>DarlingFleetReader.FleetPgCpuSql</c>'s, and the window is the shared
+    /// <c>DarlingPgCpuUtilizationReader.Freshness</c>.</para></summary>
     public const string ServerSummaryPgCpuSql = @"
 SELECT cpu_percent,
        acu_utilization_percent,
@@ -104,12 +84,11 @@ ORDER BY collection_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// The latest resource-semaphore pressure for one server — the workspace-memory signal the Dashboard's
-    /// <c>get_resource_semaphore</c> / <c>ServerHealthStatus.MemorySeverity</c> reads: grant waiters,
-    /// timeout-error and forced-grant deltas, and total granted MB, summed across every pool at the newest
-    /// collection instant. The Dashboard live-sums <c>sys.dm_exec_query_resource_semaphores.waiter_count</c>
-    /// (WHERE max_target_memory_kb IS NOT NULL, which is the regular semaphore: this read filters
-    /// <c>resource_semaphore_id = 0</c> because the <c>memory_grant_stats</c> collector now keeps the small-query row too, #7676); the viewer sums the collected per-pool rows at MAX(collection_time). $1 server_id.
+    /// The latest resource-semaphore pressure for one server, the signal behind the Dashboard's <c>get_resource_semaphore</c>
+    /// and <c>ServerHealthStatus.MemorySeverity</c>: grant waiters, timeout-error and forced-grant deltas, and granted MB,
+    /// summed across every pool at the newest collection instant. The Dashboard live-sums <c>waiter_count</c> of the regular
+    /// semaphore (WHERE max_target_memory_kb IS NOT NULL). This read filters <c>resource_semaphore_id = 0</c> because the
+    /// <c>memory_grant_stats</c> collector also keeps the small-query row (#7676). $1 server_id.
     /// </summary>
     public const string ServerSummaryMemoryPressureSql = @"
 SELECT
@@ -123,19 +102,15 @@ AND   COALESCE(resource_semaphore_id, 0) = 0 /* #7676: the small-query semaphore
 AND   collection_time = (SELECT MAX(collection_time) FROM v_memory_grant_stats WHERE server_id = $1)";
 
     /// <summary>
-    /// The latest worker-thread pressure for one server — the Dashboard's Threads row inputs
-    /// (<c>ServerHealthStatus.ThreadsSeverity</c>) from the newest <c>cpu_scheduler_stats</c> snapshot:
-    /// total worker ceiling (<c>max_workers_count</c>), workers in use (<c>total_current_workers_count</c> —
-    /// available = ceiling − in-use, the same figure the collector's own worker-thread-exhaustion warning
-    /// bands on at 90%), runnable tasks waiting for CPU (<c>total_runnable_tasks_count</c>), and requests
-    /// starved of a worker (<c>total_work_queue_count</c>). A point-in-time snapshot collector, so the
-    /// newest row is the current state. NULL/absent on Azure SQL DB (the collector does not apply there),
-    /// which the card renders as "--". $1 server_id.
+    /// The latest worker-thread pressure for one server, the Dashboard's Threads row inputs
+    /// (<c>ServerHealthStatus.ThreadsSeverity</c>) from the newest <c>cpu_scheduler_stats</c> snapshot: worker ceiling
+    /// (<c>max_workers_count</c>), workers in use (<c>total_current_workers_count</c>), runnable tasks
+    /// (<c>total_runnable_tasks_count</c>) and requests starved of a worker (<c>total_work_queue_count</c>). NULL on Azure SQL
+    /// DB (the collector does not apply there), rendered as "--". $1 server_id.
     ///
-    /// <para>#5710: the newest <c>collection_time</c> is found first, then ALL of its rows are combined into one
-    /// (<see cref="CpuSchedulerCollectionSql"/>): a collection written before the collector fix can be split across
-    /// several rows that each cover some of the schedulers, so the workers and runnable tasks are their SUM.
-    /// This replaces the #3936 <c>collection_id DESC</c> tiebreak.</para>
+    /// <para>#5710: the newest <c>collection_time</c> is found first, then all of its rows are combined
+    /// (<see cref="CpuSchedulerCollectionSql"/>), because a collection written before the collector fix can be split across
+    /// rows that each cover some schedulers, so workers and runnable tasks are their SUM.</para>
     /// </summary>
     public static readonly string ServerSummaryThreadsSql = $@"
 WITH newest AS
@@ -150,20 +125,16 @@ SELECT
 FROM newest";
 
     /// <summary>
-    /// Blocking in the window with its worst wait, plus the newest blocking event ever — XE blocked-process
-    /// reports preferred, the always-on DMV blocking snapshot as fallback (AWS RDS has no XE), keeping
-    /// Lite's XE→DMV fallback but returning the COUNT and the MAX wait (ms) from the SAME source so the
-    /// card's count and its "max: Ns" duration can never come from different feeds. The last two columns are
-    /// each source's newest event_time (unbounded — the same <c>MAX(event_time) WHERE server_id</c> read the
-    /// collector runs every cycle for its watermark), for the Dashboard's "Last: N ago" detail when the
-    /// window is clear. The caller applies the fallback in C# (identical to Lite's
-    /// <c>COALESCE(NULLIF(xe,0), dmv)</c>: use XE when it has any row, else DMV). $1 server_id, $2 window
-    /// start, $3 the <see cref="EventWindowFloor"/> for $2 (both naive UTC).
+    /// Blocking in the window with its worst wait, plus the newest blocking event ever. XE blocked-process reports are
+    /// preferred and the DMV blocking snapshot is the fallback (AWS RDS has no XE). The count and the max wait (ms) come from
+    /// the same source so the card's count and "max: Ns" never come from different feeds. The last two columns are each
+    /// source's newest event_time (unbounded, the collector's own watermark read) for the "Last: N ago" detail. The caller
+    /// applies the fallback in C# (use XE when it has any row, else DMV). $1 server_id, $2 window start, $3 the
+    /// <see cref="EventWindowFloor"/> for $2 (both naive UTC).
     ///
-    /// <para>$3 is the partition-column bound the four windowed reads cannot get from <c>event_time</c>
-    /// (#3895, the service's <c>DarlingFleetReader.FleetBlockingSql</c> carries the same one), so they plan
-    /// and probe the window's chunks instead of every retained one. The two "ever" reads keep no bound:
-    /// they ask for the newest event in all of history, which a floor would change the answer to.</para>
+    /// <para>$3 is the partition-column bound the four windowed reads cannot get from <c>event_time</c> (#3895, also in
+    /// <c>DarlingFleetReader.FleetBlockingSql</c>), so they probe only the window's chunks. The two "ever" reads keep no bound
+    /// because a floor would change their answer.</para>
     /// </summary>
     /* #5644 W1: the two counts are WAITS (BlockingWaits.WaitsCteSql), not report rows, as the fleet tile's are.
        #7028: the band bands on these waits (the card's window is one hour, so XE-or-DMV for the window is the per-hour
@@ -197,11 +168,9 @@ SELECT
     (SELECT CAST(ROUND(MAX(peak_snapshot_wait_ms)) AS bigint) FROM dmv_gated)";
 
     /// <summary>
-    /// Deadlock count in the window plus the newest deadlock ever — the windowed count for the card value,
-    /// and the unbounded MAX(deadlock_time) for the Dashboard's "Last: N ago" detail. $1 server_id, $2
-    /// window start, $3 the <see cref="EventWindowFloor"/> for $2 (both naive UTC) — on the windowed count
-    /// only, for <see cref="ServerSummaryBlockingSql"/>'s reason (#3895): 18.8 ms of planning over every
-    /// retained chunk on DARLING01 without it, 1.5 ms with it.
+    /// Deadlock count in the window plus the newest deadlock ever (unbounded MAX(deadlock_time), for "Last: N ago"). $1
+    /// server_id, $2 window start, $3 the <see cref="EventWindowFloor"/> for $2 (both naive UTC), applied to the windowed count
+    /// only, for <see cref="ServerSummaryBlockingSql"/>'s reason (#3895).
     /// </summary>
     public const string ServerSummaryDeadlockSql = @"
 SELECT
@@ -209,30 +178,24 @@ SELECT
     (SELECT MAX(deadlock_time) FROM v_deadlocks WHERE server_id = $1)";
 
     /// <summary>
-    /// The PostgreSQL twin of <see cref="ServerSummaryDeadlockSql"/> (#3539): deadlocks in the window from
-    /// the server's own <c>pg_stat_database.deadlocks</c> counter, plus the sample that first showed the
-    /// newest increase. Runs for every server like <see cref="ServerSummaryPgCpuSql"/> does and needs no
-    /// engine test for the same reason: a SQL Server has no row in <c>pg_database_stats</c> and the read
-    /// returns a zero and a NULL, which the caller adds to the extended-event count — one engine's arm is
-    /// always a structural zero, so the sum is the other engine's reading.
+    /// The PostgreSQL twin of <see cref="ServerSummaryDeadlockSql"/> (#3539): deadlocks in the window from the server's
+    /// <c>pg_stat_database.deadlocks</c> counter, plus the sample that first showed the newest increase. It runs for every
+    /// server like <see cref="ServerSummaryPgCpuSql"/>: a SQL Server has no <c>pg_database_stats</c> row, so the read returns
+    /// a zero and a NULL, which the caller adds to the extended-event count. One engine's arm is always a structural zero.
     ///
-    /// <para><b>A difference per <c>database_name</c> series, clamped at zero, summed</b> — the shape
-    /// <c>DarlingPgDatabaseReader.PgDatabaseSql</c> uses for <c>get_pg_database_stats</c> and the service's
-    /// fleet card uses for its twin of this card, so the three cannot disagree on a server. The column is a
-    /// lifetime counter repeated in every one-minute sample; <c>SUM(deadlocks)</c> over a window is
-    /// meaningless, and a plain last-minus-first goes negative across <c>pg_stat_reset()</c>. Only the
-    /// intervals that stepped UP are counted.</para>
+    /// <para>A difference per <c>database_name</c> series, clamped at zero, summed: the shape of
+    /// <c>DarlingPgDatabaseReader.PgDatabaseSql</c> and the service's fleet card, so the three agree. The column is a lifetime
+    /// counter repeated in every one-minute sample, so <c>SUM(deadlocks)</c> is meaningless and last-minus-first goes negative
+    /// across <c>pg_stat_reset()</c>. Only intervals that stepped up count.</para>
     ///
-    /// <para><b>"Last" is bounded to the window</b>, unlike the SQL Server arm's unbounded
-    /// <c>MAX(deadlock_time)</c>: finding the counter's last step over all history is a scan of the whole
-    /// series, and the card's "Last: N ago" detail renders only when the window is clear, which for this
-    /// arm is exactly when there is no step in the window to report.</para>
+    /// <para>"Last" is bounded to the window, unlike the SQL Server arm's unbounded <c>MAX(deadlock_time)</c>: finding the
+    /// counter's last step over all history scans the whole series, and the "Last: N ago" detail renders only when the window
+    /// is clear.</para>
     ///
-    /// <para><b><c>intervals</c> is how many differences were taken</b>, and is what makes the count a
-    /// measurement — <c>DarlingFleetReader.FleetPgDeadlockSql</c>'s reasoning, verbatim: a difference needs
-    /// two samples, and a zero summed over no differences is the arithmetic of an empty set, not an
-    /// observation that nothing deadlocked. <see cref="ServerSummaryItem.DeadlockCountForBand"/> bands the
-    /// PostgreSQL arm only when this is positive. $1 server_id, $2 window start (naive UTC).</para>
+    /// <para><c>intervals</c> is how many differences were taken (<c>DarlingFleetReader.FleetPgDeadlockSql</c>'s reasoning):
+    /// a difference needs two samples, and a zero over no differences is not an observation that nothing deadlocked.
+    /// <see cref="ServerSummaryItem.DeadlockCountForBand"/> bands the PostgreSQL arm only when this is positive.
+    /// $1 server_id, $2 window start (naive UTC).</para>
     /// </summary>
     public const string ServerSummaryPgDeadlockSql = @"
 SELECT
@@ -250,20 +213,15 @@ FROM
 ) AS sampled";
 
     /// <summary>
-    /// Newest successful collection time across all collectors for one server. $1 server_id. #8464: only a
-    /// <c>SUCCESS</c> row counts (<see cref="CollectionRunSql.SuccessfulCollectorRun"/>). Every attempt writes a row, a failed
-    /// one included, so a read over every row moved this stamp, and the freshness band under it, forward on each failed
-    /// attempt, and a dark server read fresh. Collection Health and the alert notebook already counted SUCCESS rows only.
+    /// Newest successful collection time across all collectors for one server. $1 server_id. #8464: only a <c>SUCCESS</c> row
+    /// counts (<see cref="CollectionRunSql.SuccessfulCollectorRun"/>), because every attempt writes a row and a failed one
+    /// would move this stamp and the freshness band forward, so a dark server read fresh.
     ///
-    /// <para><b>#3976: <c>ORDER BY collection_time DESC LIMIT 1</c>, not <c>MAX(collection_time)</c>.</b> Same
-    /// answer — <c>ExecuteScalarAsync</c> reads null identically whether MAX found no matching row or LIMIT 1
-    /// returned none — but a bound cannot make the MAX form cheap here: <c>collection_log</c> keeps 60 days
-    /// (<c>DarlingRetentionHorizons.CollectionLogRetentionDays</c>), so any bound wide enough to keep the
-    /// answer identical is the retention horizon itself, and every retained chunk falls inside it. This is
-    /// the same per-server LATERAL shape <see cref="ServerFreshnessSql"/> already carries for the SAME table
-    /// (#3895, measured there at 2.5-6.4 ms against 93.8-129.5 ms unbounded) and <c>DarlingDataReader.ServerListSql</c>
-    /// now carries too (#3976): an ordered per-chunk descent that stops at the newest chunk with a row, which
-    /// a plan built to prove a MAX over the whole retained history cannot do regardless of any WHERE clause.</para>
+    /// <para>#3976: <c>ORDER BY collection_time DESC LIMIT 1</c>, not <c>MAX(collection_time)</c>. Same answer, but
+    /// <c>collection_log</c> keeps 60 days (<c>DarlingRetentionHorizons.CollectionLogRetentionDays</c>), so any bound that
+    /// keeps the MAX identical is the retention horizon itself. This is the per-server LATERAL shape of
+    /// <see cref="ServerFreshnessSql"/> (#3895) and <c>DarlingDataReader.ServerListSql</c>: an ordered per-chunk descent that
+    /// stops at the newest chunk with a row.</para>
     /// </summary>
     public const string ServerSummaryLastCollectionSql = $@"
 SELECT collection_time
@@ -274,9 +232,10 @@ ORDER BY collection_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// The identity columns at the warning bar or past it on one server (#6875) for its Overview card, from each database's newest scan in the last
-    /// seven days through <see cref="DarlingIdentityCapacityReader.ReadNewestScansAsync"/> (the card needs the columns only, not the listing of databases waiting) and <see cref="IdentityCapacityMath.Band(double)"/>, the read and the band the web
-    /// fleet card, the tool and the alert use. A column an Identity Capacity exclusion covers (#10154) is not counted. Null when no column is.
+    /// The identity columns at the warning bar or past it on one server (#6875) for its Overview card, from each database's
+    /// newest scan in the last seven days through <see cref="DarlingIdentityCapacityReader.ReadNewestScansAsync"/> and
+    /// <see cref="IdentityCapacityMath.Band(double)"/>, the read and band the web fleet card, the tool and the alert use. A
+    /// column an Identity Capacity exclusion covers (#10154) is not counted. Null when no column is.
     /// </summary>
     public async Task<IdentityCapacityCard?> GetIdentityCapacityCardAsync(int serverId, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
@@ -330,21 +289,15 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// One server's Overview-card summary — Lite's <c>GetServerSummaryAsync</c> ported to Postgres and
-    /// enriched toward the Dashboard's <c>ServerHealthCard</c>. The caller sets
-    /// <see cref="ServerSummaryItem.ServerName"/> and applies the freshness-derived status
-    /// (<see cref="ServerSummaryItem.ApplyFreshness"/>) after the read, exactly where Lite set IsOnline
-    /// from the live ping. Blocking / deadlock counts use a one-hour window (Lite's window); the Threads /
-    /// Memory-pressure reads take the newest snapshot; the Collectors row REUSES the viewer's 7-day
-    /// <see cref="GetCollectionHealthAsync"/> banding.
+    /// One server's Overview-card summary, from Lite's <c>GetServerSummaryAsync</c>. The caller sets
+    /// <see cref="ServerSummaryItem.ServerName"/> and applies <see cref="ServerSummaryItem.ApplyFreshness"/> after the read.
+    /// Blocking and deadlock counts use a one-hour window. The Threads and Memory-pressure reads take the newest snapshot.
+    /// The Collectors row reuses the 7-day <see cref="GetCollectionHealthAsync"/> banding.
     /// </summary>
-    /// <param name="deadlockTiers">The store's deadlock-rate tiers (#3368), read ONCE by the caller for the
-    /// whole refresh. Hoisted out of this method rather than read here: the Overview fan-out calls it once
-    /// per server across concurrent lanes, so reading the settings row here would both add a round-trip per
-    /// card and let a store reload mid-refresh band some cards on the old pair and the rest on the new one
-    /// — the mixed reading <c>DarlingFleetReader.GetFleetOverviewAsync</c> hoists its own copy of this read
-    /// to avoid. Null bands on the shipped pair, which is what a single-card caller with no fleet refresh
-    /// around it gets; <c>GetDeadlockRateThresholdsAsync</c> is the read.</param>
+    /// <param name="deadlockTiers">The store's deadlock-rate tiers (#3368), read once by the caller for the whole refresh.
+    /// The Overview fan-out calls this once per server concurrently, so reading here would add a round-trip per card and let a
+    /// store reload mid-refresh band cards on different pairs (<c>DarlingFleetReader.GetFleetOverviewAsync</c> hoists its copy
+    /// for the same reason). Null bands on the shipped pair. <c>GetDeadlockRateThresholdsAsync</c> is the read.</param>
     public async Task<ServerSummaryItem> GetServerSummaryAsync(
         int serverId,
         string displayName,
@@ -631,7 +584,7 @@ LIMIT 1";
         /* Collectors row — REUSE the viewer's own 7-day per-collector health banding (the same STALE /
            FAILING / NEVER_RUN / HEALTHY logic the Collection Health tab renders), mirroring the Dashboard's
            SUM(CASE health_status = 'HEALTHY' / 'FAILING') over report.collection_health. */
-        var (healthyCollectors, warningCollectors, failingCollectors, notCollectedCollectors, noPermissionCollectors, totalCollectors, deadlockBand, pgDeadlockBand) = await GetCollectorHealthCountsAsync(serverId, cancellationToken);
+        var (healthyCollectors, warningCollectors, failingCollectors, notCollectedCollectors, noPermissionCollectors, totalCollectors, deadlockBand, pgDeadlockBand, cpuBand) = await GetCollectorHealthCountsAsync(serverId, cancellationToken);
 
 
         var protectionChip = await GetDatabaseProtectionChipAsync(serverId, nowUtc, cancellationToken);
@@ -691,6 +644,7 @@ LIMIT 1";
             CollectorCount = totalCollectors,
             DeadlockCollectorBand = deadlockBand,
             PgDeadlockCollectorBand = pgDeadlockBand,
+            CpuCollectorBand = cpuBand,
             LastCollectionTime = lastCollection,
             AgentAlertGaps = await GetAgentAlertGapsAsync(serverId, nowUtc, cancellationToken),
             DatabaseProtectionChipValue = protectionChip.Value,
@@ -707,18 +661,12 @@ FROM config_alert_settings
 WHERE id = 1";
 
     /// <summary>
-    /// The store's deadlock-rate tiers (#3368), or the shipped pair when the singleton row is absent.
-    ///
-    /// <para><b>A missing row falls back rather than failing.</b> <c>config_alert_settings</c> is seeded on
-    /// the service's first start, so a viewer opened against a store the service has not run against yet has
-    /// no row — and an Overview card must still render. The shipped pair is what that store will seed, so
-    /// the fallback is its own future value.</para>
-    ///
-    /// <para>Values come back RAW; <see cref="DeadlockRateThresholds"/> clamps on read, so a hand-edited row
-    /// cannot drive a nonsense threshold.</para>
+    /// The store's deadlock-rate tiers (#3368), or the shipped pair when the singleton row is absent. <c>config_alert_settings</c>
+    /// is seeded on the service's first start, so a viewer opened first has no row, and the card must still render. Values come
+    /// back raw and <see cref="DeadlockRateThresholds"/> clamps on read.
     /// </summary>
-    /// <summary>The store's blocking-band tiers (#6927), or today's constants when the singleton row is absent. The same read
-    /// the service uses (<see cref="BlockingBandStore"/>).</summary>
+    /// <summary>The store's blocking-band tiers (#6927), or today's constants when the singleton row is absent, read as the
+    /// service does (<see cref="BlockingBandStore"/>).</summary>
     public Task<BlockingBandThresholds> GetBlockingBandThresholdsAsync(CancellationToken cancellationToken = default) =>
         BlockingBandStore.ReadAsync(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
@@ -736,28 +684,21 @@ WHERE id = 1";
     }
 
     /// <summary>
-    /// Healthy / failing collector counts for one server, derived from the viewer's own 7-day collection
-    /// health banding (<see cref="GetCollectionHealthAsync"/> → <see cref="CollectorHealthRow.HealthStatus"/>).
-    /// Mirrors the Dashboard's <c>GetCollectorStatusAsync</c> (SUM of HEALTHY / FAILING over
-    /// <c>report.collection_health</c>) — HEALTHY and FAILING are the two bands the card surfaces; the
-    /// STALE / WARNING / NO_PERMISSIONS / EXTENSION_MISSING / NEVER_RUN rows count as neither (a failing
-    /// collector is one the banding calls FAILING: no success in over 24h).
+    /// Healthy and failing collector counts for one server, from the 7-day collection health banding
+    /// (<see cref="GetCollectionHealthAsync"/>, <see cref="CollectorHealthRow.HealthStatus"/>), like the Dashboard's
+    /// <c>GetCollectorStatusAsync</c>. STALE, WARNING, NO_PERMISSIONS, EXTENSION_MISSING and NEVER_RUN count as neither.
     ///
-    /// <para>The <c>deadlocks</c> collector's own band comes back BESIDE the tallies rather than as a second
-    /// read, because it is in the rows already enumerated here and the Overview fans this call out once per
-    /// server (#3029). It is the one collector whose band the fleet deadlock total's coverage turns on, and
-    /// neither tally can stand in for it: STOPPED, NEVER_RUN, NO_PERMISSIONS and EXTENSION_MISSING all count
-    /// as neither HEALTHY nor FAILING, so a server reading nothing at all shows up in both counts as a
-    /// zero.</para>
+    /// <para>The <c>deadlocks</c> collector's band comes back beside the tallies because it is in the rows already enumerated
+    /// and the Overview fans this call out per server (#3029). The fleet deadlock total's coverage turns on it, and neither
+    /// tally can stand in for it: STOPPED, NEVER_RUN, NO_PERMISSIONS and EXTENSION_MISSING count as neither HEALTHY nor
+    /// FAILING.</para>
     ///
-    /// <para>Null when the collector left no row in the window. Matched from
-    /// <see cref="DeadlocksCollector"/>'s own name rather than a literal, so a rename cannot leave this
-    /// silently matching nothing and reporting every server uncovered. The PostgreSQL deadlock-source
-    /// collector's band (<see cref="PgDatabaseStatsCollector"/>, #3539) comes back beside it on the same
-    /// terms; this method does not know the engine, so the card carries both and
-    /// <see cref="ServerSummaryItem.DeadlockSource"/> picks once <c>IsPostgres</c> is stamped.</para>
+    /// <para>Null when the collector left no row in the window. Matched from <see cref="DeadlocksCollector"/>'s name, not a
+    /// literal, so a rename cannot silently match nothing. The PostgreSQL deadlock-source band
+    /// (<see cref="PgDatabaseStatsCollector"/>, #3539) comes back on the same terms, since this method does not know the
+    /// engine and <see cref="ServerSummaryItem.DeadlockSource"/> picks.</para>
     /// </summary>
-    private async Task<(int Healthy, int Warning, int Failing, int NotCollected, int NoPermission, int Total, string? DeadlockBand, string? PgDeadlockBand)> GetCollectorHealthCountsAsync(int serverId, CancellationToken cancellationToken)
+    private async Task<(int Healthy, int Warning, int Failing, int NotCollected, int NoPermission, int Total, string? DeadlockBand, string? PgDeadlockBand, string? CpuBand)> GetCollectorHealthCountsAsync(int serverId, CancellationToken cancellationToken)
     {
         /* #4226: the fleet-wide rollup-backed read, memoized, instead of this server's OWN raw
            CollectionHealthSql scan — the Overview loader's per-server loop now shares one store round trip
@@ -782,8 +723,12 @@ WHERE id = 1";
         var pgDeadlockBand = rows
             .FirstOrDefault(r => string.Equals(r.CollectorName, PgDatabaseStatsCollector.Instance.Name, StringComparison.Ordinal))
             ?.HealthStatus;
+        /* #12431: the CPU collector's band, null where the engine does not run it, as the service's fleet card reads it (DarlingFleetReader.AddCollector). */
+        var cpuBand = rows
+            .FirstOrDefault(r => string.Equals(r.CollectorName, CollectorHealthClassifier.PgCpuUtilizationCollectorName, StringComparison.Ordinal))
+            is { EngineGated: false } cpuRow ? cpuRow.HealthStatus : null;
         /* #3539 A8d: every banded row is the share's denominator — the service's CollectorCounts.Total. */
-        return (tally.Healthy, tally.Warning, tally.Failing, tally.NotCollected, tally.NoPermission, tally.Total, deadlockBand, pgDeadlockBand);
+        return (tally.Healthy, tally.Warning, tally.Failing, tally.NotCollected, tally.NoPermission, tally.Total, deadlockBand, pgDeadlockBand, cpuBand);
     }
 
     /// <summary>Whole minutes elapsed from a stored naive-UTC instant to now (UTC), floored at 0, or null
@@ -804,16 +749,11 @@ WHERE id = 1";
    using directive. */
 
 /// <summary>
-/// One Overview server card's view-model — copied from Lite's <c>ServerSummaryItem</c>
-/// (Lite/Services/LocalDataService.Overview.cs) and enriched toward the Dashboard's
-/// <c>ServerHealthStatus</c> (Threads / Collectors rows, the resource-semaphore Memory signal, blocking
-/// duration, and a per-metric severity band for each row's dot). Two viewer adaptations carry over from
-/// the headless plan (#1262): <see cref="CpuPercentForAlert"/> is always total non-idle CPU (the viewer
-/// has no per-app <c>CpuAlertMode</c> preference — total is what the alert engine evaluates by default),
-/// and the connection status is derived from collection freshness rather than a live ping (see
-/// <see cref="ClassifyFreshness"/> / <see cref="ApplyFreshness"/>). Every severity BAND reproduces
-/// <c>ServerHealthStatus</c>'s deterministic CASE logic so a viewer card colours a metric exactly as the
-/// Dashboard would; every display / brush is otherwise a pure format of the stored values.
+/// One Overview server card's view-model, from Lite's <c>ServerSummaryItem</c>, enriched toward the Dashboard's
+/// <c>ServerHealthStatus</c> (Threads and Collectors rows, the resource-semaphore Memory signal, blocking duration, a
+/// severity band per row). Viewer adaptations (#1262): <see cref="CpuPercentForAlert"/> is always total non-idle CPU (the
+/// alert engine's default), and connection status derives from collection freshness, not a live ping
+/// (<see cref="ClassifyFreshness"/>, <see cref="ApplyFreshness"/>). Each severity band reproduces <c>ServerHealthStatus</c>.
 /// </summary>
 public sealed class ServerSummaryItem
 {
@@ -902,9 +842,8 @@ public sealed class ServerSummaryItem
     public bool CollectionStale { get; set; }
 
     /// <summary>
-    /// True when no collection has EVER landed for this server (<see cref="ServerFreshness.NeverCollected"/>):
-    /// the service hasn't reached it yet — a registered-but-queued server during bootstrap, not a dead one.
-    /// Drives the amber "Awaiting first collection" status instead of the red Offline status.
+    /// True when no collection has ever landed for this server (<see cref="ServerFreshness.NeverCollected"/>): the service has
+    /// not reached it yet. Drives the amber "Awaiting first collection" status instead of red Offline.
     /// </summary>
     public bool AwaitingFirstCollection { get; set; }
 
@@ -915,11 +854,10 @@ public sealed class ServerSummaryItem
     public double? OtherProcessCpuPercent { get; set; }
 
     /// <summary>
-    /// Instance CPU from AWS Performance Insights (<c>os.cpuUtilization.total.avg</c>) for a
-    /// PostgreSQL/Aurora target (#2719/#3267) — the host total with no per-process split, which is why it is
-    /// its own field rather than being written into <see cref="CpuPercent"/>. NULL on every SQL Server
-    /// target, and on a PostgreSQL target this build collects no instance CPU for; <see cref="CpuSource"/>
-    /// separates those two.
+    /// Instance CPU from AWS Performance Insights (<c>os.cpuUtilization.total.avg</c>) for a PostgreSQL/Aurora target
+    /// (#2719/#3267). It is the host total with no per-process split, so it is not written into <see cref="CpuPercent"/>. NULL
+    /// on every SQL Server target and on a PostgreSQL target this build collects no instance CPU for (<see cref="CpuSource"/>
+    /// separates the two).
     /// </summary>
     public double? InstanceCpuPercent { get; set; }
 
@@ -929,10 +867,9 @@ public sealed class ServerSummaryItem
     public double? HostCpuPercent { get; set; }
 
     /// <summary>
-    /// Percent of the CONFIGURED capacity ceiling in use — Aurora Serverless v2's
-    /// <c>os.general.acuUtilization.avg</c> (#3281), and what <see cref="CpuSeverity"/> bands on this arm.
-    /// NULL on every SQL Server target, and NULL on a PostgreSQL target Performance Insights returned no
-    /// capacity sample for — where the band reads Unknown rather than claiming health it never measured.
+    /// Percent of the configured capacity ceiling in use, Aurora Serverless v2's <c>os.general.acuUtilization.avg</c> (#3281),
+    /// which <see cref="CpuSeverity"/> bands on this arm. NULL on every SQL Server target and where Performance Insights
+    /// returned no capacity sample, so the band reads Unknown rather than claiming health it never measured.
     /// </summary>
     public double? AcuUtilizationPercent { get; set; }
 
@@ -945,20 +882,18 @@ public sealed class ServerSummaryItem
     /// green 100% CPU card reading as a contradiction.</summary>
     public double? MaxConfiguredAcu { get; set; }
 
-    /// <summary>Total non-idle CPU on the host — sql_server + other_process where the ring buffer reached
-    /// it, else the Performance Insights instance reading (#3267). Tracks OS user+system counters either
-    /// way; the fallback lives in <see cref="FleetCpuProvenance"/> so this card and the service's fleet card
-    /// cannot drift on it.
+    /// <summary>Total non-idle CPU on the host: sql_server + other_process where the ring buffer reached it, else the
+    /// Performance Insights instance reading (#3267). The fallback lives in <see cref="FleetCpuProvenance"/> so this card and
+    /// the service's fleet card cannot drift.
     ///
-    /// <para>On the Performance Insights arm it is percent of the capacity CURRENTLY ALLOCATED and so is
-    /// NOT what the band reads (#3281) — see <see cref="CpuSeverity"/>.</para></summary>
+    /// <para>On the Performance Insights arm it is percent of the capacity currently allocated, so the band does not read it
+    /// (#3281, see <see cref="CpuSeverity"/>).</para></summary>
     public double? TotalCpuPercent =>
         FleetCpuProvenance.TotalNonIdleCpuPercent(CpuPercent, OtherProcessCpuPercent, InstanceCpuPercent ?? (IsPostgres ? HostCpuPercent : null));
 
     /// <summary>
-    /// The CPU value the headline display / colour band uses. The viewer has no per-app CpuAlertMode, so
-    /// it always uses total non-idle CPU (falling back to SQL-only when other-process is unavailable) —
-    /// what the alert engine evaluates by default.
+    /// The CPU value the headline display and colour band use: total non-idle CPU, falling back to SQL-only when other-process
+    /// is unavailable. The viewer has no per-app CpuAlertMode.
     /// </summary>
     public double? CpuPercentForAlert => TotalCpuPercent ?? CpuPercent;
 
@@ -1003,37 +938,29 @@ public sealed class ServerSummaryItem
     /// null for an Azure master with separately monitored databases.</summary>
     public int? LastDeadlockMinutesAgo { get; set; }
 
-    /// <summary>How many <c>pg_stat_database.deadlocks</c> counter differences <see cref="DeadlockCount"/>'s
-    /// PostgreSQL arm was summed over in the window (#3539) — zero on every SQL Server, and zero on a
-    /// PostgreSQL target with fewer than two samples per series, where the count is not a measurement.
-    /// Set by the read; the default zero reads as unmeasured, the direction that cannot claim
+    /// <summary>How many <c>pg_stat_database.deadlocks</c> counter differences <see cref="DeadlockCount"/>'s PostgreSQL arm
+    /// was summed over in the window (#3539). Zero on every SQL Server and on a PostgreSQL target with fewer than two samples per
+    /// series, where the count is not a measurement. The default zero reads as unmeasured, the direction that cannot claim
     /// health.</summary>
     public long PgDeadlockIntervals { get; set; }
 
     /// <summary>
-    /// Whether the store says this target is PostgreSQL — stamped by the Overview loader from the registry
-    /// row (<c>DarlingServer.IsPostgres</c>), the way <see cref="ServerName"/> is, because the per-server
-    /// summary reads carry no engine column of their own.
+    /// Whether the store says this target is PostgreSQL, stamped by the Overview loader from the registry row
+    /// (<c>DarlingServer.IsPostgres</c>) because the per-server summary reads carry no engine column.
     ///
-    /// <para>It is here for <see cref="DeadlockSource"/> and the two DMV-sourced bands: it selects which
-    /// deadlock-source collector's band the coverage reads (#3539), and it is what tells the memory and
-    /// blocking bands their zero is structural rather than quiet. Absence is not evidence for either
-    /// engine, so the default false keeps the SQL Server reading for a row no connect has stamped — the
-    /// same posture <c>DarlingServer.IsPostgres</c> takes.</para>
+    /// <para>It selects which deadlock-source collector's band the coverage reads (#3539) and tells the memory and blocking
+    /// bands their zero is structural. Absence is not evidence for either engine, so the default false keeps the SQL Server
+    /// reading, like <c>DarlingServer.IsPostgres</c>.</para>
     /// </summary>
     public bool IsPostgres { get; set; }
 
     /// <summary>
-    /// Whether the store says this target is Amazon Aurora PostgreSQL specifically — stamped by the Overview
-    /// loader from the registry row (<c>DarlingServer.IsAurora</c>), the same way
-    /// <see cref="IsPostgres"/> is and for the same reason (the per-server summary reads carry no engine
-    /// column).
+    /// Whether the store says this target is Amazon Aurora PostgreSQL, stamped by the Overview loader from the registry row
+    /// (<c>DarlingServer.IsAurora</c>) like <see cref="IsPostgres"/>.
     ///
-    /// <para>It is here for <see cref="CpuSource"/>: instance CPU comes from Performance Insights, which
-    /// <c>PgCpuUtilizationCollector.AppliesTo</c> gates to Aurora, so this flag is what separates a
-    /// reading that has not arrived from one this build never collects. Default false keeps the
-    /// conservative reading — a card whose loader did not stamp it claims a gap someone can act on rather
-    /// than a structural absence.</para>
+    /// <para>For <see cref="CpuSource"/>: instance CPU comes from Performance Insights, which
+    /// <c>PgCpuUtilizationCollector.AppliesTo</c> gates to Aurora, so this flag separates a reading that has not arrived from one
+    /// this build never collects. Default false claims a gap someone can act on rather than a structural absence.</para>
     /// </summary>
     public bool IsAurora { get; set; }
 
@@ -1044,61 +971,58 @@ public sealed class ServerSummaryItem
     public bool HasAzureResourceId { get; set; }
 
     /// <summary>
-    /// Which collector produced this card's CPU number, and when there is none, which of the two reasons
-    /// (#3267) — the shared <see cref="FleetCpuProvenance.ClassifyCpuSource"/>, so this card and the
-    /// service's fleet card cannot disagree about the same server.
+    /// Which collector produced this card's CPU number, and when there is none, which of the two reasons (#3267), through
+    /// <see cref="FleetCpuProvenance.ClassifyCpuSource"/> so this card and the service's fleet card agree.
     ///
-    /// <para>DERIVED rather than assigned, for <see cref="DeadlockSource"/>'s reason: a card built by a path
-    /// that sets no reading reads as <see cref="FleetCpuSource.NotCollected"/> — nothing was read — rather
-    /// than sitting at an enum default that would mean a measurement.</para>
+    /// <para>Derived rather than assigned, for <see cref="DeadlockSource"/>'s reason: a card whose path sets no reading reads
+    /// as <see cref="FleetCpuSource.NotCollected"/> instead of an enum default that would mean a measurement.</para>
     /// </summary>
     public FleetCpuSource CpuSource =>
         FleetCpuProvenance.ClassifyCpuSource(
-            CpuPercent, InstanceCpuPercent, IsPostgres, IsAurora, IsPostgres ? HostCpuPercent : null, IsAzurePostgres, HasAzureResourceId);
+            CpuPercent, InstanceCpuPercent, IsPostgres, IsAurora, IsPostgres ? HostCpuPercent : null, IsAzurePostgres, HasAzureResourceId, CpuCollectorBand);
 
     /// <summary>
-    /// The words the card's CPU row says for the two Azure sources (#12299), and null for every other source, whose row reads as it did.
-    /// An Azure Monitor reading is named for its source. A server with no resource id has nothing to wait on, so the row says what to set.
+    /// The words the card's CPU row says for the two Azure sources (#12299) and for Performance Insights off (#12431), and null for every other
+    /// source, whose row reads as it did. An Azure Monitor reading is named for its source. A server with no resource id has nothing to wait on,
+    /// so the row says what to set, and so does a target whose Performance Insights is off.
     /// </summary>
     internal static string? CpuSourceLabel(FleetCpuSource source) => source switch
     {
         FleetCpuSource.AzureMonitor => "Azure Monitor",
         FleetCpuSource.PreconditionAzureResourceId => "set the Azure resource id",
+        FleetCpuSource.PerformanceInsightsOff => "Performance Insights is off",
         _ => null,
     };
 
     /// <summary>
-    /// The <c>deadlocks</c> collector's own 7-day band for this server, or null when that collector left no
-    /// row in the health window at all (#3029). Retained from the same
-    /// <see cref="ViewerDataService.GetCollectionHealthAsync"/> read the
-    /// <see cref="HealthyCollectorCount"/> / <see cref="FailedCollectorCount"/> tallies come out of, so it
-    /// costs no extra round trip.
+    /// The <c>deadlocks</c> collector's own 7-day band for this server, or null when it left no row in the health window
+    /// (#3029). Retained from the <see cref="ViewerDataService.GetCollectionHealthAsync"/> read behind
+    /// <see cref="HealthyCollectorCount"/> and <see cref="FailedCollectorCount"/>, so it costs no extra round trip.
     ///
-    /// <para>The counts alone could not answer this. A FAILING tally says how many collectors are failing,
-    /// not WHICH — and the one collector <see cref="DeadlockCount"/> depends on can be STOPPED, NEVER_RUN or
-    /// permission-denied while that tally reads zero, because none of those three bands is FAILING.</para>
+    /// <para>The counts cannot answer this: a FAILING tally does not say which collector, and the one
+    /// <see cref="DeadlockCount"/> depends on can be STOPPED, NEVER_RUN or permission-denied while that tally reads zero.</para>
     /// </summary>
     public string? DeadlockCollectorBand { get; set; }
 
     /// <summary>
-    /// The <c>pg_database_stats</c> collector's band on the same terms as <see cref="DeadlockCollectorBand"/>
-    /// (#3539) — the deadlock-source collector on a PostgreSQL target, where <see cref="DeadlockCount"/> is
-    /// the <c>pg_stat_database.deadlocks</c> counter differenced over the window. Both bands ride the card
-    /// because the summary read does not know the engine; <see cref="DeadlockSource"/> picks by
-    /// <see cref="IsPostgres"/>.
+    /// The <c>pg_database_stats</c> collector's band on the same terms as <see cref="DeadlockCollectorBand"/> (#3539), the
+    /// deadlock-source collector on a PostgreSQL target. Both bands ride the card because the summary read does not know the
+    /// engine, and <see cref="DeadlockSource"/> picks.
     /// </summary>
     public string? PgDeadlockCollectorBand { get; set; }
 
+    /// <summary>The <c>pg_cpu_utilization</c> collector's band on the same terms (#12431), or null when it left no row or the engine does not run it.
+    /// <see cref="CpuSource"/> reads <c>EXTENSION_MISSING</c> as Performance Insights off.</summary>
+    public string? CpuCollectorBand { get; set; }
+
     /// <summary>
-    /// Whether <see cref="DeadlockCount"/> read a deadlock source for this server at all, and when it did
-    /// not, which cause (#3029) — the shared <see cref="FleetDeadlockCoverage.ClassifyDeadlockSource"/>, so
-    /// this card and the service's fleet card cannot disagree about what covers a total. The band handed in
-    /// is the ENGINE'S deadlock-source collector's (#3539).
+    /// Whether <see cref="DeadlockCount"/> read a deadlock source for this server, and when not, which cause (#3029), through
+    /// <see cref="FleetDeadlockCoverage.ClassifyDeadlockSource"/> so this card and the service's fleet card agree. The band
+    /// handed in is the engine's deadlock-source collector's (#3539).
     ///
-    /// <para>DERIVED rather than assigned, so a card built by a path that does not set the inputs reads
-    /// as UNCOVERED rather than sitting at an enum default meaning "read" and inflating the fleet's
-    /// coverage. The unset case is <see cref="FleetDeadlockSource.CollectorSilent"/>, which is the honest
-    /// reading of a card that makes no claim.</para>
+    /// <para>Derived rather than assigned, so a card whose path sets no inputs reads as uncovered
+    /// (<see cref="FleetDeadlockSource.CollectorSilent"/>) instead of an enum default meaning "read" that would inflate the
+    /// fleet's coverage.</para>
     /// </summary>
     public FleetDeadlockSource DeadlockSource =>
         FleetDeadlockCoverage.ClassifyDeadlockSource(IsPostgres, IsPostgres ? PgDeadlockCollectorBand : DeadlockCollectorBand);
@@ -1172,11 +1096,9 @@ public sealed class ServerSummaryItem
     public DateTime? LastCollectionTime { get; set; }
 
     /// <summary>
-    /// The server's registration, <c>servers.created_date</c> (its first successful connect), stamped by the
-    /// Overview loader from the registry row it already holds, the way <see cref="IsPostgres"/> is (#3967).
-    /// Null when the loader did not stamp one, which keeps the ladder's reading. It is what
-    /// <see cref="ApplyFreshness"/> reads to tell a server whose whole history retention has dropped (Offline)
-    /// from one that has never collected.
+    /// The server's registration, <c>servers.created_date</c> (its first successful connect), stamped by the Overview loader
+    /// from the registry row like <see cref="IsPostgres"/> (#3967). Null when not stamped. <see cref="ApplyFreshness"/> reads
+    /// it to tell a server whose whole history retention has dropped (Offline) from one that never collected.
     /// </summary>
     public DateTime? RegisteredAt { get; set; }
 
@@ -1193,15 +1115,12 @@ public sealed class ServerSummaryItem
     public string? LastConnectError { get; set; }
 
     /// <summary>
-    /// Headline CPU display: total non-idle CPU prominently with the SQL-only number alongside, e.g.
-    /// "64% (SQL 60%)". Falls back to a single number when only one value is available.
+    /// Headline CPU display: total non-idle CPU with the SQL-only number alongside, e.g. "64% (SQL 60%)". A single number
+    /// when only one value is available.
     ///
-    /// <para>A PostgreSQL/Aurora target reaches the single-number form (#3267): the reading is the host
-    /// total and there is no per-process share to put in the parenthetical. It renders through
-    /// <see cref="TotalCpuPercent"/> rather than a second branch on <see cref="InstanceCpuPercent"/> so
-    /// there is one place the headline number is chosen. "--" is reserved for having NO reading, which is
-    /// what keeps it distinguishable from a real 0% — and <see cref="CpuSource"/> is what says which kind of
-    /// absence "--" is.</para>
+    /// <para>A PostgreSQL/Aurora target reaches the single-number form (#3267): the reading is the host total with no
+    /// per-process share. It renders through <see cref="TotalCpuPercent"/> so one place chooses the headline number. "--" means
+    /// no reading, distinct from a real 0%, and <see cref="CpuSource"/> says which kind of absence it is.</para>
     /// </summary>
     public string CpuDisplay
     {
@@ -1239,11 +1158,9 @@ public sealed class ServerSummaryItem
     public string MemoryDisplay => MemoryMb.HasValue && !IsOffline ? $"{MemoryMb / 1024.0:F1} GB" : "--";
 
     /// <summary>
-    /// #5489, the twin of the web fleet card's stale chips: the detail an Offline card's measurement rows
-    /// carry in place of a reading. A server whose newest collection is past the fleet's offline mark has no
-    /// CURRENT value, only the last one collected, days ago; "0% CPU" and a calm memory row off a 12-day-old
-    /// sample read as live health. Those rows read "--" in the neutral tone, and this says when it was last
-    /// collected.
+    /// #5489, the twin of the web fleet card's stale chips: the detail an Offline card's measurement rows carry in place of a
+    /// reading. A server whose newest collection is past the fleet's offline mark has only a days-old value, which would read
+    /// as live health, so those rows read "--" in the neutral tone and this says when it was last collected.
     /// </summary>
     public string StaleDetail =>
         LastCollectionTime.HasValue
@@ -1251,9 +1168,8 @@ public sealed class ServerSummaryItem
             : "no recent collection";
 
     /// <summary>
-    /// The Memory detail: under resource-semaphore pressure it names the pressure (grant waiters, then
-    /// timeouts / forced grants when present) — mirroring the Dashboard's "N waiting"; when calm it shows
-    /// the buffer-pool and query-memory-grant sizes (the Dashboard's "BP: x, QMG: y").
+    /// The Memory detail: under resource-semaphore pressure it names the pressure (grant waiters, then timeouts and forced
+    /// grants), like the Dashboard's "N waiting". When calm it shows buffer-pool and query-memory-grant sizes ("BP: x, QMG: y").
     /// </summary>
     public string MemoryDetail
     {
@@ -1283,11 +1199,10 @@ public sealed class ServerSummaryItem
         : BlockingCount > 0 ? BlockingCount.ToString() : "0";
 
     /// <summary>
-    /// The blocking detail (Dashboard's BlockingDetailText): while blocking is present in the window, the
-    /// banded RATE then the worst wait ("2.0/hr, max: 42s" — #3539 A3, the deadlock detail's rule: the value
-    /// beside it is the count, and both arms that can colour the dot are named); else how long since the
-    /// last blocking event ever ("Last: 3h ago"); else blank. The rate is omitted when the window was too
-    /// short to normalise, which is the reading the band itself had to go on.
+    /// The blocking detail (Dashboard's BlockingDetailText): while blocking is present in the window, the banded rate then the
+    /// worst wait ("2.0/hr, max: 42s", #3539 A3, so both arms that can colour the dot are named). Else how long since the last
+    /// blocking event ever ("Last: 3h ago"), else blank. The rate is omitted when the window was too short to normalise, as in
+    /// the band.
     /// </summary>
     public string BlockingDetail
     {
@@ -1328,13 +1243,11 @@ public sealed class ServerSummaryItem
     public string DeadlockDisplay => IsOffline ? "--" : DeadlockCount > 0 ? DeadlockCount.ToString() : "0";
 
     /// <summary>
-    /// The deadlock detail — the banded RATE, then how long since the last deadlock ever ("Last: N ago").
+    /// The deadlock detail: the banded rate, then how long since the last deadlock ever ("Last: N ago").
     ///
-    /// <para><b>The rate leads because it is what coloured the dot</b> (#3368). The value beside it is the
-    /// COUNT, so without the rate here the row bands on a figure it does not show: "Deadlocks 3" against an
-    /// amber dot reads the same over an hour and over a day. The same pair the web fleet chip renders, in
-    /// the same order, so the two surfaces read alike. Omitted when the window was too short to normalise,
-    /// which is the reading the band itself had to go on.</para>
+    /// <para>The rate leads because it is what coloured the dot (#3368). The value beside it is the count, so without the rate
+    /// "Deadlocks 3" against an amber dot reads the same over an hour and over a day. The web fleet chip renders the same pair
+    /// in the same order. Omitted when the window was too short to normalise, as in the band.</para>
     /// </summary>
     public string DeadlockDetail
     {
@@ -1413,18 +1326,14 @@ public sealed class ServerSummaryItem
     }
 
     /// <summary>
-    /// Collectors value — "Stale" when the server is offline, else "N failed" / "OK" (Dashboard's
-    /// CollectorDisplayText). #2784 mirrors the web #2779/#2783 fix: a server that has stopped collecting has
-    /// stale collector counts, and they are not "OK" — they are unmeasured. The verdict keys only on the
-    /// FAILING count (a stale collector is neither healthy nor failing, so it stays 0 and reads a green "OK"
-    /// while the server is dark). Rather than invent a stale-count threshold, reuse the reachability signal the
-    /// card already carries (<see cref="IsOffline"/>, the same one that greys the metric rows): an offline
-    /// server's collectors read a neutral "Stale", never a green "OK".
+    /// Collectors value: "Stale" when the server is offline, else "N failed" or "OK" (Dashboard's CollectorDisplayText). #2784
+    /// mirrors the web #2779/#2783 fix: the verdict keys only on the FAILING count, and a stale collector is neither healthy nor
+    /// failing, so a dark server would read a green "OK". It reuses the card's <see cref="IsOffline"/> signal instead of a
+    /// stale-count threshold.
     ///
-    /// <para>#3539 A6: a REACHABLE server with no collector banded at all reads "--" — the card's word for a
-    /// row with no reading (<see cref="ThreadsDisplay"/> uses it for a missing scheduler snapshot) — rather
-    /// than "OK". "OK" was the value beside a dot the shared band now paints Unknown for exactly this case,
-    /// and a green word under a grey dot is the card contradicting itself.</para>
+    /// <para>#3539 A6: a reachable server with no collector banded reads "--" (the word for no reading, as
+    /// <see cref="ThreadsDisplay"/> uses), because the shared band paints its dot Unknown and a green "OK" under a grey dot
+    /// contradicts it.</para>
     /// </summary>
     public string CollectorDisplay =>
         IsOffline ? "Stale"
@@ -1461,14 +1370,12 @@ public sealed class ServerSummaryItem
             + (NoPermissionCollectorCount > 0 ? $", Need setup: {NoPermissionCollectorCount}" : "");
 
     /// <summary>
-    /// The stored collection_time is naive UTC; the viewer shows it in the viewer machine's local time
-    /// (the viewer convention — Lite used its per-server offset helper instead).
+    /// The stored collection_time is naive UTC and shows in the viewer machine's local time.
     ///
-    /// <para>With no collection to show, "None retained" only for a server registered before the collection log's
-    /// retention horizon (#3967, <see cref="HistoryAgedOut"/>): it had time to collect before everything the store
-    /// keeps, so what it collected is gone. Every other such card reads "Never", whatever its band.</para>
+    /// <para>With no collection to show, "None retained" only for a server registered before the collection log's retention
+    /// horizon (#3967, <see cref="HistoryAgedOut"/>), whose collections are gone. Every other such card reads "Never".</para>
     ///
-    /// <para>#9094: the card's Last Collect line wraps, so the Server Time offset keeps "UTC" and its sign together
+    /// <para>#9094: the Last Collect line wraps, so the Server Time offset keeps "UTC" and its sign together
     /// (<see cref="ZoneLabelText.KeepWhole"/>) and moves to the next line whole. <see cref="LastCollectLabelled"/> stays plain.</para>
     /// </summary>
     public string LastCollectionDisplay => LastCollectionTime.HasValue
@@ -1484,8 +1391,8 @@ public sealed class ServerSummaryItem
 
     /// <summary>
     /// The card's Last Collect text for <paramref name="mode"/> on <paramref name="clock"/>: the time
-    /// <see cref="FormatLastCollect"/> words in that mode's zone, and in Server Time the clock's offset after it,
-    /// "09:56:40 (UTC-04:00)" (<see cref="ViewerTimeHelper.WithServerZoneLabel"/>), so the card says whose clock it reads.
+    /// <see cref="FormatLastCollect"/> words in that mode's zone, plus in Server Time the clock's offset, "09:56:40 (UTC-04:00)"
+    /// (<see cref="ViewerTimeHelper.WithServerZoneLabel"/>).
     /// </summary>
     internal static string LastCollectLabelled(DateTime lastCollectionUtc, TimeDisplayMode mode, PerformanceMonitor.Analysis.Baselines.ServerClock clock, DateTime nowUtc) =>
         ViewerTimeHelper.WithServerZoneLabel(
@@ -1498,10 +1405,8 @@ public sealed class ServerSummaryItem
         registeredAtUtc is { } registered && registered < DarlingRetentionHorizons.CollectionLogHorizon(nowUtc);
 
     /// <summary>
-    /// The Last Collect time as the card words it (D4 of the final walk, the twin of Lite's
-    /// <c>FormatLastCollect</c>): <paramref name="lastCollectionUtc"/> (naive UTC) in <paramref name="zone"/>, as
-    /// "HH:mm:ss" when that wall time falls on today's date in the same zone and with its date
-    /// ("yyyy-MM-dd HH:mm:ss") otherwise, so a collection from last week does not read as one from this morning.
+    /// The Last Collect time as the card words it (the twin of Lite's <c>FormatLastCollect</c>): <paramref name="lastCollectionUtc"/>
+    /// (naive UTC) in <paramref name="zone"/>, as "HH:mm:ss" on today's date in that zone and "yyyy-MM-dd HH:mm:ss" otherwise.
     /// </summary>
     internal static string FormatLastCollect(DateTime lastCollectionUtc, TimeZoneInfo zone, DateTime nowUtc)
     {
@@ -1548,14 +1453,9 @@ public sealed class ServerSummaryItem
     });
 
     /// <summary>
-    /// What the status word MEANS on this card, for the tooltip the status line carries (#2422). A colour and
-    /// a one-word band were the whole answer the Overview gave, and the reporter's question — "what is it that
-    /// this text warns me about?" — is one the card could already answer: <see cref="FleetRollup.BuildReason"/>
-    /// builds the sentence out of THIS card's own metric displays, and until now only the Needs Attention
-    /// ranking got to see it.
-    ///
-    /// <para>Delegated rather than reimplemented on purpose: two independent derivations of "why is this amber"
-    /// would eventually disagree, and the one place they would disagree is a card the reader is staring at.</para>
+    /// What the status word means on this card, for the status line's tooltip (#2422). <see cref="FleetRollup.BuildReason"/>
+    /// builds the sentence from this card's own metric displays, delegated so two derivations of "why is this amber" cannot
+    /// disagree.
     /// </summary>
     public string StatusTooltip => IsLoading ? "Reading this server's latest metrics." : FleetRollup.BuildStatusTooltip(this);
 
@@ -1602,24 +1502,20 @@ public sealed class ServerSummaryItem
     /// <summary>The snapshot arm as a BANDABLE reading in seconds - null on a card that reads no blocking source.</summary>
     public double? PeakSnapshotWaitSecondsForBand => BlockingCountForBand.HasValue ? PeakSnapshotWaitMs / 1000.0 : null;
 
-    /// <summary>Deadlocks as a BANDABLE reading (#3539). On a SQL Server card it is the count itself — a
-    /// graph count is an observation even at zero (#3272's engine-not-collector rule). On a PostgreSQL card
-    /// the count is the <c>pg_stat_database</c> counter differenced over the window, and it is a measurement
-    /// only when at least one difference was taken (<see cref="PgDeadlockIntervals"/>); with fewer than
-    /// two samples per series the zero is the arithmetic of an empty set, and the band reads Unknown —
-    /// which is also what keeps an online PostgreSQL target nothing has collected from measuring nothing
-    /// (#3539 A6). The read sums both engines' arms because it does not know the engine; one arm is always
-    /// a structural zero, so the count is the engine's own either way. <see cref="DeadlockSource"/> names
-    /// the instrument and whether its collector was running (#3017).</summary>
+    /// <summary>Deadlocks as a bandable reading (#3539). On a SQL Server card it is the count itself (a graph count is an
+    /// observation even at zero, #3272). On a PostgreSQL card it is the <c>pg_stat_database</c> counter differenced over the
+    /// window, a measurement only when at least one difference was taken (<see cref="PgDeadlockIntervals"/>). With fewer than
+    /// two samples per series the zero is the arithmetic of an empty set and the band reads Unknown, which also keeps an online
+    /// PostgreSQL target nothing has collected from measuring nothing (#3539 A6). The read sums both engines' arms and one is
+    /// always a structural zero. <see cref="DeadlockSource"/> names the instrument and whether its collector ran (#3017).</summary>
     public int? DeadlockCountForBand => !IsPostgres || PgDeadlockIntervals > 0 ? DeadlockCount : null;
 
     /// <summary>Memory band — Critical on any resource-semaphore pressure, else Healthy; no source Unknown.</summary>
     public HealthSeverity MemorySeverity => ServerHealthClassifier.MemorySeverity(MemoryPressureForBand);
 
     /// <summary>
-    /// The window <see cref="BlockingCount"/> covers (#3539 A3) — the blocking rate's denominator, set by
-    /// the read from the same bounds as <see cref="DeadlockWindow"/> and never defaulted, for the same
-    /// reason: <see cref="TimeSpan.Zero"/> must stay the reading "no window was declared".
+    /// The window <see cref="BlockingCount"/> covers (#3539 A3), the blocking rate's denominator, set by the read from the same
+    /// bounds as <see cref="DeadlockWindow"/>. Never defaulted, so <see cref="TimeSpan.Zero"/> stays "no window was declared".
     /// </summary>
     public TimeSpan BlockingWindow { get; set; }
 
@@ -1643,13 +1539,11 @@ public sealed class ServerSummaryItem
             : ServerHealthClassifier.BlockingSeverity(BlockingCountForBand, MaxBlockedSeconds, BlockingWindow, BlockingBandThresholds, PeakSnapshotWaitSecondsForBand);
 
     /// <summary>
-    /// The window <see cref="DeadlockCount"/> and <see cref="BlockingCount"/> cover (#3368) — the
-    /// denominator of the deadlock rate this card bands on.
+    /// The window <see cref="DeadlockCount"/> and <see cref="BlockingCount"/> cover (#3368), the denominator of the deadlock
+    /// rate this card bands on.
     ///
-    /// <para>Set by the read, not defaulted to the hour it happens to use, because
-    /// <see cref="TimeSpan.Zero"/> has to remain the reading "no window was declared": a default of one
-    /// hour here would let a card built by any other path band a bare count as a per-hour rate, which is
-    /// the defect #3368 is about.</para>
+    /// <para>Set by the read, not defaulted to one hour, so <see cref="TimeSpan.Zero"/> stays "no window was declared". A
+    /// default would let a card built by another path band a bare count as a per-hour rate (#3368).</para>
     /// </summary>
     public TimeSpan DeadlockWindow { get; set; }
 
@@ -1686,15 +1580,12 @@ public sealed class ServerSummaryItem
         ServerHealthClassifier.ThreadsSeverity(TotalThreads, ThreadsWaitingForCpu, RequestsWaitingForThreads);
 
     /// <summary>
-    /// Collectors band — neutral Unknown when the server is offline (its collectors are unmeasured, not
-    /// healthy — #2784), else the shared graded band (#3539 A8d): Warning on any FAILING collector,
-    /// Critical when the FAILING share of <see cref="CollectorCount"/> passes the collector-health
-    /// classifier's 20% bar, and Unknown again when <see cref="CollectorCount"/> is zero with nothing
-    /// failing — a reachable server nothing has banded yet (#3539 A6), which the offline arm here does not
-    /// cover. Offline is already painted by the card border and status word, so this governs only
-    /// the per-metric dot: it must not show a green "healthy" dot on a dark server. The overall metric band
-    /// reads the counts straight from ToHealthMetrics(), not this property, so the neutral offline reading
-    /// never leaks into the card's worst-band or fleet score.
+    /// Collectors band: neutral Unknown when the server is offline (its collectors are unmeasured, #2784), else the shared
+    /// graded band (#3539 A8d): Warning on any FAILING collector, Critical when the FAILING share of
+    /// <see cref="CollectorCount"/> passes the classifier's 20% bar, and Unknown when <see cref="CollectorCount"/> is zero with
+    /// nothing failing (#3539 A6). Offline is already painted by the card border and status word, so this governs only the
+    /// per-metric dot, which must not show green on a dark server. The overall band reads the counts from ToHealthMetrics(),
+    /// so the neutral offline reading never leaks into the worst-band or fleet score.
     /// </summary>
     public HealthSeverity CollectorSeverity =>
         IsOffline ? HealthSeverity.Unknown : ServerHealthClassifier.CollectorSeverity(FailedCollectorCount, CollectorCount);
@@ -1703,12 +1594,10 @@ public sealed class ServerSummaryItem
     public HealthSeverity OverallMetricSeverity => ServerHealthClassifier.OverallMetricSeverity(ToHealthMetrics());
 
     /// <summary>
-    /// How many of the card's per-metric severities carried a real reading when it banded (#3528), through
-    /// the SAME shared fold the service's fleet card publishes as <c>measured_metric_count</c> — the fold
-    /// behind <see cref="OverallMetricSeverity"/> SKIPS Unknown, so a card can read Healthy off one
-    /// measured metric of six, and this count is what lets the band label say so ("Healthy — 1 of 6
-    /// measured") instead of rendering an unqualified green. Purely descriptive: it feeds neither the band
-    /// nor the worst-first score.
+    /// How many of the card's per-metric severities carried a real reading when it banded (#3528), through the shared fold the
+    /// service's fleet card publishes as <c>measured_metric_count</c>. The fold behind <see cref="OverallMetricSeverity"/>
+    /// skips Unknown, so a card can read Healthy off one measured metric of six, and this count lets the label say so
+    /// ("Healthy, 1 of 6 measured"). Descriptive only: it feeds neither the band nor the worst-first score.
     /// </summary>
     public int MeasuredMetricCount => ServerHealthClassifier.MeasuredMetricCounts(ToHealthMetrics()).Measured;
 
@@ -1769,19 +1658,15 @@ public sealed class ServerSummaryItem
     public bool HasAlerts => !IsOffline && (BlockingCount > 0 || DeadlockCount > 0);
 
     /// <summary>
-    /// The card border reflects the worst signal: offline (red) &gt; a Critical metric (red) &gt; a Warning
-    /// metric (amber-orange) &gt; a stale collection, a never-collected server, or a card on which NOTHING
-    /// was measured (amber) &gt; calm (the theme's neutral card border). Enriches Lite's border (which only knew CPU / blocking /
-    /// deadlock) with the added Threads / Memory / Collectors bands via <see cref="OverallMetricSeverity"/>.
+    /// The card border reflects the worst signal: offline (red), a Critical metric (red), a Warning metric (amber-orange), a
+    /// stale collection, a never-collected server or a card with nothing measured (amber), else calm (the theme's neutral
+    /// border). Uses <see cref="OverallMetricSeverity"/> for the Threads, Memory and Collectors bands beyond Lite's.
     ///
-    /// <para>The nothing-measured arm (#3539 A6) paints the Warning brush, because that is the band it is:
-    /// <see cref="OverallMetricSeverity"/> folds an all-Unknown card to Unknown and
-    /// <see cref="FleetRollup.ClassifyBand"/> bands that Warning the way it bands a server awaiting its
-    /// first collection — and the two amber arms below are the SAME hex (<c>#FFD54F</c>), so the border says
-    /// what the band says in the colour the card already uses for "nothing to report yet". A dark border
-    /// here was the card claiming calm about readings it never took. Each read builds a fresh frozen
-    /// brush (#8221: the band takes the current theme's color, so nothing is cached across a theme change), and the Overview binds its cards again
-    /// on a theme change.</para>
+    /// <para>The nothing-measured arm (#3539 A6) paints the Warning brush: <see cref="OverallMetricSeverity"/> folds an
+    /// all-Unknown card to Unknown and <see cref="FleetRollup.ClassifyBand"/> bands that Warning like a server awaiting its
+    /// first collection, and both amber arms are the same hex (<c>#FFD54F</c>). Each read builds a fresh frozen brush (#8221:
+    /// the band takes the current theme's color, so nothing is cached across a theme change), and the Overview rebinds its
+    /// cards on a theme change.</para>
     /// </summary>
     public SolidColorBrush CardBorderBrush
     {
@@ -1814,10 +1699,8 @@ public sealed class ServerSummaryItem
     }
 
     /// <summary>
-    /// The viewer's status derivation (#1262): classify how fresh the newest collection is. Pure over
-    /// (last-collection, now) so it can be pinned without a store. Both instants are UTC (the store is
-    /// naive UTC; <paramref name="nowUtc"/> is <see cref="DateTime.UtcNow"/>), so the subtraction is a
-    /// true elapsed-time regardless of Kind.
+    /// The viewer's status derivation (#1262): classify how fresh the newest collection is. Pure over (last-collection, now).
+    /// Both instants are UTC (the store is naive UTC), so the subtraction is true elapsed time regardless of Kind.
     /// </summary>
     public static ServerFreshness ClassifyFreshness(DateTime? lastCollectionUtc, DateTime nowUtc) =>
         ServerHealthClassifier.ClassifyFreshness(lastCollectionUtc, nowUtc);

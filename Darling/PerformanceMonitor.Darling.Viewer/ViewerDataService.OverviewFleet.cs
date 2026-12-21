@@ -20,15 +20,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #11968: the fleet Overview's cards from one set-based pass over every enabled server, in place of one
-/// <see cref="GetServerSummaryAsync"/> per server (about twenty statements each, run ten servers at a time). Each statement below is the
-/// per-server statement of <c>ViewerDataService.Overview.cs</c> with <c>server_id = $1</c> turned into a probe per id of <c>$1</c>, so a
-/// card carries the value the per-server read gives it for the same servers and window, offline, never-collected and NULL-metric servers
-/// included (a live test holds the two equal).
+/// #11968: the fleet Overview's cards from one set-based pass over every enabled server. Each statement is the per-server statement of
+/// <c>ViewerDataService.Overview.cs</c> with <c>server_id = $1</c> turned into a probe per id, so a card equals the per-server
+/// <see cref="GetServerSummaryAsync"/> value for the same window, including offline, never-collected and NULL-metric servers.
 ///
-/// <para>What this pass does not read: the identity-capacity, database-state, agent-alert and database-protection facts, which the
-/// <c>Read...ExtraAsync</c> methods below read for the whole fleet (the protection chip reads only each server's capture per server), and an Azure SQL Database master with separately monitored databases, whose blocking and
-/// deadlock counts are scoped by per-server reads. A master like that is read whole by <see cref="GetServerSummaryAsync"/>.</para>
+/// <para>Not read here: the identity-capacity, database-state, agent-alert and database-protection facts (the <c>Read...ExtraAsync</c>
+/// methods read them), and the blocking and deadlock counts of an Azure SQL Database master with separately monitored databases, which
+/// <see cref="GetServerSummaryAsync"/> reads whole.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -224,9 +222,9 @@ CROSS JOIN LATERAL
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(value, DateTimeKind.Unspecified) });
 
     /// <summary>
-    /// The Overview cards of <paramref name="servers"/> in one set-based pass (#11968), each equal to what <see cref="GetServerSummaryAsync"/> reads for
-    /// that server in the same window, less the facts the <c>Read...ExtraAsync</c> methods read. The caller stamps the registry facts and applies
-    /// freshness, as it does on a per-server card. A failed statement throws: the caller falls back to the per-server reads.
+    /// The Overview cards of <paramref name="servers"/> in one set-based pass (#11968), without the facts the <c>Read...ExtraAsync</c>
+    /// methods read. The caller stamps the registry facts and applies freshness. A failed statement throws and the caller falls back to
+    /// the per-server reads.
     /// </summary>
     public async Task<FleetSummaryRead> GetServerSummariesAsync(
         IReadOnlyList<DarlingServer> servers,
@@ -360,7 +358,7 @@ CROSS JOIN LATERAL
                 }
             }
 
-            var (healthy, warning, failing, notCollected, noPermission, total, deadlockBand, pgDeadlockBand) =
+            var (healthy, warning, failing, notCollected, noPermission, total, deadlockBand, pgDeadlockBand, cpuBand) =
                 await GetCollectorHealthCountsAsync(id, cancellationToken);
 
             cards[id] = new ServerSummaryItem
@@ -405,6 +403,7 @@ CROSS JOIN LATERAL
                 CollectorCount = total,
                 DeadlockCollectorBand = deadlockBand,
                 PgDeadlockCollectorBand = pgDeadlockBand,
+                CpuCollectorBand = cpuBand,
                 LastCollectionTime = lastCollections.TryGetValue(id, out var lastCollection) ? lastCollection : null,
             };
         }
@@ -458,13 +457,11 @@ CROSS JOIN LATERAL
     }
 
     /// <summary>
-    /// The database-protection chip of every server in <paramref name="serverIds"/> (#11968). What does not depend on one server is read once for the fleet:
-    /// every server's Excluded Databases list (<see cref="DarlingDatabaseProtectionReader.ReadFleetExcludedAsync"/>) and the global ages with every override
-    /// and tag override (<see cref="DatabaseProtectionThresholdSettings.ReadFleetAsync"/>, read only when a capture came back, as the per-server read does).
-    /// Only the capture is read per server (<see cref="DarlingDatabaseProtectionReader.ReadNewestCaptureRowsAsync"/>, the statement
-    /// <see cref="DarlingDatabaseProtectionReader.ReadAsync"/> runs, with its roll-up across the replicas of an availability group), through
-    /// <see cref="ExtrasGate"/>. Each server is judged by <see cref="ProtectionChipOf"/>, the code <see cref="GetDatabaseProtectionChipAsync"/> ends in. A server whose
-    /// capture read fails keeps no chip and the others are unaffected. A store older than V223 has no table: no chip.
+    /// The database-protection chip of every server in <paramref name="serverIds"/> (#11968). The fleet-wide inputs are read once
+    /// (<see cref="DarlingDatabaseProtectionReader.ReadFleetExcludedAsync"/>, and <see cref="DatabaseProtectionThresholdSettings.ReadFleetAsync"/>
+    /// only when a capture came back). Each server's capture is read through <see cref="ExtrasGate"/> and judged by
+    /// <see cref="ProtectionChipOf"/>, as <see cref="GetDatabaseProtectionChipAsync"/> does. A failed capture read leaves that server
+    /// with no chip. A store older than V223 has no table and no chip.
     /// </summary>
     public async Task<Action<ServerSummaryItem>> ReadDatabaseProtectionExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {

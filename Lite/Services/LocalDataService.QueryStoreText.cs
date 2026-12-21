@@ -33,11 +33,10 @@ public partial class LocalDataService
     internal const int QueryStoreTextKeyChunk = 400;
 
     /// <summary>
-    /// Reads <c>query_text</c> for the named <c>v_query_store_stats</c> rows (keyed by collection_id and
-    /// collection_time), one statement per UTC day of collection_time and per <see cref="QueryStoreTextKeyChunk"/> ids.
-    /// A row that is not found is absent from the result; a row found with no text maps to null.
-    /// <para>#11245: given the <paramref name="store"/>, each day's statement reads the hot table and only the archive files that
-    /// hold the day's rows (<see cref="QueryStoreTextFiles"/>), in place of the view over every file.</para>
+    /// Reads <c>query_text</c> for the named <c>v_query_store_stats</c> rows (keyed by collection_id and collection_time), one statement
+    /// per UTC day of collection_time and per <see cref="QueryStoreTextKeyChunk"/> ids. A row not found is absent, a row with no text maps to null.
+    /// <para>#11245: given the <paramref name="store"/>, each day's statement reads the hot table and only the archive files that hold
+    /// the day's rows (<see cref="QueryStoreTextFiles"/>), not the view over every file.</para>
     /// </summary>
     internal static async Task<Dictionary<(long CollectionId, DateTime CollectionTime), string?>> ReadQueryStoreTextByRowAsync(
         LockedConnection connection, int serverId, IEnumerable<(long CollectionId, DateTime CollectionTime)> rows,
@@ -107,12 +106,9 @@ public partial class LocalDataService
 
     /// <summary>
     /// The archive files that hold each slice's rows (#11245), or null when the read takes the relation as it is: fewer slices than
-    /// <see cref="QueryStoreTextFiles.MinSlicesForLocate"/> (the locate costs more than the per-day view statements it would save), no store was given, the
-    /// relation is not the archive view (the hot table has no files, and a cut file list from the window's relation is read as it is), or the
-    /// locate statement itself failed, where the view, which globs at run time, is the safe answer. The fallback covers that failure only. A
-    /// file deleted after the locate and before a per-day statement makes that statement throw. Compaction swaps run under the write lock
-    /// while this read holds its read lock, so only the retention cleanup can delete a file then, and it deletes only expired files, which hold
-    /// no row inside a read window.
+    /// <see cref="QueryStoreTextFiles.MinSlicesForLocate"/>, no store given, a relation that is not the archive view, or a failed locate
+    /// statement (the view, which globs at run time, is the safe answer). A file deleted after the locate makes the per-day statement throw.
+    /// Only retention cleanup can delete a file then (compaction swaps run under the write lock), and it deletes only expired files.
     /// </summary>
     private static async Task<List<List<string>>?> LocateTextFilesAsync(
         LockedConnection connection, int serverId, DuckDbInitializer? store, string relation, List<(DateTime Min, DateTime Max, IReadOnlyList<long> Ids)> slices)
@@ -131,10 +127,9 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The by-key text statement for the given ids: $1 server, $2 and $3 the time bounds. The bounds sit beside the ids so
-    /// a parquet row group is skipped on either. They are the earliest and the latest stamp of the named rows themselves,
-    /// not a window, so both are inclusive: the row stamped on either is one of the rows asked for. Ids are BIGINTs read
-    /// back from the store and formatted by hand: no user text reaches this IN list.
+    /// The by-key text statement for the given ids: $1 server, $2 and $3 the time bounds, inclusive, so a parquet row group is skipped
+    /// on either. They are the earliest and latest stamp of the named rows. Ids are BIGINTs read back from the store, so no user text
+    /// reaches this IN list.
     /// </summary>
     internal static string TextByRowSql(IEnumerable<long> collectionIds) => @"
 SELECT collection_id, collection_time, query_text
@@ -161,15 +156,11 @@ AND   collection_time <= $5";
     internal const int QueryStoreLatestRowStatementKeys = 500;
 
     /// <summary>
-    /// For each (database_name, query_id), the key (collection_id, collection_time) of its LATEST <c>v_query_store_stats</c>
-    /// row over ALL history, whatever that row's text is: the row the old top-queries lateral picked, found on narrow
-    /// columns only and for the named keys only. A key with no row is absent from the result.
-    ///
-    /// <para>#9195: <paramref name="notBefore"/>, when given, is a bound the caller knows every key has a row at or after (the top read's
-    /// candidates all have one at or after the window start less a day), so each key's newest row is at or after it too and the
-    /// answer is the same. It lets the scan skip every Parquet row group older than it, where the unbounded statement read the
-    /// whole archive's key columns. The newest row is one aggregate over the keys' rows, not a window that sorts them, and a top
-    /// read's candidates travel in one statement (<see cref="QueryStoreLatestRowStatementKeys"/>), so the archive is scanned once.</para>
+    /// For each (database_name, query_id), the key (collection_id, collection_time) of its latest <c>v_query_store_stats</c> row over all
+    /// history, whatever its text, found on narrow columns only. A key with no row is absent.
+    /// <para>#9195: <paramref name="notBefore"/> is a bound every key has a row at or after, so each key's newest row is too. It lets
+    /// the scan skip older Parquet row groups. The candidates travel in one statement (<see cref="QueryStoreLatestRowStatementKeys"/>),
+    /// so the archive is scanned once.</para>
     /// </summary>
     internal static async Task<Dictionary<(string DatabaseName, long QueryId), (long CollectionId, DateTime CollectionTime)>> ReadQueryStoreLatestRowsAsync(
         LockedConnection connection, int serverId, IEnumerable<(string DatabaseName, long QueryId)> keys,
@@ -245,12 +236,10 @@ LIMIT 1", "query_store_stats", relation);
     }
 
     /// <summary>
-    /// The greatest non-null <c>query_text</c> one (database, query_id) has inside a collection_time window, or null.
-    /// The window is open at its start and closed at its end, (start, end], and the days it is read in leave no gap: each
-    /// day's statement starts where the day before it ended, so a row stamped on a UTC midnight is read with its own day.
-    /// The by-key reads' fallback for a key whose latest kept row carried no text. One statement per UTC day of the
-    /// window, newest day first, stopping at the first day that has a text: a single day's text is in memory at a time,
-    /// and a query that has text anywhere recent never touches the older days (the review of #5396).
+    /// The greatest non-null <c>query_text</c> one (database, query_id) has inside a collection_time window (start, end], or null.
+    /// Each UTC day's statement starts where the day before it ended, so a row stamped on a UTC midnight is read with its own day.
+    /// The fallback for a key whose latest kept row carried no text. One statement per day, newest first, stopping at the first day
+    /// with a text, so only one day's text is in memory (#5396).
     /// </summary>
     internal static async Task<string?> ReadQueryStoreWindowTextAsync(
         LockedConnection connection, int serverId, string databaseName, long queryId, DateTime windowStart, DateTime windowEnd)
@@ -281,11 +270,9 @@ LIMIT 1", "query_store_stats", relation);
     }
 
     /// <summary>
-    /// <see cref="ReadQueryStoreWindowTextAsync"/> for many keys in one statement per <see cref="QueryStoreLatestRowKeyChunk"/> keys (#11659):
-    /// the regressions read used to call the single-key form once per row whose latest row carried no text. The pick is the same:
-    /// inside (<paramref name="windowStart"/>, <paramref name="windowEnd"/>] only rows with a text count, the newest UTC day that has one
-    /// wins, and the greatest text of that day is the answer (an empty text is a text). A day is the date of collection_time, which is
-    /// what the single-key form's day ranges cut the window into. A key with no text in the window is absent. Keys travel as parameters.
+    /// <see cref="ReadQueryStoreWindowTextAsync"/> for many keys in one statement per <see cref="QueryStoreLatestRowKeyChunk"/> keys (#11659).
+    /// Inside (<paramref name="windowStart"/>, <paramref name="windowEnd"/>] only rows with a text count, the newest UTC day with one wins,
+    /// and the greatest text of that day is the answer (an empty text is a text). A key with no text is absent. Keys travel as parameters.
     /// </summary>
     internal static async Task<Dictionary<(string DatabaseName, long QueryId), string>> ReadQueryStoreWindowTextsAsync(
         LockedConnection connection, int serverId, IEnumerable<(string DatabaseName, long QueryId)> keys, DateTime windowStart, DateTime windowEnd)
@@ -337,10 +324,9 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY x.database_name, x.query_id ORDER BY x.d
     }
 
     /// <summary>
-    /// The KEPT rows (the latest snapshot of each interval, with executions) one period has for the named
-    /// (database_name, query_id) keys, on narrow columns only, as <c>(database_name, query_hash, query_id,
-    /// collection_id, collection_time)</c>. The dedupe is the comparison's own, so a row an older snapshot of the same
-    /// interval would offer is not among them. Keys travel as parameters: a database name is user data.
+    /// The kept rows (the latest snapshot of each interval, with executions) one period has for the named (database_name, query_id)
+    /// keys, on narrow columns only, as <c>(database_name, query_hash, query_id, collection_id, collection_time)</c>. The dedupe is the
+    /// comparison's own. Keys travel as parameters because a database name is user data.
     /// </summary>
     internal static async Task<List<(string? DatabaseName, string? QueryHash, long QueryId, long CollectionId, DateTime CollectionTime)>> ReadQueryStoreKeptRowsAsync(
         LockedConnection connection, int serverId, IEnumerable<(string? DatabaseName, long QueryId)> keys, DateTime windowStart, DateTime windowEnd)
@@ -399,11 +385,9 @@ AND   x.execution_count > 0";
     }
 
     /// <summary>
-    /// The comparison's text fallback. A period's winner row is the latest kept row of one query_id; when its text came
-    /// back NULL, the old per-period MAX still found a text on an older kept row of that query in the same period. This
-    /// reads only the queries whose winner has no text: their other kept rows are listed on narrow columns, then their
-    /// text is read one UTC day at a time, newest day first, dropping a query from the work as soon as it has a text.
-    /// What is found is added to <paramref name="rowsByKey"/> and <paramref name="texts"/> so the MAX sees it.
+    /// The comparison's text fallback. A period's winner row is the latest kept row of one query_id. When its text is NULL, the per-period MAX
+    /// still finds a text on an older kept row of that query. This reads only those queries: their other kept rows on narrow columns, then
+    /// their text one UTC day at a time, newest first. What is found is added to <paramref name="rowsByKey"/> and <paramref name="texts"/>.
     /// </summary>
     internal static async Task ReadQueryStoreFallbackTextsAsync(
         LockedConnection connection, int serverId,
@@ -490,9 +474,8 @@ AND   x.execution_count > 0";
     }
 
     /// <summary>
-    /// Orders two strings by their UTF-8 bytes, which is DuckDB's VARCHAR order. UTF-16 ordinal order agrees with it
-    /// except where a surrogate (a code point above U+FFFF) meets a character in U+E000..U+FFFF: the surrogate sorts
-    /// lower in UTF-16 and higher in UTF-8.
+    /// Orders two strings by their UTF-8 bytes, DuckDB's VARCHAR order. UTF-16 ordinal order differs only where a surrogate meets a
+    /// character in U+E000..U+FFFF: the surrogate sorts lower in UTF-16 and higher in UTF-8.
     /// </summary>
     internal static int CompareUtf8Order(string a, string b)
     {

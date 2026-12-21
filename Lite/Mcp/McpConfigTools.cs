@@ -197,9 +197,8 @@ public sealed class McpConfigTools
     }
 
     /// <summary>
-    /// #11243: the way to the databases a budget cut left off the end of <c>get_database_scoped_config</c>, a whole sentence for
-    /// <see cref="McpResponseBudget.CapArrayInReply"/>: the first database left off, and <c>database_name</c> to read one database's settings.
-    /// Whole databases are kept in name order, so the databases after the last one returned are the ones left off.
+    /// #11243: the sentence for <see cref="McpResponseBudget.CapArrayInReply"/> naming the first database a budget cut left off the end
+    /// of <c>get_database_scoped_config</c>. Whole databases are kept in name order.
     /// </summary>
     internal static string ScopedConfigBudgetCutRemedy(string firstLeftOff) =>
         $"The last databases were left off and the first one left off is {firstLeftOff}. Pass database_name to read one database's settings.";

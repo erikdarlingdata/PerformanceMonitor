@@ -252,6 +252,26 @@ internal static class McpHelpers
     }
 
     /// <summary>
+    /// <see cref="Truncate"/> for prose (#12396): the cut lands at the last word boundary within <paramref name="maxLength"/>,
+    /// so the kept text never ends mid-word. Text with no word end inside the limit (no whitespace, or only leading whitespace)
+    /// is cut as <see cref="Truncate"/> cuts it. The kept text is trimmed at the end, so a text whose first
+    /// <paramref name="maxLength"/> characters are all whitespace yields only the truncation suffix.
+    /// </summary>
+    public static string? TruncateAtWord(string? value, int maxLength)
+    {
+        if (value == null || value.Length <= maxLength) return value;
+        var cut = TextElementCutLength(value, maxLength);
+        if (cut < value.Length && !char.IsWhiteSpace(value[cut]))
+        {
+            var boundary = cut;
+            while (boundary > 0 && !char.IsWhiteSpace(value[boundary - 1])) boundary--;
+            if (boundary > 0 && !string.IsNullOrWhiteSpace(value[..boundary])) cut = boundary;
+        }
+
+        return value[..cut].TrimEnd() + "... (truncated)";
+    }
+
+    /// <summary>
     /// <see cref="Truncate"/> for statement text (#5320): the WHOLE text is judged first
     /// (<see cref="SensitiveStatements.Text"/>), then cut. A value can sit early in a batch with the text that
     /// names it past the cut (a URI's <c>user:secret@</c> trigger is its closing at-sign), so a prefix can be
@@ -370,10 +390,36 @@ internal static class McpHelpers
 
         if (resolved < 2 * hoursBack)
         {
-            return Refusal("baseline_hours_back", $"The comparison window (the last {CountText.Plural(hoursBack, "hour")}) and the baseline window (hours {resolved} to {resolved - hoursBack} back) would overlap: baseline_hours_back {resolved} is below 2 x hours_back ({2 * hoursBack}). Pass a baseline_hours_back of at least {2 * hoursBack}, or a smaller hours_back.");
+            /* #12397: past MaxHoursBack / 2 no baseline_hours_back within the limit reaches 2 x hours_back, so the advice is an hours_back that fits the baseline sent or the cap. Otherwise it is a baseline_hours_back of 2 x hours_back, or hours_back as half the baseline. A baseline of 1 admits no hours_back, so that clause is left out (#12425). */
+            var advice = 2 * hoursBack > MaxHoursBack
+                ? SmallerHoursBackAdvice(resolved)
+                : resolved / 2 >= 1
+                    ? $"Pass a baseline_hours_back of at least {2 * hoursBack}, or hours_back as {resolved / 2} or less with this baseline_hours_back."
+                    : $"Pass a baseline_hours_back of at least {2 * hoursBack}.";
+            /* #12425: the baseline window is named by its length and its start, so no figure is below zero when baseline_hours_back is under hours_back. */
+            return Refusal("baseline_hours_back", $"The comparison window (the last {CountText.Plural(hoursBack, "hour")}) and the baseline window ({CountText.Plural(hoursBack, "hour")} long, starting {CountText.Plural(resolved, "hour")} back) would overlap: baseline_hours_back {resolved} is below 2 x hours_back ({2 * hoursBack}). {advice}");
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The advice of an overlap refusal whose hours_back is past half the limit: each route is an hours_back with the baseline it goes with,
+    /// so the next call is accepted as sent. The caller's own baseline gives <c>baseline / 2</c> (when that is at least 1), the limit gives half of it.
+    /// </summary>
+    private static string SmallerHoursBackAdvice(int baselineHoursBack)
+    {
+        var atMost = MaxHoursBack / 2;
+        var limit = $"baseline_hours_back is limited to {MaxHoursBack}, so hours_back can be at most {atMost}.";
+        if (baselineHoursBack >= MaxHoursBack)
+        {
+            return $"{limit} Pass hours_back as {atMost} or less.";
+        }
+
+        var withThisBaseline = baselineHoursBack / 2;
+        return withThisBaseline >= 1
+            ? $"{limit} Pass hours_back as {withThisBaseline} or less with this baseline_hours_back, or hours_back as {atMost} or less with baseline_hours_back {MaxHoursBack}."
+            : $"{limit} Pass hours_back as {atMost} or less with baseline_hours_back {MaxHoursBack}.";
     }
 
     /// <summary>

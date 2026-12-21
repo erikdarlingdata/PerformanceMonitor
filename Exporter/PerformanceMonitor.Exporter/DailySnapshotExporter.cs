@@ -6,24 +6,20 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Exports a Daily-grain, Window-kind optional table: the last complete collection cycle per server before 00:00Z on
-/// the run's own window ("the daily snapshot"). This is a sibling of <see cref="OptionalTableExporter"/> (the
-/// Event-grain / Snapshot-kind path used by `servers`), not a replacement for it: <see cref="OptionalTableRunner"/>
-/// dispatches Daily+Window tables here. The read range is NOT the caller's window: it is <c>[from - DailyLookbackHours
-/// h, from)</c>, where <c>from</c> is the window start (00:00Z). <paramref name="readerFactory"/> is called with that
-/// range already applied to the SQL by the caller (<c>SqlBuilder.BuildOptionalSelect</c>'s existing
-/// <c>@from</c>/<c>@to</c> placeholders), so this type never builds SQL itself -- it only shapes the appended rows in
-/// DuckDB and decides whether to run at all.
+/// Exports a Daily-grain, Window-kind optional table: the last complete collection cycle per server before 00:00Z on the run's window
+/// ("the daily snapshot"). Sibling of <see cref="OptionalTableExporter"/> (the Event-grain / Snapshot-kind path used by `servers`):
+/// <see cref="OptionalTableRunner"/> dispatches Daily+Window tables here. The read range is <c>[from - DailyLookbackHours h, from)</c>,
+/// not the caller's window, and the caller applies it to the SQL through <c>SqlBuilder.BuildOptionalSelect</c>'s <c>@from</c>/<c>@to</c>
+/// placeholders. This type builds no SQL: it shapes the appended rows in DuckDB and decides whether to run.
 /// </summary>
 public static class DailySnapshotExporter
 {
     private const string PartParquetOptions = "FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 1000, ROW_GROUP_SIZE_BYTES '64MB'";
 
     /// <summary>
-    /// Exports <paramref name="table"/>'s daily snapshot for the UTC day of <paramref name="options"/>.FromUtc: the
-    /// read range ends at that day's 00:00 and the rows are stamped with it, whichever window of the day runs it. The
-    /// 00:00 window always runs it. A later window of the day runs it only when <paramref name="dayAlreadyExported"/>
-    /// is false (no run has produced the day's part yet); otherwise it returns a skip without ever calling
+    /// Exports <paramref name="table"/>'s daily snapshot for the UTC day of <paramref name="options"/>.FromUtc: the read range ends at
+    /// that day's 00:00 and rows are stamped with it, whichever window of the day runs it. The 00:00 window always runs it. A later
+    /// window runs it only when <paramref name="dayAlreadyExported"/> is false, else it returns a skip without calling
     /// <paramref name="readerFactory"/>.
     /// </summary>
     public static async Task<OptionalTableExportResult> ExportAsync(

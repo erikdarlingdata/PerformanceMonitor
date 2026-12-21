@@ -33,10 +33,9 @@ public sealed record QueryTagMapRow(
 public sealed record QueryTagChangedKey(string KeyKind, string Key, DateTime LastSeen);
 
 /// <summary>
-/// #9308: one server's extend cursor as stored, with the <c>rules_version</c> the map was built at. <see cref="Since"/> is
-/// a UTC time that came from the store's own clock or a sighting's <c>last_seen</c>, so it round-trips exactly.
-/// <see cref="RebuiltAt"/> is the store clock at this server's last rebuild (the weekly staggered rebuild reads it). A cursor
-/// stored before that field existed has none and decodes as <see cref="DateTime.MinValue"/>, "rebuilt long ago", so it is due.
+/// #9308: one server's extend cursor as stored, with the <c>rules_version</c> the map was built at. <see cref="Since"/> is a
+/// UTC time from the store clock or a sighting's <c>last_seen</c>, so it round-trips exactly. <see cref="RebuiltAt"/> is the
+/// store clock at the last rebuild. A cursor with none decodes as <see cref="DateTime.MinValue"/>, so it is due.
 /// </summary>
 public sealed record QueryTagMapStoredCursor(long RulesVersion, DateTime Since, string AfterKind, string AfterKey, DateTime RebuiltAt = default)
 {
@@ -93,17 +92,14 @@ public static class QueryTagMapStore
         "SELECT tag_id, kind, server_id, query_hash, database_name, schema_name, object_name FROM config.query_tag_assignments";
 
     /// <summary>
-    /// The keys of one server whose sightings changed after the cursor, oldest first, at most $5. $1 server_id,
-    /// $2 the cursor's time, $3 and $4 the cursor's kind and key (the tie-break among keys with the same time: one
-    /// batch stamps every key it touches with one <c>now()</c>, so a time alone could not step past a full page).
-    /// <para>A plain re-sighting of a stored row never writes the row: its last-seen moves in
-    /// <c>collect.query_tag_sighting_stamps</c> (<see cref="QueryTagSightingStamps"/>, #10099), at most once every six hours
-    /// (#8716, #9456) and to a stamp behind the extend window (<see cref="QueryTagSightingWriter.ReSightingBackdate"/>),
-    /// while an insert always takes <c>now()</c>. This read leaves the stamps out, and that is
-    /// enough: a key's resolution reads only the key, the caller fields, the database and the first text sample, and the
-    /// only way those change between rule versions is a NEW sighting row (a new database, application, login or host),
-    /// which is an insert, or a conflict that fills an object name or sample the row lacked, which the writer stamps with
-    /// <c>now()</c> too. A plain re-sighting changes nothing the resolver reads, so this read leaves it out.</para>
+    /// The keys of one server whose sightings changed after the cursor, oldest first, at most $5. $1 server_id, $2 the
+    /// cursor's time, $3 and $4 its kind and key (the tie-break: one batch stamps every key with one <c>now()</c>, so a time
+    /// alone could not step past a full page).
+    /// <para>A plain re-sighting never writes the row: its last-seen moves in <c>collect.query_tag_sighting_stamps</c>
+    /// (<see cref="QueryTagSightingStamps"/>, #10099, #8716, #9456), backdated behind the extend window
+    /// (<see cref="QueryTagSightingWriter.ReSightingBackdate"/>). This read leaves the stamps out because resolution reads only
+    /// the key, caller fields, database and first text sample, and those change only on an insert or a conflict that fills an
+    /// object name or sample, both stamped <c>now()</c>.</para>
     /// </summary>
     internal const string ChangedKeysSql = """
 SELECT key_kind, key, last_seen
@@ -119,11 +115,10 @@ LIMIT $5
 """;
 
     /// <summary>
-    /// The sighting rows of the listed keys. $1 server_id, $2 kinds, $3 keys (parallel arrays), in the order the unique index
-    /// reads them. The resolver takes the first matching sighting, and which of a key's sightings is first is decided in
-    /// code, not here (#9705): <see cref="ReadSightingsOfKeysAsync"/> sorts each key's rows by
-    /// <see cref="QueryTagRebuildMerge.SlimRowOrder"/>, so a key gets one tag whatever collation the store sorts text by
-    /// (#5985), and this ORDER BY has to agree with nothing. On a store whose text sorts by byte it is already that order.
+    /// The sighting rows of the listed keys. $1 server_id, $2 kinds, $3 keys (parallel arrays). Which of a key's sightings is
+    /// first is decided in code (#9705, #5985): <see cref="ReadSightingsOfKeysAsync"/> sorts by
+    /// <see cref="QueryTagRebuildMerge.SlimRowOrder"/>, so a key gets one tag whatever collation the store sorts text by and
+    /// this ORDER BY has to agree with nothing.
     /// </summary>
     internal const string SightingsOfKeysSql = """
 SELECT s.key_kind, s.key, s.database_name, s.object_name, s.application_name, s.login_name, s.host_name, s.text_sample
@@ -134,40 +129,33 @@ ORDER BY s.key_kind, s.key, COALESCE(s.database_name, ''), COALESCE(s.applicatio
 """;
 
     /// <summary>
-    /// The heap blocks one page of a rebuild's read covers (#9705): 65536 blocks of 8 kB is 512 MB of one table. A rebuild reads
-    /// each sightings table in block-range pages, front to back with no index, so no statement of it grows with the server. A
-    /// sighting row carries its text sample, so no index can cover it, and a read through an index costs one random heap read
-    /// per row (about 80 minutes for a server of 16 million rows on a lab store). A server with a large share of the rows has a
-    /// row on nearly every heap block, so the sequential read is the cheap one. The value is threaded into the read as a
-    /// parameter (#3684).
+    /// The heap blocks one page of a rebuild's read covers (#9705): 65536 blocks of 8 kB is 512 MB. A sighting row carries its
+    /// text sample, so no index covers it and a read through an index costs one random heap read per row (about 80 minutes for
+    /// 16 million rows on a lab store). Threaded into the read as a parameter (#3684).
     /// </summary>
     public const int RebuildPageBlocks = 65536;
 
     /// <summary>
-    /// The settings of a rebuild's read transaction (#9705): read only, and no index, bitmap or parallel plan for the block-range
-    /// pages. A page must stay a Tid Range Scan: with a low row estimate for the server the planner would otherwise pick an
-    /// index scan filtered on ctid, which fetches every row of the server once per page, or a parallel sequential scan of the
-    /// whole table per page.
+    /// The settings of a rebuild's read transaction (#9705). A page must stay a Tid Range Scan: with a low row estimate for the
+    /// server the planner would pick an index scan filtered on ctid, which fetches every row of the server once per page, or a
+    /// parallel sequential scan of the whole table per page.
     /// </summary>
     internal const string RebuildReadSettingsSql =
         "SET TRANSACTION READ ONLY; SET LOCAL enable_indexscan = off; SET LOCAL enable_bitmapscan = off; SET LOCAL enable_indexonlyscan = off; SET LOCAL max_parallel_workers_per_gather = 0";
 
     /// <summary>
-    /// Puts the plan settings of <see cref="RebuildReadSettingsSql"/> back for the rest of the read transaction (#9705): the
-    /// ordered read of the keys that need order (<see cref="SightingsOfKeysSql"/>) finds each key through the unique index, as
-    /// the extend's does, and with index scans off it would scan the sightings table.
+    /// Puts the plan settings of <see cref="RebuildReadSettingsSql"/> back (#9705): the ordered read
+    /// (<see cref="SightingsOfKeysSql"/>) finds each key through the unique index and would scan the table with index scans off.
     /// </summary>
     internal const string RebuildOrderedReadSettingsSql =
         "SET LOCAL enable_indexscan TO DEFAULT; SET LOCAL enable_bitmapscan TO DEFAULT; SET LOCAL enable_indexonlyscan TO DEFAULT; SET LOCAL max_parallel_workers_per_gather TO DEFAULT";
 
     /// <summary>
-    /// One of the two tables a rebuild reads (#9705), with its name and its three statements. <see cref="BlocksSql"/> is the
-    /// table's heap block count. <see cref="PageSql"/> is one block-range page: the rows of the servers in $1 whose ctid is at
-    /// or after $2 and before $3, both the first row slot of a block, so a page is whole blocks and every block is in exactly
-    /// one page. <see cref="LastPageSql"/> has no upper bound, so a block added after the count was read is still read. Both
-    /// tables are plain tables (never a hypertable), so a ctid names one row of the one heap. The columns come back in the
-    /// order of <see cref="SightingsOfKeysSql"/>, a slim row with no text sample, and then the row's server, so one read of
-    /// the table serves every server of a group.
+    /// One of the two tables a rebuild reads (#9705). <see cref="BlocksSql"/> is the heap block count. <see cref="PageSql"/> is
+    /// one page: the rows of the servers in $1 whose ctid is at or after $2 and before $3, both the first row slot of a block,
+    /// so every block is in exactly one page. <see cref="LastPageSql"/> has no upper bound, so a block added after the count
+    /// is still read. Both tables are plain tables (never a hypertable), so a ctid names one row of one heap. Columns follow
+    /// <see cref="SightingsOfKeysSql"/> (a slim row has no text sample), then the server.
     /// </summary>
     internal sealed record RebuildTable(string Table, string BlocksSql, string PageSql, string LastPageSql);
 
@@ -190,38 +178,22 @@ ORDER BY s.key_kind, s.key, COALESCE(s.database_name, ''), COALESCE(s.applicatio
     }
 
     /// <summary>
-    /// The most estimated rows, of both sightings tables together, that the servers of one rebuild group may have (#9705). A
-    /// pass that rebuilds several servers reads each table once per group and holds one merge state per tagged key of every
-    /// server of the group until that server's map is written, so the group is what bounds the builder's memory. The bound
-    /// is an estimate, worked out for the worst case of a group whose every estimated row is a tagged key of its own, 18
-    /// characters long (<see cref="QueryTagRebuildMerge"/>). A tagged key is its text, 64 bytes, and one slot of its
-    /// server's dictionary, 52 bytes (an entry of 48 and a bucket of 4). Each server of the group has its own dictionary,
-    /// and a dictionary that fills grows to the next prime at least twice its size, 2.074 times it at most over .NET's
-    /// table of primes, so right after a growth a key holds up to 2.074 slots, 108 bytes. While one grows, its old arrays
-    /// and its new ones are both held, one more slot a key: 3.074 slots, 160 bytes. So a key holds at worst 64 + 108 = 172
-    /// bytes between growths and 64 + 160 = 224 bytes in the one dictionary that is growing, and 5 million keys hold at
-    /// worst 820 MiB between growths and 1,068 MiB if one server had nearly all of them and grew. Both are under what the
-    /// rebuild of one server holds on a lab store whose one server tags 8.36 million keys from 16.2 million rows, measured
-    /// at 138.6 bytes a key with that one dictionary at 1.44 slots a key: 1,105 MiB of merge state in a process that peaks
-    /// at 1,267 MiB of managed heap and 1,415 MiB resident. Measured on a lab store of 42 servers of 0.92 to 1.86 million
-    /// rows each, 41.3 million in all, a budget of 8 million rows makes 6 groups, and the builder peaks at 1,333 MiB of
-    /// managed heap and 1,386 MiB resident: 66 MiB more heap than that rebuild and 29 MiB less resident. Its largest group
-    /// is between 6.9 and 8 million estimated rows, so the peak is 175 to 203 bytes of heap an estimated row, the rows
-    /// being read included, and at that rate a group of 5 million rows peaks at 830 to 970 MiB of heap, under that
-    /// rebuild's 1,267 MiB. Rows the estimate missed, and keys longer than 18 characters, are over these figures.
-    /// A server whose own estimate is over the budget is read alone, as is every server when the store gives no estimate
-    /// (<see cref="QueryTagRebuildGroups.EstimateRows"/>). The value is threaded into the builder as a parameter (#3684).
+    /// The most estimated rows of both sightings tables the servers of one rebuild group may have (#9705). A group holds one
+    /// merge state per tagged key of every server until that server's map is written, so it bounds the builder's memory.
+    /// Worst case a key holds 172 bytes between dictionary growths and 224 in the one that is growing, so 5 million keys
+    /// hold 820 MiB and 1,068 MiB. A lab store of 42 servers and 41.3 million rows peaked at 175 to 203 bytes of heap an
+    /// estimated row at an 8 million budget, so 5 million peaks at 830 to 970 MiB. Rows the estimate missed and keys longer
+    /// than 18 characters are over these figures. A server over budget is read alone, as is every server when the store gives
+    /// no estimate (<see cref="QueryTagRebuildGroups.EstimateRows"/>). Threaded in as a parameter (#3684).
     /// </summary>
     public const int RebuildGroupRows = 5_000_000;
 
     /// <summary>
-    /// What the store says of one table and its <c>server_id</c> column (#9705): the rows and the heap blocks counted at the
-    /// last vacuum or analyze, the heap blocks the table has now, the column's distinct count, most common values and
-    /// their shares when the table has been analyzed, and the store's block size. The blocks it has now are read in the same
-    /// statement as the count, so the rows a block held can be scaled to the table as it is
-    /// (<see cref="QueryTagRebuildGroups.EstimateTableRows"/>). Only a plain table has a row: a partitioned table or a
-    /// hypertable keeps its rows in other relations and has no blocks of its own, which would read as an empty table, so it
-    /// gives no estimate and its servers are read alone. $1 the table's name.
+    /// What the store says of one table and its <c>server_id</c> column (#9705): rows and heap blocks at the last vacuum or
+    /// analyze, the blocks now, the column's distinct count, most common values and shares, and the block size. Blocks now
+    /// come in the same statement so rows a block held scale to the table
+    /// (<see cref="QueryTagRebuildGroups.EstimateTableRows"/>). Only a plain table has a row: a partitioned table or
+    /// hypertable has no blocks of its own, would read as empty, so it gives no estimate. $1 the table's name.
     /// </summary>
     internal const string RebuildRowStatisticsSql = """
 SELECT c.reltuples::float8, c.relpages::float8, (pg_relation_size(c.oid) / current_setting('block_size')::int)::float8,
@@ -235,17 +207,11 @@ WHERE c.oid = $1::regclass AND c.relkind = 'r'
     internal const string DeleteServerMapSql = "DELETE FROM config.query_tag_map WHERE server_id = $1";
 
     /// <summary>
-    /// The most map rows one statement of a rebuild's write carries (#9705). A rebuild writes a server's whole map in one
-    /// transaction, as batches of this many rows, so no statement and no parameter array grows with the server. Measured
-    /// cold on a lab store with a 4 GB memory limit, writing a map of 8.36 million rows, one run a size: the inserts take
-    /// 160 s at 1,000 rows a statement and 153 to 154 s at 10,000, 50,000, 200,000 and 1,000,000, and write 3,790 MiB of
-    /// WAL at every size (475 bytes a row, the table and its three indexes), so neither gains past 10,000. What grows with
-    /// the batch is memory and the time of one statement. The store's backend holds 5 MiB at 1,000 rows, 10 MiB at 10,000,
-    /// 35 MiB at 50,000, 127 MiB at 200,000 and 581 MiB at 1,000,000, the slowest statement takes 0.3 s at 10,000 and 19 s
-    /// at 1,000,000 against a command timeout of 60 s, and the writing process peaks 380 MB lower at 10,000 than at 50,000.
-    /// All 8.36 million rows in one statement take 167 s, 2.8 times that timeout, with 3.07 GiB in the backend, and sent
-    /// inside a rebuild, after its read, that statement ended the backend at the store's memory limit. The value is threaded
-    /// into the write as a parameter (#3684).
+    /// The most map rows one statement of a rebuild's write carries (#9705), so no statement or parameter array grows with
+    /// the server. Writing 8.36 million rows cold on a lab store took 153 to 154 s at 10,000 rows a statement and up, 160 s
+    /// at 1,000, so nothing gains past 10,000. Memory and statement time grow with the batch: 10 MiB and 0.3 s at 10,000, 581
+    /// MiB and 19 s at 1,000,000 against a 60 s command timeout. One statement of all rows took 167 s with 3.07 GiB in the
+    /// backend and ended it at the store's memory limit. Threaded in as a parameter (#3684).
     /// </summary>
     public const int MapWriteBatchRows = 10000;
 
@@ -280,9 +246,9 @@ WHERE (config.query_tag_map.tag_id, config.query_tag_map.source, config.query_ta
         "UPDATE config.query_tag_state SET built_version = $1, updated_at = now() WHERE id = 1 AND built_version < $1";
 
     /// <summary>
-    /// #9308: where a server's extend cursor lives across a service start, in <c>collect.collector_state</c> (no migration: the
-    /// table is the store's small per-server state). One row per server, <c>(server_id, 'query_tag_map', 'cursor')</c>, whose value
-    /// is the JSON of <see cref="QueryTagMapStoredCursor"/>.
+    /// #9308: where a server's extend cursor lives across a service start. One row per server in
+    /// <c>collect.collector_state</c> (no migration), <c>(server_id, 'query_tag_map', 'cursor')</c>, holding the JSON of
+    /// <see cref="QueryTagMapStoredCursor"/>.
     /// </summary>
     public const string CursorStateOwner = "query_tag_map";
 
@@ -474,8 +440,8 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET
 
     /// <summary>
     /// Opens the one transaction a rebuild reads in (#9705): REPEATABLE READ, so every page and the ordered re-read see one
-    /// snapshot, as one statement would, and a purge that moves a sighting to the slim table between two pages cannot hide the
-    /// row from both. The caller commits it when the read is done, before the map write.
+    /// snapshot and a purge moving a sighting to the slim table between pages cannot hide it from both. The caller commits
+    /// it when the read is done, before the map write.
     /// </summary>
     internal static async Task<NpgsqlTransaction> BeginRebuildReadAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
@@ -503,9 +469,8 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET
 
     /// <summary>
     /// The estimated rows of both sightings tables together for each of <paramref name="serverIds"/>, from the store's
-    /// statistics (#9705), which is what <see cref="QueryTagRebuildGroups.Form"/> bounds a rebuild group by. A server is left
-    /// out when either table gives it no estimate (<see cref="QueryTagRebuildGroups.EstimateRows"/>: a table that is not a
-    /// plain table), so it is read alone.
+    /// statistics (#9705), which bound a rebuild group (<see cref="QueryTagRebuildGroups.Form"/>). A server with no estimate
+    /// from either table is left out and read alone.
     /// </summary>
     internal static async Task<Dictionary<int, double>> ReadRebuildRowEstimatesAsync(
         NpgsqlConnection connection, IReadOnlyCollection<int> serverIds, CancellationToken cancellationToken)
@@ -555,11 +520,10 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET
     }
 
     /// <summary>
-    /// Streams every row of the servers in <paramref name="serverIds"/> from one of the rebuild's tables (#9705), each row
-    /// once with its server, in heap order, in pages of <paramref name="pageBlocks"/> heap blocks: one front-to-back read of
-    /// the table for the whole group, however many servers it has. Each statement is bounded by the page and not by the
-    /// servers, and no list of their rows is held. The block count is read first, inside the caller's snapshot when it has
-    /// one (<see cref="BeginRebuildReadAsync"/>). The rows come in no key order: each server's
+    /// Streams every row of the servers in <paramref name="serverIds"/> from one of the rebuild's tables (#9705), in heap
+    /// order and in pages of <paramref name="pageBlocks"/> blocks: one front-to-back read for the whole group. Each statement
+    /// is bounded by the page, not the servers. The block count is read first, inside the caller's snapshot when it has one
+    /// (<see cref="BeginRebuildReadAsync"/>). Rows come in no key order, so each server's
     /// <see cref="QueryTagRebuildMerge"/> resolves its own.
     /// </summary>
     internal static async IAsyncEnumerable<(int ServerId, QueryTagSighting Row)> ReadRebuildRowsAsync(
@@ -629,12 +593,10 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET
             resolution.MatchedValue);
 
     /// <summary>
-    /// Replaces one server's map rows with <paramref name="rows"/> in one transaction: a reader sees the old map or
-    /// the new one, and a failure part way, in any batch, rolls back to the old one. The rows are taken from
-    /// <paramref name="rows"/> as they are written and inserted <paramref name="batchRows"/> to a statement (#9705), so the
-    /// write holds one batch and a caller that makes its rows on demand never holds the server's map. A
-    /// <paramref name="cursor"/> is stored in the same transaction (#9308), so a stored cursor is never ahead of the map it
-    /// describes.
+    /// Replaces one server's map rows with <paramref name="rows"/> in one transaction: a reader sees the old map or the new
+    /// one, and a failure in any batch rolls back to the old. Rows are taken as they are written and inserted
+    /// <paramref name="batchRows"/> to a statement (#9705), so a caller that makes rows on demand never holds the whole map.
+    /// A <paramref name="cursor"/> is stored in the same transaction (#9308), so it is never ahead of the map.
     /// </summary>
     public static async Task ReplaceMapAsync(
         NpgsqlConnection connection,
@@ -767,6 +729,7 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET
         QueryTagRuleField.Database => "database",
         QueryTagRuleField.Object => "object",
         QueryTagRuleField.Text => "text",
+        QueryTagRuleField.Comment => "comment",
         _ => "text_tag",
     };
 
@@ -781,6 +744,7 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET
             case "object": field = QueryTagRuleField.Object; return true;
             case "text": field = QueryTagRuleField.Text; return true;
             case "text_tag": field = QueryTagRuleField.TextTag; return true;
+            case "comment": field = QueryTagRuleField.Comment; return true;
             default: field = default; return false;
         }
     }
@@ -844,10 +808,9 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET
     }
 
     /// <summary>
-    /// Reads a <c>database.schema.name</c> text (<see cref="QueryTagObject.Qualified"/>, the only form the sightings
-    /// table keeps) back into its parts. The database is the text before the first dot, or the sighting's own database
-    /// when the text starts with it (a database name may carry dots); a schema is the text up to the next dot. A name
-    /// with dots in its schema is read at the first dot, which is the only ambiguity the one column leaves.
+    /// Reads a <c>database.schema.name</c> text (<see cref="QueryTagObject.Qualified"/>) back into its parts. The database is
+    /// the text before the first dot, or the sighting's own database when the text starts with it (a database name may carry
+    /// dots). A schema name with dots is read at the first dot, the one ambiguity the single column leaves.
     /// </summary>
     internal static QueryTagObject? ParseQualified(string? qualified, string? database)
     {

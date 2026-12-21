@@ -15,21 +15,17 @@ using static PerformanceMonitor.Ui.DataGridHelpers;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Top Queries "Get Actual Plan" entry point — the side-effecting sibling of "Fetch Live Plan" (see
-/// <see cref="ViewerServerTab.LivePlan.cs"/>). Where Fetch Live Plan READS a cached plan, this RE-EXECUTES the
-/// stored query on the target so the plan comes back with runtime statistics. The viewer never touches SQL
-/// Server: it enqueues an <c>execute_actual_plan</c> command (identifier only —
-/// <see cref="ViewerDataService.BuildActualPlanArgs"/>) and the SERVICE resolves the text from its store and
-/// re-executes. All the shared behavior — the read-only guard, the data-modification consent flag, and the
-/// permission/timeout/no-plan messaging — lives in <see cref="ViewerActualPlanFlow"/>, reused by every surface
-/// that hosts "Get Actual Plan"; this method only supplies the Top-Queries identifier + the tab's loading/host.
+/// The Top Queries "Get Actual Plan" entry point. Where Fetch Live Plan (<see cref="ViewerServerTab.LivePlan.cs"/>) reads a
+/// cached plan, this re-executes the stored query on the target for runtime statistics. The viewer never touches SQL Server:
+/// it enqueues an <c>execute_actual_plan</c> command (identifier only, <see cref="ViewerDataService.BuildActualPlanArgs"/>)
+/// and the service resolves the text and re-executes. The shared guard, consent flag and messaging live in
+/// <see cref="ViewerActualPlanFlow"/>, used by every surface that hosts "Get Actual Plan".
 /// </summary>
 public partial class ViewerServerTab
 {
     /// <summary>
-    /// "Get Actual Plan" on a Top Queries row — re-executes the stored query on the target (via the service) to
-    /// capture its ACTUAL plan, opening it in the Plan Viewer tab. Gated in XAML on the row's
-    /// <c>CanGetActualPlan</c>, so it only fires for a Top Queries (<see cref="ViewerQueryStatsRow"/>) row.
+    /// "Get Actual Plan" on a Top Queries row: re-executes the stored query via the service and opens the actual plan in the
+    /// Plan Viewer tab. Gated in XAML on <c>CanGetActualPlan</c>, so it fires only for a <see cref="ViewerQueryStatsRow"/>.
     /// </summary>
     private async void GetActualQueryPlan_Click(object sender, RoutedEventArgs e)
     {
@@ -75,10 +71,9 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// "Get Actual Plan (re-run)" for the Query Store + Query Store Regressions grids. Both rows carry a
-    /// QueryId; Regression rows aggregate across plans so they have no single PlanId or stored plan to view,
-    /// so this RE-EXECUTES by QueryId via the same service path the Query Store history window uses
-    /// (<see cref="ViewerDataService.BuildActualPlanArgsForQueryStore"/>). Gated per-row on CanGetActualPlan.
+    /// "Get Actual Plan (re-run)" for the Query Store and Query Store Regressions grids. Regression rows aggregate across plans,
+    /// with no single PlanId or stored plan, so this re-executes by QueryId through the service path the Query Store history
+    /// window uses (<see cref="ViewerDataService.BuildActualPlanArgsForQueryStore"/>). Gated per row on CanGetActualPlan.
     /// </summary>
     private async void GetActualQueryStorePlan_Click(object sender, RoutedEventArgs e)
     {

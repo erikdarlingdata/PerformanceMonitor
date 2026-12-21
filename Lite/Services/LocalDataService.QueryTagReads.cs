@@ -18,9 +18,9 @@ using PerformanceMonitor.Common.Tags;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// What a query read's <c>tag</c> parameter resolved to, plus the server's tag map (#5992 item 3, the twin of Darling's
-/// <c>QueryTagReadJoin</c>, #5984). The map is the materialised <c>query_tag_map</c>: nothing here evaluates a rule. A row's tag is its
-/// path name (<c>Parent / Child</c>) or null. A filter is a semi-join on the map inside the read's own statement, so it applies before the top-N cut.
+/// What a query read's <c>tag</c> parameter resolved to, plus the server's tag map (#5992 item 3, the twin of Darling's <c>QueryTagReadJoin</c>, #5984).
+/// The map is the materialised <c>query_tag_map</c> and nothing here evaluates a rule. A row's tag is its path name (<c>Parent / Child</c>) or null.
+/// A filter is a semi-join on the map inside the read's own statement, so it applies before the top-N cut.
 /// </summary>
 public sealed class QueryTagReadScope
 {
@@ -100,10 +100,9 @@ public sealed class QueryTagReadScope
     /// <summary>
     /// Replaces each token of <paramref name="sql"/> (<see cref="HashToken"/>, <see cref="ObjectToken"/>) with an <c>AND EXISTS</c> (or
     /// <c>AND NOT EXISTS</c> for <c>untagged</c>) semi-join on the server's <c>query_tag_map</c> rows, which is <c>$1</c>. The tag ids are the
-    /// <see cref="ParameterValues"/> the caller adds after its own parameters, from <paramref name="firstParameter"/>. A hash is put in
-    /// the map's canonical form in SQL and compared by exact text: nothing folds case, and both sides carry the collected text. With no filter the
-    /// text is returned as it came. A requested tag on a statement with no token would serve unfiltered rows under the tag the caller
-    /// asked for, so it throws <see cref="InvalidOperationException"/> naming the statement (the twin of Darling's <c>QueryTagReadJoin.Apply</c>).
+    /// <see cref="ParameterValues"/> the caller adds after its own parameters, from <paramref name="firstParameter"/>. A hash is put in the map's
+    /// canonical form in SQL and compared by exact text. A requested tag on a statement with no token would serve unfiltered rows, so it throws
+    /// <see cref="InvalidOperationException"/> naming the statement (the twin of Darling's <c>QueryTagReadJoin.Apply</c>).
     /// </summary>
     public string Apply(string sql, int firstParameter)
     {

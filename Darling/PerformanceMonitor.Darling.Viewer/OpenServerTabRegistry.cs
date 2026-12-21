@@ -12,11 +12,9 @@ using System.Diagnostics.CodeAnalysis;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Tracks the open per-server tabs, keyed by server id, so re-opening a server focuses its existing
-/// tab instead of duplicating it (Lite's dedupe-by-id rule). Generic over the tab payload and free of
-/// any WPF dependency, so the dedupe/close bookkeeping is unit-testable; MainWindow parameterizes it
-/// with <see cref="System.Windows.Controls.TabItem"/>. Keying by server id (not display name) means a
-/// server whose display name later changes still resolves to its one open tab.
+/// Tracks open per-server tabs by server id, so re-opening a server focuses its existing tab. Keyed by id so a renamed
+/// server still resolves to its one tab. Free of WPF so it is unit-testable: MainWindow uses
+/// <see cref="System.Windows.Controls.TabItem"/> as the payload.
 /// </summary>
 internal sealed class OpenServerTabRegistry<TTab>
 {

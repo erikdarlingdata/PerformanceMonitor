@@ -61,12 +61,10 @@ public sealed record PerfCastPlanForceSuggestions(IReadOnlyList<PerfCastPlanForc
 public sealed record PerfCastNamedChangeWindow(IReadOnlyList<int> ServerIds, DateTime StartsAt, DateTime EndsAt);
 
 /// <summary>
-/// V346 (#10536): <c>config.perfcast_applied_changes</c>, one row per change a user says was applied ("I applied this at T"), written by the
-/// MCP tool <c>record_perfcast_applied_change</c> and measured by the service's hourly applied-change pass against a control set it chooses
-/// once. The one copy of the SQL over the table.
-///
-/// <para><b>Rolling back.</b> A new table an older build never reads, so rolling back past this rung loses only the records, and nothing an
-/// older build reads changes. A row goes with its server (<c>ON DELETE CASCADE</c>).</para>
+/// V346 (#10536): <c>config.perfcast_applied_changes</c>, one row per change a user says was applied, written by the MCP tool
+/// <c>record_perfcast_applied_change</c> and measured by the service's hourly pass against a control set it chooses once. The one copy of
+/// the SQL over the table. An older build never reads the table, so rolling back loses only the records. A row goes with its server
+/// (<c>ON DELETE CASCADE</c>).
 /// </summary>
 public static class PerfCastAppliedChangeStore
 {
@@ -462,8 +460,7 @@ WHERE applied_change_id = $1
 
     /// <summary>
     /// Removes one row of one server (#10536) and, in the same transaction, returns to measuring every other row whose measurement the
-    /// removed record may have changed. An id that is not on <paramref name="serverId"/> removes nothing
-    /// and answers a null row. The reopened ids come back in id order.
+    /// removed record may have changed. An id not on <paramref name="serverId"/> removes nothing and answers a null row.
     /// </summary>
     public static async Task<(PerfCastAppliedChange? Removed, IReadOnlyList<long> Reopened)> RemoveAsync(
         NpgsqlDataSource postgres, int serverId, long id, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -598,11 +595,9 @@ WHERE applied_change_id = $1
     public const int SuggestionReadRows = 50;
 
     /// <summary>
-    /// #10536: the server's offerable plan forces a change watch captured in <c>(now - BackdateDays, now]</c>, the window the record tool
-    /// accepts an applied time in, newest first, at most <paramref name="limit"/>. The AUTO and NONE forces (the forcing type
-    /// <see cref="ChangeWatchPlanForcing.Parse"/> reads, taken in SQL by the same rule, #11188), the recorded forces and the forces without
-    /// a query hash are left out before the limit, and the offerable and no-hash totals are counted over the whole window in the same
-    /// statement (#11185), so the page and the offerable total come from one test. Nothing is written.
+    /// #10536: the server's offerable plan forces a change watch captured in <c>(now - BackdateDays, now]</c>, newest first, at most
+    /// <paramref name="limit"/>. AUTO and NONE forces (#11188), recorded forces and forces without a query hash are left out before the
+    /// limit, and the offerable and no-hash totals are counted over the whole window in the same statement (#11185). Nothing is written.
     /// </summary>
     public static async Task<PerfCastPlanForceSuggestions> ReadPlanForceSuggestionsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime nowUtc, int limit, int commandTimeoutSeconds, CancellationToken cancellationToken)

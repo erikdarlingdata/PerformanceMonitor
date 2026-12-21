@@ -19,23 +19,19 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// Lite's store of Level 1 investigations (#5820): the DuckDB port of Darling's <c>InvestigationRequestStore</c> behind the
-/// shared <see cref="IInvestigationRequestStore"/>. Each statement keeps the name of the Darling statement it ports, so the
-/// two can be read side by side. The semantics are Darling's: open or join within the sliding 30-minute window (up to 4 hours after the first alert), the route limits
-/// with <c>limit_reached</c> journaled once per route-hour, a claim as one conditional UPDATE, a report accepted from the
-/// current claim until a newer claim supersedes it, and a sweep that only expires.
+/// Lite's store of Level 1 investigations (#5820): the DuckDB port of Darling's <c>InvestigationRequestStore</c> behind
+/// <see cref="IInvestigationRequestStore"/>. Each statement keeps the name of the Darling statement it ports. The semantics are
+/// Darling's: the sliding 30-minute grouping window (up to 4 hours after the first alert), route limits with
+/// <c>limit_reached</c> journaled once per route-hour, a claim as one conditional UPDATE, and a sweep that only expires.
 ///
-/// <para><b>Locking.</b> Darling takes advisory locks (the group and the route) and a row lock (the submit); DuckDB has
-/// neither, so every write here holds <see cref="DuckDbInitializer.AcquireWriteLock"/> with the 5-second budget
-/// (<see cref="LocalDataService.DefaultWriteLockBudget"/>) for its whole transaction. That lock is process-wide and
-/// covers what the three PostgreSQL locks covered: no two writers of this store interleave, and every max + 1 id is
-/// assigned under it. The lock is NoRecursion, so no method calls another store method while it holds the lock. A read
-/// takes the read lock before it opens its connection (#7217): it assigns no id and DuckDB gives each connection a
-/// consistent snapshot, but the archive reset takes the write lock to delete and re-create the database, and only a read
-/// that holds the read lock is waited for. An unlocked read would keep its connection open across that reset.</para>
+/// <para><b>Locking.</b> DuckDB has no advisory or row locks, so every write holds <see cref="DuckDbInitializer.AcquireWriteLock"/>
+/// (budget <see cref="LocalDataService.DefaultWriteLockBudget"/>) for its whole transaction. That covers what Darling's three
+/// PostgreSQL locks cover, and every max + 1 id is assigned under it. The lock is NoRecursion, so no store method calls another
+/// while holding it. A read takes the read lock before it opens its connection (#7217), because the archive reset takes the write
+/// lock to re-create the database and only a read holding the read lock is waited for.</para>
 ///
-/// <para><b>Times.</b> Every time is bound from the injected clock, truncated to the microsecond DuckDB keeps, and read
-/// back with <see cref="DateTimeKind.Utc"/>. DuckDB's <c>current_timestamp</c> is never used: it is local-zone.</para>
+/// <para><b>Times.</b> Every time is bound from the injected clock, truncated to the microsecond DuckDB keeps, and read back as
+/// <see cref="DateTimeKind.Utc"/>. DuckDB's <c>current_timestamp</c> is local-zone, so it is never used.</para>
 /// </summary>
 public sealed partial class DuckDbInvestigationStore : IInvestigationRequestStore, IInvestigationNoteStore
 {
@@ -423,11 +419,9 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
     private readonly TimeSpan _lockBudget;
     private readonly InvestigationServerNameLookup.Snapshot? _serverNames;
 
-    /// <summary><paramref name="utcNow"/> is the clock (tests move it); it defaults to the wall clock.
-    /// <paramref name="lockBudget"/> bounds every wait for the write lock; it defaults to
-    /// <see cref="LocalDataService.DefaultWriteLockBudget"/> (5 s), the same budget Darling's store gives its locks.
-    /// <paramref name="serverNames"/> (#6011) is Lite's server list, read at each read so a rename shows on the next one; null
-    /// leaves <c>display_name</c> and <c>instance_name</c> off every row (a store with no list to read).</summary>
+    /// <summary><paramref name="utcNow"/> is the clock (tests move it). <paramref name="lockBudget"/> bounds every wait for the
+    /// write lock. <paramref name="serverNames"/> (#6011) is Lite's server list, read at each read so a rename shows on the next
+    /// one. Null leaves <c>display_name</c> and <c>instance_name</c> off every row.</summary>
     public DuckDbInvestigationStore(DuckDbInitializer db, Func<DateTime>? utcNow = null, TimeSpan? lockBudget = null,
         InvestigationServerNameLookup.Snapshot? serverNames = null)
     {
@@ -630,10 +624,8 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
     }
 
     /// <inheritdoc />
-    /// <remarks>Darling's V184 CHECKs hold the report caps in the database (root cause, evidence size, agent id); DuckDB's
-    /// tables carry no such CHECK, so this store refuses a report over a cap with an <see cref="ArgumentException"/> before
-    /// it writes anything, where PostgreSQL would raise 23514. The tool validates first, so only a caller that skips it
-    /// reaches this.</remarks>
+    /// <remarks>DuckDB's tables carry no CHECK for the report caps that Darling's V184 CHECKs hold, so a report over a cap throws
+    /// <see cref="ArgumentException"/> before anything is written, where PostgreSQL raises 23514.</remarks>
     public async Task<InvestigationSubmitOutcome> SubmitAsync(InvestigationReportSubmission report, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(report);
@@ -804,8 +796,7 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
 
     /// <summary>
     /// #6596: journals an alert on an agent route that opened no request because its story is recurring at this hour
-    /// (<see cref="InvestigationEvents.RecurringSkipped"/>). Darling's <c>InvestigationRequestStore.RecordRecurringSkipAsync</c>:
-    /// no request id, the metric as the reason, once per route, server, metric and alert hour.
+    /// (<see cref="InvestigationEvents.RecurringSkipped"/>), once per route, server, metric and alert hour.
     /// </summary>
     public async Task RecordRecurringSkipAsync(InvestigationAlert alert, CancellationToken cancellationToken = default)
     {
@@ -1051,11 +1042,9 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
     }
 
     /// <summary>
-    /// The follow-up sweep (#6012, Darling's #6008): for each reported request whose <c>follow_up_at</c> has come and that has no
-    /// follow-up yet, opens a new request that names it in <c>follow_up_of</c> and journals one <c>follow_up</c> event (trigger
-    /// <c>time</c>) for the new request, once per earlier request. The new request's brief reads the earlier report as it reads any
-    /// earlier report of the same server and family. Lite has no event delivery, so an agent finds the follow-up in the request list.
-    /// Returns the follow-ups opened.
+    /// The follow-up sweep (#6012): for each reported request whose <c>follow_up_at</c> has come and that has no follow-up, opens
+    /// a request naming it in <c>follow_up_of</c> and journals one <c>follow_up</c> event (trigger <c>time</c>). Lite has no event
+    /// delivery, so an agent finds the follow-up in the request list. Returns the follow-ups opened.
     /// </summary>
     private async Task<int> SweepFollowUpsAsync(DuckDBConnection connection, DateTime now, CancellationToken cancellationToken)
     {
@@ -1175,10 +1164,9 @@ ON CONFLICT (once_key) DO NOTHING";
     }
 
     /// <summary>
-    /// The retention pass (#5820, Darling's <c>InvestigationRetentionDays</c> and <c>InvestigationBriefRetentionDays</c>):
-    /// clears the brief of every request opened more than 90 days ago, and deletes every finished request (not open or
-    /// claimed) opened more than a year ago with its alert rows and report, and the journal rows older than a year. The
-    /// children go first: there is no cascade. Returns the requests deleted.
+    /// The retention pass (#5820): clears the brief of every request opened over 90 days ago, and deletes finished requests
+    /// (not open or claimed) opened over a year ago with their alert rows and report, and journal rows over a year old.
+    /// Children go first because there is no cascade. Returns the requests deleted.
     /// </summary>
     public async Task<int> PurgeAsync(CancellationToken cancellationToken = default)
     {

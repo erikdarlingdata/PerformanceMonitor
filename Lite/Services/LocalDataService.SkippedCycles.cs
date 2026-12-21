@@ -19,10 +19,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #5643: the trailing window the tab and the MCP tool summarise the loop's late cycles over. The rows themselves are
-/// <see cref="CollectionCycleSkip"/>'s: collector <see cref="CollectionCycleSkip.CollectorName"/>, status
-/// <see cref="CollectionCycleSkip.Status"/>, <c>fanout_item_count</c> = the slots skipped, <c>slowest_item</c>/<c>slowest_item_ms</c>
-/// = the cycle's slowest step, <c>duration_ms</c> = the cycle's total.
+/// #5643: the trailing window the tab and the MCP tool summarise the loop's late cycles over. The rows are <see cref="CollectionCycleSkip"/>'s:
+/// <c>fanout_item_count</c> = the slots skipped, <c>slowest_item</c>/<c>slowest_item_ms</c> = the cycle's slowest step, <c>duration_ms</c> = the cycle's total.
 /// </summary>
 internal static class SkippedCycleLog
 {
@@ -87,9 +85,8 @@ public sealed class SkippedCycleSummary
 public partial class LocalDataService
 {
     /// <summary>
-    /// #5643: this server's late cycles in the 24 h ending at <paramref name="asOfUtc"/> (default now), from the
-    /// <c>collection_cycle</c>/<c>SKIPPED</c> rows the collection loop writes. The window leaves its start out and keeps its
-    /// end. The newest row (ties broken by <c>log_id</c>) supplies the "last" fields.
+    /// #5643: this server's late cycles in the 24 h ending at <paramref name="asOfUtc"/> (default now), from the <c>collection_cycle</c>/<c>SKIPPED</c>
+    /// rows. The window excludes its start and includes its end. The newest row (ties by <c>log_id</c>) supplies the "last" fields.
     /// </summary>
     public async Task<SkippedCycleSummary> GetSkippedCycleSummaryAsync(int serverId, DateTime? asOfUtc = null, CancellationToken cancellationToken = default)
     {
@@ -160,12 +157,11 @@ FROM
     }
 
     /// <summary>
-    /// #9339: the skipped slots and the collector's failed runs inside one window, for the note an empty snapshot answer carries. The
-    /// window leaves its start out and keeps its end, as Darling's <c>DarlingCollectionGapReader</c> does. Skipped slots come from the
-    /// <c>collection_cycle</c>/<c>SKIPPED</c> rows (one row stands for several slots: their counts are summed, so each slot counts once).
-    /// A failed run is a row of <paramref name="collectorName"/> whose status is not in
-    /// <see cref="EnumeratedCollectorDriver.FreshnessSuccessStatuses"/> (SUCCESS and SKIPPED), so a collector's own SKIPPED run is
-    /// healthy here, as everywhere else, and is not counted a second time beside the slot rows. A WARNING run still counts.
+    /// #9339: the skipped slots and the collector's failed runs inside one window, for the note an empty snapshot answer carries. The window excludes
+    /// its start and includes its end, as Darling's <c>DarlingCollectionGapReader</c> does. One <c>collection_cycle</c>/<c>SKIPPED</c> row stands for
+    /// several slots, so their counts are summed. A failed run is a row of <paramref name="collectorName"/> whose status is not in
+    /// <see cref="EnumeratedCollectorDriver.FreshnessSuccessStatuses"/>, so the collector's own SKIPPED run is healthy and not counted beside the slot rows.
+    /// A WARNING run still counts.
     /// </summary>
     public async Task<CollectionGapFacts> GetCollectionGapsAsync(
         int serverId, string collectorName, DateTime windowStartUtc, DateTime windowEndUtc, CancellationToken cancellationToken = default)

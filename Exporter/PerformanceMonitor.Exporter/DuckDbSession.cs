@@ -6,15 +6,11 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Opens every DuckDB connection the exporter uses, with bounded memory and threads. The exporter runs on a monitoring
-/// host beside Darling and its store. DuckDB's defaults (80% of physical memory, one thread per core) let one large
-/// table push that host out of memory: the first plan_shape export on a large store grew to tens of GB of private
-/// memory. With a limit, DuckDB spills to <c>&lt;database&gt;.spill</c> instead. The default is 4 GB,
-/// not less, because a parquet COPY cannot live under a small limit. DuckDB pre-reserves most of memory_limit when a
-/// parquet COPY starts, and makes allocations that bypass the buffer manager and never spill. Performance Monitor Lite
-/// hit this in its own parquet archive (erikdarlingdata/PerformanceMonitor#933): it calls a limit below 2 GB
-/// known-broken and runs its COPYs at 4 GB. At 2 GB (1.86 GiB) a scheduled export failed three times in plan_shape
-/// ("1.9 GiB/1.8 GiB used"). A monitoring host usually has far more than that free.
+/// Opens every DuckDB connection the exporter uses, with bounded memory and threads, because DuckDB's defaults (80% of physical
+/// memory, one thread per core) let one large table push the monitoring host out of memory. Past the limit DuckDB spills to
+/// <c>&lt;database&gt;.spill</c>. The default is 4 GB, not less: a parquet COPY pre-reserves most of memory_limit and makes
+/// allocations that bypass the buffer manager and never spill, so it cannot live under a small limit
+/// (erikdarlingdata/PerformanceMonitor#933).
 /// </summary>
 public static partial class DuckDbSession
 {
@@ -55,37 +51,30 @@ public static partial class DuckDbSession
     }
 
     /// <summary>
-    /// The run's raw window databases (query_stats, procedure_stats, Query Store), keyed by the path the window cache hands
-    /// its consumers. Each is an in-memory DuckDB instance, held open by this owner connection until <see
-    /// cref="DeleteTempDatabase"/>. A window used to be an on-disk temp file: the appender then compressed and wrote every
-    /// row group on its own thread, and every consumer opened the file again with a cold buffer pool and read it back from
-    /// a disk the store also writes to. In memory, the append is about half the work (benchmark:
-    /// QueryStatsClientCostBenchmarkTests) and the consumers read the rows where they already are. The instance keeps the
-    /// configured memory limit and spills to <c>&lt;path&gt;.spill</c> past it, as the file did.
+    /// The run's raw window databases (query_stats, procedure_stats, Query Store), keyed by the path the window cache hands its
+    /// consumers. Each is an in-memory DuckDB instance held open by this owner connection until <see cref="DeleteTempDatabase"/>.
+    /// It keeps the configured memory limit and spills to <c>&lt;path&gt;.spill</c> past it.
     /// </summary>
     private static readonly ConcurrentDictionary<string, DuckDBConnection> WindowDatabases = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Creates the raw window database for <paramref name="databasePath"/>: in memory (<see cref="CreateWindowDatabase(string)"/>)
-    /// when <paramref name="windowSpan"/> is at most <see cref="InMemoryWindowMaxSpan"/>, otherwise the on-disk temp file at
-    /// that path, as before. Consumers open either kind with <see cref="Open"/> and the same path.
+    /// Creates the raw window database for <paramref name="databasePath"/>: in memory when <paramref name="windowSpan"/> is at
+    /// most <see cref="InMemoryWindowMaxSpan"/>, otherwise the on-disk temp file at that path. Consumers open either kind with
+    /// <see cref="Open"/> and the same path.
     /// </summary>
     public static DuckDBConnection CreateWindowDatabase(string databasePath, TimeSpan windowSpan) =>
         windowSpan > InMemoryWindowMaxSpan ? Open(databasePath) : CreateWindowDatabase(databasePath);
 
     /// <summary>
-    /// The longest export window whose raw window is held in memory. A longer window (a catch-up over several hours) keeps
-    /// the on-disk temp file: each in-memory window grows toward its own memory limit (about 0.9 GB per million query_stats
-    /// rows), so three multi-hour windows on a large store could pass the process memory alarm. The span is the export
-    /// window (ToUtc - FromUtc); the Query Store window's store read reaches two hours past ToUtc for late snapshots, so a
-    /// one-hour Query Store window can hold more than one hour of rows and is still held in memory.
+    /// The longest export window whose raw window is held in memory. Each in-memory window grows toward its own memory limit, so
+    /// several multi-hour catch-up windows on a large store could pass the process memory alarm. The span is ToUtc - FromUtc, and
+    /// the Query Store read reaches two hours past ToUtc, so a one-hour Query Store window can hold more than an hour of rows.
     /// </summary>
     internal static readonly TimeSpan InMemoryWindowMaxSpan = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// Creates the in-memory window database for <paramref name="databasePath"/> (no file is written at that path) and
-    /// returns a connection to it. Every later <see cref="Open"/> of the same path connects to this same database, until
-    /// <see cref="DeleteTempDatabase"/> closes it.
+    /// Creates the in-memory window database for <paramref name="databasePath"/> (no file is written there). Every later
+    /// <see cref="Open"/> of the same path connects to this database until <see cref="DeleteTempDatabase"/> closes it.
     /// </summary>
     public static DuckDBConnection CreateWindowDatabase(string databasePath)
     {
@@ -111,9 +100,8 @@ public static partial class DuckDbSession
     internal static bool IsWindowDatabase(string databasePath) => WindowDatabases.ContainsKey(databasePath);
 
     /// <summary>
-    /// Opens the DuckDB database at <paramref name="databasePath"/> with the configured limits. When the path names a live
-    /// window database (<see cref="CreateWindowDatabase(string)"/>), this is a new connection to that in-memory database; its
-    /// limits are the instance's, set when it was created.
+    /// Opens the DuckDB database at <paramref name="databasePath"/> with the configured limits. For a live window database this is
+    /// a new connection to the in-memory instance, whose limits were set when it was created.
     /// </summary>
     public static DuckDBConnection Open(string databasePath) =>
         WindowDatabases.TryGetValue(databasePath, out var window)

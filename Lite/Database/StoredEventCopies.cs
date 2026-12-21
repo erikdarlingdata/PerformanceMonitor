@@ -14,47 +14,28 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// Reads of the four event tables whose rows a later collection cycle can store again: blocked process reports,
-/// long query completions, system_health events and deadlocks. Builds that read the watermark from the live table alone read
-/// the collector's fallback window again after the 512 MB reset (ArchiveService.ArchiveAllAndResetAsync), and a
-/// run whose watermark read fails still does, so the archive can hold an event's first copy and a later batch a
-/// second one. Every read of these tables goes through here and drops those copies after its own filter, with the
-/// exceptions a sweep test lists: an EXISTS, which a copy cannot change, the two last-capture reads of
-/// MAX(collection_time), which a later batch's copies move on purpose, because that batch did read the session, and the
-/// deadlock count, bucket and MAX(deadlock_time) forms, which count the identity or read the time every copy shares.
+/// Reads of the four event tables whose rows a later collection cycle can store again: blocked process reports, long query completions,
+/// system_health events and deadlocks. After the 512 MB reset (ArchiveService.ArchiveAllAndResetAsync), or when the watermark read fails,
+/// the collector reads its fallback window again, so the archive can hold an event's first copy and a later batch a second.
+/// Every read of these tables goes through here and drops the copies after its own filter. Exceptions: an EXISTS, the two last-capture
+/// MAX(collection_time) reads (a later batch's copies move them on purpose), and the deadlock count, bucket and MAX(deadlock_time) forms.
 ///
-/// <para>The rule: for each identity, every row of the first batch that stored it stays, and the copies a later
-/// batch stored go. That is DENSE_RANK() OVER (PARTITION BY identity ORDER BY collection_time) = 1, computed as each
-/// identity's MIN(collection_time), joined back to the rows on every part of the identity with IS NOT DISTINCT FROM,
-/// so a NULL part matches a NULL part. A collector stamps one collection_time on a whole run, strictly later than
-/// its previous run's (CollectionTimeClock.NextStrictlyAfter), so a copy from a later cycle always has a later
-/// collection_time, while identical rows from one batch share theirs and all stay. The minimum is grouped, not a
-/// window, because a window carries every row, its XML included, through the operator, while the grouped side holds
-/// only the keys; that keeps a large read inside Lite's memory_limit.</para>
+/// <para>The rule: per identity, every row of the first batch that stored it stays and later copies go (each identity's MIN(collection_time),
+/// joined back on every identity part with IS NOT DISTINCT FROM so a NULL part matches a NULL part). A collector stamps one collection_time
+/// on a run, strictly later than the previous run's (CollectionTimeClock.NextStrictlyAfter), so identical rows of one batch all stay.
+/// The minimum is grouped and not a window, because a window carries every row, XML included, through the operator and a large read
+/// would break Lite's memory_limit.</para>
 ///
-/// <para>Deadlocks differ in two ways. Their time column is deadlock_time, and the rule keeps ONE row per identity,
-/// not a whole first batch: a run registered at an Azure SQL Database master stamps one collection_time on every
-/// database it reads, so a deadlock's telemetry copy and its ring-buffer copy can share a batch, and the batch rule
-/// would keep both. The keeper is the one the startup cleanup (DeadlockDuplicateCleanup) keeps: the earliest
-/// collection_time, the lowest deadlock_id breaking a tie. The grouped side takes that as an exact lexicographic
-/// minimum of (collection_time, deadlock_id), and the rows are joined back on it.</para>
+/// <para>Deadlocks keep ONE row per identity: a run at an Azure SQL Database master stamps one collection_time on every database, so a deadlock's
+/// telemetry copy and ring-buffer copy can share a batch. The keeper is the one the startup cleanup (DeadlockDuplicateCleanup) keeps: the earliest
+/// collection_time, the lowest deadlock_id breaking a tie. Deadlock COUNT and bucket reads use <see cref="DeadlockDistinctCount"/> over v_deadlocks
+/// instead, and only reads that return deadlock rows use <see cref="Deadlocks"/>.</para>
 ///
-/// <para>Deadlock COUNT and bucket reads do not use the helper. They count <see cref="DeadlockDistinctCount"/> over the
-/// plain v_deadlocks after their own filter, which counts each identity once without a second scan of the rows; a
-/// MAX or an EXISTS needs neither, because a copy changes neither. Only reads that return deadlock rows use
-/// <see cref="Deadlocks"/>.</para>
-///
-/// <para>The rule runs after the read's own filter, not in the archive view: collection_time is not part of an
-/// event's identity, so in the view a read's collection_time filter could not run below the rule, and the rule would
-/// cover the whole archive on every read. A read that filters on event_time needs nothing more: a copy keeps its
-/// first copy's event_time, so both are inside the filter or both are outside it. A read that filters on
-/// collection_time passes its lower bound as <c>collectedFrom</c>. The rule then also reads the
-/// <see cref="CollectorContext.EventFallbackWindow"/> before that bound, so a copy stored inside the window whose
-/// first copy was stored just before it goes too, and the first copy stays outside the window. A collector with no
-/// watermark reads events back that far from its run's collection_time, so no first copy is further back, as long
-/// as the monitored server's clock, which stamps event_time, is not ahead of the collector's. A server clock that is
-/// ahead can put a first copy that much further back, and a copy stored just inside the window's start is then
-/// read, though its first copy was stored before the window.</para>
+/// <para>The rule runs after the read's own filter, not in the archive view, where a collection_time filter could not run below it and the rule
+/// would cover the whole archive. An event_time filter needs nothing more: a copy keeps its first copy's event_time. A collection_time filter passes
+/// its lower bound as <c>collectedFrom</c>, and the rule also reads <see cref="CollectorContext.EventFallbackWindow"/> before it, so a copy inside
+/// the window whose first copy came just before it goes too. This assumes the monitored server's clock (which stamps event_time) is not ahead of the
+/// collector's: if it is, a copy stored just inside the window's start is read though its first copy was stored before it.</para>
 /// </summary>
 internal static class StoredEventCopies
 {
@@ -150,8 +131,7 @@ internal static class StoredEventCopies
     public static string SystemHealthEvents(string where, string? collectedFrom = null) =>
         Read("v_system_health_events", SystemHealthEventIdentity, where, collectedFrom);
 
-    /// <summary>The deadlocks that match <paramref name="where"/>, each stored deadlock once: the copy the startup
-    /// cleanup keeps, the earliest collection_time with the lowest deadlock_id breaking a tie.</summary>
+    /// <summary>The deadlocks that match <paramref name="where"/>, each stored deadlock once (the copy the startup cleanup keeps).</summary>
     /// <param name="where">The read's own filter, without its collection_time lower bound when it has one.</param>
     /// <param name="collectedFrom">That lower bound (a parameter such as <c>$2</c>), or null for a read that does
     /// not filter on collection_time from below.</param>

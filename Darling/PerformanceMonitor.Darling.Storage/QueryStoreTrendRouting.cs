@@ -14,68 +14,47 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Where the Query Store duration trend reads from (#2736): the routing decision and the rollup-routed SQL,
-/// shared by the MCP reader (<c>DarlingTrendReader</c>) and the desktop viewer
-/// (<c>ViewerDataService.QueryTrends</c>) so the two apps cannot drift apart about the same hour.
+/// Where the Query Store duration trend reads from (#2736): the routing decision and the rollup-routed SQL, shared by the MCP
+/// reader (<c>DarlingTrendReader</c>) and the desktop viewer (<c>ViewerDataService.QueryTrends</c>) so the two cannot drift.
 ///
-/// <para><b>The problem this exists for.</b> The trend's raw read does #1841's dedup — a
-/// <c>ROW_NUMBER()</c> over <c>query_store_stats</c> at full interval-identity grain — per call, forever,
-/// chunk-excluded only by a deliberately slack <c>collection_time</c> slab
-/// (<c>-1 day / +30 days</c> around the window). On a store carrying millions of Query Store rows per hour
-/// that fixed cost exceeds the mcp role's <c>statement_timeout</c> backstop at ANY window width, including
-/// a 2-hour window anchored at now — the read that cannot run on exactly the store big enough to need it.</para>
+/// <para>The trend's raw read does #1841's dedup (a <c>ROW_NUMBER()</c> over <c>query_store_stats</c> at full interval-identity
+/// grain) per call, chunk-excluded only by a slack <c>collection_time</c> slab (<c>-1 day / +30 days</c>). On a store with millions
+/// of Query Store rows per hour that exceeds the mcp role's <c>statement_timeout</c> at ANY window width.</para>
 ///
-/// <para><b>The route.</b> <c>query_store_stats_corrected_hourly</c> (#1849) already materializes this
-/// series' ingredients — per-bucket <c>execution_count_sum</c> and <c>duration_us_weighted_sum</c>, deduped
-/// at interval grain by L1's <c>last()</c> — so the window portion the rollup has materialized becomes a
-/// rollup scan, and the raw rank runs only over the still-unmaterialized tail (bounded by the refresh
-/// policy's <c>end_offset</c>, normally an hour or two). ComposeSourceRouter-style, the decision is gated on
-/// what the store actually HAS (#1665: a plain-PostgreSQL store has no CAGGs, and naming an absent relation
-/// fails at PARSE time — so the rollup SQL is only ever chosen after <see cref="RollupProbeSql"/> proved the
-/// view present) and on what it has MATERIALIZED (#1759: a CAGG born <c>WITH NO DATA</c> serves only what a
-/// refresh or backfill has reached; these CAGGs are materialized-only by design, so an un-materialized
-/// window reads EMPTY off the view while raw still holds the rows).</para>
+/// <para>The route: <c>query_store_stats_corrected_hourly</c> (#1849) already materializes the series' ingredients, so the
+/// materialized part of the window is a rollup scan and the raw rank runs only over the unmaterialized tail. The rollup SQL is
+/// chosen only after <see cref="RollupProbeSql"/> proved the view present (#1665: a plain-PostgreSQL store has no CAGGs, and
+/// an absent relation fails at PARSE time) and only for what it has MATERIALIZED (#1759: a CAGG born <c>WITH NO DATA</c> reads
+/// EMPTY for an un-materialized window while raw still holds the rows).</para>
 ///
-/// <para><b>What the rollup route trades, stated rather than hidden (#1849's boundary disclosure).</b> The
-/// corrected hourly buckets on the COLLECTION hour, not the interval start the raw arm places at, so
-/// rollup-served points sit at the hour the snapshots were collected (within the collection lag of the hour
-/// the work ran), and an interval whose snapshots straddle an hour boundary contributes to both adjacent
-/// buckets — the residual #1869 measured and left at this grain. Callers surface that in their payload
-/// rather than presenting the two regions as one estimator. History below the rollup's materialized floor is
-/// NOT served by falling back to ranking the raw slab — that is the exact timeout this routing removes — it
-/// is disclosed, with <c>--backfill-rollups</c> as the remedy.</para>
+/// <para><b>What the rollup route trades (#1849).</b> The corrected hourly buckets on the COLLECTION hour, not the interval start
+/// the raw arm uses, and an interval whose snapshots straddle an hour boundary contributes to both buckets (the residual #1869
+/// left at this grain). Callers surface that in their payload. History below the rollup's materialized floor is NOT served by
+/// ranking the raw slab (that is the timeout this routing removes). It is disclosed, with <c>--backfill-rollups</c> as the remedy.</para>
 /// </summary>
 public static class QueryStoreTrendRouting
 {
     /// <summary>
-    /// Does the corrected hourly rollup EXIST here? <c>to_regclass</c> resolves through the database's
-    /// search_path — the same resolution the trend SQL's own bare table names get — and returns NULL rather
-    /// than erroring on a plain-PostgreSQL store, which is the availability-first discipline
-    /// <see cref="TimescaleSupport.RollupColdFloorSql"/> documents: a relation named in a statement is
-    /// resolved at parse time, so the rollup SQL may only be CHOSEN after this probe, never guarded
-    /// in-statement.
+    /// Does the corrected hourly rollup EXIST here? <c>to_regclass</c> resolves through the database's search_path and returns NULL
+    /// on a plain-PostgreSQL store (the availability-first discipline of <see cref="TimescaleSupport.RollupColdFloorSql"/>). A
+    /// relation named in a statement is resolved at parse time, so the rollup SQL may only be CHOSEN after this probe.
     /// </summary>
     public const string RollupProbeSql =
         "SELECT to_regclass('" + TimescaleSupport.QueryStoreStatsCorrectedHourlyView + "') IS NOT NULL";
 
     /// <summary>
-    /// The rollup's materialized span: oldest and newest bucket. Run ONLY after
-    /// <see cref="RollupProbeSql"/> returned true (the relation is parse-time-resolved). Both are global
-    /// rather than per-server, deliberately — <c>min(bucket)</c> is the same expression the #1759 coverage
-    /// probe and the retention arming gate read, and it answers "how far has the rollup materialized", which
-    /// is a property of the rollup, not of one server's data. A server with no rows in a materialized bucket
-    /// is genuinely quiet there, and the read reports that honestly as an empty hour.
+    /// The rollup's materialized span: oldest and newest bucket. Run ONLY after <see cref="RollupProbeSql"/> returned true. Both are
+    /// global, not per-server: <c>min(bucket)</c> is the expression the #1759 coverage probe and the retention arming gate read, and
+    /// it answers how far the rollup has materialized. A server with no rows in a materialized bucket is quiet there.
     /// </summary>
     public const string RollupBoundsSql =
         "SELECT min(bucket), max(bucket) FROM " + TimescaleSupport.QueryStoreStatsCorrectedHourlyView;
 
     /// <summary>
-    /// The routing decision for one Query Store trend read. When <see cref="UseRollup"/> is false the read
-    /// keeps its original raw-only SQL byte for byte — the fallback IS today's behavior, chosen for the
-    /// stores where it is affordable (no TimescaleDB, or a rollup that has not materialized a single
-    /// bucket). When true, <see cref="RawStartUtc"/> is the first instant the raw arms serve; everything
-    /// before it comes from the rollup, and <see cref="RollupFloorUtc"/> carries the rollup's oldest
-    /// materialized bucket so a caller can disclose a window head the rollup has not reached.
+    /// The routing decision for one Query Store trend read. When <see cref="UseRollup"/> is false the read keeps its raw-only SQL
+    /// (no TimescaleDB, or a rollup with no materialized bucket). When true, <see cref="RawStartUtc"/> is the first instant the raw
+    /// arms serve, everything before it comes from the rollup, and <see cref="RollupFloorUtc"/> is the rollup's oldest materialized
+    /// bucket so a caller can disclose a window head the rollup has not reached.
     /// </summary>
     public readonly record struct QueryStoreTrendRoute(bool UseRollup, DateTime RawStartUtc, DateTime? RollupFloorUtc)
     {
@@ -84,45 +63,33 @@ public static class QueryStoreTrendRouting
     }
 
     /// <summary>
-    /// The one word both apps use for what a Query Store trend was served from — get_query_store_duration_trend's
-    /// payload vocabulary (<c>source</c>): <c>rollup+raw</c> when the materialized region came from the corrected
-    /// hourly and the tail from the raw arms, <c>raw</c> when the original single-estimator read ran. Shared with
-    /// the viewer's chart title (#3653) for the reason <see cref="DurationTrendRouting.SourceWord"/> is: a user
-    /// reading the chart and an agent reading the tool must be told the same thing in the same word.
+    /// The one word both apps use for what a Query Store trend was served from (<c>source</c> in get_query_store_duration_trend's
+    /// payload): <c>rollup+raw</c> or <c>raw</c>. Shared with the viewer's chart title (#3653), as
+    /// <see cref="DurationTrendRouting.SourceWord"/> is, so a user and an agent are told the same thing.
     /// </summary>
     public static string SourceWord(QueryStoreTrendRoute route) => route.UseRollup ? "rollup+raw" : "raw";
 
     /// <summary>
-    /// The instant before which the rollup route served NOTHING for a window, or null when the route reached
-    /// the window's start (#2736's boundary disclosure, made one rule for both apps by #3653).
+    /// The instant before which the rollup route served NOTHING for a window, or null when the route reached the window's start
+    /// (#2736's boundary disclosure, one rule for both apps by #3653).
     ///
-    /// <para>On the rollup route, history below <see cref="QueryStoreTrendRoute.RollupFloorUtc"/> — the oldest
-    /// bucket the corrected hourly has materialized — is not served by falling back to ranking the raw slab
-    /// (that rank IS the #2736 timeout); it is missing, not zero, and <c>--backfill-rollups</c> is the remedy.
-    /// So a window whose start sits below the floor has an unserved HEAD, and whoever renders the series owes
-    /// the reader that fact: the MCP payload publishes it as <c>routing.unserved_before</c>, the viewer's
-    /// chart as its title's "data begins" clause. This is a MEASURED boundary, not an inference from a late
-    /// first point, which is why it carries no slack: <see cref="DurationTrendRouting.TruncationSlack"/>
-    /// exists because a series legitimately opens a cadence or a bucket late and a late head is ambiguous;
-    /// a rollup floor above the requested start is not ambiguous — the store provably did not answer for
-    /// the stretch below it, however short.</para>
+    /// <para>On the rollup route, history below <see cref="QueryStoreTrendRoute.RollupFloorUtc"/> is not served by ranking the raw
+    /// slab (that rank IS the #2736 timeout). It is missing, not zero, and <c>--backfill-rollups</c> is the remedy. So a window
+    /// starting below the floor has an unserved HEAD, which the MCP payload publishes as <c>routing.unserved_before</c> and the
+    /// viewer's chart as its title's "data begins" clause. The boundary is MEASURED, so it carries no slack, unlike
+    /// <see cref="DurationTrendRouting.TruncationSlack"/>, where a late head is ambiguous.</para>
     ///
-    /// <para>On the raw-only route there is no unserved head by construction, and the rule says so with null:
-    /// raw <c>query_store_stats</c> is dropped at four days only once its rollup covers what it holds (the
-    /// #1680 arming gate), so a store whose route is raw-only — plain PostgreSQL, or a rollup that has
-    /// materialized nothing — has its raw purge held and raw complete. A late first point there is a quiet
-    /// server, not a dropped one, and calling it truncated would be the false narrative this routing exists
-    /// to remove.</para>
+    /// <para>On the raw-only route it is null by construction: raw <c>query_store_stats</c> is dropped at four days only once its
+    /// rollup covers what it holds (the #1680 arming gate), so a raw-only store has its raw purge held and raw complete. A late first
+    /// point there is a quiet server.</para>
     /// </summary>
     public static DateTime? UnservedBefore(QueryStoreTrendRoute route, DateTime windowStartUtc) =>
         route.UseRollup && route.RollupFloorUtc is DateTime floor && floor > windowStartUtc ? floor : null;
 
     /// <summary>
-    /// The pure decision, split from the probing so it is testable without a store: rollup absent or empty
-    /// (no <paramref name="newestBucketUtc"/>) routes raw-only; otherwise the raw arms start at the bucket
-    /// AFTER the newest materialized one — <c>newest + 1 hour</c> — so the two regions partition the window
-    /// with no overlap: the rollup serves buckets strictly below that instant, raw serves points at or above
-    /// it.
+    /// The pure decision, split from the probing so it is testable: rollup absent or empty (no <paramref name="newestBucketUtc"/>)
+    /// routes raw-only. Otherwise the raw arms start at the bucket AFTER the newest materialized one (<c>newest + 1 hour</c>), so
+    /// the rollup serves buckets strictly below that instant and raw serves points at or above it.
     /// </summary>
     public static QueryStoreTrendRoute Resolve(bool rollupExists, DateTime? oldestBucketUtc, DateTime? newestBucketUtc)
     {
@@ -135,18 +102,13 @@ public static class QueryStoreTrendRouting
     }
 
     /// <summary>
-    /// #4611: the cached-first route. Both callers already hold a <see cref="RollupCoverage"/> — probed on a
-    /// timer and shared with every other reader of the same store — so this reads its floor and ceiling for
-    /// <c>query_store_stats_corrected_hourly</c> instead of running <see cref="RollupBoundsSql"/> again on
-    /// every trend load. <see cref="RollupCoverage.CeilingOf"/> is already the exact instant
-    /// <see cref="Resolve"/> computes from <c>max(bucket)</c> — the boundary at or above which the rollup
-    /// serves nothing — so it becomes <see cref="QueryStoreTrendRoute.RawStartUtc"/> directly, with no bucket
-    /// adjustment: both name the same exclusive edge, one measured live, one read from the cache.
+    /// #4611: the cached-first route. Both callers hold a <see cref="RollupCoverage"/>, probed on a timer and shared with every other
+    /// reader of the store, so this reads its floor and ceiling instead of running <see cref="RollupBoundsSql"/> on every trend load.
+    /// <see cref="RollupCoverage.CeilingOf"/> is the same exclusive edge <see cref="Resolve"/> computes from <c>max(bucket)</c>, so it
+    /// becomes <see cref="QueryStoreTrendRoute.RawStartUtc"/> with no bucket adjustment.
     ///
-    /// <para>When the coverage carries no ceiling for this view — the rollup was never probed, does not
-    /// exist, or has materialized nothing (a null floor and a null ceiling arrive together) — this falls back
-    /// to the live probe-and-read below, unchanged, so a cold or unknown coverage is never LESS correct than
-    /// before #4611.</para>
+    /// <para>When the coverage carries no ceiling (never probed, no rollup, or nothing materialized) this falls back to the live
+    /// probe-and-read below.</para>
     /// </summary>
     public static Task<QueryStoreTrendRoute> ResolveAsync(
         RollupCoverage coverage, NpgsqlDataSource dataSource, CancellationToken cancellationToken = default)
@@ -166,14 +128,10 @@ public static class QueryStoreTrendRouting
     }
 
     /// <summary>
-    /// Probes availability (<see cref="RollupProbeSql"/>) then coverage (<see cref="RollupBoundsSql"/>) and
-    /// hands the result to <see cref="Resolve"/>. Two statements by necessity, not laziness: the bounds
-    /// statement names the view, so it may only be issued once the probe proved the name resolves.
-    /// A probe failure propagates rather than degrading to raw-only — silently falling back would
-    /// reintroduce the #2736 timeout wearing a different error.
-    ///
-    /// <para>#4611: this is now the FALLBACK path, kept byte-for-byte for the cold/unknown coverage case —
-    /// see the coverage-taking overload above, which every caller now calls first.</para>
+    /// Probes availability (<see cref="RollupProbeSql"/>) then coverage (<see cref="RollupBoundsSql"/>) and hands the result to
+    /// <see cref="Resolve"/>. Two statements because the bounds statement names the view, so it may only run once the probe proved the
+    /// name resolves. A probe failure propagates, because falling back to raw-only would reintroduce the #2736 timeout under a
+    /// different error. This is the fallback for a cold or unknown coverage (#4611).
     /// </summary>
     public static async Task<QueryStoreTrendRoute> ResolveAsync(
         NpgsqlDataSource dataSource, CancellationToken cancellationToken = default)
@@ -208,58 +166,32 @@ public static class QueryStoreTrendRouting
 
     /// <summary>
     /// The rollup-routed trend SQL. $1 server_id, $2/$3 window (naive UTC), $4 the raw boundary
-    /// (<see cref="QueryStoreTrendRoute.RawStartUtc"/>); with <paramref name="withDatabaseFilter"/>, $5 is
-    /// the viewer's guarded <c>text[]</c> database filter (#1319) on every arm — the corrected hourly
-    /// carries <c>database_name</c>, so the filter survives the routing. The rollup arm stops BEFORE $3
-    /// (<c>bucket &lt; $3</c>): a bucket is stamped at its START, so with $3 exactly on a bucket start the
-    /// hour that begins there lies after the window. The raw arms stamp a point when it happened and keep
+    /// (<see cref="QueryStoreTrendRoute.RawStartUtc"/>). With <paramref name="withDatabaseFilter"/>, $5 is the viewer's guarded
+    /// <c>text[]</c> database filter (#1319) on every arm. The rollup arm stops BEFORE $3 (<c>bucket &lt; $3</c>) because a bucket is
+    /// stamped at its START, so the hour beginning at $3 lies after the window. The raw arms stamp a point when it happened and keep
     /// <c>&lt;=</c>.
     ///
-    /// <para><b>The partition seam.</b> The rollup arm takes buckets strictly BELOW $4; the raw arms take
-    /// points at or ABOVE it. <c>bucket &lt; $4</c> is load-bearing rather than decorative: a refresh can
-    /// materialize another bucket between the route probe and this read, and without the predicate that
-    /// bucket would be served by BOTH regions. The raw interval arm keeps whole intervals on one side —
-    /// an interval STARTING below $4 belongs to the rollup region even when its later snapshots land above
-    /// the watermark. Those later snapshots are visible to NEITHER arm until the next refresh materializes
-    /// their bucket, so a watermark-straddling interval is served at its last MATERIALIZED value and its
-    /// accrual since then lags the read by the refresh cadence — a visibility LAG bounded by the refresh
-    /// policy, never a loss (the rows sit in current-collection-hour buckets the invalidation engine will
-    /// materialize, at the same collection-hour placement #1849 gives all history). The lag is the
-    /// deliberate side of a trade: admitting those rows into the raw arm by <c>collection_time</c> instead
-    /// would serve the same interval TWICE — its partial value inside a materialized bucket PLUS a raw
-    /// point placed at an interval start inside the rollup region — and a double count cannot be disclosed
-    /// away, while a bounded lag can be and is. With hourly Query Store intervals the lag touches only the
-    /// intervals open across the watermark, for one refresh cycle; a database running
-    /// <c>INTERVAL_LENGTH_MINUTES = 1440</c> keeps its one open interval lagged until its buckets
-    /// materialize, which is the #1849 collection-hour semantics this route already discloses.</para>
+    /// <para><b>The partition seam.</b> The rollup arm takes buckets strictly BELOW $4 and the raw arms points at or ABOVE it.
+    /// <c>bucket &lt; $4</c> is load-bearing: a refresh can materialize another bucket between the route probe and this read, which
+    /// would be served by BOTH regions. An interval STARTING below $4 belongs to the rollup region, so its later snapshots above the
+    /// watermark are visible to NEITHER arm until the next refresh. That is a visibility lag bounded by the refresh policy, never a
+    /// loss. Admitting them to the raw arm by <c>collection_time</c> would serve the interval TWICE, and a double count cannot be
+    /// disclosed away. A database running <c>INTERVAL_LENGTH_MINUTES = 1440</c> keeps its one open interval lagged until its buckets
+    /// materialize (the #1849 collection-hour semantics).</para>
     ///
-    /// <para><b>The raw arms are bounded to the tail they actually serve — the ±slab is gone here.</b>
-    /// The chunk-exclusion floor is <c>GREATEST($2, $4) - 1 hour</c> (a snapshot cannot precede its
-    /// interval's start by more than clock skew, and the raw region starts at the later of the window start
-    /// and the boundary — GREATEST so a stalled refresh widens the scan only to the stall, never to the
-    /// window's full depth). The ceiling is <c>$3 + 1 day</c>: the engine's maximum
-    /// INTERVAL_LENGTH_MINUTES is a day of closing-fetch margin, and the raw region sits at the recent
-    /// edge by construction (at or above the rollup watermark, which trails now by the refresh policy's
-    /// end_offset), so on a now-anchored window the ceiling reaches into hours that do not exist yet and
-    /// excludes nothing. The old <c>+30 days</c> of collector-behind generosity is not needed at this
-    /// edge: rows a catch-up sweep collects late land at their late COLLECTION time, which is inside this
-    /// region's bounds, and history below the boundary is the rollup's to serve.</para>
+    /// <para><b>The raw arms are bounded to the tail they serve.</b> The chunk-exclusion floor is <c>GREATEST($2, $4) - 1 hour</c> (a
+    /// snapshot cannot precede its interval's start by more than clock skew, and GREATEST so a stalled refresh widens the scan only to
+    /// the stall). The ceiling is <c>$3 + 1 day</c>, the engine's maximum <c>INTERVAL_LENGTH_MINUTES</c>. Rows a catch-up sweep
+    /// collects late land at their late COLLECTION time, inside these bounds.</para>
     ///
-    /// <para><b>Legacy rows</b> (pre-tier-2, <c>interval_start_time_utc IS NULL</c>) below $4 are served by
-    /// the rollup too — L1 keys them on tier 1's <c>first_execution_time</c> proxy, so they arrive deduped
-    /// per collection hour rather than one point per collection. That supersedes the pre-tier-2
-    /// treatment for the rollup region only (such rows are older than any raw retention on a store with
-    /// rollups; the raw tail keeps the legacy arm byte for byte).</para>
+    /// <para><b>Legacy rows</b> (pre-tier-2, <c>interval_start_time_utc IS NULL</c>) below $4 are served by the rollup, which keys them
+    /// on tier 1's <c>first_execution_time</c> proxy, deduped per collection hour. The raw tail keeps the legacy arm.</para>
     ///
-    /// <para><b>Two point classes, two denominators (#3653, measurement A8).</b> A rollup point is rated over
-    /// its bucket width (<see cref="DurationTrendRouting.HourlyBucketSecondsSql"/>), a raw point over its own
-    /// stored length, <c>interval_end_time_utc</c> less its start (#4765), and over the spacing to the previous
-    /// point (the LAG idiom) only where the row stored no end. Before #3653 every point was rated over a LAG to
-    /// the previous EMITTED point, so an hour with no rows — a quiet hour, or an unmaterialized hole — made the
-    /// next bucket's denominator 7,200 seconds and halved its published rate; before #4765 a raw point after a
-    /// quiet Query Store interval still was. The <c>rated</c> CTE's comment carries the rule. A consequence
-    /// for callers: a rollup point is never unrated, so the window's first point is NULL-rated only when it is
-    /// a raw point whose rows stored no end.</para>
+    /// <para><b>Two point classes, two denominators (#3653).</b> A rollup point is rated over its bucket width
+    /// (<see cref="DurationTrendRouting.HourlyBucketSecondsSql"/>), a raw point over its own stored length, <c>interval_end_time_utc</c>
+    /// less its start (#4765), and over the spacing to the previous point (the LAG idiom) only where the row stored no end. A LAG over
+    /// the previous EMITTED point made the next bucket after a quiet or unmaterialized hour use 7,200 seconds and halve its rate. A
+    /// rollup point is never unrated, so the window's first point is NULL-rated only when it is a raw point whose rows stored no end.</para>
     /// </summary>
     public static string BuildRollupTrendSql(bool withDatabaseFilter)
     {

@@ -43,9 +43,8 @@ public partial class ServerTab : UserControl
     private const int ChainWindowMinutes = 5;
 
     /// <summary>
-    /// Opens the block-chain viewer scoped to ONE chain — the chain the clicked session belongs to, rooted
-    /// at its lead blocker, with the clicked session highlighted. Fetch + reconstruct + tree-build run off
-    /// the UI thread; only the render touches the UI.
+    /// Opens the block-chain viewer scoped to the ONE chain the clicked session belongs to, rooted at its lead blocker.
+    /// Fetch, reconstruct and tree-build run off the UI thread.
     /// </summary>
     private async Task OpenBlockChainForRowAsync(BlockedProcessReportRow row)
     {

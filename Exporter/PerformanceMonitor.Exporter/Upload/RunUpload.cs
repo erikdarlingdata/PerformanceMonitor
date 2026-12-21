@@ -1,18 +1,16 @@
 namespace PerformanceMonitor.Exporter.Upload;
 
 /// <summary>
-/// Uploads a finished local export: every table's Parquet file first, the manifest last, so a manifest present at the
-/// destination always means every file it lists is already there. The first failed file stops the run before the
-/// manifest is uploaded. Never logs a credential.
+/// Uploads a finished local export: every Parquet file first, the manifest last, so a manifest at the destination means
+/// every file it lists is there. The first failed file stops the run before the manifest. Never logs a credential.
 /// </summary>
 public static class RunUpload
 {
     /// <summary>
-    /// Uploads every table's Parquet file named in the manifest, then the manifest file itself. Throws on the first
-    /// failure (after the retries in <see cref="UploadRetry"/>) and does not upload the manifest if any file failed.
-    /// <paramref name="retryDelay"/> is for tests; the default is 10 s then 30 s. Each uploaded entry gets its wall time in
-    /// <see cref="ManifestTableEntry.UploadMs"/>. <paramref name="beforeManifest"/> runs after the last file is uploaded and
-    /// before the manifest is, so the caller can rewrite the manifest file with those times in it.
+    /// Uploads every Parquet file named in the manifest, then the manifest. Throws on the first failure (after the retries
+    /// in <see cref="UploadRetry"/>) and does not upload the manifest. <paramref name="retryDelay"/> is for tests.
+    /// Each entry gets its wall time in <see cref="ManifestTableEntry.UploadMs"/>. <paramref name="beforeManifest"/> runs
+    /// after the last file and before the manifest, so the caller can rewrite the manifest with those times.
     /// </summary>
     public static async Task UploadRunAsync(
         IUploader uploader, UploadLayout layout, ExportOptions options, Manifest manifest, string manifestPath, TextWriter output,

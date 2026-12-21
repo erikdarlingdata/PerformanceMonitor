@@ -34,6 +34,29 @@ internal static class DarlingQueryTagRollupRouting
     internal sealed record StatsRoute(bool Hourly, DateTime? Ceiling, Dictionary<string, object?> Disclosure);
 
     /// <summary>
+    /// The hourly branch's disclosure (#5983, #6831), shared by every read that serves a window from an hourly rollup: <c>tier</c>, <c>window_end</c>
+    /// (the served end), <c>window_edges_note</c> and the edge fields <c>served_start</c>, <c>start_dropped_from</c>, <c>materialized_to</c> and
+    /// <c>end_hour_counted_whole</c>. #12399: <c>get_finops</c> database_resources merges it too.
+    /// </summary>
+    internal static Dictionary<string, object?> HourlyDisclosure(DateTime windowStart, DateTime windowEnd, DateTime? ceiling)
+    {
+        var (_, servedEnd) = HourlyWindowEdges.ServedSpan(windowStart, null, windowEnd, ceiling);
+        var edges = HourlyWindowEdges.Note(windowStart, null, windowEnd, ceiling);
+        var fields = HourlyWindowEdges.Describe(windowStart, null, windowEnd, ceiling);
+        return new Dictionary<string, object?>
+        {
+            ["tier"] = "hourly",
+            ["window_end"] = servedEnd is DateTime end ? McpHelpers.FormatEffectiveStart(end) : null,
+            ["window_edges_note"] = string.IsNullOrEmpty(edges) ? null : edges,
+            /* #6831: the same edges as fields, so the page says them in its own clock and words instead of reading the note. */
+            ["served_start"] = McpHelpers.FormatEffectiveStart(fields.ServedStart),
+            ["start_dropped_from"] = fields.StartDroppedFrom is DateTime dropped ? McpHelpers.FormatEffectiveStart(dropped) : null,
+            ["materialized_to"] = fields.MaterializedTo is DateTime built ? McpHelpers.FormatEffectiveStart(built) : null,
+            ["end_hour_counted_whole"] = fields.EndCountedWhole,
+        };
+    }
+
+    /// <summary>
     /// Routes the plan-cache and procedures sections independently (their rollups, floors and tiers are independent) and builds each
     /// one's reach disclosure (#5983). The hourly rollup serves a section only when the retention tier left raw and the io route reaches
     /// the window's start. <c>tier Hourly</c> with <c>route Raw</c> falls to raw over a window raw may not hold, and says so.
@@ -71,20 +94,7 @@ internal static class DarlingQueryTagRollupRouting
                     serverIds.Length, windowStart, windowEnd, ceiling, coverage.FloorOf(ioView)));
             if (hourly)
             {
-                var (_, servedEnd) = HourlyWindowEdges.ServedSpan(windowStart, null, windowEnd, ceiling);
-                var edges = HourlyWindowEdges.Note(windowStart, null, windowEnd, ceiling);
-                var fields = HourlyWindowEdges.Describe(windowStart, null, windowEnd, ceiling);
-                return new StatsRoute(true, ceiling, new Dictionary<string, object?>
-                {
-                    ["tier"] = "hourly",
-                    ["window_end"] = servedEnd is DateTime end ? McpHelpers.FormatEffectiveStart(end) : null,
-                    ["window_edges_note"] = string.IsNullOrEmpty(edges) ? null : edges,
-                    /* #6831: the same edges as fields, so the page says them in its own clock and words instead of reading the note. */
-                    ["served_start"] = McpHelpers.FormatEffectiveStart(fields.ServedStart),
-                    ["start_dropped_from"] = fields.StartDroppedFrom is DateTime dropped ? McpHelpers.FormatEffectiveStart(dropped) : null,
-                    ["materialized_to"] = fields.MaterializedTo is DateTime built ? McpHelpers.FormatEffectiveStart(built) : null,
-                    ["end_hour_counted_whole"] = fields.EndCountedWhole,
-                });
+                return new StatsRoute(true, ceiling, HourlyDisclosure(windowStart, windowEnd, ceiling));
             }
 
             /* The raw tier: the reach is what raw holds per server (the probe get_top_queries_by_cpu runs), and the section carries the

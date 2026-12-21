@@ -12,13 +12,11 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// A SQL Agent job run that FAILED (ended) within the alert lookback window, however long it ran. Sourced from a live
-/// msdb.dbo.sysjobhistory query at alert-check time (failure outcomes are not part of the
-/// collected running_jobs snapshot). StepId/StepName/Message describe the actual failing step
-/// (correlated from the run's step rows), falling back to the job-outcome row when a job-level
-/// failure has no failed step.
-/// Canonical shared copy (Phase-5 A0) — Lite and the Dashboard previously carried member-identical
-/// local twins; both apps now alias this type via a global using so call sites are unchanged.
+/// A SQL Agent job run that FAILED within the alert lookback window, however long it ran. Sourced from a live
+/// msdb.dbo.sysjobhistory query at alert-check time, since failure outcomes are not in the collected running_jobs
+/// snapshot. StepId, StepName and Message describe the failing step (correlated from the run's step rows), falling back to
+/// the job-outcome row when a job-level failure has no failed step. Lite and the Dashboard share this type through a
+/// global using.
 /// </summary>
 public class FailedJobInfo
 {
@@ -32,20 +30,17 @@ public class FailedJobInfo
     public string Message { get; set; } = "";
 
     /// <summary>
-    /// The monitored server's UTC offset in minutes, measured by
-    /// <see cref="FailedJobsQuery.Sql"/> in the same statement that read
-    /// <see cref="RunDateTime"/> — negative west of UTC. Null when the row came from somewhere that
-    /// supplied no offset, which leaves <see cref="RunDateTime"/> unconvertible rather than assumed.
-    /// <para>Measured on the server rather than read from collected <c>server_properties</c> because this
-    /// feed is a live msdb query: the server is already on the other end of the connection, so its own
-    /// clock answers at the same instant and for the same login, with no dependency on a collector having
-    /// run.</para>
+    /// The monitored server's UTC offset in minutes (negative west of UTC), measured by <see cref="FailedJobsQuery.Sql"/>
+    /// in the same statement that read <see cref="RunDateTime"/>. Null when the row supplied no offset, which leaves
+    /// <see cref="RunDateTime"/> unconvertible rather than assumed.
+    /// <para>Measured on the server, not read from collected <c>server_properties</c>, because this feed is a live msdb query
+    /// and the server's own clock answers at the same instant with no dependency on a collector having run.</para>
     /// </summary>
     public int? UtcOffsetMinutes { get; set; }
 
     /// <summary>
-    /// #8972: how long the failed run lasted, in seconds (the job-outcome row's <c>run_duration</c>,
-    /// converted by <see cref="FailedJobsQuery.RunDurationToSeconds"/>). Null when the row supplied none.
+    /// #8972: how long the failed run lasted, in seconds (the outcome row's <c>run_duration</c>, converted by
+    /// <see cref="FailedJobsQuery.RunDurationToSeconds"/>). Null when the row supplied none.
     /// <see cref="RunDateTime"/> is when the run STARTED, so the failure instant is the start plus this.
     /// </summary>
     public int? RunDurationSeconds { get; set; }
@@ -84,9 +79,8 @@ public class FailedJobInfo
     public DateTime? RunDateTimeUtc => AlertTimestamp.ToUtc(RunDateTime, UtcOffsetMinutes);
 
     /// <summary>
-    /// The failure instant as an alert body renders it: UTC with a <c>Z</c>, or the server's own clock
-    /// explicitly marked unconverted when no offset accompanied the row. Never a bare instant — see
-    /// <see cref="AlertTimestamp"/> for why the marker rides on the value.
+    /// The failure instant as an alert body renders it: UTC with a <c>Z</c>, or the server's own clock explicitly marked
+    /// unconverted when no offset accompanied the row. See <see cref="AlertTimestamp"/> for why the marker rides on the value.
     /// </summary>
     public string RunDateTimeFormatted => AlertTimestamp.ForServerInstant(RunDateTime, UtcOffsetMinutes);
 }

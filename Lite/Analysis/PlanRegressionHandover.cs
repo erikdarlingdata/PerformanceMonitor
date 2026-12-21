@@ -14,11 +14,11 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// #11246: what the PLAN_REGRESSION fact pass hands the regressed-queries drill-down of the same pass, so the drill-down shows the window the
-/// fact scored and does not read the Query Store a second time. <see cref="Window"/> is the window the fact's cost read resolved
-/// (<see cref="DuckDbFactCollector.ResolvePlanRegressionCostWindowAsync"/>), set as soon as it is known. <see cref="Kept"/> is the candidates
-/// the fact kept after its input check, in the cost statement's order, and is set only when the pass got that far; a pass that left the family
-/// out at its deadline, faulted, or kept nothing leaves it null and the drill-down reads over <see cref="Window"/>.
+/// #11246: what the PLAN_REGRESSION fact pass hands the regressed-queries drill-down of the same pass, so the drill-down shows
+/// the window the fact scored without a second Query Store read. <see cref="Window"/> is the window the fact's cost read resolved
+/// (<see cref="DuckDbFactCollector.ResolvePlanRegressionCostWindowAsync"/>). <see cref="Kept"/> is the candidates kept after the
+/// input check, in the cost statement's order, set only when the pass got that far. Otherwise it is null and the drill-down
+/// reads over <see cref="Window"/>.
 /// </summary>
 internal sealed class PlanRegressionHandover
 {

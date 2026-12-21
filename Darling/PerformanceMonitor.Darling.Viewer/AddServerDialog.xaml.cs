@@ -21,33 +21,23 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's Add / Edit server dialog — the control-plane authoring surface. It WRITES the server
-/// definition to <c>config.config_monitored_servers</c> through <see cref="ViewerDataService"/> so the
-/// running Darling service actually collects it (Stage 3), replacing the severed
-/// <c>viewer-servers.json</c> definition writes. <b>Test Connection</b> is restored as a
-/// <c>test_connect</c> command the SERVICE executes (it holds the network path + credentials); the dialog
-/// enqueues it and polls the result.
+/// The viewer's Add / Edit server dialog, the control-plane authoring surface. It writes the server definition to
+/// <c>config.config_monitored_servers</c> through <see cref="ViewerDataService"/> so the running service collects it.
+/// <b>Test Connection</b> enqueues a <c>test_connect</c> command the SERVICE executes (it holds the network path and
+/// credentials) and polls the result.
 ///
-/// <para><b>Auth + secrets.</b> The service connects with Windows, SQL, and the two non-interactive Entra
-/// modes — service principal and managed identity (#3484) — so those are the modes written (Windows →
-/// <c>integrated</c>; SQL → <c>sql</c> + a password sealed to the service's published key (<see cref="ViewerPasswordKey"/>);
-/// service principal → <c>serviceprincipal</c> + the client secret in the same blob shape; managed identity →
-/// <c>managedidentity</c>, secret-less), never plaintext. A SQL credential PROFILE is resolved to its concrete
-/// username + secret at write time. The INTERACTIVE Entra modes (MFA / device-code / default-credential) have
-/// no headless connect path (<see cref="ServerStoreCredential"/>) and are blocked with a clear message rather
-/// than written un-honorable. Favorites stay viewer-local (<see cref="ViewerServerStore.SetFavorite(int, bool, string[])"/>),
-/// filed under the server's id so they follow it through an edit of its host (#4768).</para>
+/// <para>Auth + secrets: the service connects with Windows, SQL, service principal and managed identity (#3484), written
+/// as <c>integrated</c>, <c>sql</c> (password sealed to <see cref="ViewerPasswordKey"/>), <c>serviceprincipal</c> (secret
+/// in the same blob shape) and <c>managedidentity</c> (secret-less), never plaintext. A SQL credential PROFILE is
+/// resolved to its username + secret at write time. The interactive Entra modes have no headless connect path
+/// (<see cref="ServerStoreCredential"/>) and are blocked with a message. Favorites stay viewer-local
+/// (<see cref="ViewerServerStore.SetFavorite(int, bool, string[])"/>), filed under the server's id so they follow it
+/// through an edit of its host (#4768).</para>
 ///
-/// <para><b>Engine (#3499).</b> The dialog authors both engines the service monitors: SQL Server (the checked
-/// default — an untouched dialog renders the exact pre-selector form) and PostgreSQL, which the service had
-/// carried end to end (registry row, probe, collectors) while this dialog could not say the word — the MCP
-/// <c>add_servers</c> tool and <c>--add-server</c> were the only onboarding routes. The PostgreSQL arm exposes
-/// the one PG-only field (port, blank = 5432) and reuses the shared Database/Encryption/Trust controls (the
-/// service maps the latter two onto sslmode); the SQL-Server-only controls (the Entra/Windows auth modes,
-/// read-only intent, multi-subnet failover) hide, and auth is pinned to SQL — the one mode the PostgreSQL
-/// connect path honors, enforced again at save with the same rule the backend applies. Engine and port ride
-/// through Test Connection and into the registry row, and the row shape matches <c>add_servers</c> exactly:
-/// one server, one identity, whichever door it came in through.</para>
+/// <para>Engine (#3499): SQL Server (the default) and PostgreSQL. The PostgreSQL arm exposes the port (blank = 5432),
+/// reuses the Database/Encryption/Trust controls (the service maps the latter two onto sslmode), hides the SQL-Server-only
+/// controls, and pins auth to SQL, the one mode the PostgreSQL connect path honors, enforced again at save. The row shape
+/// matches <c>add_servers</c> exactly.</para>
 /// </summary>
 public partial class AddServerDialog : Window
 {
@@ -275,18 +265,14 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// #3499: swaps the engine-specific parts of the form. The SQL Server arm is the XAML's default state —
-    /// this handler must restore EXACTLY that state on the way back, which is why it only ever toggles
-    /// Visibility (a hidden checkbox keeps its IsChecked, so an edited row's stored read-only-intent /
-    /// multi-subnet values survive the round trip untouched) and never resets a value.
+    /// #3499: swaps the engine-specific parts of the form. The SQL Server arm is the XAML's default state, so this handler
+    /// only toggles Visibility (a hidden checkbox keeps its IsChecked, so an edited row's stored read-only-intent and
+    /// multi-subnet values survive the round trip) and never resets a value.
     ///
-    /// <para>The PostgreSQL arm hides the auth modes the backend refuses for a PG target — Windows/Kerberos
-    /// and all the Entra modes — and hides the SQL-auth radio too: username/password is the one inline mode
-    /// left, so rather than show a lone radio mislabeled "SQL Server Authentication" it collapses the picker
-    /// and force-checks SQL auth, whose username/password panel then renders directly under the Authentication
-    /// header. The credential-profile source stays offered (a SQL profile is a valid PG credential); a profile
-    /// resolving to a non-SQL mode is refused at build time with the same tailored message, the #3486
-    /// discipline of naming what IS supported instead of a bare no.</para>
+    /// <para>The PostgreSQL arm hides the auth modes the backend refuses for a PG target (Windows/Kerberos and the Entra
+    /// modes) and the SQL-auth radio too: it collapses the picker and force-checks SQL auth. The credential-profile source
+    /// stays offered, and a profile resolving to a non-SQL mode is refused at build time with a message naming what IS
+    /// supported (#3486).</para>
     /// </summary>
     private void EngineMode_Changed(object sender, RoutedEventArgs e)
     {
@@ -347,12 +333,10 @@ public partial class AddServerDialog : Window
         "change it. To move a host between engines, add it as a new server and remove this one.";
 
     /// <summary>
-    /// The #3499 belt on the save/test path: the backend refuses every non-SQL auth mode for a PostgreSQL
-    /// target (the same rule in DarlingConfig.Validate and the MCP add_servers validation), so the dialog
-    /// refuses it too rather than writing a row the service will fail on every sweep. The hidden radios make
-    /// this unreachable from the inline modes; a credential PROFILE resolving to integrated / service
-    /// principal / managed identity is the live route here. Tailored like #3486's refusals: it names what IS
-    /// supported and how to proceed, not just what is not.
+    /// The #3499 backstop on the save/test path: the backend refuses every non-SQL auth mode for a PostgreSQL target (the
+    /// same rule in DarlingConfig.Validate and the MCP add_servers validation), so the dialog refuses it too rather than
+    /// writing a row the service fails on every sweep. A credential PROFILE resolving to integrated / service principal /
+    /// managed identity is the live route here, since the hidden radios block the inline modes.
     /// </summary>
     internal const string PostgresRequiresSqlAuthMessage =
         "A PostgreSQL target requires username/password (SQL) authentication: integrated/Kerberos and the " +
@@ -360,11 +344,10 @@ public partial class AddServerDialog : Window
         "Enter a username and password, or pick a credential profile that carries one.";
 
     /// <summary>
-    /// Parses the PostgreSQL port box (#3499): blank (or an explicit 0) is 0, "use the driver's default"
-    /// (5432) — the same omitted-means-default contract as the MCP add_servers tool's <c>port</c> field, so a
-    /// default-port target added here derives the SAME identity as one onboarded over MCP with port omitted.
-    /// Otherwise an integer in [1, 65535], range-checked here to match that tool's validation rather than
-    /// failing later inside Npgsql. Pure — pinned by Darling.Tests.
+    /// Parses the PostgreSQL port box (#3499): blank (or an explicit 0) is 0, the driver's default (5432), the same
+    /// omitted-means-default contract as the MCP add_servers tool's <c>port</c> field, so the same target gets the same
+    /// identity from either door. Otherwise an integer in [1, 65535], range-checked here rather than failing inside Npgsql.
+    /// Pure, pinned by Darling.Tests.
     /// </summary>
     internal static (int Port, string? Error) ParsePortText(string? text)
     {
@@ -387,11 +370,10 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// Parses the monthly cost box (#7197): blank is 0, the unset value every FinOps read treats as "no cost".
-    /// Otherwise a plain decimal number, zero or more, in invariant form (the box is filled that way on an edit).
-    /// No thousands separator is accepted, so "120,50" is refused instead of stored as 12050, and "abc", "-5"
-    /// and "$120" give a message instead of silently erasing a stored cost to 0 — the same refusal edit_server
-    /// makes. Pure — pinned by Darling.Tests.
+    /// Parses the monthly cost box (#7197): blank is 0, the unset value every FinOps read treats as "no cost". Otherwise a
+    /// plain decimal number, zero or more, in invariant form. No thousands separator is accepted, so "120,50" is refused
+    /// instead of stored as 12050, and "abc", "-5" and "$120" give a message instead of silently erasing a stored cost, the
+    /// same refusal edit_server makes. Pure, pinned by Darling.Tests.
     /// </summary>
     internal static (decimal Cost, string? Error) ParseMonthlyCostText(string? text)
     {
@@ -424,10 +406,8 @@ public partial class AddServerDialog : Window
         $"Leave the {what} blank to keep the stored one. If you change how the server is reached (address, database, login or encryption settings), enter it again.";
 
     /// <summary>True on an edit when the form's connection settings differ from the stored row's by the rule the web and MCP
-    /// edit use (<see cref="ServerConnectionIdentity.Differ"/>: host, port, engine, database, read-only intent,
-    /// authentication, username, encrypt mode, trust certificate and multi-subnet failover). A port the box cannot parse
-    /// counts as unchanged here: the form's own port check reports it. The authentication and username are the ones the
-    /// credential being resolved carries.</summary>
+    /// edit use (<see cref="ServerConnectionIdentity.Differ"/>). A port the box cannot parse counts as unchanged here, because
+    /// the form's own port check reports it. The authentication and username are the ones the credential being resolved carries.</summary>
     private bool ReachMovedFromForm(string auth, string? username)
     {
         if (_existing is null)
@@ -455,10 +435,9 @@ public partial class AddServerDialog : Window
         PostgresEngineRadio.IsChecked == true ? null : QueryStoreReplicaSetting.Normalize(QueryStoreReplicaBox.Text);
 
     /// <summary>
-    /// Resolves the chosen credential source into the store's (auth, username, encrypted blob), or a
-    /// user-facing error. Shared by Save and Test Connection so both apply the identical rules — including
-    /// blocking the Azure/Entra modes the service can't honor and keeping an existing blob when the password
-    /// box is left blank on edit.
+    /// Resolves the chosen credential source into the store's (auth, username, encrypted blob), or a user-facing error.
+    /// Shared by Save and Test Connection so both apply the same rules, including blocking the Entra modes the service can't
+    /// honor and keeping an existing blob when the password box is left blank on edit.
     /// </summary>
     private bool TryResolveCredential(out string auth, out string? username, out string? encryptedPassword, out string? secret, out string? error)
     {
@@ -638,9 +617,9 @@ public partial class AddServerDialog : Window
         + "in darling.json, or a server in darling.json names the id. An id saved here does not take effect until then.";
 
     /// <summary>
-    /// Turns the Azure resource id box into the value to store, or a sentence for the status line (#12299): blank is "not set", and
-    /// an id goes through the one shared check (<see cref="AzureResourceSettings.Validate"/>), the same one the web, MCP and
-    /// service apply. The subscription list lives in darling.json, which this seat cannot read, so the service holds that check.
+    /// Turns the Azure resource id box into the value to store, or a sentence for the status line (#12299): blank is "not
+    /// set", and an id goes through the shared check (<see cref="AzureResourceSettings.Validate"/>). The subscription list
+    /// lives in darling.json, which this seat cannot read, so the service holds that check.
     /// </summary>
     internal static (string? ResourceId, string? Error) ResolveAzureResourceId(string? text, bool isPostgres, string? host)
     {
@@ -651,12 +630,11 @@ public partial class AddServerDialog : Window
 
     /// <summary>
     /// Turns the two AWS boxes into the values to store, or a sentence for the status line (#5452). Blank is "not set". The
-    /// pair goes through the one shared check (<see cref="AwsRoleSettings.ValidatePair"/>). On an edit, a new role while an
-    /// external ID is stored needs the ID changed or cleared with it (<see cref="AwsRoleSettings.RoleChangeNeedsExternalId"/>):
-    /// the store's trigger refuses it for this seat, which does not own the table, so the dialog says so first. The ID
-    /// is never read back, so it counts as sent only when a new one was typed or <paramref name="clearExternalId"/> is
-    /// ticked (the stored one stays otherwise), and typing one while ticking the clear box is a sentence for the status
-    /// line. A blank role on an edit clears the stored role, because the box was filled with it.
+    /// pair goes through <see cref="AwsRoleSettings.ValidatePair"/>. On an edit, a new role while an external ID is stored
+    /// needs the ID changed or cleared with it (<see cref="AwsRoleSettings.RoleChangeNeedsExternalId"/>): the store's trigger
+    /// refuses it for this seat, so the dialog says so first. The ID is never read back, so it counts as sent only when a new
+    /// one was typed or <paramref name="clearExternalId"/> is ticked, and typing one while ticking the clear box is refused.
+    /// A blank role on an edit clears the stored role, because the box was filled with it.
     /// </summary>
     internal static (string? Role, string? ExternalId, bool ExternalIdSent, string? Error) ResolveAwsRole(
         string? roleText, string? externalIdText, bool clearExternalId, string? storedRole, bool storedExternalIdSet)
@@ -852,9 +830,8 @@ public partial class AddServerDialog : Window
     private readonly ViewerSealCache _sealCache = new();
 
     /// <summary>
-    /// Reads the form into a store row and seals a newly entered password (#5366) to the service's published key, for that
-    /// row's connection settings. A password that is kept (a blank box on edit) stays as stored. The error is a sentence for
-    /// the status line; it never carries a password.
+    /// Reads the form into a store row and seals a newly entered password (#5366) to the service's published key. A kept
+    /// password (a blank box on edit) stays as stored. The error is a sentence for the status line and never carries a password.
     /// </summary>
     private async Task<(MonitoredServerRow? Row, string? Error)> BuildSealedRowFromFormAsync()
     {
@@ -923,9 +900,9 @@ public partial class AddServerDialog : Window
         "A server with this address (and database / read-only intent) is already monitored. Edit it from Manage Servers instead.";
 
     /// <summary>
-    /// What the Add dialog says when <see cref="ViewerDataService.AddMonitoredServerAsync"/> wrote nothing (#4789).
-    /// The same server again reads as already monitored; a different server that hashes to the same id is named,
-    /// because that is the one the operator has to reconcile with; a vanished holder just asks for another try.
+    /// What the Add dialog says when <see cref="ViewerDataService.AddMonitoredServerAsync"/> wrote nothing (#4789): the same
+    /// server again reads as already monitored, a different server that hashes to the same id is named so the operator can
+    /// reconcile it, and a vanished holder asks for another try.
     /// </summary>
     internal static string DescribeRefusedAdd(MonitoredServerAddResult result) => result.Outcome switch
     {
@@ -1216,10 +1193,10 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// #6472: copies the login and grant script for the server in the form. The principal follows the form's authentication: the SQL
-    /// login typed, the Entra identity placeholder, or, for Windows authentication, the account the service runs as (read from the service's
-    /// registry key on this machine) and a clearly marked placeholder when the service is not on this machine. The script is
-    /// built by <see cref="MonitoringGrantScript"/>, the same list the service's <c>--grant-script</c> command and the connection test read.
+    /// #6472: copies the login and grant script for the server in the form. The principal follows the form's authentication:
+    /// the SQL login typed, the Entra identity placeholder, or for Windows authentication the account the service runs as
+    /// (read from the service's registry key on this machine) or a marked placeholder when the service is elsewhere. The
+    /// script comes from <see cref="MonitoringGrantScript"/>, the list the service's <c>--grant-script</c> command uses.
     /// </summary>
     private void CopyGrantScriptButton_Click(object sender, RoutedEventArgs e)
     {
@@ -1304,29 +1281,24 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// #1828: SizeToContent growth is top-anchored, so expanding a tall auth panel mid-session can
-    /// carry the pinned footer past the bottom of the work area without ever hitting the MaxHeight
-    /// clamp - MaxHeight limits total height, not position. When growth pushes the bottom edge
-    /// off-screen, pull the window up so the footer stays visible: the SizeToContent-friendly form
-    /// of the Dashboard twin's SizeToWorkArea() top-pinning. Mirrors Lite's AddServerDialog.
+    /// #1828: SizeToContent growth is top-anchored, so expanding a tall auth panel can carry the pinned footer past the
+    /// bottom of the work area without hitting the MaxHeight clamp, which limits height and not position. The window is
+    /// pulled up so the footer stays visible. Mirrors Lite's AddServerDialog.
     ///
-    /// <para>#1891: the work area is the one belonging to the monitor this dialog is actually on, not
-    /// the primary monitor's. Both the clamp and the height cap live in the shared
+    /// <para>#1891: the work area is the one of the monitor the dialog is on. The clamp and the height cap live in
     /// <see cref="WindowWorkArea"/> so this dialog and Lite's twin cannot drift.</para>
     /// </summary>
     private void Dialog_SizeChanged(object sender, SizeChangedEventArgs e) => WindowWorkArea.Clamp(this);
 
     /// <summary>
-    /// The first point at which there is an HWND to ask which monitor we are on, so it is the earliest the
-    /// height cap can be anything better than the primary monitor's. Until now MaxHeight is whatever the
-    /// constructor left, which is the pre-#1891 answer.
+    /// The first point at which there is an HWND to ask which monitor the dialog is on, so the earliest the height cap can
+    /// use that monitor and not the primary one.
     /// </summary>
     private void Dialog_SourceInitialized(object sender, EventArgs e) => WindowWorkArea.Clamp(this);
 
     /// <summary>
-    /// Dragging the dialog to a different monitor changes the answer, and nothing else would notice: the
-    /// MaxHeight this replaced was a one-shot XAML binding to the primary monitor evaluated at load and never
-    /// re-read, so a dialog moved to a shorter screen kept the taller screen's cap forever.
+    /// Dragging the dialog to another monitor changes the work area and nothing else would notice, so a dialog moved to a
+    /// shorter screen would keep the taller screen's cap.
     /// </summary>
     private void Dialog_LocationChanged(object sender, EventArgs e) => WindowWorkArea.Clamp(this);
 }

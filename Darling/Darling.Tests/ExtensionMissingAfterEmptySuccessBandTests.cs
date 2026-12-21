@@ -29,6 +29,13 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
 {
     private const string Collector = "pg_plan_capture";
     private const string PgCpu = "pg_cpu_utilization";
+    private const string PgWaitInsights = "pg_wait_insights";
+    private const string AbandonedStatus = "ABANDONED";
+    private const string YieldedStatus = "YIELDED";
+
+    /* Where a run is added to an old-error window: after its last error, and between its errors. */
+    private const int AfterTheLastError = 30;
+    private const int BetweenTheErrors = 65;
 
     private sealed record Run(DateTime At, string Status, int Rows);
 
@@ -50,7 +57,8 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
     /// <summary>The aggregates the health reads take over a window of the run log.</summary>
     private sealed record Window(
         long Total, long Successes, long Errors, long ExtensionMissing,
-        DateTime? LastSuccess, DateTime? LastRun, DateTime? LastNonSkip, DateTime? LastProductive, DateTime? LastStreakBreak)
+        DateTime? LastSuccess, DateTime? LastRun, DateTime? LastNonSkip, DateTime? LastProductive, DateTime? LastStreakBreak,
+        long Refusals = 0, long Abandoned = 0)
     {
         public static Window Of(IReadOnlyCollection<Run> runs) => new(
             runs.Count,
@@ -61,7 +69,9 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
             Newest(runs),
             Newest(runs.Where(r => !CollectorRuntimePrecondition.IsNamedSkip(r.Status))),
             Newest(runs.Where(r => r.Rows > 0)),
-            Newest(runs.Where(r => !(r.Status == "SUCCESS" && r.Rows == 0))));
+            Newest(runs.Where(r => !(r.Status == "SUCCESS" && r.Rows == 0))),
+            runs.Count(r => r.Status == CollectorRuntimePrecondition.DegradedStatus),
+            runs.Count(r => r.Status == AbandonedStatus));
 
         private static DateTime? Newest(IEnumerable<Run> runs) =>
             runs.Select(r => (DateTime?)r.At).DefaultIfEmpty(null).Max();
@@ -78,6 +88,8 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
             TotalRuns = w.Total,
             SuccessCount = w.Successes,
             ErrorCount = w.Errors,
+            PermissionDeniedCount = w.Refusals,
+            AbandonedCount = w.Abandoned,
             ExtensionMissingCount = w.ExtensionMissing,
             LastSuccessTime = w.LastSuccess,
             LastRunTime = w.LastRun,
@@ -91,6 +103,8 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
             TotalRuns = w.Total,
             SuccessCount = w.Successes,
             ErrorCount = w.Errors,
+            PermissionDeniedCount = w.Refusals,
+            AbandonedCount = w.Abandoned,
             ExtensionMissingCount = w.ExtensionMissing,
             LastSuccessTime = w.LastSuccess,
             LastRunTime = w.LastRun,
@@ -133,7 +147,7 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
         table.Columns.Add("latest_run_note", typeof(string));
 
         table.Rows.Add(
-            1, collector, w.Total, w.Successes, w.Errors, Cell(w.LastSuccess), 0L, Cell(w.LastRun), 0L, w.ExtensionMissing,
+            1, collector, w.Total, w.Successes, w.Errors, Cell(w.LastSuccess), w.Refusals, Cell(w.LastRun), w.Abandoned, w.ExtensionMissing,
             Cell(w.LastNonSkip), Cell(w.LastProductive), Cell(w.LastStreakBreak), DBNull.Value);
         var reader = table.CreateDataReader();
         Assert.True(reader.Read());
@@ -244,6 +258,13 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
             EmptySuccessesThenExtensionMissing(now, lastSuccessHoursAgo: 3, successRows: 5),
             PgCpu);
 
+        /* #12431: pg_wait_insights records the same skip when Performance Insights is off, so it bands alike on every surface. */
+        AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, EmptySuccessesThenExtensionMissing(now, successRows: 5), PgWaitInsights);
+        AssertEverySurface(
+            CollectorHealthClassifier.Warning,
+            EmptySuccessesThenExtensionMissing(now, lastSuccessHoursAgo: 3, successRows: 5),
+            PgWaitInsights);
+
         /* The same two histories with nothing stored are the setup step, not a failure. */
         AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, EmptySuccessesThenExtensionMissing(now));
         AssertEverySurface(
@@ -275,5 +296,166 @@ public sealed class ExtensionMissingAfterEmptySuccessBandTests
 
         /* Without the error the window is the skip alone. */
         AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, runs);
+    }
+
+    /// <summary>Successes that stored rows, then errors, then nothing but EXTENSION_MISSING: the errors end before the newest run.</summary>
+    private static List<Run> SuccessesThenErrorsThenExtensionMissing(DateTime now) =>
+        Hourly(now, 144, 72, "SUCCESS", 5)
+            .Concat(Hourly(now, 71, 60, "ERROR"))
+            .Concat(Hourly(now, 59, 0, CollectorRuntimePrecondition.ExtensionMissingStatus))
+            .ToList();
+
+    /// <summary>Errors for twelve hours, the newest sixty hours old, then nothing but EXTENSION_MISSING: no success in the window.</summary>
+    private static List<Run> ErrorsThenOnlyExtensionMissing(DateTime now) =>
+        Hourly(now, 71, 60, "ERROR")
+            .Concat(Hourly(now, 59, 0, CollectorRuntimePrecondition.ExtensionMissingStatus))
+            .ToList();
+
+    /// <summary>EXTENSION_MISSING, one error an hour ago, then EXTENSION_MISSING again: the error is inside the stale cutoff and not the newest run.</summary>
+    private static List<Run> ExtensionMissingAroundARecentError(DateTime now, bool withEarlierSuccesses) =>
+        (withEarlierSuccesses ? Hourly(now, 144, 72, "SUCCESS", 5) : Enumerable.Empty<Run>())
+            .Concat(Hourly(now, 71, 2, CollectorRuntimePrecondition.ExtensionMissingStatus))
+            .Concat(Hourly(now, 1, 1, "ERROR"))
+            .Concat(Hourly(now, 0, 0, CollectorRuntimePrecondition.ExtensionMissingStatus))
+            .ToList();
+
+    /// <summary>
+    /// #12407: every error in the window is older than the stale cutoff and the runs since are all EXTENSION_MISSING. For a Performance
+    /// Insights collector that is the setup state on every surface, with or without a success in the window. Another collector keeps the
+    /// success clock, so it stays FAILING.
+    /// </summary>
+    [Theory]
+    [InlineData(PgCpu)]
+    [InlineData(PgWaitInsights)]
+    public void PerformanceInsightsCollector_ErrorsThenOnlyExtensionMissing_PastTheStaleCutoff_BandsExtensionMissing(string collector)
+    {
+        var now = DateTime.UtcNow;
+        var noSuccess = ErrorsThenOnlyExtensionMissing(now);
+        var withSuccesses = SuccessesThenErrorsThenExtensionMissing(now);
+
+        AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, noSuccess, collector);
+        AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, withSuccesses, collector);
+        AssertEverySurface(CollectorHealthClassifier.Failing, noSuccess);
+        AssertEverySurface(CollectorHealthClassifier.Failing, withSuccesses);
+    }
+
+    /// <summary>
+    /// #12407: an error inside the stale cutoff is a real failure, whether it sits between EXTENSION_MISSING runs or is the newest run, so the
+    /// row stays FAILING on every surface, the fleet liveness form included.
+    /// </summary>
+    [Theory]
+    [InlineData(PgCpu)]
+    [InlineData(PgWaitInsights)]
+    public void PerformanceInsightsCollector_AnErrorInsideTheStaleCutoff_StaysFailing(string collector)
+    {
+        var now = DateTime.UtcNow;
+
+        AssertEverySurface(CollectorHealthClassifier.Failing, ExtensionMissingAroundARecentError(now, withEarlierSuccesses: false), collector);
+        AssertEverySurface(CollectorHealthClassifier.Failing, ExtensionMissingAroundARecentError(now, withEarlierSuccesses: true), collector);
+        AssertEverySurface(
+            CollectorHealthClassifier.Failing,
+            SuccessesThenErrorsThenExtensionMissing(now).Append(new Run(now.AddMinutes(-1), "ERROR", 0)).ToList(),
+            collector);
+    }
+
+    /// <summary>
+    /// #12407: the fleet liveness form reads a setup state exactly when the one-server row bands EXTENSION_MISSING, for a window whose errors
+    /// are all old (the setup state) and for one with an error an hour ago (not the setup state).
+    /// </summary>
+    [Theory]
+    [InlineData(PgCpu)]
+    [InlineData(PgWaitInsights)]
+    public void PerformanceInsightsCollector_FleetLivenessAgreesWithTheOneServerRow_ForAnOldAndARecentError(string collector)
+    {
+        var now = DateTime.UtcNow;
+        var windows = new[]
+        {
+            (Runs: SuccessesThenErrorsThenExtensionMissing(now), IsSetupState: true),
+            (Runs: ErrorsThenOnlyExtensionMissing(now), IsSetupState: true),
+            (Runs: ExtensionMissingAroundARecentError(now, withEarlierSuccesses: true), IsSetupState: false),
+            (Runs: ExtensionMissingAroundARecentError(now, withEarlierSuccesses: false), IsSetupState: false),
+        };
+
+        foreach (var (runs, isSetupState) in windows)
+        {
+            var bands = Bands(runs, collector);
+            var oneServerIsSetupState = bands["get_collection_health row"] == CollectorHealthClassifier.ExtensionMissing;
+            var livenessIsSetupState = bands["fleet liveness outcome"] == CollectorHealthClassifier.ExtensionMissing;
+
+            Assert.Equal(isSetupState, oneServerIsSetupState);
+            Assert.Equal(oneServerIsSetupState, livenessIsSetupState);
+        }
+    }
+
+    /// <summary>
+    /// #12436: old errors are forgiven only when the window holds nothing but successes, errors and EXTENSION_MISSING runs. One refusal, one
+    /// abandoned run or one yielded run keeps the ordinary ladder, which bands FAILING for a collector with no recent success: on the
+    /// one-server row, the Viewer rows and the fleet liveness form alike. The extra run sits after the last error or between the errors,
+    /// in a window with and without earlier successes.
+    /// </summary>
+    [Theory]
+    [InlineData(PgCpu, CollectorRuntimePrecondition.DegradedStatus, AfterTheLastError)]
+    [InlineData(PgCpu, AbandonedStatus, AfterTheLastError)]
+    [InlineData(PgCpu, YieldedStatus, AfterTheLastError)]
+    [InlineData(PgWaitInsights, CollectorRuntimePrecondition.DegradedStatus, AfterTheLastError)]
+    [InlineData(PgWaitInsights, AbandonedStatus, AfterTheLastError)]
+    [InlineData(PgWaitInsights, YieldedStatus, AfterTheLastError)]
+    [InlineData(PgCpu, CollectorRuntimePrecondition.DegradedStatus, BetweenTheErrors)]
+    [InlineData(PgCpu, AbandonedStatus, BetweenTheErrors)]
+    [InlineData(PgCpu, YieldedStatus, BetweenTheErrors)]
+    [InlineData(PgWaitInsights, CollectorRuntimePrecondition.DegradedStatus, BetweenTheErrors)]
+    [InlineData(PgWaitInsights, AbandonedStatus, BetweenTheErrors)]
+    [InlineData(PgWaitInsights, YieldedStatus, BetweenTheErrors)]
+    public void PerformanceInsightsCollector_OldErrorsThenExtensionMissing_WithOneOtherRun_StaysFailing(
+        string collector, string otherStatus, int otherRunHoursAgo)
+    {
+        var now = DateTime.UtcNow;
+        var oldErrorWindows = new[] { ErrorsThenOnlyExtensionMissing(now), SuccessesThenErrorsThenExtensionMissing(now) };
+
+        foreach (var oldErrors in oldErrorWindows)
+        {
+            AssertEverySurface(CollectorHealthClassifier.ExtensionMissing, oldErrors, collector);
+
+            var withOtherRun = oldErrors.Append(new Run(now.AddHours(-otherRunHoursAgo), otherStatus, 0)).ToList();
+            AssertEverySurface(CollectorHealthClassifier.Failing, withOtherRun, collector);
+        }
+    }
+
+    /// <summary>
+    /// #12436: the fleet liveness form is given the server's resolved cadence. An error five hours ago, then only EXTENSION_MISSING runs, is
+    /// past the shipped stale cutoff and inside the one a 240-minute schedule override gives, so with the override both the one-server row
+    /// and the fleet form read it as a failure, and without it both read the setup state.
+    /// </summary>
+    [Theory]
+    [InlineData(PgCpu)]
+    [InlineData(PgWaitInsights)]
+    public void PerformanceInsightsCollector_ErrorBetweenTheShippedAndTheOverrideStaleCutoff_FleetFormAgreesWithTheOneServerRow(string collector)
+    {
+        const int overrideMinutes = 240;
+        var now = DateTime.UtcNow;
+        var runs = Hourly(now, 5, 5, "ERROR")
+            .Concat(Hourly(now, 4, 0, CollectorRuntimePrecondition.ExtensionMissingStatus))
+            .ToList();
+        var w = Window.Of(runs);
+
+        CollectorHealth OneServerRow(int? effectiveFrequencyMinutes) => new()
+        {
+            CollectorName = collector,
+            TotalRuns = w.Total,
+            SuccessCount = w.Successes,
+            ErrorCount = w.Errors,
+            ExtensionMissingCount = w.ExtensionMissing,
+            LastSuccessTime = w.LastSuccess,
+            LastRunTime = w.LastRun,
+            LastNonSkipTime = w.LastNonSkip,
+            LastProductiveTime = w.LastProductive,
+            EffectiveFrequencyMinutes = effectiveFrequencyMinutes,
+        };
+
+        Assert.Equal(CollectorHealthClassifier.ExtensionMissing, OneServerRow(null).HealthStatus);
+        Assert.Equal(CollectorHealthClassifier.ExtensionMissing, LivenessOutcome(w, collector));
+
+        Assert.Equal(CollectorHealthClassifier.Failing, OneServerRow(overrideMinutes).HealthStatus);
+        Assert.Equal("not needs_setup", LivenessOutcome(w, collector, overrideMinutes));
     }
 }

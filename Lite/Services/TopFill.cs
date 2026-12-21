@@ -13,16 +13,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #5313: the bounded fill behind Lite's Top Queries and Query Store top reads, the twin of Darling's
-/// <c>TopFill</c>. Those statements rank candidate groups, look up each one's newest text and drop the WAITFOR
-/// shells, then cap at <c>top</c>. A fixed over-fetch of five covers up to five shells; a window whose top groups
-/// hold more of them (a WAITFOR runs long, so the Query Store duration ranking puts them high) returned a short
-/// page. This asks again with a larger candidate limit while the page is short AND the last round filled its whole
-/// candidate limit (more candidates may exist), up to a hard bound: at most <see cref="MaxRounds"/> rounds, and the
-/// candidate limit never passes <c>top + </c><see cref="MaxExtraCandidates"/>. Round one is exactly the old
-/// statement (<c>top + 5</c>), so a read that was already full costs what it did.
-/// <para>Each round reports how many candidates its ranking produced, on its own row, so a round whose candidates
-/// were ALL trimmed (every one a WAITFOR statement) still says whether more exist.</para>
+/// #5313: the bounded fill behind Lite's Top Queries and Query Store top reads, the twin of Darling's <c>TopFill</c>. Those
+/// statements rank candidate groups, look up each one's newest text, drop the WAITFOR shells, then cap at <c>top</c>. When a
+/// window's top groups hold more shells than the over-fetch of five covers (a WAITFOR runs long, so the Query Store duration
+/// ranking puts them high), the page comes up short. This asks again with a larger candidate limit while the page is short and
+/// the last round filled its candidate limit, up to <see cref="MaxRounds"/> rounds and <c>top + </c>
+/// <see cref="MaxExtraCandidates"/> candidates. Round one is <c>top + 5</c>.
+/// <para>Each round reports how many candidates its ranking produced, so a round whose candidates were all trimmed still says
+/// whether more exist.</para>
 /// </summary>
 internal static class TopFill
 {
@@ -42,9 +40,8 @@ internal static class TopFill
     public static int FirstCandidates(int top) => Clamp((long)top + FirstExtra);
 
     /// <summary>
-    /// The next round's candidate limit, or null when the page is done: it holds <paramref name="top"/> rows, the
-    /// last round did not fill its candidate limit (the candidates ran out), the round bound is reached, or the
-    /// limit cannot grow any further.
+    /// The next round's candidate limit, or null when the page is done: it holds <paramref name="top"/> rows, the last round did
+    /// not fill its limit, the round bound is reached, or the limit cannot grow.
     /// </summary>
     public static int? NextCandidates(int top, int round, int candidates, int returned, int candidateCount)
     {
@@ -77,11 +74,10 @@ internal static class TopFill
     }
 
     /// <summary>
-    /// #8570: the same fill with no round or candidate bound, for an existence test. It grows the candidate limit by
-    /// <see cref="Growth"/> until the page holds <paramref name="top"/> rows or a round ranks fewer candidates than
-    /// its limit (every candidate was seen), so an empty page means no showable group exists, however many WAITFOR
-    /// groups rank above one. The bounded <see cref="RunAsync{T}"/> stops after <see cref="MaxRounds"/> rounds, where
-    /// a short page can still leave showable groups unranked.
+    /// #8570: the same fill with no round or candidate bound, for an existence test. It grows the limit by
+    /// <see cref="Growth"/> until the page holds <paramref name="top"/> rows or a round ranks fewer candidates than its limit,
+    /// so an empty page means no showable group exists. The bounded <see cref="RunAsync{T}"/> stops after
+    /// <see cref="MaxRounds"/>, where a short page can still leave showable groups unranked.
     /// </summary>
     public static async Task<List<T>> RunUntilExhaustedAsync<T>(int top, Func<int, Task<(List<T> Rows, int CandidateCount)>> round)
     {

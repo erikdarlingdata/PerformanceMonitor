@@ -20,9 +20,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
 /// <summary>
-/// The store read behind PerfCast's storage projection (#10525). It reads the same <c>v_database_size_stats</c> history
-/// the FinOps Storage Growth reads do (<see cref="DarlingFinOpsStorageGrowthReader"/>), per file rather than summed per
-/// database, and hands it to the pure <see cref="StorageHeadroomProjection"/> engine. The clock reading is the caller's.
+/// The store read behind PerfCast's storage projection (#10525): the <c>v_database_size_stats</c> history the FinOps Storage Growth reads use
+/// (<see cref="DarlingFinOpsStorageGrowthReader"/>), per file rather than summed per database, handed to the pure <see cref="StorageHeadroomProjection"/> engine.
+/// The clock reading is the caller's.
 /// </summary>
 public static class DarlingPerfCastStorageReader
 {
@@ -35,25 +35,16 @@ public static class DarlingPerfCastStorageReader
     private const string ProjectedFileFilter = "(upper(s.file_type_desc) = 'ROWS' AND s.database_name <> 'tempdb')";
 
     /// <summary>
-    /// The last sample of each UTC day for each data file of one server, over the window the 60-day line needs.
-    /// $1 server_id, $2 the window start (exclusive), $3 the as-of instant (inclusive), $4 one database or NULL for every
-    /// database. Only ROWS files outside tempdb are read, so log and tempdb history is never sorted. A row with no file
-    /// id is the whole-database row an Azure SQL Database sibling had before the collector read each database on its own
-    /// connection (<c>AzureSiblingDatabaseSize</c>), not a file, so it is left out. Both bounds on
-    /// <c>collection_time</c> let the planner exclude every chunk outside the window.
-    ///
-    /// <para><c>collection_time</c> is <c>timestamp</c> without a time zone holding UTC, so the day bucket is a UTC day
-    /// whatever the session's time zone. Within a day a row with a used size sorts before a row whose used-space probe
-    /// failed, so the day keeps its last measured reading. <c>last_seen</c> is the file's newest row in the window, with
-    /// or without a used size, and <c>database_latest</c> its database's newest data file row, the latest size collection
-    /// of that database. Both come from the same statement as the samples, so they share one snapshot: an Azure SQL
-    /// Database size run commits each database on its own under one shared stamp, and a second read could see a stamp
-    /// newer than every file it was compared with.</para>
-    ///
-    /// <para>The <c>newest_*</c> columns are the size and growth settings, file name and volume of the file's newest row in
-    /// the window, with or without a used size, so a probe that failed after the day's last measured reading still sets the
-    /// file's limits and names the volume whose free space it read (#10630). Rows with the same stamp are ordered by
-    /// <c>collection_id</c>, newest first, so the newest row and the day's reading are the same on every read.</para>
+    /// The last sample of each UTC day for each data file of one server, over the window the 60-day line needs. $1 server_id, $2 the window start (exclusive),
+    /// $3 the as-of instant (inclusive), $4 one database or NULL for every database. Only ROWS files outside tempdb are read. A row with no file id is the old
+    /// whole-database row of an Azure SQL Database sibling (<c>AzureSiblingDatabaseSize</c>), not a file, and is left out. Both bounds on <c>collection_time</c> let the planner exclude chunks.
+    /// <para><c>collection_time</c> is <c>timestamp</c> without a time zone holding UTC, so the day bucket is a UTC day whatever the session's time zone. Within a day a row with a used size
+    /// sorts before one whose used-space probe failed, so the day keeps its last measured reading. <c>last_seen</c> is the file's newest row in the window, with or without a used size,
+    /// and <c>database_latest</c> its database's newest data file row. Both come from the same statement as the samples so they share one snapshot: an Azure SQL Database size run
+    /// commits each database on its own under one shared stamp, and a second read could see a stamp newer than every file it was compared with.</para>
+    /// <para>The <c>newest_*</c> columns are the size and growth settings, file name and volume of the file's newest row in the window, with or without a used size, so a probe that failed
+    /// after the day's last measured reading still sets the file's limits and names the volume whose free space it read (#10630).
+    /// Rows with the same stamp order by <c>collection_id</c>, newest first, so the newest row and the day's reading are the same on every read.</para>
     /// </summary>
     public const string FileDailySamplesSql = @"
 SELECT DISTINCT ON (s.database_name, s.file_id, " + DayBucket + @")
@@ -109,12 +100,10 @@ AND   ($4::text IS NULL OR s.database_name = $4)
 AND   " + ProjectedFileFilter + @" IS NOT TRUE
 ORDER BY s.database_name, s.file_id, s.collection_time DESC";
 
-    /// <summary>Each data file's daily samples over the last <see cref="StorageHeadroomProjection.LongLineDays"/> days
-    /// up to <paramref name="asOfUtc"/>, for one server or one of its databases, plus every other file seen in the last
-    /// <see cref="StorageHeadroomProjection.RecentSampleDays"/> days with no samples and a newest row holding only its
-    /// latest stamp and allocated size, for the engine to name, less every file of a database the newest database states
-    /// snapshot no longer lists and none of whose rows is newer than it (#10651). A file's name, type and volume are from
-    /// its latest row. Files come back in database and file id order, samples oldest first. <paramref name="logger"/> takes
+    /// <summary>Each data file's daily samples over the last <see cref="StorageHeadroomProjection.LongLineDays"/> days up to <paramref name="asOfUtc"/>, for one server or one of its databases,
+    /// plus every other file seen in the last <see cref="StorageHeadroomProjection.RecentSampleDays"/> days with no samples and a newest row holding only its latest stamp and allocated size,
+    /// for the engine to name, less every file of a database the newest database states snapshot does not list and none of whose rows is newer than it (#10651).
+    /// A file's name, type and volume are from its latest row. Files come back in database and file id order, samples oldest first. <paramref name="logger"/> takes
     /// the warning when the snapshot read fails open.</summary>
     public static async Task<List<StorageFileSeries>> GetFileSeriesAsync(
         NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int commandTimeoutSeconds,
@@ -127,11 +116,9 @@ ORDER BY s.database_name, s.file_id, s.collection_time DESC";
     /// lists and none of whose rows is newer than it, in name order. Empty with no snapshot.</param>
     public sealed record FileSeriesRead(List<StorageFileSeries> Series, IReadOnlyList<string> DroppedDatabases);
 
-    /// <summary><see cref="GetFileSeriesAsync"/> with the databases its snapshot rule left out, so a caller whose series is empty
-    /// because of that rule can say so rather than say no rows were collected (#10651). With <paramref name="keepSamplesBeforeDrop"/>
-    /// (the saved projection check, #10793) a database the snapshot does not list keeps its files and its samples not newer than the
-    /// snapshot, the days before the drop, and loses every sample newer than it. It is still named in
-    /// <see cref="FileSeriesRead.DroppedDatabases"/> when the default rule would leave it out.</summary>
+    /// <summary><see cref="GetFileSeriesAsync"/> with the databases its snapshot rule left out, so a caller whose series is empty because of that rule can say so (#10651).
+    /// With <paramref name="keepSamplesBeforeDrop"/> (the saved projection check, #10793) a database the snapshot does not list keeps its files and the samples not newer
+    /// than the snapshot and loses every newer sample. It is still named in <see cref="FileSeriesRead.DroppedDatabases"/> when the default rule would leave it out.</summary>
     public static async Task<FileSeriesRead> ReadFileSeriesAsync(
         NpgsqlDataSource dataSource, int serverId, string? databaseName, DateTime asOfUtc, int commandTimeoutSeconds,
         CancellationToken cancellationToken, ILogger? logger = null, bool keepSamplesBeforeDrop = false)

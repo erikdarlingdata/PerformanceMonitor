@@ -44,12 +44,10 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The ranking both file I/O statements share, so the series the first counts are the series the second
-    /// charts — Darling's <c>DarlingTrendReader.FileIoRankedCte</c> in DuckDB's dialect. A series is a
-    /// (database, file type) pair, or each file of the database <c>$4</c> names; ranked by the window's summed
-    /// I/O stall, operations then names breaking ties. Only series that read or wrote rank, and a restart row
-    /// (a stored interval of 0, #3540) ranks nothing, because the trend drops it.
-    /// $1 server_id, $2/$3 window (UTC), $4 database (NULL = all).
+    /// The ranking both file I/O statements share, so the series the first counts are the series the second charts (Darling's
+    /// <c>DarlingTrendReader.FileIoRankedCte</c> in DuckDB's dialect). A series is a (database, file type) pair, or each file of the database <c>$4</c> names,
+    /// ranked by the window's summed I/O stall, then operations, then names. Only series that read or wrote rank, and a restart row (stored interval 0, #3540)
+    /// ranks nothing. $1 server_id, $2/$3 window (UTC), $4 database (NULL = all).
     /// </summary>
     private const string FileIoRankedCte = @"
 ranked AS (
@@ -116,11 +114,9 @@ ORDER BY series_rank";
     }
 
     /// <summary>
-    /// The second read (#3897): the top <paramref name="chartedSeries"/> series each on its own line, every
-    /// ranked series past them folded into one "(other)" line per COLLECTION before bucketing, and latency
-    /// recomputed as the bucket's summed stall over its summed operations (NULL over none — the desktop read's
-    /// <c>ELSE 0</c> stays in the desktop read). Restart rows (a stored interval of 0) are dropped as they are
-    /// there (#3540). Darling's twin is <c>DarlingTrendReader.FileIoTrendSql</c>.
+    /// The second read (#3897): the top <paramref name="chartedSeries"/> series each on its own line, the rest folded into one "(other)" line per
+    /// collection before bucketing, and latency recomputed as the bucket's summed stall over its summed operations (NULL over none). Restart rows
+    /// (stored interval 0) are dropped (#3540). Darling twin: <c>DarlingTrendReader.FileIoTrendSql</c>.
     /// </summary>
     internal async Task<List<FileIoPoint>> GetFileIoTrendAsync(
         int serverId, int hoursBack, DateTime asOfUtc, string? databaseName, int chartedSeries, int bucketMinutes)
@@ -216,9 +212,8 @@ ORDER BY 1, 2, 3, 4";
     }
 
     /// <summary>
-    /// The LCK% rows both lock-wait statements read (#3897): the desktop read's <c>raw</c> CTE (the stored
-    /// interval, 0 → NULL; the per-type LAG only for a pre-v60 row), reduced to the rows whose rate is knowable and
-    /// whose delta is not a restart's negative. Darling's twin is <c>DarlingBlockingTrendReader.LockWaitRatedCtes</c>.
+    /// The LCK% rows both lock-wait statements read (#3897): the <c>raw</c> CTE (the stored interval, 0 to NULL, the per-type LAG only for a pre-v60 row),
+    /// reduced to rows whose rate is knowable and whose delta is not a restart's negative. Darling twin: <c>DarlingBlockingTrendReader.LockWaitRatedCtes</c>.
     /// $1 server_id, $2/$3 window (UTC).
     /// </summary>
     private const string LockWaitRatedCtes = @"
@@ -293,10 +288,9 @@ ORDER BY wait_type";
     }
 
     /// <summary>
-    /// The lock-wait FAMILY bucketed (#3897): every LCK% type's wait summed per collection and rated over that
-    /// collection's ONE interval (so summing types cannot multiply the denominator), then time-weighted across
-    /// the bucket; the peak is the worst single collection's family rate. Darling's twin is
-    /// <c>DarlingBlockingTrendReader.LockWaitTrendSql</c>.
+    /// The lock-wait family bucketed (#3897): every LCK% type's wait summed per collection and rated over that collection's ONE interval (so summing
+    /// types cannot multiply the denominator), then time-weighted across the bucket. The peak is the worst single collection's family rate.
+    /// Darling twin: <c>DarlingBlockingTrendReader.LockWaitTrendSql</c>.
     /// </summary>
     internal async Task<List<LockWaitPoint>> GetLockWaitFamilyTrendAsync(int serverId, int hoursBack, DateTime asOfUtc, int bucketMinutes)
     {
@@ -353,8 +347,7 @@ ORDER BY 1";
 
     /// <summary>
     /// #7498: whether the window holds a stored procedure row. Darling's duration read answers no points when it holds none
-    /// (the window <c>EXISTS</c> in <c>DurationTrendRouting</c>). Lite's unfiltered read plots each idle run as a 0, so
-    /// <c>get_procedure_duration_trend</c> asks the same question here.
+    /// (<c>DurationTrendRouting</c>), while Lite's unfiltered read plots each idle run as a 0, so <c>get_procedure_duration_trend</c> asks here.
     /// </summary>
     public async Task<bool> HasProcedureStatInWindowAsync(int serverId, int hoursBack, DateTime asOfUtc)
     {
@@ -374,18 +367,14 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// The shared body of the two bucketed duration reads (#3897), Darling's
-    /// <c>DurationTrendRouting.BuildBucketedRawTrendSql</c> in DuckDB's dialect: the desktop read's per-collection
-    /// CTE (the stored interval three-state, #3653 A11), then each bucket's rate is its RATED collections' summed
-    /// work over their summed seconds — a collection with no knowable interval is left out of both, not counted as
-    /// zero — its peak is the worst single collection's rate, and <c>unrated_collections</c> counts what was left
-    /// out. <paramref name="relation"/> is one of two constants, never caller text.
-    /// <para>#5244: <paramref name="databaseNames"/> narrows the per-collection SUMS, inside the aggregate, the same
-    /// place Darling's <c>BuildBucketedRawTrendSql(..., withDatabaseFilter: true)</c> puts its predicate (#5414 M1):
-    /// a collection where the chosen databases had no rows still counts its seconds, as zero work, so a quiet
-    /// database's rate is its true rate over the bucket and [A] + [B] = [A, B]. A bucket with no matching row at
-    /// all in the window is the tool's empty, decided once for the window and never per bucket (a quiet
-    /// bucket is a measured 0). Null or empty reads every database, the answer this read always gave.</para>
+    /// The shared body of the two bucketed duration reads (#3897), Darling's <c>DurationTrendRouting.BuildBucketedRawTrendSql</c> in DuckDB's dialect:
+    /// the per-collection CTE (the stored interval three-state, #3653 A11), then each bucket's rate is its rated collections' summed work over their
+    /// summed seconds. A collection with no knowable interval is left out of both, and <c>unrated_collections</c> counts them. The peak is the worst single
+    /// collection's rate. <paramref name="relation"/> is one of two constants, never caller text.
+    /// <para>#5244: <paramref name="databaseNames"/> narrows the per-collection SUMS inside the aggregate (#5414 M1), as Darling's
+    /// <c>BuildBucketedRawTrendSql(..., withDatabaseFilter: true)</c> does. A collection where the chosen databases had no rows still counts its seconds
+    /// as zero work, so a quiet database's rate is its true rate and [A] + [B] = [A, B]. A window with no matching row at all is the tool's empty,
+    /// decided once for the window and never per bucket. Null or empty reads every database.</para>
     /// </summary>
     private async Task<List<QueryTrendPoint>> ReadBucketedDurationTrendAsync(
         string relation, int serverId, int hoursBack, DateTime asOfUtc, int bucketMinutes,
@@ -440,11 +429,9 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// The statement behind <see cref="ReadBucketedDurationTrendAsync"/>, in its own member so a test can pin its text
-    /// (#5449). <c>$1</c> server, <c>$2</c> start, <c>$3</c> end, <c>$4</c> width in minutes, then the database filter's own
-    /// numbering from <c>$5</c>. <c>v_query_stats</c> keeps its per-collection read byte for byte; <c>v_procedure_stats</c>
-    /// reads its collections from <see cref="ProcedureCollectionsSql"/> (the run-based axis and denominator) and shares
-    /// everything after them.
+    /// The statement behind <see cref="ReadBucketedDurationTrendAsync"/>, separate so a test can pin its text (#5449). <c>$1</c> server, <c>$2</c> start,
+    /// <c>$3</c> end, <c>$4</c> width in minutes, then the database filter's numbering from <c>$5</c>. <c>v_procedure_stats</c> reads its collections
+    /// from <see cref="ProcedureCollectionsSql"/> (the run-based axis and denominator) and shares everything after them with <c>v_query_stats</c>.
     /// </summary>
     internal static string BucketedDurationTrendSql(string relation, string dbClause)
     {
@@ -490,14 +477,11 @@ ORDER BY 1";
     /* ─────────────── the rest of the trend family (#3960): wait, CPU, tempdb, memory, perfmon ─────────────── */
 
     /// <summary>
-    /// One wait type bucketed (#3960) — the desktop read's (<see cref="GetWaitStatsTrendAsync"/>) raw CTE gathered
-    /// into buckets. Only a collection whose rate is knowable counts (a no-ELSE CASE nulls the rest, the rows that
-    /// read drops), and a bucket holding none is left out; a bucket's rate is its summed wait over the seconds its
-    /// rated collections covered, and its peak the busiest single collection. Darling's twin is
-    /// <c>DarlingDataReader.WaitTrendBucketedSql</c>.
-    /// <para>#7880: the user's ignored (benign) wait list is applied here as <see cref="GetWaitStatsAsync"/> and
-    /// <see cref="GetDistinctWaitTypesAsync"/> apply it, keyed on <c>rtrim(wait_type)</c>, so rows stored for a type
-    /// before it was ignored are hidden from this read the same way they are hidden from those.</para>
+    /// One wait type bucketed (#3960), the raw CTE of <see cref="GetWaitStatsTrendAsync"/> gathered into buckets. Only a collection whose rate is knowable
+    /// counts (a no-ELSE CASE nulls the rest) and a bucket holding none is left out. A bucket's rate is its summed wait over the seconds its rated
+    /// collections covered, and its peak the busiest single collection. Darling twin: <c>DarlingDataReader.WaitTrendBucketedSql</c>.
+    /// <para>#7880: the user's ignored (benign) wait list applies here as in <see cref="GetWaitStatsAsync"/> and <see cref="GetDistinctWaitTypesAsync"/>,
+    /// keyed on <c>rtrim(wait_type)</c>, so rows stored before a type was ignored are hidden the same way.</para>
     /// </summary>
     internal async Task<List<WaitBucketPoint>> GetWaitBucketsAsync(int serverId, string waitType, int hoursBack, DateTime asOfUtc, int bucketMinutes)
     {
@@ -569,19 +553,14 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// CPU bucketed (#3960) — <see cref="GetCpuUtilizationAsync"/>'s window (the stored UTC instant, and for a
-    /// pre-v63 row with none its server-local stamp against the server-local bounds), averaged per bucket. A row
-    /// that has a <c>sample_time_utc</c> is bucketed on that instant, as the chart read's UTC frame does (#7908), so
-    /// the two passes through a repeated autumn hour are two points rather than one average; a pre-v63 row with none
-    /// is bucketed on its server-local <c>sample_time</c>, and the two kinds never share a bucket. Every point is
-    /// stamped in the server-local form the tool has always published: a UTC-cut bucket's start taken through the
-    /// server's clock, so the two repeated-hour points share a wall-clock stamp and differ in their figures, and the
-    /// points come back in instant order. The busiest sample's SQL and total CPU ride beside the averages. A NULL SQL reading counts as 0,
-    /// as that read always read it. A NULL other-process reading (SQL Server on Linux before 2025 CU1, #7682) is not
-    /// 0: it leaves the sample out of the other, total, idle and peak-total figures, so a bucket whose samples all
-    /// lack it returns null for them and a mixed bucket averages only the samples that have it. Stamped at each bucket's start, the first clamped to the window's start (#11218) as Darling's twin
-    /// (<c>DarlingDataReader.CpuUtilizationBucketedSql</c>, which buckets on the instant too) is: a UTC-arm bucket to $2, a server-local-arm one to $4,
-    /// the same two clamps <see cref="CpuUtilizationTrendSqlFor"/> makes.
+    /// CPU bucketed (#3960) over <see cref="GetCpuUtilizationAsync"/>'s window, averaged per bucket. A row with a <c>sample_time_utc</c> is bucketed on that
+    /// instant (#7908), so the two passes through a repeated autumn hour are two points. A pre-v63 row with none is bucketed on its server-local
+    /// <c>sample_time</c>, and the two kinds never share a bucket. Points are stamped in the server-local form: a UTC-cut bucket's start taken through the
+    /// server's clock, so the two repeated-hour points share a wall-clock stamp. They come back in instant order. The busiest sample's SQL and total CPU ride
+    /// beside the averages. A NULL SQL reading counts as 0. A NULL other-process reading (SQL Server on Linux before 2025 CU1, #7682) is not 0: it leaves
+    /// the sample out of the other, total, idle and peak-total figures, so a bucket whose samples all lack it returns null. Each bucket is stamped at its start,
+    /// the first clamped to the window's start (#11218) as Darling's <c>DarlingDataReader.CpuUtilizationBucketedSql</c> is: a UTC-arm bucket to $2, a
+    /// server-local-arm one to $4, the clamps <see cref="CpuUtilizationTrendSqlFor"/> makes.
     /// </summary>
     internal async Task<List<CpuBucketPoint>> GetCpuBucketsAsync(int serverId, int hoursBack, DateTime asOfUtc, ServerClock serverClock, int bucketMinutes)
     {
@@ -652,10 +631,9 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// tempdb bucketed (#3960) — <see cref="GetTempDbTrendAsync"/>'s rows gathered into buckets: each space figure
-    /// averaged, the fullest collection's reserved and version-store space as the peaks, the most sessions any
-    /// collection saw, and the single largest consumer (its session and its MB, the earliest on a tie). Darling's
-    /// twin is <c>DarlingDataReader.TempDbTrendBucketedSql</c>.
+    /// tempdb bucketed (#3960): <see cref="GetTempDbTrendAsync"/>'s rows gathered into buckets. Each space figure is averaged, the fullest collection's
+    /// reserved and version-store space are the peaks, with the most sessions any collection saw and the single largest consumer (the earliest on a tie).
+    /// Darling twin: <c>DarlingDataReader.TempDbTrendBucketedSql</c>.
     /// </summary>
     internal async Task<List<TempDbBucketPoint>> GetTempDbBucketsAsync(int serverId, int hoursBack, DateTime asOfUtc, int bucketMinutes)
     {
@@ -760,9 +738,8 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// The memory-grant series in the same buckets (#3960) — <see cref="GetMemoryGrantTrendAsync"/>'s per-snapshot
-    /// totals averaged and maxed per bucket, so get_memory_trend joins the two series on the bucket they share.
-    /// Darling's twin is <c>DarlingTrendReader.MemoryGrantTrendBucketedSql</c>.
+    /// The memory-grant series in the same buckets (#3960): <see cref="GetMemoryGrantTrendAsync"/>'s per-snapshot totals averaged and maxed per bucket,
+    /// so get_memory_trend joins the two series on the bucket they share. Darling twin: <c>DarlingTrendReader.MemoryGrantTrendBucketedSql</c>.
     /// </summary>
     internal async Task<List<GrantBucketPoint>> GetGrantBucketsAsync(int serverId, int hoursBack, DateTime asOfUtc, int bucketMinutes)
     {
@@ -807,34 +784,21 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// A perfmon counter bucketed (#3960) — <see cref="GetPerfmonTrendAsync"/>'s per-collection sums gathered into
-    /// buckets with every reading the envelope may need (<see cref="TrendPayloads.PerfmonTrend"/>): the average,
-    /// largest and last value, and the deltas summed per interval class — rated, unknowable 0, unrecorded NULL — with
-    /// the seconds the rated ones accrued over. The rate's peak is the busiest single rated collection. Darling's twin
-    /// is <c>DarlingTrendReader.PerfmonTrendBucketedSql</c>.
-    /// <para>#4476: a raw-row layer sits under the per-collection SUM, carrying <c>lag</c>/<c>lead</c> of
-    /// <c>cntr_value</c> per instance (<c>PARTITION BY object_name, instance_name ORDER BY collection_time</c> —
-    /// this read is already scoped to one counter name by <paramref name="counterName"/>, so
-    /// <c>counter_name</c> does not need to join the window) so
-    /// <see cref="WaitStatisticsArtifact.ArtifactPredicateSql"/> can tell an isolated single-sample artifact (a
-    /// <c>SQLServer:Wait Statistics</c> gauge instance whose one collection reads its lifetime cumulative count,
-    /// #4476) apart from a real value BEFORE the instances are summed into a per-collection point. Every artifact
-    /// instance-row is excluded from the <c>cntr_value</c>/<c>delta_cntr_value</c> SUMs via <c>FILTER (WHERE NOT
-    /// is_artifact)</c>; the per-collection layer counts how many of its rows were set aside, and the outer
-    /// bucket layer SUMs that count into <c>artifacts_set_aside</c>. A bucket every one of whose instance rows
-    /// was set aside reads <c>cntr_value IS NULL</c> with a positive <c>artifacts_set_aside</c> — the returned
-    /// <see cref="PerfmonBucketsResult"/> drops that point from <see cref="PerfmonBucketsResult.Points"/> rather
-    /// than manufacturing a 0, but keeps its count in <see cref="PerfmonBucketsResult.ArtifactsSetAside"/> so a
-    /// dropped bucket does not silently drop its own count too — the same shape as Darling's
-    /// <c>DarlingTrendReader.GetPerfmonBucketsAsync</c>.</para>
-    /// <para>The per-collection point is built per object first (<c>objects</c>). An object whose instances include
-    /// <c>_Total</c> (the Databases and Locks objects) contributes that row alone, since it already is the sum of
-    /// the object's other instances and adding them again doubles the point; an object with no <c>_Total</c> row
-    /// contributes the sum of its instances. <c>collections</c> then sums the objects, so a counter name two
-    /// objects share (Transaction Delay on Database Replica and Database Mirroring, #7416) keeps both objects'
-    /// rows whichever of them carries <c>_Total</c>. The interval is MAX at both layers, <c>objects</c> carries the
-    /// smallest and largest type its rows hold and <c>collections</c> compares those across the objects, and the
-    /// artifact count is summed up through them.</para>
+    /// A perfmon counter bucketed (#3960): <see cref="GetPerfmonTrendAsync"/>'s per-collection sums gathered into buckets with every reading the envelope
+    /// needs (<see cref="TrendPayloads.PerfmonTrend"/>): average, largest and last value, and the deltas summed per interval class (rated, unknowable 0,
+    /// unrecorded NULL) with the seconds the rated ones accrued over. The rate's peak is the busiest single rated collection.
+    /// Darling twin: <c>DarlingTrendReader.PerfmonTrendBucketedSql</c>.
+    /// <para>#4476: a raw-row layer under the per-collection SUM carries <c>lag</c>/<c>lead</c> of <c>cntr_value</c> per instance
+    /// (<c>PARTITION BY object_name, instance_name ORDER BY collection_time</c>) so <see cref="WaitStatisticsArtifact.ArtifactPredicateSql"/> can tell an
+    /// isolated single-sample artifact (a <c>SQLServer:Wait Statistics</c> gauge instance whose one collection reads its lifetime cumulative count) from a
+    /// real value. Artifact rows are excluded from the <c>cntr_value</c>/<c>delta_cntr_value</c> SUMs via <c>FILTER (WHERE NOT is_artifact)</c> and counted
+    /// into <c>artifacts_set_aside</c>. A bucket whose instance rows were all set aside reads <c>cntr_value IS NULL</c>, and <see cref="PerfmonBucketsResult"/>
+    /// drops that point from <see cref="PerfmonBucketsResult.Points"/> but keeps its count in <see cref="PerfmonBucketsResult.ArtifactsSetAside"/>, as Darling's
+    /// <c>DarlingTrendReader.GetPerfmonBucketsAsync</c> does.</para>
+    /// <para>The per-collection point is built per object first (<c>objects</c>). An object whose instances include <c>_Total</c> (Databases, Locks)
+    /// contributes that row alone, since adding the other instances would double the point. An object with no <c>_Total</c> row contributes the sum of its
+    /// instances. <c>collections</c> then sums the objects, so a counter name two objects share (Transaction Delay on Database Replica and Database Mirroring,
+    /// #7416) keeps both objects' rows. The interval is MAX at both layers, and <c>collections</c> compares the smallest and largest type across the objects.</para>
     /// </summary>
     internal async Task<PerfmonBucketsResult> GetPerfmonBucketsAsync(int serverId, string counterName, int hoursBack, DateTime asOfUtc, int bucketMinutes)
     {
@@ -985,9 +949,7 @@ ORDER BY 1";
     }
 }
 
-/// <summary>Return shape of <see cref="LocalDataService.GetPerfmonBucketsAsync"/> (#4476): the published points,
-/// plus the TOTAL artifacts set aside across the whole window — a separate figure because a bucket every one
-/// of whose rows was an artifact is dropped from <see cref="Points"/>, so summing
-/// <see cref="PerfmonBucketPoint.ArtifactsSetAside"/> back out of the published points would silently lose
-/// that bucket's own count. Mirrors Darling's <c>DarlingTrendReader.PerfmonBucketsResult</c>.</summary>
+/// <summary>Return shape of <see cref="LocalDataService.GetPerfmonBucketsAsync"/> (#4476): the published points plus the TOTAL artifacts set aside across
+/// the window. It is separate because a bucket whose rows were all artifacts is dropped from <see cref="Points"/>, so summing
+/// <see cref="PerfmonBucketPoint.ArtifactsSetAside"/> over the published points would lose that bucket's count. Mirrors Darling's <c>DarlingTrendReader.PerfmonBucketsResult</c>.</summary>
 internal sealed record PerfmonBucketsResult(List<PerfmonBucketPoint> Points, long ArtifactsSetAside);

@@ -69,10 +69,8 @@ public sealed class ThresholdOverrideViewRow
 public sealed record ThresholdOverrideOutcome(bool Ok, string Message);
 
 /// <summary>
-/// The threshold-overrides window's logic (#5916 part 4), with no WPF in it. Save checks the key and the bounds with the same
-/// registry and rules the <c>set_alert_threshold_override</c> tool applies (<see cref="DarlingThresholdKeys"/>) before it
-/// calls the store, so a refused entry never reaches a write; Remove checks that a row is chosen. A read-only role's refusal
-/// surfaces here as a sentence; any other store failure (a dropped connection, a timeout) is caught by the window's own handlers.
+/// Logic for the threshold-overrides window (#5916 part 4). Save applies the same key and bound checks as the
+/// <c>set_alert_threshold_override</c> tool (<see cref="DarlingThresholdKeys"/>) before any store write.
 /// </summary>
 public sealed class ThresholdOverridesViewModel
 {

@@ -213,6 +213,7 @@ internal static class PgGenericPlanPhase
 
         var rows = new List<PgPlanCaptureCollector.Row>();
         var next = 0;
+        await using var connections = new PassConnections();
 
         /* Walk the ranked statements in order, a round at a time: each round gates enough of them to fill the plans still missing, and plans them.
            A statement that fails planning is remembered and passed over, so the rounds end when 20 plans are stored, the budget is spent, or the
@@ -276,72 +277,94 @@ internal static class PgGenericPlanPhase
                     continue;
                 }
 
-                var (connectionString, refusal) = resolveLogin(database);
-                if (connectionString is null)
+                /* One open connection at a time (#12378): a later round for the same database reuses the one an earlier round opened, so a pass whose
+                   first round fails most statements does not reopen for each one or two it gates in the rounds after. A round for another database
+                   closes the held connection before it opens its own, so a login with a CONNECTION LIMIT is never asked for a second session. */
+                var connection = connections.Find(database);
+                if (connection is null)
                 {
-                    noLogin += items.Count;
-                    logger?.LogDebug("Estimated plans: no sign-in for database {Database}: {Refusal}", database, refusal);
-                    continue;
-                }
-
-                NpgsqlConnection? connection = null;
-                try
-                {
-                    connection = PostgresTargetProvider.CreatePinnedConnection(connectionString);
-                    /* The open waits at most what is left of the budget. */
-                    using (var openLimit = deadline.LinkedToken(limitToCommand: false, cancellationToken))
+                    await connections.ReleaseAsync();
+                    var (connectionString, refusal) = resolveLogin(database);
+                    if (connectionString is null)
                     {
-                        await PostgresConnectionOpen.OpenAsync(connection, logger, null, openLimit.Token);
+                        noLogin += items.Count;
+                        logger?.LogDebug("Estimated plans: no sign-in for database {Database}: {Refusal}", database, refusal);
+                        continue;
                     }
 
-                    foreach (var item in items)
+                    try
                     {
-                        if (deadline.Spent)
+                        connection = PostgresTargetProvider.CreatePinnedConnection(connectionString);
+                        /* The open waits at most what is left of the budget. */
+                        using (var openLimit = deadline.LinkedToken(limitToCommand: false, cancellationToken))
                         {
-                            outOfBudget++;
-                            continue;
+                            await PostgresConnectionOpen.OpenAsync(connection, logger, null, openLimit.Token);
                         }
 
-                        try
+                        connections.Add(database, connection);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                    {
+                        /* The sign-in or the open failed: every statement of this database is a failure, and the next database is tried. */
+                        failed += items.Count;
+                        logger?.LogDebug(ex, "Estimated plans: the connection to database {Database} failed", database);
+                        if (connection is not null)
                         {
-                            var json = await ExplainAsync(connection, item.Text!, deadline, cancellationToken);
-                            var row = json is null ? null : ToRow(item.QueryId, json);
-                            if (row is { } stored)
-                            {
-                                rows.Add(stored);
-                                planned++;
-                            }
-                            else
-                            {
-                                failed++;
-                                failures[item.QueryId] = nowUtc;
-                            }
+                            await connection.DisposeAsync();
                         }
-                        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+
+                        continue;
+                    }
+                }
+
+                /* A round that ends with a broken or cancelled connection drops it, and the next round for the database opens a new one. A statement
+                   the planner refused (a PostgresException) leaves the connection usable: its transaction is rolled back. */
+                var unusable = false;
+                foreach (var item in items)
+                {
+                    if (deadline.Spent)
+                    {
+                        outOfBudget++;
+                        continue;
+                    }
+
+                    try
+                    {
+                        var json = await ExplainAsync(connection, item.Text!, deadline, cancellationToken);
+                        var row = json is null ? null : ToRow(item.QueryId, json);
+                        if (row is { } stored)
+                        {
+                            rows.Add(stored);
+                            planned++;
+                        }
+                        else
                         {
                             failed++;
-                            /* A statement the pass's own deadline cut off did not fail on its own account: it is tried again next pass. */
-                            if (!(ex is OperationCanceledException && deadline.Spent))
-                            {
-                                failures[item.QueryId] = nowUtc;
-                            }
-
-                            logger?.LogDebug(ex, "Estimated plan for query {QueryId} failed", item.QueryId);
+                            failures[item.QueryId] = nowUtc;
                         }
                     }
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-                {
-                    /* The sign-in or the open failed: every statement of this database is a failure, and the next database is tried. */
-                    failed += items.Count;
-                    logger?.LogDebug(ex, "Estimated plans: the connection to database {Database} failed", database);
-                }
-                finally
-                {
-                    if (connection is not null)
+                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                     {
-                        await connection.DisposeAsync();
+                        failed++;
+                        unusable |= ex is not PostgresException;
+                        /* A statement the pass's own deadline cut off did not fail on its own account: it is tried again next pass. */
+                        if (!(ex is OperationCanceledException && deadline.Spent))
+                        {
+                            failures[item.QueryId] = nowUtc;
+                        }
+
+                        logger?.LogDebug(ex, "Estimated plan for query {QueryId} failed", item.QueryId);
                     }
+
+                    if (connection.State != System.Data.ConnectionState.Open)
+                    {
+                        unusable = true;
+                    }
+                }
+
+                if (unusable)
+                {
+                    await connections.ReleaseAsync();
                 }
             }
 
@@ -350,6 +373,9 @@ internal static class PgGenericPlanPhase
                 break;
             }
         }
+
+        /* The connection closes before the store write, not after it (#12378). */
+        await connections.DisposeAsync();
 
         if (rows.Count > 0)
         {
@@ -388,6 +414,34 @@ internal static class PgGenericPlanPhase
         }
 
         return found;
+    }
+
+    /// <summary>
+    /// The pass's one open connection (#12378). The login's connections are not pooled, and a login can carry a CONNECTION LIMIT, so the pass holds
+    /// at most one physical session at a time: a round for the same database reuses it, and a round for another database disposes it before the
+    /// next one opens. Disposing it closes the connection, and it is safe to dispose twice: the pass disposes it before the store write, and the
+    /// <c>await using</c> disposes it again on the way out when an exception left earlier.
+    /// </summary>
+    private sealed class PassConnections : IAsyncDisposable
+    {
+        private (string? Database, NpgsqlConnection Connection)? _open;
+
+        /// <summary>The held connection when it belongs to <paramref name="database"/>, otherwise null.</summary>
+        public NpgsqlConnection? Find(string? database)
+            => _open is { } held && string.Equals(held.Database, database, StringComparison.Ordinal) ? held.Connection : null;
+
+        public void Add(string? database, NpgsqlConnection connection) => _open = (database, connection);
+
+        public async Task ReleaseAsync()
+        {
+            if (_open is { } held)
+            {
+                _open = null;
+                await held.Connection.DisposeAsync();
+            }
+        }
+
+        public ValueTask DisposeAsync() => new(ReleaseAsync());
     }
 
     /// <summary>

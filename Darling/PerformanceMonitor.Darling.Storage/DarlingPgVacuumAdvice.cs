@@ -32,6 +32,12 @@ public static class DarlingPgVacuumAdvice
     /// <summary>The engine facts that decide whether the SQL of a recommendation can be applied or needs the provider's parameter group.</summary>
     public sealed record EngineFacts(string? EngineKind, AwsRdsKind AwsRdsKind);
 
+    /// <summary>The relation a due row's freeze item names, as the log names a vacuumed table: the owner of a TOAST table, else the relation itself.</summary>
+    private static string RunRelation(DarlingPgWraparoundTablesReader.PgWraparoundTableRow r) =>
+        string.Equals(r.RelKind, "t", StringComparison.Ordinal) && !string.IsNullOrEmpty(r.OwnerTable)
+            ? $"{r.OwnerSchema}.{r.OwnerTable}"
+            : $"{r.SchemaName}.{r.RelationName}";
+
     private const string EngineSql = @"
 SELECT engine_kind, is_aws_rds, is_aws_rds_web_or_express
 FROM servers
@@ -57,7 +63,7 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// The stored table samples, wraparound ages, worker saturation and worker progress samples turned into advice by
+    /// The stored table samples, the table's autovacuum log runs, wraparound ages, worker saturation and worker progress samples turned into advice by
     /// <see cref="PgVacuumRecommendations"/>. Advice only: nothing here runs. A source the store cannot read (a store without the worker table, no
     /// config snapshot) leaves its items out and the result's basis says which. <paramref name="debug"/> hears each skipped source.
     /// </summary>
@@ -71,30 +77,119 @@ WHERE server_id = $1";
         var behind = await DarlingPgVacuumAdviceReader.ReadTablesAsync(
             postgres, serverId, start, end, PgVacuumRecommendations.MinBehindSamples, PgVacuumRecommendations.MinLiveTuples, TableCap + 1, cancellationToken);
         var tablesTruncated = behind.Count > TableCap;
-        var tables = behind
-            .Take(TableCap)
-            .Select(r => new PgVacuumRecommendations.TableBasis(
-                r.DatabaseName, r.SchemaName, r.TableName, r.LiveTuples, r.DeadTuples, r.VacuumThreshold,
-                r.InsertsSinceVacuum, r.InsertVacuumThreshold, r.Samples, r.BehindSamples, r.AutovacuumDisabled))
+        var named = behind.Take(TableCap).ToList();
+
+        /* #12362 part B: the table's own automatic vacuum runs from the server log. A log that is not read, or has no run for these tables, leaves
+           the advice on the statistics views, and the basis says so. Vacuum runs only, one more than the cap: analyze runs would use up the cap, and
+           the extra run is what tells "at least the cap" from an exact count. */
+        var runsByTable = new Dictionary<(string? Database, string Relation), List<PgVacuumRecommendations.LogRun>>();
+        try
+        {
+            var runs = await DarlingPgLogEventReader.GetAutovacuumVacuumRunsAsync(
+                postgres, serverId, start, end,
+                named.Select(r => $"{r.SchemaName}.{r.TableName}").Distinct(StringComparer.Ordinal).ToList(),
+                PgVacuumRecommendations.LogRunsReadPerTable + 1, cancellationToken);
+            foreach (var run in runs)
+            {
+                var key = (run.DatabaseName, run.RelationName);
+                if (!runsByTable.TryGetValue(key, out var list))
+                {
+                    runsByTable[key] = list = [];
+                }
+
+                list.Add(new PgVacuumRecommendations.LogRun(run.IsAnalyze, run.DurationMs, run.TuplesRemoved, run.WalBytes));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            debug?.Invoke("the autovacuum log runs could not be read for the recommendations", ex);
+            runsByTable.Clear();
+        }
+
+        var tables = named
+            .Select(r =>
+            {
+                var relation = $"{r.SchemaName}.{r.TableName}";
+                /* The database the log named first; a run stored before the parser lifted its database matches on the relation alone, as the tool's
+                   own run history does. */
+                if (!runsByTable.TryGetValue((r.DatabaseName, relation), out var tableRuns))
+                {
+                    runsByTable.TryGetValue((null, relation), out tableRuns);
+                }
+
+                return new PgVacuumRecommendations.TableBasis(
+                    r.DatabaseName, r.SchemaName, r.TableName, r.LiveTuples, r.DeadTuples, r.VacuumThreshold,
+                    r.InsertsSinceVacuum, r.InsertVacuumThreshold, r.Samples, r.BehindSamples, r.AutovacuumDisabled, tableRuns);
+            })
             .ToList();
 
         var wraparound = new List<PgVacuumRecommendations.WraparoundBasis>();
+        List<PgVacuumRecommendations.DatabaseAgeBasis>? databaseAges = null;
         try
         {
-            var freeze = (await DarlingPgWraparoundReader.GetPgWraparoundAsync(postgres, serverId, start, end, includeCleared: false, cancellationToken: cancellationToken))
-                .ToDictionary(r => r.DatabaseName, r => r.AutovacuumFreezeMaxAge, StringComparer.Ordinal);
-            foreach (var r in await DarlingPgWraparoundTablesReader.ReadAsync(postgres, serverId, start, end, null, cancellationToken))
+            var databases = (await DarlingPgWraparoundReader.GetPgWraparoundAsync(postgres, serverId, start, end, includeCleared: false, cancellationToken: cancellationToken))
+                .Where(r => r.IsCurrent).ToList();
+            var freeze = databases.ToDictionary(r => r.DatabaseName, r => r.AutovacuumFreezeMaxAge, StringComparer.Ordinal);
+            var listRows = await DarlingPgWraparoundTablesReader.ReadAsync(postgres, serverId, start, end, null, cancellationToken);
+            var due = listRows
+                .Where(r => r.XidAge is { } age && r.DatabaseName is { } db && freeze.TryGetValue(db, out var max) && PgFreezeState.IsDue(age, max) && r.IsTemp != true)
+                .ToList();
+
+            /* #12430: the newest automatic vacuum run of each due table (its owner for a TOAST table) from the same server log runs the table advice reads. A
+               run after the age was sampled means the sampled age is stale, so the table gets no freeze item from it. A log that is not read leaves the item in. */
+            var runAt = new Dictionary<(string? Database, string Relation), DateTime>();
+            if (due.Count > 0)
+            {
+                try
+                {
+                    var runs = await DarlingPgLogEventReader.GetAutovacuumVacuumRunsAsync(
+                        postgres, serverId, start, end, due.Select(RunRelation).Distinct(StringComparer.Ordinal).ToList(), 1, cancellationToken);
+                    foreach (var run in runs)
+                    {
+                        var key = (run.DatabaseName, run.RelationName);
+                        if (!runAt.TryGetValue(key, out var seen) || run.OccurredAtUtc > seen)
+                        {
+                            runAt[key] = run.OccurredAtUtc;
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    debug?.Invoke("the autovacuum log runs could not be read for the freeze advice", ex);
+                    runAt.Clear();
+                }
+            }
+
+            foreach (var r in listRows)
             {
                 if (r.XidAge is { } age && r.DatabaseName is { } db && freeze.TryGetValue(db, out var max))
                 {
+                    DateTime? lastRun = null;
+                    var relation = RunRelation(r);
+                    if (runAt.TryGetValue((db, relation), out var at) || runAt.TryGetValue((null, relation), out at))
+                    {
+                        lastRun = at;
+                    }
+
                     wraparound.Add(new PgVacuumRecommendations.WraparoundBasis(
-                        db, r.SchemaName, r.RelationName, r.RelKind, r.OwnerSchema, r.OwnerTable, age, max, r.IsTemp == true));
+                        db, r.SchemaName, r.RelationName, r.RelKind, r.OwnerSchema, r.OwnerTable, age, max, r.IsTemp == true, r.CapturedAt, lastRun));
                 }
+            }
+
+            /* #12430: without a capture of the list at all (the hourly collector has not run in the window) there is nothing to compare a database age with. */
+            if (listRows.Count > 0)
+            {
+                var capturedAt = listRows.GroupBy(r => r.DatabaseName).ToDictionary(g => g.Key ?? "", g => g.Max(r => r.CapturedAt), StringComparer.Ordinal);
+                databaseAges = databases
+                    .Select(d => new PgVacuumRecommendations.DatabaseAgeBasis(
+                        d.DatabaseName, d.FrozenXidAge, d.AutovacuumFreezeMaxAge, d.MeasuredAt, capturedAt.TryGetValue(d.DatabaseName, out var c) ? c : null))
+                    .ToList();
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             debug?.Invoke("the wraparound ages could not be read for the recommendations", ex);
+            databaseAges = null;
         }
 
         PgVacuumRecommendations.ServerBasis? server = null;
@@ -142,7 +237,8 @@ WHERE server_id = $1";
         var managed = rdsSettings || MonitoredEngineKind.IsAurora(engine.EngineKind) || MonitoredEngineKind.IsAzurePostgres(engine.EngineKind) || engine.AwsRdsKind != AwsRdsKind.None;
 
         var result = PgVacuumRecommendations.Build(
-            tables, wraparound, server, indexPhase, managed, (schema, table) => PgIdentifier.Quote(string.IsNullOrEmpty(schema) ? "public" : schema) + "." + PgIdentifier.Quote(table));
+            tables, wraparound, server, indexPhase, managed, (schema, table) => PgIdentifier.Quote(string.IsNullOrEmpty(schema) ? "public" : schema) + "." + PgIdentifier.Quote(table),
+            databaseAges);
         return new Section(result, tablesTruncated);
     }
 }

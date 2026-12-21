@@ -12,24 +12,19 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_config</c> — the <c>CONFIG_PG_*</c> setting checks. One SOURCE, four owning families, because the
-/// config snapshot read emits every key and the base-severity seam receives one fact at a time: owner: knobs
-/// (lane 2) — the two knobs and the convention / meta checks; owner: sessions (lane 3) — the connection-ceiling
-/// context keys; owner: vacuum (lane 4) — <c>autovacuum</c> and <c>maintenance_work_mem</c>; owner: temp
-/// (lane 6) — <c>work_mem</c>. Each family's arm is labelled with its owner below, and an arm whose grading is
-/// more than a line delegates to the owner's partial (<c>ScoreConfigWorkMem</c> in <c>PgTargetScorer.Temp.cs</c>)
-/// so the bar and its lineage live beside the evidence it reads. Pattern: <c>FactScorer.ScoreConfigFact</c>
-/// — 0.4 ONLY when the setting is bad, so a convention check roots an advisory card and never an incident
-/// (D5). <see cref="PgTargetFactKeys.ServerMajorVersion"/> is context and stays 0. Every bar carries its
-/// lineage marker (see the class summary in <c>PgTargetScorer.cs</c>).
+/// <c>pg_config</c>: the <c>CONFIG_PG_*</c> setting checks. One SOURCE with four owning families, because the config
+/// snapshot read emits every key and the base-severity seam receives one fact at a time. Owners: knobs (the two knobs
+/// and the convention / meta checks), sessions (the connection-ceiling context keys), vacuum (<c>autovacuum</c> and
+/// <c>maintenance_work_mem</c>) and temp (<c>work_mem</c>). Each arm is labelled with its owner below, and an arm
+/// graded in more than a line delegates to the owner's partial (<c>ScoreConfigWorkMem</c> in
+/// <c>PgTargetScorer.Temp.cs</c>). Pattern: <c>FactScorer.ScoreConfigFact</c>, 0.4 ONLY when the setting is bad, so a
+/// convention check roots an advisory card and never an incident (D5). <see cref="PgTargetFactKeys.ServerMajorVersion"/>
+/// is context and stays 0.
 ///
-/// <para><b>Every bar in this file is engine-defined</b> — the value PostgreSQL itself ships, taken from
-/// <c>postgresql.conf.sample</c> / <c>initdb</c> for the version line this product supports — and the check
-/// is "at (or below) that shipped value", which is the one config statement that needs no fleet measurement
-/// to be true: the number is the engine's, and "nobody sized this" is what being at it means. No bar here is
-/// a judgment about the RIGHT value; the right value is host- and workload-specific and the advice says so
-/// (the counter-objective rule). <c>threshold_lineage</c> is therefore NOT stamped 0 on these facts — that
-/// stamp marks an unmeasured bar, and these are not chosen numbers.</para>
+/// <para>Every bar here is engine-defined: the value PostgreSQL ships (<c>postgresql.conf.sample</c> / <c>initdb</c>), and
+/// the check is "at or below that shipped value", which needs no fleet measurement. No bar judges the RIGHT value, which
+/// is host- and workload-specific, and the advice says so. <c>threshold_lineage</c> is not stamped 0 on these facts,
+/// because that stamp marks an unmeasured bar.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -162,27 +157,22 @@ public static partial class PgTargetScorer
     public const double AutovacuumOffPostureSeverity = 0.9;
 
     /// <summary>
-    /// The evidence stamp the vacuum collector writes onto the <c>CONFIG_PG_MAINT_WORK_MEM</c> fact when a
-    /// backlog fact exists: the worst table's dead-or-insert tuples as a multiple of its OWN autovacuum trigger
-    /// line (the backlog fact's <see cref="BacklogRatioKey"/>). The knob's base is graded from this, one fact at
-    /// a time — the D5 shape <c>work_mem</c> uses with <see cref="WorkMemSpillBytesPerSecKey"/>. Absent when no
-    /// backlog fact was emitted, and then the knob scores 0 and is context.
+    /// The evidence stamp the vacuum collector writes onto <c>CONFIG_PG_MAINT_WORK_MEM</c> when a backlog fact exists: the
+    /// worst table's dead-or-insert tuples as a multiple of its OWN autovacuum trigger line (<see cref="BacklogRatioKey"/>).
+    /// The knob's base is graded from it, the D5 shape <c>work_mem</c> uses with <see cref="WorkMemSpillBytesPerSecKey"/>.
+    /// Absent when no backlog fact was emitted, and then the knob scores 0 and is context.
     /// </summary>
     public const string MaintWorkMemBacklogRatioKey = "autovacuum_backlog_ratio";
 
     /// <summary>
-    /// 0.4 when the setting is at (or below) its shipped default and 0 otherwise — a convention check (D5).
-    /// Context keys (<c>checkpoint_timeout</c>, <c>wal_compression</c>, <c>max_connections</c>,
-    /// <c>superuser_reserved_connections</c>, <c>reserved_connections</c>, the registry major) score 0 here and
-    /// are read by the advice and by the sessions family's saturation arm. <c>work_mem</c> is the temp family's
-    /// arm — evidence-gated (D5), delegated to <c>ScoreConfigWorkMem</c> in <c>PgTargetScorer.Temp.cs</c>, which
-    /// grades the spill evidence the collector stamped onto the fact and is 0 without it.
-    /// <c>maintenance_work_mem</c> is the vacuum family's evidence-gated twin of it (<see cref="ScoreConfigMaintWorkMem"/>:
-    /// 0 without the backlog stamp, the advisory base with it, lifted past the incident line only by the backlog
-    /// co-fire); <c>autovacuum</c> is the vacuum family's posture arm (<see cref="AutovacuumOffPostureSeverity"/>).
-    /// Both were inert until the between-waves pass: their source is <c>pg_config</c>, so this is the only
-    /// switch that can give them a base, and <c>FactScorer.ScoreAll</c> skips amplifiers on a base of 0 — no
-    /// co-fire could ever have lifted them.
+    /// 0.4 when the setting is at or below its shipped default and 0 otherwise (a convention check, D5). Context keys
+    /// (<c>checkpoint_timeout</c>, <c>wal_compression</c>, <c>max_connections</c>, <c>superuser_reserved_connections</c>,
+    /// <c>reserved_connections</c>, the registry major) score 0 here and are read by the advice and the sessions family's
+    /// saturation arm. <c>work_mem</c> is evidence-gated and delegated to <c>ScoreConfigWorkMem</c>
+    /// (<c>PgTargetScorer.Temp.cs</c>). <c>maintenance_work_mem</c> is its vacuum twin (<see cref="ScoreConfigMaintWorkMem"/>:
+    /// 0 without the backlog stamp, the advisory base with it, lifted past the incident line only by the backlog co-fire).
+    /// <c>autovacuum</c> is the vacuum family's posture arm (<see cref="AutovacuumOffPostureSeverity"/>). Both need a base
+    /// here, because <c>FactScorer.ScoreAll</c> skips amplifiers on a base of 0.
     /// </summary>
     private static partial double ScoreConfigFact(Fact fact)
     {
@@ -313,13 +303,12 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// The D5 arm for <c>CONFIG_PG_MAINT_WORK_MEM</c>, the vacuum family's twin of <c>ScoreConfigWorkMem</c>: 0
-    /// when the collector stamped no backlog evidence (no <c>PG_AUTOVACUUM_BACKLOG</c> fact this pass — the knob
-    /// is context), the advisory base when the stamped backlog is AT OR PAST the table's own trigger line. That
-    /// base is below the incident line and the key is not an advisory root, so alone it still roots nothing;
-    /// <c>VacuumConfigCoFireAmplifiers</c>' +0.5 on the backlog having FIRED is what carries it to 0.6, and the
-    /// vacuum chain's <c>PG_AUTOVACUUM_BACKLOG → CONFIG_PG_MAINT_WORK_MEM</c> edge then has a destination that
-    /// fired. No <c>threshold_lineage = 0</c> stamp: the bar below is the engine's, not a chosen number.
+    /// The D5 arm for <c>CONFIG_PG_MAINT_WORK_MEM</c>, the vacuum twin of <c>ScoreConfigWorkMem</c>: 0 when the collector
+    /// stamped no backlog evidence (the knob is context), the advisory base when the stamped backlog is AT OR PAST the
+    /// table's own trigger line. That base is below the incident line, so alone it roots nothing.
+    /// <c>VacuumConfigCoFireAmplifiers</c>' +0.5 on the backlog having FIRED carries it to 0.6, and the
+    /// <c>PG_AUTOVACUUM_BACKLOG → CONFIG_PG_MAINT_WORK_MEM</c> edge then has a destination that fired. No
+    /// <c>threshold_lineage = 0</c> stamp: the bar is the engine's.
     /// </summary>
     private static double ScoreConfigMaintWorkMem(Fact fact)
     {
@@ -334,11 +323,9 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// No amplifier for a PURE convention key (<c>effective_cache_size</c>, <c>random_page_cost</c>,
-    /// <c>track_io_timing</c>, the context keys): D5 says a config value alone roots an advisory and is
-    /// amplified only by a workload co-fire, and these have none by design — the paper's directional-wrongness
-    /// example is exactly an I/O-cost-class rule. The two knobs never reach this arm: the dispatcher routes
-    /// <c>CONFIG_PG_SHARED_BUFFERS</c> to <c>BufferAmplifiers</c> and <c>CONFIG_PG_MAX_WAL_SIZE</c> to
-    /// <c>WriteAmplifiers</c>, where their co-fires live beside the facts that supply them.
+    /// <c>track_io_timing</c>, the context keys): a config value alone roots an advisory and is amplified only by a workload
+    /// co-fire (D5), and these have none. The two knobs never reach this arm: the dispatcher routes
+    /// <c>CONFIG_PG_SHARED_BUFFERS</c> to <c>BufferAmplifiers</c> and <c>CONFIG_PG_MAX_WAL_SIZE</c> to <c>WriteAmplifiers</c>.
     /// </summary>
     private static partial List<AmplifierDefinition> ConfigAmplifiers(string key) => [];
 }

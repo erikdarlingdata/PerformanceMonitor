@@ -13,12 +13,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #11968: how many of the Overview's extras reads (identity capacity, database states, agent alerts, database protection) hold a store connection at
-/// once. The extras start with the load, beside the band tiers and the fleet summaries read that fills the cards, and the pool has ten connections
-/// (<see cref="ViewerStorePool.MaxPoolSize"/>). An extras read that fans out per server would take them all and leave the summaries read waiting for a
-/// connection, so the cards would fill after the extras instead of before. Every extras read takes a permit for the time its command runs, and at most
-/// <see cref="MaxAtOnce"/> hold one, so the rest of the pool is always free for the tiers and the summaries. A permit is never held while waiting for
-/// another permit, so the reads cannot deadlock on it.
+/// #11968: caps how many of the Overview's extras reads hold a store connection at once (<see cref="MaxAtOnce"/>), so the pool
+/// (<see cref="ViewerStorePool.MaxPoolSize"/>) always has connections free for the band tiers and the fleet summaries read.
+/// A permit is never held while waiting for another permit, so the reads cannot deadlock on it.
 /// </summary>
 internal sealed class ViewerExtrasGate
 {

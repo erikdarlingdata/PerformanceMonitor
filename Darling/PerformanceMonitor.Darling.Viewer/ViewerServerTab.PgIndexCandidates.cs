@@ -16,9 +16,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #12277 part C: the "Index candidates" panel beside the single hypothetical-index check. It lists the ranked candidates for the selected window, one tick per row (at most
-/// <see cref="PgIndexCandidateSelection.MaxChecked"/>), and "Check selected" sends ONE <c>test_hypothetical_indexes</c> command through the same command plane and poll the single check uses.
-/// The rules (what can be ticked, what a result row says) are in <see cref="PgIndexCandidateSelection"/> and <see cref="PgIndexCandidateResults"/> so they are tested without a window.
+/// #12277 part C: the "Index candidates" panel beside the single hypothetical-index check. One tick per ranked candidate (at most
+/// <see cref="PgIndexCandidateSelection.MaxChecked"/>), and "Check selected" sends ONE <c>test_hypothetical_indexes</c> command.
+/// The rules are in <see cref="PgIndexCandidateSelection"/> and <see cref="PgIndexCandidateResults"/> so they are tested without a window.
 /// </summary>
 public partial class ViewerServerTab
 {

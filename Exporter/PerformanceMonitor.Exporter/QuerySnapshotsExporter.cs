@@ -7,15 +7,13 @@ using Npgsql;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Exports `collect.query_snapshots`: a streaming read that never selects `live_query_plan`, drops
-/// `query_plan`/`live_query_plan` from the fact row, and dedupes each row's `query_plan` into `plan_shape` (origin
-/// `qsnap`, part suffix `qsnap`) and `plan_features`, the same as the other plan origins. The fact row's digest is
-/// `example_digest` = SHA-256(UTF8(query_plan.Replace("\0", string.Empty))) -- Darling's own
-/// <c>PayloadDimensions.Digest</c> recipe (SHA-256 of the UTF-8 bytes of the payload after
-/// <c>PgCollectorRowWriter.StripEmbeddedNuls</c>), so it is directly comparable with a real `query_plan_dim.digest`
-/// (the same recipe on both sides). NULL when `query_plan` is NULL or empty. Memory: at most one plan's text is held at a
-/// time (a `query_plan` row is ~58 KB on a large store); the fact rows and any new plan_shape/plan_features rows
-/// stream through <see cref="ChunkedParquetWriter"/>/<see cref="OptionalTableExporter"/>'s byte-bounded chunking.
+/// Exports `collect.query_snapshots`: a streaming read that never selects `live_query_plan`, drops `query_plan` and
+/// `live_query_plan` from the fact row, and dedupes each row's `query_plan` into `plan_shape` (origin `qsnap`, part suffix
+/// `qsnap`) and `plan_features`, like the other plan origins. `example_digest` is
+/// SHA-256(UTF8(query_plan.Replace("\0", string.Empty))), Darling's <c>PayloadDimensions.Digest</c> recipe after
+/// <c>PgCollectorRowWriter.StripEmbeddedNuls</c>, so it compares directly with a `query_plan_dim.digest`. NULL when
+/// `query_plan` is NULL or empty. At most one plan's text is held at a time, and the fact rows and new plan rows stream through
+/// <see cref="ChunkedParquetWriter"/>/<see cref="OptionalTableExporter"/>'s byte-bounded chunking.
 /// </summary>
 public static class QuerySnapshotsExporter
 {
@@ -26,18 +24,16 @@ public static class QuerySnapshotsExporter
     public const string Part = "qsnap";
 
     /// <summary>
-    /// Darling's own content digest (`PayloadDimensions.Digest` + `PgCollectorRowWriter.StripEmbeddedNuls`):
-    /// SHA-256 over the UTF-8 bytes of the payload with embedded NULs stripped, and NO other normalization.
-    /// This is intentionally the exact two-line recipe so a query_snapshots plan's digest is directly
-    /// comparable to a real `query_plan_dim.digest` written by the collector.
+    /// Darling's content digest (`PayloadDimensions.Digest` + `PgCollectorRowWriter.StripEmbeddedNuls`): SHA-256 over the UTF-8
+    /// bytes of the payload with embedded NULs stripped and no other normalization, so a query_snapshots plan's digest compares
+    /// directly with a `query_plan_dim.digest` from the collector.
     /// </summary>
     public static byte[] DarlingDigest(string payload) =>
         SHA256.HashData(Encoding.UTF8.GetBytes(payload.Replace("\0", string.Empty)));
 
     /// <summary>
     /// Builds the query_snapshots SELECT: every optional-registry column of the fact table EXCEPT `query_plan` and
-    /// `live_query_plan`, plus `query_plan` appended LAST so the reader can read it once per row without re-querying,
-    /// tagged for pg_stat_statements. `live_query_plan` is NEVER in this SELECT list.
+    /// `live_query_plan`, plus `query_plan` LAST so the reader reads it once per row, tagged for pg_stat_statements.
     /// </summary>
     public static string BuildSelect(IReadOnlyList<string> discoveredColumns)
     {
@@ -59,10 +55,9 @@ public static class QuerySnapshotsExporter
     }
 
     /// <summary>
-    /// Runs the streaming export: the fact rows (minus both plan columns, plus `query_plan_digest`)
-    /// go through <see cref="OptionalTableExporter"/>'s byte-bounded writer; any new plan key's XML
-    /// is parsed for features and written into its own `plan_shape`/`plan_features`/`plan_warnings`/
-    /// `plan_missing_indexes` parts under origin/part <see cref="Origin"/>/<see cref="Part"/>.
+    /// Runs the streaming export: fact rows (minus both plan columns, plus `query_plan_digest`) go through
+    /// <see cref="OptionalTableExporter"/>'s byte-bounded writer, and a new plan key's XML is parsed and written to its own
+    /// `plan_shape`/`plan_features`/`plan_warnings`/`plan_missing_indexes` parts under origin/part <see cref="Origin"/>/<see cref="Part"/>.
     /// </summary>
     public static Task<QuerySnapshotsExportResult> ExportAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder,
@@ -142,11 +137,9 @@ public static class QuerySnapshotsExporter
         long warningRowCount = 0;
         long missingIndexRowCount = 0;
 
-        // Plan text held at once: the row being read, plus the candidate plans of the current batch. The reader loop
-        // fetches the row (including its query_plan text), computes its digest, appends the fact row (dropping the
-        // plan text), and hands a first-in-run plan key to the batcher. The batcher holds at most
-        // PlanCandidateBatcher.DefaultFlushBytes of plan text, counted in UTF-16 bytes (plus the plan that crossed the line), then asks the
-        // state store about the whole batch with one call per filter and writes the plan_shape/features rows.
+        // Plan text held at once: the row being read plus the current batch's candidate plans. The batcher holds at most
+        // PlanCandidateBatcher.DefaultFlushBytes (UTF-16 bytes, plus the plan that crossed the line), then makes one state-store call
+        // per filter for the batch.
         var seenKeysThisRun = new HashSet<(string?, string)>();
         var collectionTimeOrdinal = FindOrdinal(factColumns, "collection_time");
         var seenRanges = new PlanSeenRanges();
@@ -411,9 +404,9 @@ public static class QuerySnapshotsExporter
         new("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\uFFFE\\uFFFF]", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// Pulls `query_plan_hash` from the first statement's own `QueryPlanHash` attribute. Reuses <see
-    /// cref="PlanShapeHasher"/>'s uppercasing convention. Returns null (never throws) on any XML the forward-only
-    /// reader cannot walk -- that row counts toward `unparsed_plan_rows` on the optional manifest.
+    /// Pulls `query_plan_hash` from the first statement's own `QueryPlanHash` attribute, uppercased like
+    /// <see cref="PlanShapeHasher"/>. Returns null (never throws) on XML the forward-only reader cannot walk: that row counts
+    /// toward `unparsed_plan_rows` on the optional manifest.
     /// </summary>
     internal static string? ExtractQueryPlanHash(string xml)
     {

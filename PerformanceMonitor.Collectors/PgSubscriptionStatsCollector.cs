@@ -16,28 +16,24 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// PostgreSQL logical replication, the SUBSCRIBER side (#12101). <see cref="PgReplicationSlotsCollector"/> and
-/// <see cref="PgReplicationStatsCollector"/> watch the publisher: a slot that retains WAL and a standby that is streaming.
-/// Neither sees a subscriber whose apply worker has died, whose subscription was disabled after a conflict, or whose apply
-/// keeps failing, and that is the state in which the publisher's slot starts holding WAL without bound. One row per
-/// subscription per run.
+/// <see cref="PgReplicationStatsCollector"/> watch the publisher and cannot see a subscriber whose apply worker died, whose
+/// subscription was disabled after a conflict, or whose apply keeps failing, which is when the publisher's slot starts
+/// holding WAL without bound. One row per subscription per run.
 ///
-/// <para><b>One row per subscription, from the apply worker.</b> <c>pg_stat_subscription</c> holds one row for the apply
-/// worker (the subscription's main row, with a NULL <c>pid</c> when no worker is running) and one for each table-sync
-/// worker, which has a non-NULL <c>relid</c>. On 16 and later a parallel apply worker has a <c>leader_pid</c> and is not
-/// the main row either. The row is the apply worker's, with the sync workers counted beside it. A NULL <c>apply_pid</c>
-/// is the finding: the subscription is enabled and nothing is applying.</para>
+/// <para><c>pg_stat_subscription</c> holds one row for the apply worker (a NULL <c>pid</c> when none runs) and one per
+/// table-sync worker (non-NULL <c>relid</c>). From 16 a parallel apply worker has a <c>leader_pid</c> and is not the main
+/// row either. The row is the apply worker's, with sync workers counted beside it. A NULL <c>apply_pid</c> means the
+/// subscription is enabled and nothing is applying.</para>
 ///
-/// <para><b>Lag is the server's own clock.</b> <c>lag_seconds</c> is <c>now() - latest_end_time</c> taken in the same
-/// statement, so a skewed monitoring host does not move it. It is the time since the publisher last reported an end
-/// position, which a healthy idle subscription keeps fresh with keepalives.</para>
+/// <para><c>lag_seconds</c> is <c>now() - latest_end_time</c> in the same statement, so a skewed monitoring host does not
+/// move it. A healthy idle subscription keeps it fresh with keepalives.</para>
 ///
-/// <para><b>The error counts are cumulative since <c>stats_reset</c>, differenced at read time</b>, the rule
-/// <see cref="PgDatabaseStatsCollector"/> follows: the raw counter is stored, so every window stays recomputable and no
-/// delta state is kept. They exist from PostgreSQL 15 (<c>pg_stat_subscription_stats</c>) and are typed NULL below it.</para>
+/// <para>Error counts are cumulative since <c>stats_reset</c> and differenced at read time, as in
+/// <see cref="PgDatabaseStatsCollector"/>. They exist from PostgreSQL 15 (<c>pg_stat_subscription_stats</c>) and are typed
+/// NULL below it.</para>
 ///
-/// <para><b>No connection string.</b> <c>pg_subscription.subconninfo</c> holds the publisher's connection string, password
-/// included, and is never selected. <c>pg_subscription</c> is readable by every role except that column (a column-level
-/// SELECT is granted to PUBLIC), so the monitoring login needs no grant for what is read here.</para>
+/// <para><c>pg_subscription.subconninfo</c> holds the publisher's connection string with its password and is never
+/// selected. The rest of <c>pg_subscription</c> is readable by every role, so no grant is needed.</para>
 /// </summary>
 public sealed class PgSubscriptionStatsCollector : PostgresCollectorDefinitionBase<PgSubscriptionStatsCollector.Row>
 {
@@ -127,9 +123,9 @@ ORDER BY s.subname";
     public override bool IsDarlingOnly => true;
 
     /// <summary>
-    /// A writer only (#12101). A server with no subscriptions returns no rows, which is the answer, but a physical standby or an Aurora reader replicates
-    /// <c>pg_subscription</c> from the writer with <c>subenabled</c> true while it runs no apply worker, so every subscription would read as having no worker and
-    /// <c>PG_SUBSCRIPTION_STALLED</c> would fire on a healthy cluster. The writer is the server whose workers these rows describe, and it is collected there.
+    /// A writer only (#12101). A physical standby or an Aurora reader replicates <c>pg_subscription</c> from the writer with
+    /// <c>subenabled</c> true while it runs no apply worker, so <c>PG_SUBSCRIPTION_STALLED</c> would fire on a healthy
+    /// cluster. The writer is the server whose workers these rows describe.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsInRecovery;
 

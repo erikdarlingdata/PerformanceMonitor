@@ -17,15 +17,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Plan Cache sub-tab (under the Memory tab, matching the Dashboard's Memory &gt; Plan Cache) — the
-/// Darling-viewer surface for the plan_cache_stats collector. The trend chart plots single-use vs
-/// multi-use plan-cache size (MB) over the settable window (the single-use bloat signal, the Dashboard's
-/// Plan Cache chart shape), and the summary strip shows total plans + oldest-plan age. Loaded from
-/// <c>LoadMemoryAsync</c> alongside the other Memory sub-tabs (the Memory tab's full-refresh branch). Chart
-/// chrome flows through
-/// the shared <see cref="ChartStyle"/> / <see cref="ChartPalette"/> and the ChartHelpers bridge, so the
-/// Y-floor-at-0 fix applies, and the two series ride the same palette keys the Dashboard uses for cross-app
-/// color identity.
+/// The Plan Cache sub-tab (under Memory, matching the Dashboard's Memory &gt; Plan Cache): single-use vs multi-use plan-cache
+/// size (MB) over the window (the single-use bloat signal), and a summary strip of total plans and oldest-plan age.
+/// Loaded from <c>LoadMemoryAsync</c> alongside the other Memory sub-tabs. The two series use the Dashboard's palette keys
+/// for cross-app color identity.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -40,9 +35,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Loads the Plan Cache sub-tab over the toolbar's settable window: the size trend and the summary
-    /// totals read concurrently, then the chart and summary strip render. Called from
-    /// <see cref="LoadMemoryAsync"/> (the Memory tab loads all its sub-tabs on activation).
+    /// Loads the Plan Cache sub-tab over the toolbar's window: the size trend and summary totals read concurrently, then the
+    /// chart and summary strip render. Called from <see cref="LoadMemoryAsync"/>.
     /// </summary>
     private async Task LoadPlanCacheAsync(ViewerLoadTimer? timer = null, int readsBeside = 0)
     {

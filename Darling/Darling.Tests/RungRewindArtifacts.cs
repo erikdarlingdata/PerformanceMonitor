@@ -1308,6 +1308,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V393 (#12361): where a stored plan came from, no probe sentinel (a rung after V385 adds none). The rewind drops the column and puts the action CHECK back without estimated_plans, so a re-run of V393 adds it again with every row auto_explain.
         new(393, null,
             @"ALTER TABLE IF EXISTS collect.pg_plan_capture DROP COLUMN IF EXISTS plan_source; DELETE FROM config.config_server_actions WHERE action = 'estimated_plans'; ALTER TABLE config.config_server_actions DROP CONSTRAINT IF EXISTS ck_config_server_actions_action; ALTER TABLE config.config_server_actions ADD CONSTRAINT ck_config_server_actions_action CHECK (action IN ('force_plan', 'evict_plan', 'kill_session', 'recompile_module', 'create_plan_guide', 'drop_plan_guide'));"),
+        // V394 (#12363): the parsed comment tags on the session samples and the comment rule field, no probe sentinel (a rung after V385 adds none). The rewind drops both columns, deletes the comment rules and puts the field CHECK back without comment, so a re-run of V394 adds them again, empty.
+        new(394, null,
+            @"ALTER TABLE IF EXISTS collect.pg_session_states DROP COLUMN IF EXISTS comment_tags, DROP COLUMN IF EXISTS comment_maybe_cut; DELETE FROM config.query_tag_rules WHERE match_field = 'comment'; ALTER TABLE config.query_tag_rules DROP CONSTRAINT IF EXISTS ck_query_tag_rules_field; ALTER TABLE config.query_tag_rules ADD CONSTRAINT ck_query_tag_rules_field CHECK (match_field IN ('application', 'login', 'host', 'database', 'object', 'text', 'text_tag'));"),
     ];
 
     /// <summary>

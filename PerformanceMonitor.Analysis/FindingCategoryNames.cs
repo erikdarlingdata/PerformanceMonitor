@@ -4,11 +4,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The plain name a person reads for an analysis finding's category (#7486). A finding's category is the source of its root fact
-/// (<see cref="FactScorer.KnownSources"/>), an internal word such as <c>bad_actor</c> that reads like a security event next to "One
-/// expensive query dominated the server's work this window". The raw value stays in stored rows, the MCP reply, mute and alert-route
-/// matching (<c>Analysis: &lt;category&gt;</c>) and CSV export, because tools and rules read it. Only text a person reads goes through
-/// <see cref="DisplayName"/>. The web viewer has no copy of the map: get_analysis_findings returns the name as <c>category_name</c>.
+/// The plain name a person reads for an analysis finding's category (#7486). The category is the root fact's source
+/// (<see cref="FactScorer.KnownSources"/>), an internal word such as <c>bad_actor</c>. The raw value stays in stored rows,
+/// the MCP reply, mute and alert-route matching (<c>Analysis: &lt;category&gt;</c>) and CSV export, because tools and
+/// rules read it. Only text a person reads goes through <see cref="DisplayName"/>. The web viewer has no copy of the map:
+/// get_analysis_findings returns the name as <c>category_name</c>.
 /// </summary>
 public static class FindingCategoryNames
 {

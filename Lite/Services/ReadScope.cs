@@ -13,15 +13,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #11847: the cancellation a refresh pass hands to every store read it starts, without a token parameter on each of the reads
-/// (the Viewer's <c>ViewerReadScope</c>, #9194, in Lite). A pass runs inside a scope (<see cref="Enter"/>), and a store read that
-/// was given no token of its own takes the scope's: the read-lock wait and the open take it (<c>LocalDataService.OpenConnectionAsync</c>)
-/// and a running statement is interrupted by it (<c>LockedConnection.CreateCommand</c>). A newer request that supersedes the pass
-/// cancels the token, so the read the pass was waiting on stops and the replay starts at once instead of queueing behind it.
+/// #11847: the cancellation a refresh pass hands to every store read it starts, without a token parameter on each read
+/// (the Viewer's <c>ViewerReadScope</c>, #9194). A read given no token takes the scope's (<see cref="Enter"/>): the lock wait and
+/// open (<c>LocalDataService.OpenConnectionAsync</c>) and the running statement (<c>LockedConnection.CreateCommand</c>).
+/// A superseding request cancels the token so the replay does not queue behind the read.
 ///
-/// <para>Work that serves more than one caller (the Collection Health memo, the archive watermark and span single-flights, the
-/// alert sweep) clears the scope first (<see cref="Clear"/>) so one pass being superseded never cancels a read another caller
-/// still needs.</para>
+/// <para>Work shared by several callers (the Collection Health memo, the archive single-flights, the alert sweep) calls
+/// <see cref="Clear"/> first, so one pass being superseded never cancels a read another caller needs.</para>
 /// </summary>
 internal static class ReadScope
 {
@@ -44,11 +42,9 @@ internal static class ReadScope
     internal static CancellationToken Effective(CancellationToken own) => own.CanBeCanceled ? own : Ambient.Value;
 
     /// <summary>
-    /// The body of an <c>async void</c> event handler that can run inside a pass's scope. A handler a pass raises synchronously (the
-    /// slicer strip's carried selection) starts in the pass's scope, so when the pass is superseded its read is cancelled. A cancel
-    /// that leaves an <c>async void</c> method is rethrown on the dispatcher and shows the app's error dialog, so here it ends the
-    /// handler quietly (the replay reloads what it was reading). Any other failure is logged unless the scope was cancelled: then it
-    /// is the residue of the stop (#11847).
+    /// The body of an <c>async void</c> handler that can run inside a pass's scope. A cancel that leaves an <c>async void</c>
+    /// method is rethrown on the dispatcher and shows the error dialog, so here it ends the handler quietly. Any other failure
+    /// is logged unless the scope was cancelled (#11847).
     /// </summary>
     internal static async Task RunHandlerAsync(Func<Task> body, Action<Exception> logFailure)
     {

@@ -9,31 +9,25 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The SQL half of the trend bucketing contract (#3897) that the store's own readers need — the MCP reads in the
-/// service and the PostgreSQL trend reads here build their <c>date_bin</c> from it. The sizing rules (the width
-/// ladder, the point budget, the refusals) live in <c>PerformanceMonitor.Common.TrendBuckets</c>, which this
-/// assembly cannot see; <c>TrendBucketSqlTests</c> pins <see cref="OriginSql"/> equal to <c>TrendBuckets.OriginSql</c>,
-/// which Lite's DuckDB reads use, so both SKUs bin the same rows into the same buckets at any width.
+/// The SQL half of the trend bucketing contract (#3897) for the store's own readers: the MCP reads and the PostgreSQL
+/// trend reads build their <c>date_bin</c> from it. The sizing rules live in <c>PerformanceMonitor.Common.TrendBuckets</c>,
+/// which this assembly cannot see, so <c>TrendBucketSqlTests</c> pins <see cref="OriginSql"/> equal to
+/// <c>TrendBuckets.OriginSql</c> and both SKUs bin the same rows into the same buckets.
 /// </summary>
 public static class TrendBucketSql
 {
     /// <summary>
-    /// The origin every bucketing read aligns to. A midnight, so every ladder width (each divides a day) lands on
-    /// round clock times; and an explicit one, because PostgreSQL's <c>date_bin</c> requires it and DuckDB's
-    /// <c>time_bucket</c> otherwise defaults to 2000-01-03, which bins a width that does not divide that offset
-    /// differently.
+    /// The origin every bucketing read aligns to. A midnight, so every ladder width (each divides a day) lands on round
+    /// clock times. Explicit because PostgreSQL's <c>date_bin</c> requires it and DuckDB's <c>time_bucket</c> defaults to
+    /// 2000-01-03, which bins a width that does not divide that offset differently.
     /// </summary>
     public const string OriginSql = "TIMESTAMP '2000-01-01 00:00:00'";
 
     /// <summary>
-    /// The memory-grant series' shared per-collection read (#3548, #4349): total granted MB across all pools per
-    /// grants collection over the window, SUM CAST to double precision. The MCP <c>get_memory_trend</c> tool
-    /// (<c>DarlingTrendReader.MemoryGrantTrendSql</c>) reads this AS ITS OWN trend — unbucketed, one row per
-    /// collection — then wraps it in its own <c>date_bin</c> (<c>MemoryGrantTrendBucketedSql</c>) to align onto
-    /// the memory series' buckets. The viewer's Overview overlay (<c>ViewerDataService.MemoryGrantTrendSql</c>)
-    /// wraps the SAME per-collection CTE in a second, independent bucketing outer select for its own chart. Both
-    /// wrappers bucket this text; this text itself must never bucket, or MCP's caller would bucket twice. $1
-    /// server_id, $2/$3 window (naive UTC).
+    /// The memory-grant series' shared per-collection read (#3548, #4349): total granted MB across all pools per grants
+    /// collection, SUM CAST to double precision. <c>DarlingTrendReader.MemoryGrantTrendSql</c> and
+    /// <c>ViewerDataService.MemoryGrantTrendSql</c> each wrap this text in their own <c>date_bin</c>, so this text must
+    /// never bucket or the data would bucket twice. $1 server_id, $2/$3 window (naive UTC).
     /// </summary>
     public const string MemoryGrantPerCollectionSql = """
         SELECT
@@ -47,20 +41,12 @@ public static class TrendBucketSql
         """;
 
     /// <summary>
-    /// The Memory Grants chart data — Lite's <c>GetMemoryGrantChartDataAsync</c> ported to Postgres, then
-    /// bucketed (#4349): per collection_time + pool_id, the summed sizing MB (available/granted/used) and
-    /// activity counts (grantees/waiters/timeouts/forced) — the inner <c>per_collection</c> CTE is the
-    /// UNCHANGED pre-bucket aggregation (multiple resource-semaphore rows per pool summed to one row per
-    /// collection + pool). The outer bucket then AVERAGES every gauge (sizing MB, grantee/waiter counts —
-    /// point-in-time readings, not accumulating counters) and SUMS the two true deltas
-    /// (<c>timeout_error_count_delta</c> / <c>forced_grant_count_delta</c>) over a <c>rated</c> CTE that
-    /// nulls them out (not filters the row) when <c>sample_interval_seconds</c> is 0 (#3540) — the same
-    /// null-not-drop treatment <c>ViewerDataService.TempDbFileIoTrendSql</c> uses, so a bucket's sizing gauges are
-    /// never lost just because its one collection's delta was unrated. <c>grantee_count</c> /
-    /// <c>waiter_count</c> round their averaged bigint back to bigint (<c>ROUND</c> before the CAST — an
-    /// AVG of integers is fractional). Shared by the viewer's Memory Grants charts and get_memory_grants' <c>chart: true</c> (#6299), so the
-    /// two draw the same points from one text. $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket
-    /// width minutes.
+    /// The Memory Grants chart data, bucketed (#4349): per collection_time + pool_id, the summed sizing MB and activity
+    /// counts. The outer bucket AVERAGES the gauges and SUMS the two true deltas over a <c>rated</c> CTE that nulls them
+    /// out, not filters the row, when <c>sample_interval_seconds</c> is 0 (#3540), so a bucket's sizing gauges survive an
+    /// unrated delta. <c>grantee_count</c> / <c>waiter_count</c> <c>ROUND</c> the average before the CAST to bigint.
+    /// Shared by the viewer's Memory Grants charts and get_memory_grants' <c>chart: true</c> (#6299). $1 server_id,
+    /// $2 window start, $3 window end (naive UTC), $4 bucket width minutes.
     /// </summary>
     public const string MemoryGrantChartDataSql = $$"""
         WITH per_collection AS (

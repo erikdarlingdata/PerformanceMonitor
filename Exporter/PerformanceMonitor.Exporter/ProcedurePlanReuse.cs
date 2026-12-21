@@ -80,10 +80,9 @@ public sealed class ProcedurePlanReuseEvaluation
     public long Count(ProcedurePlanReuseClass cls) => ClassByDigest.Values.Count(c => c == cls);
 
     /// <summary>
-    /// What the 6-hour refetch found, per refetched identity: the identity's newly fetched digest (the one
-    /// <see cref="IdentitiesToRecord"/> would record, so an identity with no content is not counted) resolves to
-    /// <paramref name="shapeOf"/>, compared with the shape state held for its previous last_digest. No previous shape:
-    /// <c>PrevUnknown</c>, no comparison.
+    /// What the 6-hour refetch found, per refetched identity: whether the newly fetched digest (the one
+    /// <see cref="IdentitiesToRecord"/> would record) resolves via <paramref name="shapeOf"/> to the shape held for its previous
+    /// last_digest. No previous shape counts as <c>PrevUnknown</c>, with no comparison.
     /// </summary>
     public (long Changed, long Same, long PrevUnknown) CompareRefetchShapes(Func<string, string?> shapeOf)
     {
@@ -102,11 +101,10 @@ public sealed class ProcedurePlanReuseEvaluation
     }
 
     /// <summary>
-    /// The identities to record after a successful run: one entry per identity the decision fetches, with the smallest
-    /// digest that carried it and whose content was found (<paramref name="hasContent"/>). An identity whose digests
-    /// all had no content in the store is not recorded, so it keeps being fetched as today. Shadow records the same
-    /// set as `on`, so what shadow counts is what `on` would do next run. An identity the decision skips is never
-    /// recorded: its last_fetch_utc stays where it was, so the 6 h window is measured from the last real fetch.
+    /// The identities to record after a successful run: one per identity the decision fetches, with the smallest digest that
+    /// carried it and whose content was found (<paramref name="hasContent"/>). An identity with no content in the store is not
+    /// recorded and keeps being fetched. Shadow records the same set as `on`. A skipped identity is never recorded, so its 6 h
+    /// window is measured from the last real fetch.
     /// </summary>
     public List<ProcedurePlanIdentityFetch> IdentitiesToRecord(Func<string, bool> hasContent, DateTime nowUtc)
     {
@@ -146,13 +144,10 @@ public static class ProcedurePlanReuse
     public static readonly TimeSpan RefetchInterval = TimeSpan.FromHours(6);
 
     /// <summary>
-    /// The fetch time recorded for <paramref name="identity"/> fetched at <paramref name="nowUtc"/>: the start of the
-    /// identity's own 6-hour slot that contains nowUtc. Each identity's slots are shifted by a whole number of hours
-    /// (0-5) from a stable hash of the identity, so refetches spread over the six hourly runs instead of all landing
-    /// in one. Before this, every identity first seen at 19:20Z was refetched together at 01:20Z: one hour fetched
-    /// about 4,000 plans (43 MB) while the hours between fetched about 300. The recorded time is never later than the
-    /// real fetch, and the next refetch is at the next slot start, so a known plan is still refetched at most 6 h
-    /// after its last real fetch. Classify's rule (age &gt;= 6 h) is unchanged.
+    /// The fetch time recorded for <paramref name="identity"/> fetched at <paramref name="nowUtc"/>: the start of the identity's
+    /// own 6-hour slot containing nowUtc. Slots are shifted by 0-5 whole hours from a stable hash of the identity, so refetches
+    /// spread over the six hourly runs instead of landing together. The recorded time is never later than the real
+    /// fetch, so a known plan is refetched at most 6 h after its last real fetch. Classify's rule (age &gt;= 6 h) applies.
     /// </summary>
     public static DateTime PhaseSlotStart(ProcedurePlanIdentity identity, DateTime nowUtc)
     {
@@ -191,9 +186,9 @@ public static class ProcedurePlanReuse
     }
 
     /// <summary>
-    /// The whole per-run step: with mode off, or with <paramref name="ignoreState"/>, nothing is read or written (the
-    /// identity table is not touched, not even to prune it) and the plan is "off". Otherwise the identity table is
-    /// pruned once, and every unknown digest is decided. In `on` the skip set is dropped from the walk.
+    /// The per-run step. With mode off or <paramref name="ignoreState"/>, nothing is read or written (the identity table is not
+    /// even pruned) and the plan is "off". Otherwise the identity table is pruned once and every unknown digest is decided. In
+    /// `on` the skip set is dropped from the walk.
     /// </summary>
     public static ProcedurePlanReusePlan Plan(
         StateStore stateStore, string sourceStore, ProcedurePlanReuseMode requestedMode, bool ignoreState,
@@ -269,9 +264,8 @@ public static class ProcedurePlanReuse
 }
 
 /// <summary>
-/// Identities fetched by this run's procedure_plan export, held until the whole run succeeds, then written by
-/// <see cref="StateStore.RecordExportedKeys"/> in the same transaction as the other keys. Same hand-off as
-/// <see cref="PendingKeyRecorder"/>.
+/// Identities fetched by this run's procedure_plan export, held until the run succeeds, then written by
+/// <see cref="StateStore.RecordExportedKeys"/> in the same transaction as the other keys, like <see cref="PendingKeyRecorder"/>.
 /// </summary>
 public static class PendingProcedurePlanIdentities
 {
@@ -286,9 +280,9 @@ public static class PendingProcedurePlanIdentities
 }
 
 /// <summary>
-/// The procedure plan reuse counters written on the `procedure_plan` manifest entry. <paramref name="IdentitySkipRows"/>
-/// (shadow only, null otherwise): rows this run wrote whose example digest `on` would not have fetched, so the
-/// shape changes `on` would have delayed by up to the refetch interval. It is the cost side of identity_skip_bytes.
+/// The procedure plan reuse counters on the `procedure_plan` manifest entry. <paramref name="IdentitySkipRows"/> (shadow only,
+/// null otherwise) counts rows this run wrote whose example digest `on` would not have fetched, so the shape changes `on`
+/// would have delayed by up to the refetch interval. It is the cost side of identity_skip_bytes.
 /// </summary>
 public sealed record ProcedurePlanReuseStats(
     string Mode, long IdentityNew, long IdentityRefetch, long IdentitySkip, long IdentityNull, long? IdentitySkipBytes,

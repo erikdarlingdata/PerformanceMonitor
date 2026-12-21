@@ -17,15 +17,9 @@ using System.Threading;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// #9195: how long one MCP call spent waiting for the store's read lock, added up over every read lock it took. A call opens
-/// several store connections (the archive span, the top read, the window floor, the tag scope, the database state), each waits
-/// for the lock, and a pending collector write holds every one of them up. Nothing in the log said how long that wait was, so a
-/// slow field read could not be told from a slow statement.
-///
-/// <para>A call opens a tally with <see cref="Begin"/> and the read lock's own acquire adds to whichever tally is current, so
-/// no read has to pass anything down. The current tally flows with the async call (an <see cref="AsyncLocal{T}"/>), and a
-/// call outside any tally pays one null check. The tally is a reference, so reads that run in parallel under the same call add
-/// to the same one. Locking itself is unchanged.</para>
+/// #9195: how long one MCP call waited for the store's read lock, summed over every read lock it took.
+/// <see cref="Begin"/> opens a tally and the read lock's acquire adds to the current one (an <see cref="AsyncLocal{T}"/>), so no read passes it down.
+/// Parallel reads under one call add to the same tally.
 /// </summary>
 internal sealed class ReadLockWaitTally : IDisposable
 {
@@ -80,9 +74,8 @@ internal sealed class ReadLockWaitTally : IDisposable
     }
 
     /// <summary>
-    /// #11757: adds one Query Store read's wait at its tab's read gate (<c>QueryStoreReadGate</c>), measured where the read enters the gate,
-    /// before its statement starts. A read that went through the gate counts even when it waited no time, so a load line can say the gate
-    /// was part of its read and report 0 ms.
+    /// #11757: adds one Query Store read's wait at its tab's read gate (<c>QueryStoreReadGate</c>), measured before its statement starts.
+    /// A read that went through the gate counts even at 0 ms.
     /// </summary>
     internal void RecordGateWait(long waitedTicks)
     {
@@ -91,9 +84,8 @@ internal sealed class ReadLockWaitTally : IDisposable
     }
 
     /// <summary>
-    /// #11847: adds one archive read's wait for a slot of the <c>ArchiveReadLimiter</c>, measured where the read enters the limiter, before
-    /// it asks for the read lock. A read that went through the limiter counts even when it waited no time, so a tab-switch line can say
-    /// the slot was part of its wait and report 0 ms.
+    /// #11847: adds one archive read's wait for a slot of the <c>ArchiveReadLimiter</c>, measured before it asks for the read lock.
+    /// A read that went through the limiter counts even at 0 ms.
     /// </summary>
     internal void RecordSlotWait(long waitedTicks)
     {
@@ -120,19 +112,16 @@ internal sealed class ReadLockWaitTally : IDisposable
     internal long ArchiveFiles => Interlocked.Read(ref _archiveFiles);
 
     /// <summary>
-    /// Says the read keeps a hot against archive split (#9423): a tool whose every read goes through the archive span timer, as
-    /// get_query_store_top does, calls this so the slow-call row stores the hot and archive figures. A read that never calls it stores
-    /// NULL for them, since "no split kept" and "no archive time" are different answers. A tool that times phases without that
-    /// timer, as get_object_usage does (#9885), does not call it. The flag passes to the outer tally when this one ends.
+    /// Marks that the read keeps a hot against archive split (#9423), so the slow-call row stores the hot and archive figures.
+    /// Without it they are NULL, since "no split kept" and "no archive time" differ. The flag passes to the outer tally when this one ends.
     /// </summary>
     internal void MarkSplitKept() => Interlocked.Exchange(ref _hasSplit, 1);
 
     internal bool SplitKept => Volatile.Read(ref _hasSplit) == 1;
 
     /// <summary>
-    /// Records which path answered the call and the call's own phase text (#9885), for the slow-call row. <c>get_object_usage</c> calls it
-    /// once it knows whether the chain or the full fold read the tables. Both values pass to the outer tally when this one ends, the way
-    /// <see cref="MarkSplitKept"/> does, so the row of the call that wraps the tool carries them.
+    /// Records which path answered the call and its phase text (#9885) for the slow-call row.
+    /// Both pass to the outer tally when this one ends, as <see cref="MarkSplitKept"/> does.
     /// </summary>
     internal void NoteAnswer(string? answeredFrom, string? phaseSplit)
     {
@@ -201,9 +190,8 @@ internal sealed class ReadLockWaitTally : IDisposable
     private const int MaxNamedHolders = 3;
 
     /// <summary>
-    /// <c>read lock wait 120 ms over 5 connections</c>, and when writers held or queued for the lock while a read waited, the
-    /// biggest three after it: <c>read lock wait 2104 ms over 5 connections (behind ArchiveOldData 1460 ms, CompactParquet 610 ms)</c>.
-    /// With no holder named the text is the one it was before #11654.
+    /// <c>read lock wait 2104 ms over 5 connections (behind ArchiveOldData 1460 ms, CompactParquet 610 ms)</c>: the biggest three writers that held
+    /// or queued for the lock follow, and the "behind" part is left out when none did (#11654).
     /// </summary>
     internal string DescribeLockWait()
     {

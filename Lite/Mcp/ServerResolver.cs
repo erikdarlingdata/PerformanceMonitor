@@ -12,11 +12,8 @@ internal static class ServerResolver
 {
     /// <summary>
     /// What a read tool's server name comes to over the enabled servers: the one server it names, or a refusal.
-    /// The name goes through <see cref="MatchCandidates"/>, the rule the write tools use, so a name that several
-    /// registrations answer to is refused with the candidates listed instead of landing on whichever the list
-    /// holds first. That matters when one host holds several monitored databases (Azure SQL Database): they share
-    /// one host name and differ only in database, so the host name alone cannot say which one the caller meant.
-    /// A candidate's own <c>server</c> value (its storage name) selects exactly that registration.
+    /// The name goes through <see cref="MatchCandidates"/>, so an ambiguous name is refused with the candidates listed. Azure SQL Database
+    /// databases on one host share a host name, so it alone cannot pick one. A candidate's <c>server</c> value (storage name) selects exactly that one.
     /// </summary>
     internal static ((int ServerId, string ServerName, string DisplayName) resolved, string? error) ResolveIn(
         IReadOnlyList<ServerConnection> servers,
@@ -56,11 +53,9 @@ internal static class ServerResolver
     }
 
     /// <summary>
-    /// The name an answer shows for a server (#6179): its display name when exactly one enabled server carries it,
-    /// otherwise its storage name (<c>host:database</c> for an Azure SQL Database entry). Two registrations can share
-    /// a display name (the host, when no name is set), and the storage name is the one value that selects exactly
-    /// one of them when a caller passes the answer's <c>server</c> back as <c>server_name</c>. Mirrors Darling's
-    /// <c>DarlingServerResolver.AnswerNameOf</c>.
+    /// The name an answer shows for a server (#6179): its display name when exactly one enabled server carries it, otherwise its
+    /// storage name (<c>host:database</c> for Azure SQL Database). The storage name is the one value that picks one registration when
+    /// passed back as <c>server_name</c>. Mirrors Darling's <c>DarlingServerResolver.AnswerNameOf</c>.
     /// </summary>
     internal static string AnswerNameOf(IReadOnlyList<ServerConnection> servers, ServerConnection? server, string storageName)
     {
@@ -75,10 +70,8 @@ internal static class ServerResolver
     }
 
     /// <summary>
-    /// The one list entry a resolved storage name picks, or the refusal to return (#9640). Two entries can share a
-    /// storage name (a pair saved before #4789) or share one <c>Id</c>, and the credential, the schedule and the
-    /// collection state all key on that value, so a call that picked the first of them could change or remove the
-    /// other server's. Either duplicate refuses the call, and the caller changes nothing.
+    /// The one list entry a resolved storage name picks, or the refusal to return (#9640). Two entries can share a storage name
+    /// (a pair saved before #4789) or one <c>Id</c>, and the credential, schedule and collection state key on that, so a duplicate refuses the call.
     /// </summary>
     internal static (ServerConnection? Server, string? Error) PickByStorageName(IReadOnlyList<ServerConnection> servers, string storageName)
     {
@@ -117,17 +110,11 @@ internal static class ServerResolver
                 : $"{c.ServerName} [{c.Kind}] ({c.DisplayName})"));
 
     /// <summary>
-    /// Resolves a server name, returning either the resolved (server_id, name) or a ready-to-return
-    /// error string listing the available servers. Lets MCP tools collapse the repeated resolve-and-bail
-    /// block to: var (resolved, error) = ResolveOrError(...); if (error != null) return error;
-    /// resolved is default (not meaningful) whenever error is non-null — always bail on error first.
+    /// Resolves a server name to the (server_id, name), or a ready-to-return error string listing the available servers.
+    /// <c>resolved</c> is meaningless whenever <c>error</c> is non-null, so bail on error first.
     ///
-    /// <para><b>The miss is the <c>invalid</c> envelope, not a sentence (#3739).</b> The string handed back is
-    /// <see cref="McpHelpers.Refusal"/>'s <c>{"status":"invalid","message":"Could not resolve server. …",
-    /// "hints":{"parameter":"server_name"}}</c> — the same bytes Darling's resolver builds for the same miss —
-    /// so every tool that <c>return error;</c>s puts a status word on the wire without changing, and a client
-    /// that keys on <c>status</c> (which the instructions teach it to) sees a refusal rather than prose. The
-    /// sentence inside is byte-for-byte what it was; read it back through <see cref="McpHelpers.ErrorMessageOf"/>.</para>
+    /// <para>The miss is the <c>invalid</c> envelope from <see cref="McpHelpers.Refusal"/> (#3739), the same bytes Darling's resolver builds.
+    /// Read the sentence back through <see cref="McpHelpers.ErrorMessageOf"/>.</para>
     /// </summary>
     public static ((int ServerId, string ServerName, string DisplayName) resolved, string? error) ResolveOrError(
         ServerManager serverManager,
@@ -138,11 +125,9 @@ internal static class ServerResolver
 
     /// <summary>
     /// One server a name answers to, for a write that must not guess which one the caller meant (#4734).
-    /// <paramref name="ServerName"/> is the STORAGE name (<see cref="RemoteCollectorService.GetServerNameForStorage"/>:
-    /// the database and <c>:RO</c> suffixes included), the identity <paramref name="ServerId"/> is hashed from and
-    /// the name a caller can pass back to pick exactly this registration. <paramref name="Kind"/> says which of a
-    /// machine's registrations it is (<see cref="PerformanceMonitor.Common.ServerIdHelper.DescribeKind"/>: plain,
-    /// read-only, per-database), read from the database name and read-only intent the storage name was built from.
+    /// <paramref name="ServerName"/> is the storage name (<see cref="RemoteCollectorService.GetServerNameForStorage"/>), which
+    /// <paramref name="ServerId"/> is hashed from and which a caller can pass back to pick this registration.
+    /// <paramref name="Kind"/> is plain, read-only or per-database (<see cref="PerformanceMonitor.Common.ServerIdHelper.DescribeKind"/>).
     /// </summary>
     internal sealed record ServerCandidate(int ServerId, string ServerName, string DisplayName, string Kind);
 
@@ -153,33 +138,17 @@ internal static class ServerResolver
     internal sealed record CandidateMatch(IReadOnlyList<ServerCandidate> Candidates, string MatchedBy);
 
     /// <summary>
-    /// Every enabled server a name answers to. The write tool (#4734: <c>mute_analysis_finding</c>) refuses an
-    /// ambiguous name outright because it persists a row against whichever server the name landed on, and the read
-    /// tools (<see cref="ResolveIn"/>) refuse it too: a first-match read answered for the wrong database when several
-    /// databases on one host shared a host name. This is the
-    /// same rule Darling's <c>mute_analysis_finding</c> applies: the ONE registration whose storage name equals the name
-    /// exactly (case-sensitive), if there is one; otherwise every EXACT match (case-insensitive) on the server name, the
-    /// display name or the storage name, if there is at least one; otherwise every PARTIAL match (<c>Contains</c>,
-    /// case-insensitive) on the server name or display name. The storage name is an exact key so a candidate's own
-    /// <c>server</c> value, as listed in an <c>ambiguous</c> answer, selects that registration when the caller passes it
-    /// back. Only the read tools pass <paramref name="storageNameIgnoresCase"/>: they also take the storage name in
-    /// another letter case, when that names one registration.
+    /// Every enabled server a name answers to, by Darling's <c>mute_analysis_finding</c> rule (#4734). Tiers, first hit wins:
+    /// the one registration whose storage name equals the name (case-sensitive), then every exact match (case-insensitive) on server name,
+    /// display name or storage name, then every partial match (<c>Contains</c>) on server name or display name.
+    /// Only the read tools pass <paramref name="storageNameIgnoresCase"/>.
     ///
-    /// <para><b>Why the first tier is case-sensitive and stops at one (#4734).</b> The plain registration's storage
-    /// name IS the machine name that its read-only and per-database siblings share as their <c>ServerName</c>, so
-    /// without this tier the value the ambiguous answer lists for the plain registration tied with its own siblings
-    /// and no name could pick it. A storage name is unique (the server_id is hashed from it), so an exact match names
-    /// one registration by construction. The tier is narrow on purpose: the same name in another case, a display-name
-    /// match and a partial match all fall through to the matching below and still answer ambiguous when they name
-    /// several registrations.</para>
+    /// <para>The first tier is case-sensitive and stops at one: a plain registration's storage name is the machine name its read-only and
+    /// per-database siblings share as <c>ServerName</c>, so without the tier no name could pick it (#4734).</para>
     ///
-    /// <para><b>Servers are counted by storage identity.</b> Two entries that share one storage name
-    /// (<see cref="RemoteCollectorService.GetServerNameForStorage"/>) hash to one server_id, so they are ONE candidate;
-    /// two registrations of one machine that differ in database or read-only intent are two.</para>
+    /// <para>Entries that share a storage name hash to one server_id, so they are a single candidate.</para>
     ///
-    /// <para><b>Pure.</b> It takes the enabled-server list and the name, so the rule unit-tests without a
-    /// <see cref="ServerManager"/>. A null or blank name has no candidates (<c>MatchedBy</c> <c>none</c>); the caller that
-    /// wants every server omits the name instead. Surrounding whitespace on a name is ignored.</para>
+    /// <para>Pure, so the rule unit-tests without a <see cref="ServerManager"/>. A null or blank name has no candidates.</para>
     /// </summary>
     internal static CandidateMatch MatchCandidates(
         IReadOnlyList<ServerConnection> servers, string? serverName, bool storageNameIgnoresCase = false)
@@ -229,16 +198,10 @@ internal static class ServerResolver
 
     /// <summary>
     /// The registrations a name answers to for <c>edit_server</c> (#9693), the rule Darling's <c>ResolveForEdit</c> applies.
-    /// A name answers for every registration that has it as its display name, its host or its storage name, capitals aside,
-    /// and for the registration whose <c>server_id</c> it gives as <c>id:&lt;server_id&gt;</c>. A registration that matches in
-    /// more than one of those ways is one candidate. Two or more candidates are all returned as <c>exact</c> and the caller
-    /// refuses: an edit can change where a saved password is sent, so a storage name does not win here over another
-    /// registration's display name or host, as it does in <see cref="MatchCandidates"/>. The display name defaults to the host,
-    /// so a plain registration's storage name is the display name its read-only and per-database registrations have until one
-    /// is typed, and the id form is the name that always picks one of them. A <c>server_id</c> is hashed from the storage name
-    /// (host, database and read-only intent), so it names one registration for as long as those three stay as they are, and it
-    /// is the id the ambiguous answer lists for each candidate. A name that is none of those is matched as a part of a host or
-    /// a display name, except the id form, which never matches a part of a name. Pure.
+    /// A name matches a display name, host or storage name (case-insensitive), or <c>id:&lt;server_id&gt;</c>. Two or more candidates are all
+    /// returned as <c>exact</c> and the caller refuses, because an edit can change where a saved password is sent, so a storage name does not
+    /// win here, unlike <see cref="MatchCandidates"/>. The id form is the name that always picks one registration. A name that matches none
+    /// of those is matched against part of a host or display name, except the id form. Pure.
     /// </summary>
     internal static CandidateMatch MatchForEdit(IReadOnlyList<ServerConnection> servers, string? serverName)
     {
@@ -298,10 +261,8 @@ internal static class ServerResolver
     }
 
     /// <summary>
-    /// When the enabled server whose storage identity is <paramref name="serverId"/> was added
-    /// (<see cref="Models.ServerConnection.RegisteredAtUtc"/>), or null when none matches (#3967). The resolver
-    /// hands back an id and a name, and the summary read needs the registration too, so its band agrees with
-    /// the Overview card's for the same server.
+    /// When the enabled server with storage identity <paramref name="serverId"/> was added (<see cref="Models.ServerConnection.RegisteredAtUtc"/>),
+    /// or null when none matches (#3967). The summary read needs it so its band agrees with the Overview card.
     /// </summary>
     internal static DateTime? RegisteredAtUtc(ServerManager serverManager, int serverId) =>
         serverManager.GetEnabledServers()
@@ -320,9 +281,8 @@ internal static class ServerResolver
             .FirstOrDefault();
 
     /// <summary>
-    /// #7167: the two lookups the offline answer reads off a <see cref="LocalDataService"/> (when each server was added, and what it is called),
-    /// set from the server list. The MCP host wires its own service with this, and so does every other service an MCP empty-answer path builds
-    /// for itself (the analysis tools' window probe), so a read answers the same way whichever service it ran on.
+    /// #7167: sets the two lookups the offline answer reads off a <see cref="LocalDataService"/> (when each server was added, and its name).
+    /// Every service an MCP empty-answer path builds calls this, so a read answers the same on any of them.
     /// </summary>
     internal static void WireOfflineLookups(LocalDataService dataService, ServerManager serverManager)
     {
@@ -331,9 +291,8 @@ internal static class ServerResolver
     }
 
     /// <summary>
-    /// The listing a miss carries, over a list the caller already holds. <c>internal</c> so
-    /// <c>mute_analysis_finding</c>'s <c>not_found</c> answer (#4734) names the servers in the read tools' own words
-    /// without a second read of the registry.
+    /// The listing a miss carries, over a list the caller already holds. <c>internal</c> so <c>mute_analysis_finding</c>'s
+    /// <c>not_found</c> answer (#4734) uses the same words without a second registry read.
     /// </summary>
     internal static string ListAvailableServers(IReadOnlyList<ServerConnection> servers)
     {

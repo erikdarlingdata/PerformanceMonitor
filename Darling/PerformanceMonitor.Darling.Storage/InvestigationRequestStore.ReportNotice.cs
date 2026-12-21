@@ -17,8 +17,8 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// #6979: a report whose route asks for a notice and that has none yet. <see cref="ReportNotice"/> is the route's
-/// <c>report_notice</c> word (never <c>off</c> here), <see cref="HasChange"/> says the request has at least one agent change
-/// (an <c>action_called</c> row), and <see cref="RootCause"/> is the report's text as stored (the caller masks it).
+/// <c>report_notice</c> word (never <c>off</c> here), <see cref="HasChange"/> says the request has an agent change (an
+/// <c>action_called</c> row), and <see cref="RootCause"/> is the report's text as stored (the caller masks it).
 /// </summary>
 public sealed record ReportNoticeCandidate(
     Guid RequestId, int RouteId, int ServerId, string ServerName, string Verdict, string Metric, string RootCause,
@@ -71,10 +71,10 @@ ORDER BY j.journal_id
 LIMIT $2";
 
     /// <summary>
-    /// #6979: up to <paramref name="limit"/> reports made after <paramref name="sinceUtc"/> whose route's <c>report_notice</c> is
-    /// not <c>off</c>, that is enabled and that qualifies under it (<c>all</c>, a <c>needs_person</c> verdict, or at least one agent change),
-    /// and that have no notice mark (<see cref="InvestigationEvents.ReportNoticeOnceKey"/>), oldest first. Writes nothing.
-    /// The filter is in the SQL so a run of reports that never qualify cannot fill the page (the caller still checks).
+    /// #6979: up to <paramref name="limit"/> reports after <paramref name="sinceUtc"/> whose enabled route's
+    /// <c>report_notice</c> is not <c>off</c> and qualifies (<c>all</c>, a <c>needs_person</c> verdict, or an agent change),
+    /// with no notice mark (<see cref="InvestigationEvents.ReportNoticeOnceKey"/>), oldest first. The filter is in the SQL so a
+    /// run of reports that never qualify cannot fill the page.
     /// </summary>
     public async Task<IReadOnlyList<ReportNoticeCandidate>> PendingReportNoticesAsync(
         DateTime sinceUtc, int limit, CancellationToken cancellationToken = default)
@@ -126,7 +126,7 @@ LIMIT $2";
     /// <summary>
     /// #6979: writes the request's report-notice mark (once key <see cref="InvestigationEvents.ReportNoticeOnceKey"/>) with
     /// <paramref name="reason"/> and answers whether THIS call wrote it. The caller sends only on true, so a report is announced
-    /// at most once however often the pass reads it.
+    /// at most once.
     /// </summary>
     public Task<bool> MarkReportNoticeAsync(ReportNoticeCandidate candidate, string reason, CancellationToken cancellationToken = default)
     {
@@ -163,9 +163,10 @@ ORDER BY c.corrected_at, c.correction_id
 LIMIT $2";
 
     /// <summary>
-    /// #10345: up to <paramref name="limit"/> corrections made after <paramref name="sinceUtc"/> to a report whose notice was sent (its mark,
-    /// <see cref="InvestigationEvents.ReportNoticeOnceKey"/>, exists and is not the no-destination one), on an enabled route whose report_notice is not off, that have no
-    /// notice mark of their own (<see cref="InvestigationEvents.ReportCorrectionNoticeOnceKey"/>), oldest first. Writes nothing.
+    /// #10345: up to <paramref name="limit"/> corrections after <paramref name="sinceUtc"/> to a report whose notice was sent
+    /// (its <see cref="InvestigationEvents.ReportNoticeOnceKey"/> mark exists and is not the no-destination one), on an enabled
+    /// route whose report_notice is not off, with no notice mark of their own
+    /// (<see cref="InvestigationEvents.ReportCorrectionNoticeOnceKey"/>), oldest first.
     /// </summary>
     public async Task<IReadOnlyList<ReportCorrectionNoticeCandidate>> PendingReportCorrectionNoticesAsync(
         DateTime sinceUtc, int limit, CancellationToken cancellationToken = default)
@@ -187,9 +188,9 @@ LIMIT $2";
     }
 
     /// <summary>
-    /// #10345: writes the correction's notice mark (once key <see cref="InvestigationEvents.ReportCorrectionNoticeOnceKey"/>) with
-    /// <paramref name="reason"/> and answers whether THIS call wrote it. The caller sends only on true, so a correction is announced at
-    /// most once however often the pass reads it.
+    /// #10345: writes the correction's notice mark (once key <see cref="InvestigationEvents.ReportCorrectionNoticeOnceKey"/>)
+    /// with <paramref name="reason"/> and answers whether THIS call wrote it. The caller sends only on true, so a correction is
+    /// announced at most once.
     /// </summary>
     public Task<bool> MarkReportCorrectionNoticeAsync(ReportCorrectionNoticeCandidate candidate, string reason, CancellationToken cancellationToken = default)
     {

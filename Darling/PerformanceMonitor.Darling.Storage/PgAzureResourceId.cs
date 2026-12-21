@@ -9,13 +9,10 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V390 (#12299): the Azure resource id of a PostgreSQL flexible server, and the memory percent Azure Monitor reports for it.
-/// Two nullable columns with no default and no backfill, so the script is a catalog change only and rewrites nothing.
-/// <c>config.config_monitored_servers.azure_resource_id</c> is NULL for every existing row, which is "no Azure Monitor read", exactly as before.
-/// <c>collect.pg_cpu_utilization.memory_percent</c> is NULL on every Aurora row, because Performance Insights reports memory in bytes.
-/// The CHECK is a coarse backstop behind a <c>pg_constraint</c> guard, as V169's is: it stops a blind write from storing a value no surface would
-/// accept. The exact rules, with their messages, live in <c>AzureResourceSettings</c>. An older build never names either column, so a rollback
-/// reads nothing differently. No new table, so the hypertable count is unchanged.
+/// V390 (#12299): the Azure resource id of a PostgreSQL flexible server, and the memory percent Azure Monitor reports for it. Two nullable
+/// columns with no default, so the script is catalog-only. <c>config.config_monitored_servers.azure_resource_id</c> NULL means no Azure
+/// Monitor read. <c>collect.pg_cpu_utilization.memory_percent</c> is NULL on every Aurora row, because Performance Insights reports memory
+/// in bytes. The CHECK is a coarse backstop behind a <c>pg_constraint</c> guard, as V169's is. The exact rules live in <c>AzureResourceSettings</c>.
 /// </summary>
 public static class PgAzureResourceId
 {

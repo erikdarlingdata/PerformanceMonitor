@@ -34,18 +34,16 @@ public sealed record ViewerPerfCastQuery(
 
 /// <summary>
 /// What the PerfCast tab reads for one server (#10529): the projection <c>get_headroom_projection</c> gives, from the same reader and
-/// engine. <see cref="Status"/> is <c>data</c> with <see cref="Projection"/> set, or the read's own word when there is nothing to project:
-/// <c>not_collected</c> (this engine has no CPU samples), <c>unavailable</c> (no counted CPU hour in the window) or <c>refused</c> (a
-/// queries multiplier that is not finite, at or under 0, or over <see cref="CpuHeadroomEngine.MaxQueriesMultiplier"/>, refused before
-/// any read as <c>get_headroom_projection</c> refuses it), with <see cref="Message"/> the sentence. <see cref="ReadAssumptions"/> are the CPU read's own, the ones <c>get_headroom_projection</c>
-/// lists after the engine's. <see cref="Limits"/> is the SQL Server and edition limits section, null when there is no projection.
-/// <see cref="Guardrail"/> is the saved projection guardrail read at the window's end before the projection (#10653), the read
-/// <c>get_headroom_projection</c> takes, null when there is no projection: tripped, the projection was made with the quiet answer off,
-/// and the tab shows it low confidence with the 95% band only, as the tool's reply does. It is null beside a projection too when the
-/// guardrail read failed or timed out: that projection was made with the quiet answer off, and <see cref="ReadAssumptions"/> ends with
-/// the assumption that says so. <see cref="Clock"/> is the read server's own clock (#10653), its collected clock else the viewer
-/// machine's offset, which the tab draws the chart and the level step's dates on in Server Time mode, never the active server tab's.
-/// It is null when there is no projection, and the tab then draws on the viewer machine's clock.
+/// engine. <see cref="Status"/> is <c>data</c> with <see cref="Projection"/> set, or the read's own word when there is nothing to
+/// project: <c>not_collected</c> (no CPU samples on this engine), <c>unavailable</c> (no counted CPU hour in the window) or
+/// <c>refused</c> (a queries multiplier that is not finite, at or under 0, or over <see cref="CpuHeadroomEngine.MaxQueriesMultiplier"/>),
+/// with <see cref="Message"/> the sentence. <see cref="ReadAssumptions"/> are the CPU read's own. <see cref="Limits"/> is the SQL Server
+/// and edition limits section, null when there is no projection.
+/// <see cref="Guardrail"/> is the saved projection guardrail read at the window's end (#10653), null when there is no projection. It is
+/// also null when the guardrail read failed or timed out, and <see cref="ReadAssumptions"/> then ends with the assumption that says so.
+/// A tripped guardrail makes the projection with the quiet answer off, and the tab shows low confidence with the 95% band only.
+/// <see cref="Clock"/> is the read server's own clock (#10653), which the tab draws the chart and level step dates on in Server Time
+/// mode, never the active server tab's. It is null when there is no projection, and the tab draws on the viewer machine's clock.
 /// </summary>
 public sealed record ViewerPerfCastRead(
     string Status,
@@ -65,11 +63,9 @@ public sealed record ViewerPerfCastRead(
 
 /// <summary>
 /// The SQL Server and edition limits for the PerfCast tab (#10529), judged by <see cref="SqlLimitsJudge"/> from
-/// <see cref="DarlingSqlLimitsReader"/>'s facts, the read and the step <c>get_headroom_projection</c>'s limits section takes.
-/// <see cref="Status"/> is <c>ok</c> with one summary per finding, the read's own word (<c>not_collected</c> or <c>unavailable</c>)
-/// with <see cref="Message"/> its sentence, or <see cref="Failed"/> when the read threw or timed out (<see cref="FailedFor"/>).
-/// <see cref="Assumptions"/> are the judged result's own (#10653), the list <c>get_headroom_projection</c>'s limits section gives, an ok
-/// read with no finding included, and null when the read gave no result.
+/// <see cref="DarlingSqlLimitsReader"/>'s facts. <see cref="Status"/> is <c>ok</c> with one summary per finding, the read's own word
+/// (<c>not_collected</c> or <c>unavailable</c>) with <see cref="Message"/>, or <see cref="Failed"/> when the read threw or timed out
+/// (<see cref="FailedFor"/>). <see cref="Assumptions"/> are the judged result's own (#10653), null when the read gave no result.
 /// </summary>
 public sealed record ViewerPerfCastLimits(
     string Status, string? Message, IReadOnlyList<SqlLimitSummary> Summaries, IReadOnlyList<SqlLimitAssumption>? Assumptions = null)
@@ -80,9 +76,8 @@ public sealed record ViewerPerfCastLimits(
     public const string FailedMessage = "The SQL Server and edition limits are not stated: the store read failed. The CPU projection is unaffected.";
 
     /// <summary>
-    /// The limits of a read that threw: <see cref="Failed"/>, and a sentence that says the read timed out after
-    /// <paramref name="timeoutSeconds"/> when the failure or its inner exception is a <see cref="TimeoutException"/>, the test
-    /// <c>get_headroom_projection</c>'s limits note makes, else <see cref="FailedMessage"/>.
+    /// The limits of a read that threw: <see cref="Failed"/>, with a timeout sentence naming <paramref name="timeoutSeconds"/> when the
+    /// failure or its inner exception is a <see cref="TimeoutException"/>, else <see cref="FailedMessage"/>.
     /// </summary>
     public static ViewerPerfCastLimits FailedFor(Exception failure, int timeoutSeconds)
     {
@@ -95,9 +90,9 @@ public sealed record ViewerPerfCastLimits(
 }
 
 /// <summary>
-/// The plan risks for the PerfCast tab (#10977), from <see cref="DarlingPlanRiskRead"/>, the read <c>get_headroom_projection</c>'s plan_risk
-/// section takes. <see cref="State"/> is the engine's state with <see cref="Result"/> set, or <see cref="NotCollected"/> (a PostgreSQL
-/// target) or <see cref="Failed"/> (the read threw or timed out) with no result, and <see cref="Sentence"/> says which.
+/// The plan risks for the PerfCast tab (#10977), from <see cref="DarlingPlanRiskRead"/>. <see cref="State"/> is the engine's state with
+/// <see cref="Result"/> set, or <see cref="NotCollected"/> (a PostgreSQL target) or <see cref="Failed"/> (the read threw or timed out)
+/// with no result, and <see cref="Sentence"/> says which.
 /// </summary>
 public sealed record ViewerPerfCastPlanRisk(string State, string Sentence, PlanRiskResult? Result)
 {
@@ -118,13 +113,11 @@ public sealed record ViewerPerfCastPlanRisk(string State, string Sentence, PlanR
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// #10977: the plan risks at the projection's as-of over its lookback through <see cref="DarlingPlanRiskRead.ComputeAsync"/>, the read
-    /// <c>get_headroom_projection</c>'s plan_risk section takes, under one deadline. A PostgreSQL target answers
-    /// <see cref="ViewerPerfCastPlanRisk.NotCollected"/> without a read, and a read that throws or times out answers
-    /// <see cref="ViewerPerfCastPlanRisk.Failed"/> with one warning line, so the CPU projection still shows. Only the caller's own
-    /// cancellation propagates. The warning line is not written here but kept in <paramref name="failureWarning"/> for the caller to write once
-    /// the pick answers with data (#11120): this read starts beside the CPU read, so a pick that then answers unavailable shows no plan
-    /// risks and its log must hold no line about them.
+    /// #10977: the plan risks at the projection's as-of over its lookback through <see cref="DarlingPlanRiskRead.ComputeAsync"/> under
+    /// one deadline. A PostgreSQL target answers <see cref="ViewerPerfCastPlanRisk.NotCollected"/> without a read, and a read that throws
+    /// or times out answers <see cref="ViewerPerfCastPlanRisk.Failed"/>, so the CPU projection still shows. Only the caller's own
+    /// cancellation propagates. The warning line goes into <paramref name="failureWarning"/> for the caller to write only when the pick
+    /// answers with data (#11120), because this read starts beside the CPU read and a pick that answers unavailable has no plan risks to log.
     /// </summary>
     private async Task<ViewerPerfCastPlanRisk> ReadPerfCastPlanRiskAsync(DarlingServer server, DateTime end, int lookbackDays, bool spillsBeforePlans, DeferredWarning failureWarning, CancellationToken cancellationToken)
     {
@@ -167,10 +160,9 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The CPU headroom projection for the query's server over the lookback ending at its as-of time, through
-    /// <see cref="DarlingHeadroomReader"/> and <see cref="CpuHeadroomEngine"/>, the read and the engine <c>get_headroom_projection</c>
-    /// calls, so both surfaces project once, with the saved projection guardrail read through <see cref="PerfCastGuardrailRead"/> and
-    /// applied as the tool applies it. With no counted CPU hour the answer follows the tool's order: the engine gap
-    /// (<c>not_collected</c>), then <c>unavailable</c>.
+    /// <see cref="DarlingHeadroomReader"/> and <see cref="CpuHeadroomEngine"/> as <c>get_headroom_projection</c> does, with the saved
+    /// guardrail read through <see cref="PerfCastGuardrailRead"/>. With no counted CPU hour the answer is <c>not_collected</c>, then
+    /// <c>unavailable</c>, in the tool's order.
     /// </summary>
     public async Task<ViewerPerfCastRead> ReadPerfCastCpuAsync(ViewerPerfCastQuery query, CancellationToken cancellationToken = default)
     {
@@ -318,9 +310,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #10653: the read server's own clock, which the chart and the level step's dates are drawn on, never the active server tab's. A clock
-    /// read that fails or times out logs one warning line and answers the viewer machine's clock, the clock a server with no collected one
-    /// is drawn on, so the projection still shows. Only the caller's own cancellation propagates.
+    /// #10653: the read server's own clock, which the chart and the level step's dates are drawn on. A clock read that fails or times out
+    /// logs one warning and answers the viewer machine's clock. Only the caller's own cancellation propagates.
     /// </summary>
     private async Task<ServerClock> ReadPerfCastClockAsync(DarlingServer server, CancellationToken cancellationToken)
     {
@@ -451,10 +442,9 @@ public sealed partial class ViewerDataService
     internal Func<CancellationToken, Task>? PlanRiskBeforePlansReadOverride { get; set; }
 
     /// <summary>
-    /// #11039, #10977: the plan risk read's spills read deadline in the PerfCast tab, half of the tab's own plan risk deadline
-    /// (<paramref name="timeoutSeconds"/>) rounded up to a whole second, so the plan read and the plan parse keep the other half after a
-    /// slow spills read and the spills_not_read sentence names the deadline the read took. The MCP section passes none and takes
-    /// <see cref="DarlingPlanRiskRead.SpillsReadSeconds"/> of its own deadline, the ceilings' bound.
+    /// #11039, #10977: the plan risk read's spills deadline in the PerfCast tab, half of <paramref name="timeoutSeconds"/> rounded up to a
+    /// whole second, so the plan read and parse keep the other half and the spills_not_read sentence names the deadline taken. The MCP
+    /// section takes <see cref="DarlingPlanRiskRead.SpillsReadSeconds"/> of its own deadline.
     /// </summary>
     internal static TimeSpan PlanRiskSpillsDeadline(int timeoutSeconds) =>
         TimeSpan.FromSeconds(Math.Max(1, Math.Ceiling(timeoutSeconds / 2.0)));
@@ -463,10 +453,9 @@ public sealed partial class ViewerDataService
     internal const string GuardrailUnavailableKey = "guardrail_unavailable";
 
     /// <summary>
-    /// The saved projection guardrail through <paramref name="read"/> (#10653), or, when that read throws or times out, no guardrail and
-    /// the assumption that says so (<see cref="GuardrailUnavailableKey"/>): the projection is then made with the quiet answer off, since a
-    /// guardrail not read is not clear. The failure logs one warning line the way the limits read's does. Only the caller's own
-    /// cancellation propagates.
+    /// The saved projection guardrail through <paramref name="read"/> (#10653). When the read throws or times out the result is no
+    /// guardrail and the assumption <see cref="GuardrailUnavailableKey"/>, and the projection is made with the quiet answer off. The failure
+    /// logs one warning. Only the caller's own cancellation propagates.
     /// </summary>
     internal static async Task<(PerfCastGuardrailResult? Guardrail, PerfCastAssumption? Gap)> GuardrailOrUnavailableAsync(
         Func<CancellationToken, Task<PerfCastGuardrailResult>> read, string serverName, int timeoutSeconds, CancellationToken cancellationToken)
@@ -488,13 +477,11 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The store facts of the SQL Server and edition limits at the projection's as-of over its lookback, read as
-    /// <c>get_headroom_projection</c> reads them, server-wide (the tab has no database picker), before the projection is made (#11075), so
-    /// <see cref="JudgePerfCastLimitsAsync"/> judges them once it is. A read that throws or times out answers
-    /// <see cref="ViewerPerfCastLimits.Failed"/> (<see cref="ViewerPerfCastLimits.FailedFor"/>), so the CPU projection still shows, and
-    /// logs one warning line the way the tab's own read failure is logged (<see cref="ViewerRefreshFailure.LogLine"/>). The reader gets the
-    /// Viewer's store logger, so its database_states and identity lookups that fall back log too. Only the caller's own cancellation
-    /// propagates.
+    /// The store facts of the SQL Server and edition limits at the projection's as-of over its lookback, server-wide (the tab has no
+    /// database picker), read before the projection so <see cref="JudgePerfCastLimitsAsync"/> judges them once it is (#11075). A read that
+    /// throws or times out answers <see cref="ViewerPerfCastLimits.Failed"/> (<see cref="ViewerPerfCastLimits.FailedFor"/>) and logs one
+    /// warning (<see cref="ViewerRefreshFailure.LogLine"/>). The reader gets the Viewer's store logger for its fallback lookups. Only the
+    /// caller's own cancellation propagates.
     /// </summary>
     private async Task<(SqlLimitsStoreFacts? Facts, ViewerPerfCastLimits? Failed)> ReadPerfCastLimitsFactsAsync(
         DarlingServer server, DateTime end, int lookbackDays, int timeoutSeconds, CancellationToken cancellationToken)

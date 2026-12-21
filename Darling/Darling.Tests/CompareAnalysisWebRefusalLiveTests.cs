@@ -96,8 +96,51 @@ public sealed class CompareAnalysisWebRefusalLiveTests
         Assert.Contains("baseline_hours_back 150", overlap.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("2 x hours_back", overlap.Message, StringComparison.Ordinal);
 
+        /* #12397: each route the refusal advises (an hours, with the baseline it goes with or the caller's own 150) is accepted by the validation. */
+        var routes = McpToolAudit5633L3Tests.AdvisedRoutesIn(overlap.Message, 100, 150, "hours");
+        Assert.Empty(McpToolAudit5633L3Tests.AdviceClausesWithoutAFigure(overlap.Message, "hours"));
+        Assert.NotEmpty(routes);
+        foreach (var (advisedHours, advisedBaseline) in routes)
+        {
+            Assert.True(McpToolAudit5633L3Tests.NextCallAccepts(advisedHours, advisedBaseline), $"route {advisedHours}/{advisedBaseline} is refused");
+            Assert.False(McpToolAudit5633L3Tests.NextCallAccepts(advisedHours + 1, advisedBaseline), $"route {advisedHours}/{advisedBaseline} is not the largest hours");
+        }
+
+        Assert.Contains(routes, r => r.HoursBack == 75 && r.Baseline == 150);
+
+        /* #12425: a baseline shorter than the hours is refused under baseline_hours_back, carries the caller's baseline and names no hour below zero. */
+        var shorter = await ReadAsync(ds, "hours=100&baseline_hours_back=7", ct);
+        Assert.Equal("baseline_hours_back", shorter.Parameter);
+        var shorterNumbers = McpToolAudit5633L3Tests.NumbersIn(shorter.Message);
+        Assert.Contains(7, shorterNumbers);
+        Assert.DoesNotContain(shorterNumbers, n => n < 0);
+        AssertEveryRouteIsAcceptedAndLargest(shorter.Message, 100, 7, (3, 7), (84, 168));
+
+        /* #12455: within the limit the advice goes through the web rename too: every route names hours, and the next call accepts it with one more hour refused. */
+        var within = await ReadAsync(ds, "hours=4&baseline_hours_back=5", ct);
+        Assert.Equal("baseline_hours_back", within.Parameter);
+        AssertEveryRouteIsAcceptedAndLargest(within.Message, 4, 5, (4, 8), (2, 5));
+
         /* A caller that sent hours_back gets the tool's own wording. */
         var mcpStyle = await ReadAsync(ds, "hours_back=4&baseline_hours_back=200", ct);
         Assert.Contains("so hours_back can be at most 84", mcpStyle.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>The refusal's routes, read under the web name hours, are exactly <paramref name="expected"/>, each accepted by the next call and not the largest hours plus one.</summary>
+    private static void AssertEveryRouteIsAcceptedAndLargest(string message, int hours, int baseline, params (int Hours, int Baseline)[] expected)
+    {
+        Assert.Empty(McpToolAudit5633L3Tests.AdviceClausesWithoutAFigure(message, "hours"));
+        var routes = McpToolAudit5633L3Tests.AdvisedRoutesIn(message, hours, baseline, "hours");
+        Assert.Equal(expected.Length, routes.Count);
+        foreach (var (advisedHours, advisedBaseline) in expected)
+        {
+            Assert.Contains(routes, r => r.HoursBack == advisedHours && r.Baseline == advisedBaseline);
+        }
+
+        foreach (var (advisedHours, advisedBaseline) in routes)
+        {
+            Assert.True(McpToolAudit5633L3Tests.NextCallAccepts(advisedHours, advisedBaseline), $"route {advisedHours}/{advisedBaseline} is refused");
+            Assert.False(McpToolAudit5633L3Tests.NextCallAccepts(advisedHours + 1, advisedBaseline), $"route {advisedHours}/{advisedBaseline} is not the largest hours");
+        }
     }
 }

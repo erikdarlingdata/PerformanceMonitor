@@ -10,8 +10,7 @@ namespace PerformanceMonitor.Alerting;
 
 /// <summary>
 /// A currently-running query whose elapsed time exceeds the long-running-query alert threshold.
-/// Canonical shared copy (Phase-5 A0) — Lite and the Dashboard previously carried member-identical
-/// local twins; both apps now alias this type via a global using so call sites are unchanged.
+/// Shared by Lite and the Dashboard through a global using alias.
 /// </summary>
 public class LongRunningQueryInfo
 {
@@ -20,12 +19,10 @@ public class LongRunningQueryInfo
     public string QueryText { get; set; } = "";
     public string ProgramName { get; set; } = "";
 
-    /// <summary>The session's <c>login_name</c> as collected (#3653 A5, Q5) — projected so the Long-Running Query
-    /// opt-out knob's login arm has the value it matched on beside the row, and so a host that filters rows it
-    /// already holds can apply <see cref="LongRunningQueryExclusions.Excludes"/> to the same two handles the
-    /// read did. Empty for a producer that does not project it (the deprecated Dashboard's frozen read, every
-    /// pre-#3653 fixture); the exclusion itself is applied in the read, so an empty value here never changes a
-    /// decision.</summary>
+    /// <summary>The session's <c>login_name</c> as collected (#3653), so the opt-out knob's login arm has the value it
+    /// matched on beside the row, and a host that filters rows it holds can apply
+    /// <see cref="LongRunningQueryExclusions.Excludes"/> to the same two handles. Empty for a producer that does not
+    /// project it. The exclusion is applied in the read, so an empty value never changes a decision.</summary>
     public string LoginName { get; set; } = "";
     public long ElapsedSeconds { get; set; }
     public long CpuTimeMs { get; set; }

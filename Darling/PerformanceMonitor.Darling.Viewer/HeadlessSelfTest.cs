@@ -17,20 +17,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The headless <c>--test</c> flag (#2005, the half #1954 deferred): runs the SAME layered store
-/// connection self-test the connect-failure overlay's button runs — config resolution with the #1966
-/// provenance block, then <see cref="StoreConnectionSelfTest.RunAsync"/>'s six-layer ladder — printing to
-/// the console and the viewer log without ever creating a window. Exit 0 when no layer failed, 1 otherwise,
-/// so an RDP/SSM script can assert on it.
+/// The headless <c>--test</c> flag (#2005): runs the same layered store connection self-test as the connect-failure
+/// overlay's button, printing to the console and the viewer log without creating a window. Config resolution prints the
+/// #1966 provenance block, then <see cref="StoreConnectionSelfTest.RunAsync"/> runs the six-layer ladder. Exit 0 when no
+/// layer failed, 1 otherwise.
 ///
-/// <para><b>The console dance:</b> a WPF app is a GUI-subsystem binary, so it has no console to print to.
-/// <c>AttachConsole(-1)</c> joins the PARENT's console (the PowerShell/cmd that launched us — the honest
-/// case for scripted diagnostics); when there is no parent console (double-clicked with <c>--test</c>),
-/// <c>AllocConsole</c> creates one so the report is not silently lost. Either way the standard-output
-/// stream is rebound, because a GUI process's <c>Console.Out</c> was initialized to the null device before
-/// any console existed. One honest limit inherited from the subsystem: the launching shell does not WAIT
-/// for a GUI process, so an interactive prompt gets its prompt back immediately and the report prints over
-/// it — script with <c>Start-Process -Wait</c> (or <c>start /wait</c>) to sequence on the exit code.</para>
+/// <para>A WPF app is a GUI-subsystem binary with no console. <c>AttachConsole(-1)</c> joins the parent's console, or
+/// <c>AllocConsole</c> creates one when double-clicked. Standard output is rebound because <c>Console.Out</c> was
+/// initialized to the null device before any console existed. The launching shell does not wait for a GUI process, so
+/// script it with <c>Start-Process -Wait</c> to sequence on the exit code.</para>
 /// </summary>
 public static class HeadlessSelfTest
 {
@@ -48,10 +43,10 @@ public static class HeadlessSelfTest
         => results.Any(r => r.Outcome == StoreConnectionSelfTest.LayerOutcome.Failed) ? 1 : 0;
 
     /// <summary>
-    /// The notes for the startup transforms the probe applied (#6630 review). Two transforms feed the string the probe tests, and
-    /// each is compared on its own: the connect-timeout one against the string it was given, the search-path one against the
-    /// string IT was given, so a note never names a change that did not happen (an explicit <c>Timeout</c> in a BYO string leaves
-    /// the timeout transform a no-op while the search path is still appended). Nothing is returned when neither changed anything.
+    /// The notes for the startup transforms the probe applied (#6630). The connect-timeout transform is compared against the
+    /// string it was given and the search-path transform against the string it was given, so a note never names a change that
+    /// did not happen (an explicit <c>Timeout</c> in a BYO string makes the first a no-op while the search path is still
+    /// appended). Nothing is returned when neither changed anything.
     /// </summary>
     internal static IReadOnlyList<string> DescribeStartupTransforms(
         string original, string withTimeout, string effective, int connectionTimeoutSeconds)
@@ -73,10 +68,9 @@ public static class HeadlessSelfTest
     }
 
     /// <summary>
-    /// The whole headless run: resolve config exactly like startup (explicit path → DARLING_CONFIG →
-    /// conventional locations), print the provenance block, load, print the non-secret connection summary,
-    /// run the ladder, print the report. Every failure path returns 1 with the reason printed — never a
-    /// throw, because the exit code IS the interface.
+    /// The whole headless run: resolve config like startup (explicit path, DARLING_CONFIG, conventional locations), print the
+    /// provenance block and the non-secret connection summary, run the ladder and print the report. Every failure path
+    /// returns 1 with the reason printed, never a throw, because the exit code is the interface.
     /// </summary>
     public static async Task<int> RunAsync(string? explicitConfigPath)
     {

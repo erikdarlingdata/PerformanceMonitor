@@ -16,10 +16,10 @@ namespace PerformanceMonitor.Analysis.PerfCast;
 /// <summary>One lookback hour the resize engine reads (#10534): its UTC hour, its sampled CPU minutes and the mean and 95th percentile
 /// of SQL Server CPU percent of that hour's box (a <see cref="CpuHourSample"/>), and the query CPU seconds and executions collected in
 /// the hour over <paramref name="QueryCollectedMinutes"/>, the minutes of the hour the query stats intervals cover. A query figure is
-/// null when it was not collected for the hour, and 0 is a measured zero. A negative or non-finite query figure, or a null or
-/// non-positive <paramref name="QueryCollectedMinutes"/>, is read as not collected. Collected minutes over 60 are read as 60.
-/// <paramref name="QueryFromUtc"/> is the earliest time the hour's query stats cover: a delta collected in the hour covers the time since
-/// the collection before it, so it can start before the hour. Null reads as the hour's own start.</summary>
+/// null when not collected, and 0 is a measured zero. A negative or non-finite figure, or a null or non-positive
+/// <paramref name="QueryCollectedMinutes"/>, is read as not collected, and minutes over 60 as 60. <paramref name="QueryFromUtc"/> is the
+/// earliest time the hour's query stats cover, since a delta covers the time since the collection before it. Null reads as the hour's
+/// own start.</summary>
 public sealed record ResizeLookbackHour(
     DateTime HourUtc,
     int SampledMinutes,
@@ -31,19 +31,19 @@ public sealed record ResizeLookbackHour(
     DateTime? QueryFromUtc = null);
 
 /// <summary>What the resize engine is asked for (#10534). <paramref name="Hours"/> are the lookback's UTC hours and
-/// <paramref name="CpuCounts"/> the CPU count readings with their times, oldest first, that the projection read
-/// (<see cref="CpuProjectionRequest.CpuCounts"/>). <paramref name="TodayCpuCount"/> is the projection's count at the as-of time
-/// (<see cref="CpuProjection.TodayCpuCount"/>). <paramref name="QueriesMultiplier"/> is the multiplier the gap is asked at: the one the
-/// projection applied when the load check passed, else the one asked for, since the projection is then at 1x.
-/// <paramref name="ProjectedPeakPercent"/> is the projection's highest hourly 95th percentile over the lookahead at the multiplier it
-/// applied, unrounded (<see cref="CpuProjection.UnroundedPeakPercent"/>), in percent of today's CPUs, or null with no projection.
+/// <paramref name="CpuCounts"/> the CPU count readings with their times, oldest first (<see cref="CpuProjectionRequest.CpuCounts"/>).
+/// <paramref name="TodayCpuCount"/> is the projection's count at the as-of time (<see cref="CpuProjection.TodayCpuCount"/>).
+/// <paramref name="QueriesMultiplier"/> is the multiplier the gap is asked at: the one the projection applied when the load check
+/// passed, else the one asked for, since the projection is then at 1x. <paramref name="ProjectedPeakPercent"/> is the projection's
+/// highest hourly 95th percentile over the lookahead at the multiplier it applied, unrounded
+/// (<see cref="CpuProjection.UnroundedPeakPercent"/>), in percent of today's CPUs, or null with no projection.
 /// <paramref name="TodayPeakPercent"/> is the same peak at today's queries (<see cref="CpuProjection.UnroundedTodayPeakPercent"/>), or
-/// null: it sizes <see cref="ResizeResult.TodayGap"/> when the gap at a multiplier other than 1 cannot be sized. Both are judged against
-/// <paramref name="LimitPercent"/>. <paramref name="LoadCheckPassed"/> and <paramref name="P95FitHolds"/> are v1's per-server load check
+/// null: it sizes <see cref="ResizeResult.TodayGap"/> when the gap at another multiplier cannot be sized. Both are judged against
+/// <paramref name="LimitPercent"/>. <paramref name="LoadCheckPassed"/> and <paramref name="P95FitHolds"/> are the per-server load check
 /// (<see cref="QueriesMultiplierCheck.Passed"/>) and its 95th percentile fit (<see cref="QueriesMultiplierCheck.P95FitHolds"/>).
 /// <paramref name="ProjectionLowConfidence"/> is the projection's low-confidence flag (<see cref="PerfCastSummary.LowConfidence"/>).
-/// <paramref name="LoadLabel"/> names the load the projection's fit is against (<see cref="CpuProjectionRequest.LoadLabel"/>), batch
-/// requests when null. <paramref name="P95FitFailure"/> is the part of the 95th percentile fit's check that failed
+/// <paramref name="LoadLabel"/> names the load the fit is against (<see cref="CpuProjectionRequest.LoadLabel"/>), batch requests when
+/// null. <paramref name="P95FitFailure"/> is the part of the 95th percentile fit's check that failed
 /// (<see cref="QueriesMultiplierCheck.P95FitFailure"/>), which the not-sized sentence names, and None gives the busiest hours' words.</summary>
 public sealed record ResizeRequest(
     IReadOnlyList<ResizeLookbackHour> Hours,
@@ -63,14 +63,14 @@ public sealed record ResizeRequest(
 /// <summary>
 /// One side of a CPU count change (#10534), from its own counted hours only. <paramref name="FirstHourUtc"/> and
 /// <paramref name="LastHourUtc"/> are the starts of its first and last counted hours, so the window runs through the end of the last.
-/// <paramref name="P95Percent"/> is the continuous 95th percentile of the side's hourly 95th percentiles and <paramref name="MeanPercent"/>
-/// the mean over its sampled minutes, both in percent of the side's own box, over all <paramref name="Hours"/>.
-/// <paramref name="QueryHours"/> count the hours that collected both query CPU and executions, and <paramref name="QueryMinutes"/> their
-/// collected minutes. <paramref name="QueryCpuSecondsPerHour"/>, <paramref name="ExecutionsPerHour"/> and
-/// <paramref name="CpuMsPerExecution"/> are over those hours only, per 60 collected minutes, so the three describe the same time. Each is
-/// null with no such hour, never 0, and CPU per execution is null with no execution. An hour that collected only one of the two is not in
-/// them: <paramref name="QueryCpuOnlyHours"/> and <paramref name="QueryCpuOnlySecondsPerHour"/> (query CPU with no executions), and
-/// <paramref name="ExecutionsOnlyHours"/> and <paramref name="ExecutionsOnlyPerHour"/> (executions with no query CPU), are given apart.
+/// <paramref name="P95Percent"/> is the continuous 95th percentile of the side's hourly 95th percentiles and
+/// <paramref name="MeanPercent"/> the mean over its sampled minutes, both in percent of the side's own box, over all
+/// <paramref name="Hours"/>. <paramref name="QueryHours"/> count the hours that collected both query CPU and executions, and
+/// <paramref name="QueryMinutes"/> their collected minutes. <paramref name="QueryCpuSecondsPerHour"/>,
+/// <paramref name="ExecutionsPerHour"/> and <paramref name="CpuMsPerExecution"/> are over those hours only, per 60 collected minutes.
+/// Each is null with no such hour, never 0, and CPU per execution is null with no execution. An hour that collected only one of the two
+/// is given apart: <paramref name="QueryCpuOnlyHours"/> and <paramref name="QueryCpuOnlySecondsPerHour"/>, and
+/// <paramref name="ExecutionsOnlyHours"/> and <paramref name="ExecutionsOnlyPerHour"/>.
 /// </summary>
 public sealed record ResizeSide(
     int CpuCount,
@@ -112,9 +112,9 @@ public sealed record CoresGap(
 /// <summary>The lookback hours the resize engine left out (#10534), each hour once, by reason. <paramref name="CpuNotCounted"/>: no row
 /// of the hour had at least <see cref="CpuHeadroomEngine.MinimumSampledMinutes"/> sampled minutes and a finite mean and 95th percentile.
 /// <paramref name="NoCpuCount"/>: no CPU count reading places the hour. <paramref name="CpuCountChange"/>: the readings around or inside
-/// the hour differ, so the hour holds a change and ran on no one count. <paramref name="QueryCrossesChange"/>: the hour ran on one count,
-/// but its query figures, which a side reads (collected minutes above 0 and query CPU or executions collected), reach back
-/// (<see cref="ResizeLookbackHour.QueryFromUtc"/>) across a reading of another count, so they hold the other count's work.</summary>
+/// the hour differ, so it ran on no one count. <paramref name="QueryCrossesChange"/>: the hour ran on one count, but its query figures
+/// reach back (<see cref="ResizeLookbackHour.QueryFromUtc"/>) across a reading of another count, so they hold the other count's
+/// work.</summary>
 public sealed record ResizeHoursLeftOut(int CpuNotCounted, int NoCpuCount, int CpuCountChange, int QueryCrossesChange = 0)
 {
     /// <summary>Every hour left out.</summary>
@@ -125,10 +125,9 @@ public sealed record ResizeHoursLeftOut(int CpuNotCounted, int NoCpuCount, int C
 /// <paramref name="Resize"/> is set on <see cref="ResizeEngine.StateResizeMeasured"/> only, <paramref name="Gap"/> on
 /// <see cref="ResizeEngine.StateCoresGap"/> and <see cref="ResizeEngine.StateNoGap"/> only. <paramref name="CountedHours"/> are the
 /// lookback hours placed on one CPU count, and with none the history could not be read for a change. <paramref name="TodayGap"/> is set
-/// on <see cref="ResizeEngine.StateCannotBeSized"/> only, when the gap at a multiplier other than 1 cannot be sized (a failed load check,
-/// or a weak 95th percentile fit at a multiplier other than 1) and today's queries' peak and CPU count size one: it is the gap at 1x
-/// (<see cref="CoresGap.QueriesMultiplier"/> 1), never the asked multiplier's. <paramref name="LowConfidence"/> is true when a gap or a
-/// today's gap was sized on a low-confidence projection.</summary>
+/// on <see cref="ResizeEngine.StateCannotBeSized"/> only, when the gap at a multiplier other than 1 cannot be sized and today's peak and
+/// CPU count size one: it is the gap at 1x (<see cref="CoresGap.QueriesMultiplier"/> 1), never the asked multiplier's.
+/// <paramref name="LowConfidence"/> is true when a gap was sized on a low-confidence projection.</summary>
 public sealed record ResizeResult(
     string State,
     string Sentence,
@@ -143,19 +142,16 @@ public sealed record ResizeResult(
 /// PerfCast v2 resize (#10534): what a past CPU count change bought, and with none in the lookback, the capacity gap in cores at the
 /// projected load. Capacity only, never cost. Pure: the caller reads the store and runs the projection. Every CPU figure is SQL Server
 /// CPU, never the whole host's.
-/// <para>Lookback hours are taken the way <see cref="CpuHeadroomEngine"/> takes them: a row counts with at least
+/// <para>Lookback hours are taken as <see cref="CpuHeadroomEngine"/> takes them: a row counts with at least
 /// <see cref="CpuHeadroomEngine.MinimumSampledMinutes"/> sampled minutes and a finite mean and 95th percentile, a time not on the hour
-/// falls in the UTC hour that holds it, and of two counting rows for one hour the first is kept. Each counted hour is then placed on a
-/// CPU count from the readings: the newest at or before the hour's start, every one inside it and the first at or after its end. When
-/// they all agree the hour ran on that count. When they differ the hour holds a change and is left out, so a change and its way back
-/// inside one hour, or a switch part way through an hour, never put a mixed hour on either side. With no reading at all the hour is
-/// left out. An hour whose query figures a side reads (collected minutes above 0 and query CPU or executions collected) and that reach
-/// back past its start is placed the same way over the whole time they cover, and left out when the readings there differ. An hour
-/// whose query figures are not read adds only its CPU, so its own hour places it.</para>
+/// falls in the UTC hour that holds it, and of two counting rows for one hour the first is kept. Each counted hour is placed on a CPU
+/// count from the readings: the newest at or before the hour's start, every one inside it and the first at or after its end. When they
+/// agree the hour ran on that count. When they differ the hour holds a change and is left out, so a mixed hour never lands on either
+/// side. With no reading the hour is left out. An hour whose query figures a side reads and that reach back past its start is placed
+/// the same way over the whole time they cover. An hour whose query figures are not read adds only its CPU.</para>
 /// <para>A newest CPU count reading that differs from the last counted hour's count means the newest change has no counted hour after
-/// it: the change from that count to the newest reading's is named, timed at the first reading of the newest count's last run, the
-/// newest change is said to be not measured, and the gap is sized, so no older change and no count passed through on the way is shown
-/// as the newest.</para>
+/// it: the change from that count to the newest reading's is named, timed at the first reading of the newest count's last run, said to
+/// be not measured, and the gap is sized, so no older change is shown as the newest.</para>
 /// </summary>
 public static class ResizeEngine
 {
@@ -485,10 +481,9 @@ public static class ResizeEngine
 
         // With the load check failed the projection is at 1x, so the gap at any other multiplier cannot be sized, while the gap at today's
         // queries can. The headroom engine gives no reach with growth when the 95th percentile's own fit fails its check, so a peak at
-        // any multiplier other than 1, over or under, comes from a rejected slope and sizes nothing, while today's peak does not use that
-        // slope, and the sentence names the part of the check that failed (#10852). In both the asked multiplier's gap is withheld and
-        // today's gap, when it can be sized, is given beside it as its own figure (TodayGap), never as the multiplier's. At 1x with the
-        // check failed the gap is the answer's own.
+        // another multiplier comes from a rejected slope and sizes nothing, while today's peak does not use that slope (#10852). The asked
+        // multiplier's gap is withheld and today's gap, when it can be sized, is given beside it as TodayGap. At 1x with the check
+        // failed the gap is the answer's own.
         string? notSized = !request.LoadCheckPassed && multiplier != 1.0
             ? string.Create(CultureInfo.InvariantCulture,
                 $"The capacity gap in cores {atLoad} cannot be sized from this data: the server did not pass the per-server load check, so CPU is not known to scale with its load.")

@@ -16,14 +16,9 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects the SQL Agent service status snapshot (Running/Stopped from sys.dm_server_services + next
-    /// scheduled run from msdb.dbo.sysjobschedules) via the shared <see cref="AgentStatusCollector"/> —
-    /// issue #1433 Phase 2, the current-state facts behind the Job History tab header and the "Agent Not
-    /// Running" alert. Read-only. Not collected on Azure SQL DB nor AWS RDS — the shared AppliesTo
-    /// (<c>!IsAzureSqlDb &amp;&amp; !IsAwsRds</c>) is the single gate, which RunCollectorAsync consults
-    /// pre-dispatch for the clean SKIPPED log. Since #2559 it does NOT gate on msdb access: that is a grant
-    /// rather than an engine capability, so this attempts and fails into PERMISSIONS instead, and a granted
-    /// permission takes effect on the next cycle rather than the next reconnect.
+    /// Collects the SQL Agent service status snapshot via the shared <see cref="AgentStatusCollector"/> (#1433), the facts behind the
+    /// Job History tab header and the "Agent Not Running" alert. Not collected on Azure SQL DB or AWS RDS: the shared AppliesTo
+    /// is the gate. It does not gate on msdb access (#2559), since that is a grant: a missing grant fails into PERMISSIONS.
     /// </summary>
     private Task<int> CollectAgentStatusAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(AgentStatusCollector.Instance, server, cancellationToken);

@@ -14,52 +14,39 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Availability Group REPLICA health — one row per replica per AG, from sys.availability_replicas
-/// joined to sys.availability_groups and sys.dm_hadr_availability_replica_states (#991). The
-/// replica-grain half of the AG surface; <see cref="AgDatabaseReplicaStatesCollector"/> carries the
-/// database grain.
+/// Availability Group REPLICA health: one row per replica per AG, from sys.availability_replicas joined to
+/// sys.availability_groups and sys.dm_hadr_availability_replica_states (#991). <see cref="AgDatabaseReplicaStatesCollector"/>
+/// carries the database grain.
 ///
 /// <para>Metric surface follows Hannah Vernon's SqlServerAgMonitor (MIT),
 /// https://github.com/HannahVernon/SqlServerAgMonitor.</para>
 ///
-/// <para>A pure point-in-time snapshot: every column is a current state string, so there is no
-/// counter and no delta-framework involvement (unlike <see cref="LatchStatsCollector"/>). Zero rows
-/// is the NORMAL result on a server with no Availability Groups — the DMV and both catalog views
-/// exist on every non-Azure-SQL-DB instance whether or not Always On is enabled, so an AG-less
-/// server returns an empty set rather than erroring, and the host records SUCCESS/0 rows.</para>
+/// <para>Point-in-time snapshot of current state strings, so no counters or delta framework. Zero rows is normal with no
+/// Availability Groups: the DMV and catalog views exist on every non-Azure-SQL-DB instance, so the query returns an
+/// empty set and the host records SUCCESS/0 rows.</para>
 ///
-/// <para><c>is_local</c> (#1696) marks the row describing the replica this collector is connected to. Every
-/// replica in an AG is visible from every node, so a fully-monitored 3-node AG collects the same replica's
-/// state three times; the alert path uses this flag to pick ONE node's view and report a failover once
-/// instead of three times. It comes from the DMV rather than being inferred, because matching the monitored
-/// server's name against <c>replica_server_name</c> is not reliable (instance names, aliases, listeners).</para>
+/// <para><c>is_local</c> (#1696) marks the replica this collector is connected to. Every node sees every replica, so
+/// the alert path uses it to pick ONE node's view and report a failover once. It comes from the DMV because matching
+/// the monitored server name against <c>replica_server_name</c> fails on instance names, aliases and listeners.</para>
 ///
-/// <para><c>WHERE COALESCE(ag.is_distributed, 0) = 0</c> keeps distributed-AG container rows out;
-/// the member AGs themselves still appear. Drilling into a DAG's remote members
-/// (<c>sys.fn_hadr_distributed_ag_replica</c>) needs a connection per member and is out of scope.</para>
+/// <para><c>WHERE COALESCE(ag.is_distributed, 0) = 0</c> keeps distributed-AG container rows out. Drilling into a
+/// DAG's remote members (<c>sys.fn_hadr_distributed_ag_replica</c>) needs a connection per member and is out of scope.</para>
 ///
-/// <para>Every column here can read NULL under WSFC quorum loss: MS Learn documents that when the
-/// instance cannot reach the failover cluster, sys.availability_replicas returns only locally cached
-/// metadata. <c>endpoint_url</c> is explicitly documented NULL in that state. So the reads below are
-/// null-tolerant throughout rather than only on the columns whose steady-state value is optional.</para>
+/// <para>Every column can read NULL under WSFC quorum loss: sys.availability_replicas then returns only locally cached
+/// metadata, and <c>endpoint_url</c> is documented NULL. So the reads are null-tolerant throughout.</para>
 ///
-/// <para>Each AG source (both catalog views and both dm_hadr_* DMVs) is read once into a #temp table, and
-/// the final select joins the temps (#8889). Joined directly, the plan re-evaluates the DMV functions and the
-/// catalog views (which are themselves views over internal functions) per outer row in nested loops, so the
-/// cost grows with replicas times groups: at 98 groups and 196 replica rows the direct join ran for minutes
-/// and failed for memory, while the staged form returns the same rows in under a second. The key and flag
-/// columns go through CONVERT because SELECT ... INTO copies a declared NOT NULL, and a NULL arriving there
-/// under quorum loss would otherwise fail the insert instead of passing through as it does in a join.</para>
+/// <para>Each AG source (both catalog views and both dm_hadr_* DMVs) is read once into a #temp table, and the final
+/// select joins the temps (#8889). Joined directly, the plan re-evaluates the DMV functions and catalog views per outer
+/// row in nested loops, so cost grows with replicas times groups (98 groups ran for minutes and failed for memory).
+/// The key and flag columns go through CONVERT because SELECT ... INTO copies a declared NOT NULL, and a NULL under
+/// quorum loss would fail the insert.</para>
 ///
-/// <para>PERMISSIONS, and the trap they create: the two catalog views require VIEW ANY DEFINITION,
-/// while only the dm_hadr_* DMV is covered by the VIEW SERVER STATE the product otherwise asks for
+/// <para>PERMISSIONS: the two catalog views require VIEW ANY DEFINITION, while only the dm_hadr_* DMV is covered by the
+/// VIEW SERVER STATE the product asks for
 /// (learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/monitor-availability-groups-transact-sql).
-/// Catalog views enforce that by HIDING ROWS rather than raising an error, so a monitoring login
-/// without the grant makes this query return zero rows on a fully configured AG cluster — the same
-/// result as the AG-less server above, and therefore invisible. Both READMEs call the grant out. A
-/// collector-side fingerprint exists if this is ever worth surfacing automatically: the DMV returning
-/// rows while sys.availability_replicas returns none is unambiguous, and SERVERPROPERTY('IsHadrEnabled')
-/// is readable by every login.</para>
+/// Catalog views HIDE ROWS rather than raise an error, so a login without the grant gets zero rows on a configured AG
+/// cluster, the same as an AG-less server. Both READMEs call out the grant. Fingerprint: the DMV returns rows while
+/// sys.availability_replicas returns none. SERVERPROPERTY('IsHadrEnabled') is readable by every login.</para>
 /// </summary>
 public sealed class AgReplicaStatesCollector : CollectorDefinitionBase<AgReplicaStatesCollector.Row>
 {
@@ -162,12 +149,10 @@ OPTION(RECOMPILE);";
     public override string? WatermarkColumn => null;
 
     /// <summary>
-    /// Azure SQL Database has no Availability Group surface (no sys.availability_groups /
-    /// sys.availability_replicas), so it is gated off — the same <c>!target.IsAzureSqlDb</c> gate
-    /// server_config and trace_flags use. Managed Instance and RDS keep it: both expose the AG
-    /// objects, and on an instance without AGs the query is simply a zero-row read.
+    /// Off for Azure SQL Database, which has no sys.availability_groups or sys.availability_replicas (the same
+    /// <c>!target.IsAzureSqlDb</c> gate server_config and trace_flags use). Managed Instance and RDS keep it.
     /// </summary>
-    // #9099: also off below the supported version floor, because is_distributed does not exist before SQL Server 2016.
+    // #9099: also off below the supported version floor: is_distributed does not exist before SQL Server 2016.
     public override bool AppliesTo(CollectorTargetInfo target) =>
         !target.IsAzureSqlDb
         && target.MeetsMinimumVersion(CollectorTargetInfo.SupportedFloorMajorVersion, unknownIsNewest: true);

@@ -26,6 +26,8 @@ public enum CollectorColumnType
     Boolean,
     /// <summary>A uuid (#10163: the Availability Group database identity). Darling stores <c>uuid</c>, DuckDB <c>UUID</c>.</summary>
     Guid,
+    /// <summary>A JSON document written as a string (#12363: the parsed statement-comment tags). Darling stores <c>jsonb</c>, DuckDB <c>JSON</c>.</summary>
+    Json,
 }
 
 /// <summary>
@@ -40,11 +42,7 @@ public sealed class CollectorColumn
         Type = type;
     }
 
-    /// <summary>
-    /// Decimal column with explicit precision/scale, mirroring the column's declared type in
-    /// Lite's DuckDB schema (e.g. DECIMAL(18,2) memory MBs, DECIMAL(5,2) percent_complete) so
-    /// Darling's generated Postgres DDL matches column-for-column.
-    /// </summary>
+    /// <summary>Decimal column with explicit precision and scale, matching the declared type in Lite's DuckDB schema (e.g. DECIMAL(18,2)) so Darling's generated Postgres DDL matches column for column.</summary>
     public CollectorColumn(string name, CollectorColumnType type, int precision, int scale)
         : this(name, type)
     {

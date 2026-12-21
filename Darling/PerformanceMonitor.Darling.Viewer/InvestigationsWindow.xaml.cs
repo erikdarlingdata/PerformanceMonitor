@@ -20,14 +20,13 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Investigations window (#5632 Phase A): the Level 1 requests an agent route opened, with each request's brief,
-/// alerts, report and journal and a Close with a reason; the notes a brief may carry (approve or reject an agent's
-/// proposal, or write one); and the environment profile per fleet, server or tag. Opened from the Settings window beside
-/// Manage Notification Routes. Every write is awaited and the list reloaded from the store, as the routes window does.
+/// The Investigations window (#5632): the Level 1 requests an agent route opened, with each request's brief, alerts,
+/// report and journal and a Close with a reason, the notes a brief may carry, and the environment profile per fleet,
+/// server or tag. Every write is awaited and the list reloaded from the store.
 ///
-/// <para>Each command checks its input first and says what is missing in the status line, so a command that cannot run
-/// never reaches the store; the checks are the static <c>...Error</c> methods, which the STA tests call through the
-/// window. A read-only seat (<c>postgres.connectAs = "viewer"</c>) sees everything and none of the write controls.</para>
+/// <para>Each command checks its input first (the static <c>...Error</c> methods, which the STA tests call through the
+/// window) and says what is missing in the status line. A read-only seat (<c>postgres.connectAs = "viewer"</c>) sees
+/// no write controls.</para>
 /// </summary>
 public partial class InvestigationsWindow : Window
 {
@@ -381,9 +380,9 @@ public partial class InvestigationsWindow : Window
     };
 
     /// <summary>
-    /// The evidence as the detail pane shows it (#8555). An agent sends <c>key_numbers</c> as a string, and the string is often JSON of its own, so
-    /// the stored text shows it with a second layer of escapes. A <c>key_numbers</c> string that parses to an object or an array is drawn as
-    /// that object; one that does not parse stays the text it was. Evidence that is not a JSON array is shown as stored.
+    /// The evidence as the detail pane shows it (#8555). An agent sends <c>key_numbers</c> as a string that is often JSON of
+    /// its own, so the stored text shows a second layer of escapes. A string that parses to an object or array is drawn as
+    /// that value, one that does not parse stays text. Evidence that is not a JSON array is shown as stored.
     /// </summary>
     internal static string EvidenceText(string? evidenceJson)
     {
@@ -428,10 +427,9 @@ public partial class InvestigationsWindow : Window
     }
 
     /// <summary>
-    /// One report link as the detail pane shows it (#5914): its label (kind, key and URL), and the URI to open, or null
-    /// with the reason when <see cref="InvestigationReportLinks.UrlProblem"/> refuses the stored URL. The check runs here
-    /// again, on render, whatever the submit checked: a file or UNC link opened on Windows sends the user's credentials to
-    /// its host, and a row can reach the store without the submit tool.
+    /// One report link as the detail pane shows it (#5914): its label, and the URI to open, or null with the reason when
+    /// <see cref="InvestigationReportLinks.UrlProblem"/> refuses the URL. The check runs again on render because a row can
+    /// reach the store without the submit tool, and a file or UNC link opened on Windows sends the user's credentials to its host.
     /// </summary>
     internal static (string Label, Uri? Target, string? Refused) LinkItem(InvestigationReportLink link)
     {
@@ -502,9 +500,9 @@ public partial class InvestigationsWindow : Window
     }
 
     /// <summary>
-    /// Save Feedback (#5913): checks the selection and the values, then records the signed-in login's feedback on the report
-    /// and reloads. A second save by the same login replaces the first, which the status line says. A read-only seat's refusal
-    /// arrives as <see cref="ViewerReadOnlyException"/> and is shown in its own words.
+    /// Save Feedback (#5913): checks the selection and values, records the signed-in login's feedback on the report and
+    /// reloads. A second save by the same login replaces the first, which the status line says. A read-only seat's refusal
+    /// (<see cref="ViewerReadOnlyException"/>) is shown in its own words.
     /// </summary>
     internal async Task SaveFeedbackCommandAsync()
     {

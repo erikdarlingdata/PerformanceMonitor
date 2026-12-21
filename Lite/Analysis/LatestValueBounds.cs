@@ -19,17 +19,14 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// #3896: stamps <see cref="AnalysisContext.LatestValueStarts"/> for a Lite pass — the lower bound of every
-/// latest-value read, from the EFFECTIVE cadence of the collector feeding it: a day, or twice the interval
-/// when the collector is scheduled slower than twice a day (<see cref="AnalysisContext.LatestValueLookbackFor"/>);
-/// the newest capture at or before the window's end when it runs on load only. Darling's
-/// <c>PgLatestValueBounds</c>, over the schedule Lite keeps (<see cref="ScheduleManager"/>, reached through the
-/// resolver <see cref="AnalysisService"/> is built with) instead of a store table.
+/// #3896: stamps <see cref="AnalysisContext.LatestValueStarts"/> for a Lite pass: the lower bound of every latest-value read,
+/// from the effective cadence of the collector feeding it (<see cref="AnalysisContext.LatestValueLookbackFor"/>).
+/// Darling's <c>PgLatestValueBounds</c> reads the store's schedule table, this reads <see cref="ScheduleManager"/> through
+/// the resolver <see cref="AnalysisService"/> is built with.
 ///
 /// <para>Shared by <see cref="DuckDbFactCollector"/>, which stamps right after the coverage witness, and
-/// <see cref="DrillDownCollector"/>, which lists the same rows and stamps only when handed a context the fact
-/// collector never saw. No resolver — a test, or a host that has no schedule to offer — is every collector
-/// at its shipped default, which is the bound every read took before cadences were consulted.</para>
+/// <see cref="DrillDownCollector"/>, which stamps only when handed a context the fact collector never saw. With no resolver
+/// every collector takes its shipped default.</para>
 /// </summary>
 internal static class LatestValueBounds
 {
@@ -53,9 +50,8 @@ WHERE server_id = $1
 AND   collection_time <= $2";
 
     /// <summary>
-    /// Stamps the bounds once per context. <paramref name="frequencyMinutes"/> answers (server id, collector)
-    /// with the cadence the collector runs at on that server, or null when it does not know; a resolver that
-    /// throws costs the pass nothing but the override. An abandonment is NOT swallowed (#2443).
+    /// Stamps the bounds once per context. <paramref name="frequencyMinutes"/> answers (server id, collector) with the cadence
+    /// or null when unknown. A resolver that throws costs the pass only the override. An abandonment is NOT swallowed (#2443).
     /// </summary>
     internal static async Task EnsureAsync(
         DuckDbInitializer duckDb, Func<int, string, int?>? frequencyMinutes, AnalysisContext context)

@@ -3,10 +3,9 @@ using System.Text;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Wraps a writer so every line starts with the UTC time it began, as <c>HH:mm:ss.fff</c> and a space. A box log of a
-/// run then shows where the time goes: the gap between two lines is the time the step between them took. A line is
-/// stamped when its first character is written, so a line built from several writes is stamped once. A blank line
-/// stays blank. The `export` and `run` verbs wrap Console.Out and Console.Error with this at startup.
+/// Wraps a writer so every line starts with the UTC time it began (<c>HH:mm:ss.fff</c> and a space), so the gap
+/// between two lines in a log is the time the step between them took. A line is stamped when its first character is
+/// written. A blank line stays blank. The `export` and `run` verbs wrap Console.Out and Console.Error with it.
 /// </summary>
 public sealed class TimestampedTextWriter : TextWriter
 {

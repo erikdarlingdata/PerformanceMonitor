@@ -14,17 +14,15 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// The <c>corruption</c> family (#12130): an entry whose SQLSTATE is <c>XX001</c> (data_corrupted, "invalid page in block N of
-/// relation ...", a short read) or <c>XX002</c> (index_corrupted, "index ... contains unexpected zero page"). Each is the server's
-/// own report that a page or an index on disk is damaged, and any one is worth a page.
+/// relation ...", a short read) or <c>XX002</c> (index_corrupted). Each is the server's own report that a page or an index on
+/// disk is damaged.
 ///
-/// <para><b>The SQLSTATE is the whole recogniser</b>, the same judgment the <c>error</c> family takes from the severity label and for
-/// the same reason: <c>lc_messages</c> translates the text, never the code. Where the log carries no SQLSTATE (stderr without
-/// <c>%e</c> in <c>log_line_prefix</c> and not <c>log_error_verbosity = verbose</c>) nothing is classified here, and the message is
-/// deliberately NOT matched by its English wording: those entries stay in the <c>error</c> family. csvlog and jsonlog always carry it.</para>
+/// <para>The SQLSTATE is the whole recogniser, because <c>lc_messages</c> translates the text, never the code. Where the log
+/// carries no SQLSTATE (stderr without <c>%e</c> and not verbose) nothing is classified here and the entry stays in the
+/// <c>error</c> family. csvlog and jsonlog always carry it.</para>
 ///
-/// <para><b>First in the registration order, ahead of <see cref="PgErrorEventParser"/>.</b> A corruption error is an ERROR (or a
-/// WARNING under <c>zero_damaged_pages</c>), which the error family would claim on severity. An event is stored once, so a
-/// corruption entry is a <c>corruption</c> row and not an <c>error</c> row, and a reader asks for that family by name.</para>
+/// <para>First in the registration order, ahead of <see cref="PgErrorEventParser"/>, which would claim a corruption ERROR (or a
+/// WARNING under <c>zero_damaged_pages</c>) on severity. An event is stored once.</para>
 /// </summary>
 public sealed class PgCorruptionEventParser : IPgLogFamilyParser
 {
@@ -45,19 +43,14 @@ public sealed class PgCorruptionEventParser : IPgLogFamilyParser
 }
 
 /// <summary>
-/// The <c>error</c> family (#3601): any entry at WARNING or worse, whatever it says, plus the postmaster's LOG-level
-/// <c>could not fork</c> line (#12187), the one entry kept below WARNING.
+/// The <c>error</c> family (#3601): any entry at WARNING or worse, plus the postmaster's LOG-level <c>could not fork</c> line
+/// (#12187), the one entry kept below WARNING.
 ///
-/// <para><b>Severity is the recogniser, on purpose, bar the one #12187 line.</b> A SQL Server DBA's "check the error log"
-/// means "show me everything the engine thought was wrong", and PostgreSQL's severity label is exactly
-/// that judgment, made by the server. Classifying on message text instead would enumerate error shapes
-/// and miss the one that mattered. The cost is that a deadlock's <c>ERROR:  deadlock detected</c> lands
-/// here too, beside its full graph in <c>pg_deadlocks</c> — one event, two tables, and the second is the
-/// evidence. Correct, and said in the read's description.</para>
+/// <para>Severity is the recogniser, bar the #12187 line: it is the server's own judgment of "wrong", and message text would
+/// miss shapes. A deadlock's <c>ERROR:  deadlock detected</c> lands here too, beside its graph in <c>pg_deadlocks</c>.</para>
 ///
-/// <para><b>First in the registration order</b>, so a <c>FATAL:  password authentication failed</c> is an
-/// error carrying its SQLSTATE and user, not a connection event. What the prefix did not carry (no
-/// <c>%u@%d</c>) the message sometimes does — <c>for user "app_rw"</c> — and that is lifted.</para>
+/// <para>First in the registration order, so a <c>FATAL:  password authentication failed</c> is an error carrying its SQLSTATE
+/// and user, not a connection event. Where the prefix has no <c>%u@%d</c>, the message's <c>for user "app_rw"</c> is lifted.</para>
 /// </summary>
 public sealed class PgErrorEventParser : IPgLogFamilyParser
 {
@@ -100,19 +93,13 @@ public sealed class PgErrorEventParser : IPgLogFamilyParser
 /// <summary>
 /// The <c>connection</c> family (#3601): what <c>log_connections</c> and <c>log_disconnections</c> write.
 ///
-/// <para>Five shapes across PostgreSQL 16–18, all at LOG: <c>connection received: host=... port=...</c>,
-/// <c>connection authenticated: identity="..." method=...</c>, <c>connection authorized: user=... database=...
-/// application_name=...</c> (with an SSL clause where TLS is on), 18's <c>connection ready: setup total=...
-/// ms, ...</c>, and <c>disconnection: session time: H:MM:SS.fff user=... database=... host=...</c>. Plus
-/// <c>replication connection authorized</c>, which is a connection too. Recognised by the message's opening
-/// words; user, database and application name are lifted from the <c>key=value</c> pairs where present,
-/// which is how this family carries an identity the default prefix does not.</para>
+/// <para>Shapes, all at LOG: <c>connection received</c>, <c>connection authenticated</c>, <c>connection authorized</c>
+/// (user, database, application_name, and an SSL clause under TLS), 18's <c>connection ready</c>, <c>disconnection: session
+/// time</c>, and <c>replication connection authorized</c>. Recognised by the message's opening words, with user, database and
+/// application name lifted from the <c>key=value</c> pairs, which is how this family gets an identity the default prefix lacks.</para>
 ///
-/// <para><b>The volume family.</b> A pool that reconnects per statement writes three of these per query,
-/// which is why <c>pg_log_events</c>' retention is thirty days rather than the deadlock table's ninety and
-/// why the read filters by family — see <c>CollectorScheduleDefaults</c>. The session time on a
-/// disconnection stays in the message text; a per-session duration column is a shape for a sibling table
-/// if churn analysis ever wants to aggregate it.</para>
+/// <para>The volume family: a pool that reconnects per statement writes three of these per query, which is why the read
+/// filters by family (see <c>CollectorScheduleDefaults</c> for retention). The session time stays in the message text.</para>
 /// </summary>
 public sealed class PgConnectionEventParser : IPgLogFamilyParser
 {
@@ -149,25 +136,17 @@ public sealed class PgConnectionEventParser : IPgLogFamilyParser
 }
 
 /// <summary>
-/// The <c>lock_wait</c> family (#3601): what <c>log_lock_waits</c> writes once a wait outlives
-/// <c>deadlock_timeout</c> — the one SQL Server DBAs ask for first, because it is the blocked-process report
-/// they already know, written by the engine rather than sampled.
+/// The <c>lock_wait</c> family (#3601): what <c>log_lock_waits</c> writes once a wait outlives <c>deadlock_timeout</c>.
 ///
-/// <para>Four shapes, all at LOG, all opening <c>process N</c>: <c>still waiting for &lt;mode&gt; on
-/// &lt;resource&gt; after N ms</c> (the report), <c>acquired &lt;mode&gt; on &lt;resource&gt; after N ms</c>
-/// (the same wait ending — pair them by pid to get the wait's length), <c>avoided deadlock for ... by
-/// rearranging queue order after N ms</c>, and <c>detected deadlock while waiting for ... after N ms</c>.
-/// The <c>DETAIL</c> names the holder and the queue (<c>Process holding the lock: 4321. Wait queue:
-/// 1234.</c>), the <c>STATEMENT</c> is the waiter's SQL, and the <c>CONTEXT</c> — where present — names the
-/// tuple and relation (<c>while updating tuple (0,7) in relation "orders"</c>). The message, detail and
-/// context are stored as PostgreSQL wrote them (#3944); the statement is fingerprinted and never stored. (The
-/// first draft claimed the context survived while the row had no column for it — review caught the gap, and
-/// the column exists because of it.)</para>
+/// <para>Four shapes, all at LOG, all opening <c>process N</c>: <c>still waiting for &lt;mode&gt; on &lt;resource&gt; after N ms</c>,
+/// <c>acquired &lt;mode&gt; on &lt;resource&gt; after N ms</c> (the same wait ending, pair by pid for its length),
+/// <c>avoided deadlock for ... by rearranging queue order after N ms</c>, and <c>detected deadlock while waiting for ... after
+/// N ms</c>. The <c>DETAIL</c> names the holder and queue, the <c>STATEMENT</c> is the waiter's SQL, and the <c>CONTEXT</c>
+/// names the tuple and relation. Message, detail and context are stored as written (#3944), and the statement is
+/// fingerprinted and never stored.</para>
 ///
-/// <para><b>What this is beside <c>pg_blocking</c>.</b> That collector SAMPLES <c>pg_blocking_pids()</c> on
-/// a cadence and can miss a wait that starts and ends between samples; this is the server's own record of
-/// every wait past the timeout, complete but only as detailed as one line. Read both: the sample has the
-/// blocker's statement, the log has the count.</para>
+/// <para>Beside <c>pg_blocking</c>: that collector SAMPLES <c>pg_blocking_pids()</c> and can miss a wait that starts and ends
+/// between samples. This is the server's own record of every wait past the timeout, but one line of detail.</para>
 /// </summary>
 public sealed class PgLockWaitEventParser : IPgLogFamilyParser
 {
@@ -191,31 +170,21 @@ public sealed class PgLockWaitEventParser : IPgLogFamilyParser
 }
 
 /// <summary>
-/// The <c>temp_file</c> family (#3602): what <c>log_temp_files</c> writes when a sort, hash, or
-/// materialisation outgrows <c>work_mem</c> and its spill file is deleted — one line per FILE, with the
-/// exact size, and the <c>STATEMENT:</c> companion naming the statement that spilled.
+/// The <c>temp_file</c> family (#3602): what <c>log_temp_files</c> writes when a sort, hash, or materialisation outgrows
+/// <c>work_mem</c> and its spill file is deleted, one line per FILE, with the <c>STATEMENT:</c> companion naming the statement.
 ///
-/// <para><b>One shape, stable since 8.3, locale-safe:</b> <c>temporary file: path "base/pgsql_tmp/pgsql_tmp4102.0",
-/// size 4294967296</c> (<c>fd.c</c>, <c>ReportTemporaryFileUsage</c>: <c>"temporary file: path \"%s\",
-/// size %lu"</c>, identical in 16, 17 and 18). The size is an unsigned long of bytes with no separators —
-/// PostgreSQL's own <c>snprintf</c> never applies a locale — so it parses invariantly. The path names a
-/// pgsql_tmp file, not a relation: it carries the pid and a sequence number and nothing about the data,
-/// which is why it stays in <c>message</c> and is NOT lifted into
-/// <c>relation_name</c>. One statement can write several files (a parallel hash, a multi-batch sort), and
-/// each is its own event with its own bytes; summing per fingerprint per second is a reader's job.</para>
+/// <para>One shape, locale-safe: <c>temporary file: path "base/pgsql_tmp/pgsql_tmp4102.0", size 4294967296</c>
+/// (<c>fd.c</c>, <c>ReportTemporaryFileUsage</c>). The size is an unsigned long of bytes printed by PostgreSQL's own
+/// <c>snprintf</c>, which never applies a locale, so it parses invariantly. The path names a pgsql_tmp file, not a relation,
+/// so it stays in <c>message</c> and is NOT lifted into <c>relation_name</c>. One statement can write several files, each its
+/// own event, and summing per fingerprint is a reader's job.</para>
 ///
-/// <para><b>What this closes beside the counters.</b> <c>pg_stat_database.temp_bytes</c> (per database,
-/// <c>pg_database_stats</c>) and <c>pg_stat_statements.temp_blks_written</c> (per statement shape,
-/// <c>pg_statement_stats</c>) both know THAT spilling happened; only this line knows that THIS execution
-/// at 03:07 wrote 4.2 GB — and the statement fingerprint on the row is the join back to the shape's
-/// counters. The per-event grain is also what an honest spill-storm alert needs: a counter delta cannot
-/// tell one 10 GB spill from ten 1 GB ones. That rule is a custom-alert source for later, not this
-/// parser.</para>
+/// <para>Beside the counters: <c>pg_stat_database.temp_bytes</c> and <c>pg_stat_statements.temp_blks_written</c> know THAT
+/// spilling happened, only this line knows which execution spilled and how much. The statement fingerprint is the join back
+/// to the shape's counters.</para>
 ///
-/// <para><b>Recognised on the header, lifted where it parses.</b> Acceptance is the opening
-/// <c>temporary file: </c>, the same recogniser <see cref="PgRecognisedFamilyParser"/> carried for this
-/// family before #3602 — so every line that was stored as a recognised-only event yesterday is stored today,
-/// with <c>bytes</c> where the size clause is read and null where a future variant is not.</para>
+/// <para>Acceptance is the opening <c>temporary file: </c>, the recogniser <see cref="PgRecognisedFamilyParser"/> used for
+/// this family, with <c>bytes</c> null where the size clause does not parse.</para>
 /// </summary>
 public sealed class PgTempFileEventParser : IPgLogFamilyParser
 {
@@ -247,57 +216,39 @@ public sealed class PgTempFileEventParser : IPgLogFamilyParser
 }
 
 /// <summary>
-/// The <c>autovacuum</c> family (#3603): the completion report <c>log_autovacuum_min_duration</c> writes
-/// for every automatic vacuum and analyze that ran at least that long (on PostgreSQL 19 and later that setting
-/// writes the vacuum runs only and <c>log_autoanalyze_min_duration</c> writes the analyze runs) — per run, what it COST, which is
-/// the question <c>get_pg_autovacuum_health</c>'s catalog sample (dead tuples, last-run stamps, counts)
-/// cannot answer.
+/// The <c>autovacuum</c> family (#3603): the completion report <c>log_autovacuum_min_duration</c> writes for each automatic
+/// vacuum and analyze that ran at least that long (on PostgreSQL 19 and later that setting covers vacuum only and
+/// <c>log_autoanalyze_min_duration</c> the analyze runs). It answers what a run COST, which <c>get_pg_autovacuum_health</c>'s
+/// catalog sample cannot.
 ///
-/// <para><b>The line, per version, read from the source rather than remembered.</b> One entry: a header
-/// line and tab-indented continuations, which the assembler folds into <see cref="PgLogEntry.Message"/>
-/// separated by newlines. The header is <c>automatic [aggressive ]vacuum[ to prevent wraparound] of table
-/// "db.schema.table": index scans: N</c> (<c>vacuumlazy.c</c>) or <c>automatic analyze of table
-/// "db.schema.table"</c> (<c>analyze.c</c>). The clauses lifted, and how they moved:</para>
+/// <para>One entry is a header line plus tab-indented continuations, folded into <see cref="PgLogEntry.Message"/>. The header
+/// is <c>automatic [aggressive ]vacuum[ to prevent wraparound] of table "db.schema.table": index scans: N</c>
+/// (<c>vacuumlazy.c</c>) or <c>automatic analyze of table "db.schema.table"</c> (<c>analyze.c</c>). Lifted clauses:</para>
 /// <list type="bullet">
-/// <item><c>pages: N removed, N remain, N scanned (P% of total)</c> on 16 and 17; <b>18 appends
-/// <c>, N eagerly scanned</c></b>. Vacuum only. The first two terms are lifted; the rest is not.</item>
-/// <item><c>tuples: N removed, N remain, N are dead but not yet removable</c> — unchanged 16–18, vacuum
-/// only. First two terms lifted.</item>
-/// <item><c>buffer usage: N hits, N misses, N dirtied</c> on 16 and 17; <b>18 renamed the middle term
-/// <c>reads</c></b>. Both spellings land in <c>buffer_misses</c> — one quantity, one column. Vacuum and
-/// analyze.</item>
-/// <item><c>WAL usage: N records, N full page images, N bytes</c> on 16 and 17; <b>18 appends <c>, N buffers
-/// full</c></b> and <b>18 is the first to write the clause on an analyze line at all</b>. Records and
-/// bytes lifted; full-page images and buffers-full are not.</item>
-/// <item><c>system usage: CPU: user: N.NN s, system: N.NN s, elapsed: N.NN s</c> (<c>pg_rusage.c</c>,
-/// unchanged) — <c>elapsed</c> becomes <c>duration_ms</c>. The one clause every version writes on every
-/// line, so <c>duration_ms</c> is the one figure a reader can rely on across the fleet.</item>
+/// <item><c>pages: N removed, N remain, ...</c> (vacuum only): the first two terms. 18 appends <c>, N eagerly scanned</c>.</item>
+/// <item><c>tuples: N removed, N remain, ...</c> (vacuum only): the first two terms.</item>
+/// <item><c>buffer usage: N hits, N misses, N dirtied</c>: 18 renamed the middle term <c>reads</c>, and both land in
+/// <c>buffer_misses</c>.</item>
+/// <item><c>WAL usage: N records, N full page images, N bytes</c>: records and bytes. 18 appends <c>, N buffers full</c> and
+/// is the first to write the clause on an analyze line.</item>
+/// <item><c>system usage: CPU: ..., elapsed: N.NN s</c> (<c>pg_rusage.c</c>): <c>elapsed</c> becomes <c>duration_ms</c>, the
+/// one clause every version writes on every line.</item>
 /// </list>
-/// <para>Clauses this leaves in <c>message</c> and does not lift: <c>index scans</c>, <c>removable cutoff</c>,
-/// <c>new relfrozenxid</c>, <c>frozen</c>, <c>visibility map</c> (18), the per-index lines, <c>I/O timings</c>
-/// (only with <c>track_io_timing</c>), <c>avg read rate</c> / <c>avg write rate</c> (derived, and
-/// <c>0.000</c> on any sub-second run), <c>delay time</c> (18, only with <c>track_cost_delay_timing</c>).
-/// Each is matched by keyword and read independently, so a clause a version does not write, or a future
-/// version reorders, leaves its columns null rather than failing the line — and a line at PostgreSQL 15's
-/// one-line autoanalyze shape (<c>automatic analyze of table "…" system usage: CPU: …</c>) still yields
-/// its relation and duration.</para>
+/// <para>Left in <c>message</c>: <c>index scans</c>, <c>removable cutoff</c>, <c>new relfrozenxid</c>, <c>frozen</c>,
+/// <c>visibility map</c>, per-index lines, <c>I/O timings</c>, <c>avg read rate</c> and <c>avg write rate</c> (derived, and
+/// <c>0.000</c> on a sub-second run), <c>delay time</c>. Each clause is matched by keyword and read independently, so a
+/// clause a version does not write or reorders leaves its columns null instead of failing the line, and PostgreSQL 15's
+/// one-line autoanalyze shape still yields its relation and duration.</para>
 ///
-/// <para><b>Numbers are invariant.</b> PostgreSQL prints every figure through its own <c>snprintf</c>,
-/// which knows no locale: <c>.</c> is the decimal point and there are no grouping separators, whatever the
-/// server's <c>lc_numeric</c>. Parsing is <see cref="CultureInfo.InvariantCulture"/> for that reason, and
-/// pinned under a comma-decimal culture so a Windows host in de-DE reads <c>elapsed: 1.23 s</c> as 1230 ms
-/// rather than 123000. (<c>lc_messages</c> is a different matter: a translated line matches no keyword and
-/// the whole pipeline already requires English — the readiness read's <c>message_locale</c> facet.)</para>
+/// <para>Numbers are invariant: PostgreSQL prints figures through its own <c>snprintf</c>, with no locale, so parsing uses
+/// <see cref="CultureInfo.InvariantCulture"/> (a de-DE host reads <c>elapsed: 1.23 s</c> as 1230 ms, not 123000).
+/// <c>lc_messages</c> translation matches no keyword, and the pipeline already requires English.</para>
 ///
-/// <para><b>The relation is split, once.</b> PostgreSQL writes <c>"db.schema.table"</c>; the database goes
-/// to the row's <c>database_name</c> (an autovacuum worker's prefix carries no <c>%d</c> the reader could
-/// otherwise use) and <c>schema.table</c> to <c>relation_name</c>, which is the key
-/// <c>get_pg_autovacuum_health</c> joins its per-table rows on. The split is on the FIRST dot only: a
-/// schema or table name may itself contain a dot, and PostgreSQL does not quote the parts.</para>
+/// <para>The relation is split once on the FIRST dot: <c>"db.schema.table"</c> gives <c>database_name</c> (an autovacuum
+/// worker's prefix has no <c>%d</c>) and <c>schema.table</c> as <c>relation_name</c>, the key <c>get_pg_autovacuum_health</c>
+/// joins on. A schema or table name may itself contain a dot, and PostgreSQL does not quote the parts.</para>
 ///
-/// <para><b>Recognised on the header, lifted where it parses</b> — the same header recogniser
-/// <see cref="PgRecognisedFamilyParser"/> carried for this family before #3603, so no line stored yesterday
-/// is dropped today; what changed is that the numbers come out of the prose into columns.</para>
+/// <para>Acceptance is the header, the recogniser <see cref="PgRecognisedFamilyParser"/> used for this family.</para>
 /// </summary>
 public sealed class PgAutovacuumEventParser : IPgLogFamilyParser
 {
@@ -401,18 +352,12 @@ public sealed class PgAutovacuumEventParser : IPgLogFamilyParser
 }
 
 /// <summary>
-/// The RECOGNISED-ONLY family (#3601): <c>checkpoint</c>. Recognised by message shape, stored as a generic
-/// event under its own family name with nothing lifted, so the read can filter on it today. #3601 shipped
-/// three families here; <c>temp_file</c> and <c>autovacuum</c> left the list when #3602 and #3603 gave them
-/// classes of their own (<see cref="PgTempFileEventParser"/>, <see cref="PgAutovacuumEventParser"/>),
-/// registered ahead of this arm. The rows those two families stored while they were recognised-only keep
-/// their family value and need no relabelling; only their V130 columns are null.
+/// The RECOGNISED-ONLY family (#3601): <c>checkpoint</c>, recognised by message shape and stored as a generic event under its
+/// own family name with nothing lifted. <c>temp_file</c> and <c>autovacuum</c> have classes of their own
+/// (<see cref="PgTempFileEventParser"/>, <see cref="PgAutovacuumEventParser"/>), registered ahead of this arm.
 ///
-/// <para>The shape: <c>checkpoint starting: ...</c> / <c>checkpoint complete: ...</c> and their
-/// <c>restartpoint</c> twins on a standby (<c>log_checkpoints</c>, on by default since 15). A checkpoint's
-/// structure — buffers written, WAL files added / removed / recycled, write / sync / total seconds,
-/// distance and estimate — is a family for a later issue on the same seam, and it would leave this list
-/// the same way.</para>
+/// <para>Shapes: <c>checkpoint starting: ...</c> / <c>checkpoint complete: ...</c> and their <c>restartpoint</c> twins on a
+/// standby (<c>log_checkpoints</c>).</para>
 /// </summary>
 public sealed class PgRecognisedFamilyParser : IPgLogFamilyParser
 {
@@ -450,21 +395,18 @@ public sealed class PgRecognisedFamilyParser : IPgLogFamilyParser
 
 /// <summary>
 /// The <c>lifecycle</c> family (#12098): the LOG lines that say a PostgreSQL server went down, why, and that it came back.
-/// <c>get_pg_write_stats</c> finds a restart from the postmaster start time the write-stats rows carry, and these lines name the
-/// cause next to it. Ten shapes, all at LOG:
-/// <c>server process (PID n) was terminated by signal 9: Killed</c> (signal 9 is the Linux out-of-memory killer's, 11 a crash in
-/// a backend, 6 an abort), <c>database system was not properly shut down; automatic recovery in progress</c> (crash recovery began),
+/// <c>get_pg_write_stats</c> finds a restart from the postmaster start time, and these lines name the cause next to it:
+/// <c>server process (PID n) was terminated by signal 9: Killed</c> (9 is the Linux out-of-memory killer's, 11 a backend crash,
+/// 6 an abort), <c>database system was not properly shut down; automatic recovery in progress</c>,
 /// <c>database system is ready to accept connections</c> (or <c>read-only connections</c> on a standby), and
-/// <c>received fast|immediate|smart shutdown request</c> (an operator or service manager asked for the stop).
+/// <c>received fast|immediate|smart shutdown request</c>.
 ///
-/// <para><b>Promotions.</b> A standby promotion does not restart the postmaster, so the start time never moves and the log is the only
-/// record of it here: <c>received promote request</c> starts one, <c>selected new timeline ID: N</c> names the new timeline and
-/// <c>archive recovery complete</c> (then <c>database system is ready to accept connections</c>) ends it. The restart list pairs them (#12098).</para>
+/// <para>A standby promotion does not restart the postmaster, so the log is the only record of it here:
+/// <c>received promote request</c> starts one, <c>selected new timeline ID: N</c> names the timeline and
+/// <c>archive recovery complete</c> ends it. The restart list pairs them (#12098).</para>
 ///
-/// <para><b>Locale.</b> The shapes are matched on the English message text, as every other family here is: PostgreSQL gives these
-/// lines SQLSTATE 00000 like every LOG line, so there is no code to match instead. On a server whose <c>lc_messages</c> is not
-/// English the family stores nothing, the restart list still comes from the postmaster start times, and its
-/// <c>cause</c> stays empty.</para>
+/// <para>The shapes are matched on English text, as every other family here is: these lines carry SQLSTATE 00000, so there is
+/// no code to match. On a non-English <c>lc_messages</c> the family stores nothing and the restart list's <c>cause</c> stays empty.</para>
 /// </summary>
 public sealed class PgLifecycleEventParser : IPgLogFamilyParser
 {
@@ -494,24 +436,20 @@ public sealed class PgLifecycleEventParser : IPgLogFamilyParser
 }
 
 /// <summary>
-/// The <c>slow_statement</c> family (#12049): what <c>log_min_duration_statement</c> writes for a statement that
-/// ran past the threshold, the PostgreSQL twin of <c>get_long_query_completions</c>. <c>pg_stat_statements</c> can
-/// say a shape averages 200 ms and never that ONE execution took 40 s at 03:07, for whom.
+/// The <c>slow_statement</c> family (#12049): what <c>log_min_duration_statement</c> writes for a statement past the
+/// threshold, the PostgreSQL twin of <c>get_long_query_completions</c>. <c>pg_stat_statements</c> cannot say that ONE
+/// execution was slow.
 ///
-/// <para><b>Four shapes, all at LOG</b> (<c>postgres.c</c>, <c>exec_simple_query</c> and the extended-protocol
-/// handlers): <c>duration: N ms  statement: SQL</c> (simple protocol), and <c>duration: N ms  parse NAME: SQL</c>,
-/// <c>bind NAME: SQL</c>, <c>execute NAME: SQL</c> (extended protocol, NAME is <c>&lt;unnamed&gt;</c> or the
-/// prepared statement's name). Two spaces follow <c>ms</c>. A bare <c>duration: N ms</c> (<c>log_duration</c>) and
-/// auto_explain's <c>duration: N ms  plan:</c> carry no such head and are not claimed here.</para>
+/// <para>Four shapes, all at LOG (<c>postgres.c</c>): <c>duration: N ms  statement: SQL</c> (simple protocol), and
+/// <c>duration: N ms  parse NAME: SQL</c>, <c>bind NAME: SQL</c>, <c>execute NAME: SQL</c> (extended protocol, NAME is
+/// <c>&lt;unnamed&gt;</c> or the prepared statement's name). Two spaces follow <c>ms</c>. A bare <c>duration: N ms</c>
+/// (<c>log_duration</c>) and auto_explain's <c>duration: N ms  plan:</c> carry no such head and are not claimed.</para>
 ///
-/// <para><b>The statement text is the user's data.</b> It rides the primary message here, not a <c>STATEMENT:</c>
-/// companion, so the message PostgreSQL wrote is NOT stored as written: the SQL is rewritten through
-/// <see cref="PgLogTextRedactor.RedactStoredStatement"/> (every literal masked, comments dropped, withheld when it
-/// cannot be read to its end) and capped at <see cref="MaxStoredStatementLength"/> characters AFTER masking, since
-/// a cut before masking could end inside a literal. The <c>DETAIL: parameters: $1 = '...'</c> companion that follows an
-/// extended-protocol line holds the bound VALUES, which no masking pass reads, so it is dropped whole: the event
-/// keeps the statement shape and never a value. <c>duration_ms</c> is the line's own figure, rounded to whole
-/// milliseconds.</para>
+/// <para>The statement text is the user's data and rides the primary message, so the message is NOT stored as written: the SQL
+/// goes through <see cref="PgLogTextRedactor.RedactStoredStatement"/> (literals masked, comments dropped, withheld when it
+/// cannot be read to its end) and is capped at <see cref="MaxStoredStatementLength"/> characters AFTER masking, since a cut
+/// before masking could end inside a literal. The <c>DETAIL: parameters: $1 = '...'</c> companion holds bound VALUES no
+/// masking pass reads, so it is dropped whole. <c>duration_ms</c> is the line's figure rounded to whole milliseconds.</para>
 /// </summary>
 public sealed class PgSlowStatementEventParser : IPgLogFamilyParser
 {
@@ -535,13 +473,13 @@ public sealed class PgSlowStatementEventParser : IPgLogFamilyParser
 
     /// <summary>
     /// Whether <paramref name="entry"/> is one of the wait sampler's own one-second sleeps (#12086): a slow-statement line whose
-    /// statement text, whatever the protocol form, is exactly <see cref="PgWaitSamplingCollector.SamplerSleepLoggedText"/>, sent by the
-    /// monitoring login. Each cycle the sampler sleeps about thirty times, so on a target whose <c>log_min_duration_statement</c> is a
-    /// second or lower every one is logged, and stored they would rank among the target's own slow statements.
-    /// <para>The login is the line's <c>%u</c>. A line from another login with the same text is kept. A line whose prefix carries no
-    /// user at all (no <c>%u</c> in <c>log_line_prefix</c>) is judged by the text alone: it ends in the service's own-statement marker,
-    /// which no other client sends. <c>application_name</c> is not read: the managed default prefix has no <c>%a</c>, and the
-    /// text already names the service. A user's own <c>pg_sleep</c>, or the same call without the marker, is kept.</para>
+    /// statement text is exactly <see cref="PgWaitSamplingCollector.SamplerSleepLoggedText"/>, sent by the monitoring login.
+    /// On a target whose <c>log_min_duration_statement</c> is a second or lower every sleep is logged and would rank among the
+    /// target's own slow statements.
+    /// <para>The login is the line's <c>%u</c>. A line from another login with the same text is kept. A line whose prefix has no
+    /// user is judged by the text alone, since it ends in the service's own-statement marker no other client sends.
+    /// <c>application_name</c> is not read (the managed default prefix has no <c>%a</c>). A user's own <c>pg_sleep</c>, or the
+    /// same call without the marker, is kept.</para>
     /// </summary>
     public static bool IsSamplerSleep(in PgLogEntry entry, string? monitoringLogin)
     {

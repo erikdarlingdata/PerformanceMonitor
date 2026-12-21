@@ -15,32 +15,17 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// On-demand execution-plan reads for the Plan Viewer host (headless-plan wave): the plan XML the
-/// Darling service captures alongside the query/query-store/procedure stats (PR #1349 for query &amp;
-/// query-store, #1368 / V7 for procedure_stats, gated on <c>CollectorContext.CapturePlanXml</c> — Darling
-/// sets it true, TOAST compresses the text). Unlike Lite — which fetches plans live from the monitored
-/// server's plan cache — the viewer never touches SQL Server, so it reads the stored plan text straight out
-/// of Postgres by the grid row's key columns. The keyed grids (Top Queries / Query Store / Top Procedures)
-/// carry only a cheap presence flag or fetch on click (no multi-KB XML per row); the blocked-process /
-/// deadlock grids instead carry their best-effort plan XML in-row (see ViewerDataService.Blocking.cs /
-/// .Deadlock.cs), like they already carry the report / graph XML. These keyed lookups are keyed (server +
-/// object identity), not windowed, so there is no timestamp parameter and no naive-UTC concern —
-/// <c>ORDER BY collection_time DESC LIMIT 1</c> returns the most recently captured plan for that key (a history row passes its own plan hash or handle, which sorts first, #7175). Plans
-/// can be large; they are read as text with no size games (the task's rule: TOAST handles storage, reading
-/// is fine).
+/// On-demand plan reads for the Plan Viewer. The viewer never touches SQL Server, so it reads the stored plan text from Postgres
+/// (PR #1349, #1368) by the grid row's key. These lookups are keyed, not windowed (no naive-UTC concern), and
+/// <c>ORDER BY collection_time DESC LIMIT 1</c> returns the newest plan for the key (a history row passes its own plan hash or handle, which sorts first, #7175).
 /// </summary>
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The latest captured query_stats plan for a Top-Queries row, keyed by (server, database, query_hash) —
-    /// the grid groups by (database_name, query_hash), so the same key fetches the plan the row represents.
+    /// The latest captured query_stats plan for a Top-Queries row, keyed by (server, database, query_hash).
     /// $1 server_id, $2 database_name, $3 query_hash, $4 query_plan_hash (#7175).
-    /// <para>$4 is the plan a per-snapshot history row names. One query_hash can compile to several plans (the
-    /// regression the history window's Plan Hash column exists to show), and the newest snapshot holds the NEW
-    /// plan, so an old row's Download would save the wrong plan. A row whose hash matches $4 sorts first and the
-    /// newest of those wins. When none match (that plan's text was never stored) the read falls back to the
-    /// newest plan for the query, the same answer the parent grid gets. NULL $4 sorts everything equally, which
-    /// is the plain newest-first read the parent grid wants.</para>
+    /// <para>One query_hash can compile to several plans and the newest snapshot holds the new one, so a history row's $4 sorts first.
+    /// When none match the read falls back to the newest plan. NULL $4 sorts everything equally (newest first).</para>
     /// </summary>
     public const string QueryStatsPlanXmlSql = """
         SELECT query_plan_xml, query_plan_gz, query_plan_hash, collection_time
@@ -57,20 +42,16 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The stored execution plan for a Top-Queries grid row, or null when no plan was captured for that
-    /// (database, query_hash). Read as text — no length cap (the collector stored the whole plan).
-    /// <paramref name="queryPlanHash"/> is the plan a history row names (#7175): that plan is preferred, and the
-    /// newest plan for the query is the fallback. Leave it null for the Top-Queries row, which means the newest.
+    /// The stored plan for a Top-Queries row, or null when none was captured.
+    /// <paramref name="queryPlanHash"/> is the plan a history row names (#7175), preferred over the newest. Null means the newest.
     /// </summary>
     public async Task<string?> GetQueryStatsPlanXmlAsync(
         int serverId, string databaseName, string queryHash, string? queryPlanHash = null, CancellationToken cancellationToken = default)
         => (await GetQueryStatsPlanAsync(serverId, databaseName, queryHash, queryPlanHash, cancellationToken))?.PlanXml;
 
     /// <summary>
-    /// <see cref="GetQueryStatsPlanXmlAsync"/> plus which plan the read picked (#7175): its plan hash and the
-    /// snapshot it came from, and whether that is NOT the plan the caller asked for. A history window names its
-    /// saved file and its viewer title from this, so a row whose own plan was never stored does not save the newest
-    /// plan under the row's hash.
+    /// <see cref="GetQueryStatsPlanXmlAsync"/> plus the plan hash and snapshot the read picked (#7175), and whether it is
+    /// NOT the plan the caller asked for, so a history window does not save the newest plan under the row's hash.
     /// </summary>
     public async Task<StoredPlanRead?> GetQueryStatsPlanAsync(
         int serverId, string databaseName, string queryHash, string? queryPlanHash = null, CancellationToken cancellationToken = default)
@@ -110,9 +91,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The latest captured query_store_stats plan for a Query-Store row, keyed by (server, database,
-    /// query_id, plan_id) — a Query Store plan_id names one specific compiled plan, so (query_id, plan_id)
-    /// uniquely identifies it. $1 server_id, $2 database_name, $3 query_id, $4 plan_id.
+    /// The latest captured query_store_stats plan for a Query-Store row. A plan_id names one compiled plan, so (query_id, plan_id)
+    /// identifies it. $1 server_id, $2 database_name, $3 query_id, $4 plan_id.
     /// </summary>
     public const string QueryStorePlanTextSql = """
         SELECT query_plan_text
@@ -127,21 +107,15 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The Query Store plan for ONE plan_id as it is stored since #2210: the fact rows carry no plan text (the
-    /// collector ships a NULL placeholder), and a plan lives ONCE in its routed content (#11516: <c>collect.plan_content</c> by the stamp's day, or <c>query_plan_dim</c> for a NULL-routed stamp), reached through
-    /// <c>collect.query_store_plan_map</c> on its primary key (server_id, database_name, plan_id). Two index
-    /// lookups, no fact-table scan: a plan_id belongs to exactly one query_id in its database, so the fact
-    /// table adds nothing once the plan_id is known.
+    /// The Query Store plan for ONE plan_id (#2210). The fact rows carry a NULL plan placeholder and the plan lives once in its routed content
+    /// (#11516: <c>collect.plan_content</c> by the stamp's day, or <c>query_plan_dim</c> for a NULL-routed stamp),
+    /// reached through <c>collect.query_store_plan_map</c> on its primary key.
     /// <para>
-    /// The dimension join is a LEFT join on purpose, so the read distinguishes the two ways of coming back
-    /// empty. NO row means the map has never heard of the plan (a pre-cutover plan, or one not yet fetched),
-    /// and the caller falls back to the inline column. A row whose columns are NULL means the map knows the
-    /// plan and has nothing to show: a NULL digest is the content-less marker for a plan the engine could
-    /// not persist, and a digest whose dimension row the dimension GC removed reads the same. That plan is
-    /// absent, and the inline column is not asked, because a post-cutover plan has nothing there.
+    /// The dimension join is a LEFT join so an empty result has two meanings. NO row means the map has never heard of the plan and the
+    /// caller falls back to the inline column. A row with NULL columns means the plan is absent (a NULL digest, or a digest the dimension GC
+    /// removed) and the inline column is not asked.
     /// </para>
-    /// The dimension row carries text, gzip bytes or (for the oldest rows) text only, so both columns come
-    /// back and the C# side resolves text-else-gz. $1 server_id, $2 database_name, $3 plan_id.
+    /// The dimension row carries text, gzip bytes or text only, so both columns come back. $1 server_id, $2 database_name, $3 plan_id.
     /// </summary>
     public static readonly string QueryStorePlanViaMapSql = $"""
         SELECT d.query_plan_xml, d.query_plan_gz
@@ -152,12 +126,9 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The stored Query Store execution plan for a grid row, or null when none was captured for that
-    /// (database, query_id, plan_id). Since #2210 the plan lives in <c>query_plan_dim</c> behind
-    /// <c>collect.query_store_plan_map</c> (<see cref="QueryStorePlanViaMapSql"/>), read by the map's primary
-    /// key. Rows written before that carry the text inline (<see cref="QueryStorePlanTextSql"/>), and that
-    /// column is read ONLY when the map has no row for the plan_id: a map row without content (a NULL-digest
-    /// marker, or a digest whose dimension row is gone) is absent, with no second look.
+    /// The stored Query Store plan for a grid row, or null when none was captured. Read through
+    /// <see cref="QueryStorePlanViaMapSql"/> (#2210). The inline column (<see cref="QueryStorePlanTextSql"/>) is read ONLY when the map
+    /// has no row for the plan_id: a map row without content is absent, with no second look.
     /// </summary>
     public async Task<string?> GetQueryStorePlanTextAsync(
         int serverId, string databaseName, long queryId, long planId, CancellationToken cancellationToken = default)
@@ -189,20 +160,11 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The latest captured procedure_stats plan for a Top-Procedures row, keyed by (server, database,
-    /// schema, object) — the grid groups by (database_name, schema_name, object_name, object_type), so the
-    /// same object identity fetches the plan the row represents (Top Queries' keyed-fetch pattern, not the
-    /// in-row carry the aggregate grid can't do). procedure_stats.query_plan_xml is captured CLEANLY from the
-    /// cached plan (dm_exec_procedure_stats.plan_handle → dm_exec_text_query_plan) whenever the host sets
-    /// CapturePlanXml — Darling does, Lite always writes NULL. Read from the base <c>procedure_stats</c>
-    /// table (there is no v_procedure_stats view; TopProceduresSql already reads the base table), which also
-    /// avoids the V7-column / pinned-view issue the blocked/deadlock reads sidestep — so unlike the
-    /// query_stats twin above, this read resolves the #1767 plan dimension itself. $1 server_id, $2
-    /// database_name, $3 schema_name, $4 object_name, $5 plan_handle (#7175).
-    /// <para>$5 is the compiled plan a history row names. A procedure that recompiled has a row per plan_handle, and
-    /// the newest snapshot holds the new plan, so an old row's plan would otherwise read as the new one. A row
-    /// whose handle equals $5 sorts first and the newest of those wins. With no match the read falls back to the
-    /// newest plan for the object. NULL $5 is the plain newest-first read the parent grid wants.</para>
+    /// The latest captured procedure_stats plan for a Top-Procedures row, keyed by (server, database, schema, object).
+    /// Read from the base <c>procedure_stats</c> table (there is no v_procedure_stats view), so this read resolves the #1767 plan
+    /// dimension itself. Lite always writes NULL here. $1 server_id, $2 database_name, $3 schema_name, $4 object_name, $5 plan_handle (#7175).
+    /// <para>A recompiled procedure has a row per plan_handle and the newest snapshot holds the new plan, so a history row's $5 sorts first.
+    /// With no match the read falls back to the newest plan. NULL $5 is the plain newest-first read.</para>
     /// </summary>
     public static readonly string ProcedureStatsPlanXmlSql = $"""
         SELECT COALESCE(ps.query_plan_xml, c.query_plan_xml), c.query_plan_gz, ps.plan_handle, ps.collection_time
@@ -222,10 +184,8 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The stored execution plan for a Top-Procedures grid row, or null when no plan was captured for that
-    /// (database, schema, object). Read as text — no length cap (the collector stored the whole plan).
-    /// <paramref name="planHandle"/> is the compiled plan a history row names (#7175): that plan is preferred, and
-    /// the newest plan for the object is the fallback. Leave it null for the Top-Procedures row.
+    /// The stored plan for a Top-Procedures row, or null when none was captured.
+    /// <paramref name="planHandle"/> is the compiled plan a history row names (#7175), preferred over the newest. Null means the newest.
     /// </summary>
     public async Task<string?> GetProcedureStatsPlanXmlAsync(
         int serverId, string databaseName, string schemaName, string objectName, string? planHandle = null, CancellationToken cancellationToken = default)
@@ -273,9 +233,7 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Executes a one-column backlog read (#3392). Plain text, never gzip: the backlog holds the content the
-    /// sweep fetched, and it does not route through the plan dimension — a capped row produced no dim row to
-    /// compress into.
+    /// Executes a one-column backlog read (#3392). Plain text, never gzip: a capped row produced no dim row to compress into.
     /// </summary>
     private static async Task<string?> ReadBacklogPlanXmlAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
@@ -284,9 +242,8 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Executes a plan read whose columns are (text, gzip bytea, plan id, collection time) and resolves the form
-    /// the row carries — the #2069 read seam shared by both plan-dimension reads above, with the picked row's
-    /// identity beside the text (#7175). One row max (LIMIT 1).
+    /// Executes a plan read whose columns are (text, gzip bytea, plan id, collection time) and resolves the form the row carries (#2069, #7175).
+    /// One row max.
     /// </summary>
     private static async Task<(string Text, string? PlanId, DateTime? CollectionTime)?> ReadPlanTextOrGzipAsync(
         NpgsqlCommand command, CancellationToken cancellationToken)
@@ -310,11 +267,9 @@ public sealed partial class ViewerDataService
 }
 
 /// <summary>
-/// A stored plan and which one it is (#7175). <paramref name="PlanId"/> is the plan hash (query stats) or plan handle
-/// (procedures) of the snapshot the read picked, null when the plan came from the oversized-plan backlog, which names
-/// neither. <paramref name="CollectionTime"/> is that snapshot's time (naive UTC as stored), null for the backlog.
-/// <paramref name="IsFallback"/> is true when the caller asked for a specific plan and this is not it: the plan the
-/// row names was never stored, so the read handed back the newest plan instead.
+/// A stored plan and which one it is (#7175). <paramref name="PlanId"/> is the plan hash (query stats) or plan handle (procedures),
+/// null for the oversized-plan backlog. <paramref name="CollectionTime"/> is the snapshot time (naive UTC), null for the backlog.
+/// <paramref name="IsFallback"/> is true when the caller asked for a specific plan and got the newest instead.
 /// </summary>
 public sealed record StoredPlanRead(string PlanXml, string? PlanId, DateTime? CollectionTime, bool IsFallback)
 {

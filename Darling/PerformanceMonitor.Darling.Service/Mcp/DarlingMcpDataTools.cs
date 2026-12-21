@@ -2191,11 +2191,11 @@ ORDER BY server_name";
             if (servers.Count == 0)
                 return McpHelpers.Status("unavailable", "No enabled server is registered, so there is no fleet to report on.");
 
-            /* #11926: the one collector whose band reads its cadence here is judged at the cadence the per-server rows use, a per-server
-               or fleet schedule override first. One read of every schedule row, resolved per server in memory, only for that collector, so no other
+            /* #11926, #12407: the Performance Insights collectors are judged at the cadence the per-server rows use, a per-server
+               or fleet schedule override first. One read of every schedule row, resolved per server in memory, only for those collectors, so no other
                fleet answer pays a read. A failed read fails the tool: the shipped cadence would give a band the one-server read does not.
                #12147: the same for a collector whose stopped-producing check measures quiet time against its cadence. */
-            if (string.Equals(collector, CollectorHealthClassifier.PgCpuUtilizationCollectorName, StringComparison.Ordinal)
+            if (CollectorHealthClassifier.IsPerformanceInsightsCollector(collector)
                 || CollectorHealthClassifier.IsActivitySourcedCollector(collector))
             {
                 var overrides = await DarlingDataReader.ReadScheduleOverridesAsync(postgres, serverId: null, cancellationToken, throwOnFailure: true);
@@ -3146,7 +3146,7 @@ ORDER BY server_name";
             AddUnlessDefault(row, "last_note", r.LastNote);
             AddUnlessDefault(row, "note_count", r.NoteCount);
         }
-        AddUnlessDefault(row, "output_finding", McpHelpers.Truncate(outputFinding, findingPreview));
+        AddUnlessDefault(row, "output_finding", McpHelpers.TruncateAtWord(outputFinding, findingPreview));
         if (outputFinding is not null && outputFinding.Length > findingPreview)
             row["output_finding_truncated"] = true;
         /* #4938: a partial row carries the run time only when the collector has one, like a compact row. A collector

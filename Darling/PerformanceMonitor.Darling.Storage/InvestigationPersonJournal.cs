@@ -15,9 +15,8 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The journal row a person's change writes (#6274): a profile saved or removed, a route's agent level, limits, scope or match changed.
-/// The row is dated by the STORE's clock (<c>now()</c>), never the caller's: a desktop with a skewed clock must not write a backdated or
-/// out-of-order audit row. The Viewer and the web share this one statement, so a change journals the same way from either.
+/// The journal row a person's change writes (#6274). It is dated by the STORE's clock (<c>now()</c>), so a desktop with a
+/// skewed clock cannot write a backdated or out-of-order audit row. The Viewer and the web share this one statement.
 /// </summary>
 public static class InvestigationPersonJournal
 {

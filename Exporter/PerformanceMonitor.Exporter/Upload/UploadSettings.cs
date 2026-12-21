@@ -48,8 +48,8 @@ public abstract record AzureAuth
 }
 
 /// <summary>
-/// Where an export uploads. Parsed from a config object (<see cref="FromJson"/>) or from the <c>--upload</c> flag
-/// (<see cref="FromUri"/>). Parsing validates the shape only; <see cref="UploaderFactory.Create"/> reads environment
+/// Where an export uploads, parsed from a config object (<see cref="FromJson"/>) or the <c>--upload</c> flag
+/// (<see cref="FromUri"/>). Parsing validates the shape only. <see cref="UploaderFactory.Create"/> reads environment
 /// variables and builds the client.
 /// </summary>
 public abstract record UploadSettings
@@ -296,10 +296,9 @@ public abstract record UploadSettings
     }
 
     /// <summary>
-    /// A URL in the config is printed by `check-config` and in the upload log lines, so it must not carry a key: no user
-    /// name or password, no query string or fragment, and no path that holds a query or a SAS in disguise (a percent-encoded
-    /// '?', or a segment with '=' or '&amp;'). A plain path such as Azurite's /devstoreaccount1 is allowed. The message never
-    /// repeats the URL.
+    /// A URL in the config is printed by `check-config` and in the upload log, so it must carry no key: no user name or
+    /// password, no query string or fragment, and no path holding a query or SAS in disguise (a percent-encoded '?', or a
+    /// segment with '=' or '&amp;'). A plain path such as Azurite's /devstoreaccount1 is allowed. The message never repeats the URL.
     /// </summary>
     private static void RejectSecretInUrl(string text, Uri url, string name, string instead)
     {
@@ -380,8 +379,8 @@ public abstract record UploadSettings
 
     /// <summary>
     /// A prefix is joined onto the destination, so it must stay inside it: no backslash, no '.' or '..' segment (a segment of
-    /// only dots and spaces counts, because Windows ignores the trailing ones), and for a local destination no drive letter
-    /// (which makes Path.Combine drop the destination path). The message never repeats the prefix.
+    /// only dots and spaces counts, because Windows ignores trailing ones), and for a local destination no drive letter
+    /// (Path.Combine would drop the destination path). The message never repeats the prefix.
     /// </summary>
     private static void CheckPrefix(string prefix, string where, bool local)
     {
@@ -415,10 +414,9 @@ public abstract record UploadSettings
     }
 
     /// <summary>
-    /// A field that names an environment variable. The name is printed by `check-config`, so a value that is not a plain name
-    /// (a SAS, a connection string, or a key with '/', '+' or '=' pasted in its place) is refused without repeating it. A key made
-    /// only of letters, digits and underscores looks like a name and is accepted, so no message repeats a variable name: they
-    /// name the config key instead.
+    /// A field that names an environment variable. The name is printed by `check-config`, so a value that is not a plain
+    /// name (a SAS, a connection string, a pasted key) is refused without repeating it. No message repeats a variable name,
+    /// because a key of only letters, digits and underscores looks like one.
     /// </summary>
     private static string RequiredVariableName(JsonElement element, string name, string where)
     {

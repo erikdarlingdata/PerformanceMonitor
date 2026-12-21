@@ -17,9 +17,9 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// #8883: the two reads behind the TEMPDB_FILE_SETUP fact and its drill-down, so both list the same files: tempdb's files from the
-/// newest <c>database_size_stats</c> collection in the lookback, and the newest visible online scheduler count. Darling's twin is
-/// <c>PgTempDbFileSetupReader</c>. The caller holds <see cref="LatestValueBounds"/> (the lookback start is stamped on the context).
+/// #8883: the two reads behind the TEMPDB_FILE_SETUP fact and its drill-down, so both list the same files: tempdb's files from
+/// the newest <c>database_size_stats</c> collection in the lookback, and the newest visible online scheduler count. Darling's
+/// twin is <c>PgTempDbFileSetupReader</c>. The caller holds <see cref="LatestValueBounds"/>.
 /// </summary>
 internal static class TempDbFileSetupReader
 {

@@ -17,14 +17,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// FinOps Utilization sub-tab reads — Lite's <c>LocalDataService.FinOps.Utilization.cs</c> ported to
-/// Postgres. The DuckDB→PG rewrite is near-verbatim (positional <c>$1/$2</c> params, PERCENTILE_CONT,
-/// <c>CAST(... AS DECIMAL(p,s))</c>, and <c>LEFT JOIN ... ON true</c> all run identically on PG); the ONE
-/// substantive change is that Lite's <c>server_info</c> CTE reads <c>v_server_properties</c>, which Darling
-/// has no view for, so it reads the collected <c>server_properties</c> base table directly (bare name
-/// resolves through the connection's Search Path). SQL kept in <c>public const</c> so tests pin it.
-/// The two per-day reads bucket by the selected time display's days (<see cref="DisplayDays"/>), so a row's Day reads in the same
-/// clock as every other time on the page; the reader's own UTC-day reads serve the MCP tools, which have no display.
+/// FinOps Utilization sub-tab reads, ported from Lite's <c>LocalDataService.FinOps.Utilization.cs</c>. The SQL ports near-verbatim except
+/// that Lite's <c>server_info</c> CTE reads the collected <c>server_properties</c> base table, because Darling has no <c>v_server_properties</c> view.
+/// SQL is <c>public const</c> so tests pin it. The two per-day reads bucket by the selected display's days (<see cref="DisplayDays"/>),
+/// while the reader's own UTC-day reads serve the MCP tools, which have no display.
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -45,8 +41,7 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The 7-day provisioning trend, each row one calendar day of <paramref name="dayZone"/>: the selected time display's zone on the
-    /// server's clock (<see cref="DisplayDayZoneAsync"/>), so a row's Day reads in the same clock as every other time on the page.
+    /// The 7-day provisioning trend, one row per calendar day of <paramref name="dayZone"/> (<see cref="DisplayDayZoneAsync"/>).
     /// The days are the seven of <see cref="ProvisioningTrendWindow"/>: the six whole days before today and today so far.
     /// </summary>
     public async Task<List<ProvisioningTrendRow>> GetProvisioningTrendAsync(int serverId, TimeZoneInfo dayZone, CancellationToken cancellationToken = default)
@@ -70,17 +65,15 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The zone the FinOps day tables and the Object Growth heatmap count <paramref name="serverId"/>'s days in: the selected time display
-    /// on that server's clock (its collected clock, else the viewer machine's offset), the rule the Application Connections rows read
-    /// their times by.
+    /// on that server's clock (its collected clock, else the viewer machine's offset).
     /// </summary>
     internal async Task<TimeZoneInfo> DisplayDayZoneAsync(int serverId, CancellationToken cancellationToken = default) =>
         ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, await GetServerClockOrMachineAsync(serverId, cancellationToken));
 
     /// <summary>
-    /// The days of [<paramref name="fromUtc"/>, <paramref name="toUtc"/>] as <paramref name="zone"/> counts them: one bucket per
-    /// wall-clock day of the zone, bounded by the UTC instants its midnights fall on (<see cref="DisplayZone.ToUtcBound"/>). Adjacent
-    /// days share a bound, so every instant lands in exactly one day, on the clock-change days too: the autumn change day runs 25
-    /// hours and the spring one 23. UTC gives UTC days on their midnights, the reader's own.
+    /// The days of [<paramref name="fromUtc"/>, <paramref name="toUtc"/>] as <paramref name="zone"/> counts them, one bucket per
+    /// wall-clock day bounded by the UTC instants of its midnights (<see cref="DisplayZone.ToUtcBound"/>). Adjacent days share a bound,
+    /// so every instant lands in one day, including clock-change days (25 hours in autumn, 23 in spring).
     /// </summary>
     internal static List<DayBucket> DisplayDays(DateTime fromUtc, DateTime toUtc, TimeZoneInfo zone)
     {

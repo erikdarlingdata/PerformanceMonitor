@@ -9,17 +9,13 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The aggregate expressions the Query Store top reads (the Viewer's grid and the MCP <c>get_query_store_top</c>)
-/// use for each averaged column (#7169). Each Query Store row is one interval's average with that interval's
-/// <c>execution_count</c>, so the average over several intervals has to be weighted by it:
-/// <c>SUM(avg * execution_count) / SUM(execution_count)</c>. The old <c>AVG(avg)</c> counted a 1-execution interval
-/// as much as a 10,000-execution one, and the ranking <c>SUM(execution_count) * AVG(avg_duration_us)</c> inherited
-/// the error (one 10 s run plus 10,000 runs of 1 ms ranked as about 50,000 s instead of 20 s). The ranking is now
-/// <see cref="RankByDuration"/>, the plan's total duration. Every expression reads columns named
-/// <c>avg_*</c> and <c>execution_count</c> of the deduplicated rows, which both reads have, and is a double (the
-/// daily summary's <c>*_wsum</c> columns hold the same sum as <c>numeric</c>, so the long-window read agrees with
-/// the table read). One definition so the two readers cannot drift apart. Lite's DuckDB grid has its own copy of
-/// the same shape (a separate product, no shared assembly).
+/// The aggregate expressions the Query Store top reads (the Viewer's grid and the MCP <c>get_query_store_top</c>) use for each
+/// averaged column (#7169). Each row is one interval's average with that interval's <c>execution_count</c>, so the average over
+/// several intervals is weighted: <c>SUM(avg * execution_count) / SUM(execution_count)</c>. An <c>AVG(avg)</c> counts a 1-execution
+/// interval as much as a 10,000-execution one, and the ranking <see cref="RankByDuration"/> is the plan's total duration. Every
+/// expression reads columns named <c>avg_*</c> and <c>execution_count</c> of the deduplicated rows and is a double (the daily
+/// summary's <c>*_wsum</c> columns hold the same sum as <c>numeric</c>, so the long-window read agrees with the table read). Lite's
+/// DuckDB grid has its own copy of the same shape.
 /// </summary>
 public static class QueryStoreWeightedAverage
 {

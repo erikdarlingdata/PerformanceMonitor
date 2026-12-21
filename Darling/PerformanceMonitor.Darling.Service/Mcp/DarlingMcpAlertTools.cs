@@ -418,7 +418,13 @@ public sealed partial class DarlingMcpAlertTools
                     "No notification row is present in the store yet, so the delivery cooldown cannot be reported. The service seeds it alongside the alert-settings row on startup (or the Viewer's Settings window writes it); until then the service runs on its darling.json defaults.");
 
             if (string.IsNullOrWhiteSpace(server_name))
-                return JsonSerializer.Serialize(BuildAlertSettingsPayload(s, deliveryCooldown), McpHelpers.JsonOptions);
+            {
+                var global = JsonSerializer.SerializeToNode(BuildAlertSettingsPayload(s, deliveryCooldown), McpHelpers.JsonOptions)!.AsObject();
+
+                /* #12412: the PostgreSQL families sit beside the payload, not in it: a list of alert families is not a settings group the Settings page edits, and the writer ignores it on a round-trip. */
+                global["postgresql_alerts"] = JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(s), McpHelpers.JsonOptions);
+                return global.ToJsonString(McpHelpers.JsonOptions);
+            }
 
             /* #5916: the one server's effective thresholds. Resolved after the shared snapshot so an unknown server answers
                its own error and the global read above is unchanged. */
@@ -427,9 +433,12 @@ public sealed partial class DarlingMcpAlertTools
                 return resolveError;
 
             var node = JsonSerializer.SerializeToNode(BuildAlertSettingsPayload(s, deliveryCooldown), McpHelpers.JsonOptions)!.AsObject();
-            node["server_view"] = JsonSerializer.SerializeToNode(
-                await DarlingMcpThresholdOverrideTools.BuildServerViewAsync(postgres, s, resolved.ServerId, resolved.DisplayName, cancellationToken),
-                McpHelpers.JsonOptions);
+            var (serverView, effective) = await DarlingMcpThresholdOverrideTools.BuildServerViewAsync(
+                postgres, s, resolved.ServerId, resolved.DisplayName, cancellationToken);
+
+            /* #12412: the families' bars for this server are the values the service resolves for it (override, then tag, then global), the bar each pass judges on. */
+            node["postgresql_alerts"] = JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(s, effective), McpHelpers.JsonOptions);
+            node["server_view"] = JsonSerializer.SerializeToNode(serverView, McpHelpers.JsonOptions);
             return node.ToJsonString(McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -791,7 +800,10 @@ public sealed partial class DarlingMcpAlertTools
         "follows each channel's setting (get_alert_settings delivery.send_resolutions), true always sends it, false never does. " +
         "severities (critical, warning or both) says which alerts the route takes by severity: both is the default and takes every alert, and a route whose filter excludes an alert does not match it, so matching goes on to the next route. " +
         "Routes are authored in the Viewer's Settings window or here (create_notification_route / update_notification_route); " +
-        "they can also be disabled or deleted (set_notification_route_enabled / delete_notification_route).")]
+        "they can also be disabled or deleted (set_notification_route_enabled / delete_notification_route). " +
+        "match_status on an exact-metric route says whether its metric can ever match: in_taxonomy (a family, a dynamic prefix, a stored custom rule or the change-watch name carries it), " +
+        "seen_in_history (no family names it, but a retained alert carried it, and last_seen_utc is the newest such alert) or no_alert_carries (neither: the route matches nothing today). " +
+        "A family, prefix, wildcard or analysis route has a null match_status. match_status_read false means the custom alert rule read or the one alert history read failed, so the routes that read decides have no status.")]
     public static async Task<string> GetNotificationRoutes(
         NpgsqlDataSource postgres,
         CancellationToken cancellationToken = default)
@@ -800,6 +812,7 @@ public sealed partial class DarlingMcpAlertTools
         {
             var routes = await new PgNotificationRouteStore(postgres).LoadSummariesAsync(cancellationToken);
             var agentUse = await ReadAgentUseAsync(postgres, cancellationToken);
+            var (matchStatus, historyRead) = await ReadMatchStatusAsync(postgres, routes, cancellationToken);
 
             return JsonSerializer.Serialize(new
             {
@@ -826,7 +839,10 @@ public sealed partial class DarlingMcpAlertTools
                 enabled_route_count = routes.Count(r => r.Enabled),
                 /* Zero routes is the ordinary state and the caller must be able to tell it from a failed read: an
                    empty array here with route_count 0 IS the answer "every alert goes to every parent channel". */
-                routes = routes.Select(r => RoutePayload(r, agentUse)),
+                routes = routes.Select(r => RoutePayload(r, agentUse, matchStatus(r.MetricMatch))),
+                /* #12401: false when the one alert history read behind match_status could not be read; a route whose metric no family names
+                   then has a null match_status rather than a guess. */
+                match_status_read = historyRead,
                 /* #5632: false when the investigation request counts could not be read; agent_requests_* are then null. */
                 agent_use_read = agentUse is not null,
             }, McpHelpers.JsonOptions);
@@ -1124,12 +1140,17 @@ public sealed partial class DarlingMcpAlertTools
 
     /// <summary>The route projection with its agent use (#5632): the requests the route opened in the last hour and the last
     /// day, beside the limits they count against. Null when <paramref name="agentUse"/> was not read.</summary>
-    internal static object RoutePayload(PgNotificationRouteStore.RouteSummary r, IReadOnlyDictionary<int, (int LastHour, int LastDay)>? agentUse) => new
+    internal static object RoutePayload(PgNotificationRouteStore.RouteSummary r, IReadOnlyDictionary<int, (int LastHour, int LastDay)>? agentUse,
+        (string? Status, DateTime? LastSeenUtc) matchStatus = default) => new
     {
         route_id = r.RouteId,
         metric_match = r.MetricMatch,
         match_kind = NotificationRouteKinds.MatchKind(r.MetricMatch),
         family = NotificationRouteKinds.FamilyOf(r.MetricMatch),
+        /* #12401: for an exact-metric route only (null for a family, prefix, wildcard or analysis route and on a write's echo): in_taxonomy,
+           seen_in_history (last_seen_utc is the newest alert that carried the metric) or no_alert_carries (it matches nothing today). */
+        match_status = matchStatus.Status,
+        last_seen_utc = McpHelpers.FormatUtcInstant(matchStatus.LastSeenUtc),
         configured_channels = r.ConfiguredChannels,
         smtp_recipients = r.EmailRecipients,
         enabled = r.Enabled,
@@ -1168,6 +1189,54 @@ public sealed partial class DarlingMcpAlertTools
         agent_requests_last_hour = agentUse is null ? (int?)null : agentUse.TryGetValue(r.RouteId, out var hourUse) ? hourUse.LastHour : 0,
         agent_requests_last_day = agentUse is null ? (int?)null : agentUse.TryGetValue(r.RouteId, out var dayUse) ? dayUse.LastDay : 0,
     };
+
+    /// <summary>#12401: each exact-metric route's <c>match_status</c>. The stored custom rules are read only when a route names a
+    /// <c>Custom:</c> metric, and the alert history is read ONCE for every metric no family names (never per route), and only when
+    /// there is one. A custom rule read or a history read that fails (a store or timeout error, not a cancellation) leaves the routes it
+    /// decides without a status and <c>historyRead</c> false: the route list is still answered. A <c>Custom:</c> route whose rules could
+    /// not be read is never looked up in the history as an unknown name, so it never reads <c>no_alert_carries</c> by mistake.</summary>
+    private static async Task<(Func<string, (string? Status, DateTime? LastSeenUtc)> Status, bool HistoryRead)> ReadMatchStatusAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<PgNotificationRouteStore.RouteSummary> routes, CancellationToken cancellationToken)
+    {
+        var matches = routes.Select(r => r.MetricMatch).ToList();
+        IReadOnlyList<string> customNames = Array.Empty<string>();
+        var customRead = true;
+        if (matches.Any(IsCustomMatch))
+        {
+            try
+            {
+                var rules = await new CustomAlertRuleStore(postgres, McpCommandDeadlines.ReadSeconds).ListAsync(cancellationToken);
+                customNames = rules.Select(r => CustomAlertEvaluator.MetricNameFor(r.Id)).ToList();
+            }
+            catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+            {
+                customRead = false;
+            }
+        }
+
+        /* #12401: without the rules a Custom: name cannot be told from an unknown one, so it is neither looked up in the history nor
+           given a status. */
+        var unknown = NotificationRouteKinds.UnknownExactMetrics(matches.Where(m => customRead || !IsCustomMatch(m)), customNames);
+        IReadOnlyDictionary<string, DateTime>? lastSeen = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        if (unknown.Count > 0)
+        {
+            try
+            {
+                lastSeen = await new PgNotificationRouteStore(postgres).LoadLastSeenByMetricAsync(unknown, cancellationToken);
+            }
+            catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+            {
+                lastSeen = null;
+            }
+        }
+
+        return (match => !customRead && IsCustomMatch(match)
+            ? (null, null)
+            : NotificationRouteKinds.MatchStatus(match, customNames, lite: false, lastSeen), customRead && lastSeen is not null);
+    }
+
+    private static bool IsCustomMatch(string? match) =>
+        (match ?? string.Empty).TrimStart().StartsWith("Custom:", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Each route's investigation requests in the last hour and day (#5632), or null when the read fails: the
     /// route list is still answered, with the use unknown.</summary>
@@ -3499,6 +3568,8 @@ public sealed partial class DarlingMcpAlertTools
                     });
                     break;
 
+                /* #12412: the read-only PostgreSQL family list coming home from a get_alert_settings round-trip. Our own text, claims no column, not validated. */
+                case "postgresql_alerts": break;
                 /* #2417: bounds mirror DarlingAlertSettings' clamps EXACTLY -- Clamp(0, 1440) on the
                    refire, nothing to clamp on the at-startup opt-in. Zero is IN range because 0 is the
                    shipped configuration (one alert per outage, no re-fire), not an invalid one. */

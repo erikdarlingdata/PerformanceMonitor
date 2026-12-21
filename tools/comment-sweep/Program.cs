@@ -51,7 +51,7 @@ static int Run(string[] args)
         }
 
         // The guard's own source is reviewed in the PR that changes it, and would otherwise flag itself as added.
-        if (newPath.StartsWith("tools/comment-sweep/", StringComparison.Ordinal))
+        if (IsGuardSource(oldPath, newPath))
         {
             continue;
         }
@@ -86,9 +86,27 @@ static int Run(string[] args)
     return failures.Count == 0 ? 0 : 1;
 }
 
+// Both paths must be under the guard folder: a product file renamed into it was never part of the guard, so it is compared (#12373).
+// A new file there has the same old and new path, so it still counts as the guard's own.
+static bool IsGuardSource(string oldPath, string newPath) =>
+    oldPath.StartsWith("tools/comment-sweep/", StringComparison.Ordinal) && newPath.StartsWith("tools/comment-sweep/", StringComparison.Ordinal);
+
 // Null when the two texts differ only in comments and whitespace. Otherwise a short description of the first difference.
+// A text that does not parse fails on either side, even with the same error at both: its token stream proves nothing (#12373).
 static string? FirstCodeDifference(string before, string after)
 {
+    string? beforeError = FirstParseError(before);
+    if (beforeError != null)
+    {
+        return "base does not parse (" + beforeError + ")";
+    }
+
+    string? afterError = FirstParseError(after);
+    if (afterError != null)
+    {
+        return "HEAD does not parse (" + afterError + ")";
+    }
+
     List<string> a = CodeStream(before);
     List<string> b = CodeStream(after);
     int n = Math.Min(a.Count, b.Count);
@@ -126,16 +144,20 @@ static List<string> CodeStream(string text)
         }
     }
 
-    foreach (Diagnostic d in tree.GetDiagnostics())
+    return list;
+}
+
+static string? FirstParseError(string text)
+{
+    foreach (Diagnostic d in CSharpSyntaxTree.ParseText(text.TrimStart('\uFEFF')).GetDiagnostics())
     {
         if (d.Severity == DiagnosticSeverity.Error)
         {
-            list.Add("PARSE-ERROR:" + d.Id);
-            break;
+            return d.Id;
         }
     }
 
-    return list;
+    return null;
 }
 
 static void AddTrivia(List<string> list, SyntaxTrivia t)
@@ -192,12 +214,39 @@ static int SelfTest()
         ("string content cut at //", "class C { string S = \"a \"; int M() { return 1; } }\n", false),
         ("code changed", "class C { string S = \"a // b\"; int M() { return 2; } }\n", false),
         ("statement added", "class C { string S = \"a // b\"; int M() { Foo(); return 1; } }\n", false),
+        ("parse error at head only", "class C { string S = \"a // b\"; int M() { return 1; } \n", false),
     };
     int bad = 0;
     foreach (var c in cases)
     {
         bool match = FirstCodeDifference(baseText, c.Text) == null;
         bool ok = match == c.ShouldMatch;
+        Console.WriteLine((ok ? "ok   " : "FAIL ") + c.Name);
+        if (!ok)
+        {
+            bad++;
+        }
+    }
+
+    // The same syntax error at both sides still fails (#12373).
+    string broken = "class C { int M() { return 1; } \n";
+    bool brokenFails = FirstCodeDifference(broken, broken + "// c\n") != null;
+    Console.WriteLine((brokenFails ? "ok   " : "FAIL ") + "same parse error at base and head");
+    if (!brokenFails)
+    {
+        bad++;
+    }
+
+    var paths = new (string Name, string OldPath, string NewPath, bool Skipped)[]
+    {
+        ("guard file edited", "tools/comment-sweep/Program.cs", "tools/comment-sweep/Program.cs", true),
+        ("product file renamed into the guard folder", "Lite/Foo.cs", "tools/comment-sweep/Foo.cs", false),
+        ("guard file renamed out of the guard folder", "tools/comment-sweep/Foo.cs", "Lite/Foo.cs", false),
+        ("product file edited", "Lite/Foo.cs", "Lite/Foo.cs", false),
+    };
+    foreach (var c in paths)
+    {
+        bool ok = IsGuardSource(c.OldPath, c.NewPath) == c.Skipped;
         Console.WriteLine((ok ? "ok   " : "FAIL ") + c.Name);
         if (!ok)
         {

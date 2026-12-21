@@ -21,19 +21,14 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The per-chart right-click Copy / Save / Export menu — a faithful <b>Darling-local</b> port of Lite's
-/// <c>ContextMenuHelper.SetupChartContextMenu</c> (Lite/Helpers/ContextMenuHelper.cs:185). Lite's helper is a
-/// Lite-only static class that reads Lite's <c>App.CsvSeparator</c>, so it is ported here rather than shared —
-/// the same choice #1409 made for the drill-down menus, and consistent with the viewer being a Lite front-end
-/// copy. The single behavioral difference from Lite is inherent to the viewer: it never re-executes a query,
-/// so there is no live-plan surface here (the menu is pure chart chrome).
+/// The per-chart right-click Copy, Save and Export menu, a Darling-local port of Lite's <c>ContextMenuHelper.SetupChartContextMenu</c>.
+/// Lite's helper is Lite-only and reads Lite's <c>App.CsvSeparator</c>, so it is ported rather than shared (as #1409 did for
+/// the drill-down menus). The viewer never re-executes a query, so there is no live-plan item.
 ///
-/// <para><b>Coexistence with the B1 drill-downs (#1409).</b> Each drill-down chart's menu is ONE
-/// <see cref="ContextMenu"/> = [drill-down item] + [separator] + [these copy/save/export items], exactly like
-/// Lite: <see cref="BuildChartContextMenu"/> builds the copy/export items and takes over right-click (via the
-/// shared <c>AttachChartContextMenu</c> in ViewerServerTab.DrillDown.cs), then the drill-down wiring
-/// <c>Insert</c>s its item at the top of the SAME menu. The only chart with no drill-down (collector duration,
-/// which Lite also leaves drill-less) gets this menu on its own via <see cref="WireChartContextMenus"/>.</para>
+/// <para>A drill-down chart's menu is one <see cref="ContextMenu"/>: drill-down item, separator, then these items.
+/// <see cref="BuildChartContextMenu"/> builds the copy and export items and takes over right-click (through
+/// <c>AttachChartContextMenu</c> in ViewerServerTab.DrillDown.cs), then the drill-down wiring <c>Insert</c>s its item at the
+/// top (#1409). The one chart with no drill-down (collector duration) gets the menu through <see cref="WireChartContextMenus"/>.</para>
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -50,11 +45,9 @@ public partial class ViewerServerTab
     internal const string MenuSeparatorMarker = "---";
 
     /// <summary>
-    /// The canonical ordered header list of a per-chart menu (pure, unit-tested): the drill-down item first
-    /// (when the chart has one) followed by a separator, then the copy/save/export block, and the optional
-    /// Show Data Source tail. This is the contract <see cref="BuildChartContextMenu"/> +
-    /// <c>AddChartDrillDownMenuItem</c> compose — the test pins that a drill-down chart's menu carries BOTH the
-    /// drill-down item AND the copy/export items, drill-down first (so #1409's drill-downs still resolve).
+    /// The ordered header list of a per-chart menu (pure, unit-tested): the drill-down item and a separator when the chart has
+    /// one, then the copy, save and export block, then the optional Show Data Source tail. A test pins that a drill-down
+    /// chart's menu carries both the drill-down and the copy items, drill-down first (#1409).
     /// </summary>
     internal static IReadOnlyList<string> ChartMenuHeaderOrder(string? drillDownLabel, bool includeDataSource)
     {
@@ -86,11 +79,9 @@ public partial class ViewerServerTab
        Pure so the tests pin the header + row format without a WpfPlot. */
 
     /// <summary>
-    /// The chart-data CSV header line ("DateTime (&lt;zone Id&gt;){sep}Series{sep}Value{sep}UTC offset", #4766). The
-    /// time column names <paramref name="zone"/>, the zone <see cref="ChartCsvDataLine"/> writes each time in
-    /// ("DateTime (UTC)", "DateTime (Eastern Standard Time)"), so a file opened later still says which clock its times
-    /// are on. The name is quoted when it holds the separator, as any other cell would be. The last column holds the
-    /// UTC offset each row's time was written at.
+    /// The chart-data CSV header line ("DateTime (&lt;zone Id&gt;){sep}Series{sep}Value{sep}UTC offset", #4766). The time column
+    /// names <paramref name="zone"/>, the zone <see cref="ChartCsvDataLine"/> writes times in, so a file opened later says which
+    /// clock it is on. The name is quoted when it holds the separator. The last column is the UTC offset of each row's time.
     /// </summary>
     internal static string ChartCsvHeaderLine(string separator, TimeZoneInfo zone) =>
         string.Join(separator, new[] { CsvEscape($"DateTime ({zone.Id})", separator), "Series", "Value", "UTC offset" });
@@ -107,13 +98,11 @@ public partial class ViewerServerTab
         });
 
     /// <summary>
-    /// One exported chart point (#4766): <paramref name="plottedX"/> is the chart's X, the naive-UTC instant as an OA
-    /// date, and the file shows it in <paramref name="zone"/>, the zone the chart's own tick, hover and crosshair
-    /// labels use, so the CSV reads as the chart does. An instant in a repeated hour reads as the same wall time
-    /// each time it comes round (06:30Z on a US Eastern autumn change day is the second 01:30), as the chart's tick
-    /// labels do; the fourth cell, <see cref="DisplayZone.UtcOffsetText"/>, tells the two apart (-04:00 for the first
-    /// 01:30, -05:00 for the second). It is written on every row, so the time column keeps one plain date-and-time
-    /// format from the first row to the last. Pure, so a test names the zone instead of reading the display mode.
+    /// One exported chart point (#4766): <paramref name="plottedX"/> is the chart's X (the naive-UTC instant as an OA date),
+    /// shown in <paramref name="zone"/>, the zone the chart's tick, hover and crosshair labels use. A repeated hour reads as
+    /// the same wall time twice (06:30Z on a US Eastern autumn change day is the second 01:30), so the fourth cell,
+    /// <see cref="DisplayZone.UtcOffsetText"/>, tells them apart (-04:00 or -05:00). It is on every row so the time column
+    /// keeps one format. Pure, so a test names the zone instead of reading the display mode.
     /// </summary>
     internal static string ChartCsvDataLine(double plottedX, string series, double value, string separator, TimeZoneInfo zone)
     {
@@ -126,10 +115,9 @@ public partial class ViewerServerTab
     internal static string CsvEscape(string value, string separator) => DataGridExport.CsvEscape(value, separator);
 
     /// <summary>
-    /// Builds the copy/save/export <see cref="ContextMenu"/> for a chart and takes right-click over from
-    /// ScottPlot (Lite's <c>SetupChartContextMenu</c>). Returns the menu so a drill-down caller can
-    /// <c>Insert</c> its item at the top of the SAME instance; charts without a drill-down get the returned
-    /// menu as-is. Also wires double-click → revert/autoscale (Lite parity).
+    /// Builds the copy, save and export <see cref="ContextMenu"/> for a chart and takes right-click over from ScottPlot. Returns
+    /// the menu so a drill-down caller can <c>Insert</c> its item at the top of the same instance. Also wires double-click to
+    /// revert and autoscale.
     /// </summary>
     private ContextMenu BuildChartContextMenu(WpfPlot chart, string chartName, string? dataSource = null)
     {
@@ -188,9 +176,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Wires the copy/save/export menu onto every chart that has NO drill-down (Lite gives every chart the
-    /// menu; the drill-down charts get theirs in <c>WireChartDrillDowns</c>, the heatmap in
-    /// <c>WireHeatmapDrillDownMenu</c>). Called from the constructor after the drill-downs.
+    /// Wires the copy, save and export menu onto every chart with no drill-down. Drill-down charts get theirs in
+    /// <c>WireChartDrillDowns</c>, the heatmap in <c>WireHeatmapDrillDownMenu</c>. Called from the constructor after the drill-downs.
     /// </summary>
     private void WireChartContextMenus()
     {

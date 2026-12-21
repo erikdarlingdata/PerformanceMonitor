@@ -18,20 +18,10 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// The relation one per-day Query Store text statement reads (#11245). <c>v_query_store_stats</c> is the hot table unioned with a
-/// glob over every archive file, so each statement binds every archive file, ~0.2 s a statement on a store with a few weeks of
-/// files, to return a few rows. The by-key text reads run one statement per UTC day, so a call paid that fixed cost four times
-/// or more, on every call. This finds which archive files hold the rows asked for with ONE statement over narrow columns
-/// (<c>collection_id</c>, <c>collection_time</c> and the file name: the row groups the keys cannot be in are skipped by their
-/// statistics, and no text is decoded), then each day's statement reads the hot table unioned with only the files that hold its
-/// rows, the view's own shape (<c>SELECT * FROM hot UNION ALL BY NAME SELECT * FROM read_parquet(files, union_by_name=true)</c>,
-/// no dedupe and no filter for this table). The per-day split stays, because it is what bounds the memory of the wide text column (#5396).
-///
-/// <para>A file's name is no bound (a file can hold rows from a day before the one its name carries), and a file's time range
-/// is not cheap to read (DuckDB scans the column for a MIN and MAX, which costs more than the statements it would save on a store
-/// with large files), so the files are located by the keys themselves, with the text statement's own filters. A file the keys are
-/// not in could not have added a row to the day's statement, so the rows are the view's rows. Nothing is kept between calls, so a
-/// rewritten or deleted file is seen by the next call.</para>
+/// The relation one per-day Query Store text statement reads (#11245). <c>v_query_store_stats</c> binds every archive file per statement, so the by-key
+/// text reads first locate the files that hold the keys with ONE statement over narrow columns, then each day's statement unions the hot table
+/// with only those files. The per-day split bounds the memory of the wide text column (#5396).
+/// A file's name is no bound on its rows' days and its time range is costly to read, so files are located by the keys. Nothing is cached between calls.
 /// </summary>
 internal static class QueryStoreTextFiles
 {
@@ -44,9 +34,7 @@ internal static class QueryStoreTextFiles
     internal static readonly AsyncLocal<List<string>?> Recorder = new();
 
     /// <summary>
-    /// Fewest slices (one per UTC day and key chunk) that take the located-files path. The locate is one pass over every archive file
-    /// whatever the slice count, and costs about as much as two per-day view statements, so it pays only from 3 slices. Below that the
-    /// per-day statements read the view as they did before the locate (#11245).
+    /// Fewest slices (one per UTC day and key chunk) that take the located-files path: the locate costs about two per-day view statements (#11245).
     /// </summary>
     internal const int MinSlicesForLocate = 3;
 
@@ -54,9 +42,8 @@ internal static class QueryStoreTextFiles
     private const int LocateKeys = 2000;
 
     /// <summary>
-    /// For each slice of keys (a time range and the collection ids asked for in it), the archive files that hold at least one of its
-    /// rows, by the statement the text read itself runs: <c>server_id</c>, the ids and the time range. Files are returned as the
-    /// directory listing names them. A slice no file holds is an empty list.
+    /// For each slice of keys (a time range and collection ids), the archive files that hold at least one of its rows, found with the text read's own filters.
+    /// A slice no file holds is an empty list.
     /// </summary>
     internal static async Task<List<List<string>>> LocateAsync(
         LockedConnection connection, DuckDbInitializer store, int serverId, IReadOnlyList<(DateTime Min, DateTime Max, IReadOnlyList<long> Ids)> slices)
