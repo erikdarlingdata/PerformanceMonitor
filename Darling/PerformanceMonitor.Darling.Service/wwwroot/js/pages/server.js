@@ -49,12 +49,11 @@ import { keepScroll, refreshGridInPlace, replaceNodes } from "../refresh-in-plac
 import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
 import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, clampTileDetails } from "../util.js";
-import { getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, isRememberedReason, rememberEngine, rememberExtraChips, rememberReason, rememberedExtraChips, rememberedServerId, rememberServerId } from "../viewer-local.js";
+import { forgetHeaderHeight, getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, isRememberedReason, rememberEngine, rememberHeaderHeight, rememberReason, rememberedHeaderHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
 import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
 import { metricBands, metricBandsPending } from "./fleet.js";
-import { extraChipCount, heldExtraChips } from "./fleet.js";
 import { timeRangePicker, DEFAULT_REACH_HOURS } from "../time-range-picker.js";
 import { serverCatalog, collectorIntervalFromCatalog, readsReachHours, offerReach } from "../page-range.js";
 import { browserZone, resolveSpec, relativeSpec, fixedSpec, specName, wholeHours, readWindow, reachText, ROLLING_PRESETS, MINIMUM_SPAN_MS } from "../time-range.js";
@@ -360,9 +359,10 @@ export function renderServer(main, server, tabId, opts) {
   /* #12394: the place held is the height of the band the card will draw, so it takes the engine this browser last saw for the server: a card seen before
      named it PostgreSQL, or left an id for a server that is not (SQL Server). A server it has never seen holds the tallest standard band.
      The reason line is held only for a server whose last card drew one: only a server that needs attention has a reason, so a Healthy server's band has none.
-     #12486: the chips the last card drew beyond the standard tiles are held too, and a SQL Server never seen holds one. */
+     #12486: a tile detail that wraps makes a band taller than its tile count, so the height the last band drew is held as the slot's minimum until the band draws. */
   const knownEngine = isRememberedPostgres(server) ? "postgres" : rememberedServerId(server) !== null ? "sqlserver" : null;
-  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending(knownEngine, isRememberedReason(server), heldExtraChips(knownEngine, rememberedExtraChips(server)))]);
+  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending(knownEngine, isRememberedReason(server))]);
+  if (!lastCard.has(server)) holdHeaderHeight(whySlot, rememberedHeaderHeight(server));
   /* The database filter's button (#5245): placed once the card is known, because the card says which engine this is and which
      id the choice is stored under. */
   const dbSlot = el("span", { class: "db-filter-slot" });
@@ -432,7 +432,10 @@ export function renderServer(main, server, tabId, opts) {
       /* #12019: a fleet read that gave no card, or none for this route, ends the wait for the header tiles, so the place held for them goes. Tiles already drawn stay. */
       if (!card) {
         const held = whySlot.firstChild;
-        if (held && held.classList && held.classList.contains("pending")) mount(whySlot, []);
+        if (held && held.classList && held.classList.contains("pending")) {
+          mount(whySlot, []);
+          dropHeaderHeight(whySlot, server);
+        }
       }
 
       /* #8741: the fleet answered, and no one server answers to the route's name. The read API refuses or guesses on such a name,
@@ -453,7 +456,6 @@ export function renderServer(main, server, tabId, opts) {
           lastCard.set(exactName, { card, reason, at: Date.now() });
           rememberEngine(exactName, isPostgresTarget(card));
           rememberReason(exactName, !!reason);
-          rememberExtraChips(exactName, extraChipCount(card));
           rememberServerId(exactName, card.server_id);
           const next = storeHash("#/server/" + encodeURIComponent(exactName)) + (tabId ? "/" + encodeURIComponent(tabId) : "");
           if (typeof history !== "undefined" && history.replaceState) history.replaceState(null, "", next);
@@ -489,10 +491,10 @@ export function renderServer(main, server, tabId, opts) {
         lastCard.set(server, { card, reason, at: Date.now() });
         rememberEngine(server, isPostgresTarget(card));
         rememberReason(server, !!reason);
-        rememberExtraChips(server, extraChipCount(card));
         rememberServerId(server, card.server_id);
       }
       fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason);
+      if (card) rememberHeaderHeight(server, whySlot.offsetHeight);
       fillDatabaseFilter(dbSlot, server, card);
 
       /* Repaint only when there is nothing painted yet, when the fresh card chooses a DIFFERENT registry —
@@ -913,4 +915,16 @@ export function fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card,
     /* current.server is the server this render drew (set at the top of renderServer), so a redraw of the same server keeps its open tiles. */
     clampTileDetails(metricBands(card), undefined, openTilesFor(current.server)),
   ]);
+  holdHeaderHeight(whySlot, null);
+}
+
+/** #12486: holds `px` (null for none) as the header slot's minimum height while the band's card loads; fillServerHead releases it when the band draws. */
+export function holdHeaderHeight(slot, px) {
+  slot.style.minHeight = px ? px + "px" : "";
+}
+
+/** #12486: ends the hold for a card that did not come and forgets the height, so a failing read does not replay it on the next visit. */
+export function dropHeaderHeight(slot, server) {
+  holdHeaderHeight(slot, null);
+  forgetHeaderHeight(server);
 }

@@ -7,6 +7,7 @@
 //   2. Each lower panel of the tab (Query Store Clutter, Long Query Completions, Plan Corrections, Top Procedures, Query Store and Query Store
 //      Regressions) is as tall while its read is out as it is after the read answered with enough rows to fill its grid.
 //   3. A panel far above the view that never read (the lazy loader skips it) reads once the reader scrolls back up to it.
+//   4. On a revisit the header holds the height its band last drew, so the grid moves 2 px or less when a card with extra chips arrives (#12486).
 //
 // UI_SMOKE_CHANNEL picks the browser (default chrome). UI_LAYOUT_ROOT overrides the wwwroot folder (to compare against another checkout).
 import http from "node:http";
@@ -39,7 +40,7 @@ const bodies = {
 };
 
 /* A stub service: `held` reads wait on the gate, the fleet card waits `cardDelayMs`. `seen` lists the tools read, in order. */
-async function startStub({ cardDelayMs = 0, holdReads = false }) {
+async function startStub({ cardDelayMs = 0, holdReads = false, cardExtra = {} }) {
   let release;
   const gate = new Promise((r) => (release = r));
   const seen = [];
@@ -47,7 +48,7 @@ async function startStub({ cardDelayMs = 0, holdReads = false }) {
     const u = new URL(req.url, "http://x");
     if (u.pathname.startsWith("/api/")) {
       const send = (b) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(b)); };
-      if (u.pathname === "/api/fleet") { await new Promise((r) => setTimeout(r, cardDelayMs)); return send({ cards: [card], worst_servers: [] }); }
+      if (u.pathname === "/api/fleet") { await new Promise((r) => setTimeout(r, cardDelayMs)); return send({ cards: [{ ...card, ...cardExtra }], worst_servers: [] }); }
       if (u.pathname === "/api/session") return send({ can_edit: false });
       const m = u.pathname.match(/^\/api\/read\/(\w+)/);
       if (m) {
@@ -134,6 +135,31 @@ const browser = await chromium.launch({ channel, headless: true });
   });
   await page.waitForTimeout(1500);
   check(stub.seen.includes("get_top_procedures_by_cpu"), "after scrolling back up to it, Top Procedures reads");
+  await page.close();
+  stub.close();
+}
+
+/* 4. A revisit holds the header band's last height (#12486). The first visit draws a card with chips past the standard six, which keeps the band's height
+   in the page's storage. The second visit's card arrives late and the grid below the header must not move by more than 2 px when it does. */
+{
+  const extraChips = {
+    database_protection_overdue: [{ kind: "checkdb", database: "Sales", state: "overdue", age_seconds: 1, text: "Sales checkdb" }],
+    identity_capacity: { worst_band: "critical", columns_at_bar: 1, worst_database: "Sales", worst_table: "dbo.Orders", worst_column: "OrderId", worst_percent_used: 100, worst_values_remaining: "0" },
+  };
+  const stub = await startStub({ cardDelayMs: 1500, cardExtra: extraChips });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const cardIn = () => page.waitForFunction(() => document.querySelector(".server-why > .pending") === null && document.querySelector(".server-why .metric-chip") !== null, null, { timeout: 10000 });
+  const gridTop = () => page.evaluate(() => document.querySelector(".panel-grid").getBoundingClientRect().top);
+  await page.goto(stub.url);
+  await cardIn();
+  await page.waitForTimeout(300);
+  await page.reload();
+  await page.waitForSelector(".server-why > .pending", { timeout: 10000 });
+  const before = await gridTop();
+  await cardIn();
+  await page.waitForTimeout(300);
+  const after = await gridTop();
+  check(Math.abs(before - after) <= 2, `revisit: grid offset before ${before} and after ${after} a card with extra chips`);
   await page.close();
   stub.close();
 }

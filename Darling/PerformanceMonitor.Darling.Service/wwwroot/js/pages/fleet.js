@@ -18,7 +18,7 @@ import { holdsPage, keepScroll, noteRefreshError, replaceNodes, showPage, showRe
 import { el, mount, readTool, apiGetFleet, loadingStrip, errorStrip, emptyStrip, localTime, localClock, relTime, fmtInt, fmtNum, fmtPerHour, fmtPct, fmtMb, fmtMs, windowPhrase, bandClass, rollupTextId, tagPill, frontDoor, currentStore } from "../util.js";
 import { frontDoorStores, healthBandClass, healthLabel, currentFirst, currentMark } from "../store-picker.js";
 import { VIZ, navigateServer, navigateServerPanel } from "../panels.js";
-import { favoritesFirst, isExtraChipCount, onChange as onLocalChange } from "../viewer-local.js";
+import { favoritesFirst, onChange as onLocalChange } from "../viewer-local.js";
 import { buildTagGroups, cardMatches, tagAncestorNames } from "../fleet-groups.js";
 import { favoriteStar, alertBadge } from "../viewer-local-ui.js";
 import * as api from "../alerts-api.js";
@@ -883,10 +883,10 @@ export const DARK_PAST_WINDOW = "last collected more than 2 days ago";
  *  so each line takes its real height) in the same grid, so the column and row count follow the page's width exactly as the real tiles do. `engine` is
  *  "sqlserver" (six standard tiles), "postgres" (those six with Uptime after them), or anything else for a server whose engine the page does not know
  *  yet, which holds the tallest standard band (the PostgreSQL one). `holdReason` adds the reason sentence's line above the tiles: only a server that
- *  needs attention has one, so it is true only when this browser remembers the server's last card drawing one. `extraChips` adds that many tiles after
- *  the standard ones: the chips a card draws only when its server needs them (a capacity, backup, Agent alert, database state or restart pending chip,
- *  #12486). A Collectors detail that wraps is the one thing the card can still add, and a band that turns out shorter shrinks. */
-export function metricBandsPending(engine, holdReason, extraChips) {
+ *  needs attention has one, so it is true only when this browser remembers the server's last card drawing one. A tile a card adds only when its server
+ *  needs it (a capacity, backup, Agent alert, database state or restart pending chip) and a Collectors detail that wraps are the things the card can
+ *  still add, and a band that turns out shorter shrinks. */
+export function metricBandsPending(engine, holdReason) {
   const line = () => el("span", { text: "\u00a0" });
   const tile = () =>
     el("div", { class: "metric-chip sev-Unknown" }, [
@@ -897,22 +897,10 @@ export function metricBandsPending(engine, holdReason, extraChips) {
   /* metricBands' standard tiles: CPU, Threads or Connections, Memory, Blocking, Deadlocks, Collectors, and a PostgreSQL target's Uptime. */
   const tiles = [tile(), tile(), tile(), tile(), tile(), tile()];
   if (engine !== "sqlserver") tiles.push(tile());
-  for (let i = 0; isExtraChipCount(extraChips) && i < extraChips; i++) tiles.push(tile());
   return el("div", { class: "pending", "aria-hidden": "true" }, [
     holdReason === true ? el("div", { class: "server-reason" }, [line()]) : null,
     el("div", { class: "metric-bands" }, tiles),
   ]);
-}
-
-/** #12486: the extra chips the placeholder holds. A count this browser remembers for the server wins. A SQL Server never seen holds one, a standard
- *  band plus one tile, since the Protection chip is common. Any other server holds none. */
-export function heldExtraChips(engine, remembered) {
-  return isExtraChipCount(remembered) ? remembered : engine === "sqlserver" ? 1 : 0;
-}
-
-/** #12486: how many chips the card's band draws beyond its engine's standard tiles (six, and seven on PostgreSQL): the count the placeholder holds next time. */
-export function extraChipCount(card) {
-  return Math.max(0, metricBands(card).children.length - (card.is_postgres === true ? 7 : 6));
 }
 
 export function metricBands(c, store) {

@@ -84,65 +84,54 @@ public sealed class WebTileTruthsTests
         Assert.NotEqual(p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("tiles").GetInt32(), p.GetProperty("postgresHealthy").GetProperty("held").GetProperty("tiles").GetInt32());
     }
 
-    private static JsonElement ExtraChips()
+    private static JsonElement HeaderHeight()
     {
-        var x = Run().GetProperty("extraChips");
-        Assert.False(x.TryGetProperty("error", out var error), "the extra-chip cases of the tile-truths harness failed: " + error);
+        var x = Run().GetProperty("headerHeight");
+        Assert.False(x.TryGetProperty("error", out var error), "the header-height cases of the tile-truths harness failed: " + error);
         return x;
     }
 
     [Fact]
-    public void TheServerPageHeaderPlaceholder_HoldsTheExtraChipsTheServersLastCardDrew()
+    public void TheServerPageHeader_HoldsTheBandsLastHeightUntilTheCardDrawsTheBand()
     {
-        // #12486: the placeholder held the standard tiles only, so a card that added a chip (Protection, Identity capacity, Restart pending) still moved the panels below it.
-        // Each case draws the real head of a card, takes the extra-chip count the page stores for it, and draws the held head for that count: the tile counts agree.
-        var r = ExtraChips().GetProperty("remembered");
-        foreach (var name in new[] { "sqlserverNone", "sqlserverOne", "sqlserverTwo", "postgresNone", "postgresOne" })
-        {
-            var c = r.GetProperty(name);
-            Assert.Equal(c.GetProperty("real").GetInt32(), c.GetProperty("held").GetInt32());
-        }
-
-        int Held(string name) => r.GetProperty(name).GetProperty("held").GetInt32();
-        Assert.Equal(Held("sqlserverNone") + 1, Held("sqlserverOne"));
-        Assert.Equal(Held("sqlserverNone") + 2, Held("sqlserverTwo"));
-        Assert.Equal(Held("postgresNone") + 1, Held("postgresOne"));
-        Assert.Equal(1, r.GetProperty("sqlserverOne").GetProperty("count").GetInt32());
-        Assert.Equal(0, r.GetProperty("sqlserverNone").GetProperty("count").GetInt32());
+        // #12486: the placeholder held a tile count, and a tile whose detail wraps (Protection, Restart pending) made the real band taller than that, so the panels below
+        // still moved when the card arrived. The slot now holds the height the server's last band drew, and the real band's draw releases it.
+        var hold = HeaderHeight().GetProperty("hold");
+        Assert.Equal("141px", hold.GetProperty("held").GetString());
+        Assert.Equal("", hold.GetProperty("unseen").GetString());
+        Assert.Equal("", hold.GetProperty("drawn").GetString());
     }
 
     [Fact]
-    public void TheServerPageHeaderPlaceholder_ForAServerNeverSeen_HoldsTheStandardSixPlusOneChipOnSqlServer()
+    public void TheServerPageHeader_DropsTheHeldHeightWhenTheCardDoesNotCome()
     {
-        // #12486: nothing remembered for a SQL Server holds the standard six and one more (the Protection chip is common), PostgreSQL keeps its seven-tile band,
-        // and a server whose engine is not known keeps the tallest standard band.
-        var x = ExtraChips();
-        int Held(string name) => x.GetProperty("remembered").GetProperty(name).GetProperty("held").GetInt32();
-        var never = x.GetProperty("neverSeen");
-        Assert.Equal(Held("sqlserverNone") + 1, never.GetProperty("sqlserver").GetInt32());
-        Assert.Equal(Held("postgresNone"), never.GetProperty("postgres").GetInt32());
-        Assert.Equal(Held("postgresNone"), never.GetProperty("unknown").GetInt32());
+        // #12486: a fleet read that gives no card ends the wait, so the slot's minimum goes and the height is forgotten: the next visit does not hold a tall band
+        // for a server whose card keeps failing.
+        var hold = HeaderHeight().GetProperty("hold");
+        Assert.Equal("", hold.GetProperty("failed").GetString());
+        Assert.Equal(JsonValueKind.Null, hold.GetProperty("afterFailure").ValueKind);
     }
 
     [Fact]
-    public void TheRememberedChipCount_RoundTripsThroughTheBrowserStore_AndAnOlderShapeOrGarbageFallsBackToTheDefault()
+    public void TheRememberedBandHeight_RoundTripsThroughTheBrowserStore_AndGarbageIsNeverStoredOrRead()
     {
-        // #12486: the count is stored per server name hash. A value that is not a count is never stored, and one that is stored but not readable as a count
-        // (older shape, wrong types, out of range, not JSON) reads as nothing remembered, so the placeholder holds the default for the engine.
-        var x = ExtraChips();
+        // #12486: the height is stored per server name hash in whole pixels. A value that is not a height is never stored, a stored one that is not readable as a
+        // height (older shape, wrong types, out of range, not JSON) reads as nothing remembered, and a server seen again moves to the newest end of the eviction order.
+        var x = HeaderHeight();
         var round = x.GetProperty("roundTrip");
-        Assert.Equal(2, round.GetProperty("two").GetInt32());
-        Assert.Equal(0, round.GetProperty("zero").GetInt32());
+        Assert.Equal(141, round.GetProperty("a").GetInt32());
+        Assert.Equal(120, round.GetProperty("b").GetInt32());
         Assert.Equal(JsonValueKind.Null, round.GetProperty("unseen").ValueKind);
-        Assert.Equal(JsonValueKind.Null, round.GetProperty("notACount").ValueKind);
+        Assert.Equal(JsonValueKind.Null, round.GetProperty("notAHeight").ValueKind);
+        Assert.Equal(JsonValueKind.Null, round.GetProperty("forgotten").ValueKind);
+        Assert.Equal(1, round.GetProperty("forgottenStored").GetInt32());
+        Assert.Equal(new[] { 120, 141 }, x.GetProperty("order").EnumerateArray().Select(e => e.GetInt32()).ToArray());
 
-        var neverSeen = x.GetProperty("neverSeen").GetProperty("sqlserver").GetInt32();
         var variants = x.GetProperty("fallbacks").EnumerateObject().ToList();
         Assert.NotEmpty(variants);
         foreach (var v in variants)
         {
-            Assert.True(v.Value.GetProperty("remembered").ValueKind == JsonValueKind.Null, v.Name + " reads as nothing remembered");
-            Assert.True(neverSeen == v.Value.GetProperty("held").GetInt32(), v.Name + " holds the default for a SQL Server");
+            Assert.True(v.Value.ValueKind == JsonValueKind.Null, v.Name + " reads as nothing remembered");
         }
     }
 

@@ -371,20 +371,34 @@ try {
     sqlserverDefault: shape(fleet.metricBandsPending("sqlserver")),
   };
 
-  /* #12486: the placeholder also holds the chips the server's last card drew beyond the standard tiles. Each case draws the real head for a card
-     (fillServerHead), asks the shipped code how many extra chips that card drew (what the page stores), and draws the held head for that count. The
-     counts are stored and read back through the shipped viewer-local.js, loaded as its own instance over a fake browser store. A failure in this
-     section is reported as `error` so the tests that read it fail by their own assertion. */
-  const extraChips = await (async () => {
+  /* #12486: the header's slot holds the band's last height until the card draws the band. The hold is the shipped server.js's and the heights go through the
+     shipped viewer-local.js (the real copy for the hold, its own instance over a fake browser store for the round trip). A failure in this section is
+     reported as `error` so the tests that read it fail by their own assertion. */
+  const headerHeight = await (async () => {
     try {
-      const sqlProtection = { database_protection_overdue: [{ kind: "checkdb", database: "Sales", state: "overdue", age_seconds: 1, text: "Sales checkdb" }] };
-      const sqlTwo = { ...sqlProtection, identity_capacity: { worst_band: "critical", columns_at_bar: 1, worst_database: "Sales", worst_table: "dbo.Orders", worst_column: "OrderId", worst_percent_used: 100, worst_values_remaining: "0" } };
-      const pgRestart = { pg_pending_restart_count: 2, pg_pending_restart_advisory: "two settings wait for a restart" };
-      const heldTiles = (engine, remembered) => shape(fleet.metricBandsPending(engine, false, fleet.heldExtraChips(engine, remembered))).tiles;
-      const remembered = (engine, isPostgres, more) => {
-        const real = realHead(isPostgres, null, more).tiles;
-        const count = fleet.extraChipCount({ server_name: "s", display_name: "s", is_online: true, collector_count: 4, band: "green", status: "Healthy", ...(isPostgres ? { is_postgres: true } : {}), ...more });
-        return { real, count, held: heldTiles(engine, count) };
+      const realLocal = await import(pathToFileURL(path.join(realScripts, "viewer-local.js")).href);
+      const card = { server_name: "s", display_name: "s", is_online: true, collector_count: 4, band: "green", status: "Healthy" };
+      const slotWith = (minHeight) => {
+        const n = new FakeNode("div");
+        n.style.minHeight = minHeight;
+        return n;
+      };
+
+      realLocal.rememberHeaderHeight("srv-held", 141.4);
+      const held = slotWith("");
+      serverPage.holdHeaderHeight(held, realLocal.rememberedHeaderHeight("srv-held"));
+      const unseen = slotWith("");
+      serverPage.holdHeaderHeight(unseen, realLocal.rememberedHeaderHeight("srv-unseen"));
+      const drawn = slotWith("141px");
+      serverPage.fillServerHead(new FakeNode("h1"), new FakeNode("span"), new FakeNode("span"), new FakeNode("span"), drawn, card, null);
+      const failed = slotWith("141px");
+      serverPage.dropHeaderHeight(failed, "srv-held");
+      const hold = {
+        held: held.style.minHeight,
+        unseen: unseen.style.minHeight,
+        drawn: drawn.style.minHeight,
+        failed: failed.style.minHeight,
+        afterFailure: realLocal.rememberedHeaderHeight("srv-held"),
       };
 
       const viewerLocalUrl = pathToFileURL(path.join(scratch, "viewer-local.js")).href;
@@ -399,51 +413,44 @@ try {
         }
       };
       const first = await loadViewerLocal("first", {});
-      first.mod.rememberExtraChips("srv-a", 2);
-      first.mod.rememberExtraChips("srv-b", 0);
-      for (const notACount of [99, -1, 1.5, "3", null]) first.mod.rememberExtraChips("srv-d", notACount);
-      const key = first.mod.KEY_EXTRA_CHIPS;
+      first.mod.rememberHeaderHeight("srv-a", 141.4);
+      first.mod.rememberHeaderHeight("srv-b", 120);
+      first.mod.rememberHeaderHeight("srv-a", 141.4);
+      for (const notAHeight of [0, -5, 5000, NaN, "140", null]) first.mod.rememberHeaderHeight("srv-d", notAHeight);
+      const key = first.mod.KEY_HEADER_HEIGHTS;
       const stored = first.data.get(key);
       const second = await loadViewerLocal("second", { [key]: stored });
       const roundTrip = {
-        two: second.mod.rememberedExtraChips("srv-a"),
-        zero: second.mod.rememberedExtraChips("srv-b"),
-        unseen: second.mod.rememberedExtraChips("srv-c"),
-        notACount: second.mod.rememberedExtraChips("srv-d"),
+        a: second.mod.rememberedHeaderHeight("srv-a"),
+        b: second.mod.rememberedHeaderHeight("srv-b"),
+        unseen: second.mod.rememberedHeaderHeight("srv-c"),
+        notAHeight: second.mod.rememberedHeaderHeight("srv-d"),
       };
+      second.mod.forgetHeaderHeight("srv-a");
+      roundTrip.forgotten = second.mod.rememberedHeaderHeight("srv-a");
+      roundTrip.forgottenStored = JSON.parse(second.data.get(key)).heights.length;
 
       const parsed = JSON.parse(stored);
-      const hashes = parsed.chips.map((pair) => pair[0]);
-      const withChips = (chips) => JSON.stringify({ ...parsed, chips });
+      const hashes = parsed.heights.map((pair) => pair[0]);
+      const withHeights = (heights) => JSON.stringify({ ...parsed, heights });
       const variants = {
         notJson: "{ not json",
         olderShape: JSON.stringify({ v: parsed.v, hashes }),
-        notAnArray: withChips("two"),
-        words: withChips(hashes.map((h) => [h, "two"])),
-        negative: withChips(hashes.map((h) => [h, -1])),
-        fraction: withChips(hashes.map((h) => [h, 1.5])),
-        huge: withChips(hashes.map((h) => [h, 1000])),
-        noCount: withChips(hashes.map((h) => [h])),
+        notAnArray: withHeights("tall"),
+        words: withHeights(hashes.map((h) => [h, "tall"])),
+        zero: withHeights(hashes.map((h) => [h, 0])),
+        negative: withHeights(hashes.map((h) => [h, -1])),
+        fraction: withHeights(hashes.map((h) => [h, 140.5])),
+        huge: withHeights(hashes.map((h) => [h, 5000])),
+        noHeight: withHeights(hashes.map((h) => [h])),
       };
       const fallbacks = {};
       for (const [name, text] of Object.entries(variants)) {
         const loaded = await loadViewerLocal("variant-" + name, { [key]: text });
-        const value = loaded.mod.rememberedExtraChips("srv-a");
-        fallbacks[name] = { remembered: value, held: heldTiles("sqlserver", value) };
+        fallbacks[name] = loaded.mod.rememberedHeaderHeight("srv-a");
       }
 
-      return {
-        remembered: {
-          sqlserverNone: remembered("sqlserver", false, {}),
-          sqlserverOne: remembered("sqlserver", false, sqlProtection),
-          sqlserverTwo: remembered("sqlserver", false, sqlTwo),
-          postgresNone: remembered("postgres", true, {}),
-          postgresOne: remembered("postgres", true, pgRestart),
-        },
-        neverSeen: { sqlserver: heldTiles("sqlserver", null), postgres: heldTiles("postgres", null), unknown: heldTiles(null, null) },
-        roundTrip,
-        fallbacks,
-      };
+      return { hold, roundTrip, order: parsed.heights.map((pair) => pair[1]), fallbacks };
     } catch (e) {
       return { error: String((e && e.stack) || e) };
     }
@@ -464,7 +471,7 @@ try {
   console.log(JSON.stringify({
     protectionRead,
     pending,
-    extraChips,
+    headerHeight,
     alertSetup, quietChips, workersPastCeiling, runnableWarning, engineChips, blockingTile, windowChips, sweepTiles, skippedCycles, recommendations, pools, semaphoreWords, windowCellClasses, windowHeaderClasses, windowHeaderClassesAfterSort, sortedState, fileIoHeaders, runnable, platform, unrateable,
     deadlockRates,
     protectionChip: chipText("Protection"),
