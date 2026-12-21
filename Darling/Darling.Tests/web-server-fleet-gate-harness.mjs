@@ -82,10 +82,10 @@ globalThis.setInterval = () => 1;
 /* ── the scripted fetch ── */
 const STORES = ["alpha", "bravo", "charlie"];
 const SHELL_READS = new Set(["/api/read/get_alert_badge_summary", "/api/read/get_store_host"]);
-const state = { holdFleet: new Map(), fleetFail: new Set(), serverIn: "alpha" };
+const state = { holdFleet: new Map(), fleetFail: new Set(), serverIn: "alpha", offline: false };
 const log = []; /* { kind: "fleet" | "read" | "catalog" | "other", store, url } in the order they were sent */
 const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, url: "", headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) });
-const card = (name) => ({ server_id: 7, server_name: name, display_name: name, is_postgres: false, band: "Healthy", band_label: "Healthy", is_online: true,
+const card = (name) => ({ server_id: 7, server_name: name, display_name: name, is_postgres: false, band: state.offline ? "Offline" : "Healthy", band_label: state.offline ? "Offline" : "Healthy", is_online: !state.offline,
   status: "ok", last_collection: null, tags: [], is_silenced: false, metric_count: 0, measured_metric_count: 0 });
 const gateOf = () => { let release; const p = new Promise((r) => { release = r; }); return { p, release }; };
 globalThis.fetch = async (url, init = {}) => {
@@ -183,6 +183,15 @@ const scenarios = {
     await release("alpha", "bravo", "charlie");
     out.afterFleet = look();
     out.title = allText(byId["main"]).includes("SRV1");
+  },
+  /* #12501: a server that stopped collecting reads "Stale" on the Collectors chip of its detail header, the chip its fleet card draws. */
+  async offlineHeader() {
+    state.offline = true;
+    await boot("#/s/alpha/server/SRV1/overview");
+    await release("alpha", "bravo", "charlie");
+    const chip = byId["main"].find((n) => typeof n.className === "string" && n.className.startsWith("metric-chip") && n.children[0] && allText(n.children[0]).startsWith("Collectors"));
+    const value = chip ? chip.find((n) => n.className === "value") : null;
+    out.collectors = chip ? { cls: chip.className, value: value ? value.textContent : null } : null;
   },
   /* The server's store is down (its roll-up fails): the reads were sent and are not sent again. */
   async storeDown() {

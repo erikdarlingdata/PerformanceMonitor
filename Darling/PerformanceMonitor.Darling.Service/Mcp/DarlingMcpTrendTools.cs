@@ -268,7 +268,7 @@ public sealed class DarlingMcpTrendTools
                     var emptyNotice = await TrendNoticeAsync(postgres, "perfmon_stats", resolved.ServerName, start, now, emptyAnswer: true, cancellationToken);
                     return McpHelpers.Status(
                         "unavailable",
-                        $"No trend data for counter '{counter_name}'. No perfmon counters have been collected for this server {McpHelpers.InTheLast($"{hours_back} hours")} yet " +
+                        $"No trend data for counter '{counter_name}'. No perfmon counters have been collected for this server {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} yet " +
                         "(the collector may not have run, or delta counters need a second collection cycle).",
                         emptyNotice.AsHints());
                 }
@@ -548,7 +548,7 @@ public sealed class DarlingMcpTrendTools
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status(
                         "empty",
                         $"No history found for query_hash '{query_hash}' in database '{database_name}' in the " +
-                        $"{history.Source} tier over the last {hours_back} hours. This means nothing was recorded " +
+                        $"{history.Source} tier over the last {CountText.Plural(hours_back, "hour")}. This means nothing was recorded " +
                         "for that query_hash in that window in the tier searched: confirm the hash and database " +
                         "with get_top_queries_by_cpu before concluding the query did not run.",
                         emptyNotice.AsHints()), cancellationToken, now.AddHours(-hours_back));

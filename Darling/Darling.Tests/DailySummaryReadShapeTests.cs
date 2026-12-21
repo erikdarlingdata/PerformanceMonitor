@@ -151,6 +151,50 @@ public sealed class ComposeStoreAvailabilitySingleFlightTests
         Assert.Equal(new[] { CancellationToken.None }, probe.TokensSeen);
     }
 
+    /// <summary>
+    /// A caller that read the clock before a probe finished finds the answer fresh and starts no second probe (#12477).
+    /// </summary>
+    [Fact]
+    public async Task ACallerWhoReadTheClockBeforeTheProbeFinished_FindsTheAnswerFresh_AndDoesNotProbeAgain()
+    {
+        await using var dataSource = UnopenedDataSource();
+        var probe = new GatedProbe();
+        var t0 = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        var nowTicks = t0.Ticks;
+        var ct = TestContext.Current.CancellationToken;
+
+        var lead = ComposeStoreAvailability.GetRollupsAsync(dataSource, probe.Run, null, () => new DateTime(Volatile.Read(ref nowTicks), DateTimeKind.Utc), ct).AsTask();
+        Assert.Equal(1, probe.Calls);
+
+        using var laggardRead = new ManualResetEventSlim();
+        using var laggardGo = new ManualResetEventSlim();
+        var reads = 0;
+        DateTime LaggardClock()
+        {
+            var read = new DateTime(Volatile.Read(ref nowTicks), DateTimeKind.Utc);
+            if (Interlocked.Increment(ref reads) == 1)
+            {
+                laggardRead.Set();
+                laggardGo.Wait(ct);
+            }
+
+            return read;
+        }
+
+        var laggard = Task.Run(() => ComposeStoreAvailability.GetRollupsAsync(dataSource, probe.Run, null, LaggardClock, ct).AsTask(), ct);
+        laggardRead.Wait(ct);
+
+        /* The probe takes a second, and finishes while the laggard holds the time it read before. */
+        Volatile.Write(ref nowTicks, t0.AddSeconds(1).Ticks);
+        probe.Gate.SetResult(Answer);
+        Assert.Equal(RollupAvailability.All, (await lead).Rollups);
+
+        laggardGo.Set();
+        Assert.Equal(RollupAvailability.All, (await laggard).Rollups);
+        Assert.Equal(1, probe.Calls);
+        Assert.Equal(1, ComposeStoreAvailability.ProbesStartedFor(dataSource));
+    }
+
     /// <summary>A caller that gives up releases itself and nobody else: the probe keeps running for the
     /// others, and its answer is cached for the next caller.</summary>
     [Fact]
