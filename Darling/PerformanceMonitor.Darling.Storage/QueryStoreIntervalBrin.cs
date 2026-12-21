@@ -35,7 +35,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// the holder is decides whether waiting helps:</para>
 /// <list type="bullet">
 /// <item>A regular autovacuum is cancelled by the deadlock check after <c>deadlock_timeout</c> and the ALTER goes through (measured
-/// 1,008 ms). That is accepted: it happens once per index and ends the cancel loop.</item>
+/// 1,008 ms). The cancel happens once per index and ends the cancel loop.</item>
 /// <item>An anti-wraparound autovacuum and a manual VACUUM (any role) are never cancelled, so waiting only queues the ALTER and the
 /// leaf's writers and readers. An index whose table <c>pg_stat_progress_vacuum</c> shows vacuumed by one of those is skipped and
 /// retried next pass (<see cref="QueryStoreIntervalPartitions.StepOutcome.RetryLater"/>). A vacuum is anti-wraparound when its table's
