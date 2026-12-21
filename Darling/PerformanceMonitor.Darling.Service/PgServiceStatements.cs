@@ -15,13 +15,12 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// The statements the service sends to a PostgreSQL target that it can know at startup (#7681). The shape registry
-/// (<see cref="PgOwnStatement"/>) lives in process memory and fills as <see cref="PgOwnStatement.Mark"/> runs, so after a restart the
-/// first hourly text fetch, which rides the first statement-statistics run, would not know a daily collector's statement and
-/// would not count its pre-marker entry as the service's. The service registers these once, before the first collector runs.
-/// <para>Every PostgreSQL collector comes from <see cref="CollectorCatalog.All"/>, the list the runner dispatches from, so a new
-/// collector is covered without anyone adding it here. A statement whose text depends on the target (an extension's schema, the
-/// server version, a watermark) is registered from the default context and again when it is first sent; the store keeps a learned
-/// pair meanwhile (see <c>PgStatementText.UpsertSql</c>).</para>
+/// (<see cref="PgOwnStatement"/>) fills as <see cref="PgOwnStatement.Mark"/> runs, so after a restart the first hourly
+/// text fetch would not know a daily collector's statement or count its pre-marker entry as the service's. The service
+/// registers these once, before the first collector runs.
+/// <para>Collectors come from <see cref="CollectorCatalog.All"/>. A statement whose text depends on the target (an
+/// extension's schema, the server version, a watermark) is registered from the default context and again when first
+/// sent, and the store keeps a learned pair meanwhile (see <c>PgStatementText.UpsertSql</c>).</para>
 /// </summary>
 internal static class PgServiceStatements
 {
@@ -48,11 +47,11 @@ internal static class PgServiceStatements
     };
 
     /// <summary>
-    /// The statement each PostgreSQL collector in the catalog builds for a default context. A definition that builds none without a
-    /// target is named in <paramref name="needsTarget"/>: <c>pg_cpu_utilization</c> has no SQL route (it throws
-    /// <see cref="NotSupportedException"/>, its rows come from the RDS ingestor) and <c>pg_log_events</c> needs the log route and key
-    /// (<see cref="InvalidOperationException"/>); the log tail runs every minute, so it registers itself within one. One that fails
-    /// any other way is left out and named in <paramref name="unbuildable"/>.
+    /// The statement each PostgreSQL collector in the catalog builds for a default context. A definition that builds none
+    /// without a target is named in <paramref name="needsTarget"/>: <c>pg_cpu_utilization</c> has no SQL route (it throws
+    /// <see cref="NotSupportedException"/>) and <c>pg_log_events</c> needs the log route and key
+    /// (<see cref="InvalidOperationException"/>, it registers itself within a minute). Any other failure is left out and
+    /// named in <paramref name="unbuildable"/>.
     /// </summary>
     internal static List<string> CollectorTexts(List<string>? unbuildable = null, List<string>? needsTarget = null)
     {

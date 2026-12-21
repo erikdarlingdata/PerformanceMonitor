@@ -12,23 +12,13 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The rows of one LATEST-snapshot read together with the instant that snapshot was captured (#3541 A10).
-///
-/// <para><b>Why the stamp travels with the rows rather than on them.</b> A latest read is
-/// <c>WHERE collection_time = (SELECT MAX(collection_time) ...)</c>: every row it returns shares ONE
-/// stamp by construction, so the stamp is a property of the snapshot, not of a row. Putting it on each row
-/// record would either widen positional records that tests and callers construct by hand, or default it —
-/// and a defaulted <c>DateTime</c> on a row that was never stamped is exactly the shape this type exists to
-/// make unrepresentable. The reader reads the stamp off the first row it materialises (the SELECT carries
-/// the column) and the tool publishes it once, as <c>captured_at</c>.</para>
-///
-/// <para><b>Why it is not a second read.</b> A separate <c>SELECT MAX(collection_time)</c> can disagree with
-/// the rows when a collection lands between the two statements — the rows would be one snapshot and the
-/// stamp the next. Carrying the column on the row statement makes the two provably the same instant.</para>
-///
-/// <para><see cref="CapturedAt"/> is null exactly when <see cref="Rows"/> is empty: there is no snapshot to
-/// stamp. A tool must test <see cref="Count"/> (or <see cref="IsEmpty"/>) before reading the stamp, which is
-/// the same branch it already takes to return its <c>unavailable</c> status.</para>
+/// The rows of one latest-snapshot read with the instant that snapshot was captured (#3541). A latest read is
+/// <c>WHERE collection_time = (SELECT MAX(collection_time) ...)</c>, so every row shares one stamp and the stamp belongs
+/// to the snapshot. It is not on each row because that would widen positional records or default a <c>DateTime</c>
+/// on a row never stamped. The reader takes the stamp from the first row (the SELECT carries the column) because a
+/// separate <c>SELECT MAX(collection_time)</c> can disagree with the rows when a collection lands between the two.
+/// <see cref="CapturedAt"/> is null exactly when <see cref="Rows"/> is empty, so a tool tests <see cref="Count"/> or
+/// <see cref="IsEmpty"/> before reading it.
 /// </summary>
 internal sealed class LatestSnapshot<TRow>
 {
@@ -63,13 +53,10 @@ internal sealed class LatestSnapshot<TRow>
 internal static class LatestSnapshotStamp
 {
     /// <summary>
-    /// Whole seconds from a snapshot's stamp to the window's end — the anchor the caller asked for, never the
-    /// service clock (<c>AsOfWindowAnchorTests</c>: an anchored tool's only "now" is its <c>as_of</c>, and a tool
-    /// body that names <c>DateTime.UtcNow</c> fails the census). The store stamps naive UTC and the anchor is
-    /// <c>Kind=Utc</c>; the subtraction ignores Kind, which is correct here because both are UTC instants.
-    /// Non-negative by construction for a windowed read, whose rows are bounded by
-    /// <c>collection_time &lt;= window end</c>; clamped at zero anyway so a sub-second precision difference
-    /// between a microsecond store stamp and a 100 ns anchor can never publish "-0".
+    /// Whole seconds from a snapshot's stamp to the window's end, the anchor the caller asked for, never the service
+    /// clock (<c>AsOfWindowAnchorTests</c>: a tool body that names <c>DateTime.UtcNow</c> fails the census). The store
+    /// stamps naive UTC and the anchor is <c>Kind=Utc</c>, which the subtraction ignores because both are UTC. Clamped at
+    /// zero so a microsecond store stamp against a 100 ns anchor can never publish "-0".
     /// </summary>
     public static long AgeSeconds(DateTime capturedAt, DateTime windowEnd) =>
         Math.Max(0L, (long)Math.Round((windowEnd - capturedAt).TotalSeconds));
