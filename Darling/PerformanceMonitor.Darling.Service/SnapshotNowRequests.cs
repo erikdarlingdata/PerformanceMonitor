@@ -21,9 +21,9 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The <c>args_json</c> of a <c>snapshot_now</c> command (#5941): <c>{"collectors":["pg_buffer_usage", ...]}</c>, or none.
-/// No list (or an empty one) is the run-all form: every enabled collector. A list is the run-one form: only those, each
-/// even when disabled. Every name is checked against <see cref="CollectorScheduleDefaults.All"/>.
+/// The <c>args_json</c> of a <c>snapshot_now</c> command (#5941), <c>{"collectors":[...]}</c>. No list is run-all
+/// (every enabled collector). A list is run-one (only those, even when disabled). Names are checked against
+/// <see cref="CollectorScheduleDefaults.All"/>.
 /// </summary>
 public static class SnapshotNowArgs
 {
@@ -163,11 +163,9 @@ public sealed record SnapshotRequestOutcome(bool Accepted, string Code, string T
 }
 
 /// <summary>
-/// The guarded request for a run-all or run-one collector pass (#5941), shared by the web route and the MCP tool. It checks the
-/// collector names, refuses a second request for a server while one is queued or running, refuses a request within
-/// <see cref="MinimumInterval"/> of the last one for that server, and then queues the command through the store function. The
-/// clock is a <see cref="TimeProvider"/> so a test moves it instead of sleeping. The service also takes a permit from the sweep gate when it
-/// runs the command, which is what caps the fleet.
+/// The guarded run-all or run-one collector request (#5941), shared by the web route and the MCP tool. It refuses a
+/// request while one is queued or running for the server, or within <see cref="MinimumInterval"/> of the last, then
+/// queues the command through the store function. The permit the service takes from the sweep gate caps the fleet.
 /// </summary>
 public sealed class SnapshotNowRequests
 {
