@@ -13,77 +13,60 @@ using System.Globalization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_plans</c> — the plan family (filled by lane 27 of #3691, design §6; lane 30 adds the Seq-Scan advisory):
-/// <c>PG_PLAN_REGRESSION</c> from a statement's per-call mean-ms step in <c>pg_statement_stats</c> coinciding
-/// with a <c>plan_hash</c> flip in <c>pg_plan_capture</c>, <c>PG_PARAMETER_SENSITIVITY</c> from <c>plan_hash</c>
-/// variance across the window beside a skewed <c>top_value_frequency</c> in <c>pg_column_stats</c>, and
-/// <c>PG_SEQ_SCAN_ADVISORY</c> from a <c>plan_json</c> Seq Scan over a large relation under a selective predicate
-/// (<c>pg_predicate_stats</c>). Bars carry their lineage marker within six lines; unmeasured ones carry
-/// <c>threshold_lineage = 0</c>; gates are rates or fractions of OBSERVED time, never absolute totals. No bar may
-/// be a SQL Server plan-regression constant reused by value. The Seq-Scan card is evidence first: an index
-/// suggestion appears in its advice only where the predicate columns are KNOWN from <c>pg_qualstats</c> and every
-/// gate holds, and then with its cost beside it (the maintainer withdrew the "never DDL" reading of D8 on
-/// 2026-09-20 — the analysis engine recommends DDL elsewhere, RCSI being the precedent).
+/// <c>pg_plans</c>: the plan family. <c>PG_PLAN_REGRESSION</c> is a statement's per-call mean-ms step in
+/// <c>pg_statement_stats</c> coinciding with a <c>plan_hash</c> flip in <c>pg_plan_capture</c>. <c>PG_PARAMETER_SENSITIVITY</c>
+/// is <c>plan_hash</c> variance across the window beside a skewed <c>top_value_frequency</c> in <c>pg_column_stats</c>.
+/// <c>PG_SEQ_SCAN_ADVISORY</c> is a <c>plan_json</c> Seq Scan over a large relation under a selective predicate
+/// (<c>pg_predicate_stats</c>). Bars carry their lineage marker within six lines, unmeasured ones carry
+/// <c>threshold_lineage = 0</c>, and gates are rates or fractions of OBSERVED time, never absolute totals. No bar reuses a
+/// SQL Server plan-regression constant by value. The Seq-Scan advice suggests an index only where the predicate columns are
+/// KNOWN from <c>pg_qualstats</c> and every gate holds, and then with its cost beside it.
 ///
-/// <para><b>The Seq-Scan advisory grades a SHAPE, not a cost.</b> A sequential scan is the right plan for a small
-/// relation, for an unselective predicate, and for a statement that runs once a day; the card fires only when all
-/// three are false at once — the relation is large (<c>pg_table_bloat_stats.heap_bytes</c>), the predicate is
-/// selective (<c>pg_qualstats</c>' <c>rows_filtered / rows_evaluated</c>), and the plan was captured often enough
-/// per observed hour to be a recurring path rather than one slow execution. Even then it is an ADVISORY-band card
-/// (D5: 0.5, lifted to 0.65 by a same-statement co-fire, never CRITICAL by itself): it does not know the write rate
-/// of the relation or the operator's storage budget, which is what decides whether an index pays for itself. Every
-/// bar is <b>unmeasured</b>: the 2026-09-19 calibration read no plan-node or predicate-selectivity distribution
-/// (no cluster on the measured population captures plans, and the bloat floor it did read — 64 MiB, the size at
-/// which the bloat ESTIMATE becomes trustworthy — answers a different question than "large enough that a scan
-/// hurts").</para>
+/// <para>The Seq-Scan advisory grades a SHAPE, not a cost. A sequential scan is right for a small relation, an unselective
+/// predicate, or a statement that runs once a day. The card fires only when the relation is large
+/// (<c>pg_table_bloat_stats.heap_bytes</c>), the predicate is selective (<c>pg_qualstats</c>' <c>rows_filtered /
+/// rows_evaluated</c>), and the plan was captured often enough per observed hour to be a recurring path. It is still an
+/// ADVISORY-band card (D5, lifted by a same-statement co-fire, never CRITICAL alone), because it does not know the
+/// relation's write rate or the operator's storage budget. Every bar is <b>unmeasured</b>, because the fleet calibration
+/// read no plan-node or predicate-selectivity distribution.</para>
 ///
-/// <para><b>Why the ratio and not the SQL Server pair (per-execution CPU delta × plan-hash count).</b> The SQL
-/// Server family (<c>FactScorer.ScorePlanRegressionFact</c>) grades a Query Store regression by the CPU-per-execution
-/// delta between two plans the store itself attributes runtime to, and its constants (the 2 ms / 10 ms deltas, the
-/// 14-day skew window) are that engine's. PostgreSQL offers neither: <c>pg_stat_statements</c> has no per-plan
-/// attribution and no CPU, and the only plan evidence is <c>auto_explain</c>'s threshold-gated capture, whose
-/// ABSENCE means "not slow enough to log", never "no plan". So the two readings are joined by TIME — the moment the
-/// captured hash changed splits the statement's stored deltas into before and after — and the decision variable is
-/// the per-call mean's RATIO across that split, with an absolute per-call delta beside it so a 1 ms → 2 ms step
-/// (2×, nothing) cannot fire and a call floor on both sides so a mean over three calls cannot. Every one of those
-/// numbers is <b>unmeasured</b>: the 2026-09-19 fleet calibration read no plan-hash distribution (no cluster on the
-/// measured population captures plans — Aurora has no readable log) and no per-statement mean-step distribution.</para>
+/// <para>The ratio and not the SQL Server pair (<c>FactScorer.ScorePlanRegressionFact</c>, CPU-per-execution delta between
+/// two plans): PostgreSQL has neither per-plan attribution nor CPU in <c>pg_stat_statements</c>, and the only plan evidence
+/// is <c>auto_explain</c>'s threshold-gated capture, whose ABSENCE means "not slow enough to log", never "no plan". So the
+/// two readings are joined by TIME, the moment the captured hash changed splits the stored deltas into before and after,
+/// and the decision variable is the per-call mean's RATIO across that split. An absolute per-call delta sits beside it, so
+/// a small step cannot fire, and a call floor on both sides stops a mean over a few calls. All of these are
+/// <b>unmeasured</b>, because the calibration read no plan-hash or per-statement mean-step distribution.</para>
 ///
-/// <para><b>Parameter sensitivity is a convention-class card (D5).</b> It names a MECHANISM — the planner sees
-/// different values and picks different plans, and one of the predicate columns is skewed enough for that to be
-/// the reason — not a fire; it roots at the advisory base and reaches ≥ 0.5 only when the regression co-fires on
-/// the same statement, which is the workload evidence that the mechanism cost something.</para>
+/// <para>Parameter sensitivity is a convention-class card (D5). It names a MECHANISM (the planner sees different values and
+/// picks different plans), not a fire. It roots at the advisory base and reaches 0.5 only when the regression co-fires on
+/// the same statement.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
     /// <summary>
-    /// The ratio of the per-call mean AFTER the plan flip to the mean BEFORE it at which the step is CONCERNING
-    /// (severity 0.5 — the story threshold) and at which it is CRITICAL (1.0). Below the concerning ratio the fact
-    /// scores 0: a step under 2× is inside what a warm-vs-cold cache or a busier hour does to a mean without any
-    /// plan change, so "the plan flipped and the mean doubled" is the smallest claim this family makes.
-    /// unmeasured: chosen, not measured — calibrate against the per-statement mean-ms step across plan_hash flips in
-    /// pg_statement_stats × pg_plan_capture (p50 / p95 of after ÷ before over the flips the fleet captures) before the
-    /// next release; the 2026-09-19 calibration had no plan-hash distribution to read. The fact carries
-    /// threshold_lineage = 0.
+    /// The ratio of the per-call mean AFTER the plan flip to the mean BEFORE it at which the step is CONCERNING (0.5, the
+    /// story threshold) and CRITICAL (1.0). Below the concerning ratio the fact scores 0, because a small step is inside what a
+    /// warm-vs-cold cache or a busier hour does to a mean without any plan change. unmeasured: chosen, not measured. Calibrate
+    /// against the p50 / p95 of after ÷ before over captured flips in pg_statement_stats × pg_plan_capture before the next
+    /// release. The fact carries threshold_lineage = 0.
     /// </summary>
     public const double PlanRegressionRatioConcerning = 2.0;
     public const double PlanRegressionRatioCritical = 5.0;
 
     /// <summary>
-    /// The smallest absolute per-call step (mean after − mean before, ms) that can be a regression. A ratio alone
-    /// admits 0.4 ms → 1 ms — 2.5×, and invisible to every caller — so the step must also be large in the unit a
-    /// caller feels. unmeasured: chosen, not measured — calibrate against the same flip read as the ratio bars
-    /// (the distribution of mean_after − mean_before in ms) before the next release. The fact carries
-    /// threshold_lineage = 0.
+    /// The smallest absolute per-call step (mean after − mean before, ms) that can be a regression. A ratio alone admits a
+    /// sub-millisecond step invisible to every caller, so the step must also be large in the unit a caller feels. unmeasured:
+    /// chosen, not measured. Calibrate against the distribution of mean_after − mean_before in ms before the next release. The
+    /// fact carries threshold_lineage = 0.
     /// </summary>
     public const double PlanRegressionMinDeltaMs = 50.0;
 
     /// <summary>
-    /// The fewest calls on EACH side of the flip for the two means to be compared: a mean over a handful of calls
-    /// is one slow execution, not a plan. A COUNT, not a rate — the window's stored deltas are summed per side, and
-    /// what makes a mean trustworthy is how many calls it averages over, at any <c>hours_back</c>. unmeasured:
-    /// chosen, not measured — calibrate against calls per side across the captured flips in pg_statement_stats
-    /// before the next release. The fact carries threshold_lineage = 0.
+    /// The fewest calls on EACH side of the flip for the two means to be compared: a mean over a handful of calls is one slow
+    /// execution, not a plan. A COUNT, not a rate, because what makes a mean trustworthy is how many calls it averages over at
+    /// any <c>hours_back</c>. unmeasured: chosen, not measured. Calibrate against calls per side across captured flips in
+    /// pg_statement_stats before the next release. The fact carries threshold_lineage = 0.
     /// </summary>
     public const int PlanRegressionMinCallsPerSide = 20;
 
