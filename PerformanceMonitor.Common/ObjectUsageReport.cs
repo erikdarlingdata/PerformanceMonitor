@@ -31,8 +31,9 @@ public sealed record ObjectExecutionTotals(string ModuleName, long Executions, D
 /// <param name="QueryCaptureMode">The database's Query Store capture mode (<c>query_capture_mode_desc</c> verbatim: <c>ALL</c>, <c>AUTO</c>,
 /// <c>CUSTOM</c> or <c>NONE</c>) from the stored health snapshots in the window: the newest one that is not <c>ALL</c> where there is one,
 /// otherwise the newest. Null where none was stored.</param>
-/// <param name="DaySums">How many of the window's days the read took from per-day sums (#12496). Null where the product keeps none, and the reply then
-/// names no count. The reply writes the count itself, so the record's own serialization leaves it out.</param>
+/// <param name="DaySums">How many of the server's days in the window the read took from per-day sums (#12496), counted over every database of the
+/// server, so it can exceed <paramref name="DaysWithData"/>. Null where the product keeps none, and the reply then names no count. The reply
+/// writes the count itself, so the record's own serialization leaves it out.</param>
 public sealed record ObjectExecutionWindow(
     DateTime? CoveredFromUtc,
     DateTime? CoveredToUtc,
@@ -910,8 +911,8 @@ public static class ObjectUsageReport
         };
     }
 
-    /// <summary>Adds <c>answered_from</c> (#9885) so a slow first call can be told from a chain read, and <c>day_sums</c> (#12496), the days the
-    /// read took from per-day sums, so a first call during the backfill reads as not built yet. Each is left out where the product keeps none, so its reply is unchanged.</summary>
+    /// <summary>Adds <c>answered_from</c> (#9885) so a slow first call can be told from a chain read, and <c>day_sums</c> (#12496), the server's days in the
+    /// window the read took from per-day sums, so a first call during the backfill reads as not built yet. Each is left out where the product keeps none, so its reply is unchanged.</summary>
     private static JsonObject WithAnsweredFrom(JsonObject tables, string? answeredFrom, int? daySums)
     {
         if (answeredFrom is not null)

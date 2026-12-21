@@ -74,8 +74,8 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         }
     }
 
-    /// <summary>Six closed days of two statements each, built into the sums. Returns the window start every read of these tests uses.</summary>
-    private async Task<DateTime> BuildSixDaysAsync()
+    /// <summary>Six closed days of two statements each, not built into the sums. Returns the window start every read of these tests uses.</summary>
+    private async Task<DateTime> SeedSixDaysAsync()
     {
         Directory.CreateDirectory(_root);
         _store = new DuckDbInitializer(Path.Combine(_root, "monitor.duckdb"));
@@ -92,10 +92,16 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
             }
         }
 
-        var built = await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        return _today.AddDays(-9);
+    }
+
+    /// <summary>The six seeded days, built into the sums.</summary>
+    private async Task<DateTime> BuildSixDaysAsync()
+    {
+        var start = await SeedSixDaysAsync();
+        var built = await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(6, built);
-        var start = _today.AddDays(-9);
-        Assert.Equal(6, (await new LocalDataService(_store).PlanObjectUsageDaysAsync(ServerId, start)).SummedDays.Count);
+        Assert.Equal(6, (await new LocalDataService(_store!).PlanObjectUsageDaysAsync(ServerId, start)).SummedDays.Count);
         return start;
     }
 
@@ -120,6 +126,24 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
 
     private static IEnumerable<(string, long)> ModuleTotals(PerformanceMonitor.Common.ObjectExecutionWindow window) =>
         window.Modules.OrderBy(m => m.ModuleName, StringComparer.Ordinal).Select(m => (m.ModuleName, m.Executions));
+
+    private static IEnumerable<(string, string, long)> ReferenceTotals(PerformanceMonitor.Common.ObjectReferenceWindow window) =>
+        window.References.OrderBy(r => r.SchemaName, StringComparer.Ordinal).ThenBy(r => r.ObjectName, StringComparer.Ordinal)
+            .Select(r => (r.SchemaName, r.ObjectName, r.Executions));
+
+    /// <summary>Reads the window's modules and references both ways, from every row and from the plan's sums, and asserts the two agree and are not empty.</summary>
+    private async Task AssertReadEqualsScanAsync(LocalDataService service, DateTime start, ObjectUsageDayPlan plan)
+    {
+        var scanned = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, ObjectUsageDayPlan.None);
+        var read = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, plan);
+        Assert.NotEmpty(read.Modules);
+        Assert.Equal(ModuleTotals(scanned), ModuleTotals(read));
+
+        var scannedReferences = await service.GetObjectReferencesAsync(ServerId, "Sales", start, scanned, null, null, ObjectUsageDayPlan.None);
+        var readReferences = await service.GetObjectReferencesAsync(ServerId, "Sales", start, scanned, null, null, plan);
+        Assert.NotEmpty(readReferences.References);
+        Assert.Equal(ReferenceTotals(scannedReferences), ReferenceTotals(readReferences));
+    }
 
     [Fact]
     public async Task DaysBuiltBeforeTheHotStoreReset_AreReadFromTheirSumsAfterIt_WithoutAnotherPass()
@@ -189,5 +213,80 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         var read = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, plan);
         Assert.NotEmpty(read.Modules);
         Assert.Equal(ModuleTotals(scanned), ModuleTotals(read));
+    }
+
+    [Fact]
+    public async Task AResetBetweenADaysSlices_LeavesThatDayWithNoCatalogRow_AndTheReadEqualsTheScan()
+    {
+        var start = await SeedSixDaysAsync();
+        var resets = 0;
+        Exception? resetFailure = null;
+
+        /* The reset lands after the day's statements slice and does not put the statements back, so the day's later slices run on a store that lost them. */
+        var built = await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays: 1, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
+            afterStep: step =>
+            {
+                if (step == "day statements" && resets++ == 0)
+                {
+                    try
+                    {
+                        ResetFailingToRestoreAsync(ObjectUsageDaySums.StatementsTable).GetAwaiter().GetResult();
+                    }
+                    catch (Exception ex)
+                    {
+                        resetFailure = ex;
+                    }
+                }
+            });
+
+        Assert.Null(resetFailure);
+        Assert.Equal(1, resets);
+        Assert.Equal(0, built);
+        Assert.Equal(0L, CountOf("SELECT count(*) FROM object_usage_day_catalog"));
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Empty(plan.SummedDays);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task APassBetweenAFailedRestoreAndTheNextStart_LeavesEachDayWithOneSourceOfSums_AndTheReadEqualsTheScan()
+    {
+        var start = await BuildSixDaysAsync();
+        await ResetFailingToRestoreAsync(ObjectUsageDaySums.StatementsTable);
+
+        /* A snapshot collected after the reset lands in the hot table on the newest day, beside the rows the archive file holds. */
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            Snapshot(connection, _today.AddDays(-2).AddHours(5), 3, 4, "dbo.ReportProc");
+        }
+
+        /* The pass rebuilds the two newest days from the live and archived rows, and the next start restores the other days from the copy. */
+        var built = await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 2, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(2, built);
+        await _store.InitializeAsync();
+
+        Assert.False(PreservedTableRestore.IsRestorePendingFor(_store.ArchivePath!, ObjectUsageDaySums.CatalogTable));
+        foreach (var (table, key) in new[]
+        {
+            (ObjectUsageDaySums.CatalogTable, "server_id, day"),
+            (ObjectUsageDaySums.StatementsTable, "server_id, day, database_name, query_id"),
+            (ObjectUsageDaySums.ModulesTable, "server_id, day, database_name, module_name"),
+            (ObjectUsageDaySums.TextsTable, "server_id, day, database_name, query_id, text_hash"),
+            (ObjectUsageDaySums.TextDimTable, "text_hash"),
+        })
+        {
+            Assert.Equal(0L, CountOf($"SELECT count(*) FROM (SELECT 1 FROM {table} GROUP BY {key} HAVING count(*) > 1)"));
+        }
+
+        var service = new LocalDataService(_store);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(6, plan.SummedDays.Count);
+        var summed = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, plan);
+        Assert.Contains(summed.Modules, m => m.ModuleName == "dbo.ReportProc");
+        await AssertReadEqualsScanAsync(service, start, plan);
     }
 }

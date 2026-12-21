@@ -1000,6 +1000,18 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         public override long GetTimestamp() => _ticks += step.Ticks;
     }
 
+    /// <summary>A clock a test moves by hand, so a seam can spend a pass's budget at a chosen step.</summary>
+    private sealed class ManualTime : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
+    }
+
     /// <summary>Three servers with <paramref name="days"/> closed days each, one snapshot a day, none built.</summary>
     private async Task SeedServersWithClosedDaysAsync(int days)
     {
@@ -1020,54 +1032,62 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     [Fact]
-    public async Task APassWithATimeBudget_BuildsMoreThanFourDaysWhenEachIsQuick_StopsAtTheBudgetWhenEachIsSlow_AndKeepsItsCap()
+    public async Task APassWithATimeBudget_StopsAtTheBudgetAfterItsFloorWhenEachDayIsSlow_BuildsMoreWhenEachIsQuick_AndKeepsItsCap()
     {
-        await SeedServersWithClosedDaysAsync(days: 3);
+        await SeedServersWithClosedDaysAsync(days: 4);
         var ct = TestContext.Current.CancellationToken;
         var now = _today.AddHours(12);
         var budget = TimeSpan.FromSeconds(20);
 
-        /* Every reading of the slow clock is past the budget: the pass builds the one day it always builds, and stops. */
+        /* Every reading of the slow clock is past the budget: the pass builds the floor of days it always tries, and stops. */
         var slow = await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromSeconds(30)));
-        Assert.Equal(1, slow);
+        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, slow);
 
         /* A quick clock never reaches the budget, so the count cap is what ends the pass. */
         var capped = await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 2, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromMilliseconds(1)));
         Assert.Equal(2, capped);
 
         var quick = await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromMilliseconds(1)));
-        Assert.True(quick > 4, $"a pass of quick days builds more than four, built {quick}");
-        Assert.Equal(9 - slow - capped, quick);
+        Assert.True(quick > ObjectUsageDaySums.BudgetFloorTries, $"a pass of quick days builds more than the floor, built {quick}");
+        Assert.Equal(12 - slow - capped, quick);
 
         using (_store!.AcquireReadLock())
         using (var c = _store.CreateConnection())
         {
             c.Open();
-            Assert.Equal(9L, CountOf(c, "SELECT count(*) FROM object_usage_day_catalog WHERE usable"));
-        }
-    }
-
-    /// <summary>Counts the warnings of a pass: a day that fails to build and fails to be cataloged unusable logs two, one for each.</summary>
-    private sealed class WarningCounter : Microsoft.Extensions.Logging.ILogger
-    {
-        public int Warnings { get; private set; }
-
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-
-        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-        {
-            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning)
-            {
-                Warnings++;
-            }
+            Assert.Equal(12L, CountOf(c, "SELECT count(*) FROM object_usage_day_catalog WHERE usable"));
         }
     }
 
     [Fact]
-    public async Task APassWhoseEveryDayFails_StopsAtTheBudgetAfterItsFirstTry_WhileACappedOneTriesEachDay()
+    public async Task ABudgetSpentByTheScansBeforeTheFirstDay_StillLetsThePassTryItsFloorOfDays()
+    {
+        await SeedServersWithClosedDaysAsync(days: 3);
+        var clock = new ManualTime();
+        var tries = 0;
+
+        /* The clock passes the budget at the first due scan, before any day starts. */
+        var built = await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
+            afterStep: step =>
+            {
+                if (step == "due scan")
+                {
+                    clock.Advance(TimeSpan.FromMinutes(5));
+                }
+                else if (step == "day prepare")
+                {
+                    tries++;
+                }
+            },
+            budget: TimeSpan.FromSeconds(20), time: clock);
+
+        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, tries);
+        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, built);
+    }
+
+    [Fact]
+    public async Task APassWhoseEveryDayFails_StopsAtTheBudgetAfterItsFloorOfTries_WhileAQuickOneTriesEachDay()
     {
         await InitStoreAsync();
         using (_store!.AcquireReadLock())
@@ -1075,7 +1095,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         {
             c.Open();
             /* Days whose rows hold no count: a day's catalog row then has a null sum, which the column refuses for the build and for the unusable mark alike. */
-            for (var d = 2; d <= 6; d++)
+            for (var d = 2; d <= 7; d++)
             {
                 var at = _today.AddDays(-d).AddHours(3);
                 Snapshot(c, at, at, "Sales", 1, d * 100L, null, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
@@ -1088,13 +1108,18 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         var now = _today.AddHours(12);
         var budget = TimeSpan.FromSeconds(20);
 
-        var slow = new WarningCounter();
-        var built = await ObjectUsageDaySums.BuildAsync(_store!, slow, maxDays: 100, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromSeconds(30)));
+        /* Each try starts with its prepare slice, whether the day then builds or fails. */
+        var slowTries = 0;
+        var built = await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct,
+            afterStep: step => slowTries += step == "day prepare" ? 1 : 0, budget: budget, time: new SteppedTime(TimeSpan.FromSeconds(30)));
         Assert.Equal(0, built);
-        Assert.Equal(2, slow.Warnings);
+        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, slowTries);
 
-        var quick = new WarningCounter();
-        await ObjectUsageDaySums.BuildAsync(_store!, quick, maxDays: 100, nowUtc: now, cancellationToken: ct, budget: budget, time: new SteppedTime(TimeSpan.FromMilliseconds(1)));
-        Assert.Equal(10, quick.Warnings);
+        var quickTries = 0;
+        await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct,
+            afterStep: step => quickTries += step == "day prepare" ? 1 : 0, budget: budget, time: new SteppedTime(TimeSpan.FromMilliseconds(1)));
+        Assert.Equal(6, quickTries);
     }
 }

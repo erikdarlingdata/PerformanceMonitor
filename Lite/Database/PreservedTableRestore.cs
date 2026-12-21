@@ -170,7 +170,8 @@ WHERE NOT EXISTS (
         }
         else if (ObjectUsageDaySums.AllTables.Contains(table))
         {
-            /* No primary key: a day build writes a whole day in one transaction, so a day (or text hash) already present is the live, newer one (#12496). */
+            /* No primary key: a day (or text hash) already present is the live, newer one. A day build writes its catalog row last, and only while
+               the day's fingerprint and the archive generation are unchanged, so a catalog row vouches for every slice of its day (#12496). */
             var present = table == ObjectUsageDaySums.TextDimTable ? "d.text_hash = p.text_hash" : "d.server_id = p.server_id AND d.day = p.day";
             cmd.CommandText = $"INSERT INTO {table} BY NAME SELECT p.* FROM read_parquet('{escaped}') AS p WHERE NOT EXISTS (SELECT 1 FROM {table} AS d WHERE {present})";
         }

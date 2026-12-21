@@ -247,10 +247,9 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
 
     /// <summary>
     /// Builds the days of every server that have no equal fingerprint in the catalog, newest first, each day in slices that each hold the
-    /// read lock on their own (#12495). A pass tries at most <paramref name="maxDays"/> days, and once it has tried <see cref="BudgetFloorTries"/>
-    /// it stops when it has used <paramref name="budget"/> (null: no time limit), checked between days (#12496). Returns the days built. A day
-    /// whose build fails is cataloged unusable, so it is read from its rows. <paramref name="afterStep"/> is a test seam called with the step's
-    /// name after each hold has ended. <paramref name="time"/> is the clock the budget runs on.
+    /// read lock on their own (#12495). A pass tries at most <paramref name="maxDays"/> days and, after <see cref="BudgetFloorTries"/>, stops
+    /// once it has used <paramref name="budget"/> (null: no limit), checked between days (#12496). Returns the days built. A day whose build
+    /// fails is cataloged unusable. <paramref name="afterStep"/> is a test seam called with the step's name after each hold has ended.
     /// </summary>
     internal static async Task<int> BuildAsync(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken,
@@ -493,8 +492,7 @@ AND   c.day < CAST($3 AS DATE)";
     /// <summary>
     /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495): clear the day and fingerprint its rows, the
     /// statements, the modules, the texts, and last the catalog row. The row is written only if the rows still match the first slice's
-    /// fingerprint and no hot store reset ran since it (#12496), else the day stays unbuilt (false). A day stopped part way has no row, so
-    /// it is read from its rows. A reset can land between two slices and fail to restore a table the day's earlier slices wrote.
+    /// fingerprint and no hot store reset ran since it (#12496), else the day stays unbuilt (false) and is read from its rows.
     /// </summary>
     private static bool BuildDay(PassHolds holds, int serverId, DateTime dayStart)
     {
