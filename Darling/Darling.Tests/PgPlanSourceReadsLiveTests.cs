@@ -47,7 +47,7 @@ public sealed class PgPlanSourceReadsLiveTests
     /// </summary>
     private static async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        var now = LiveClock.NowNotAfterReal();
         await SeedCaptureAsync(connection, ct, now.AddMinutes(-90), "aaaa1111", ActualPlanOne, 100, "auto_explain");
         await SeedCaptureAsync(connection, ct, now.AddMinutes(-60), "cccc3333", ActualPlanTwo, 50, "auto_explain");
         await SeedCaptureAsync(connection, ct, now.AddMinutes(-10), "bbbb2222", EstimatedPlanOne, null, "generic");
@@ -72,7 +72,7 @@ public sealed class PgPlanSourceReadsLiveTests
         {
             await RegisterPostgresAsync(connection, ct);
             await SeedAsync(connection, ct);
-            var end = DateTime.UtcNow.AddMinutes(1);
+            var end = LiveClock.NowNotAfterReal().AddMinutes(1);
             var start = end.AddHours(-24);
 
             /* The latest plan of the statement: the newest capture of any shape is generic, and the actual plan wins over it. */
