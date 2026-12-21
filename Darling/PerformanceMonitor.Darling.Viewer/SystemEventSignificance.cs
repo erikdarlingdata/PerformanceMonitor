@@ -12,15 +12,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer-side entry point the System Events tab calls for every category's significant-set gate. The
-/// system_health predicates live once in <see cref="SystemHealthSignificance"/> (PerformanceMonitor.Common)
-/// and the Default Trace gate in <see cref="DefaultTraceEventSignificance"/>; this facade simply re-exposes
-/// both so the data-service reads have a single uniform call surface
-/// (<c>SystemEventSignificance.IsSignificant(...)</c> for every category, system_health or default-trace).
-/// It carries NO predicate logic of its own — every member delegates — so it cannot drift from the shared
-/// source the Lite viewer and the headless MCP host also call (the whole point of hoisting the predicates:
-/// this was previously a hand-mirrored twin of the service's <c>DarlingSystemHealthSignificance</c>, since
-/// deleted).
+/// Single call surface for the System Events tab's significant-set gate. Every member delegates to
+/// <see cref="SystemHealthSignificance"/> or <see cref="DefaultTraceEventSignificance"/> (PerformanceMonitor.Common),
+/// so the viewer, Lite and the headless MCP host cannot drift apart.
 /// </summary>
 public static class SystemEventSignificance
 {
@@ -83,10 +77,8 @@ public static class SystemEventSignificance
     public const int DefaultTraceSevereErrorLogMinSeverity = DefaultTraceEventSignificance.SevereErrorLogMinSeverity;
 
     /// <summary>
-    /// Whether a collected Default Trace event belongs on the System Events surface: ErrorLog is gated by
-    /// severity, every other curated category (auto-grow/shrink, schema DDL, security audit, memory change)
-    /// is significant as collected. Delegates to the ONE shared classifier so the viewer and the headless
-    /// <c>get_default_trace_events</c> MCP tool gate identically.
+    /// Whether a Default Trace event belongs on the System Events surface. Delegates to the shared classifier so the
+    /// viewer and the <c>get_default_trace_events</c> MCP tool gate identically.
     /// </summary>
     public static bool IsSignificantDefaultTraceEvent(string? eventName, int? severity) =>
         DefaultTraceEventSignificance.IsSignificant(eventName, severity);
