@@ -18,17 +18,13 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #6217: finds the managed store for <c>--diagnostics-bundle</c> the way the running service sees it, and says WHY it
+/// #6217: finds the managed store for <c>--diagnostics-bundle</c> the way the running service sees it, and says why it
 /// could not be reached.
 ///
-/// <para>The bundle used to try <c>127.0.0.1:{postgres.port}</c> once and, on a refusal, report <c>connect_failed</c>.
-/// That one code covered three different situations that want different action: the store is not running, the store
-/// is still starting (a fresh install's first start, a restart, a quiesced TimescaleDB update on its private port),
-/// and the bundle is looking at a port the live store is not on (the config was edited after the service started, or
-/// the bundle read another copy of the config). The managed store's own <c>postmaster.pid</c> in the data directory
-/// answers all three: its first line is the postmaster's PID, its fourth the port it listens on and its eighth the
-/// state (<c>starting</c>, <c>ready</c>, <c>stopping</c>). The service reads the same file to find an orphaned
-/// quiesced-start server.</para>
+/// <para>A refused connection covers three situations that want different action: the store is not running, the store is
+/// still starting, and the bundle is looking at a port the live store is not on. The managed store's own
+/// <c>postmaster.pid</c> in the data directory answers all three: its first line is the PID, its fourth the port and its
+/// eighth the state (<c>starting</c>, <c>ready</c>, <c>stopping</c>).</para>
 ///
 /// <para>Everything returned to the bundle is a fixed code. No path, port or address leaves this class.</para>
 /// </summary>
@@ -79,9 +75,9 @@ internal static class DiagnosticsBundleStoreLocator
     };
 
     /// <summary>
-    /// Reads <c>postmaster.pid</c> in <paramref name="dataDirectory"/>. <paramref name="isPostgresProcess"/> says whether a
-    /// PID is a live <c>postgres</c> process (Windows reuses PIDs, so a pid file a crash left behind can name something
-    /// else); null uses the real process table.
+    /// Reads <c>postmaster.pid</c> in <paramref name="dataDirectory"/>. <paramref name="isPostgresProcess"/> says whether a PID
+    /// is a live <c>postgres</c> process, because Windows reuses PIDs and a leftover pid file can name something else. Null uses
+    /// the real process table.
     /// </summary>
     internal static Located Locate(string dataDirectory, int configuredPort, Func<int, bool>? isPostgresProcess = null)
     {
@@ -188,9 +184,8 @@ internal static class DiagnosticsBundleStoreLocator
         new NpgsqlConnectionStringBuilder(connectionString) { Port = port }.ConnectionString;
 
     /// <summary>
-    /// A refusal that says nothing was listening or ready: a socket error, a connect timeout, or PostgreSQL's own
-    /// "the database system is starting up" (57P03). Anything else (a rejected login, a missing database) is not about
-    /// where the store is, and is left to the plain classification.
+    /// A refusal that says nothing was listening or ready: a socket error, a connect timeout, or "the database system is
+    /// starting up" (57P03). Anything else, such as a rejected login, is not about where the store is.
     /// </summary>
     internal static bool IsNotListening(Exception? error)
     {
@@ -211,11 +206,9 @@ internal static class DiagnosticsBundleStoreLocator
     }
 
     /// <summary>
-    /// Opens the managed store, trying the configured port first. When it is refused, reads the store's own state: a
-    /// live store on another port is used (the service's store, wherever it listens), a store still starting is waited
-    /// for up to <paramref name="startWait"/>, and anything else becomes a fixed reason code that tells "the store is
-    /// not running" from "the bundle looked in the wrong place". <paramref name="open"/> opens one data source on the
-    /// given port, and throws when it cannot.
+    /// Opens the managed store, trying the configured port first. When it is refused, reads the store's own state: a live store
+    /// on another port is used, a store still starting is waited for up to <paramref name="startWait"/>, and anything else
+    /// becomes a fixed reason code. <paramref name="open"/> opens one data source on the given port, and throws when it cannot.
     /// </summary>
     internal static async Task<ConnectResult> ConnectAsync(
         string dataDirectory,
