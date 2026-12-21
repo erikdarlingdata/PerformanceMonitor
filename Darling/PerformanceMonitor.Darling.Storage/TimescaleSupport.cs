@@ -5639,99 +5639,28 @@ WITH NO DATA";
     public const double OtherHourlyRefreshObservedCeilingSeconds = 226.8;
 
     /// <summary>
-    /// How long after a light refresh starts a compression policy may be scheduled — a DECLARED width of 4
-    /// minutes, checked against a 226.8 s ceiling, and derived from no measurement at all (#3188).
+    /// How long after a light refresh starts a compression policy may be scheduled. The width is declared, not
+    /// derived from a measurement, and <c>CompressionPhaseGuardMinutes * 60 &gt;= OtherHourlyRefreshObservedCeilingSeconds</c>
+    /// is held by TimescaleSupportTests (#3188).
     ///
-    /// <para><b>WHY IT IS DECLARED, and this is the whole of #3188's repair.</b> This member IS
-    /// <see cref="UnboundedLightRefreshSeparationMinutes"/>, so its width decides the adjacency the twelve
-    /// light refreshes run under — and their runtimes are a measurement OF that adjacency. Deriving the
-    /// width from <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> therefore made the grid's shape a
-    /// function of a measurement the shape itself produced, and it closed in BOTH directions: a reading
-    /// taken while two of them overlapped asks for a WIDER width than the overlap warrants, and a reading
-    /// taken after the separation worked asks for a NARROWER one that re-creates the overlap. Both
-    /// directions were available on one store inside one day. A declared width has no such input, and what
-    /// the measurement does instead is stated two paragraphs down.</para>
+    /// <para>This member IS <see cref="UnboundedLightRefreshSeparationMinutes"/>. The light refreshes' runtimes
+    /// are a measurement of that adjacency, so deriving the width from them made the grid's shape depend on a
+    /// measurement the shape produced (#3188).</para>
     ///
-    /// <para><b>FOUR, and the reason is what the width BUYS rather than which reading produced it — because
-    /// "this was the maximum we measured" is the defect rather than a justification.</b> UPPER BOUND:
-    /// <see cref="WidestFeasibleCompressionPhaseGuardMinutes"/>, read rather than re-derived — past it the
-    /// heaviest refresh's window no longer clears its own recorded ceiling with the watch line's lead
-    /// intact. COVERAGE: 240 s, which covers every light-refresh population this file admits as a source.
-    /// WHAT IT DECLINES TO COVER: the 265.5 s runs measured under the two-minute adjacency #3186 removed,
-    /// and declining is deliberate —
-    /// <see cref="UnboundedLightRefreshSeparationMinutes"/> states why a ceiling taken from an overlapping
-    /// population would size the separation from the defect the separation exists to remove, and a width
-    /// chosen to cover those runs would do exactly that. THE TRADE, both ways: every minute here is a minute
-    /// off <see cref="HeaviestRefreshWindowMinutes"/> and 50 s off
-    /// <see cref="RefreshSlotWarningSeconds"/>, and every minute here is 60 s more clearance for the light
-    /// class. WHAT IS NOT SETTLED: whether four is the best point on that trade. It is where the grid runs,
-    /// this declaration's job is to stop it moving as a SIDE EFFECT of a measurement, and moving it
-    /// deliberately is a scheduling decision with the upper bound above as its ceiling.</para>
+    /// <para>The upper bound is <see cref="WidestFeasibleCompressionPhaseGuardMinutes"/>. Every minute here comes off
+    /// <see cref="HeaviestRefreshWindowMinutes"/> and 50 s off <see cref="RefreshSlotWarningSeconds"/>.
+    /// A reading past the coverage bound is reported by <see cref="LogRefreshCeilingStaleness"/>.</para>
     ///
-    /// <para><b>THE DIRECTION OF FAILURE INVERTED WITH THE DEPENDENCY, which is what makes this a stronger
-    /// check and not a looser one.</b> Under the derivation ANY measurement was satisfiable: a larger
-    /// reading silently widened this band and took minutes from the heaviest refresh's window, with no
-    /// upper bound of its own — which is why #3183 had to add
-    /// <see cref="WidestFeasibleOtherRefreshCeilingSeconds"/> as the bound the derivation was missing. Under
-    /// the declaration a reading past 240 s fails the coverage requirement
-    /// (<c>CompressionPhaseGuardMinutes * 60 &gt;= OtherHourlyRefreshObservedCeilingSeconds</c>, held by
-    /// TimescaleSupportTests) and is reported live by <see cref="LogRefreshCeilingStaleness"/>. The old form
-    /// could be satisfied by a width that had stopped covering anything; this one goes red.</para>
-    ///
-    /// <para><b>The guard is one-sided, and that asymmetry is the mechanism rather than a simplification.</b>
-    /// #3012's convoy needs compression's <c>AccessExclusiveLock</c> request to ARRIVE while a refresh already
-    /// holds <c>AccessShareLock</c> on the same hypertable: a QUEUED exclusive blocks every subsequent shared
-    /// request, so collector writes pile up behind a lock nobody holds. The reverse order does not compose
-    /// that way — a compression run already holding its lock blocks collectors for its own duration whether or
-    /// not a refresh starts, which is the ordinary cost of compressing and not something a schedule can move.
-    /// So compression is kept clear of the minutes AFTER a refresh start and needs no clearance before the
-    /// next one. That one-sidedness is also what decides which band opens the hour — see
-    /// <see cref="HeaviestRefreshStartMinute"/>.</para>
-    ///
-    /// <para><b>What the width has been, in order, because each form was rejected for a different reason
-    /// (#3174, #3188).</b> It was <c>step / 2</c> — 7 minutes of a uniform slot, asserted as 3x the light
-    /// refreshes' then-recorded ceiling, which was a check on the CHARACTERISATION rather than on anything
-    /// the grid rested on. #3174 made it the ceiling rounded up, which tied it to the measurement it has to
-    /// cover and left the rounding as the whole margin — thin, and stated rather than dressed up. #3188
-    /// removed the tie: a measurement whose own population is decided by this width cannot set it. <b>The
-    /// coverage margin is the whole of what the width buys, and it is 13.2 s</b> against the ceiling
-    /// recorded today — as thin as the derivation's rounding left it, because the recorded value has not
-    /// moved. What the declaration changes is that the value CAN now move without moving a job, and the
-    /// margin the current layout's measured maximum would leave is stated on
-    /// <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> along with why it is not adopted yet. Either
-    /// way the margin can only be consumed by the light refreshes actually getting slower, which goes red at
-    /// the coverage requirement.</para>
-    ///
-    /// <para><b>It can never exceed the gap it sits in</b>, because
-    /// <see cref="HeaviestRefreshStartMinute"/> and <see cref="CompressionPhaseBandMinutes"/> are both
-    /// expressed over it: widening the guard moves the heaviest refresh later and narrows its window rather
-    /// than overrunning a neighbour. TimescaleContinuousAggregateTests holds the three bands to tiling the
-    /// hour exactly, so a guard wide enough to leave no window at all is red rather than silent.</para>
-    ///
-    /// <para><b>It answers a SECOND question, and the same number answers both (#3185).</b>
-    /// <see cref="UnboundedLightRefreshSeparationMinutes"/> IS this member: "how long after a light refresh
-    /// starts is it safe to start something else" is the question the guard asks about a compression policy
-    /// and the light band asks about the next long-running refresh. Two derivations from one constant would
-    /// be two places to update; one declaration cannot disagree with itself. <b>And this is the second
-    /// reason the width is declared rather than derived (#3188):</b> while it was
-    /// <c>ceil(OtherHourlyRefreshObservedCeilingSeconds / 60)</c>, re-deriving that constant moved the light
-    /// band's internal spacing as well as this band's width — so a measurement of the light class silently
-    /// re-laid out the light class. Now re-deriving it moves neither, and whether the spacing should change
-    /// is asked here, once, as a scheduling question.</para>
+    /// <para>The guard is one-sided. A compression <c>AccessExclusiveLock</c> request that arrives while a refresh
+    /// holds <c>AccessShareLock</c> queues and blocks every later shared request, so collector writes pile up
+    /// behind it (#3012). The reverse order has no such convoy, so compression needs no clearance before the next
+    /// refresh. See <see cref="HeaviestRefreshStartMinute"/>.</para>
     /// </summary>
     public const int CompressionPhaseGuardMinutes = 4;
 
     /// <summary>
-    /// The minutes <see cref="CompressionPhaseGuardMinutes"/> and
-    /// <see cref="HeaviestRefreshWindowMinutes"/> SHARE — what the hour has left once the light band and the
-    /// compression band are at the widths their own measurements ask for.
-    ///
-    /// <para>Named because it is the budget the two of them compete for, and because it is the term that
-    /// makes that competition arithmetic rather than prose: every minute the guard takes is a minute the
-    /// heaviest refresh's window loses, and this is the total there is to divide. Derived from the same
-    /// expressions <see cref="HeaviestRefreshStartMinute"/> and
-    /// <see cref="HeaviestRefreshWindowMinutes"/> are built from, so a re-derived grid moves it rather than
-    /// leaving it behind as a second opinion.</para>
+    /// The minutes <see cref="CompressionPhaseGuardMinutes"/> and <see cref="HeaviestRefreshWindowMinutes"/> share:
+    /// what the hour has left after the light and compression bands. Widening the guard shrinks the window.
     /// </summary>
     public static int GuardAndWindowSharedMinutes =>
         MinutesInHourlyCadence
@@ -5740,44 +5669,17 @@ WITH NO DATA";
         - HierarchicalHourlyRefreshCount;
 
     /// <summary>
-    /// The watch line a guard of <paramref name="guardMinutes"/> would leave — the same chain
-    /// <see cref="RefreshSlotWarningSeconds"/> is, evaluated at a hypothetical guard instead of the shipped
-    /// one.
-    ///
-    /// <para><b>It exists so the feasibility question can be ASKED, which the shipped chain cannot do.</b>
-    /// <see cref="HeaviestRefreshWindowMinutes"/> reads <see cref="CompressionPhaseGuardMinutes"/>, so the
-    /// live chain answers for exactly one guard and there is no way to find out what a WIDER guard would
-    /// cost without re-spelling the arithmetic. This is that arithmetic in one place, and
-    /// TimescaleSupportTests requires it to agree with the shipped chain at the live guard — so it cannot
-    /// drift into being a second, kinder model of the grid.</para>
-    ///
-    /// <para>Integer division throughout, matching <see cref="RefreshSlotWarningSeconds"/>: a line computed
-    /// with rounding would sit above the shipped one on some widths and the two would disagree about
-    /// feasibility at exactly the boundary the question is about.</para>
-    ///
-    /// <para>Delegates to <see cref="RefreshSlotWarningSecondsForLightBandAndGuard"/> at the shipped band
-    /// span rather than carrying its own copy of the arithmetic, so the two feasibility questions the hour
-    /// admits — a wider guard and a wider light band — are asked of ONE expression.</para>
+    /// The watch line a guard of <paramref name="guardMinutes"/> would leave: <see cref="RefreshSlotWarningSeconds"/>
+    /// evaluated at a hypothetical guard. TimescaleSupportTests requires it to agree with the shipped chain at the
+    /// live guard. Integer division matches <see cref="RefreshSlotWarningSeconds"/>, so feasibility agrees at the boundary.
     /// </summary>
     public static int RefreshSlotWarningSecondsForGuardMinutes(int guardMinutes) =>
         RefreshSlotWarningSecondsForLightBandAndGuard(LightBandSpanMinutes, guardMinutes);
 
     /// <summary>
     /// The watch line a light band spanning <paramref name="lightBandSpanMinutes"/> and a guard of
-    /// <paramref name="guardMinutes"/> would leave — the shipped chain with BOTH of the terms that compete
-    /// for the hour opened up (#3185).
-    ///
-    /// <para><b>Why the band span had to become a parameter too.</b> #3182 opened the guard because the
-    /// guard's derivation had no upper bound and the hour does. The light band's width has exactly the same
-    /// shape: it is <see cref="LightHourlyRefreshCount"/> minus one times
-    /// <see cref="LightRefreshStepMinutes"/>, neither of which consults what the hour has left, and the
-    /// obvious repair for #3185 was to widen the step. Nothing could ask what that would cost without
-    /// re-spelling the arithmetic, and re-spelled arithmetic is how a second and kinder model of the grid
-    /// gets built. <see cref="WidestFeasibleLightRefreshStepMinutes"/> asks it here instead.</para>
-    ///
-    /// <para>The hour is <see cref="MinutesInHourlyCadence"/> and
-    /// <see cref="CompressionPhaseBandMinutes"/> comes from the catalog, so those two stay closed: what is
-    /// open is the two terms a re-derivation can actually move.</para>
+    /// <paramref name="guardMinutes"/> would leave (#3185). Both terms are open so
+    /// <see cref="WidestFeasibleLightRefreshStepMinutes"/> can ask what a wider step costs without re-spelling the arithmetic.
     /// </summary>
     public static int RefreshSlotWarningSecondsForLightBandAndGuard(
         int lightBandSpanMinutes, int guardMinutes) =>
@@ -5785,35 +5687,13 @@ WITH NO DATA";
         * WindowWatchLeadNumerator / WindowWatchLeadDenominator;
 
     /// <summary>
-    /// The WIDEST <see cref="CompressionPhaseGuardMinutes"/> the hour can carry while the grid's own stated
-    /// precondition still holds at <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> — negative when
-    /// no guard at all leaves a wide enough window.
+    /// The widest <see cref="CompressionPhaseGuardMinutes"/> the hour can carry while
+    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> stays under <see cref="RefreshSlotWarningSeconds"/>.
+    /// Negative when no guard leaves a wide enough window (#3182). That is a grid the hour cannot hold at any guard,
+    /// and the repair is a cheaper refresh or a longer cadence for that aggregate.
     ///
-    /// <para><b>Why this is stated rather than discovered (#3182), and what it became at #3188.</b> The
-    /// guard USED TO BE <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> rounded up to a whole minute,
-    /// and that ceiling is a MAXIMUM over a series with a long tail — so the derivation had no upper bound of
-    /// its own, while the hour does. Nothing in it noticed when the two conflicted: the conflict surfaced as
-    /// a grid already widened past what the hour contains, and then as an argument about which number to
-    /// bend. This term is the bound that derivation was missing. It still binds now the width is DECLARED,
-    /// and it binds a different act: it is the ceiling on what a re-declaration may choose, rather than a
-    /// backstop on what a measurement may silently impose. And
-    /// <see cref="WidestFeasibleOtherRefreshCeilingSeconds"/> converts it back into the units the constant is
-    /// measured in, so a re-derivation that does not fit is red AT THE CONSTANT rather than after the grid
-    /// has been re-dimensioned around it.</para>
-    ///
-    /// <para><b>Searched downward rather than solved, so it is the SHIPPED comparison that decides.</b> The
-    /// precondition is <c>HeaviestHourlyRefreshObservedCeilingSeconds &lt; RefreshSlotWarningSeconds</c>, and
-    /// that line is an integer-divided fraction of an integer window. A closed form would have to reproduce
-    /// two truncations, and a closed form that reproduced them slightly differently would answer feasible
-    /// where the build answers infeasible — the one disagreement this term must not be capable of. The walk
-    /// evaluates the same expression the grid does, at most
-    /// <see cref="GuardAndWindowSharedMinutes"/> times, once.</para>
-    ///
-    /// <para><b>Negative is a real answer, not an error code.</b> A heaviest ceiling large enough that even a
-    /// zero-minute guard leaves too narrow a window is a grid the hour cannot contain at ANY guard, which is
-    /// a different fact from "the guard is too wide" and calls for a different repair — a cheaper refresh or
-    /// a longer cadence for that one aggregate, neither of which is a constant to re-derive. Returning a
-    /// negative says so; throwing would make the caller decide what it meant.</para>
+    /// <para>Searched downward, because the precondition is an integer-divided fraction of an integer window and a
+    /// closed form could disagree with the build at the boundary.</para>
     /// </summary>
     public static int WidestFeasibleCompressionPhaseGuardMinutes
     {
@@ -5833,50 +5713,22 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// The widest <see cref="CompressionPhaseGuardMinutes"/> the hour can carry, expressed in the unit
-    /// <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> is measured in —
-    /// <see cref="WidestFeasibleCompressionPhaseGuardMinutes"/> back in seconds.
-    ///
-    /// <para><b>What it bounds changed at #3188 while the arithmetic did not.</b> While the width was that
-    /// constant rounded up, this was the largest value the CONSTANT could take before the grid stopped
-    /// fitting the hour — a backstop on what a measurement could silently impose. The width is declared now,
-    /// so a measurement imposes nothing and this is the ceiling on what a RE-DECLARATION may choose. Stated
-    /// in seconds either way, because the question a reader arrives with is still "the light refreshes are
-    /// taking N seconds, can the hour give them that", and the answer is a comparison against this
-    /// number.</para>
-    ///
-    /// <para>This is the number a re-derivation of that constant has to be read against. A light-refresh
-    /// census whose maximum lands above it is not a constant to update: it is a statement that the guard the
-    /// measurement asks for and the window the heaviest refresh needs cannot both be had, and that is a
-    /// SCHEDULING decision rather than a renumbering — the same distinction
-    /// <see cref="RefreshSlotHeadroom.SlotExceeded"/> draws for the other constant.</para>
-    ///
-    /// <para>Zero when no guard is feasible at all, because a negative ceiling is not a value the constant
-    /// can take and a bound expressed as one would read as a wider allowance than it is.</para>
+    /// <see cref="WidestFeasibleCompressionPhaseGuardMinutes"/> in the unit
+    /// <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> is measured in (#3188). A light-refresh maximum above it
+    /// is a scheduling decision, not a renumbering. Zero when no guard is feasible, because a negative ceiling reads as a
+    /// wider allowance than it is.
     /// </summary>
     public static int WidestFeasibleOtherRefreshCeilingSeconds =>
         Math.Max(0, WidestFeasibleCompressionPhaseGuardMinutes) * 60;
 
     /// <summary>
-    /// The WIDEST <see cref="LightRefreshStepMinutes"/> the hour can carry while the grid's own stated
-    /// precondition still holds at <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> — zero when
-    /// even a one-minute step leaves too narrow a window.
+    /// The widest <see cref="LightRefreshStepMinutes"/> the hour can carry while
+    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> stays under the watch line. Zero when even a one-minute
+    /// step leaves too narrow a window.
     ///
-    /// <para><b>This exists to answer #3185's first candidate repair in the build rather than in a
-    /// discussion.</b> "Give the light band a step that respects member duration" is the obvious reading of
-    /// a band that overlaps its own members, and it sounds like a trade against
-    /// <see cref="HeaviestRefreshWindowMinutes"/> that someone could choose to make. It is not a trade: this
-    /// returns <see cref="LightRefreshStepMinutes"/> itself, so the shipped step is already the widest the
-    /// hour carries and every duration-derived step is red. A member's duration is answered by
-    /// <see cref="UnboundedLightRefreshSeparationMinutes"/> INSIDE the band because outside it there is
-    /// nothing to spend.</para>
-    ///
-    /// <para><b>Searched downward through the shipped comparison</b>, for
-    /// <see cref="WidestFeasibleCompressionPhaseGuardMinutes"/>'s reason: the line is an integer-divided
-    /// fraction of an integer window, and a closed form that reproduced the two truncations slightly
-    /// differently would answer feasible where the build answers red. Evaluated at the SHIPPED guard, since
-    /// widening the step and widening the guard are alternatives rather than a pair — each is measured
-    /// against the hour with the other where it is.</para>
+    /// <para>It returns <see cref="LightRefreshStepMinutes"/> itself, so a wider step cannot fit and a duration-derived
+    /// step is red (#3185). Searched downward at the shipped guard, for the reason on
+    /// <see cref="WidestFeasibleCompressionPhaseGuardMinutes"/>.</para>
     /// </summary>
     public static int WidestFeasibleLightRefreshStepMinutes
     {
@@ -5897,107 +5749,44 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// The most compression policies the grid will put on one minute — the input the compression band's WIDTH
-    /// is derived from, rather than a figure read off it afterwards.
-    ///
-    /// <para><b>Why this is the input and the width is the output (#3174).</b> The band used to be whatever
-    /// minutes a uniform refresh step left over, and how thinly 70 hypertables spread across them was a
-    /// consequence nobody chose — a test asserted the resulting ceiling was 3 and would have accepted 4 or 5
-    /// from a moved step. The thing that has an operational meaning is the spread: every hypertable's newest
-    /// chunk becomes eligible at a shared UTC boundary (see <see cref="CompressionPhaseMinutes"/>) — midnight
-    /// holds for every rung on the ladder, 1-day, 12h or 6h (#4211), since each divides a day evenly — so the
-    /// count sharing a minute is still the count of simultaneous chunk rewrites at that boundary; a table
-    /// <see cref="RawChunkIntervalPlanner"/> has narrowed only adds boundaries of its own besides it. So the
-    /// spread is stated and the width follows from the catalog.</para>
-    ///
-    /// <para><b>3 preserves the shipped behaviour rather than proposing new behaviour</b>, which is the
-    /// reason to prefer it to any other number here: it is the spread the grid has always produced, so a
-    /// re-derivation that lands on it changes where compression runs without changing how concentrated it is.
-    /// The failure direction is stated: a catalog grown past
-    /// <c>CompressionPhaseMaxPerMinute * CompressionPhaseBandMinutes</c> is red, and the repair is a wider
-    /// band — which the hour can only pay for out of <see cref="HeaviestRefreshWindowMinutes"/>, and only
-    /// while that window still clears <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>.</para>
+    /// The most compression policies the grid puts on one minute. The compression band's width derives from it (#3174).
+    /// Every hypertable's newest chunk becomes eligible at a shared UTC boundary (see
+    /// <see cref="CompressionPhaseMinutes"/>), so the count sharing a minute is the count of simultaneous chunk rewrites.
+    /// A catalog grown past <c>CompressionPhaseMaxPerMinute * CompressionPhaseBandMinutes</c> is red, and the repair is a
+    /// wider band, paid for out of <see cref="HeaviestRefreshWindowMinutes"/>.
     /// </summary>
     public const int CompressionPhaseMaxPerMinute = 3;
 
     /// <summary>
-    /// The compression band's width in minutes: enough for every hypertable we own to start at no more than
-    /// <see cref="CompressionPhaseMaxPerMinute"/> per minute, taken from
-    /// <see cref="HypertableCount"/> so registering a collector moves the band instead of quietly crowding
-    /// it.
+    /// The compression band's width in minutes: enough for every hypertable to start at no more than
+    /// <see cref="CompressionPhaseMaxPerMinute"/> per minute, taken from <see cref="HypertableCount"/>.
     /// </summary>
     public static int CompressionPhaseBandMinutes =>
         (HypertableCount + CompressionPhaseMaxPerMinute - 1) / CompressionPhaseMaxPerMinute;
 
     /// <summary>
-    /// Every minute of the hour a compression policy may start on — the tail of the hour, once every hourly
-    /// refresh has had the clearance its own recorded ceiling asks for.
+    /// Every minute of the hour a compression policy may start on: the tail of the hour, once every hourly refresh
+    /// has had the clearance its own recorded ceiling asks for (#3174).
     ///
-    /// <para><b>RE-DERIVED at #3174, not renumbered.</b> These minutes were the second half of each uniform
-    /// refresh slot with the heaviest refresh's slot dropped, and a grid with no uniform slot makes those
-    /// minutes meaningless. The rule below is the same rule the old one was — no compression minute may start
-    /// while a refresh is running — applied to the re-derived refresh grid, which is why it produces a
-    /// contiguous band at the end of the hour instead of three chunks inside it: the refreshes are contiguous
-    /// now too.</para>
+    /// <para>One predicate: a minute is clear when it is at least its own band past every refresh start, measured
+    /// forward round the hour. The band is <see cref="CompressionPhaseGuardMinutes"/> for a light refresh and the whole
+    /// <see cref="HeaviestRefreshWindowMinutes"/> for <see cref="HeaviestHourlyRefreshView"/>. It walks
+    /// <see cref="HourlyRefreshPhaseOrder"/> through <see cref="RefreshPhaseMinutesFor"/>, so the grid and this band
+    /// cannot drift apart.</para>
     ///
-    /// <para><b>ONE predicate, and both exclusions are cases of it.</b> A minute is clear when it is at least
-    /// its own band past EVERY refresh start, measured forward round the hour. The band is
-    /// <see cref="CompressionPhaseGuardMinutes"/> for a light refresh and
-    /// <see cref="HeaviestRefreshWindowMinutes"/> — the whole window — for
-    /// <see cref="HeaviestHourlyRefreshView"/>. Writing the exclude-whole decision as "its band is its whole
-    /// window" is what keeps it a decision rather than a special case, and it walks
-    /// <see cref="HourlyRefreshPhaseOrder"/> through <see cref="RefreshPhaseMinutesFor"/>, so the grid and
-    /// this band cannot drift apart.</para>
+    /// <para>The heaviest window is excluded whole because the ordinary guard band is the wrong size for it. That
+    /// view occupies most of its window, so the guard would admit minutes inside the refresh. Recovering the few
+    /// minutes past the refresh means sizing a band against a bound that is still moving, which is #3035's
+    /// exclude-versus-guard decision.</para>
     ///
-    /// <para><b>Why the heaviest window is excluded whole rather than guarded.</b>
-    /// <see cref="HeaviestHourlyRefreshView"/> occupies 896 of the 1140 seconds in its window and the
-    /// <see cref="CompressionPhaseGuardMinutes"/> band is 4, so applying the ordinary band to this window
-    /// would admit 11 minutes that sit INSIDE the refresh — the band is the wrong size for it, which is the
-    /// arithmetic the exclusion rests on and the reason widening the band is not the alternative. The other
-    /// 4 minutes of the window are past the refresh and are left on the table deliberately (3 of #3653's
-    /// 1,080 s window, 6 at the A6 freeze's 1,260 s one; #5329's io hourlies took two): recovering them
-    /// means sizing a band for one window against a bound whose population is 57 readings and still moving
-    /// (194 s to 896 s within the clean regime), which is #3035's exclude-versus-guard decision to reopen and
-    /// not a renumbering. Stated in SECONDS against the window in seconds, because the occupancy is only
-    /// exactly stateable to a tenth of a minute while the ceiling happens to be a multiple of six seconds, and
-    /// 896 is not: a figure that has to be rounded to stay in its unit is a rounded claim wearing an exact
-    /// one's clothes.</para>
+    /// <para>Policies are spread over the band rather than sharing one minute. They do not contend on locks, but
+    /// <see cref="CompressAfterDays"/> is 1 day on every table and TimescaleDB epoch-aligns every chunk rung (#4211),
+    /// so every newest chunk becomes eligible at the same UTC midnight. One shared minute would concentrate that
+    /// rewrite into a burst. <see cref="CompressionPhaseMaxPerMinute"/> sets how thin the spread is.
+    /// Clearance to the next refresh differs per minute: see <see cref="CompressionMinuteClearanceMinutes"/>.</para>
     ///
-    /// <para><b>Why a spread rather than one shared minute.</b> All the compression policies would happily
-    /// share a minute as far as LOCKS go — they compress different hypertables, so they do not contend with
-    /// each other at all — but they would then do their real work simultaneously. <see cref="CompressAfterDays"/>
-    /// is 1 day on every table (#4211 ruling decision 1) and TimescaleDB epoch-aligns every rung of the chunk
-    /// ladder — 1-day, 12h or 6h (#4211) — so every hypertable's newest closed chunk becomes eligible at the
-    /// same UTC midnight regardless of which rung it is on; a table <see cref="RawChunkIntervalPlanner"/> has
-    /// narrowed also becomes eligible at its OTHER chunk boundaries through the day, which is more spread to
-    /// account for, not less. Drifting policies discover eligibility at whatever minute they have drifted to,
-    /// which spreads the daily rewrite across the hour; collapsing them onto one minute would concentrate it
-    /// into one. That is a burst this
-    /// change would be INTRODUCING, not removing, so the grid keeps the spread and takes only the drift away.
-    /// How thin the spread has to be is <see cref="CompressionPhaseMaxPerMinute"/>, and the band's width
-    /// follows from it — so the re-derivation moves WHERE compression runs without changing how concentrated
-    /// it is.</para>
-    ///
-    /// <para><b>Concentration is NOT the only property #3112's midnight band is sensitive to, and the
-    /// correction matters because the other one moved.</b> #3174 held the spread constant — <b>24</b> minutes
-    /// at <b>3</b> per minute before and after — and said so. What it did not hold constant, and did not
-    /// claim to, is each minute's CLEARANCE to the next refresh start
-    /// (<see cref="CompressionMinuteClearanceMinutes"/>): under the previous grid the three hypertables whose
-    /// chunk-close runs were measured sat on minutes with 240 s, 180 s and 120 s of clearance against runs of
-    /// 360 s, 198 s and 552 s, so every one of them ran past the refresh that followed it. On this grid the
-    /// same three hold minutes with <b>960 s</b>, <b>480 s</b> and <b>1,440 s</b> — stated in the paragraph's
-    /// standing order (<c>query_stats</c>, <c>query_snapshots</c>, <c>query_store_stats</c>) rather than
-    /// descending, because since #3678 the largest run holds the band's widest minute and the three are no
-    /// longer in band order at all. A contiguous refresh
-    /// band followed by a contiguous compression band puts most of the compression minutes a long way from
-    /// the next refresh, where three chunks of a uniform grid put every compression minute within a guard
-    /// band of one — so the re-derivation changed the axis the band actually ran through, as a consequence of
-    /// its shape rather than as an aim. It remains true that NOTHING here reduces what midnight
-    /// carries.</para>
-    ///
-    /// <para>Declared HERE, after <see cref="HourlyRefreshPhaseOrder"/>, because a static field initializer
-    /// runs in declaration order and this one reads that list through
-    /// <see cref="RefreshPhaseMinutesFor"/>.</para>
+    /// <para>Declared after <see cref="HourlyRefreshPhaseOrder"/> because a static field initializer runs in
+    /// declaration order and this one reads that list through <see cref="RefreshPhaseMinutesFor"/>.</para>
     /// </summary>
     public static readonly IReadOnlyList<int> CompressionPhaseMinutes = BuildCompressionPhaseMinutes();
 
@@ -6033,60 +5822,32 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// The hypertables that carry a compression policy, in phase order — the collector catalog, then
-    /// <c>collection_log</c>, which is a hypertable OUTSIDE that catalog (the same <c>+ 1</c>
-    /// <see cref="HypertableCount"/> accounts for).
+    /// The hypertables that carry a compression policy, in phase order: the collector catalog, then
+    /// <c>collection_log</c>, a hypertable outside that catalog (the same <c>+ 1</c> <see cref="HypertableCount"/>
+    /// accounts for).
     ///
-    /// <para><b>Keyed on the HYPERTABLE, never on a job id.</b> TimescaleDB assigns job ids per deployment, so
-    /// an encoded id would name a different job on every other store. A compression job reports its own
-    /// hypertable directly in <c>timescaledb_information.jobs</c>, which is why the converge needs no catalog
-    /// join to recover identity the way the refresh converge does — and why the id only ever reaches
-    /// <c>alter_job</c> as a bound parameter.</para>
-    ///
-    /// <para>Derived from <see cref="HypertableTables"/> rather than hand-listed, so a new collector is
-    /// registered by adding it to the catalog and there is no second list to forget. That is why an
-    /// unrecognised name is a FOREIGN hypertable — a bring-your-own store's own table, or a fixture table —
-    /// rather than an omission, and is left unphased instead of throwing the way an unregistered hourly view
-    /// does.</para>
+    /// <para>Keyed on the hypertable, never a job id, because TimescaleDB assigns job ids per deployment.
+    /// An unrecognised name is a foreign hypertable (a bring-your-own store's table or a fixture) and is left
+    /// unphased rather than throwing.</para>
     /// </summary>
     public static readonly IReadOnlyList<string> CompressionPhaseOrder =
         HypertableTables.Select(t => t.TargetTable).Append(CollectionLogTable).ToArray();
 
     /// <summary>
-    /// The hypertables whose compression runs are long enough that WHICH minute of the band they hold is an
-    /// operational fact rather than bookkeeping — spread across the band by
-    /// <see cref="s_compressionPhaseSlots"/> instead of taking whatever three minutes their registry
-    /// positions happen to be adjacent to.
+    /// The hypertables whose compression runs are long enough that the minute of the band they hold matters. They
+    /// are spread across the band by <see cref="s_compressionPhaseSlots"/> instead of landing on adjacent minutes.
     ///
-    /// <para><b>Measured, on one production store class, 2026-09-21 — the second night of the band at steady
-    /// state.</b> These are the three longest hourly compression runs and the three largest raw hypertables
-    /// this product has: <c>query_store_stats</c> at 552 s, <c>query_stats</c> at 360 s and
-    /// <c>query_snapshots</c> at 198 s (last-run readings, so no maximum question is answered by them —
-    /// #3119's caveat, and these are the same three readings <c>CompressionClearanceWatchTests</c> quotes).
-    /// Registry order put them at catalog indices 28, 29 and 30 — CONSECUTIVE — so an
-    /// <c>index % Count</c> assignment gave them
-    /// three CONSECUTIVE minutes of the band, they overlapped three-wide for about five minutes at the daily
-    /// chunk close, and eleven alert reads were cancelled inside four minutes. Three runs that each fit their
-    /// own clearance still convoy when they start one minute apart: that is the defect, and the minute
-    /// assignment is where it lives.</para>
+    /// <para>These three registered in consecutive catalog positions, so an <c>index % Count</c> assignment gave them
+    /// consecutive minutes. Their runs overlapped at the daily chunk close and alert reads were cancelled (#3678).</para>
     ///
-    /// <para><b>ORDERED LONGEST-RUN FIRST, and the order is load-bearing rather than tidy.</b> Clearance
-    /// falls one minute per minute across the band (<see cref="CompressionMinuteClearanceMinutes"/>), so the
-    /// first entry takes the band's first slot — its widest clearance — and each later one takes the next
-    /// evenly spaced slot down. Longest first is therefore the only order that puts the most runtime where
-    /// the most space is: reversing this list hands <c>query_store_stats</c>' 552 s the band's tightest
-    /// evenly spaced slot, which <c>CompressionClearanceWatchTests</c> classifies
-    /// <see cref="CompressionClearanceBand.RefreshOverrun"/> and reddens, rather than accepting.</para>
+    /// <para>The order is longest run first. Clearance falls one minute per minute across the band
+    /// (<see cref="CompressionMinuteClearanceMinutes"/>), so the first entry takes the widest clearance. Reversing
+    /// the list reddens <c>CompressionClearanceWatchTests</c> (<see cref="CompressionClearanceBand.RefreshOverrun"/>).</para>
     ///
-    /// <para><b>A table joins this set by MEASUREMENT, recorded here.</b> No predicate over the catalog can
-    /// know which hypertables are big on a given install — row counts, column widths and collector cadence
-    /// all feed it and none is knowable at compile time — so membership is a recorded reading with the
-    /// reading beside it, the way <see cref="HeaviestHourlyRefreshView"/> names its view. A member that
-    /// leaves the catalog is caught by <c>CompressionPhaseAssignmentTests</c> rather than thrown for: a
-    /// static initializer on this type that throws takes every retention horizon and every compression
-    /// statement down with it for the life of the process (<see cref="LightBandHoldsUnboundedRefreshCount(int)"/>
-    /// argues that at length and measured it), so a misspelling degrades to the ordinary fill and goes red in
-    /// CI instead.</para>
+    /// <para>Membership is a recorded measurement: no predicate over the catalog knows which tables are big on an
+    /// install. A member that leaves the catalog is caught by <c>CompressionPhaseAssignmentTests</c> rather than thrown
+    /// for, because a throwing static initializer on this type takes every retention horizon and compression
+    /// statement down for the life of the process.</para>
     /// </summary>
     public static readonly IReadOnlyList<string> HeaviestCompressionTables = new[]
     {
@@ -6096,36 +5857,18 @@ WITH NO DATA";
     };
 
     /// <summary>
-    /// Which SLOT of <see cref="CompressionPhaseMinutes"/> each hypertable's compression policy starts on,
-    /// computed once. <see cref="TryCompressionPhaseMinutesFor"/> is the only reader.
+    /// Which slot of <see cref="CompressionPhaseMinutes"/> each hypertable's compression policy starts on, computed
+    /// once. <see cref="TryCompressionPhaseMinutesFor"/> is the only reader.
     ///
-    /// <para><b>What this replaced, and what it kept.</b> The assignment was
-    /// <c>CompressionPhaseMinutes[index % Count]</c> over <see cref="CompressionPhaseOrder"/> — a pure
-    /// function of a table's REGISTRY POSITION, which is a fact about the order collectors were written in
-    /// and about nothing operational. The BAND is untouched: same start, same width, same minutes, same
-    /// <see cref="CompressionPhaseMaxPerMinute"/> ceiling, so every constant the grid is derived from
-    /// (<see cref="CompressionPhaseBandMinutes"/>, <see cref="HeaviestRefreshWindowMinutes"/>,
-    /// <see cref="AggregateCompressionBandMinute"/>) holds its value. Only WHICH hypertable holds which
-    /// minute moves.</para>
+    /// <para>The Nth member of <see cref="HeaviestCompressionTables"/> takes slot <c>N * Count / HeaviestCompressionTables.Count</c>.
+    /// Every other hypertable fills the remaining seats in registry order, skipping full slots, so the
+    /// <see cref="CompressionPhaseMaxPerMinute"/> ceiling holds by construction.</para>
     ///
-    /// <para><b>The spacing is the band divided by the set.</b> The Nth member of
-    /// <see cref="HeaviestCompressionTables"/> takes slot <c>N * Count / HeaviestCompressionTables.Count</c>
-    /// — for today's 24-minute band and three members, slots 0, 8 and 16: eight minutes apart rather than
-    /// one. Every other hypertable fills the remaining seats in registry order, advancing one slot per table
-    /// and skipping full ones, so the ordinary tables stay spread exactly as the modulus spread them and the
-    /// per-minute ceiling holds by CONSTRUCTION rather than by arithmetic that happens to divide: each slot
-    /// is given <see cref="CompressionPhaseMaxPerMinute"/> seats and a table is never placed in a slot with
-    /// none left.</para>
+    /// <para>A catalog grown past <c>MaxPerMinute * BandMinutes</c> has no seat for its last tables. They fall back
+    /// to the <c>index % Count</c> modulus (#3174) rather than throwing, and TimescaleSupportTests holds that overflow red in CI.</para>
     ///
-    /// <para><b>The overflow case degrades rather than throws</b>, for the reason the heaviest set's doc
-    /// gives. A catalog grown past <c>MaxPerMinute * BandMinutes</c> has no seat for its last tables; those
-    /// fall back to the modulus this map replaced, which is #3174's grid — a grid that shipped, not a new
-    /// one — and TimescaleSupportTests holds that overflow red in CI, where widening the band is a decision
-    /// someone makes deliberately out of the heaviest refresh's window.</para>
-    ///
-    /// <para>Declared HERE, after <see cref="CompressionPhaseMinutes"/> and
-    /// <see cref="CompressionPhaseOrder"/>, because a static field initializer runs in declaration order and
-    /// this one reads both.</para>
+    /// <para>Declared after <see cref="CompressionPhaseMinutes"/> and <see cref="CompressionPhaseOrder"/> because a
+    /// static field initializer runs in declaration order.</para>
     /// </summary>
     private static readonly Dictionary<string, int> s_compressionPhaseSlots = BuildCompressionPhaseSlots();
 
@@ -6205,13 +5948,9 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// Which minute of the hour <paramref name="table"/>'s compression policy starts on; <c>false</c> when
-    /// this product does not own the hypertable, in which case its schedule is none of this code's business
-    /// beyond the <see cref="CompressScheduleInterval"/> tick #1778 already converges.
-    ///
-    /// <para>Accepts a bare or <c>collect.</c>-qualified name: the product always passes the bare
-    /// <c>TargetTable</c>, but the raw-name overload of <see cref="AddCompressionPolicySql(string)"/> is
-    /// reachable with a qualified one.</para>
+    /// Which minute of the hour <paramref name="table"/>'s compression policy starts on. <c>false</c> when this
+    /// product does not own the hypertable. Accepts a bare or <c>collect.</c>-qualified name, because the raw-name
+    /// overload of <see cref="AddCompressionPolicySql(string)"/> is reachable with a qualified one.
     /// </summary>
     public static bool TryCompressionPhaseMinutesFor(string table, out int minutes)
     {
@@ -6238,85 +5977,28 @@ WITH NO DATA";
 
     /// <summary>
     /// How many minutes a compression policy starting on <paramref name="minute"/> has before the next hourly
-    /// refresh starts — the space that minute's run actually has, measured forward round the hour.
+    /// refresh starts, measured forward round the hour (#3112).
     ///
-    /// <para><b>Why this quantity and not the cadence (#3112).</b> The compression band's WIDTH is derived
-    /// from a COUNT (<see cref="CompressionPhaseBandMinutes"/> over
-    /// <see cref="CompressionPhaseMaxPerMinute"/>), and nothing in the grid compares a compression run's
-    /// DURATION to anything. Both instruments that look as though they would catch it miss it, and one of
-    /// them misses by a factor rather than by a margin. #2136's Store Job Over Cadence judges a job against
-    /// its own <c>schedule_interval</c>, which for a compression policy is
-    /// <see cref="CompressScheduleInterval"/> — so its shipped warning share
-    /// (<see cref="RefreshSlotPercentOfHourlyCadence"/>) puts the line at 900 s of a 3,600 s hour, while the
-    /// wall a compression run actually faces is its own minute's clearance, as little as 60 s. That is
-    /// FIFTEEN times too high on the tightest minute in the band; the 552 s chunk-close run measured below
-    /// reads 15.3% of cadence and never approaches the knob at all. And #1778's
-    /// <see cref="LogCompressionActivity"/> reports a run that is STILL RUNNING and a chunk backlog, never a
-    /// completed run's duration against the space it had. So the compression band is the one band of this
-    /// grid with no runtime instrument over its own geometry, and the daily chunk close is precisely a
-    /// compression-runtime event.</para>
+    /// <para>This is the wall a compression run faces. #2136's Store Job Over Cadence judges a job against its own
+    /// <c>schedule_interval</c>, which for compression is <see cref="CompressScheduleInterval"/>, so its warning share
+    /// (<see cref="RefreshSlotPercentOfHourlyCadence"/>) sits far above the clearance of the tightest minute.
+    /// #1778's <see cref="LogCompressionActivity"/> reports only a run still running and a chunk backlog.</para>
     ///
-    /// <para><b>Relation-AGNOSTIC, deliberately, and it is a LOWER BOUND on the true clearance.</b> The lock
-    /// adjacency #3012 formed on is per-relation: a compression policy holds
-    /// <c>AccessExclusiveLock</c> on ONE hypertable and only a refresh reading THAT hypertable queues behind
-    /// it. This takes the minimum over EVERY refresh start, which is the same predicate
-    /// <see cref="CompressionPhaseMinutes"/> is built from — a minimum over a superset can only be smaller
-    /// than a minimum over the contending subset, so this figure is never larger than the true clearance and
-    /// the watch over it therefore speaks EARLIER than a relation-aware one, never later. Taken in that
-    /// direction on purpose: recovering each view's contended relation means parsing
-    /// <see cref="HourlyRefreshDefinitions"/>' CREATE text, which is a test-time capability here and not an
-    /// hourly-sweep one, and a watch that fails toward flagging a harmless overrun is worth more than one
-    /// that can miss a harmful one.</para>
+    /// <para>The minimum is over every refresh start, not only a refresh reading the same hypertable (the lock
+    /// adjacency of #3012 is per relation). It is a lower bound on the true clearance, so the watch over it speaks
+    /// earlier, never later. Recovering each view's relation would mean parsing
+    /// <see cref="HourlyRefreshDefinitions"/>' CREATE text, which only tests can do.</para>
     ///
-    /// <para><b>The band's own range, which is what says where the residual is.</b> Clearance falls one
-    /// minute per minute across the band: 1,440 s on its first minute down to <b>60 s</b> on its last, that
-    /// last figure being exactly one <see cref="LightRefreshStepMinutes"/> step because the bands partition
-    /// the hour and the light band opens the next one. The tail minute is always OCCUPIED — the band is sized
-    /// to hold the whole catalog at <see cref="CompressionPhaseMaxPerMinute"/> per minute, so every minute in
-    /// it carries a policy — so a one-step clearance is a permanent feature of the grid rather than an
-    /// arrangement that happens to be tight today. That is the one-sidedness
-    /// <see cref="HeaviestRefreshStartMinute"/> accepted by DECISION, now carried as a number: which refresh
-    /// band opens the hour was chosen knowing something would still be compressing, and this is how much
-    /// space the something has.</para>
+    /// <para>Clearance falls one minute per minute across the band down to one
+    /// <see cref="LightRefreshStepMinutes"/> step on its last minute. That minute is always occupied because the band is
+    /// sized to hold the whole catalog, so a one-step clearance is permanent. This is the one-sidedness
+    /// <see cref="HeaviestRefreshStartMinute"/> accepted by decision. Placements are derived values pinned by tests.</para>
     ///
-    /// <para><b>What the shipped grid puts where, so the residual is named rather than left to be found.</b>
-    /// <c>query_store_stats</c> — the largest hypertable this store has — sits at <b>:35</b> with
-    /// <b>1,440 s</b>, and <c>procedure_stats</c> sits at <b>:57</b> with <b>120 s</b>, the tightest placement
-    /// any of the large hypertables has. The first of those follows from
-    /// <see cref="HeaviestCompressionTables"/> (#3678: it is that list's first member, so it takes the band's
-    /// widest minute by MEASUREMENT rather than by where its collector sits in the catalog); the second still
-    /// follows from the catalog's ORDER, so a collector registered ahead of it moves it. Both are pinned as
-    /// derived values rather than stated as facts about those two tables, and the prose going stale is what
-    /// reddens the pin.</para>
+    /// <para>The readings that motivated #3112 and #3678 are recorded in those issues. They are last-run readings, so
+    /// none answers a maximum question (#3119).</para>
     ///
-    /// <para><b>The measurement this exists because of, scoped (#3112).</b> In the <c>2026-09-08 00:00Z</c>
-    /// hour on ONE store, three compression policies were read at <b>360 s</b> (<c>query_stats</c>),
-    /// <b>198 s</b> (<c>query_snapshots</c>) and <b>552 s</b> (<c>query_store_stats</c>) — stated in that
-    /// order throughout this paragraph, which is the order of the minutes they held. Those are
-    /// <c>collect.store_metrics</c>' hourly <c>background_job</c> snapshot — a LAST-RUN reading, so no
-    /// maximum question is answered by them (#3119) — and they are one store's and one night's. A far broader
-    /// population exists and is recorded on the change that added this member rather than restated here: a
-    /// multi-week <c>timescaledb_information.job_history</c> census of the same hypertables by hour of day,
-    /// which is maximum-capable where these readings are not. It puts <c>query_store_stats</c>' typical
-    /// midnight run INSIDE the clearance below and its upper tail PAST it. The readings quoted here are
-    /// therefore the weaker instrument, and they are kept because they are the ones the shares stated below
-    /// are computed from — a figure this file can be checked against beats a larger one it cannot. Under the
-    /// grid in force that night the three started at <c>00:26</c>, <c>00:27</c> and <c>00:28</c> with
-    /// <b>240 s</b>, <b>180 s</b> and <b>120 s</b> of clearance, so every one of them ran past the refresh
-    /// that followed it. The one whose hypertable that refresh also READ was <c>query_store_stats</c>, and it
-    /// is that refresh — not the other two — whose runtime went to 160.4 s and then 226.8 s against a
-    /// 20–58 s steady state. On the grid this file ships the same three hold <c>:43</c>, <c>:51</c> and
-    /// <c>:35</c>, where those readings are <b>38%</b>, <b>41%</b> and <b>38%</b> of their clearance —
-    /// eight minutes apart rather than consecutive, because #3678's
-    /// <see cref="HeaviestCompressionTables"/> places these three by measured weight and the rest of the
-    /// catalog fills in around them.
-    /// <b>Nothing here reduces what midnight carries</b>, and the placement that absorbs it was not chosen
-    /// for that: it is a consequence of #3174's re-derivation, which claimed neutrality on CONCENTRATION and
-    /// was neutral on it. Clearance is a different axis and it moved.</para>
-    ///
-    /// <para>Modular in <paramref name="minute"/> rather than range-checked: minute-of-hour arithmetic is
-    /// modular anyway, and this feeds an observability line off a catalog timestamp, so an impossible value
-    /// must cost the line and never the sweep.</para>
+    /// <para>Modular in <paramref name="minute"/> rather than range-checked, because this feeds an observability line and
+    /// an impossible value must cost the line, never the sweep.</para>
     /// </summary>
     public static int CompressionMinuteClearanceMinutes(int minute)
     {
@@ -6346,19 +6028,16 @@ WITH NO DATA";
 
     /// <summary>
     /// The line at which a compression run on <paramref name="minute"/> is worth saying something about:
-    /// <see cref="WindowWatchLeadNumerator"/>/<see cref="WindowWatchLeadDenominator"/> of that minute's
-    /// clearance, the same lead-time fraction #3044 chose for the heaviest refresh's window.
-    ///
-    /// <para>Integer division, so the line is never ABOVE the fraction — a watch that rounded up would speak
-    /// later than its own stated lead time on some widths and not others.</para>
+    /// <see cref="WindowWatchLeadNumerator"/>/<see cref="WindowWatchLeadDenominator"/> of that minute's clearance, the
+    /// lead-time fraction #3044 chose for the heaviest refresh's window. Integer division keeps the line from rising
+    /// above the fraction.
     /// </summary>
     public static int CompressionClearanceWatchSeconds(int minute) =>
         CompressionMinuteClearanceSeconds(minute) * WindowWatchLeadNumerator / WindowWatchLeadDenominator;
 
     /// <summary>
-    /// Where one observed compression run sits against the clearance the minute it started on had. Produced by
-    /// <see cref="ClassifyCompressionClearance"/>; nothing here reads a clock or a catalog, so it pins
-    /// directly.
+    /// Where one observed compression run sits against the clearance its start minute had. Produced by
+    /// <see cref="ClassifyCompressionClearance"/>, which reads no clock or catalog.
     /// </summary>
     public enum CompressionClearanceBand
     {
@@ -6373,30 +6052,18 @@ WITH NO DATA";
         ApproachingRefresh,
 
         /// <summary>At or past <see cref="CompressionMinuteClearanceSeconds"/>. The run was still holding its
-        /// <c>AccessExclusiveLock</c> when AT LEAST ONE hourly refresh started, which is the queue
-        /// <see cref="HourlyRefreshPhaseOrder"/>'s stagger exists to keep empty.
-        ///
-        /// <para><b>At least one, and the band does not say how many.</b> A grid places a job's START; it
-        /// cannot bound its END, and no arrangement of a sixty-minute hour contains a run longer than an
-        /// hour. A long enough compression run passes several refresh starts in sequence — the light band
-        /// alone holds one per minute — so this band must not be read as "one refresh waited". How far past
-        /// the FIRST start the run went is reported (<see cref="CompressionActivity.ClearOfRefreshSeconds"/>);
-        /// how many starts it passed is not derived, because that needs each refresh's own runtime and not
-        /// just its minute.</para></summary>
+        /// <c>AccessExclusiveLock</c> when at least one hourly refresh started. A long run passes several refresh
+        /// starts in sequence, so this does not mean one refresh waited. <see cref="CompressionActivity.ClearOfRefreshSeconds"/>
+        /// reports how far past the first start the run went.</summary>
         RefreshOverrun,
     }
 
     /// <summary>
-    /// Classifies one observed compression runtime against the clearance of the minute it started on.
-    ///
-    /// <para><b>Both boundaries are inclusive</b>, for the reason
-    /// <see cref="ClassifyRefreshSlotHeadroom"/>'s are: a run that took exactly its clearance was still
-    /// running when the refresh started, so <see cref="CompressionClearanceBand.RefreshOverrun"/> has to
-    /// begin at <c>&gt;=</c> rather than past it.</para>
-    ///
-    /// <para>Negative and NaN readings classify <see cref="CompressionClearanceBand.InsideClearance"/> rather
-    /// than throwing — same posture as the refresh classifier, and the same reason: a catalog handing back
-    /// something impossible must cost the line, never the sweep that carries it.</para>
+    /// Classifies one observed compression runtime against the clearance of the minute it started on. Both
+    /// boundaries are inclusive, as in <see cref="ClassifyRefreshSlotHeadroom"/>: a run that took exactly its
+    /// clearance was still running when the refresh started. Negative and NaN readings classify
+    /// <see cref="CompressionClearanceBand.InsideClearance"/> rather than throwing, so a bad catalog value costs the
+    /// line and never the sweep.
     /// </summary>
     public static CompressionClearanceBand ClassifyCompressionClearance(double observedSeconds, int startMinute)
     {
@@ -6429,11 +6096,10 @@ WITH NO DATA";
             RefreshPhaseMinutesFor(view));
 
     /// <summary>
-    /// A DAILY continuous aggregate's refresh policy: <see cref="DailyRefreshStartOffset"/> of window on a
-    /// daily cadence, and NO <c>initial_start</c> — the daily tier keeps TimescaleDB's finish-to-start
-    /// scheduling, exactly as it did before #3012, because it was never near its own cadence and never
-    /// appeared in the convoy. A daily whose parent is another daily takes the one-bucket-wider
-    /// <see cref="DailyChildRefreshStartOffset"/> instead (#6070, <see cref="DailyRefreshStartOffsetFor"/>).
+    /// A DAILY continuous aggregate's refresh policy: <see cref="DailyRefreshStartOffset"/> of window on a daily
+    /// cadence and no <c>initial_start</c>, so the daily tier keeps TimescaleDB's finish-to-start scheduling (it was never
+    /// in the #3012 convoy). A daily whose parent is another daily takes the one-bucket-wider
+    /// <see cref="DailyChildRefreshStartOffset"/> (#6070, <see cref="DailyRefreshStartOffsetFor"/>).
     /// </summary>
     public static string AddDailyRefreshPolicySql(string view)
         => AddContinuousAggregatePolicySql(
@@ -6451,33 +6117,21 @@ WITH NO DATA";
     public const string RefreshPolicyProcName = "policy_refresh_continuous_aggregate";
 
     /// <summary>
-    /// Whether a background job's <c>schedule_interval</c> is ALSO its <c>end_offset</c>, decided from the
-    /// job label the store telemetry names it by.
+    /// Whether a background job's <c>schedule_interval</c> is also its <c>end_offset</c>, decided from the job label
+    /// the store telemetry names it by.
     ///
-    /// <para><b>It is the same argument twice for every refresh policy this product creates except the
-    /// query_stats io hourly's and its sample-count child's.</b>
-    /// <see cref="AddHourlyRefreshPolicySql"/> passes <see cref="HourlyRefreshScheduleInterval"/> as both,
-    /// and <see cref="AddDailyRefreshPolicySql"/> passes <see cref="DailyRefreshScheduleInterval"/> as both;
-    /// TimescaleContinuousAggregateTests pins that equality out of the EMITTED statement, so this predicate
-    /// cannot outlive the fact it reports. The two views with their own end offset
-    /// (<see cref="HasOwnRefreshEndOffset"/>) are answered false: their <c>end_offset</c> is
-    /// <see cref="QueryStatsIoHourlyEndOffset"/> whatever the interval is, so widening the interval does not move
-    /// it. The view is the second token of the label (<see cref="JobCadenceReadSql"/> builds the label as
-    /// <c>proc_name</c> then <c>hypertable_name</c>); a label that names no view keeps the default answer.</para>
+    /// <para>True for every refresh policy this product creates except the query_stats io hourly and its sample-count
+    /// child (<see cref="HasOwnRefreshEndOffset"/>), whose <c>end_offset</c> is
+    /// <see cref="QueryStatsIoHourlyEndOffset"/> whatever the interval is. TimescaleContinuousAggregateTests pins the
+    /// equality out of the emitted statements. The view is the second token of the label
+    /// (<see cref="JobCadenceReadSql"/> builds it as <c>proc_name</c> then <c>hypertable_name</c>).</para>
     ///
-    /// <para><b>Which makes "widen the interval" a collection change here, not a relaxed deadline</b> — the
-    /// half of #3060 an operator actually hits. On the hourly tier it does three things at once: the refresh
-    /// materializes a narrower window, a wider still-filling tail is left unmaterialized, and
-    /// <c>QueryStoreBackfill.RollupStoreHorizon</c> — derived as <see cref="HourlyRefreshStartSpan"/> minus
-    /// that interval — silently shortens with it. Advice that is correct for a compression or retention
-    /// policy alters what gets collected here.</para>
+    /// <para>So widening the interval on the hourly tier changes collection: the refresh materializes a narrower window,
+    /// a wider still-filling tail stays unmaterialized, and <c>QueryStoreBackfill.RollupStoreHorizon</c>
+    /// (<see cref="HourlyRefreshStartSpan"/> minus that interval) shortens with it (#3060).</para>
     ///
-    /// <para>Keyed on <c>proc_name</c> rather than the view or the job id: the policy proc is what decides
-    /// whether the interval carries a second meaning, it is uniform across every deployment, and job ids are
-    /// per-deployment (the <see cref="HourlyRefreshPhaseOrder"/> reasoning). The label is
-    /// <c>proc_name</c> followed by a space or by nothing, so an exact-or-prefixed-token match is the whole
-    /// test — never a substring, which would also match a hypertable that happened to be named after a
-    /// policy.</para>
+    /// <para>Keyed on <c>proc_name</c> because job ids are per deployment (see <see cref="HourlyRefreshPhaseOrder"/>).
+    /// The match is exact or prefixed-token, never a substring, which would also match a hypertable named after a policy.</para>
     /// </summary>
     public static bool ScheduleIntervalDoublesAsEndOffset(string? jobLabel)
         => IsRefreshPolicyLabel(jobLabel) && !HasOwnRefreshEndOffset(ViewOfRefreshPolicyLabel(jobLabel));
@@ -6516,31 +6170,21 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// The refresh policy for a continuous aggregate: materialize
-    /// <c>[now - startOffset, now - endOffset]</c> every <c>scheduleInterval</c>. <c>endOffset</c> leaves the
-    /// still-filling current bucket unmaterialized (no repeated rework); <c>scheduleInterval</c> matches the
-    /// bucket. <c>if_not_exists</c> so a restart re-converges. Prefer
-    /// <see cref="AddHourlyRefreshPolicySql"/> / <see cref="AddDailyRefreshPolicySql"/>, which carry the
-    /// per-tier decisions; this overload exists so those two share one statement shape.
+    /// The refresh policy for a continuous aggregate: materialize <c>[now - startOffset, now - endOffset]</c> every
+    /// <c>scheduleInterval</c>. <c>endOffset</c> leaves the still-filling current bucket unmaterialized.
+    /// <c>if_not_exists</c> lets a restart re-converge. Prefer <see cref="AddHourlyRefreshPolicySql"/> and
+    /// <see cref="AddDailyRefreshPolicySql"/>, which carry the per-tier decisions.
     ///
-    /// <para><b><paramref name="phaseMinutes"/> does two things, and the second one is the less obvious
-    /// half.</b> It puts the job on a known minute of the hour, which is the stagger. It also switches the job
-    /// to a FIXED schedule: TimescaleDB computes the next start from the previous FINISH when
-    /// <c>initial_start</c> is absent, and from the previous START when it is present. Finish-to-start is what
-    /// let one convoy phase-lock a whole family permanently — three jobs with unrelated schedules and very
-    /// different workloads finished within 119 seconds of each other, and then re-started together every hour
-    /// after that. A fixed schedule cannot inherit a phase from a bad hour.</para>
+    /// <para><paramref name="phaseMinutes"/> sets the minute of the hour and also switches the job to a fixed schedule.
+    /// TimescaleDB computes the next start from the previous finish when <c>initial_start</c> is absent and from the
+    /// previous start when it is present. Finish-to-start let one convoy phase-lock a whole family (#3012).</para>
     ///
-    /// <para>The anchor is the NEXT whole hour plus the phase, deliberately in the future: a fixed schedule
-    /// needs a non-null <c>initial_start</c>, and anchoring forward means the statement never depends on
-    /// TimescaleDB's handling of a past anchor. It is computed in UTC (<c>now() AT TIME ZONE 'UTC'</c>, then
-    /// back to <c>timestamptz</c>) rather than with a bare <c>date_trunc('hour', now())</c>, which truncates
-    /// in the SESSION time zone and would land off-grid on any of the half-hour and quarter-hour zones.</para>
+    /// <para>The anchor is the next whole hour plus the phase, in the future, so the statement never depends on how
+    /// TimescaleDB handles a past anchor. It is computed in UTC because <c>date_trunc('hour', now())</c> truncates in the
+    /// session time zone and lands off-grid on half-hour and quarter-hour zones.</para>
     ///
-    /// <para><b><paramref name="bucketsPerBatch"/> slices the run into one transaction per bucket</b> and is
-    /// named only when a caller passes it — see <see cref="DailyRefreshBucketsPerBatch"/> for the incident that
-    /// made a multi-bucket window's single transaction the thing to break up, and for why the hourly tier has
-    /// nothing to slice.</para>
+    /// <para><paramref name="bucketsPerBatch"/> slices the run into one transaction per bucket and is named only when a
+    /// caller passes it. See <see cref="DailyRefreshBucketsPerBatch"/>.</para>
     /// </summary>
     public static string AddContinuousAggregatePolicySql(
         string view,
@@ -6567,24 +6211,19 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// The composer-dimension reshape: the QS hourly CAGG regrouped query_id/plan_id → module_name/query_hash
-    /// (+ weighted sums), and the procedure_stats CAGGs gained schema_name. <c>CREATE ... IF NOT EXISTS</c> cannot
-    /// ALTER an existing CAGG, so a store that already built the OLD shape must DROP it first;
-    /// <see cref="EnsureContinuousAggregatesAsync"/> (run right after) recreates it in the new shape. Each affected
-    /// CAGG is empty (QS on a read-only replica) or only a day or two old, so the drop loses little and the refresh
-    /// backfills the recent window within the hour. Staleness is detected STRUCTURALLY — the OLD QS CAGG still has
-    /// a <c>query_id</c> column; the OLD procedure_stats CAGG lacks <c>schema_name</c> — so this is a strict no-op
-    /// once reshaped, and on a fresh store (no CAGG yet) nothing matches. Failure-isolated: a failed drop leaves the
-    /// old shape in place (logged), never kills startup. query_stats CAGGs are unchanged and untouched. CASCADE
-    /// drops the dependent daily CAGG, which the ensure sweep also recreates.
+    /// Drops a continuous aggregate built on an older shape: the QS hourly CAGG with a <c>query_id</c> column (before the
+    /// <c>module_name</c>/<c>query_hash</c> regroup), and a procedure_stats CAGG lacking <c>schema_name</c>.
+    /// <c>CREATE ... IF NOT EXISTS</c> cannot alter an existing CAGG, so <see cref="EnsureContinuousAggregatesAsync"/>
+    /// recreates it after. Detection is structural, so this is a no-op once reshaped and on a fresh store. A failed drop is
+    /// logged and never kills startup. CASCADE drops the dependent daily CAGG, which the ensure sweep also recreates.
     /// </summary>
     public static Task<int> DropStaleContinuousAggregatesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
         => DropStaleContinuousAggregatesAsync(connection, logger, AggregateJobQuiesceOptions.Default, cancellationToken);
 
     /// <summary>
-    /// The same reshape with the wait for a running job worker (#5551) set by the caller; see
+    /// The same reshape with the wait for a running job worker (#5551) set by the caller, see
     /// <see cref="DropRetiredBaselineAggregatesAsync(NpgsqlConnection, ILogger?, DateTime, AggregateJobQuiesceOptions, CancellationToken)"/>.
-    /// The jobs of an aggregate built on the one being dropped are stopped with it, because the CASCADE takes both.
+    /// Jobs of an aggregate built on the one being dropped are stopped with it, because the CASCADE takes both.
     /// </summary>
     public static async Task<int> DropStaleContinuousAggregatesAsync(
         NpgsqlConnection connection, ILogger? logger, AggregateJobQuiesceOptions quiesce, CancellationToken cancellationToken = default)
@@ -6702,32 +6341,22 @@ WITH NO DATA";
 
     /// <summary>
     /// Creates the continuous aggregates and attaches each one's refresh policy
-    /// (<see cref="AddContinuousAggregatePolicySql"/>): three HOURLY (query_stats, procedure_stats,
-    /// query_store_stats) then two DAILY (query_stats, procedure_stats). The daily tier is HIERARCHICAL — each
-    /// daily CAGG is sourced from its hourly CAGG, so the ordered sweep creates the hourly ones first. Runs in the
-    /// worker's TimescaleDB block (CAGGs need the extension), AFTER hypertables + compression are in place. The
-    /// CREATE and the policy are SEPARATE commands
-    /// per aggregate — a CAGG CREATE cannot run inside a transaction, so it is never batched with another
-    /// statement. Failure-isolated per aggregate: one failure warns and the composer keeps querying raw.
-    /// Idempotent (IF NOT EXISTS on both), so it re-converges every restart. Returns the number ready.
+    /// (<see cref="AddContinuousAggregatePolicySql"/>). The daily tier is hierarchical, so the ordered sweep creates the
+    /// hourly aggregates first. Runs in the worker's TimescaleDB block after hypertables and compression are in place.
+    /// The CREATE and the policy are separate commands per aggregate because a CAGG CREATE cannot run inside a
+    /// transaction. Failure-isolated per aggregate: one failure warns and the composer keeps querying raw. Idempotent,
+    /// so it re-converges every restart. Returns the number ready.
     ///
-    /// <para><b>MUST run AFTER <see cref="ConvergeContinuousAggregateRefreshAsync"/> (#3012).</b> The policy
-    /// half is idempotent only against a policy whose window MATCHES: <c>if_not_exists =&gt; true</c> returns
-    /// -1 for an identical policy, but against one whose window differs it raises <c>22023 refresh interval
-    /// overlaps with an existing continuous aggregate policy</c>. That is measured, and it is unlike
-    /// <c>add_compression_policy</c> and <c>add_retention_policy</c>, which both skip quietly. Run BEFORE the
-    /// converge, this sweep would raise on every hourly view of every already-deployed store, swallow it in
-    /// the per-aggregate catch, and report a count that reads as "the aggregates are broken" when only their
-    /// refresh windows are stale.</para>
+    /// <para>Must run after <see cref="ConvergeContinuousAggregateRefreshAsync"/> (#3012).
+    /// <c>add_continuous_aggregate_policy</c> with <c>if_not_exists =&gt; true</c> returns -1 for an identical policy
+    /// but raises <c>22023 refresh interval overlaps with an existing continuous aggregate policy</c> for one whose
+    /// window differs, unlike <c>add_compression_policy</c> and <c>add_retention_policy</c>. Run first, this sweep
+    /// would raise on every hourly view of an upgraded store and report a count that reads as broken aggregates.</para>
     ///
-    /// <para>Does NOT backfill history, and on a store that already holds history that leaves a real gap rather
-    /// than a merely un-accelerated one (#1759): the aggregates are born WITH NO DATA and each refresh policy
-    /// only reaches its own start offset back (<see cref="HourlyRefreshStartOffset"/> hourly,
-    /// <see cref="DailyRefreshStartOffset"/> daily), so the materialized span begins at roughly creation minus
-    /// that offset and never reaches further back on its own. Reads stay CORRECT because <see cref="RetentionTierRouter"/> routes windows
-    /// below a rollup's measured floor to raw; the materialization itself is an operator op
-    /// (<c>--backfill-rollups</c>), which is where the disk cost is preflighted rather than incurred at
-    /// startup.</para>
+    /// <para>Does not backfill history (#1759). The aggregates are born WITH NO DATA and each policy reaches back only
+    /// its own start offset. Reads stay correct because <see cref="RetentionTierRouter"/> routes windows below a
+    /// rollup's floor to raw. Materializing older history is an operator op (<c>--backfill-rollups</c>), which
+    /// preflights the disk cost instead of incurring it at startup.</para>
     /// </summary>
     public static async Task<int> EnsureContinuousAggregatesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {
@@ -7004,30 +6633,17 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// Every continuous-aggregate REFRESH job in <c>collect</c>, with the three things #3012's treatment is
-    /// made of: the window it re-materializes, whether it is on a fixed schedule, and which minute of the hour
-    /// it starts on.
+    /// Every continuous-aggregate refresh job in <c>collect</c>: the window it re-materializes, whether it is on a
+    /// fixed schedule, and which minute of the hour it starts on (#3012).
     ///
-    /// <para><b>Keyed on the VIEW, and the join matches EITHER identity on purpose.</b> The caller decides
-    /// what each view should look like from <see cref="HourlyRefreshPhaseOrder"/>, so this has to hand it a
-    /// <c>view_name</c>; nothing here or in the caller reads a job id for anything except passing it back to
-    /// <c>alter_job</c>. What the join cannot assume is WHICH name a refresh job reports. The underlying
-    /// <c>bgw_job</c> row carries the aggregate's MATERIALIZATION hypertable id, so the obvious form joins on
-    /// <c>materialization_hypertable_schema/name</c> — and that form is measured to find NOTHING, because
-    /// <c>timescaledb_information.jobs</c> already resolves a continuous-aggregate job back to its USER VIEW
-    /// and reports <c>collect</c> / <c>&lt;view&gt;</c>. Matching either identity is therefore not
-    /// belt-and-braces for its own sake: it is one measured behaviour plus the one the catalog columns imply,
-    /// and it cannot double-count, because a user view lives in <c>collect</c> while a materialization
-    /// hypertable lives in <c>_timescaledb_internal</c> — disjoint, so at most one row can match per job.
-    /// This was a real defect caught by the live test rather than a hypothetical: the materialization-only
-    /// form shipped first and read back nothing at all.</para>
+    /// <para>Keyed on the view, and the join matches either identity. <c>timescaledb_information.jobs</c> resolves a
+    /// continuous-aggregate job back to its user view (<c>collect</c> / <c>&lt;view&gt;</c>), so a join on
+    /// <c>materialization_hypertable_schema/name</c> finds nothing. A user view lives in <c>collect</c> and a
+    /// materialization hypertable in <c>_timescaledb_internal</c>, so at most one row matches per job.</para>
     ///
-    /// <para>Emitted as NUMBERS, not text: <c>start_offset</c> and <c>end_offset</c> come back as seconds so a C# comparison cannot
-    /// be fooled by <c>1 day</c> / <c>1 day 00:00:00</c> / <c>24:00:00</c> all meaning the same interval, and
-    /// the phase comes back as a minute-of-hour already converted to UTC (a bare
-    /// <c>EXTRACT(MINUTE FROM initial_start)</c> would read the SESSION time zone). A policy created with a
-    /// NULL <c>start_offset</c> — refresh from the beginning of time — yields NULL here and is treated as
-    /// stale, which is correct: it is the widest window there is.</para>
+    /// <para>Offsets come back as seconds so a C# comparison cannot be fooled by <c>1 day</c> / <c>24:00:00</c>. The phase
+    /// is converted to UTC because a bare <c>EXTRACT(MINUTE FROM initial_start)</c> reads the session time zone.
+    /// A NULL <c>start_offset</c> (refresh from the beginning of time) yields NULL and is treated as stale.</para>
     /// </summary>
     public const string ContinuousAggregateRefreshStateSql = @"
 SELECT
@@ -7048,28 +6664,18 @@ WHERE j.proc_name = 'policy_refresh_continuous_aggregate'
 AND   ca.view_schema = 'collect'";
 
     /// <summary>
-    /// Moves one EXISTING hourly refresh policy onto the shipped window and phase. <c>$1</c> the job id
-    /// (<c>::integer</c> — <c>alter_job</c> takes <c>job_id INTEGER</c> and PostgreSQL does not down-cast
-    /// bigint during function resolution, the #1586 trap), <c>$2</c> the <c>start_offset</c> text, <c>$3</c>
-    /// the minute of the hour, <c>$4</c> the <c>end_offset</c> text (#11477) or NULL to leave the job's own <c>end_offset</c> as it is.
+    /// Moves one existing hourly refresh policy onto the shipped window and phase. <c>$1</c> the job id
+    /// (<c>::integer</c>, because <c>alter_job</c> takes <c>job_id INTEGER</c> and PostgreSQL does not down-cast bigint
+    /// during function resolution, #1586), <c>$2</c> the <c>start_offset</c> text, <c>$3</c> the minute of the hour,
+    /// <c>$4</c> the <c>end_offset</c> text (#11477) or NULL to leave the job's own <c>end_offset</c>.
     ///
-    /// <para><b>Why this has to exist, and why it is worse than the sibling cases.</b>
-    /// <see cref="ConvergeRetentionHorizonSql"/> and <see cref="ConvergeCompressionScheduleAsync"/> exist
-    /// because their <c>add_*</c> function returns -1 for a policy the store already has and changes nothing.
-    /// <c>add_continuous_aggregate_policy</c> does that only when the window MATCHES. Against a policy whose
-    /// window DIFFERS it raises <c>22023 refresh interval overlaps with an existing continuous aggregate
-    /// policy</c> — measured on a live store, and it is why
-    /// <see cref="EnsureContinuousAggregatesAsync"/> must run AFTER this rather than before. So without this
-    /// the narrowing would not merely fail to reach an upgraded store: the create path would raise on all
-    /// thirteen hourly views every start, be swallowed by that sweep's per-aggregate isolation, and leave the
-    /// policies re-materializing three days an hour forever, with nothing failing until the hypertable grew
-    /// into the same convoy.</para>
+    /// <para>Needed because <c>add_continuous_aggregate_policy</c> raises <c>22023</c> against a policy whose window
+    /// differs, which is why <see cref="EnsureContinuousAggregatesAsync"/> must run after this. Without it an upgraded
+    /// store keeps re-materializing the old wide window forever while that sweep's per-aggregate isolation swallows the error.</para>
     ///
-    /// <para><c>config</c> is updated with <c>jsonb_set</c> against the job's OWN config so the other keys
-    /// (<c>mat_hypertable_id</c>, and <c>end_offset</c> when <c>$4</c> is NULL) are preserved untouched, which is why this is a
-    /// <c>SELECT ... FROM timescaledb_information.jobs</c> rather than a bare function call. <c>scheduled</c>
-    /// is deliberately not named: every un-named <c>alter_job</c> parameter means "leave unchanged", so this
-    /// cannot arm a paused job.</para>
+    /// <para><c>config</c> is updated with <c>jsonb_set</c> against the job's own config so other keys
+    /// (<c>mat_hypertable_id</c>, and <c>end_offset</c> when <c>$4</c> is NULL) survive. <c>scheduled</c> is not named,
+    /// because an un-named <c>alter_job</c> parameter leaves it unchanged and this cannot arm a paused job.</para>
     /// </summary>
     public const string SetContinuousAggregateRefreshSql = @"
 SELECT alter_job(
@@ -7081,37 +6687,27 @@ FROM timescaledb_information.jobs AS j
 WHERE j.job_id = $1::integer";
 
     /// <summary>
-    /// Converges EXISTING hourly continuous-aggregate refresh policies onto both halves of #3012's treatment —
-    /// the narrowed <see cref="HourlyRefreshStartOffset"/> window and the
-    /// <see cref="RefreshPhaseMinutesFor"/> phase grid — for stores that already have policies.
+    /// Converges existing hourly continuous-aggregate refresh policies onto the narrowed
+    /// <see cref="HourlyRefreshStartOffset"/> window and the <see cref="RefreshPhaseMinutesFor"/> phase grid (#3012).
     ///
-    /// <para><b>Behaviour on each of the three store states, because that is the whole contract.</b> A FRESH
-    /// store has no refresh jobs yet — its aggregates are created moments LATER — so this reads an empty set
-    /// and returns 0. A store still carrying the OLD values gets both halves applied on the first start after
-    /// deploy, and the create that follows then finds policies which match. A store an operator already
-    /// patched BY HAND to the right window is matched on the window and left alone on it — it is only
-    /// re-phased if its job is not on a fixed schedule or not on this grid, which is the one case where code
-    /// deliberately wins over a live hand-applied value, and production settled that argument: measured about
-    /// two hours after the offsets were applied by hand, every job read <c>fixed_schedule = false</c> and only
-    /// one of six hourly refreshes was still on the minute it had been set to. Without a fixed schedule the
-    /// next start comes off the previous FINISH, so a hand-applied stagger decays back into coincidence within
-    /// hours.</para>
+    /// <para>A fresh store has no refresh jobs yet, so this reads an empty set and returns 0. A store still on the old
+    /// values gets both applied on the first start and the create that follows finds matching policies. A store
+    /// patched by hand to the right window is re-phased only if its job is off a fixed schedule or off this grid,
+    /// where code deliberately wins over a hand-applied value: without a fixed schedule the next start comes off the
+    /// previous finish and a hand-applied stagger decays back into coincidence within hours.</para>
     ///
-    /// <para><b>DAILY refresh policies are skipped, by membership rather than by name-matching.</b> A view
-    /// that is not on <see cref="HourlyRefreshPhaseOrder"/> is passed over untouched, so the daily tier keeps
-    /// <see cref="DailyRefreshStartOffset"/> and its finish-to-start scheduling. This is the guard against the
-    /// obvious future regression — a "make every refresh window consistent" edit — arriving through the
-    /// converge path instead of through the create path.</para>
+    /// <para>Daily refresh policies are skipped by membership: a view not on <see cref="HourlyRefreshPhaseOrder"/> is
+    /// left untouched, so the daily tier keeps <see cref="DailyRefreshStartOffset"/> and its finish-to-start
+    /// scheduling.</para>
     ///
-    /// <para><b>The io hourly's own end offset (#11477).</b> <see cref="QueryStatsIoHourlyView"/> and its sample-count child
+    /// <para>The io hourly (#11477): <see cref="QueryStatsIoHourlyView"/> and its sample-count child
     /// (<see cref="IoHourlySampleCounts.QueryStatsView"/>, off the grid) are also stale when their <c>end_offset</c> is not
-    /// <see cref="QueryStatsIoHourlyEndOffset"/>, and are rewritten to it together with their minute in one <c>alter_job</c>. Every other
-    /// view's <c>end_offset</c> is neither compared nor written. The first start after deploy rewrites the two policies and the
-    /// next start finds them current and returns 0.</para>
+    /// <see cref="QueryStatsIoHourlyEndOffset"/>, and are rewritten with their minute in one <c>alter_job</c>. No other
+    /// view's <c>end_offset</c> is compared or written.</para>
     ///
-    /// <para>Failure-isolated PER JOB, the #1775 shape: one <c>alter_job</c> that fails (most often because a
-    /// least-privilege bring-your-own store's login does not own the job) leaves that one policy on its old
-    /// window and the rest still converge. Returns how many it moved.</para>
+    /// <para>Failure-isolated per job (#1775): an <c>alter_job</c> that fails, usually because a least-privilege
+    /// bring-your-own store's login does not own the job, leaves that policy on its old window and the rest still
+    /// converge. Returns how many it moved.</para>
     /// </summary>
     public static async Task<int> ConvergeContinuousAggregateRefreshAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -7198,23 +6794,16 @@ WHERE j.job_id = $1::integer";
     }
 
     /// <summary>
-    /// What every continuous-aggregate refresh policy on this store currently batches at — the read half of
+    /// What every continuous-aggregate refresh policy on this store currently batches at: the read half of
     /// <see cref="ConvergeContinuousAggregateBatchingAsync"/> (#3745).
     ///
-    /// <para>Deliberately a SEPARATE statement from <see cref="ContinuousAggregateRefreshStateSql"/> rather
-    /// than a column added to it: that one is the #3012 window-and-phase read, it drives an
-    /// <c>alter_job</c> that MOVES a schedule, and the two converges must be able to disagree about which
-    /// policies they touch — this one reaches only the daily tier, which the other one is explicitly written to
-    /// pass over. The JOIN is the same measured pair of identities for the same reason
-    /// (<c>timescaledb_information.jobs</c> resolves a continuous-aggregate job back to its user view, and the
-    /// materialization-hypertable form reads nothing — matching either cannot double-count, because a user view
-    /// lives in <c>collect</c> and a materialization hypertable in <c>_timescaledb_internal</c>).</para>
+    /// <para>A separate statement from <see cref="ContinuousAggregateRefreshStateSql"/> because the two converges must
+    /// be able to disagree about which policies they touch. This one reaches only the daily tier. The join matches both
+    /// identities for the reason on that statement.</para>
     ///
-    /// <para>The value is read out of the job's own <c>config</c> JSONB, which is where
-    /// <c>add_continuous_aggregate_policy</c> stores it (measured on 2.28.1: <c>"buckets_per_batch": 1</c>).
-    /// A policy created before #3745 has NO such key, so this yields NULL — and NULL is treated as needing
-    /// converge, which is correct: absent means TimescaleDB's default of ten buckets a batch, which for a
-    /// 3-bucket window is the single transaction the incident was.</para>
+    /// <para>The value is read from the job's <c>config</c> JSONB (<c>"buckets_per_batch": 1</c> on 2.28.1). A policy
+    /// without the key yields NULL, treated as needing converge, because absent means TimescaleDB's default of ten
+    /// buckets a batch, which for a 3-bucket window is the single transaction behind #3745.</para>
     /// </summary>
     public const string ContinuousAggregateBatchingStateSql = @"
 SELECT
@@ -7229,50 +6818,31 @@ WHERE j.proc_name = 'policy_refresh_continuous_aggregate'
 AND   ca.view_schema = 'collect'";
 
     /// <summary>
-    /// Sets <c>buckets_per_batch</c> on ONE existing refresh policy and touches nothing else. <c>$1</c> the job
-    /// id (<c>::integer</c> — <c>alter_job</c> takes <c>job_id INTEGER</c> and PostgreSQL does not down-cast
-    /// bigint during function resolution, the #1586 trap), <c>$2</c> the bucket count.
+    /// Sets <c>buckets_per_batch</c> on one existing refresh policy and touches nothing else. <c>$1</c> the job id
+    /// (<c>::integer</c>, the #1586 trap: <c>alter_job</c> takes <c>job_id INTEGER</c>), <c>$2</c> the bucket count.
     ///
-    /// <para><b>The narrowness is the point, and it is what separates this from its #3012 sibling.</b>
-    /// <see cref="SetContinuousAggregateRefreshSql"/> also names <c>fixed_schedule</c> and
-    /// <c>initial_start</c>, because re-phasing a decayed hourly job is half of what it is for. Re-phasing is
-    /// exactly what must NOT happen here: the daily tier keeps TimescaleDB's finish-to-start scheduling on
-    /// purpose (it was never near its own cadence and never appeared in the convoy), and an <c>initial_start</c>
-    /// arriving through a batching converge would silently put seven daily jobs on a fixed schedule as a side
-    /// effect. So only <c>config</c> is named, and only the ONE key inside it is written — <c>jsonb_set</c>
-    /// against the job's own config, so <c>start_offset</c>, <c>end_offset</c> and <c>mat_hypertable_id</c>
-    /// survive verbatim, which is why this is a <c>SELECT … FROM timescaledb_information.jobs</c> rather than a
-    /// bare function call. Verified on a 2.28.1 rig: this form sets the key and leaves <c>initial_start</c>
-    /// unmoved. Every un-named <c>alter_job</c> parameter means "leave unchanged", so this also cannot arm a
-    /// paused job.</para>
+    /// <para>Narrower than <see cref="SetContinuousAggregateRefreshSql"/> on purpose. Naming <c>initial_start</c> would
+    /// put the daily jobs on a fixed schedule, but the daily tier keeps finish-to-start scheduling. Only the one key is
+    /// written with <c>jsonb_set</c> so <c>start_offset</c>, <c>end_offset</c> and <c>mat_hypertable_id</c> survive, and an
+    /// un-named <c>alter_job</c> parameter is left unchanged, so a paused job stays paused. Verified on 2.28.1.</para>
     /// </summary>
     public const string SetContinuousAggregateBatchingSql = "SELECT alter_job(j.job_id, config => jsonb_set(j.config, '{buckets_per_batch}', to_jsonb($2::int))) FROM timescaledb_information.jobs AS j WHERE j.job_id = $1::integer";
 
     /// <summary>
-    /// Converges the DAILY refresh policies an already-deployed store carries onto
-    /// <see cref="DailyRefreshBucketsPerBatch"/> (#3745), without moving a single schedule.
+    /// Converges the daily refresh policies of an existing store onto <see cref="DailyRefreshBucketsPerBatch"/> (#3745),
+    /// without moving a schedule.
     ///
-    /// <para><b>Why a converge is needed at all, when the create path already passes the argument.</b>
-    /// <c>add_continuous_aggregate_policy(… if_not_exists => true)</c> returns -1 for a policy the store
-    /// ALREADY has whose window matches — it does not reconcile the rest of the config — so the batching
-    /// argument added to the create statement reaches new stores only. Every store that survived the incident
-    /// is by definition an old one: its seven daily policies would keep refreshing three buckets in one
-    /// transaction forever while the source read as if it had been fixed. That is the same gap #3012's window
-    /// converge exists to close, arriving one argument later.</para>
+    /// <para><c>add_continuous_aggregate_policy(... if_not_exists => true)</c> returns -1 for an existing policy whose
+    /// window matches and does not reconcile the rest of the config, so the batching argument on the create statement
+    /// reaches new stores only. Same gap as #3012's window converge.</para>
     ///
-    /// <para><b>DAILY only, by membership in <see cref="DailyAggregates"/> rather than by name.</b> An hourly
-    /// policy refreshes one bucket per run already (#3012 made the window the cadence), so setting the key
-    /// there would write a config value that changes no behaviour and would have to be maintained anyway. The
-    /// membership test is against the registry list the ensure sweep and the compression registry read, so a
-    /// daily view added later is batched without an edit here — the <see cref="DailyAggregates"/> hoist is what
-    /// makes that true.</para>
+    /// <para>Daily only, by membership in <see cref="DailyAggregates"/>. An hourly policy already refreshes one bucket
+    /// per run, so the key would change nothing there. A daily view added to that list is batched without an edit here.</para>
     ///
-    /// <para><b>Selects only what differs</b> (NULL — the pre-#3745 shape — counts as different), so a
-    /// converged store issues no <c>alter_job</c> at all and this step is one catalog read per pass. Returns
-    /// how many it set. Failure-isolated PER JOB, the #1775 shape: one <c>alter_job</c> that fails (most often
-    /// a least-privilege bring-your-own store whose login does not own the job) leaves that policy unsliced and
-    /// the rest still converge, and the read itself failing on a plain-PostgreSQL store is a debug line and a
-    /// zero.</para>
+    /// <para>Selects only rows that differ (NULL counts as different), so a converged store issues no <c>alter_job</c>.
+    /// Returns how many it set. Failure-isolated per job (#1775): a failing <c>alter_job</c> (often a least-privilege
+    /// store whose login does not own the job) leaves that policy unsliced, and a failing read on a plain-PostgreSQL store
+    /// is a debug line and a zero.</para>
     /// </summary>
     public static async Task<int> ConvergeContinuousAggregateBatchingAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -7436,26 +7006,20 @@ AND   ca.view_schema = 'collect'";
 
     /// <summary>
     /// The <c>retry_period</c> every scheduled job this product creates carries (#8302): the hourly and daily
-    /// continuous-aggregate refresh policies, and the compression policies on the raw tables, on
-    /// <c>collection_log</c> and on the aggregates.
+    /// continuous-aggregate refresh policies, and the compression policies on the raw tables, <c>collection_log</c> and
+    /// the aggregates.
     ///
-    /// <para><b>Why it must stay well under an hour.</b> After a crashed run (a worker killed between its start and
-    /// end marks: PostgreSQL stopped, a failover, a crash-restart) the scheduler does not run the job at its persisted
-    /// <c>next_start</c>. It recomputes the start in memory as <c>max(5 minutes, retry_period × consecutive_crashes)</c>
-    /// from the moment it last reloaded its job list, and it reloads that list on every <c>alter_job</c>, <c>add_job</c>
-    /// or <c>delete_job</c> anywhere on the store. <see cref="SetRawLastPurgeOutcomeSql"/> is an <c>alter_job</c> once
-    /// an hour, so a retry period at or over the hour is never reached: each reload moves the crashed job another retry
-    /// period out, and a daily refresh policy, whose default retry period is a day, never runs again until a person
-    /// starts it. Measured on a field store: one crash, 45 hours without a run, two daily buckets lost. At 15 minutes a
-    /// crashed job runs within about 15 minutes of the next reload whatever its schedule, three consecutive crashes
-    /// still fit inside the hour, and the value stays above the scheduler's five-minute floor, below which a shorter
-    /// one changes nothing.</para>
+    /// <para>It must stay well under an hour. After a crashed run (PostgreSQL stopped, a failover, a crash-restart) the
+    /// scheduler recomputes the start in memory as <c>max(5 minutes, retry_period × consecutive_crashes)</c> from its last
+    /// job-list reload, and it reloads on every <c>alter_job</c>, <c>add_job</c> or <c>delete_job</c> on the store.
+    /// <see cref="SetRawLastPurgeOutcomeSql"/> is an <c>alter_job</c> once an hour, so a retry period at or over the hour is
+    /// never reached, and a daily refresh policy (default retry period a day) never runs again until a person starts it.
+    /// At 15 minutes a crashed job runs within about 15 minutes of the next reload, three crashes still fit inside the
+    /// hour, and it stays above the scheduler's five-minute floor.</para>
     ///
-    /// <para><b>The constraint this leaves on the rest of the product.</b> Nothing may call <c>alter_job</c>,
-    /// <c>add_job</c> or <c>delete_job</c> more often than every <see cref="PolicyJobListReloadFloorSpan"/>, or a crashed
-    /// job never reaches its retry whatever this value is. Every converge in this file alters only a job whose stored
-    /// value differs, so a converged store issues none; the hourly purge record is the one frequent caller, and once an
-    /// hour is well clear of the floor.</para>
+    /// <para>So nothing may call <c>alter_job</c>, <c>add_job</c> or <c>delete_job</c> more often than every
+    /// <see cref="PolicyJobListReloadFloorSpan"/>. Every converge in this file alters only a job whose stored value
+    /// differs, and the hourly purge record is the one frequent caller.</para>
     /// </summary>
     public const string PolicyJobRetryPeriod = "15 minutes";
 
@@ -7470,10 +7034,9 @@ AND   ca.view_schema = 'collect'";
     /// <summary>
     /// Every scheduled policy job this product creates whose <c>retry_period</c> is not <see cref="PolicyJobRetryPeriod"/>:
     /// the <c>collect</c> refresh policies and the compression policies (raw tables, <c>collection_log</c> and the
-    /// aggregates' materializations, so the compression arm is unscoped the way <see cref="StuckPolicyJobsSql"/>'s is).
-    /// Retention policies are left out: this product never schedules them (#4299), so the scheduler never computes a
-    /// retry for them. TimescaleDB's own jobs match neither arm. One catalog read per pass; a converged store returns
-    /// no rows.
+    /// aggregates' materializations, so the compression arm is unscoped like <see cref="StuckPolicyJobsSql"/>'s).
+    /// Retention policies are left out because this product never schedules them (#4299). TimescaleDB's own jobs match
+    /// neither arm. A converged store returns no rows.
     /// </summary>
     public static string PolicyJobRetryStateSql =>
         $@"SELECT j.job_id, j.proc_name, j.hypertable_name, EXTRACT(EPOCH FROM j.retry_period)::bigint AS retry_seconds
@@ -7490,13 +7053,12 @@ AND   j.retry_period IS DISTINCT FROM INTERVAL '{PolicyJobRetryPeriod}'";
         $"SELECT alter_job($1::integer, retry_period => INTERVAL '{PolicyJobRetryPeriod}')";
 
     /// <summary>
-    /// Puts every scheduled job this product creates on <see cref="PolicyJobRetryPeriod"/> (#8302). Runs AFTER the
-    /// policies exist, on the start path and on the hourly store-maintenance tick, so a fresh store leaves setup with
-    /// it and a store made under a build without it converges on the first pass. Differ-only
-    /// (<see cref="PolicyJobRetryStateSql"/>), so a converged store issues no <c>alter_job</c>, which is what keeps this
-    /// step inside the <see cref="PolicyJobListReloadFloorSpan"/> constraint it exists to serve. Failure-isolated per
-    /// job, the #1775 shape: one that fails (often a least-privilege store whose login does not own the job) logs a
-    /// warning and leaves the rest. Returns how many it changed.
+    /// Puts every scheduled job this product creates on <see cref="PolicyJobRetryPeriod"/> (#8302). Runs after the
+    /// policies exist, on the start path and the hourly store-maintenance tick. Differ-only
+    /// (<see cref="PolicyJobRetryStateSql"/>), so a converged store issues no <c>alter_job</c>, which keeps this step inside
+    /// the <see cref="PolicyJobListReloadFloorSpan"/> constraint. Failure-isolated per job (#1775): a failing
+    /// <c>alter_job</c> (often a least-privilege store whose login does not own the job) logs a warning and leaves the
+    /// rest. Returns how many it changed.
     /// </summary>
     public static async Task<int> ConvergePolicyJobRetryPeriodAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
