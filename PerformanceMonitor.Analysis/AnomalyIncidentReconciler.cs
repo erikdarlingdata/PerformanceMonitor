@@ -13,99 +13,57 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Reconciles each surviving <c>ANOMALY_*</c> story's <see cref="AnalysisStory.IncidentId"/> onto the
-/// REGULAR (non-anomaly) finding that describes the SAME symptom in the SAME run, so the anomaly folds
-/// into that incident instead of rendering as its own card (viewer) and its own e-mail
-/// (<c>AnalysisNotificationService</c>). This runs AFTER
-/// <see cref="InferenceEngine.ClusterIntoIncidents"/> + <see cref="IncidentId.StampClusters"/> and
-/// BEFORE mute-filtering, at the identical wiring site in all three analysis services.
+/// Reconciles each surviving <c>ANOMALY_*</c> story's <see cref="AnalysisStory.IncidentId"/> onto the regular
+/// (non-anomaly) finding that describes the same symptom in the same run, so the anomaly folds into that incident
+/// instead of rendering as its own card and e-mail (<c>AnalysisNotificationService</c>). It runs after
+/// <see cref="InferenceEngine.ClusterIntoIncidents"/> + <see cref="IncidentId.StampClusters"/> and before
+/// mute-filtering, at the same wiring site in all three analysis services.
 ///
-/// <para><b>Fold, don't suppress, don't add graph edges</b> (Round-2 vetted design). Suppression is
-/// rejected — the anomaly carries the vs-baseline delta the regular fact does not, catches
-/// sub-threshold regressions, and covers no-regular-path waits (PAGELATCH_*/ASYNC_NETWORK_IO/…).
-/// Broad <see cref="RelationshipGraph"/> edges are rejected — union-find over the existing THREADPOOL
-/// bridge over-merges unrelated incidents. Reconciling the id keeps every finding while collapsing the
-/// duplicate presentation: nothing is dropped, only the incident tag is rewritten.</para>
+/// <para>Fold, don't suppress, don't add graph edges. The anomaly carries the vs-baseline delta the regular fact does
+/// not, catches sub-threshold regressions, and covers waits with no regular path (PAGELATCH_*, ASYNC_NETWORK_IO).
+/// Broad <see cref="RelationshipGraph"/> edges would over-merge unrelated incidents through the THREADPOOL bridge.
+/// Only the incident tag is rewritten.</para>
 ///
-/// <para><b>Symptom-family map</b> mirrors the collector's grouping
-/// (<see cref="FactCollectorHelpers.WaitFamilyKey"/> / <see cref="FactCollectorHelpers.IsGeneralLockWait"/>)
-/// exactly. <c>ANOMALY_WAIT_PROFILE</c> resolves to the family of its DOMINANT <c>contrib_&lt;TYPE&gt;</c>
-/// driver (Stage A made the whole wait profile one fact, so this is a clean single lookup).
-/// <c>ANOMALY_CPU_SPIKE</c> accepts EITHER CPU family target — the sustained <c>CPU_SQL_PERCENT</c> or
-/// the burst <c>CPU_SPIKE</c> — since a run may key its CPU story on either. Anomalies with no regular
-/// counterpart (batch / session / query-duration, and the db-scoped <c>ANOMALY_OBJECT_*</c> pair) are
-/// unmapped and always stay solo.</para>
+/// <para>The symptom-family map mirrors the collector's grouping (<see cref="FactCollectorHelpers.WaitFamilyKey"/> /
+/// <see cref="FactCollectorHelpers.IsGeneralLockWait"/>). <c>ANOMALY_WAIT_PROFILE</c> resolves to the family of its
+/// dominant <c>contrib_&lt;TYPE&gt;</c> driver. <c>ANOMALY_CPU_SPIKE</c> accepts either CPU family target
+/// (<c>CPU_SQL_PERCENT</c> or <c>CPU_SPIKE</c>). Anomalies with no regular counterpart stay solo.</para>
 ///
-/// <para><b>Fold targets are indexed by EVERY fact key a regular story consumed</b> — its whole
-/// <see cref="AnalysisStory.Path"/>, not just its <see cref="AnalysisStory.RootFactKey"/>. A mapped
-/// family key (<c>CPU_SQL_PERCENT</c>, <c>RESOURCE_SEMAPHORE</c>, <c>BLOCKING_EVENTS</c>, …) is
-/// frequently a MID/LEAF member of a larger story when a higher-severity neighbour roots it
-/// (<c>SOS_SCHEDULER_YIELD → CPU_SQL_PERCENT</c>, <c>PAGEIOLATCH_* → RESOURCE_SEMAPHORE</c>,
-/// <c>THREADPOOL/LCK → BLOCKING_EVENTS</c>); in those common correlated runs NO story is ROOTED on the
-/// family key, so root-only indexing would miss the fold exactly where dedup was most wanted.
-/// <see cref="InferenceEngine.BuildStories"/> consumes each fact into exactly ONE story (its
-/// <c>consumed</c> set), so a given family key belongs to at most one story's path — the mapping is
-/// unambiguous and cannot over-fold onto an unrelated story.</para>
+/// <para>Fold targets are indexed by every fact key a regular story consumed (its whole
+/// <see cref="AnalysisStory.Path"/>), not just its <see cref="AnalysisStory.RootFactKey"/>. A mapped family key is
+/// often a mid or leaf member when a higher-severity neighbour roots the story (<c>SOS_SCHEDULER_YIELD → CPU_SQL_PERCENT</c>),
+/// so root-only indexing would miss the fold. <see cref="InferenceEngine.BuildStories"/> consumes each fact into exactly
+/// one story, so the mapping is unambiguous and cannot over-fold.</para>
 ///
-/// <para><b>Database-aware.</b> The fold only happens when a regular parent with the matching family
-/// key exists in the SAME database (server-scoped findings match on the empty-string database). A
-/// db-scoped <c>ANOMALY_OBJECT_*</c> can therefore never fold into a finding in another database, and
-/// two different databases never share a folded incident.</para>
+/// <para>Database-aware: the fold needs a regular parent with the matching family key in the same database (server-scoped
+/// findings match on the empty-string database), so databases never share a folded incident.</para>
 ///
-/// <para><b>The maintenance arm (#3704).</b> #3538 A9 (PR #3632) gave the graph three edges —
-/// <c>SCH_M</c>, <c>IO_WRITE_LATENCY_MS</c> and <c>WRITELOG</c> onto <c>RUNNING_JOBS</c>, each gated on
-/// the job having FIRED — so a maintenance window's REGULAR cards cluster into one incident. Those
-/// edges are keyed on the regular symptom facts, and an anomaly is exactly the case where the regular
-/// symptom did NOT fire: write latency or log flushes up against the server's own baseline while the
-/// absolute threshold held. So on a server running its own index-maintenance job for two hours, the
-/// engine produced four one-fact <c>ANOMALY_*</c> stories, none with a same-family parent to fold into,
-/// and paged four times without naming the job. The fix is a conditional entry in the FOLD-TARGET set,
-/// not a graph edge (the Round-2 rationale above stands): when an anomaly's resolved family is one of
-/// the three maintenance symptoms (<see cref="MaintenanceFamilies"/>), <c>RUNNING_JOBS</c> joins its
-/// candidate list LAST, so it folds onto the regular story that consumed the job — the job-rooted story,
-/// or a symptom story that reached it through #3632's edge. The fired-gate is structural rather than
-/// re-evaluated: a story carries <c>RUNNING_JOBS</c> in its <see cref="AnalysisStory.Path"/> only when
-/// the fact scored above zero (<see cref="InferenceEngine.BuildStories"/> roots at 0.5 or better, and
-/// the edges' predicate is <c>BaseSeverity &gt; 0</c>), and <c>FactScorer.ScoreJobFact</c> scores the
-/// running-long count on a (1, 3) ramp, so ONE job running long is base 0.5 — which is both "fired" and
-/// "roots a story". A present-but-quiet job (running, not running long) scores 0, drops out of the
-/// working set, roots nothing and is consumed by nothing, so no story carries it and the anomalies stay
-/// exactly as they were. There is therefore no "the job fired but no story carries it" case for the
-/// reconciler to mint an incident for. Anomalies outside the three families (CPU, memory, blocking,
-/// deadlocks, read latency, batch/session/query-duration, the db-scoped object pair) never gain the
-/// job as a target: #3632 declined those edges deliberately — a CPU spike during a rebuild is not the
-/// rebuild's card — and this arm honours the same line.</para>
+/// <para>Maintenance arm (#3704): the graph's three maintenance edges (<c>SCH_M</c>, <c>IO_WRITE_LATENCY_MS</c>,
+/// <c>WRITELOG</c> onto <c>RUNNING_JOBS</c>, #3632) are keyed on regular symptom facts, and an anomaly is the case where
+/// the regular symptom did not fire. So when an anomaly's resolved family is one of <see cref="MaintenanceFamilies"/>,
+/// <c>RUNNING_JOBS</c> joins its fold candidates last. A story carries <c>RUNNING_JOBS</c> in its
+/// <see cref="AnalysisStory.Path"/> only when the fact scored above zero, which is the fired gate. Other anomalies never
+/// gain the job as a target, because #3632 declined those edges (a CPU spike during a rebuild is not the rebuild's
+/// card).</para>
 ///
-/// <para><b>The folded anomaly names the job.</b> The incident's e-mail is led by its highest-severity
-/// member and the viewer/MCP cards render each finding's own frozen <see cref="AnalysisStory.StoryText"/>;
-/// the job story scores 0.5 for one long job while a fired anomaly scores 0.5–1.0 and amplifies from
-/// there, so the anomaly ordinarily leads and the job card may sit under the notify threshold and never
-/// reach the e-mail at all. The name lives on the <c>RUNNING_JOBS</c> fact's <see cref="Fact.ObjectName"/> (#3653,
-/// PR #3693) and reaches the operator only through composed advice frozen into StoryText, so when the
-/// caller passes the run's facts and a maintenance-family anomaly lands on the job's incident, one
-/// sentence naming the job is appended to the anomaly's frozen Investigation (read back with
-/// <see cref="FactAdvice.TryReadStoryText"/>, re-frozen with <see cref="FactAdvice.SerializeForStoryText"/>
-/// — the same <c>{h,i,r}</c> blob every card deserializes, so no renderer changes). The headline is
-/// left alone: it is <c>FactAdvice</c>'s arm and the anomaly's own measurement, and the e-mail's
-/// "Co-fired in this incident" line names the job card whenever it clears the threshold.</para>
+/// <para>The folded anomaly names the job. The incident e-mail is led by its highest-severity member, which is
+/// usually the anomaly, and the job card may sit under the notify threshold. The name lives on the <c>RUNNING_JOBS</c>
+/// fact's <see cref="Fact.ObjectName"/> and reaches the operator only through advice frozen into StoryText. So when the
+/// caller passes the run's facts, one sentence naming the job is appended to the anomaly's frozen Investigation (read
+/// with <see cref="FactAdvice.TryReadStoryText"/>, re-frozen with <see cref="FactAdvice.SerializeForStoryText"/>). The
+/// headline is left alone.</para>
 ///
-/// <para>Stateless — mutates only <see cref="AnalysisStory.IncidentId"/> and, for the maintenance fold
-/// with facts supplied, <see cref="AnalysisStory.StoryText"/> on the passed stories, so it is directly
-/// unit-testable without any collector or store. The one-argument <c>Reconcile</c> is the pre-#3704
-/// signature, kept for the frozen Dashboard twin (now only in the source zip, #6973): it folds by the same rule and
-/// writes no sentence, because the sentence needs the fact.</para>
+/// <para>Stateless: it mutates only <see cref="AnalysisStory.IncidentId"/> and, for the maintenance fold with facts
+/// supplied, <see cref="AnalysisStory.StoryText"/>. The one-argument <c>Reconcile</c> stays for the frozen Dashboard
+/// twin (#6973). It folds by the same rule and writes no sentence, because the sentence needs the fact.</para>
 /// </summary>
 public static class AnomalyIncidentReconciler
 {
     /// <summary>
-    /// Maps a server-scoped <c>ANOMALY_*</c> root key to the REGULAR fact key(s) — symptom family —
-    /// that describe the same event, in priority order (the anomaly folds into the FIRST family that
-    /// has a same-database parent this run). Most anomalies have a single family; <c>ANOMALY_CPU_SPIKE</c>
-    /// accepts either the sustained <c>CPU_SQL_PERCENT</c> or the burst <c>CPU_SPIKE</c>, since a run may
-    /// key its CPU story on either detector. <c>ANOMALY_WAIT_PROFILE</c> is resolved separately from its
-    /// dominant contributor (<see cref="ResolveFamilies"/>). Anomaly keys absent from this map —
-    /// batch-request, session, query-duration spikes, and the db-scoped <c>ANOMALY_OBJECT_GROWTH</c> /
-    /// <c>ANOMALY_OBJECT_CONTENTION</c> — have no regular counterpart and always stay solo.
+    /// Maps a server-scoped <c>ANOMALY_*</c> root key to the regular fact key(s) that describe the same event, in priority
+    /// order (the anomaly folds into the first family with a same-database parent this run).
+    /// <c>ANOMALY_WAIT_PROFILE</c> is resolved separately (<see cref="ResolveFamilies"/>). Keys absent from this map have no
+    /// regular counterpart and stay solo.
     /// </summary>
     private static readonly Dictionary<string, string[]> AnomalyToFamilies = new(StringComparer.Ordinal)
     {
@@ -118,13 +76,10 @@ public static class AnomalyIncidentReconciler
     };
 
     /// <summary>
-    /// #3704: the three REGULAR symptom keys whose graph edge points at <c>RUNNING_JOBS</c>
-    /// (<c>RelationshipGraph.BuildMaintenanceEdges</c>, #3538 A9 / PR #3632) — the schema-lock, write and
-    /// log-flush pressure a long index rebuild, CHECKDB or reload produces. An anomaly whose resolved
-    /// family is one of these gains <see cref="JobKey"/> as its LAST fold-target candidate. A literal list
-    /// rather than a read off the graph because the reconciler is static and graph-less by design; the
-    /// test pins that every member has a "maintenance" edge onto the job and that no other mapped family
-    /// does, so the two cannot drift apart silently.
+    /// #3704: the three regular symptom keys whose graph edge points at <c>RUNNING_JOBS</c>
+    /// (<c>RelationshipGraph.BuildMaintenanceEdges</c>, #3632). An anomaly in one of these families gains
+    /// <see cref="JobKey"/> as its last fold-target candidate. A literal list because the reconciler is static and
+    /// graph-less. A test pins that every member has a maintenance edge onto the job and no other mapped family does.
     /// </summary>
     internal static readonly IReadOnlySet<string> MaintenanceFamilies =
         new HashSet<string>(StringComparer.Ordinal) { "SCH_M", "IO_WRITE_LATENCY_MS", "WRITELOG" };
@@ -139,25 +94,20 @@ public static class AnomalyIncidentReconciler
     internal const string JobSentenceMarker = "RUNNING_JOBS fired in the same window";
 
     /// <summary>
-    /// Rewrites the incident id of each <c>ANOMALY_*</c> story that has a same-run, same-database
-    /// regular parent onto that parent's incident id. No-op when there are fewer than two
-    /// non-absolution stories or no regular stories to fold into. The pre-#3704 signature: folds by every
-    /// rule the two-argument form does (including the maintenance arm, whose gate is structural) but
-    /// cannot name the job, because the name is on the fact and this form is not given the facts. The
-    /// live SKUs call the two-argument form; this one remains for the frozen Dashboard source zip.
+    /// Rewrites the incident id of each <c>ANOMALY_*</c> story that has a same-run, same-database regular parent onto that
+    /// parent's incident id. No-op when there are fewer than two non-absolution stories or no regular stories to fold into.
+    /// It cannot name the job because it is not given the facts, so it remains only for the frozen Dashboard source zip.
     /// </summary>
     public static void Reconcile(IReadOnlyList<AnalysisStory> stories) =>
         Reconcile(stories, facts: null);
 
     /// <summary>
-    /// Rewrites the incident id of each <c>ANOMALY_*</c> story that has a same-run, same-database
-    /// regular parent onto that parent's incident id, and — for a maintenance-family anomaly that lands
-    /// on the incident carrying the fired <c>RUNNING_JOBS</c> — appends one sentence naming the job to the
-    /// anomaly's frozen StoryText (#3704). <paramref name="facts"/> is the run's FULL scored fact list,
-    /// the same list <see cref="InferenceEngine.ClusterIntoIncidents"/> and <c>FactAdvice.PopulateStoryText</c>
-    /// were given; only the <c>RUNNING_JOBS</c> fact is read from it, for its fired bit and its
-    /// <see cref="Fact.ObjectName"/>. Null skips the sentence and changes nothing else. No-op when there
-    /// are fewer than two non-absolution stories or no regular stories to fold into.
+    /// Rewrites the incident id of each <c>ANOMALY_*</c> story that has a same-run, same-database regular parent onto that
+    /// parent's incident id. A maintenance-family anomaly that lands on the incident carrying the fired <c>RUNNING_JOBS</c>
+    /// also gets one sentence naming the job appended to its frozen StoryText (#3704). <paramref name="facts"/> is the run's
+    /// full scored fact list, and only the <c>RUNNING_JOBS</c> fact is read from it, for its fired bit and
+    /// <see cref="Fact.ObjectName"/>. Null skips the sentence. No-op when there are fewer than two non-absolution stories or
+    /// no regular stories to fold into.
     /// </summary>
     public static void Reconcile(IReadOnlyList<AnalysisStory> stories, IReadOnlyList<Fact>? facts)
     {
@@ -168,15 +118,10 @@ public static class AnomalyIncidentReconciler
         if (incidentStories.Count < 2)
             return;
 
-        // Index the REGULAR (non-anomaly) stories by (fact key, database) over EVERY key the story
-        // consumed — its whole Path (root + mid/leaf members), not just its root. A mapped family key
-        // is frequently a non-root member of a larger story (SOS_SCHEDULER_YIELD -> CPU_SQL_PERCENT,
-        // THREADPOOL/LCK -> BLOCKING_EVENTS); indexing the whole path is what lets the anomaly fold
-        // there. BuildStories consumes each fact into exactly one story, so a given key belongs to at
-        // most one story's path — this cannot over-fold. The database is normalized (null/empty -> "")
-        // so a server-scoped anomaly matches its server-scoped counterpart on "", while a db-scoped
-        // anomaly only ever matches a regular finding in its OWN database. On the (shouldn't-happen,
-        // consumed-set-violating) chance two stories share a (key, db), keep the highest-severity one.
+        // Index the regular (non-anomaly) stories by (fact key, database) over every key the story consumed, not just its root.
+        // A mapped family key is often a non-root member of a larger story, and BuildStories consumes each fact into one story,
+        // so this cannot over-fold. The database is normalized (null/empty -> "") so a server-scoped anomaly matches on "" and a
+        // db-scoped one only matches its own database. If two stories share a (key, db), keep the highest-severity one.
         var regularByKey = new Dictionary<(string Key, string Db), AnalysisStory>();
         foreach (var s in incidentStories)
         {
@@ -195,13 +140,9 @@ public static class AnomalyIncidentReconciler
         if (regularByKey.Count == 0)
             return;
 
-        // #3704: the incident ids that CARRY the job — every regular story with RUNNING_JOBS on its path
-        // (the job-rooted story, or the symptom story that consumed it through a maintenance edge) and,
-        // through the union ClusterIntoIncidents already performed, every story stamped with the same id
-        // (a lone SCH_M story unions onto the job across its own edge without carrying the key itself).
-        // A maintenance-family anomaly that ends up on one of these ids gets the job sentence below. The
-        // set is empty whenever the job did not fire — a quiet RUNNING_JOBS scores 0, roots nothing and
-        // is consumed by nothing — which is the whole of the fired-gate on this path.
+        // #3704: the incident ids that carry the job: every regular story with RUNNING_JOBS on its path, and every story
+        // stamped with the same id by ClusterIntoIncidents (a lone SCH_M story unions onto the job across its own edge). The set
+        // is empty whenever the job did not fire, because a quiet RUNNING_JOBS scores 0 and is consumed by nothing.
         var jobIncidentIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var s in incidentStories)
         {
@@ -224,11 +165,8 @@ public static class AnomalyIncidentReconciler
             var families = ResolveFamilies(anomaly);
             var isMaintenance = families.Any(MaintenanceFamilies.Contains);
 
-            // #3704: a maintenance-family anomaly tries its own family FIRST (a fired regular symptom is
-            // the closer parent, and when the job fired that story consumed the job through #3632's edge,
-            // so both routes land on one incident) and the job LAST — the case the live page hit, where
-            // no regular symptom fired and the job story was the only thing in the run that named the
-            // event. Every other anomaly keeps exactly its pre-#3704 candidates.
+            // #3704: a maintenance-family anomaly tries its own family first (a fired regular symptom is the closer parent) and the
+            // job last, which covers the case where no regular symptom fired and only the job story named the event.
             var candidates = isMaintenance ? families.Append(JobKey) : families;
 
             foreach (var family in candidates)
@@ -252,16 +190,12 @@ public static class AnomalyIncidentReconciler
     }
 
     /// <summary>
-    /// Appends the one sentence tying a folded maintenance-family anomaly to the fired job, into the
-    /// anomaly's frozen <c>{h,i,r}</c> StoryText Investigation. Named when the fact carries the job's
-    /// name on <see cref="Fact.ObjectName"/> (#3653: the job furthest past its own history, chosen among
-    /// the running-long rows only), unnamed — pointing at the Running Jobs view — when it does not (a
-    /// store whose <c>job_name</c> was NULL). The register is <c>FactAdvice</c>'s <c>LinkedJobClause</c>,
-    /// which the SCH_M / IO_WRITE_LATENCY_MS / WRITELOG cards carry for the same link; this is the
-    /// anomaly-side counterpart, written here because the anomaly composers ran before the fold existed
-    /// and the fold is the only place that knows it happened. Idempotent on the marker. A StoryText that
-    /// is empty or not the frozen blob (a legacy shape no engine-built story has) is left untouched —
-    /// the reconciler does not own that format and will not guess at it.
+    /// Appends the one sentence tying a folded maintenance-family anomaly to the fired job, into the anomaly's frozen
+    /// <c>{h,i,r}</c> StoryText Investigation. Named when the fact carries the job's name on <see cref="Fact.ObjectName"/>
+    /// (#3653: the job furthest past its own history among the running-long rows), unnamed and pointing at the Running Jobs
+    /// view when it does not. The wording matches <c>FactAdvice</c>'s <c>LinkedJobClause</c>. The anomaly composers ran
+    /// before the fold, so only the fold knows it happened. Idempotent on the marker. A StoryText that is empty or not the
+    /// frozen blob is left untouched, because the reconciler does not own that format.
     /// </summary>
     private static void AppendJobSentence(AnalysisStory anomaly, Fact jobFact)
     {
@@ -278,10 +212,8 @@ public static class AnomalyIncidentReconciler
     }
 
     /// <summary>
-    /// Every fact key a regular story consumed — its full <see cref="AnalysisStory.Path"/> (root plus
-    /// each mid/leaf member) so a family key that is a NON-ROOT member is still indexable as a fold
-    /// target. Falls back to the root key alone when a story carries no path (defensive; real stories
-    /// from <see cref="InferenceEngine.BuildStory"/> always have a populated path).
+    /// Every fact key a regular story consumed: its full <see cref="AnalysisStory.Path"/>, so a family key that is a non-root
+    /// member is still indexable. Falls back to the root key when a story carries no path.
     /// </summary>
     private static IEnumerable<string> FoldKeys(AnalysisStory story)
     {
@@ -296,10 +228,9 @@ public static class AnomalyIncidentReconciler
         key is not null && key.StartsWith("ANOMALY_", StringComparison.Ordinal);
 
     /// <summary>
-    /// The regular-finding family key(s) an anomaly story may fold into, in priority order, or an empty
-    /// list when the anomaly has no regular counterpart (it then stays solo). <c>ANOMALY_WAIT_PROFILE</c>
-    /// resolves to the family of its dominant <c>contrib_&lt;TYPE&gt;</c> driver; <c>ANOMALY_CPU_SPIKE</c>
-    /// resolves to both CPU families (sustained then burst); every other mapped anomaly resolves to one.
+    /// The regular-finding family key(s) an anomaly story may fold into, in priority order, or an empty list when it has no
+    /// regular counterpart. <c>ANOMALY_WAIT_PROFILE</c> resolves to the family of its dominant <c>contrib_&lt;TYPE&gt;</c>
+    /// driver and <c>ANOMALY_CPU_SPIKE</c> to both CPU families (sustained then burst).
     /// </summary>
     private static string[] ResolveFamilies(AnalysisStory anomaly)
     {
@@ -330,13 +261,10 @@ public static class AnomalyIncidentReconciler
     }
 
     /// <summary>
-    /// The wait FAMILY of the <c>ANOMALY_WAIT_PROFILE</c>'s dominant (largest-ms) <c>contrib_&lt;TYPE&gt;</c>
-    /// metadata entry, mapped through <see cref="FactCollectorHelpers.WaitFamilyKey"/> so it matches the
-    /// grouped regular wait fact (CX* → CXPACKET, general lock modes → LCK, everything else → itself).
-    /// Ties are broken by ordinal type name so the result is deterministic across dictionary orderings.
-    /// A contributor whose <c>bar_excluded_&lt;TYPE&gt;</c> marker is 1 (the Azure young-baseline bar that fired
-    /// left that wait out) is skipped, unless every contributor is marked; then the largest wins as before.
-    /// Null when there is no <c>contrib_</c> metadata to resolve.
+    /// The wait family of the <c>ANOMALY_WAIT_PROFILE</c>'s dominant (largest-ms) <c>contrib_&lt;TYPE&gt;</c> metadata entry,
+    /// mapped through <see cref="FactCollectorHelpers.WaitFamilyKey"/> to match the grouped regular wait fact. Ties break by
+    /// ordinal type name. A contributor whose <c>bar_excluded_&lt;TYPE&gt;</c> marker is 1 (the Azure young-baseline bar left
+    /// that wait out) is skipped unless every contributor is marked. Null when there is no <c>contrib_</c> metadata.
     /// </summary>
     internal static string? DominantWaitFamily(Dictionary<string, double>? metadata)
     {

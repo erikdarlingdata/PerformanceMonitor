@@ -13,29 +13,23 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Pure, data-source-agnostic fact-shaping helpers shared by the per-app fact collectors
-/// (Dashboard's SqlServerFactCollector and Lite's DuckDbFactCollector). These operate only on the
-/// already-collected <see cref="Fact"/> list plus <see cref="AnalysisContext"/>, so both apps emit
-/// and group facts identically regardless of where the underlying data was read from. Keeping one
-/// copy here prevents the two collectors from drifting apart.
+/// Pure fact-shaping helpers shared by Dashboard's SqlServerFactCollector and Lite's DuckDbFactCollector, so both
+/// emit and group facts identically. They operate only on the collected <see cref="Fact"/> list and
+/// <see cref="AnalysisContext"/>.
 /// </summary>
 public static class FactCollectorHelpers
 {
     /// <summary>
-    /// Builds the SERVER_HARDWARE fact from the newest <c>server_properties</c> row, or returns null when there is no CPU count to
-    /// carry (no fact at all: every reader of it takes it by key and treats an absent fact as "not collected").
+    /// Builds the SERVER_HARDWARE fact from the newest <c>server_properties</c> row, or null when there is no CPU count.
+    /// Readers take the fact by key and treat an absent fact as not collected.
     ///
-    /// <para>Off an Azure SQL Database the fact is what it always was. ON one (<paramref name="hardwareIsTheHosts"/>), the stored
-    /// <c>hyperthread_ratio</c>, <c>physical_memory_mb</c>, <c>socket_count</c> and <c>cores_per_socket</c> describe the HOST, not
-    /// what the database is given (a 1-vCore database read 0 sockets, 32 cores per socket and about 912 GB), so the fact carries none
-    /// of them. It carries the vCores instead: <paramref name="cpuCount"/> is then the <c>vcore_count</c> parsed from the service
-    /// objective (not the stored <c>cpu_count</c>, the schedulers the database can see, which can be higher), and it is 0 for an
-    /// objective that names none (a DTU model or an elastic pool), which leaves no fact. The vCores ride twice: as <c>cpu_count</c>,
-    /// and as <c>vcore_count</c>, the figure the recommended MAXDOP is taken from where an Azure SQL Database has no
-    /// <c>cores_per_socket</c> to give (see <c>FactRemediation.MaxdopBasisFrom</c>). Nothing that reads the fact (the MAXDOP advice,
-    /// the config audit, the LPIM advisory) can compute from the host's topology or memory.</para>
-    ///
-    /// <para>Both apps call this, so the two collectors cannot drift in what the fact carries.</para>
+    /// <para>On an Azure SQL Database (<paramref name="hardwareIsTheHosts"/>) the stored <c>hyperthread_ratio</c>,
+    /// <c>physical_memory_mb</c>, <c>socket_count</c> and <c>cores_per_socket</c> describe the host, not the database,
+    /// so the fact carries none of them. It carries vCores instead: <paramref name="cpuCount"/> is the
+    /// <c>vcore_count</c> parsed from the service objective, not the stored <c>cpu_count</c> (schedulers the database can
+    /// see, which can be higher). It is 0 for an objective that names none (DTU model, elastic pool), which leaves no
+    /// fact. The vCores ride as <c>cpu_count</c> and as <c>vcore_count</c>, the figure the recommended MAXDOP uses when
+    /// there is no <c>cores_per_socket</c> (see <c>FactRemediation.MaxdopBasisFrom</c>).</para>
     /// </summary>
     public static Fact? BuildServerHardwareFact(
         AnalysisContext context, bool hardwareIsTheHosts, int cpuCount, int hyperthreadRatio, long physicalMemoryMb,
@@ -75,15 +69,10 @@ public static class FactCollectorHelpers
     public const long LpimAdvisoryMinPhysicalMemoryMb = 32 * 1024;
 
     /// <summary>
-    /// Emits the WS5 advise-only server-health facts (IFI off / LPIM off / memory dumps) from the
-    /// latest server_properties values, applying the noise-control gating both apps share:
-    ///   • IFI: emit whenever the value is known (Value = enabled bit) — universally good advice.
-    ///   • LPIM: emit only on non-Express editions with meaningful RAM (Value = enabled bit) — so a
-    ///     tiny instance never flags. When LPIM is ON the emitted Value scores 0 (harmless). The RAM
-    ///     gate reads <c>server_properties.physical_memory_mb</c>, which on an Azure SQL Database is the
-    ///     HOST's, so <paramref name="hardwareIsTheHosts"/> leaves the advisory out there: the gate has no
-    ///     figure of the database's own to read.
-    ///   • Dumps: emit whenever the count is known (Value = count) — the scorer flags count > 0.
+    /// Emits the advise-only server-health facts (IFI off, LPIM off, memory dumps) from the latest server_properties
+    /// values. IFI emits whenever the value is known. LPIM emits only on non-Express editions with meaningful RAM, and
+    /// scores 0 when on. <paramref name="hardwareIsTheHosts"/> leaves LPIM out on an Azure SQL Database, where
+    /// <c>physical_memory_mb</c> is the host's. Dumps emit whenever the count is known.
     /// </summary>
     public static void EmitServerHealthFacts(
         AnalysisContext context, List<Fact> facts, string edition, long physicalMemMb,
@@ -140,21 +129,13 @@ public static class FactCollectorHelpers
     }
 
     /// <summary>
-    /// Groups general lock waits (X, U, IX, SIX, BU, IU, UIX, etc.) into a single "LCK" fact.
-    /// Keeps individual facts for:
-    ///   - LCK_M_S, LCK_M_IS (reader/writer blocking — RCSI signal)
-    ///   - LCK_M_RS_*, LCK_M_RIn_*, LCK_M_RX_* (serializable/repeatable read signal)
-    ///   - LCK_M_SCH_M (schema-modification lock — DDL/index operations), keyed SCH_M by
-    ///     <see cref="WaitFactKey"/> before this runs (#7178). LCK_M_SCH_S (readers queued behind a
-    ///     schema change) is a general lock wait here and folds into LCK, as before.
-    /// Individual constituent wait times are preserved in metadata as "{type}_ms" keys.
+    /// Groups general lock waits (X, U, IX, SIX, BU, IU, UIX, etc.) into one "LCK" fact. Individual facts stay for
+    /// LCK_M_S and LCK_M_IS (RCSI signal), LCK_M_RS_*, LCK_M_RIn_*, LCK_M_RX_* (serializable signal), and LCK_M_SCH_M,
+    /// keyed SCH_M by <see cref="WaitFactKey"/> before this runs (#7178). Constituent wait times stay in metadata as
+    /// "{type}_ms" keys.
     ///
-    /// <para>The grouped Value is the SUM of the constituents' Values, not a fresh division (#3538 A2).
-    /// Every wait fact in a pass is a fraction of the same denominator — the observed collection time
-    /// stamped on the context, or the nominal window in a collector that does not stamp one — so the
-    /// sum is exactly the grouped fraction, and this helper stays correct whichever denominator the
-    /// collector chose without having to know which. Dividing here by the nominal window again would
-    /// have quietly re-introduced the coverage-blind rate for the LCK and CXPACKET families only.</para>
+    /// <para>The grouped Value is the sum of the constituents' Values (#3538). Every wait fact in a pass is a fraction
+    /// of the same denominator, so the sum is the grouped fraction whichever denominator the collector chose.</para>
     /// </summary>
     public static void GroupGeneralLockWaits(List<Fact> facts, AnalysisContext context)
     {
@@ -198,9 +179,8 @@ public static class FactCollectorHelpers
     }
 
     /// <summary>
-    /// Groups all CX* parallelism waits (CXPACKET, CXCONSUMER, CXSYNC_PORT, CXSYNC_CONSUMER, etc.)
-    /// into a single "CXPACKET" fact. They all indicate the same thing: parallel queries are running.
-    /// Individual wait times are preserved in metadata for detailed analysis.
+    /// Groups all CX* parallelism waits (CXPACKET, CXCONSUMER, CXSYNC_PORT, etc.) into one "CXPACKET" fact. Individual
+    /// wait times stay in metadata.
     /// </summary>
     public static void GroupParallelismWaits(List<Fact> facts, AnalysisContext context)
     {
@@ -243,14 +223,10 @@ public static class FactCollectorHelpers
     }
 
     /// <summary>
-    /// Stamps <c>coverage_fraction</c> — the observed share of the nominal window the fact's Value was
-    /// divided over — when the collector stamped one (#3538 A2). The wait facts carry it under this
-    /// name rather than as an <c>observed_duration_ms</c> because <c>FactAdvice.DominantLockMode</c>
-    /// reads every non-standard <c>*_ms</c> key on the grouped LCK fact as a lock MODE; a divisor named
-    /// in milliseconds would have been reported as "the largest single contributor". The divisor is
-    /// recoverable as <c>period_duration_ms × coverage_fraction</c>. Omitted, not zeroed, for a
-    /// collector that never stamped coverage (the frozen Dashboard twin), so its facts keep their
-    /// pre-#3538 shape exactly.
+    /// Stamps <c>coverage_fraction</c>, the observed share of the nominal window the fact's Value was divided over, when
+    /// the collector stamped one (#3538). It is not named <c>observed_duration_ms</c> because
+    /// <c>FactAdvice.DominantLockMode</c> reads every non-standard <c>*_ms</c> key on the LCK fact as a lock mode. The
+    /// divisor is <c>period_duration_ms × coverage_fraction</c>. Omitted for a collector that never stamped coverage.
     /// </summary>
     public static void AddCoverageFraction(Dictionary<string, double> metadata, AnalysisContext context)
     {
@@ -263,24 +239,20 @@ public static class FactCollectorHelpers
     public const double PeakBucketHours = 4.0;
 
     /// <summary>
-    /// #7895: the hours a bucket divides its events by: its own span, clipped to the window end, never more than the
-    /// hours the collector observed in the window (<see cref="AnalysisContext.ObservedDurationMs"/>, the divisor
-    /// every per-hour fact shares), and never under one hour, so a sliver of a tail bucket cannot turn one event
-    /// into a storm. The coverage witness carries one observed figure for the whole window, so a collector gap caps
-    /// a bucket's hours at what the window observed but never shrinks a bucket the collector saw end to end. A gap
-    /// inside the peak bucket itself needs observed time per bucket, which the witness does not carry (#8001).
+    /// #7895: the hours a bucket divides its events by: its own span clipped to the window end, at most the hours the
+    /// collector observed in the window (<see cref="AnalysisContext.ObservedDurationMs"/>), and at least one, so a sliver
+    /// of a tail bucket cannot turn one event into a storm. A collector gap caps a bucket's hours but never shrinks a
+    /// bucket the collector saw end to end. A gap inside the peak bucket needs observed time per bucket (#8001).
     /// </summary>
     public static double CoveredHours(double spanHours, AnalysisContext context) =>
         Math.Max(1.0, Math.Min(spanHours, context.ObservedDurationMs / 3_600_000.0));
 
     /// <summary>
-    /// #7895: the busiest blocking bucket by RATE, from the two bucket shapes a window-start origin produces: full
-    /// buckets of <see cref="PeakBucketHours"/>, of which only the biggest count can win, and the one clipped tail
-    /// bucket, whose own span is <paramref name="tailBucketHours"/>. Each count divides by the
-    /// <see cref="CoveredHours"/> of its span; the higher rate wins and the bigger count breaks a tie. A window
-    /// that is a multiple of the bucket width has no tail (count 0), and a window shorter than one bucket has no
-    /// full bucket (count 0). Returns the rate, the winning bucket's count and the hours it divided by, so the
-    /// fact publishes all three.
+    /// #7895: the busiest blocking bucket by rate, from the two shapes a window-start origin produces: full buckets of
+    /// <see cref="PeakBucketHours"/> (only the biggest count can win) and one clipped tail bucket of
+    /// <paramref name="tailBucketHours"/>. Each count divides by the <see cref="CoveredHours"/> of its span. The higher
+    /// rate wins, the bigger count breaks a tie. A count of 0 means no such bucket. Returns the rate, the winning
+    /// bucket's count and the hours it divided by.
     /// </summary>
     public static (double EventsPerHour, long EventCount, double CoveredHours) PeakBucketRate(
         long peakFullBucketCount, long tailBucketCount, double tailBucketHours, AnalysisContext context)
@@ -295,14 +267,11 @@ public static class FactCollectorHelpers
     }
 
     /// <summary>
-    /// Maps a raw wait type to the FAMILY key its regular fact is grouped under, mirroring
-    /// <see cref="GroupParallelismWaits"/> (all CX* → CXPACKET) and <see cref="GroupGeneralLockWaits"/> /
-    /// <see cref="IsGeneralLockWait"/> (general lock modes → LCK; LCK_M_S / LCK_M_IS and range locks keep
-    /// their own key) and <see cref="WaitFactKey"/> (LCK_M_SCH_M → SCH_M, #7178). Every other wait type
-    /// maps to itself. This is the single
-    /// source of truth <see cref="AnomalyIncidentReconciler"/> uses to fold an ANOMALY_WAIT_PROFILE
-    /// into the regular wait finding that shares its dominant driver's family, so the family decision
-    /// can never drift from how the collector actually grouped the waits.
+    /// Maps a raw wait type to the family key its fact is grouped under, mirroring <see cref="GroupParallelismWaits"/>
+    /// (CX* to CXPACKET), <see cref="GroupGeneralLockWaits"/> and <see cref="IsGeneralLockWait"/> (general lock modes to
+    /// LCK) and <see cref="WaitFactKey"/> (LCK_M_SCH_M to SCH_M, #7178). Other wait types map to themselves.
+    /// <see cref="AnomalyIncidentReconciler"/> uses it to fold an ANOMALY_WAIT_PROFILE into the wait finding of its
+    /// dominant driver's family.
     /// </summary>
     public static string WaitFamilyKey(string waitType)
     {
@@ -317,20 +286,16 @@ public static class FactCollectorHelpers
     }
 
     /// <summary>
-    /// The key a raw <c>wait_type</c> is stored under on its wait fact (#7178). The engine names the
-    /// schema-modification lock <c>LCK_M_SCH_M</c> but every consumer (scorer ramp, the SCH_M advice
-    /// card, the SCH_M → RUNNING_JOBS edge, the reconciler's maintenance family) keys on <c>SCH_M</c>, and
-    /// before this the raw name reached <see cref="GroupGeneralLockWaits"/> and folded into LCK, so none
-    /// of those arms could fire. Both collectors call this where they build the fact. Every other wait
-    /// type keeps its own name.
+    /// The key a raw <c>wait_type</c> is stored under on its wait fact (#7178). The engine names the schema-modification
+    /// lock <c>LCK_M_SCH_M</c> but the scorer, the SCH_M advice card, the SCH_M to RUNNING_JOBS edge and the reconciler
+    /// key on <c>SCH_M</c>, so the raw name must not reach <see cref="GroupGeneralLockWaits"/> and fold into LCK.
     /// </summary>
     public static string WaitFactKey(string waitType) =>
         string.Equals(waitType, "LCK_M_SCH_M", StringComparison.OrdinalIgnoreCase) ? "SCH_M" : waitType;
 
     /// <summary>
-    /// Returns true for general lock waits that should be grouped into "LCK".
-    /// Excludes reader locks (S, IS) and range locks (RS_*, RIn_*, RX_*). Schema-modification waits
-    /// reach here already keyed SCH_M (<see cref="WaitFactKey"/>), which is not a LCK_M_ name.
+    /// True for general lock waits grouped into "LCK". Excludes reader locks (S, IS) and range locks (RS_*, RIn_*,
+    /// RX_*). Schema-modification waits arrive keyed SCH_M (<see cref="WaitFactKey"/>), which is not a LCK_M_ name.
     /// </summary>
     public static bool IsGeneralLockWait(string waitType)
     {

@@ -13,38 +13,29 @@ using System.Text.Json.Serialization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// What the store already knows about ONE force-plan target at READ time (#3652): the forcing state of
-/// the plan the advice proposes, whether the engine's own automatic plan correction (APC) has a live
-/// recommendation on the query, and whether FORCE_LAST_GOOD_PLAN is switched on for the database. Two
-/// collectors write these facts on every SQL Server target — <c>query_store_stats</c>
+/// What the store already knows about one force-plan target at read time (#3652): the forcing state of the plan the
+/// advice proposes, whether automatic plan correction (APC) has a live recommendation on the query, and whether
+/// FORCE_LAST_GOOD_PLAN is on for the database. Two collectors write these facts: <c>query_store_stats</c>
 /// (QueryStoreCollector: <c>is_forced_plan</c>, <c>plan_forcing_type</c>, <c>force_failure_count</c>,
 /// <c>last_force_failure_reason</c>) and <c>plan_correction</c> (PlanCorrectionCollector:
 /// <c>recommendation_state</c>, <c>recommendation_state_reason</c>, <c>last_good_plan_id</c>,
-/// <c>last_good_plan_forcing_type</c>, <c>last_good_plan_is_forced</c>,
-/// <c>force_last_good_plan_actual_state</c>) — and until #3652 the eligibility verdict read neither. On one
-/// production store a PLAN_REGRESSION incident listed five force targets, every one <c>eligible: true,
-/// blockers: []</c>; the same server's <c>plan_correction</c> snapshot minutes later showed all five
-/// contraindicated (two mid-verification under APC on exactly the proposed plan, one a known forcing
-/// failure, one withdrawn by the engine, one already resolved through a different plan). This record is
-/// the missing half of that verdict.
+/// <c>last_good_plan_forcing_type</c>, <c>last_good_plan_is_forced</c>, <c>force_last_good_plan_actual_state</c>).
+/// Without them an incident can list force targets as <c>eligible: true,
+/// blockers: []</c> that the same server's <c>plan_correction</c> snapshot contraindicated.
 ///
-/// <para><b>Read at read time, never persisted.</b> A finding's targets were extracted when the analysis
-/// ran; the forcing and APC state moves after that (APC completes a verification in minutes), so a state
-/// frozen into the finding would be the stale reading the issue is about. Each half carries the
-/// <c>collection_time</c> of the snapshot it came from so a reader can see HOW stale the evidence is —
-/// a blocker built from a snapshot two hours old says so.</para>
+/// <para>Read at read time and never persisted, because forcing and APC state moves after the analysis ran (APC completes
+/// a verification in minutes). Each half carries the <c>collection_time</c> of its snapshot so a reader can see how stale
+/// the evidence is.</para>
 ///
-/// <para><b>Nullable means "not observed", never "false".</b> <see cref="PlanIsForced"/> is null when the
-/// target plan had no <c>query_store_stats</c> row inside the reader's lookback — which is the ordinary
-/// case for a "best" plan that is not currently executing (the regressed plan is), and is NOT evidence
-/// that it is unforced. The blockers below only fire on observed values; the projection reports the
-/// absence as a note rather than letting it read as clean.</para>
+/// <para>Nullable means "not observed", never "false". <see cref="PlanIsForced"/> is null when the target plan had no
+/// <c>query_store_stats</c> row inside the lookback, which is ordinary for a best plan that is not executing and is not
+/// evidence that it is unforced. The blockers fire only on observed values and the projection reports the absence as
+/// a note.</para>
 ///
-/// <para>Serialized as the target's <c>forcing_state</c> so the raw facts behind every blocker are on the
-/// wire beside the blocker names — an agent that disputes a verdict can see what it was built from.
-/// snake_case by attribute for the same reason <see cref="StructuredRemediation"/> is. #7417: that covers the two derived
-/// members too (<c>is_empty</c>, <c>apc_is_on</c>). The MCP serializer has no naming policy, so a member without the
-/// attribute went out in C# casing (<c>IsEmpty</c>, <c>ApcIsOn</c>).</para>
+/// <para>Serialized as the target's <c>forcing_state</c> so the raw facts behind every blocker are on the wire. snake_case
+/// by attribute, like <see cref="StructuredRemediation"/>, including the derived members (<c>is_empty</c>,
+/// <c>apc_is_on</c>, #7417): the MCP serializer has no naming policy, so a member without the attribute goes out in C#
+/// casing.</para>
 /// </summary>
 public sealed record ForcePlanTargetState(
     /* ---- query_store_stats: the TARGET plan's newest row inside the lookback ---- */
@@ -87,13 +78,9 @@ public sealed record ForcePlanTargetState(
     /// <c>state.currentValue</c>). Null when the query has no recommendation row in the lookback.</summary>
     [property: JsonPropertyName("apc_state")] string? ApcState,
 
-    /// <summary><c>recommendation_state_reason</c> — the engine's <c>state.reason</c>:
-    /// <c>ForcingFailed</c>, <c>TempTableChanged</c>, <c>SchemaChanged</c>, <c>StatisticsChanged</c>,
-    /// <c>VerificationAborted</c>, <c>VerificationForcedQueryRecompile</c>, <c>LastGoodPlanForced</c>,
-    /// <c>PlanForcedByUser</c>, <c>PlanUnforcedByUser</c>, <c>UserForcedDifferentPlan</c>,
-    /// <c>UnsupportedStatementType</c>, <c>AutomaticTuningOptionDisabled</c>,
-    /// <c>AutomaticTuningOptionNotEnabled</c>. Quoted into the blocker evidence verbatim — the engine's
-    /// vocabulary, not a paraphrase.</summary>
+    /// <summary><c>recommendation_state_reason</c>, the engine's <c>state.reason</c> (for example <c>ForcingFailed</c>,
+    /// <c>SchemaChanged</c>, <c>VerificationAborted</c>, <c>LastGoodPlanForced</c>, <c>PlanForcedByUser</c>,
+    /// <c>AutomaticTuningOptionDisabled</c>). Quoted into the blocker evidence verbatim, the engine's vocabulary.</summary>
     [property: JsonPropertyName("apc_state_reason")] string? ApcStateReason,
 
     /// <summary>The plan the engine judged regressed (<c>planForceDetails.regressedPlanId</c>).</summary>
@@ -128,12 +115,10 @@ public sealed record ForcePlanTargetState(
     [property: JsonPropertyName("enablement_observed_at")] DateTime? EnablementObservedAtUtc)
 {
     /// <summary>
-    /// How far back the state readers look for a target's newest <c>query_store_stats</c> and
-    /// <c>plan_correction</c> rows. Shared by both SKUs' readers so the two stores answer the same
-    /// question. Wide enough to span a Query Store flush cadence many times over and the collectors'
-    /// schedules with margin; narrow enough that a plan nobody has executed for a day reads as "not
-    /// observed" (null) rather than as last week's forcing state — and bounds the hypertable scan on
-    /// Darling to one day of one server.
+    /// How far back the state readers look for a target's newest <c>query_store_stats</c> and <c>plan_correction</c> rows,
+    /// shared by both SKUs' readers. Wide enough to span the collectors' schedules with margin and narrow enough that a
+    /// plan nobody has executed for a day reads as "not observed" (null) rather than last week's forcing state. It also
+    /// bounds the hypertable scan on Darling to one day of one server.
     /// </summary>
     public static readonly TimeSpan Lookback = TimeSpan.FromHours(24);
 
@@ -158,10 +143,9 @@ public sealed record ForcePlanTargetState(
 }
 
 /// <summary>
-/// The identity of one force-plan target inside one server — the key the state readers return their rows
-/// under and <c>FactRemediation.BuildStructuredRemediation</c> looks them up by. Database names compare
-/// case-insensitively because SQL Server's are (under every default collation) and because the finding's
-/// extractor and the two collectors spell the same database from different DMVs.
+/// The identity of one force-plan target inside one server, the key the state readers return their rows under and
+/// <c>FactRemediation.BuildStructuredRemediation</c> looks them up by. Database names compare case-insensitively because
+/// SQL Server's do under every default collation and the extractor and collectors spell them from different DMVs.
 /// </summary>
 public readonly record struct ForcePlanTargetKey(string Database, long QueryId, long PlanId)
 {
@@ -186,19 +170,17 @@ public readonly record struct ForcePlanTargetKey(string Database, long QueryId, 
 }
 
 /// <summary>
-/// One named blocker WITH its evidence (#3652). <see cref="Name"/> is the contract string an agent or the
-/// bot branches on (the same string that appears in <c>StructuredForcePlanTarget.Blockers</c>);
-/// <see cref="Evidence"/> quotes the store values it was built from and the <c>collection_time</c> of the
-/// snapshot, so a stale snapshot is visible in the verdict rather than hidden behind it.
+/// One named blocker with its evidence (#3652). <see cref="Name"/> is the contract string an agent or the bot branches
+/// on (the same string as in <c>StructuredForcePlanTarget.Blockers</c>). <see cref="Evidence"/> quotes the store values
+/// and the snapshot's <c>collection_time</c>, so a stale snapshot is visible in the verdict.
 /// </summary>
 public sealed record ForcePlanBlocker(
     [property: JsonPropertyName("blocker")] string Name,
     [property: JsonPropertyName("evidence")] string Evidence);
 
 /// <summary>
-/// The blocker vocabulary — consumer-API strings like the alert fact names: add freely, never respell.
-/// The first two are #2138's; the rest are #3652's, one per way the live cross-reference found a
-/// "no blockers" target to be contraindicated.
+/// The blocker vocabulary, consumer-API strings like the alert fact names: add freely, never respell. The first two are
+/// #2138's and the rest #3652's.
 /// </summary>
 public static class ForcePlanBlockerNames
 {
@@ -213,8 +195,8 @@ public static class ForcePlanBlockerNames
     /// <summary>Automatic plan correction is doing this: the target plan is forced with
     /// <c>plan_forcing_type = AUTO</c>, or the engine's recommendation on this query is
     /// <c>Verifying</c> / <c>Success</c> (on this plan or, via a different forced AUTO plan, on the query).
-    /// A manual <c>sp_query_store_force_plan</c> REPLACES the AUTO forcing and removes the engine's revert
-    /// path — it hijacks an in-flight correction rather than helping it.</summary>
+    /// A manual <c>sp_query_store_force_plan</c> replaces the AUTO forcing and removes the engine's revert
+    /// path, hijacking an in-flight correction.</summary>
     public const string ApcOwnsIt = "apc_owns_it";
 
     /// <summary>A plan is already forced by hand: on the target plan there is nothing to do; on a different
