@@ -331,6 +331,13 @@ internal static class DarlingTriageEndpoint
             ["AG Failover"] = AgSections(),
             ["AG Sync Fell Behind"] = AgSections(),
             ["AG Sync Recovered"] = AgSections(),
+            /* #12342: the distributed AG link alerts and their recoveries. The AG health read carries the distributed_ags section. */
+            ["Distributed AG Link Disconnected"] = AgSections(),
+            ["Distributed AG Link Reconnected"] = AgSections(),
+            ["Distributed AG Link Not Healthy"] = AgSections(),
+            ["Distributed AG Link Recovered"] = AgSections(),
+            ["Distributed AG Lag"] = AgSections(),
+            ["Distributed AG Lag Recovered"] = AgSections(),
             /* The connect edge (V20): collection health tells whether it is one collector or the box. */
             ["Server Unreachable"] = new[]
             {

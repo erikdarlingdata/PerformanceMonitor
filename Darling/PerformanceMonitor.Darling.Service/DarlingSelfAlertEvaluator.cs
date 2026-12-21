@@ -1289,6 +1289,23 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, DateTime> _lastAgSyncBehindAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _agDatabaseSuspended = new(StringComparer.Ordinal);
 
+    /* #12342: distributed AG link alert state. Keyed by the LINK (DAG + member AG), no serverId, like the AG state above, so
+       the authority can move between the global primary and the forwarder without re-baselining. */
+    private readonly ConcurrentDictionary<string, DateTime> _lastDagDisconnectAlert = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTime> _lastDagNotHealthyAlert = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTime> _lastDagLagAlert = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _activeDagDisconnected = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _activeDagNotHealthy = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _activeDagLag = new(StringComparer.Ordinal);
+
+    /// <summary>Which monitored server judges each distributed availability group (#12342), as <c>_agAuthority</c> does for an AG.</summary>
+    private readonly ConcurrentDictionary<string, (int ServerId, AgVantage Vantage)> _dagAuthority =
+        new(StringComparer.Ordinal);
+
+    internal const string DagLinkDisconnectedMetric = DagAlertPolicy.LinkDisconnectedMetric;
+    internal const string DagLinkNotHealthyMetric = DagAlertPolicy.LinkNotHealthyMetric;
+    internal const string DagLagMetric = DagAlertPolicy.LagMetric;
+
     /// <summary>Which monitored server currently judges each Availability Group, and how good its view is
     /// (#1696). Every replica is visible from every node, so a fully-monitored 3-node AG previously reported
     /// one failover THREE times. One server owns each AG; a server with a strictly better vantage takes over
@@ -1825,6 +1842,22 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 if (IsFresh(databaseTimeUtc))
                 {
                     await ApplyAgDatabaseHealthAsync(serverId, serverName, databases, cancellationToken, sweepGeneration: generation);
+                }
+
+                /* #12342: the distributed AG link grains, each gated on its OWN snapshot time as the two AG grains are. A server with
+                   no distributed group has no rows, so the common case costs two empty reads. */
+                var (linkTimeUtc, links) = await ReadLatestDagLinkStatesAsync(postgres, serverId, cancellationToken);
+                agReadClock.Restart();
+                if (IsFresh(linkTimeUtc))
+                {
+                    await ApplyDagLinkHealthAsync(serverId, serverName, links, cancellationToken, sweepGeneration: generation);
+                }
+
+                var (dagDatabaseTimeUtc, dagDatabases) = await ReadLatestDagDatabaseStatesAsync(postgres, serverId, cancellationToken);
+                agReadClock.Restart();
+                if (IsFresh(dagDatabaseTimeUtc))
+                {
+                    await ApplyDagLagAsync(serverId, serverName, dagDatabases, cancellationToken, sweepGeneration: generation);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -6244,6 +6277,264 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     $"{serverName}: {DescribeAgDatabaseKey(key)} has caught up with the primary"), cancellationToken);
             }
         }
+    }
+
+    /// <summary>
+    /// The link grain of the distributed availability group alerts (#12342): "Distributed AG Link Disconnected" and "Distributed AG
+    /// Link Not Healthy", each a standing condition per link (DAG + member AG) with a recovery row. Only the authoritative server for
+    /// a DAG judges it (<see cref="IsDagAuthoritativeFor(int, string, IReadOnlyList{DagLinkReading})"/>), so the global primary's
+    /// and the forwarder's views of one link alert once. A NULL or unrecognized state neither fires nor clears. The disconnect alert
+    /// repeats on <c>ag_disconnect_refire_minutes</c>, the AG disconnect setting (0 = once per outage). Gated on the master alerts
+    /// switch and <c>notify_ag_health</c>.
+    /// </summary>
+    internal async Task ApplyDagLinkHealthAsync(
+        int serverId,
+        string serverName,
+        IReadOnlyList<DagLinkReading> links,
+        CancellationToken cancellationToken,
+        int? sweepGeneration = null)
+    {
+        if (!_settings.AlertsEnabled || !_notifyAgHealth())
+        {
+            return;
+        }
+
+        foreach (var link in links)
+        {
+            if (IsStaleSweep(serverId, sweepGeneration))
+            {
+                return;
+            }
+
+            if (!IsDagAuthoritativeFor(serverId, link.DagName, links))
+            {
+                continue;
+            }
+
+            var key = DagAlertPolicy.LinkKey(link.DagName, link.MemberAgName);
+            var now = _utcNow();
+
+            /* --- 1. Disconnected. --- */
+            if (!string.IsNullOrEmpty(link.ConnectedStateDesc))
+            {
+                if (DagAlertPolicy.IsDisconnected(link.ConnectedStateDesc))
+                {
+                    _activeDagDisconnected[key] = true;
+                    var decision = DecideStateAlert(
+                        _lastDagDisconnectAlert, key, DagLinkDisconnectedMetric, key, now, out var refire,
+                        refireMinutesOverride: Math.Max(0, _agDisconnectRefireMinutes()));
+                    if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
+                    {
+                        _lastDagDisconnectAlert[key] = now;
+                        bool still = decision == ConnectionAlertDecision.StillDown;
+                        var delivery = await FireAsync(
+                            Key(serverId), serverName, DagLinkDisconnectedMetric, link.ConnectedStateDesc!, "CONNECTED",
+                            detail: DagAlertPolicy.DisconnectDetail(link, DagAlertPolicy.DisconnectOpening(link, still, refire)),
+                            severity: AlertSeverityLevel.Critical,
+                            shortMessage: DagAlertPolicy.DisconnectShort(link, still),
+                            numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                            cancellationToken,
+                            context: DagContext(link.DagName, link.MemberAgName));
+                        NoteStateSend(DagLinkDisconnectedMetric, key, delivery);
+                    }
+                }
+                else
+                {
+                    SawStateClear(DagLinkDisconnectedMetric, key);
+                    EndStateAlert(_lastDagDisconnectAlert, key, DagLinkDisconnectedMetric, key);
+                    if (_activeDagDisconnected.TryRemove(key, out _))
+                    {
+                        await RecordResolutionAsync(new AlertResolution(
+                            Key(serverId), serverName, DagLinkDisconnectedMetric,
+                            DagAlertPolicy.LinkReconnectedMetric,
+                            $"{serverName}: {DagAlertPolicy.ReconnectedDetail(key)}"), cancellationToken);
+                    }
+                }
+            }
+
+            /* --- 2. Synchronization health. --- */
+            var health = DagAlertPolicy.JudgeHealth(link.SynchronizationHealthDesc);
+            if (health == DagHealthJudgement.Unhealthy)
+            {
+                _activeDagNotHealthy[key] = true;
+                var decision = DecideStateAlert(_lastDagNotHealthyAlert, key, DagLinkNotHealthyMetric, key, now, out var refire);
+                if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
+                {
+                    _lastDagNotHealthyAlert[key] = now;
+                    var delivery = await FireAsync(
+                        Key(serverId), serverName, DagLinkNotHealthyMetric, link.SynchronizationHealthDesc!, "HEALTHY",
+                        detail: DagAlertPolicy.NotHealthyDetail(link, decision == ConnectionAlertDecision.StillDown, refire),
+                        severity: AlertSeverityLevel.Warning,
+                        shortMessage: DagAlertPolicy.NotHealthyShort(link),
+                        numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                        cancellationToken,
+                        context: DagContext(link.DagName, link.MemberAgName));
+                    NoteStateSend(DagLinkNotHealthyMetric, key, delivery);
+                }
+            }
+            else if (health == DagHealthJudgement.Healthy)
+            {
+                SawStateClear(DagLinkNotHealthyMetric, key);
+                EndStateAlert(_lastDagNotHealthyAlert, key, DagLinkNotHealthyMetric, key);
+                if (_activeDagNotHealthy.TryRemove(key, out _))
+                {
+                    await RecordResolutionAsync(new AlertResolution(
+                        Key(serverId), serverName, DagLinkNotHealthyMetric,
+                        DagAlertPolicy.LinkHealthyMetric,
+                        $"{serverName}: {DagAlertPolicy.HealthyAgainDetail(key)}"), cancellationToken);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// The database grain of the distributed availability group alerts (#12342): "Distributed AG Lag" fires when the worst database
+    /// <c>secondary_lag_seconds</c> on a link reaches <c>ag_lag_alert_seconds</c>, the AG lag threshold (300 by default, 0 = off), and
+    /// recovers once the link is measured under it. Only the newest snapshot counts, and one server judges each DAG: this defers to the
+    /// incumbent the link grain chose, or claims the group at the weakest vantage when nothing has.
+    /// </summary>
+    internal async Task ApplyDagLagAsync(
+        int serverId,
+        string serverName,
+        IReadOnlyList<DagLagReading> databases,
+        CancellationToken cancellationToken,
+        int? sweepGeneration = null)
+    {
+        if (!_settings.AlertsEnabled || !_notifyAgHealth())
+        {
+            return;
+        }
+
+        int threshold = _agLagAlertSeconds();
+        var now = _utcNow();
+        foreach (var group in databases.GroupBy(d => DagAlertPolicy.LinkKey(d.DagName, d.MemberAgName), StringComparer.Ordinal))
+        {
+            if (IsStaleSweep(serverId, sweepGeneration))
+            {
+                return;
+            }
+
+            var first = group.First();
+            if (!IsDagAuthoritativeFor(serverId, first.DagName))
+            {
+                continue;
+            }
+
+            var key = group.Key;
+            var judgement = DagAlertPolicy.JudgeLag(group, threshold, out var worst);
+            if (judgement == AgSyncJudgement.Behind)
+            {
+                _activeDagLag[key] = true;
+                var decision = DecideStateAlert(_lastDagLagAlert, key, DagLagMetric, key, now, out var refire);
+                if (decision is ConnectionAlertDecision.Lost or ConnectionAlertDecision.StillDown)
+                {
+                    _lastDagLagAlert[key] = now;
+                    var reason = DagAlertPolicy.LagReason(worst, threshold);
+                    var delivery = await FireAsync(
+                        Key(serverId), serverName, DagLagMetric, reason, "caught up",
+                        detail: DagAlertPolicy.LagDetail(reason, decision == ConnectionAlertDecision.StillDown, refire),
+                        severity: AlertSeverityLevel.Warning,
+                        shortMessage: reason,
+                        numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
+                        cancellationToken,
+                        context: DagContext(first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)));
+                    NoteStateSend(DagLagMetric, key, delivery);
+                }
+            }
+            else if (judgement == AgSyncJudgement.CaughtUp)
+            {
+                SawStateClear(DagLagMetric, key);
+                EndStateAlert(_lastDagLagAlert, key, DagLagMetric, key);
+                if (_activeDagLag.TryRemove(key, out _))
+                {
+                    await RecordResolutionAsync(new AlertResolution(
+                        Key(serverId), serverName, DagLagMetric,
+                        DagAlertPolicy.LagRecoveredMetric,
+                        $"{serverName}: {DagAlertPolicy.LagRecoveredDetail(key)}"), cancellationToken);
+                }
+            }
+        }
+    }
+
+    private static AlertContext DagContext(string dagName, string memberAgName, params (string, string)[] extras)
+    {
+        var fields = new List<(string, string)>
+        {
+            ("Distributed Availability Group", dagName),
+            ("Member Availability Group", memberAgName),
+        };
+        fields.AddRange(extras);
+        var context = new AlertContext();
+        context.Details.Add(new AlertDetailItem { Heading = dagName, Fields = fields });
+        return context;
+    }
+
+    /// <summary>Whether <paramref name="serverId"/> judges <paramref name="dagName"/> right now (#12342): the first server to report it
+    /// claims it, a strictly better vantage (the global primary) takes over, and a tie keeps the incumbent, as for an AG.</summary>
+    private bool IsDagAuthoritativeFor(int serverId, string dagName, IReadOnlyList<DagLinkReading> snapshot)
+    {
+        var vantage = DagAlertPolicy.ClassifyVantage(snapshot, dagName);
+        var claimed = _dagAuthority.AddOrUpdate(
+            dagName,
+            _ => (serverId, vantage),
+            (_, current) => current.ServerId == serverId
+                ? (serverId, vantage)
+                : (vantage > current.Vantage ? (serverId, vantage) : current));
+
+        return claimed.ServerId == serverId;
+    }
+
+    /// <summary>The database-grain check: defers to the incumbent the link grain chose, or claims at the weakest vantage.</summary>
+    private bool IsDagAuthoritativeFor(int serverId, string dagName)
+    {
+        var claimed = _dagAuthority.GetOrAdd(dagName, _ => (serverId, AgVantage.Remote));
+        return claimed.ServerId == serverId;
+    }
+
+    /// <summary>The server's newest <c>dag_link_states</c> snapshot and its time (#12342). Rows with no DAG or member name are dropped, as
+    /// the AG reads drop rows they cannot key.</summary>
+    internal async Task<(DateTime? CollectionTimeUtc, IReadOnlyList<DagLinkReading> Links)> ReadLatestDagLinkStatesAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
+        var rows = await DarlingDagLinkReader.GetLinkStatesAsync(postgres, serverId, _utcNow(), cancellationToken);
+        DateTime? newest = null;
+        var links = new List<DagLinkReading>();
+        foreach (var row in rows)
+        {
+            newest = newest is null || row.CollectionTime > newest ? row.CollectionTime : newest;
+            if (row.DagName is null || row.MemberAgName is null)
+            {
+                continue;
+            }
+
+            links.Add(new DagLinkReading(
+                row.DagName, row.MemberAgName, row.RoleDesc, row.ConnectedStateDesc, row.SynchronizationHealthDesc,
+                row.IsLocal, row.LastConnectErrorDescription));
+        }
+
+        return (newest, links);
+    }
+
+    /// <summary>The server's newest <c>dag_link_db_states</c> snapshot and its time (#12342).</summary>
+    internal async Task<(DateTime? CollectionTimeUtc, IReadOnlyList<DagLagReading> Databases)> ReadLatestDagDatabaseStatesAsync(
+        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
+        var rows = await DarlingDagLinkReader.GetLinkDatabaseStatesAsync(postgres, serverId, _utcNow(), cancellationToken);
+        DateTime? newest = null;
+        var databases = new List<DagLagReading>();
+        foreach (var row in rows)
+        {
+            newest = newest is null || row.CollectionTime > newest ? row.CollectionTime : newest;
+            if (row.DagName is null || row.MemberAgName is null || row.DatabaseName is null)
+            {
+                continue;
+            }
+
+            databases.Add(new DagLagReading(
+                row.DagName, row.MemberAgName, row.DatabaseName, row.SecondaryLagSeconds, row.IsSuspended, row.IsLocal));
+        }
+
+        return (newest, databases);
     }
 
     /// <summary>The #2109 discrete-facts context for a database-scoped AG alert — the shared
@@ -11001,6 +11292,15 @@ WHERE c.is_enabled";
                 _agAuthority.TryRemove(entry.Key, out _);
             }
         }
+
+        /* #12342: the same release for a distributed AG this server judged; the link state stays, as the AG state does. */
+        foreach (var entry in _dagAuthority)
+        {
+            if (entry.Value.ServerId == serverId)
+            {
+                _dagAuthority.TryRemove(entry.Key, out _);
+            }
+        }
     }
 
     /// <summary>How many times the server has been forgotten (#4795). The store-alert sweep captures it before its
@@ -11867,9 +12167,10 @@ ORDER BY ag_name, database_name, replica_server_name";
     /// </summary>
     private ConnectionAlertDecision DecideStateAlert(
         ConcurrentDictionary<string, DateTime> stamps, string key, string metric, string grainKey, DateTime now,
-        out int refireMinutes, int severityRank = 0)
+        out int refireMinutes, int severityRank = 0, int? refireMinutesOverride = null)
     {
-        refireMinutes = _connectionRefireMinutes();
+        /* #12342: the distributed AG disconnect alert repeats on the AG disconnect re-fire setting, not the connection one. */
+        refireMinutes = refireMinutesOverride ?? _connectionRefireMinutes();
         var known = LastFiredStamp.TryGet(stamps, key, now, out var last);
         var rankKey = StateRetryKey(metric, grainKey);
         if (!known)
@@ -11949,6 +12250,9 @@ ORDER BY ag_name, database_name, replica_server_name";
             [CheckDbOverdueMetric] = new[] { CheckDbOverdueMetric + " Cleared" },
             [IdentityCapacityMetric] = new[] { "Identity Capacity Cleared" },
             [AgSyncFellBehindMetric] = new[] { "AG Sync Recovered" },
+            [DagLinkDisconnectedMetric] = new[] { DagAlertPolicy.LinkReconnectedMetric },
+            [DagLinkNotHealthyMetric] = new[] { DagAlertPolicy.LinkHealthyMetric },
+            [DagLagMetric] = new[] { DagAlertPolicy.LagRecoveredMetric },
             [CustomRuleHealthMetric] = new[] { CustomRuleHealthResolvedMetric },
             [ExternalAlertsUndeliveredMetric] = new[] { ExternalAlertsDeliveredAgainMetric },
             [FleetGateMetric] = new[] { FleetGateClearedMetric },

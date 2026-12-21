@@ -1274,6 +1274,9 @@ internal static partial class AlertNotebookEndpoint
         ("AG Replica Disconnected", "AG Replica Reconnected"),
         ("AG Database Suspended", "AG Data Movement Resumed"),
         ("AG Sync Fell Behind", "AG Sync Recovered"),
+        ("Distributed AG Link Disconnected", "Distributed AG Link Reconnected"),
+        ("Distributed AG Link Not Healthy", "Distributed AG Link Recovered"),
+        ("Distributed AG Lag", "Distributed AG Lag Recovered"),
         ("Server Unreachable", "Server Restored"),
         /* #8555: the self-monitor pair. A capture that comes back writes "Capture Restored", and one that is cleared without its
            session coming back (the engine does not run it, or its collector is off) writes "Capture Cleared"; both close the
