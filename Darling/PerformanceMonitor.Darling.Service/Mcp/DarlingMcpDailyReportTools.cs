@@ -57,8 +57,7 @@ public sealed class DarlingMcpDailyReportTools
 
     /// <summary>
     /// get_daily_health_report under an explicit <paramref name="responseByteBudget"/> (#9398): the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the worst servers that fit it, the web viewer's <c>/api/read</c> mirror
-    /// passes null and keeps the whole servers list.
+    /// <see cref="McpResponseBudget.DefaultBytes"/> and keeps the worst servers that fit. The web <c>/api/read</c> mirror passes null and keeps all.
     /// </summary>
     internal static async Task<string> GetDailyHealthReportWithin(
         NpgsqlDataSource postgres, string? date, int? responseByteBudget, CancellationToken cancellationToken)
