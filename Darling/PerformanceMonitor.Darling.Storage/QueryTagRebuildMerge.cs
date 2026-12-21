@@ -18,34 +18,20 @@ internal sealed record QueryTagRebuildMergeResult(IReadOnlyList<QueryTagMapRow> 
 
 /// <summary>
 /// Resolves one server's rows of the two sightings tables as they arrive, in any order (#9705). Pure: no store, no I/O. A
-/// rebuild reads both tables in heap order, which is no key order, so it cannot hand the resolver one key's rows as an ordered
-/// list. It hands each row to <see cref="AddSlim"/> or <see cref="Add"/> instead and holds one small state per tagged key.
-/// <para>A key that has a sighting is resolved from its sightings alone, and a key with none from its slim rows. The slim rows
-/// come first: each tagged key gets a state. Then the sightings: the first sighting of a key drops the state its slim rows
-/// left, tagged or not, so no slim row counts for a key that has a sighting and no list of the sighted keys is held.</para>
-/// <para>Why resolving row by row gives the tag
-/// <see cref="QueryTagResolver.Resolve(int, IReadOnlyList{QueryTagSighting}, IReadOnlyList{QueryTagHandAssignment}, IReadOnlyList{QueryTagRule}, IReadOnlyDictionary{string, long})"/>
-/// gives over the key's whole ordered row list: the resolver returns the hit of the lowest precedence step that any row
-/// matches, on the first row in order that matches it. Each row is resolved alone here, with the number of the step that hit
-/// (its rank). The rows that match the key's winning step are exactly the rows whose own rank is the lowest one seen. When
-/// they all give an equal resolution, the order cannot change the answer and the key is done. When they differ (a pattern
-/// that matched two values, a tag comment that named two tags), the first row in order decides. For sightings that order is
-/// <see cref="SlimRowOrder"/>, so the key is listed in <see cref="KeysNeedingOrder"/>, the builder reads that key's sightings
-/// back through the unique index, sorts them and hands the answer to <see cref="SetOrdered"/>. Slim rows have no key index to
-/// read them back through, and no text sample, so the merge keeps the first of them itself, by the same order.</para>
-/// <para>What is held (#9705), per tagged key: one dictionary entry (the key's kind, the rank, three small numbers and two
-/// references, 48 bytes and 4 for its bucket) and the key's text once. Measured on a lab store whose rebuild tags 8.36
-/// million keys of 18 characters: 138.6 bytes a tagged key, 74.6 for the dictionary at its capacity of 12.0 million entries
-/// and 64.0 for the key's text, 1,105 MiB in all. The whole rebuild process on that store, reads and a map write of
-/// 10,000 rows a statement into an empty map included, peaks at 1.38 GiB resident: 177.5 bytes a tagged key. Nothing else
-/// grows with the keys. Equal resolutions are one object
-/// (<see cref="_resolutions"/>: a rule that tags a million keys by one application name holds one resolution, and that
-/// store's 8.36 million keys held 301). Of the slim row that won a key the state keeps three numbers, its database, its
-/// caller and its object, each the number of one shared entry: <see cref="_texts"/> holds one string per distinct
-/// database, application, login, host and object name (215 on that store), and <see cref="_callers"/> one entry per
-/// distinct application, login and host together. So callers that combine a few values in many ways add nothing to a key.
-/// No sighting, no text sample and no map row is kept: <see cref="MapRows"/> makes each map row as the write takes it. A key
-/// no row tags holds nothing.</para>
+/// rebuild reads both tables in heap order, so it hands each row to <see cref="AddSlim"/> or <see cref="Add"/> and holds one small
+/// state per tagged key.
+/// <para>A key with a sighting is resolved from its sightings alone, a key with none from its slim rows. The first sighting of a
+/// key drops the state its slim rows left.</para>
+/// <para>The resolver returns the hit of the lowest precedence step any row matches, on the first row in order that matches it.
+/// Each row is resolved alone here with its step number (rank), and the rows matching the winning step are those with the lowest
+/// rank seen. When they give an equal resolution the order cannot matter. When they differ, the first row in order decides: for
+/// sightings that order is <see cref="SlimRowOrder"/>, so the key is listed in <see cref="KeysNeedingOrder"/> and the builder
+/// reads its sightings back through the unique index, sorts them and calls <see cref="SetOrdered"/>. Slim rows have no key index,
+/// so the merge keeps the first of them itself, by the same order.</para>
+/// <para>Memory per tagged key is one dictionary entry and the key's text once. Equal resolutions are one object
+/// (<see cref="_resolutions"/>), and the slim row that won a key keeps three numbers into shared entries (<see cref="_texts"/>,
+/// <see cref="_callers"/>). No sighting, text sample or map row is kept: <see cref="MapRows"/> makes each map row as the write
+/// takes it.</para>
 /// </summary>
 internal sealed class QueryTagRebuildMerge
 {
@@ -75,13 +61,9 @@ internal sealed class QueryTagRebuildMerge
     }
 
     /// <summary>
-    /// The one order of a key's rows, on every path that resolves a key (#9705): database, application, login, host, then
-    /// object, each compared by Unicode code point (<see cref="CompareCodePoints"/>) with none as the empty string. The
-    /// first row in this order that matches the key's winning step decides the key's tag: the merge keeps the first slim
-    /// row by it, and <see cref="QueryTagMapStore.ReadSightingsOfKeysAsync"/> sorts each key's sightings by it for the extend
-    /// and for the rebuild's ordered read. It is total over everything a slim row is resolved from, so two rows that compare
-    /// equal resolve the same. The order is fixed in code: no statement's ORDER BY and no collation of the store has to
-    /// agree with it, so a key's tag depends neither on the order its rows arrived in nor on how the store sorts text.
+    /// The one order of a key's rows on every path that resolves a key (#9705): database, application, login, host, then object, each
+    /// by Unicode code point (<see cref="CompareCodePoints"/>), none as empty. The first row in this order that matches the key's
+    /// winning step decides its tag. It is fixed in code so no ORDER BY or store collation has to agree with it.
     /// </summary>
     internal static int SlimRowOrder(QueryTagSighting a, QueryTagSighting b) =>
         CompareOrder(a.Database, a.Application, a.Login, a.Host, a.ObjectRef?.Qualified, b.Database, b.Application, b.Login, b.Host, b.ObjectRef?.Qualified);
@@ -90,9 +72,8 @@ internal sealed class QueryTagRebuildMerge
     internal static IComparer<QueryTagSighting> SlimRowComparer { get; } = Comparer<QueryTagSighting>.Create(SlimRowOrder);
 
     /// <summary>
-    /// Compares two texts by Unicode code point, none as empty, which is the byte order of their UTF-8 form. A plain
-    /// comparison of UTF-16 code units is not that order: the two units of a character above U+FFFF are both below U+E000,
-    /// so it would put that character before U+E000 to U+FFFF, which its code point and its UTF-8 bytes come after.
+    /// Compares two texts by Unicode code point, none as empty (the byte order of UTF-8). A UTF-16 code-unit comparison is not that
+    /// order: a character above U+FFFF has two units below U+E000, so it would sort before U+E000 to U+FFFF.
     /// </summary>
     internal static int CompareCodePoints(string? a, string? b)
     {
@@ -306,12 +287,9 @@ internal sealed class QueryTagRebuildMerge
     }
 
     /// <summary>
-    /// One tagged key's state. <paramref name="Origin"/> says where it comes from: <see cref="Sightings"/>,
-    /// <see cref="SightingsThatDisagree"/>, or, for a state that comes from slim rows, the caller's number in
-    /// <see cref="_callers"/>, which is zero or more. Only that last kind reads <paramref name="Database"/> and
-    /// <paramref name="ObjectName"/>, numbers in <see cref="_texts"/>: with the caller they are what
-    /// <see cref="SlimRowOrder"/> reads of the row of the winning step that is first in that order. Five small fields and
-    /// no reference but the shared resolution, so an entry of the dictionary is 48 bytes.
+    /// One tagged key's state. <paramref name="Origin"/> is <see cref="Sightings"/>, <see cref="SightingsThatDisagree"/>, or, for slim
+    /// rows, the caller's number in <see cref="_callers"/> (zero or more). Only that last kind reads <paramref name="Database"/> and
+    /// <paramref name="ObjectName"/>, numbers in <see cref="_texts"/>.
     /// </summary>
     private readonly record struct State(int Rank, QueryTagResolution Resolution, int Origin, int Database, int ObjectName)
     {
