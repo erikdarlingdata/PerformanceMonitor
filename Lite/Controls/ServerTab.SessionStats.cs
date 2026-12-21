@@ -18,18 +18,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The Session Stats tab — the Lite port of the Darling viewer's Session Stats surface (itself the
-/// Dashboard-parity port of ResourceMetricsContent's Session Stats sub-tab). A single trend chart plots
-/// the server-wide session-status counts over the settable window — Total / Running / Sleeping /
-/// Background / Dormant / Idle &gt;30m / Waiting for Memory — and a summary strip below shows the
-/// non-chartable attribution the latest snapshot carries: the top application and top host by connection
-/// count, and the number of distinct databases with connections. The feed is the server-wide
-/// v_session_summary_stats (1:1 with the Dashboard's session_stats table) — NOT the per-application
-/// v_session_stats FinOps' Application Connections read uses. The chart BODY is the shared
-/// <see cref="SessionStatsChartRenderer"/> (byte-identical to Darling's, each series on its own fixed
-/// <see cref="ChartPalette"/> "Session*" key, all-zero series skipped); this partial keeps the per-app data
-/// read, the hover wiring, the display-time projection it hands the renderer, and the summary strip (shaped
-/// by the shared <see cref="SessionStatsSummary"/>). Loads on tab activation via the RefreshVisibleTabAsync switch.
+/// The Session Stats tab: a trend chart of the server-wide session-status counts over the settable window and a summary strip
+/// of the latest snapshot's top application, top host and distinct database count. The feed is the server-wide
+/// v_session_summary_stats, not the per-application v_session_stats. The chart body is the shared
+/// <see cref="SessionStatsChartRenderer"/> and the summary is shaped by <see cref="SessionStatsSummary"/>. Loads on tab
+/// activation via the RefreshVisibleTabAsync switch.
 /// </summary>
 public partial class ServerTab : UserControl
 {

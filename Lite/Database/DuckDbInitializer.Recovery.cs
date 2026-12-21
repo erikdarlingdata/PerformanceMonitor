@@ -32,8 +32,8 @@ public enum LocalDatabaseState
 
     /// <summary>
     /// The database file is damaged: shorter than DuckDB says it is, or reads fail with "Reached the end of the file" (#12042).
-    /// Nothing is stored and Lite does not reopen it, because a reopen replays the write-ahead log and fails on the damage.
-    /// Lite has to be closed and the file restored or moved aside.
+    /// Nothing is stored and Lite does not reopen it, because a reopen replays the write-ahead log and fails on the damage. Close
+    /// Lite and restore or move the file aside.
     /// </summary>
     Damaged,
 }
@@ -79,9 +79,8 @@ public partial class DuckDbInitializer
     internal const int MaxReopenAttempts = 3;
 
     /// <summary>
-    /// How many fatal errors one run of Lite reopens its database after. A database that reopens and then hits a
-    /// fatal error again, time after time, will not be fixed by another reopen: after this many, the next fatal error
-    /// leaves it failed until Lite is restarted.
+    /// How many fatal errors one run of Lite reopens its database after. After this many, the next fatal error leaves it failed
+    /// until Lite restarts, since a database that keeps hitting fatal errors is not fixed by another reopen.
     /// </summary>
     internal const int MaxReopenCycles = 5;
 
@@ -95,9 +94,9 @@ public partial class DuckDbInitializer
     internal TimeSpan ReopenGateRetryDelay { get; set; } = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
-    /// How long a reopen attempt waits for running collections before it logs a Warning, and again after each further
-    /// wait this long. The collection gate's drain timeout: an archive reset gives up after that long, but a reopen
-    /// keeps waiting. Not const, so a test can shorten it.
+    /// How long a reopen attempt waits for running collections before it logs a Warning, and again after each further wait this
+    /// long. It is the collection gate's drain timeout, but a reopen keeps waiting where an archive reset gives up. Not const, so a
+    /// test can shorten it.
     /// </summary>
     internal TimeSpan ReopenGateWarningInterval { get; set; } = CollectionResetGate.DrainTimeout;
 
@@ -162,10 +161,9 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// True when the exception, or one it wraps, is DuckDB's FATAL error. A fatal error invalidates the whole
-    /// database instance: every later statement on every connection to the file fails with "database has been
-    /// invalidated" until all of them are closed and the file is opened again. DuckDB.NET reports it as
-    /// <see cref="DuckDBErrorType.Fatal"/>, so the type is checked and the message is not.
+    /// True when the exception, or one it wraps, is DuckDB's FATAL error. It invalidates the whole database instance: every later
+    /// statement on every connection fails with "database has been invalidated" until all are closed and the file is opened again.
+    /// The type is checked (<see cref="DuckDBErrorType.Fatal"/>), not the message.
     /// </summary>
     internal static bool IsDatabaseInvalidated(Exception? exception)
     {
@@ -203,10 +201,9 @@ public partial class DuckDbInitializer
     internal const long StoreHeaderBytes = 12288;
 
     /// <summary>
-    /// #12042: true when the exception, or one it wraps, is a DuckDB error that names the store file and says "Reached the end of the file".
-    /// That is how every read and write failed after a CHECKPOINT cut the file short (#12041). DuckDB quotes the file as it was opened, so the
-    /// file name is matched and not the full path. The write-ahead log, whose name starts with the store's, matches too: a damaged log is a
-    /// damaged store.
+    /// #12042: true when the exception, or one it wraps, is a DuckDB error that names the store file and says "Reached the end of
+    /// the file", as every read and write fails after a CHECKPOINT cut the file short (#12041). DuckDB quotes the file as it was
+    /// opened, so the file name is matched, not the full path. The write-ahead log matches too, since a damaged log is a damaged store.
     /// </summary>
     internal static bool IsDamagedStore(Exception? exception, string databasePath)
     {
@@ -248,9 +245,8 @@ public partial class DuckDbInitializer
     private static bool t_inFirstChance;
 
     /// <summary>
-    /// #12042: the process's first-chance exception hook. Every UI, MCP and collector read of the store goes through a DuckDB connection and
-    /// none shares a catch, so a failed read is seen here, where it is thrown. The cost is one type test per exception, and only a DuckDB
-    /// exception is looked at further.
+    /// #12042: the process's first-chance exception hook. Every UI, MCP and collector read goes through a DuckDB connection with no
+    /// shared catch, so a failed read is seen here. Only a DuckDB exception is looked at further.
     /// </summary>
     internal void OnFirstChanceException(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e)
     {
@@ -284,11 +280,10 @@ public partial class DuckDbInitializer
     internal Task? QueuedLengthCheckForTests { get; private set; }
 
     /// <summary>
-    /// #12042: true when <paramref name="exception"/> is <see cref="IsDamagedStore"/>, and then queues one length check on a pool thread. The
-    /// error text alone never marks the store damaged: another file named like the store (an import folder's, or the old-path store the
-    /// legacy migration reads) fails the same way in this process, and the hook can run on a thread that holds the store lock, where
-    /// taking the read lock would throw. Only a file shorter than DuckDB reports marks it. At most one check is in flight, so a run of
-    /// errors queues one.
+    /// #12042: true when <paramref name="exception"/> is <see cref="IsDamagedStore"/>, and then queues one length check on a pool
+    /// thread. The error text alone never marks the store damaged: another file named like the store (an import folder's, the
+    /// legacy migration's old-path store) fails the same way, and the hook can run on a thread that holds the store lock, where the
+    /// read lock would throw. Only a file shorter than DuckDB reports marks it. At most one check is in flight.
     /// </summary>
     internal bool ReportDamagedStore(Exception exception)
     {
@@ -324,17 +319,15 @@ public partial class DuckDbInitializer
 
     /// <summary>
     /// #12042: compares the store file's length with <c>total_blocks * block_size</c> plus <see cref="StoreHeaderBytes"/> from
-    /// <c>pragma_database_size()</c>. A shorter file is a damaged store. Runs after a successful CHECKPOINT and after a damaged-store error, under the
-    /// store write lock, and skips when the lock is busy: the next round checks. Returns true when the file was found short.
+    /// <c>pragma_database_size()</c>. A shorter file is a damaged store. Runs after a successful CHECKPOINT and after a damaged-store
+    /// error, under the store write lock, and skips when the lock is busy. Returns true when the file was found short.
     ///
-    /// <para>The size is read, then the length, then the size again, and the file is short only when it is shorter than both sizes. Some writers
-    /// run at the read level, so DuckDB's own WAL-threshold checkpoint can truncate the file between one size read and the length. The size
-    /// from before the truncate is then larger than the file, and the size from after it is not (#12042).</para>
+    /// <para>The size is read, then the length, then the size again, and the file is short only when shorter than both. Some writers
+    /// run at the read level, so DuckDB's own WAL-threshold checkpoint can truncate the file between a size read and the length.</para>
     ///
-    /// <para>The write lock is what keeps a file that grows from looking short. <c>total_blocks</c> counts a block once DuckDB hands out its id, and
-    /// the file grows only when the block is written. A writer at the read level (an optimistic write of a large insert, or DuckDB's own
-    /// checkpoint) can sit between the two, and then both size reads exceed the file length. No writer is in flight while the write lock is held,
-    /// so every block counted is written. The post-collection path already holds the write lock for its CHECKPOINT and passes
+    /// <para>The write lock keeps a growing file from looking short: <c>total_blocks</c> counts a block when DuckDB hands out its id,
+    /// and the file grows when the block is written, so a read-level writer can leave both size reads above the file length. No writer
+    /// is in flight under the write lock. The post-collection path already holds it for its CHECKPOINT and passes
     /// <paramref name="writeLockHeld"/>, because the lock does not nest.</para>
     /// </summary>
     internal bool CheckStoreLengthAfterCheckpoint(bool writeLockHeld = false)
@@ -417,13 +410,13 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Called where a database operation failed. An error that shows a damaged store (<see cref="IsDamagedStore"/>) queues a length check (<see cref="ReportDamagedStore"/>). Any other error than DuckDB's FATAL error is ignored. A fatal error
-    /// marks the database as reopening and starts one reopen in the background, unless a reopen is already running
-    /// or the database has already failed. After <see cref="MaxReopenCycles"/> reopens in this run of Lite, a fatal
-    /// error marks it failed instead.
+    /// Called where a database operation failed. A damaged-store error (<see cref="IsDamagedStore"/>) queues a length check
+    /// (<see cref="ReportDamagedStore"/>). Any error other than DuckDB's FATAL is ignored. A fatal error marks the database as
+    /// reopening and starts one background reopen, unless one is running or the database has failed. After
+    /// <see cref="MaxReopenCycles"/> reopens in this run, a fatal error marks it failed.
     ///
-    /// <para>Takes no database lock, so a caller that holds the read lock may call it: the reopen runs on its own
-    /// thread and waits for every caller to let go of the database (see <see cref="ReopenAfterFatalErrorAsync"/>).</para>
+    /// <para>Takes no database lock, so a caller holding the read lock may call it. The reopen runs on its own thread and waits for
+    /// every caller to let go (see <see cref="ReopenAfterFatalErrorAsync"/>).</para>
     /// </summary>
     public void ReportFailure(Exception exception)
     {
@@ -477,35 +470,26 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Closes every connection to the database file and opens it again, with the same steps as a start. Never the
-    /// reset path: the file and its rows stay as they are.
+    /// Closes every connection to the database file and opens it again with the same steps as a start. Never the reset path: the file
+    /// and its rows stay.
     ///
-    /// <para><b>What makes an attempt work.</b> No connection to the invalidated database may be open when the
-    /// attempt opens the file: DuckDB.NET would hand the attempt that same invalidated instance, and its first
-    /// statement would fail. Three rules give that guarantee. The write lock alone does not, because collections take
-    /// no lock.</para>
+    /// <para>No connection to the invalidated database may be open when the attempt opens the file, or DuckDB.NET hands back the same
+    /// invalidated instance and the first statement fails. The write lock alone does not guarantee that, because collections take no
+    /// lock. Three rules do.</para>
     ///
-    /// <para>1. Collections hold their connections across their reads from the monitored server, so they take no
-    /// database lock. Instead, each one registers with <see cref="CollectionResetGate"/>: the scheduled sweep, the
-    /// sweep when a server tab opens, and the tab's refresh. An attempt takes that gate first. The gate waits until
-    /// every registered collection has finished, which is the point right after a sweep's last collector, and it keeps
-    /// a new one from starting until the attempt ends. The size-triggered reset takes the same gate before it deletes
-    /// the file.</para>
+    /// <para>1. Collections hold connections across their remote reads and register with <see cref="CollectionResetGate"/> instead
+    /// (the scheduled sweep, a tab-open sweep, the tab's refresh). An attempt takes that gate first. It waits for every registered
+    /// collection to finish and keeps new ones out until the attempt ends. The size-triggered reset takes the same gate.</para>
     ///
-    /// <para>2. Every other connection to the file is opened under <see cref="s_dbLock"/>, the Query Store backfill's
-    /// included. The attempt runs <see cref="InitializeAsync"/>, whose write lock waits for those connections to
-    /// close and keeps new ones out until the open, the index rebuild included, is done.</para>
+    /// <para>2. Every other connection to the file opens under <see cref="s_dbLock"/>, the Query Store backfill's included.
+    /// <see cref="InitializeAsync"/>'s write lock waits for them to close and keeps new ones out until the open is done.</para>
     ///
-    /// <para>3. While the database is not healthy, collections, the backfill and the collection loop's housekeeping
-    /// skip (<c>RemoteCollectorService.LocalDatabaseIsDown</c>). So between attempts nothing new opens a connection to
-    /// the invalidated database. A collection that was already running ends at its first failed write, and a
-    /// per-database loop ends at once instead of reading every remaining database.</para>
+    /// <para>3. While the database is unhealthy, collections, the backfill and the collection loop's housekeeping skip
+    /// (<c>RemoteCollectorService.LocalDatabaseIsDown</c>), so nothing new opens a connection between attempts. A running collection
+    /// ends at its first failed write.</para>
     ///
-    /// <para>With no collection running (no servers, every server offline, collection paused), the gate is free at
-    /// once and the attempt runs right after its wait. A wait for the gate is not an attempt and does not count
-    /// toward <see cref="MaxReopenAttempts"/>. An attempt that fails anyway counts. After
-    /// <see cref="MaxReopenAttempts"/> failed attempts the state is <see cref="LocalDatabaseState.Failed"/>, and
-    /// nothing starts another reopen.</para>
+    /// <para>A wait for the gate is not an attempt and does not count toward <see cref="MaxReopenAttempts"/>. A failed attempt counts.
+    /// After <see cref="MaxReopenAttempts"/> failures the state is <see cref="LocalDatabaseState.Failed"/> and nothing starts another.</para>
     /// </summary>
     private async Task ReopenAfterFatalErrorAsync()
     {
@@ -563,13 +547,11 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Waits until no registered collection is running and returns the collection gate, held, so none starts until
-    /// the caller disposes it. Returns null once this initializer is disposed. Checks the count before taking the
-    /// gate, so it can notice the dispose while a collection runs, rather than wait out the gate's own drain
-    /// timeout. Logs an Information line when it has to wait. The wait has no time limit, since an attempt while a
-    /// collection holds its connection would fail. So a collection that does not end (a remote read with a long
-    /// command timeout) keeps the database down, and a Warning with the count of running collections says so after
-    /// each <see cref="ReopenGateWarningInterval"/>.
+    /// Waits until no registered collection is running and returns the collection gate, held, so none starts until the caller
+    /// disposes it. Returns null once this initializer is disposed. It checks the count before taking the gate, so it notices a
+    /// dispose while a collection runs instead of waiting out the gate's drain timeout. Logs Information when it has to wait. The
+    /// wait has no time limit, since an attempt while a collection holds its connection would fail. A collection that never ends
+    /// keeps the database down, and a Warning with the running count says so after each <see cref="ReopenGateWarningInterval"/>.
     /// </summary>
     private async Task<IDisposable?> WaitForCollectionsToFinishAsync()
     {
@@ -608,9 +590,9 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Marks the database healthy after a reopen, unless this initializer was disposed meanwhile. Checked under the
-    /// same gate <see cref="Dispose"/> sets the flag under, so either the dispose comes first and this returns false,
-    /// or it comes after and closes the new sentinel itself.
+    /// Marks the database healthy after a reopen, unless this initializer was disposed meanwhile. Checked under the gate
+    /// <see cref="Dispose"/> sets the flag under, so either the dispose comes first and this returns false, or it comes after and
+    /// closes the new sentinel itself.
     /// </summary>
     private bool MarkReopened()
     {

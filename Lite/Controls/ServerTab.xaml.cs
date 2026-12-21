@@ -154,9 +154,8 @@ public partial class ServerTab : UserControl
     private bool _actualPlanRequestOpen;
 
     /// <summary>
-    /// This server's clock: its time zone where one was collected, else the fixed offset the connect probe read
-    /// (#4766). Read again on every refresh by <see cref="RefreshServerClockAsync"/>, so a server that moves to a
-    /// new zone, or upgrades to an engine that reports a zone id, is picked up without reopening the tab.
+    /// This server's clock: its time zone where one was collected, else the fixed offset the connect probe read (#4766). Re-read
+    /// on every refresh by <see cref="RefreshServerClockAsync"/>.
     /// </summary>
     public ServerClock ServerClock => _serverClock;
     private volatile ServerClock _serverClock;
@@ -166,9 +165,9 @@ public partial class ServerTab : UserControl
     public int UtcOffsetMinutes => _serverClock.OffsetMinutesAt(DateTime.UtcNow);
 
     /// <summary>
-    /// The header's status line from the moment the tab opens until its server's first collection has run. It says the first
-    /// collection is still pending, so an Overview chart that finds no rows in the window meanwhile reads as loading, not as an empty
-    /// server. It does not say the charts are empty: they may already show the data the store holds (#8621). The refresh passes that show stored data in that time keep this line; an error replaces it.
+    /// The header's status line until the server's first collection has run, so an Overview chart with no rows meanwhile reads as
+    /// loading. It does not say the charts are empty, since they may show stored data (#8621). Refresh passes that show stored data
+    /// keep it. An error replaces it.
     /// </summary>
     internal const string ConnectingStatusText = "Connecting... waiting for the first collection";
 
@@ -582,11 +581,7 @@ public partial class ServerTab : UserControl
     /// </summary>
     private bool IsCustomRange => LiteTimeRange.HasExplicitInstants(CurrentRange());
 
-    /// <summary>
-    /// When the user switches main tabs or sub-tabs, refresh only the visible sub-tab.
-    /// All sub-tabs are loaded on first load and manual refresh — tab/sub-tab switches
-    /// only need to refresh the one the user is looking at.
-    /// </summary>
+    /// <summary>On a main tab or sub-tab switch, refreshes only the visible sub-tab. First load and manual refresh load them all.</summary>
     private async void MainTabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!IsLoaded || _dataService == null) return;
@@ -668,9 +663,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// The whole live snapshot read, on a thread-pool thread (#5554). This read is the button's own, not the collector's,
-    /// so the statement text and both plans are judged here (#4348), one session (one shared budget) for the whole read;
-    /// the judge parses every plan and can spend up to the session budget, so the loop never runs on the dispatcher.
+    /// The whole live snapshot read, on a thread-pool thread (#5554). The statement text and both plans are judged here (#4348)
+    /// in one session with one shared budget, and the judge can spend that whole budget, so the loop never runs on the dispatcher.
     /// <paramref name="includeMonitor"/> false (#7573) leaves out the monitor's own sessions.
     /// </summary>
     internal static Task<List<QuerySnapshotRow>> ReadLiveSnapshotRowsAsync(DbDataReader reader, DateTime snapshotTime, bool includeMonitor = false)
@@ -695,10 +689,9 @@ public partial class ServerTab : UserControl
         });
 
     /// <summary>
-    /// One row of the live snapshot query, read into the grid's row. The query is the scheduled collector's,
-    /// but this read is the button's own, so it trims the wait type the same way the collector does (see
-    /// <see cref="PerformanceMonitor.Collectors.WaitTypeName"/>): a live row then shows the name a stored row
-    /// carries. <c>WaitNameTrimTests</c> drives this method with the spaced name the server returns.
+    /// One row of the live snapshot query, read into the grid's row. It trims the wait type as the collector does
+    /// (<see cref="PerformanceMonitor.Collectors.WaitTypeName"/>), so a live row shows the name a stored row carries.
+    /// <c>WaitNameTrimTests</c> drives it with the spaced name the server returns.
     /// </summary>
     internal static QuerySnapshotRow ReadLiveSnapshotRow(DbDataReader reader, DateTime snapshotTime, SensitiveStatements.Session? scrub = null)
     {
