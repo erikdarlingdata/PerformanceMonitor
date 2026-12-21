@@ -40,6 +40,11 @@ const bodies = {
   get_top_queries_by_cpu: { queries: rows(20) },
 };
 
+/* #12527: the chip a SQL Server card usually carries past the standard six, with a detail that wraps to three lines. */
+const usualSqlChips = {
+  database_protection_overdue: [{ kind: "checkdb", database: "Sales", state: "overdue", age_seconds: 1, text: "Sales checkdb, Sales full_backup and Sales log_backup are overdue, and Orders checkdb has never run on this server" }],
+};
+
 /* A stub service: `holdReads` makes the reads wait on `release`, `holdCard` makes the fleet card wait on `releaseCard` (`holdCardAgain` re-arms it), `cardExtra` adds fields to the card. `seen` lists the tools read, in order. */
 async function startStub({ holdCard = false, holdReads = false, cardExtra = {} }) {
   let release;
@@ -75,9 +80,10 @@ const failures = [];
 const check = (ok, text) => { console.log((ok ? "ok   " : "FAIL ") + text); if (!ok) failures.push(text); };
 const browser = await chromium.launch({ channel, headless: true });
 
-/* 1. The card arrives after the first measurement: the stub holds it until the check releases it (#12488). */
+/* 1. The card arrives after the first measurement: the stub holds it until the check releases it (#12488). It is a usual SQL Server card, with the
+   one extra chip a first visit holds room for (#12527). */
 {
-  const stub = await startStub({ holdCard: true });
+  const stub = await startStub({ holdCard: true, cardExtra: usualSqlChips });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   await page.goto(stub.url);
   await page.waitForSelector(".tab-note-slot .strip", { timeout: 10000 });
@@ -179,7 +185,7 @@ const browser = await chromium.launch({ channel, headless: true });
   const firstVisits = [
     {
       engine: "SQL Server",
-      cardExtra: { database_protection_overdue: [{ kind: "checkdb", database: "Sales", state: "never", age_seconds: 1, text: "Sales checkdb has never run on this server, Sales full backup is overdue" }] },
+      cardExtra: usualSqlChips,
     },
     {
       engine: "PostgreSQL",
