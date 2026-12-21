@@ -19,13 +19,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Top Queries per-row double-click history window — ported from Lite's
-/// <c>Windows/QueryStatsHistoryWindow.xaml.cs</c>. Shows the selected query's (by query_hash) metric trend
-/// over the window plus a filterable grid of its per-collection snapshots, with a metric selector driving the
-/// chart. The reads come from <see cref="ViewerDataService.GetQueryStatsHistoryAsync"/> (Postgres). The one
-/// viewer adaptation: Lite fetches the plan live (DuckDB cache then the monitored server) — the viewer never
-/// opens a SqlClient, so "View Stored Plan" and the per-row Download button surface the STORED plan
-/// (<see cref="ViewerDataService.GetQueryStatsPlanXmlAsync"/>); "Get Actual Plan (re-run)" asks the service to RE-EXECUTE the query for a runtime plan.
+/// The Top Queries per-row double-click history window, from Lite's <c>Windows/QueryStatsHistoryWindow.xaml.cs</c>. Shows the
+/// selected query's (by query_hash) metric trend plus a filterable grid of its per-collection snapshots. Reads come from
+/// <see cref="ViewerDataService.GetQueryStatsHistoryAsync"/>. Unlike Lite, the viewer never opens a SqlClient, so "View Stored
+/// Plan" and the Download button show the STORED plan (<see cref="ViewerDataService.GetQueryStatsPlanXmlAsync"/>), and "Get Actual
+/// Plan (re-run)" asks the service to RE-EXECUTE the query.
 /// </summary>
 public partial class QueryStatsHistoryWindow : Window
 {
@@ -103,10 +101,8 @@ public partial class QueryStatsHistoryWindow : Window
     }
 
     /// <summary>
-    /// Defaults the history grid to newest-first (Erik's descending-default grid convention). The SQL read stays
-    /// ascending on purpose — the chart plots <c>_historyData</c> in reader order and the summary reads
-    /// <c>First()</c>/<c>Last()</c> — so this reorders ONLY the grid's view, mirroring the parent Queries grids'
-    /// <c>SetDefaultSortIfNone(..., ListSortDirection.Descending)</c>. Guarded so a user's later sort survives.
+    /// Defaults the history grid to newest-first, reordering ONLY the grid's view. The SQL read stays ascending because the chart
+    /// plots <c>_historyData</c> in reader order and the summary reads <c>First()</c>/<c>Last()</c>. Skipped when a sort exists.
     /// </summary>
     private void ApplyDefaultDescendingByCollectionTime()
     {

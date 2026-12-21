@@ -28,8 +28,8 @@ public sealed record QueryTagUsageResult(string? Message, IReadOnlyList<QueryTag
 
 /// <summary>
 /// #5988 part B: the "Resource use by tag" view's model, the twin of Lite's <c>QueryTagUsageView</c>. It shapes what
-/// <see cref="DarlingQueryTagRollupReader"/> assembles (the same figures <c>get_resource_use_by_tag</c> answers) into one table per section, with
-/// the tag rows' own figures, the <c>untagged</c> row and the section's total. It never adds one section to another. Pure: no WPF, no store.
+/// <see cref="DarlingQueryTagRollupReader"/> assembles (the figures <c>get_resource_use_by_tag</c> answers) into one table per
+/// section: the tag rows, the <c>untagged</c> row and the section's total. It never adds one section to another. Pure: no WPF.
 /// </summary>
 public static class QueryTagUsageView
 {
@@ -75,12 +75,11 @@ public static class QueryTagUsageView
     }
 
     /// <summary>
-    /// #7374: the servers whose engine cannot run the collectors every section here reads (a PostgreSQL target has none of the six SQL Server
-    /// sources), each with the engine reason. It is asked AFTER the read, and only of a server the read found no rows for in any section (a Query
-    /// Store section the interval-table gate refused counts as none), as <c>get_resource_use_by_tag</c> does through the same
-    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/>: a server whose registry row says PostgreSQL but that holds SQL Server rows in
-    /// the window (a re-registration, a restored database) keeps its data, the contract <c>DarlingEngineCapability</c> states. A server the
-    /// engine can serve is left out.
+    /// #7374: the servers whose engine cannot run the collectors these sections read (a PostgreSQL target has no SQL Server
+    /// sources), each with the engine reason from <see cref="CollectorEngineCapability.NotCollectedMessage"/>, as
+    /// <c>get_resource_use_by_tag</c> does. It is asked AFTER the read and only of a server with no rows in any section (a Query
+    /// Store section the interval-table gate refused counts as none), so a registry row that says PostgreSQL but holds SQL Server
+    /// rows in the window keeps its data (the <c>DarlingEngineCapability</c> contract). A server the engine can serve is left out.
     /// </summary>
     public static Dictionary<int, string> NotCollectedReasons(IEnumerable<DarlingServer> servers, QueryTagRollupData data)
     {

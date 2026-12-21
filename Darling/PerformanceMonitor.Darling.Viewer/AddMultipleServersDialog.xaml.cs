@@ -21,29 +21,20 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// "Add Multiple Servers" (Darling viewer) — paste a server list, set one shared authentication + encryption
-/// block, optionally probe every server through the service, and write all non-duplicate rows to
-/// <c>config.config_monitored_servers</c> via <see cref="ViewerDataService.AddMonitoredServerAsync"/>, which never
-/// overwrites a different server that hashes to the same <c>server_id</c> (#4789).
-/// The shared credential is resolved ONCE and each row seals the password for its own connection settings (#5366);
-/// the Darling service has no store-side profile concept, so a picked profile
-/// is resolved to concrete creds here (the asymmetry vs Lite, which mints one shared profile). The four auth
-/// modes the service honors are offered (Windows / SQL / Service Principal / Managed Identity, or a profile of
-/// one of them); Test All runs SEQUENTIALLY through the
-/// service's <c>test_connect</c> command (the service drains commands serially, so viewer-side parallelism would
-/// be theater). Duplicates are skipped via the shared <see cref="ServerIdHelper"/> identity, case-folded. The
-/// single AddServerDialog is not edited.
+/// "Add Multiple Servers": paste a server list, set one shared authentication + encryption block, optionally probe
+/// every server through the service, and write all non-duplicate rows to <c>config.config_monitored_servers</c> via
+/// <see cref="ViewerDataService.AddMonitoredServerAsync"/>, which never overwrites a different server that hashes to the
+/// same <c>server_id</c> (#4789).
+/// The shared credential is resolved ONCE and each row seals the password for its own connection settings (#5366). The
+/// service has no store-side profile concept, so a picked profile is resolved to concrete creds here. Test All runs
+/// SEQUENTIALLY through the service's <c>test_connect</c> command because the service drains commands serially.
+/// Duplicates are skipped via the shared <see cref="ServerIdHelper"/> identity, case-folded.
 ///
-/// <para><b>Deliberately SQL Server-only (#3499).</b> The single Add dialog grew the engine dimension; this one
-/// did not, because its paste grammar already spends the numeric field on the SQL Server port convention — "a
-/// non-default port rides the server name SQL Server style — sql01,2433" — while a PostgreSQL port is a separate
-/// registry column and identity discriminator, so grafting an engine onto the shared block would leave one
-/// number meaning two different things per engine, silently. Bulk PostgreSQL onboarding stays with MCP
-/// <c>add_servers</c>, which is a bulk tool by construction and takes port per entry. What this dialog DID
-/// inherit from #3499 is the dedupe gate keying on the FULL #2218 identity (engine + port, via
-/// <see cref="GateKey"/>), because the store it seeds from now carries PostgreSQL rows: without that, a
-/// PostgreSQL registration on a host would read as "duplicate" against a pasted SQL Server add of the same
-/// host — a valid pair refused because the gate compared a narrower identity than the product keys on.</para>
+/// <para>SQL Server only (#3499): the paste grammar already spends the numeric field on the SQL Server port convention
+/// (sql01,2433) while a PostgreSQL port is a separate registry column and identity discriminator, so one shared block
+/// would make one number mean two things. Bulk PostgreSQL onboarding stays with MCP <c>add_servers</c>. The dedupe gate
+/// keys on the full #2218 identity (engine + port, via <see cref="GateKey"/>) because the store it seeds from carries
+/// PostgreSQL rows, and a narrower key would refuse a valid SQL Server + PostgreSQL pair on one host.</para>
 /// </summary>
 public partial class AddMultipleServersDialog : Window
 {
@@ -420,12 +411,9 @@ public partial class AddMultipleServersDialog : Window
             {
                 try
                 {
-                    // Per-row write into a FREE server_id only (#4789). The id is a 32-bit hash of the identity, so
-                    // a different server can hold the one this row derived — an earlier row of this same batch
-                    // included, because its insert has already landed. The upsert this used to run would have
-                    // rewritten that server with this row's address. What the insert finds at the id decides the
-                    // row: the same server again is skipped, a different one is refused and named. No rollback —
-                    // a partial batch is fine.
+                    // Per-row write into a FREE server_id only (#4789). The id is a 32-bit hash of the identity, so a different server
+                    // can hold the one this row derived, an earlier row of this batch included. What the insert finds at the id decides
+                    // the row: the same server is skipped, a different one is refused and named. No rollback, a partial batch is fine.
                     var addResult = await _dataService.AddMonitoredServerAsync(row);
                     switch (addResult.Outcome)
                     {
@@ -729,11 +717,9 @@ public partial class AddMultipleServersDialog : Window
         }, null);
     }
 
-    /// <summary>The dedupe gate key for a built row — the shared storage-name identity (case-folded by the
-    /// gate's comparer). One composition feeds both the gate and the stored server_id. #3499: engine and port
-    /// joined the key — the full #2218 identity — because the SEED side now reads them from the store, where
-    /// PostgreSQL rows live; both are inert for the rows this dialog builds (SQL Server, port 0), so every
-    /// candidate key is byte-identical to what it was.</summary>
+    /// <summary>The dedupe gate key for a built row: the shared storage-name identity (case-folded by the gate's comparer),
+    /// the full #2218 identity including engine and port (#3499). Engine and port are inert for the rows this dialog builds
+    /// (SQL Server, port 0).</summary>
     internal static string GateKey(MonitoredServerRow row) =>
         ServerIdHelper.BuildStorageName(row.Host, row.Database, row.ReadOnlyIntent, row.Engine, row.Port);
 

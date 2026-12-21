@@ -292,9 +292,10 @@ internal static class StoreHealthRows
     }
 
     /// <summary>
-    /// #8897: the share is of the size the estimate covered. When only some of a rolled-up row's copies have an estimate, that is less than the
-    /// row's Size, so the cell names its basis ("6.0 MB of the 6.0 MB estimated (100.0%)") instead of sitting a bare 100% beside a bigger size.
-    /// A row whose copies were all estimated keeps the plain text: the estimate and the Size are both pg_relation_size read in one statement, so the basis equals the Size.
+    /// #8897: the share is of the size the estimate covered. When only some of a rolled-up row's copies have an estimate, that is
+    /// less than the row's Size, so the cell names its basis ("6.0 MB of the 6.0 MB estimated (100.0%)") rather than a bare 100%
+    /// beside a bigger size. When all copies were estimated the basis equals the Size (both are pg_relation_size read in one
+    /// statement), so the text stays plain.
     /// </summary>
     internal static string ReclaimableText(StoreIndexHealthRow r, long reclaimableBytes)
     {
@@ -433,10 +434,10 @@ internal static class StoreHealthRows
         : $"{Number(seconds / 3600)} h";
 
     /// <summary>
-    /// The store's autovacuum settings line, from the read's own figures, with the web page's wording: the write budget first (the most
-    /// all autovacuum workers together may dirty per second, or unthrottled when the cost delay is 0), then the settings in force, then
-    /// the cancels the store log holds in the window. A setting that falls back to another (an <c>autovacuum_</c> setting of -1) names
-    /// the one in force.
+    /// The store's autovacuum settings line, worded as the web page words it: the write budget first (the most all autovacuum
+    /// workers together may dirty per second, or unthrottled when the cost delay is 0), then the settings in force, then the cancels
+    /// the store log holds in the window. A setting that falls back to another (an <c>autovacuum_</c> setting of -1) names the one
+    /// in force.
     /// </summary>
     internal static string AutovacuumSettingsText(StoreAutovacuumSettings s)
     {
@@ -469,9 +470,9 @@ internal static class StoreHealthRows
             : readiness.Verdict + Environment.NewLine + string.Join(Environment.NewLine, readiness.Reasons.Select(r => "- " + r));
 
     /// <summary>
-    /// <see cref="ReadinessText"/> in two parts: the lead of the verdict (shown in a heavier weight) and everything after it (the
-    /// caveat and note sentences, the reasons). The lead is a fixed phrase the reader sets, so no sentence is split on a full stop
-    /// (a table name has dots in it). A verdict that starts with neither phrase has no lead.
+    /// <see cref="ReadinessText"/> in two parts: the verdict's lead (shown heavier) and everything after it. The lead is a fixed
+    /// phrase, so no sentence is split on a full stop (a table name has dots in it). A verdict that starts with neither phrase has
+    /// no lead.
     /// </summary>
     internal static (string Lead, string After) ReadinessParts(StoreMaintenanceReadiness readiness)
     {

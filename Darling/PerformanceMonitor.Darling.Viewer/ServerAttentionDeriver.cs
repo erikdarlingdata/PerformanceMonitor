@@ -14,11 +14,10 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The per-server "needs attention" summary the badge derivation produces for one server from the polled
-/// alert-history rows: how many actionable alerts are active, whether any is critical (drives the badge color),
-/// the newest alert instant (feeds the ack-until-worse clear in <see cref="ViewerAlertStateService"/>), and a
-/// human breakdown for the tooltip. A <c>default</c> value (all zero/false/null) is the "no attention" state,
-/// so a server absent from the derivation dictionary reads as quiet without a special case.
+/// The per-server "needs attention" summary derived from the polled alert-history rows: the active actionable alert count,
+/// whether any is critical (the badge color), the newest alert instant (for the ack-until-worse clear in
+/// <see cref="ViewerAlertStateService"/>) and a tooltip breakdown. A <c>default</c> value is the "no attention" state, so a server
+/// absent from the derivation dictionary reads as quiet.
 /// </summary>
 public readonly record struct ServerAttentionState(
     int ServerId,
@@ -28,19 +27,15 @@ public readonly record struct ServerAttentionState(
     string Summary);
 
 /// <summary>
-/// Turns a flat batch of polled <see cref="ViewerAlertRow"/> (the same <c>config_alert_log</c> read that feeds
-/// the tray toasts) into per-server attention state for the sidebar + tab badges — the headless viewer's
-/// stand-in for Lite's per-tab badge counts. Pure and clock-free so the grouping/filter rules are unit-testable
-/// without WPF or Postgres.
-///
+/// Turns a batch of polled <see cref="ViewerAlertRow"/> (the <c>config_alert_log</c> read that feeds the tray toasts) into
+/// per-server attention state for the sidebar and tab badges, the headless viewer's stand-in for Lite's per-tab badge counts.
+/// Pure and clock-free so the rules are unit-testable.
 /// <para>Two rows never light a badge, matching the toast path and Lite's silence semantics:</para>
 /// <list type="bullet">
-/// <item><b>Muted rows.</b> A server the operator silenced (a store-side whole-server mute rule) logs its later
-/// alerts flagged <c>muted</c>; excluding them here is how the viewer mirrors Lite's "a silenced server shows no
-/// badge" — no separate viewer-local silence flag needed.</item>
-/// <item><b>Resolution notices.</b> A "&#8230; Cleared / Resolved / Restored" row (<see cref="ViewerAlertRow.IsResolved"/>,
-/// via the shared <c>AlertMetricClassifier</c>) is good news, not an actionable alert, so it never counts toward
-/// the badge.</item>
+/// <item><b>Muted rows.</b> A silenced server (a store-side whole-server mute rule) logs its later alerts flagged <c>muted</c>,
+/// so excluding them mirrors Lite's "a silenced server shows no badge".</item>
+/// <item><b>Resolution notices.</b> A "&#8230; Cleared / Resolved / Restored" row (<see cref="ViewerAlertRow.IsResolved"/>, via the
+/// shared <c>AlertMetricClassifier</c>) is good news, not an actionable alert.</item>
 /// </list>
 /// </summary>
 public static class ServerAttentionDeriver

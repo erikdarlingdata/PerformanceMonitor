@@ -16,18 +16,14 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The pure projection behind the Overview card grid (#5352): the full card set, narrowed by the
-/// needs-attention toggle (#2424) AND the search box, plus the count line that explains what that did.
-/// Kept free of WPF so the composition can be unit-tested, and so <c>ApplyOverviewCardFilter</c> stays the one
-/// place that decides what the grid holds.
+/// The pure projection behind the Overview card grid (#5352): the card set narrowed by the needs-attention toggle
+/// (#2424) and the search box, plus the count line. Free of WPF so it is unit-testable.
 /// </summary>
 public static class OverviewCardView
 {
     /// <summary>
-    /// The fields a search term matches for a card: display name, instance name, each tag pill's name, and the
-    /// names of the tags above each pill (#7984), so "prod" finds <c>sql-prod-01</c>, every server tagged
-    /// Production, and every server tagged under Production, the way a custom alert rule on Production covers
-    /// them. The same fields as Lite's Overview search and the sidebar's.
+    /// The fields a search term matches for a card: display name, instance name, each tag pill's name and the names of the
+    /// tags above it (#7984), so "prod" finds every server tagged under Production. Same fields as Lite's Overview search.
     /// </summary>
     public static string?[] SearchFields(ServerSummaryItem card)
     {
@@ -63,9 +59,8 @@ public static class OverviewCardView
     }
 
     /// <summary>
-    /// The cards the grid shows: every card, narrowed by the needs-attention predicate when
-    /// <paramref name="attentionOnly"/> is on, and by the search when it is non-blank. Both on means the
-    /// intersection. The caller's order is kept, so the chosen sort survives.
+    /// The cards the grid shows, narrowed by the needs-attention predicate when <paramref name="attentionOnly"/> is on and
+    /// by the search when non-blank (both on means the intersection). The caller's order is kept.
     /// </summary>
     public static List<ServerSummaryItem> Project(
         IReadOnlyList<ServerSummaryItem> cards, bool attentionOnly, string? search)
@@ -83,18 +78,12 @@ public static class OverviewCardView
     }
 
     /// <summary>
-    /// The fleet roll-up above the cards, narrowed by the search box (D9 of the final walk): the "Needs Attention"
-    /// rows, the band counts and "Monitoring N enabled servers" count the servers the search leaves, not the whole
-    /// fleet, so the panel and the grid under it agree. With no search it is <see cref="FleetRollup.Build"/> over every
-    /// card and the enabled fleet size. With one, it reduces only the matching cards and
-    /// <see cref="FleetRollup.FilteredOfTotal"/> carries the enabled fleet size, so the subtitle reads "Monitoring 2 of
-    /// 9 enabled servers". The blocking and deadlock totals follow the search too: the fleet-wide <paramref name="totals"/>
-    /// read counts every server, so a narrowed panel sums the matching cards' own counts instead, and the totals
-    /// describe the same servers as the band counts beside them. A null <paramref name="totals"/> is a failed
-    /// fleet-wide read: with no search the roll-up says the totals are unavailable, and with one the matched cards'
-    /// counts stand on their own, since each came from that card's own summary read and a card whose read failed is
-    /// not in <paramref name="cards"/>. The needs-attention toggle does not narrow it: the panel is the shortlist that
-    /// toggle opens.
+    /// The fleet roll-up above the cards, narrowed by the search box so the panel and grid agree. With no search it is
+    /// <see cref="FleetRollup.Build"/> over every card and the enabled fleet size. With one it reduces only the matching
+    /// cards and <see cref="FleetRollup.FilteredOfTotal"/> carries the enabled fleet size ("Monitoring 2 of 9 enabled
+    /// servers"). The blocking and deadlock totals follow the search by summing the matching cards' own counts. A null
+    /// <paramref name="totals"/> is a failed fleet-wide read: with no search the roll-up says the totals are unavailable,
+    /// and with one the matched cards' counts stand alone. The needs-attention toggle does not narrow it.
     /// </summary>
     public static FleetRollup BuildRollup(
         IReadOnlyList<ServerSummaryItem> cards, FleetTotals? totals, int registeredCount, string? search)
@@ -120,10 +109,9 @@ public static class OverviewCardView
     }
 
     /// <summary>
-    /// Whether the Fleet Health block (heading, toggle, Search box, Sort) is drawn at all (#7354). It follows the
-    /// ENABLED fleet, not the servers the search left: a search that matches nothing leaves
-    /// <see cref="FleetRollup.TotalServers"/> at 0, and gating on that hid the block with the Search box inside
-    /// it, so the user had no way to clear the term. An empty fleet (nothing enabled) still hides it.
+    /// Whether the Fleet Health block (heading, toggle, Search box, Sort) is drawn (#7354). It follows the ENABLED fleet,
+    /// not the servers the search left: gating on <see cref="FleetRollup.TotalServers"/> hid the Search box when a search
+    /// matched nothing, so the term could not be cleared.
     /// </summary>
     public static bool ShowsRollup(FleetRollup rollup)
     {
@@ -132,10 +120,9 @@ public static class OverviewCardView
     }
 
     /// <summary>
-    /// Whether the "All N enabled servers healthy" line is shown. A search that matched nothing has no servers to
-    /// judge, and <see cref="FleetRollup.IsAllClear"/> is vacuously true there, which would print "All 0 enabled
-    /// servers healthy".
-    /// The no-match sentence beside the toggle (<see cref="CountText"/>) is what that state shows instead.
+    /// Whether the "All N enabled servers healthy" line is shown. <see cref="FleetRollup.IsAllClear"/> is vacuously true
+    /// when a search matches nothing, which would print "All 0 enabled servers healthy". <see cref="CountText"/> covers
+    /// that state.
     /// </summary>
     public static bool ShowsAllClear(FleetRollup rollup)
     {
@@ -144,9 +131,8 @@ public static class OverviewCardView
     }
 
     /// <summary>
-    /// The line beside the toggle, or null when nothing narrows the grid (no toggle, no search): a grid
-    /// showing every server needs no arithmetic. A search that emptied the grid says so itself; it must never
-    /// fall through to the all-clear, which claims the fleet is healthy.
+    /// The line beside the toggle, or null when nothing narrows the grid. A search that emptied the grid says so and must
+    /// not fall through to the all-clear.
     /// </summary>
     public static string? CountText(
         IReadOnlyList<ServerSummaryItem> cards, int shown, bool attentionOnly, string? search)

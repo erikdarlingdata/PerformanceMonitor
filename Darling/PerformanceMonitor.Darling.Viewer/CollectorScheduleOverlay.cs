@@ -18,11 +18,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Pure store↔editor resolution for the Collector Schedule editor — builds the EFFECTIVE editable schedule
-/// the grid shows (the same per-column layering the service's
-/// <c>StoreConfigProvider.ResolveSchedule</c> applies: per-server override &gt; fleet override &gt; the shared
-/// <see cref="CollectorScheduleDefaults"/> code default) and turns an edited schedule back into the sparse
-/// override rows to persist. No WPF or I/O, so Darling.Tests exercise the round-trip without a live store.
+/// Pure store-to-editor resolution for the Collector Schedule editor: builds the effective editable schedule the grid shows
+/// (the layering of the service's <c>StoreConfigProvider.ResolveSchedule</c>: per-server override &gt; fleet override &gt; the
+/// shared <see cref="CollectorScheduleDefaults"/>) and turns an edited schedule back into the sparse override rows to
+/// persist. No WPF or I/O.
 /// </summary>
 public static class CollectorScheduleOverlay
 {
@@ -38,9 +37,9 @@ public static class CollectorScheduleOverlay
     private const int NoFixedRunTime = -1;
 
     /// <summary>
-    /// The text the Run at cell holds for a stored value: none (and a value the V160 CHECK would refuse, which the
-    /// service also reads as not set) is <see cref="UseDefaultRunAtText"/>, -1 is <see cref="NoRunAtText"/>, and a
-    /// minute after midnight is <c>HH:MM</c> through the shared <see cref="CollectorRunTime.Format"/>.
+    /// The text the Run at cell holds for a stored value: none (or a value the V160 CHECK would refuse, which the service also
+    /// reads as not set) is <see cref="UseDefaultRunAtText"/>, -1 is <see cref="NoRunAtText"/>, and a minute after midnight is
+    /// <c>HH:MM</c> through <see cref="CollectorRunTime.Format"/>.
     /// </summary>
     public static string FormatRunAt(int? runAtMinute) => runAtMinute switch
     {
@@ -50,11 +49,9 @@ public static class CollectorScheduleOverlay
     };
 
     /// <summary>
-    /// Reads what the Run at cell holds (#4938): blank, "Use default" or "default" is null (no value at this level),
-    /// "None" is -1 (no fixed time), and a 24-hour <c>HH:MM</c> is its minutes after midnight, parsed by the shared
-    /// <see cref="CollectorRunTime.TryParse"/>. Anything else is refused with the shared
-    /// <see cref="CollectorRunTime.InvalidRunAtMessage"/> and a null minute. Surrounding spaces and letter case are
-    /// ignored. Pure.
+    /// Reads what the Run at cell holds (#4938): blank, "Use default" or "default" is null (no value at this level), "None" is
+    /// -1 (no fixed time), and a 24-hour <c>HH:MM</c> is its minutes after midnight (<see cref="CollectorRunTime.TryParse"/>).
+    /// Anything else is refused with <see cref="CollectorRunTime.InvalidRunAtMessage"/>. Spaces and letter case are ignored.
     /// </summary>
     public static bool TryParseRunAt(string? text, out int? minuteOfDay, out string error)
     {
@@ -86,17 +83,13 @@ public static class CollectorScheduleOverlay
     }
 
     /// <summary>
-    /// The effective editable schedule for a scope: start from the code defaults, apply the fleet overrides
-    /// (<c>server_id</c> NULL), then — when <paramref name="serverId"/> is a server — apply that server's
-    /// overrides on top (each override's non-null column wins; a NULL column falls through). Editing the fleet
-    /// scope (<paramref name="serverId"/> null) shows code-default-over-fleet; editing a server shows the full
-    /// effective schedule it currently collects on.
+    /// The effective editable schedule for a scope: the code defaults, then the fleet overrides (<c>server_id</c> NULL), then
+    /// when <paramref name="serverId"/> is a server that server's overrides on top (a non-null column wins, a NULL falls through).
     ///
-    /// <para>The Run at cell (#4938) comes from the run-time table (<paramref name="runTimes"/>), not from the schedule
-    /// rows, and is the one column that does NOT layer: it holds the edited scope's OWN stored value, so a server with no
-    /// run-time row shows "Use default" and not the fleet's time. If the cell took the fleet's value, a save would write
-    /// it into every server's run-time rows and "Use default" could never survive a save. A run time needs no schedule
-    /// row: a collector at its default cadence with a run time of its own has a run-time row and no schedule row.</para>
+    /// <para>The Run at cell (#4938) comes from the run-time table (<paramref name="runTimes"/>) and is the one column that does
+    /// NOT layer: it holds the edited scope's OWN stored value, so a server with no run-time row shows "Use default". Taking the
+    /// fleet's value would make a save write it into every server's run-time rows, and "Use default" could never survive a save.
+    /// A run time needs no schedule row.</para>
     /// </summary>
     public static List<CollectorScheduleEditItem> BuildEffectiveSchedule(
         IReadOnlyList<CollectorScheduleRow> allOverrides, IReadOnlyList<CollectorRunTimeRow> runTimes, int? serverId)
@@ -195,23 +188,22 @@ public static class CollectorScheduleOverlay
     public static List<string> ParseDatabases(string? text) => CollectorDatabaseScope.Parse(text);
 
     /// <summary>
-    /// Enforces what the store and the collection pipeline can honor before the write, so a bad value
-    /// surfaces as a friendly message rather than a raw Postgres error or silent bad data: the V17 CHECK
-    /// constraints (frequency &gt;= 0, retention &gt;= 1) plus the delta gap-policy cadence cap (#3532) —
-    /// a delta-family collector past <see cref="CollectorDeltaCalculator.MaxDeltaFrequencyMinutes"/> would
-    /// exceed <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> every cycle and record permanent
-    /// zeros (the service's <c>StoreConfigProvider.ResolveSchedule</c> refuses such a row too, by falling
-    /// through to the default). Pure, so Darling.Tests exercise it without a Window.
+    /// Enforces what the store and the collection pipeline can honor before the write, so a bad value surfaces as a message and
+    /// not a raw Postgres error: the V17 CHECK constraints (frequency &gt;= 0, retention &gt;= 1) and the delta gap-policy
+    /// cadence cap (#3532). A delta-family collector past <see cref="CollectorDeltaCalculator.MaxDeltaFrequencyMinutes"/> would
+    /// exceed <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> every cycle and record permanent zeros, and
+    /// <c>StoreConfigProvider.ResolveSchedule</c> refuses such a row too.
     /// </summary>
     public static bool ValidateSchedule(IReadOnlyList<CollectorScheduleEditItem> edited, out string error) =>
         ValidateSchedule(edited, null, Array.Empty<CollectorScheduleRow>(), out error);
 
     /// <summary>
-    /// <see cref="ValidateSchedule(IReadOnlyList{CollectorScheduleEditItem}, out string)"/> for one scope of the Save: a typed run time
-    /// is judged on the frequency the Save writes for that scope (#11037). At a server scope a collector the fleet row gives a
-    /// frequency keeps the grid's frequency as an explicit value (<see cref="ToServerOverrideRows"/>), so a <c>server_config</c> row
-    /// held at 60 under a fleet frequency is hourly and its run time is refused. <paramref name="scheduleRows"/> is every schedule
-    /// row the editor read. A fleet scope (<paramref name="serverId"/> null) has no fleet layer under it.
+    /// <see cref="ValidateSchedule(IReadOnlyList{CollectorScheduleEditItem}, out string)"/> for one scope of the Save: a typed
+    /// run time is judged on the frequency the Save writes for that scope (#11037). At a server scope a collector the fleet row
+    /// gives a frequency keeps the grid's frequency as an explicit value (<see cref="ToServerOverrideRows"/>), so a
+    /// <c>server_config</c> row held at 60 under a fleet frequency is hourly and its run time is refused.
+    /// <paramref name="scheduleRows"/> is every schedule row the editor read. A fleet scope (<paramref name="serverId"/> null)
+    /// has no fleet layer under it.
     /// </summary>
     public static bool ValidateSchedule(
         IReadOnlyList<CollectorScheduleEditItem> edited, int? serverId, IReadOnlyList<CollectorScheduleRow> scheduleRows, out string error)
@@ -262,20 +254,19 @@ public static class CollectorScheduleOverlay
     }
 
     /// <summary>
-    /// #11009: the interval a typed run time is judged on. The editor holds effective values, so a frequency equal to the
-    /// collector's shipped default is a row that sets none (the fleet Save writes no frequency for it). That row resolves through
-    /// <see cref="CollectorScheduleDefaults.ResolveFrequencyMinutes(string, int?, int?, bool)"/> with the run time counted as set, so
-    /// a <c>server_config</c> row left at the hourly default is daily at that time, as the CLI, the MCP tool and the store read it.
-    /// A frequency that differs from the default is explicit and is judged as it is.
+    /// #11009: the interval a typed run time is judged on. A frequency equal to the collector's shipped default is a row that
+    /// sets none, and resolves through <see cref="CollectorScheduleDefaults.ResolveFrequencyMinutes(string, int?, int?, bool)"/>
+    /// with the run time counted as set, so a <c>server_config</c> row left at the hourly default is daily at that time, as the
+    /// CLI, the MCP tool and the store read it. A frequency that differs from the default is judged as it is.
     /// </summary>
     public static int RunAtIntervalMinutes(string collector, int frequencyMinutes) =>
         RunAtIntervalMinutes(collector, frequencyMinutes, fleetSetsFrequency: false);
 
     /// <summary>
     /// #11037: the interval a run time is judged on, from the frequency the Save writes (<see cref="WritesNoFrequency"/>, the
-    /// rule <see cref="FrequencyToWrite"/> writes by). A row that writes no frequency resolves through the shipped default with
-    /// the run time counted as set. A row that writes its frequency is judged on it, so a server's <c>server_config</c> row at
-    /// 60 under a fleet row that sets a frequency (<paramref name="fleetSetsFrequency"/>) is judged hourly.
+    /// rule <see cref="FrequencyToWrite"/> writes by). A row that writes none resolves through the shipped default with the run
+    /// time counted as set. A row that writes its frequency is judged on it, so a server's <c>server_config</c> row at 60 under
+    /// a fleet row that sets a frequency (<paramref name="fleetSetsFrequency"/>) is judged hourly.
     /// </summary>
     public static int RunAtIntervalMinutes(string collector, int frequencyMinutes, bool fleetSetsFrequency) =>
         CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
@@ -296,9 +287,8 @@ public static class CollectorScheduleOverlay
     /// <summary>
     /// #11009: the schedule rows with each row's run time of day laid on it, for the reads that resolve a collector's interval
     /// (<see cref="CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes{T}"/>). A run time lives in its own table, so a
-    /// <c>server_config</c> row that sets only a run time has no schedule row, and the interval read has to see it or it reads
-    /// the hourly default for a collector that runs daily. A run time with no schedule row of its scope becomes a row that
-    /// sets no frequency.
+    /// <c>server_config</c> row that sets only a run time has no schedule row and the read would take the hourly default for a
+    /// collector that runs daily. Such a run time becomes a row that sets no frequency.
     /// </summary>
     public static IReadOnlyList<CollectorScheduleRow> WithRunTimes(
         IReadOnlyList<CollectorScheduleRow> schedules, IReadOnlyList<CollectorRunTimeRow> runTimes)
@@ -356,9 +346,8 @@ public static class CollectorScheduleOverlay
     }
 
     /// <summary>
-    /// The SPARSE fleet override rows to persist: one explicit row per collector that differs from its code
-    /// default (frequency, retention, or disabled) — collectors matching the default emit no row, so the fleet
-    /// scope stays sparse and un-set collectors fall through to the code default.
+    /// The SPARSE fleet override rows to persist: one explicit row per collector that differs from its code default
+    /// (frequency, retention, or disabled), so un-set collectors fall through to the code default.
     /// </summary>
     public static List<CollectorScheduleRow> ToFleetOverrideRows(IReadOnlyList<CollectorScheduleEditItem> edited)
     {
@@ -403,13 +392,13 @@ public static class CollectorScheduleOverlay
     }
 
     /// <summary>
-    /// #11009: the frequency a row writes. A collector whose shipped cadence a run time turns daily (<c>server_config</c>), left at
-    /// that shipped cadence, writes no frequency when no layer under the row sets one: an explicit 60 would be hourly with a run
-    /// time, which the service refuses (it drops the run time), though <see cref="ValidateSchedule"/> accepted it. NULL falls through
-    /// to the shipped default, which resolves daily when a run time is in effect (typed on the row, or inherited from the fleet)
-    /// and hourly when none is (no run time anywhere, or a server cell of "None", which stops the fleet's), the same as the grid
-    /// shows, so the write needs no knowledge of the run time. A lower layer that sets a frequency keeps the explicit value, so
-    /// a server held at 60 under a fleet row of 120 stays at 60, and <see cref="ValidateSchedule(IReadOnlyList{CollectorScheduleEditItem}, int?, IReadOnlyList{CollectorScheduleRow}, out string)"/>
+    /// #11009: the frequency a row writes. A collector whose shipped cadence a run time turns daily (<c>server_config</c>),
+    /// left at that cadence, writes no frequency when no layer under the row sets one: an explicit 60 would be hourly with a
+    /// run time, which the service refuses (it drops the run time), though <see cref="ValidateSchedule"/> accepted it. NULL
+    /// falls through to the shipped default, which resolves daily when a run time is in effect and hourly when none is (no run
+    /// time anywhere, or a server cell of "None"), as the grid shows. A lower layer that sets a frequency keeps the explicit
+    /// value, so a server held at 60 under a fleet row of 120 stays at 60, and
+    /// <see cref="ValidateSchedule(IReadOnlyList{CollectorScheduleEditItem}, int?, IReadOnlyList{CollectorScheduleRow}, out string)"/>
     /// refuses a run time typed on it (#11037). Every other row writes the grid's value.
     /// </summary>
     /// <param name="lowerLayerSetsFrequency">The fleet row sets a frequency for this collector (always false at fleet scope,
@@ -433,11 +422,10 @@ public static class CollectorScheduleOverlay
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The full PER-SERVER override rows to persist: one explicit row per known collector (a full snapshot,
-    /// matching Lite's per-server schedule model) so the server collects on EXACTLY the shown schedule
-    /// regardless of the fleet layer — WYSIWYG. Used only when the server is "custom" (not using defaults).
-    /// <paramref name="scheduleRows"/> is every schedule row the editor read: its fleet rows say which collectors the fleet gives
-    /// a frequency (#11009, <see cref="FrequencyToWrite"/>).
+    /// The full PER-SERVER override rows to persist: one explicit row per known collector, a full snapshot as in Lite's
+    /// per-server model, so the server collects on EXACTLY the shown schedule whatever the fleet layer says. Used only when the
+    /// server is "custom". <paramref name="scheduleRows"/> is every schedule row the editor read: its fleet rows say which
+    /// collectors the fleet gives a frequency (#11009, <see cref="FrequencyToWrite"/>).
     /// </summary>
     public static List<CollectorScheduleRow> ToServerOverrideRows(
         IReadOnlyList<CollectorScheduleEditItem> edited, int serverId, IReadOnlyList<CollectorScheduleRow> scheduleRows)
@@ -465,18 +453,16 @@ public static class CollectorScheduleOverlay
     }
 
     /// <summary>
-    /// The run-time table changes that make the store match the edited grid for one scope (#4938), each of them a statement
-    /// of its own, written in the Save's transaction (<see cref="ViewerDataService.SaveCollectorScheduleAsync"/>): only the collectors whose time differs from
-    /// what <paramref name="runTimes"/> holds for the scope, so a Save that did not touch a run time writes none and does not
-    /// reload the service for it.
+    /// The run-time table changes that make the store match the edited grid for one scope (#4938), each a statement of its own
+    /// in the Save's transaction (<see cref="ViewerDataService.SaveCollectorScheduleAsync"/>): only the collectors whose time
+    /// differs from <paramref name="runTimes"/>, so an untouched run time writes nothing and does not reload the service.
     ///
-    /// <para>A cell that is "Use default" means no row at this level (a delete, when there is one); a time is an upsert; "None"
-    /// is -1 on a server row, which stops a fleet-wide time for that server only, and on the fleet scope it is read as no row
-    /// because the fleet has nothing to stop (the CHECK refuses -1 there). A server scope that "uses the default schedule"
-    /// (<paramref name="usesDefault"/>) deletes every run-time row the server has, so the server follows the fleet again; a cell
-    /// that does not parse is left to <see cref="ValidateSchedule"/> and changes nothing. A collector this build does not
-    /// define is never written. A stored row is deleted by the name it is stored under, so a row an older writer left in a
-    /// different letter case is removed too. Pure.</para>
+    /// <para>"Use default" means no row at this level (a delete, when there is one) and a time is an upsert. "None" is -1 on a
+    /// server row, which stops a fleet-wide time for that server only, and on the fleet scope it is read as no row because the
+    /// CHECK refuses -1 there. A server scope that "uses the default schedule" (<paramref name="usesDefault"/>) deletes every
+    /// run-time row the server has. A cell that does not parse is left to <see cref="ValidateSchedule"/>. A collector this build
+    /// does not define is never written. A stored row is deleted by the name it is stored under, so a row an older writer left
+    /// in a different letter case is removed too. Pure.</para>
     /// </summary>
     public static List<CollectorRunTimeChange> ToRunTimeChanges(
         IReadOnlyList<CollectorScheduleEditItem> edited, IReadOnlyList<CollectorRunTimeRow> runTimes, int? serverId, bool usesDefault) =>
@@ -484,9 +470,9 @@ public static class CollectorScheduleOverlay
 
     /// <summary>
     /// The same changes for a Save that is also a schedule Reset (<paramref name="clearScope"/>, #4938): the Save deletes every
-    /// run-time row of the scope itself, ahead of these changes (<see cref="ViewerDataService.SaveCollectorScheduleAsync(int?, IEnumerable{CollectorScheduleRow}, IReadOnlyList{CollectorRunTimeChange}, bool, CancellationToken)"/>),
-    /// so nothing is stored for the scope by the time they run: no delete is needed for a "Use default" cell, and every time the
-    /// grid holds is an insert, including one the window showed before the Reset and the grid still holds. Pure.
+    /// run-time row of the scope ahead of these changes
+    /// (<see cref="ViewerDataService.SaveCollectorScheduleAsync(int?, IEnumerable{CollectorScheduleRow}, IReadOnlyList{CollectorRunTimeChange}, bool, CancellationToken)"/>),
+    /// so a "Use default" cell needs no delete and every time the grid holds is an insert. Pure.
     /// </summary>
     public static List<CollectorRunTimeChange> ToRunTimeChanges(
         IReadOnlyList<CollectorScheduleEditItem> edited, IReadOnlyList<CollectorRunTimeRow> runTimes, int? serverId, bool usesDefault, bool clearScope)
@@ -551,13 +537,12 @@ public static class CollectorScheduleOverlay
         "Nothing was saved. Close this window and open it again to read them, then try again.";
 
     /// <summary>
-    /// What one Save sends for a scope (#4938), worked out from what the window holds and from which of its reads worked: no
-    /// successful read, no write of what it would have shown. The schedule rows are a replace of the whole scope, so after a failed
-    /// schedule read the Save is refused (<see cref="SchedulesUnreadRefusal"/>), because it would delete the rows it never showed.
-    /// After a failed run-time read the schedule is saved as usual and the Save sends NO run-time change: no upsert, no delete, and
-    /// not the clear that a Reset or a server on "Use default schedule" otherwise sends. That matters most for a server whose only
-    /// override is a run-time row, which the failed read shows as a server on the default. A Save that would have to write a run time
-    /// the user asked for (a time typed into a cell, or a Reset) is refused instead of dropping it silently
+    /// What one Save sends for a scope (#4938), worked out from which of the window's reads worked: no successful read, no
+    /// write of what it would have shown. The schedule rows replace the whole scope, so after a failed schedule read the Save is
+    /// refused (<see cref="SchedulesUnreadRefusal"/>) because it would delete rows it never showed. After a failed run-time read
+    /// the schedule is saved and the Save sends NO run-time change, not even the clear a Reset or "Use default schedule" sends,
+    /// because the failed read shows a server whose only override is a run-time row as a server on the default. A Save that
+    /// would write a run time the user asked for (a typed time, or a Reset) is refused instead
     /// (<see cref="RunTimesUnreadRefusal"/>). <paramref name="scheduleRows"/> is every schedule row the window read, for the fleet
     /// frequencies a per-server row must not undo (#11009). Pure.
     /// </summary>
@@ -600,14 +585,14 @@ public static class CollectorScheduleOverlay
 
     /// <summary>
     /// The Save's decision (#11044, #11130): the stored schedule rows are read again at Save, and the Save is refused
-    /// (<see cref="FleetRowsChangedRefusal"/>) when the rows of <see cref="ScheduleScope"/> differ from <paramref name="scheduleRows"/>,
-    /// the ones the window read and shows. Then the edited rows are checked
+    /// (<see cref="FleetRowsChangedRefusal"/>) when the rows of <see cref="ScheduleScope"/> differ from
+    /// <paramref name="scheduleRows"/>, the ones the window shows. Then the edited rows are checked
     /// (<see cref="ValidateSchedule(IReadOnlyList{CollectorScheduleEditItem}, int?, IReadOnlyList{CollectorScheduleRow}, out string)"/>,
-    /// skipped for a server on "Use default schedule", which inserts no row) and the plan is <see cref="BuildSavePlan"/>'s. A plan that
-    /// writes a run-time change, or clears the scope's run times, reads the run times again too, and is refused in the same words
-    /// when a run-time row it writes (<see cref="WrittenRunTimes"/>) differs from <paramref name="runTimes"/>. A re-read that fails,
-    /// does not finish within <paramref name="readBound"/> or is cancelled through <paramref name="cancellationToken"/> refuses too:
-    /// no successful read, no write.
+    /// skipped for a server on "Use default schedule", which inserts no row) and the plan is <see cref="BuildSavePlan"/>'s. A
+    /// plan that writes a run-time change, or clears the scope's run times, reads the run times again too and is refused in the
+    /// same words when a row it writes (<see cref="WrittenRunTimes"/>) differs from <paramref name="runTimes"/>. A re-read that
+    /// fails, does not finish within <paramref name="readBound"/> or is cancelled through <paramref name="cancellationToken"/>
+    /// refuses too.
     /// </summary>
     public static async Task<CollectorScheduleSavePlan> PlanSaveAsync(
         IReadOnlyList<CollectorScheduleEditItem> edited, IReadOnlyList<CollectorRunTimeRow> runTimes, int? serverId,
@@ -682,11 +667,11 @@ public static class CollectorScheduleOverlay
     }
 
     /// <summary>
-    /// The schedule rows a Save compares at its re-read (#11130), by their <c>server_id</c>. A fleet Save writes the fleet rows. A
-    /// server's own Save writes that server's rows, and its rows and its run-time check read the fleet rows under them (#11044,
+    /// The schedule rows a Save compares at its re-read (#11130), by <c>server_id</c>. A fleet Save writes the fleet rows. A
+    /// server's own Save writes that server's rows, and its rows and run-time check read the fleet rows under them (#11044,
     /// <see cref="ToServerOverrideRows"/>), so both are compared. A server on "Use default schedule" checks no row, but its Save
-    /// replaces that server's scope with no rows, which deletes every schedule row the server has, so that server's rows are
-    /// compared and a fleet row never refuses it.
+    /// replaces its scope with no rows and deletes every schedule row it has, so only that server's rows are compared and a
+    /// fleet row never refuses it.
     /// </summary>
     internal static Func<int?, bool> ScheduleScope(int? serverId, bool usesDefault)
     {
@@ -756,9 +741,9 @@ public static class CollectorScheduleOverlay
         TryParseRunAt(item.RunAtText, out var minute, out _) && minute is not null;
 
     /// <summary>
-    /// The status line after "Apply Default to All Servers" (#4938), with the per-server schedule overrides and the per-server run
-    /// times it removed counted apart and each named, singular or plural: "Reset 2 per-server run times", or "Reset 1 per-server
-    /// schedule override and 2 per-server run times". Two run times are never reported as two schedule overrides. Pure.
+    /// The status line after "Apply Default to All Servers" (#4938), with the per-server schedule overrides and run times it
+    /// removed counted apart, singular or plural: "Reset 2 per-server run times", or "Reset 1 per-server schedule override and
+    /// 2 per-server run times". Pure.
     /// </summary>
     public static string FormatResetStatus(CollectorScheduleResetCounts removed)
     {
@@ -784,9 +769,9 @@ public static class CollectorScheduleOverlay
 }
 
 /// <summary>
-/// What one Save of the Collector Schedules window sends (#4938), from <see cref="CollectorScheduleOverlay.BuildSavePlan"/>: the
-/// scope's schedule rows, the run-time changes, and whether the Save also clears the scope's run-time rows. A non-null
-/// <see cref="Refusal"/> means the Save is refused with that text and nothing at all is sent.
+/// What one Save of the Collector Schedules window sends (#4938), from <see cref="CollectorScheduleOverlay.BuildSavePlan"/>:
+/// the scope's schedule rows, the run-time changes, and whether the Save also clears the scope's run-time rows. A non-null
+/// <see cref="Refusal"/> means the Save is refused with that text and nothing is sent.
 /// </summary>
 public sealed record CollectorScheduleSavePlan(
     string? Refusal,
