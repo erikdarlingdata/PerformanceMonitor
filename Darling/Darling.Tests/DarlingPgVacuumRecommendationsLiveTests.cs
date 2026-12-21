@@ -91,6 +91,55 @@ public sealed class DarlingPgVacuumRecommendationsLiveTests
     /// #12362: 51 tables behind reports <c>tables_truncated</c> and names 50. The table with autovacuum off is projected from the stored sample,
     /// gets the switch-back advice and no trigger sizing, and ranks first because it is the furthest past its trigger.
     /// </summary>
+    /// <summary>#12362 part C: the Viewer reads the advice through <see cref="DarlingPgVacuumAdvice"/>, and the tool (which the web page serves) is built on it: one seeded store gives both the same items.</summary>
+    [Fact]
+    public async Task TheSharedRead_GivesTheItemsTheToolServes_ForOneSeededStore()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live vacuum recommendations test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            for (var i = 0; i < 4; i++)
+            {
+                await SeedAsync(connection, ct, MinutesAgo(40 - i * 10), "OrderLines", deadTuples: 300_000 + i * 1_000, vacuumThreshold: 200_050);
+            }
+
+            var served = JsonDocument.Parse(
+                await DarlingMcpPgAutovacuumTools.GetPgAutovacuumHealth(dataSource, ServerName, 4)).RootElement.GetProperty("recommendations");
+            var now = DateTime.UtcNow;
+            var shared = await DarlingPgVacuumAdvice.ReadAsync(
+                dataSource, ServerId, now.AddHours(-4), now, c => DarlingPgVacuumAdvice.ReadEngineAsync(dataSource, ServerId, c), null, ct);
+
+            var servedItems = served.GetProperty("items").EnumerateArray()
+                .Select(i => (i.GetProperty("kind").GetString(), i.GetProperty("target").GetString(), i.GetProperty("sql").GetString())).ToArray();
+            var sharedItems = shared.Result.Items.Select(i => ((string?)i.Kind, i.Target, i.Sql)).ToArray();
+
+            Assert.NotEmpty(servedItems);
+            Assert.Equal(servedItems, sharedItems);
+            Assert.Equal(served.GetProperty("tables_truncated").GetBoolean(), shared.TablesTruncated);
+            Assert.Equal(served.GetProperty("basis").GetString(), shared.Result.Basis);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     [Fact]
     public async Task FiftyOneTablesBehind_ReportTruncation_AndATableWithAutovacuumOff_GetsTheSwitchBackAdvice()
     {

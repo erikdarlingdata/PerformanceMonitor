@@ -554,10 +554,41 @@ public partial class MainWindow : Window
                     sweepGeneration: generation));
             }
 
-            if (alerts.Count == 0 || suppressed)
+            /* #12342: the distributed availability group link grains, each gated on its own snapshot time. A server with no
+               distributed group has no rows, so these are two empty reads. They share the AG sweep, its notify_ag_health gate and its send. */
+            var dagAlerts = new List<AgAlert>();
+            var (linkTimeUtc, links) = await data.GetLatestDagLinkStatesAsync(serverId);
+            if (IsFresh(linkTimeUtc))
+            {
+                dagAlerts.AddRange(_dagAlertEvaluator.EvaluateLinks(
+                    serverId,
+                    links,
+                    App.AgDisconnectRefireMinutes > 0 ? TimeSpan.FromMinutes(App.AgDisconnectRefireMinutes) : null,
+                    TimeSpan.FromMinutes(App.ConnectionRefireMinutes)));
+            }
+
+            var (dagDatabaseTimeUtc, dagDatabases) = await data.GetLatestDagDatabaseStatesAsync(serverId);
+            if (IsFresh(dagDatabaseTimeUtc))
+            {
+                dagAlerts.AddRange(_dagAlertEvaluator.EvaluateLag(
+                    serverId,
+                    dagDatabases,
+                    App.AgLagAlertSeconds,
+                    TimeSpan.FromMinutes(App.ConnectionRefireMinutes)));
+            }
+
+            if ((alerts.Count == 0 && dagAlerts.Count == 0) || suppressed)
             {
                 _agSweepFailures.Succeeded(serverId);
                 return;
+            }
+
+            foreach (var alert in dagAlerts)
+            {
+                /* #12342: as for the AG alerts below, NoteSent opens the re-fire window on delivery, so the suppressed return above
+                   leaves a decided link alert to be decided again once the server is no longer acknowledged or silenced. */
+                var delivery = await SendAgAlert(serverId, serverName, alert);
+                _dagAlertEvaluator.NoteSent(alert, delivery, TimeSpan.FromMinutes(App.AlertCooldownMinutes));
             }
 
             foreach (var alert in alerts)

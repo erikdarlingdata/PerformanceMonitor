@@ -62,6 +62,8 @@ public static class CollectorCatalog
         AgentStatusCollector.Instance,
         AgReplicaStatesCollector.Instance,
         AgDatabaseReplicaStatesCollector.Instance,
+        DagLinkStatesCollector.Instance,
+        DagLinkDatabaseStatesCollector.Instance,
         PlanCorrectionCollector.Instance,
         QueryStoreForcedPlansCollector.Instance,
         QueryStoreHintsCollector.Instance,

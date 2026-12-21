@@ -157,6 +157,10 @@ public static class AlertFamily
         ["AG Replica Reconnected"] = Performance,
         ["AG Sync Fell Behind"] = Performance,
         ["AG Database Suspended"] = Performance,
+        /* #12342: the distributed availability group link alerts ride the AG family. */
+        ["Distributed AG Link Disconnected"] = Performance,
+        ["Distributed AG Link Not Healthy"] = Performance,
+        ["Distributed AG Lag"] = Performance,
 
         /* ---- performance: connection loss. About the TARGET being unreachable, which the on-call for that
            server wants paged for, even though the observer is the monitor. ---- */

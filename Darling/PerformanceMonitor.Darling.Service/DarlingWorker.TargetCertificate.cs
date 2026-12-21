@@ -41,14 +41,13 @@ public sealed partial class DarlingWorker
     internal Task? LastTargetCertificateProbe { get; private set; }
 
     /// <summary>
-    /// #12189: keeps the TLS certificate the PostgreSQL target presented, so its expiry can be warned about. The sweep itself connects to nothing:
-    /// <see cref="PostgresServerCertificateObserver"/> holds what the handshakes this process already made saw, and this writes it to
-    /// <c>config.pg_server_certificate</c>, replacing the server's row, when it changed or the last write is
-    /// <see cref="TargetCertificateRewriteInterval"/> old. SSL Mode Disable is recorded as <c>none</c>. A connection this process opened without TLS
-    /// (SSL Mode Prefer or Allow, observed by the connection's own <c>pg_stat_ssl</c> read) is recorded as <c>none</c>. Where the handshake gives the
-    /// observer nothing (VerifyCA, VerifyFull, a Root Certificate, or no connection made yet) the sweep writes nothing and starts
-    /// <see cref="ProbeServerCertificateAsync"/> in the background, at most once per <see cref="TargetCertificateProbeInterval"/>. A row already
-    /// stored is never replaced by a guess: a server this process has not reached leaves its row as it was.
+    /// #12189: keeps the TLS certificate the PostgreSQL target presented, so its expiry can be warned about. The sweep connects to
+    /// nothing: <see cref="PostgresServerCertificateObserver"/> holds what this process's handshakes saw, and this writes it to
+    /// <c>config.pg_server_certificate</c> when it changed or the last write is <see cref="TargetCertificateRewriteInterval"/> old.
+    /// SSL Mode Disable, and a connection opened without TLS (Prefer or Allow, per its own <c>pg_stat_ssl</c> read), record <c>none</c>.
+    /// Where the handshake gives the observer nothing (VerifyCA, VerifyFull, a Root Certificate, or no connection yet) the sweep writes
+    /// nothing and starts <see cref="ProbeServerCertificateAsync"/> in the background, at most once per
+    /// <see cref="TargetCertificateProbeInterval"/>. A stored row is never replaced by a guess.
     /// </summary>
     internal async Task RecordServerCertificateAsync(ServerRuntime runtime, CancellationToken cancellationToken)
     {
@@ -110,9 +109,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #12189: a failed certificate write is a warning, once per server per <see cref="TargetCertificateWarnInterval"/>, and the next sweep tries
-    /// again. A sweep runs every few seconds, so an unthrottled warning would fill the log while the store is down, and a Debug line alone left
-    /// an expiry warning silently missing.
+    /// #12189: a failed certificate write warns once per server per <see cref="TargetCertificateWarnInterval"/>, and the next sweep
+    /// retries. Sweeps run every few seconds, so an unthrottled warning would fill the log while the store is down.
     /// </summary>
     private void WarnCertificateWriteFailed(ServerRuntime runtime, Exception ex)
     {
@@ -143,9 +141,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #12189: probes the server's certificate (<see cref="PostgresServerCertificateProbe"/>) within the connection string's connect timeout and
-    /// writes the answer through the same writer as the sweep: <c>presented</c> with the certificate, or <c>none</c> when the server offers no TLS.
-    /// A probe that learned nothing writes nothing.
+    /// #12189: probes the server's certificate (<see cref="PostgresServerCertificateProbe"/>) within the connection string's connect
+    /// timeout and writes the answer through the sweep's writer: <c>presented</c> with the certificate, or <c>none</c> when the
+    /// server offers no TLS. A probe that learned nothing writes nothing.
     /// </summary>
     internal async Task ProbeServerCertificateAsync(ServerRuntime runtime, NpgsqlConnectionStringBuilder settings, CancellationToken cancellationToken)
     {

@@ -32,4 +32,18 @@ public partial class RemoteCollectorService
     /// </summary>
     private Task<int> CollectAgDatabaseReplicaStatesAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(AgDatabaseReplicaStatesCollector.Instance, server, cancellationToken);
+
+    /// <summary>
+    /// Collects the distributed availability group link state (#12342) via the shared <see cref="DagLinkStatesCollector"/>
+    /// definition. Zero rows on a server with no distributed AG is a normal SUCCESS, not an error.
+    /// </summary>
+    private Task<int> CollectDagLinkStatesAsync(ServerConnection server, CancellationToken cancellationToken)
+        => RunCollectorDefinitionAsync(DagLinkStatesCollector.Instance, server, cancellationToken);
+
+    /// <summary>
+    /// Collects the distributed availability group link per-database state (#12342) via the shared
+    /// <see cref="DagLinkDatabaseStatesCollector"/> definition. Zero rows on a server with no distributed AG is a normal SUCCESS.
+    /// </summary>
+    private Task<int> CollectDagLinkDatabaseStatesAsync(ServerConnection server, CancellationToken cancellationToken)
+        => RunCollectorDefinitionAsync(DagLinkDatabaseStatesCollector.Instance, server, cancellationToken);
 }

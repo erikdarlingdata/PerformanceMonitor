@@ -35,10 +35,9 @@ public sealed record SlackProposalFacts(Guid ProposalId, Guid RequestId, string 
 public sealed record SlackChangeFacts(long CalledId, string? Kind, int? ServerId, bool CanTryUndo);
 
 /// <summary>
-/// #7658: the commands a press runs, behind one seam. The product binds them to the store, the proposal press, the agent change undo and the
-/// feedback store on the owner connection; a test stands a recorder in. Every grant is checked by the command that writes, in its own
-/// transaction: the proposal press checks the approver, the undo and the note and verdict commands take the person's grant from
-/// <see cref="HasGrantAsync"/> at the confirming press.
+/// #7658: the commands a press runs, behind one seam so a test stands a recorder in. Every grant is checked by the command that
+/// writes, in its own transaction: the proposal press checks the approver, and the undo, note and verdict commands take the
+/// person's grant from <see cref="HasGrantAsync"/> at the confirming press.
 /// </summary>
 public interface ISlackPressCommands
 {
@@ -78,17 +77,14 @@ public interface ISlackPressCommands
 }
 
 /// <summary>
-/// #7658: the buttons. One press reaches here after the listener's filters (the workspace, the app, the user's workspace, the channel). The
-/// handler then checks the card: the press names a message by channel and ts, and the service acts only on a card it posted and stored, whose
-/// kind and record match the button. The presser is <c>user.id</c> in <c>user.team_id</c>, mapped to a person through the people directory; a
-/// person nobody mapped, or a disabled one, is refused. Every press is answered where only the presser sees it, through the payload's
-/// <c>response_url</c>: the facts and a Confirm button on a first press, the outcome on a confirming press, and every refusal. A decision
-/// edits the card in place: the buttons go, and the card says how it ended and who decided; the card row is marked decided whether or not
-/// the edit succeeded, and a later press on a decided card is refused with who decided it and when. A press on a stored card writes a
-/// journal row with the person (or the unmapped identity) and the identity used, a press on a decided card included; a press refused before
-/// its card is found (another workspace, a Confirm value that cannot be read, a message this store did not post) is answered and leaves no
-/// journal row. A press whose record is no longer pending changes nothing and says so. A command that throws is answered in fixed words,
-/// never with the exception's text, and the log carries the exception with the request and the card.
+/// #7658: the buttons. A press reaches here after the listener's filters. The press names a message by channel and ts, and the
+/// service acts only on a card it posted and stored, whose kind and record match the button. The presser (<c>user.id</c> in
+/// <c>user.team_id</c>) is mapped to a person through the people directory, and an unmapped or disabled one is refused. Every
+/// press is answered where only the presser sees it, through <c>response_url</c>. A decision edits the card in place and marks
+/// the row decided whether or not the edit succeeded, and a later press on it is refused with who decided and when. A press on
+/// a stored card (a decided one included) writes a journal row. A press refused before its card is found is answered and
+/// leaves no row. A press whose record is no longer pending changes nothing and says so. A command that throws is answered in
+/// fixed words, never with the exception's text, and the log carries the exception.
 /// </summary>
 public sealed class SlackInteractionHandler : ISlackEventHandlers
 {

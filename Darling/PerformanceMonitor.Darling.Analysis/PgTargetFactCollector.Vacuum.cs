@@ -20,35 +20,11 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The per-table backlog read: every table whose LATEST <see cref="PgTargetScorer.BacklogPersistenceSamples"/>
-    /// (<c>$4</c>) consecutive hourly samples sit past the engine's own trigger line, ranked worst-first by the
-    /// ratio to that line, <c>$5</c> rows. Pattern: <c>DarlingPgAutovacuumReader.PgAutovacuumSql</c> — the same
-    /// two-arm line (dead tuples against <c>vacuum_threshold</c>, inserts against <c>insert_vacuum_threshold</c>
-    /// where the major has it; the <c>-1</c> sentinel stays out of the arithmetic), the same ratio-not-count
-    /// ranking with disabled tables first, the same <c>IS NOT DISTINCT FROM</c> joins on the nullable name
-    /// triple — plus what only an analysis read adds:
-    /// <list type="bullet">
-    /// <item><description><b>Persistence</b>: <c>trailing_samples_past_line</c> counts samples past the line
-    /// with no clear sample after them (everything newer than the table's last clear reading), so one clear
-    /// hour resets the run. "Consecutive" is by sample, which at the hourly cadence is by hour.</description></item>
-    /// <item><description><b>Slope inputs</b>: the run's first sample (<c>run_started_at</c>, its dead and
-    /// insert gauges) beside the latest, so the caller divides a LEVEL's change by the run's own span — never
-    /// the nominal window, never an assumed cadence.</description></item>
-    /// <item><description><b>Run count inputs</b>: <c>autovacuum_count</c> at both ends of the run. It is a
-    /// CUMULATIVE counter (the store keeps PostgreSQL counters raw), so it is differenced by the caller and
-    /// never summed; a negative difference is a statistics reset and reads as "unknown".</description></item>
-    /// <item><description><c>tables_in_backlog</c>: how many tables met the gate, computed before the LIMIT
-    /// (window functions run before it), so the one fact can say how many others there are.</description></item>
-    /// </list>
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> persistence samples, <c>$5</c> row limit.
-    ///
-    /// <para><b>Composition (#3691 step 22).</b> The CTE chain and the projection are the private
-    /// <see cref="BacklogRunsCte"/> / <see cref="BacklogProjection"/> halves, and this const and
-    /// <see cref="PgTargetAutovacuumDisabledSql"/> are each <c>halves + own WHERE / ORDER / LIMIT</c> — a
-    /// compile-time constant either way (<c>const</c> concatenation), so <c>AllSql</c>'s reflection closure and
-    /// the dialect / FROM-target censuses read the finished text. One run definition, two reads: the disabled
-    /// read is "the same runs, only the tables whose reloption is off", and a second copy of ninety lines of
-    /// window arithmetic would be the first place the two drifted.</para>
+    /// Per-table backlog read: tables whose latest <see cref="PgTargetScorer.BacklogPersistenceSamples"/> (<c>$4</c>) consecutive hourly
+    /// samples sit past the engine's trigger line, worst ratio first, <c>$5</c> rows. Pattern: <c>DarlingPgAutovacuumReader.PgAutovacuumSql</c>.
+    /// <c>autovacuum_count</c> is cumulative (the store keeps counters raw), so the caller differences it. A negative difference is a stats reset.
+    /// <c>tables_in_backlog</c> is computed before the LIMIT. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> persistence samples, <c>$5</c> row limit.
+    /// Shares <see cref="BacklogRunsCte"/> and <see cref="BacklogProjection"/> with <see cref="PgTargetAutovacuumDisabledSql"/> by <c>const</c> concatenation so reflection reads the finished text.
     /// </summary>
     public const string PgTargetAutovacuumBacklogSql = BacklogRunsCte + BacklogProjection + @"
 WHERE l.trailing_samples_past_line >= $4
@@ -59,13 +35,8 @@ ORDER BY
 LIMIT $5";
 
     /// <summary>
-    /// The per-table DISABLED read (#3691 step 22, design §3.1): the same runs as
-    /// <see cref="PgTargetAutovacuumBacklogSql"/>, restricted to tables whose <c>autovacuum_enabled</c> reloption
-    /// is off (<c>autovacuum_disabled</c>, stamped per row by the collector from <c>reloptions</c>) that ALSO
-    /// met the persistence gate — a disabled table with no backlog is not returned, because someone may be
-    /// vacuuming it by hand and the fact would be an opinion about their schedule. Ranked worst-first by the
-    /// ratio to the table's own line; <c>tables_in_backlog</c> here counts the DISABLED tables that met the gate
-    /// (the window function runs after this WHERE). <c>$5</c> is the top-N the fact carries the shape of.
+    /// Per-table DISABLED read (#3691): the runs of <see cref="PgTargetAutovacuumBacklogSql"/> for tables whose <c>autovacuum_enabled</c> reloption is off and that also met the persistence gate,
+    /// since a disabled table with no backlog may be vacuumed by hand. <c>tables_in_backlog</c> counts the disabled tables that met the gate. <c>$5</c> is the top-N.
     /// </summary>
     public const string PgTargetAutovacuumDisabledSql = BacklogRunsCte + BacklogProjection + @"
 WHERE l.autovacuum_disabled
@@ -76,28 +47,11 @@ ORDER BY
 LIMIT $5";
 
     /// <summary>
-    /// The stale-statistics read (#12135): the analyze arm of the same stored hourly <c>pg_autovacuum_stats</c>
-    /// samples. A sample is STALE when <c>mods_since_analyze</c> is past the table's own <c>analyze_threshold</c>
-    /// (the collector stores the line with reloptions honoured; <c>-1</c> is the "unknown" sentinel and never
-    /// counts), or the table holds rows (<c>live_tuples &gt; 0</c>), has neither a <c>last_analyze</c> nor a
-    /// <c>last_autoanalyze</c>, and its line cannot say whether autoanalyze should have run: the line is unknown
-    /// (<c>-1</c> or NULL) or autovacuum is off for the table (#12212). A never-analyzed table with a known line and
-    /// autovacuum on is stale only through the line, like any other table. The run logic is the backlog's:
-    /// <c>trailing_samples_past_line</c> counts stale samples with no clear sample after them,
-    /// so one clear hour resets it, and the table must have
-    /// <c>$4</c> of them. A run also ends at an analyze (#12135): the collector stores only tables with pending
-    /// work, so the clear sample after an analyze is often never stored, and a busy table that crosses the line
-    /// every hour while autoanalyze keeps up would count as one long run. The newest of <c>last_analyze</c> and
-    /// <c>last_autoanalyze</c> advancing between two stored samples of the table, or the table missing from a
-    /// capture of its database in between (it had nothing pending), ends the run, which then starts at the first
-    /// stale sample after that. A never-analyzed table has no stamp and keeps the clear-sample rule, and it is only called that when no reset of the
-    /// cumulative statistics can explain the empty stamps (#12135): no earlier stored sample of the table carried a stamp,
-    /// and its database's stored <c>pg_database_stats.stats_reset</c> is not inside the window. When the store cannot
-    /// tell a reset from a new table (a reset before the window, or one that PostgreSQL does not stamp) the table is
-    /// still named, and the advice states only what the stamps show. The table's newest sample must be its database's newest pass: a table that was analyzed
-    /// and went quiet writes no row at all (the collector stores only tables with pending work), so without that
-    /// check its last stale row would read as stale for the rest of the window. Ranked by modifications past the
-    /// threshold (<c>mods_past_threshold</c>), never-analyzed tables after the ones with an excess, <c>$5</c> rows.
+    /// Stale-statistics read (#12135): a sample is stale when <c>mods_since_analyze</c> is past <c>analyze_threshold</c> (<c>-1</c> never counts), or the table
+    /// holds rows, has no analyze stamp, and its line cannot say whether autoanalyze should have run (#12212). Run logic is the backlog's, with <c>$4</c> stale samples needed.
+    /// A run also ends when the newest analyze stamp advances or the table is missing from a capture of its database, because the collector
+    /// stores only tables with pending work. "Never analyzed" is claimed only when no stats reset can explain the empty stamps.
+    /// The table's newest sample must be its database's newest pass, so a table analyzed and gone quiet does not read stale.
     /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> persistence samples, <c>$5</c> row limit.
     /// </summary>
     public const string PgTargetStaleStatisticsSql = @"
@@ -260,19 +214,11 @@ ORDER BY
 LIMIT $5";
 
     /// <summary>
-    /// The partitioned-parent statistics read (#12135). The collector stores one <c>is_partitioned_parent</c> row per root
-    /// parent each pass (PostgreSQL 14 and later), with the sum of its leaf partitions' live tuples, its <c>reltuples</c>
-    /// (-1 = never analyzed) and the analyze line autovacuum would use. A sample is STALE when the parent was never analyzed
-    /// while its partitions hold rows (no stamp on this or any earlier sample, and no <c>pg_database_stats.stats_reset</c>
-    /// inside the window, because a reset empties the stamps while <c>pg_statistic</c> stays), or the partitions' live rows
-    /// differ from the parent's <c>reltuples</c> by more than the analyze line (not read after a reset in the window, which
-    /// zeroes <c>n_live_tup</c>). The parent must be stale in each of its newest <c>$4</c> samples, so an ANALYZE (which
-    /// clears the stamp test or moves <c>reltuples</c>) ends the run, and its newest sample must be its database's newest
-    /// pass over every stored row of the database (#12220), so a dropped parent stops reading once any later pass stores a row for its database. A quiet
-    /// database with no pending plain table keeps the parent's last sample as its newest pass until it leaves the window
-    /// (<c>PgAutovacuumStatsCollector</c> stores a plain table only when it has pending work). A parent never stored (a PostgreSQL older than 14, or no sample yet) returns
-    /// no row. Ranked by the ratio to the line. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c>
-    /// persistence samples, <c>$5</c> row limit.
+    /// Partitioned-parent statistics read (#12135). A sample is stale when the parent was never analyzed while partitions hold rows (no stamp and no
+    /// <c>pg_database_stats.stats_reset</c> in the window, since a reset empties the stamps while <c>pg_statistic</c> stays), or the partitions' live rows differ from
+    /// <c>reltuples</c> by more than the line (not read after a reset in the window, which zeroes <c>n_live_tup</c>). It must be stale in each of its newest <c>$4</c> samples.
+    /// Its newest sample must be its database's newest pass (#12220), so a dropped parent stops reading. No row for a parent never stored (PostgreSQL before 14).
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> persistence samples, <c>$5</c> row limit.
     /// </summary>
     public const string PgTargetStalePartitionedParentSql = @"
 WITH raw AS (
@@ -470,33 +416,13 @@ JOIN run_start AS rs
   AND rs.table_name    IS NOT DISTINCT FROM l.table_name";
 
     /// <summary>
-    /// The wraparound read: the LATEST reading per database with the window's peak and FIRST reading for each
-    /// counter. Pattern: <c>DarlingPgWraparoundReader.PgWraparoundSql</c> — a level, not accumulated work, so
-    /// the current value is read (never averaged, never summed) and the window peak answers "did autovacuum
-    /// claw it back" (#2689's <c>FreezingIsKeepingUp</c>: latest below peak). The first reading is what this
-    /// read adds, for the slope → time-to-wall arithmetic; the two counters ride separately because they
-    /// are graded against different settings (<c>PostgresAlertInfo</c>'s per-counter argument) and are never
-    /// collapsed. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
-    ///
-    /// <para><b>Last seen (#4761).</b> <c>database_gone</c> is the replication reads' rule (#4759) applied to each database:
-    /// its latest row is older than twice the table's effective cadence in the window, (last capture - first capture) /
-    /// (collections - 1) floored at two minutes, measured back from the WINDOW's end (<c>$3</c>). A dropped database keeps
-    /// its last row for the rest of the window; the caller ranks it behind the databases still reporting and the scorer
-    /// grades it nothing.</para>
-    ///
-    /// <para><b>Run over the line (#10136).</b> <c>xid_over_line_since</c> and <c>multixact_over_line_since</c> are, per
-    /// counter, the earliest sample after the latest sample under that counter's own setting times <c>$4</c>
-    /// (<c>WraparoundWarningFractionOfFreezeMaxAge</c>), or the first sample read when none is under it. NULL means the
-    /// counter is not in a run at the window's latest sample. The relative Warning needs the run to have lasted the
-    /// shared sustained time, the same rule the alert read applies.</para>
-    ///
-    /// <para>The run is found over the window PLUS a lookback of <c>$5</c> minutes before <c>$2</c>
-    /// (<c>WraparoundWarningSustainedMinutes</c>), so a short window still sees a run that began before it: a run
-    /// started inside a window can never be older than the window, and a one-hour window would never reach the sustained
-    /// time. Both run starts and the last-under times are computed in the <c>runs</c> CTE over that whole range, and the
-    /// outer select then keeps only the window's rows (<c>$2</c> to <c>$3</c>). The graded sample, the peaks, the first
-    /// readings, the sample count and <c>database_gone</c> stay window-only, and the run columns ride along unchanged
-    /// because they are constant per database.</para>
+    /// Wraparound read: the latest reading per database with the window's peak and first reading per counter. Pattern: <c>DarlingPgWraparoundReader.PgWraparoundSql</c>.
+    /// A level, so the current value is read, never averaged, and the peak answers "did autovacuum claw it back" (#2689). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
+    /// <c>database_gone</c> (#4761) is the replication reads' rule (#4759): latest row older than twice the effective cadence, measured back from <c>$3</c>.
+    /// <c>xid_over_line_since</c> and <c>multixact_over_line_since</c> (#10136) are the earliest sample after the latest one under that counter's own setting times <c>$4</c>
+    /// (<c>WraparoundWarningFractionOfFreezeMaxAge</c>), or the first sample read when none is under it. NULL means no run at the latest sample.
+    /// The run is found over the window plus <c>$5</c> minutes before <c>$2</c> (<c>WraparoundWarningSustainedMinutes</c>), because a run begun inside a short window can never reach the sustained time.
+    /// The graded sample, peaks, first readings, count and <c>database_gone</c> stay window-only.
     /// </summary>
     public const string PgTargetWraparoundSql = @"
 WITH span AS (
@@ -568,31 +494,11 @@ WINDOW per_db AS (PARTITION BY database_name),
 ORDER BY database_name, collection_time DESC";
 
     /// <summary>
-    /// The xmin read: how persistently the HORIZON was held, and who held it, as two separate questions.
-    ///
-    /// <para><b>Why the shape changed (#3691 step 40).</b> v1 (#3674) measured persistence on the holder's
-    /// IDENTITY — "the same (source, holder) won N consecutive captures" — which is the alert evaluator's
-    /// identity arm, and which reads 0 on the shape a real stock storm produced: a 4.3 M-xid horizon pinned
-    /// for twenty-five minutes while FIVE equally-old transactions alternated as each capture's
-    /// <c>is_winner</c>, so no identity was ever seen twice. The horizon is the thing being held; who holds
-    /// it is attribution. So persistence is now counted on the winning <c>xmin_age</c> (any source): the
-    /// longest run of CONSECUTIVE captures whose winner sat at or above the shared bar (<c>$4</c> =
-    /// <see cref="PostgresOutagePredictorThresholds.XminAgeWarningThreshold"/>, bound so the condition
-    /// counted here and the one graded cannot drift), with that run's floor and peak age; attribution —
-    /// per-source shares, the distinct holder count, the modal holder and the modal source — is computed
-    /// over the captures of that same run and carried beside it.</para>
-    ///
-    /// <para>Gaps-and-islands names the run: inside a stretch of identically-flagged captures the difference
-    /// between a global dense ordering and a per-flag dense ordering is constant, so it IS the run's key. The
-    /// longest above-bar run wins ties by recency, because the operator is being told about the horizon that
-    /// is held now.</para>
-    ///
-    /// <para>The denominator stays DISTINCT collection times that recorded any holder — several sources are
-    /// stored per collection and the collector writes nothing at all when the horizon is unheld, so a capture
-    /// with rows is a capture where something held it. The alert's own horizon arm divides by the collector's
-    /// SUCCESS captures in <c>collection_log</c> (#3537, #3642 — including the healthy zero-row runs); that is
-    /// a table this read may not name, so <c>held_fraction</c> is a fraction of holder-bearing captures and
-    /// the prose says so rather than implying coverage it cannot measure.</para>
+    /// Xmin read: how persistently the horizon was held, and who held it.
+    /// Persistence is counted on the winning <c>xmin_age</c> from any source (#3691), not the holder's identity, because holders can alternate while the horizon stays pinned.
+    /// It is the longest run of consecutive captures whose winner sat at or above <c>$4</c> (<see cref="PostgresOutagePredictorThresholds.XminAgeWarningThreshold"/>, bound so the count and the grade agree).
+    /// Ties go to the most recent run. The denominator is distinct collection times that recorded any holder, because the collector writes nothing when the horizon is unheld,
+    /// so <c>held_fraction</c> is a fraction of holder-bearing captures. The alert divides by <c>collection_log</c> successes (#3537, #3642), a table this read may not name.
     /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> age bar.
     /// </summary>
     public const string PgTargetXminHoldSql = @"
@@ -710,50 +616,25 @@ LEFT JOIN modal_holder AS mh ON true
 LEFT JOIN modal_source AS ms ON true";
 
     /// <summary>
-    /// How many backlogged tables the read returns. ONE fact is still emitted — the engine keys facts by
-    /// <see cref="Fact.Key"/> and a second row under the same key would be dropped by <c>ToFactLookup</c> — and
-    /// its subject is still the worst by ratio, with its figures under the backlog metadata keys, unchanged.
-    /// What the extra two rows buy (#3691 lane 43, M3) is <see cref="Fact.Ranked"/>: the card can NAME the next
-    /// two persistently-backlogged tables instead of only counting them, which is what an operator asked the
-    /// <c>tables_in_backlog</c> number and then had to call a tool to answer. Three because the card is a
-    /// summary, not the list (<see cref="FactRanked.MaxObjects"/>) — <c>get_pg_autovacuum_health</c> is still the list,
-    /// and the sentence that points there keeps the full population count, which can exceed these three.
+    /// How many backlogged tables the read returns. One fact is emitted, since the engine keys facts by
+    /// <see cref="Fact.Key"/> and drops a second row under the same key. The extra rows ride in <see cref="Fact.Ranked"/> (#3691)
+    /// so the card can name them. Three because the card is a summary, not the list (<see cref="FactRanked.MaxObjects"/>).
     /// </summary>
     private const int BacklogRowLimit = FactRanked.MaxObjects;
 
     /// <summary>
-    /// How many disabled-and-backlogged tables the disabled read returns: the worst is the fact (its name in
-    /// <see cref="Fact.ObjectName"/>, its figures under the backlog metadata keys) and every returned row — the
-    /// worst included — rides in <see cref="Fact.Ranked"/> with its ratio and hours, so the advice NAMES the
-    /// rest instead of stating their shape anonymously (#3691 lane 43 retired the two rank-key builders that
-    /// carried them as nameless doubles). Three because the card is a summary, not the list —
-    /// <c>get_pg_autovacuum_health</c> is the list — and it is <see cref="FactRanked.MaxObjects"/>, which is
-    /// the number this read chose first and the seam then adopted.
+    /// How many disabled-and-backlogged tables the disabled read returns: the worst is the fact and every returned row
+    /// rides in <see cref="Fact.Ranked"/> (#3691), so the advice names the rest. Three because the card is a summary, not the list (<see cref="FactRanked.MaxObjects"/>).
     /// </summary>
     private const int AutovacuumDisabledRowLimit = FactRanked.MaxObjects;
 
     /// <summary>
-    /// <c>PG_AUTOVACUUM_BACKLOG</c> (the worst persistently-backlogged table, ratio to its OWN line and slope
-    /// over the run), <c>PG_WRAPAROUND_TREND</c> (the relatively-worst database and counter, XID and MultiXact
-    /// graded separately) and <c>PG_XMIN_HOLD</c> (how persistently the HORIZON was held, with the holder
-    /// attributed separately — #3691 step 40) —
-    /// filled by lane 4 of #3542. Three reads, each behind its own degrade so a missing table (a pre-V68 store, a
-    /// flavour on which a collector does not run) costs only its own fact.
-    ///
-    /// <para>Emission is evidence-gated: no rows in the window → no fact, never a zero. The wraparound and
-    /// xmin facts ARE emitted at base 0 when rows exist but nothing graded — a healthy sawtooth and a
-    /// transient holder are context the story engine ignores and <c>get_analysis_facts</c> shows; the backlog
-    /// fact exists only when a table met the persistence gate, because "no table is past its line" has no
-    /// number to carry.</para>
-    ///
-    /// <para>The wraparound read runs first so its <c>autovacuum_freeze_max_age</c> can be handed to the xmin
-    /// fact — the engine-defined top of that fact's severity ramp (a horizon held past the freeze age stops the
-    /// forced anti-wraparound vacuum advancing <c>relfrozenxid</c>, §3.3). Absent, the xmin base stays flat at
-    /// the alert's Warning.</para>
-    ///
-    /// <para><c>CONFIG_PG_AUTOVACUUM_DISABLED</c> (#3691 step 22) is the fourth read, after the backlog: a table
-    /// whose reloption is off AND which met the same persistence gate. Its own degrade, same table, same
-    /// 42P01 classification; a disabled table with no backlog produces nothing (§3.1).</para>
+    /// Emits <c>PG_AUTOVACUUM_BACKLOG</c>, <c>PG_WRAPAROUND_TREND</c> (XID and MultiXact graded separately), <c>PG_XMIN_HOLD</c> (#3691)
+    /// and <c>CONFIG_PG_AUTOVACUUM_DISABLED</c>. Each read has its own degrade so a missing table (a pre-V68 store) costs only its own fact.
+    /// Emission is evidence-gated: no rows in the window means no fact. Wraparound and xmin facts are emitted at base 0 when rows exist but nothing graded.
+    /// The backlog fact exists only when a table met the persistence gate.
+    /// The wraparound read runs first so its <c>autovacuum_freeze_max_age</c> can be handed to the xmin fact as the top of its severity ramp.
+    /// A disabled table with no backlog produces nothing.
     /// </summary>
     private async partial Task CollectVacuumFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -777,11 +658,9 @@ LEFT JOIN modal_source AS ms ON true";
     ];
 
     /// <summary>The server-wide autovacuum bases in the newest config snapshot, by metadata key. The stored line is base + scale ×
-    /// rows with the table's reloptions honoured, so the advice needs the server's own base to work the scale factor out of it
-    /// (#12154). A setting the snapshot does not hold, or holds as a negative (<c>-1</c> turns insert vacuums off), is left out
-    /// and the advice falls back to the engine default and says so. Read once per pass, before the three facts' own reads, on its
-    /// own connection. A failed read (a command timeout, a dropped connection) returns no bases and is logged, not recorded as a
-    /// vacuum failure: the base only sharpens the advice, and <c>pg_autovacuum_stats</c> may be fine, so the facts still emit.</summary>
+    /// rows with the table's reloptions honoured, so the advice needs the server's own base (#12154). A setting the snapshot does not hold,
+    /// or holds as a negative (<c>-1</c> turns insert vacuums off), is left out and the advice falls back to the engine default and says so.
+    /// A failed read returns no bases and is logged, not recorded as a vacuum failure, because the base only sharpens the advice.</summary>
     private async Task<Dictionary<string, double>> ReadAutovacuumBasesAsync(AnalysisContext context)
     {
         var bases = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -843,19 +722,11 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
     /// <summary>
     /// Emits <c>CONFIG_PG_AUTOVACUUM_DISABLED</c> for the worst table (by ratio to its own line) whose
     /// <c>autovacuum_enabled</c> reloption is off and which has sat past that line for
-    /// <see cref="PgTargetScorer.BacklogPersistenceSamples"/> consecutive hourly samples — the same gate as the
-    /// backlog, bound the same way, so the two facts can never disagree about whether a table is backlogged.
-    /// The worst table's figures ride under the backlog metadata keys (one vocabulary, the advice reads both
-    /// facts with the same names); every returned row, the worst included, rides in <see cref="Fact.Ranked"/>
-    /// with <c>Figures</c> = the same ratio and hours names, so the advice can name ranks 2 and 3 rather than
-    /// state their shape; the count of disabled tables that met the gate is
-    /// <see cref="PgTargetScorer.AutovacuumDisabledTablesKey"/>. "Hours past line" is the run's own span
-    /// (latest sample minus the run's first), never an assumed cadence.
-    ///
-    /// <para>Whether autovacuum is ALSO off server-wide is read off the <c>CONFIG_PG_AUTOVACUUM_OFF</c> fact the
-    /// config read emitted earlier in this pass (emission order: Config before Vacuum), never from a second
-    /// <c>pg_server_config</c> read — one pass, one truth about the setting. Absent config fact (no snapshot in
-    /// the window) reads as "not known to be off", 0.</para>
+    /// <see cref="PgTargetScorer.BacklogPersistenceSamples"/> consecutive hourly samples, the same gate as the backlog.
+    /// Figures ride under the backlog metadata keys and every returned row rides in <see cref="Fact.Ranked"/>.
+    /// The disabled-table count is <see cref="PgTargetScorer.AutovacuumDisabledTablesKey"/>. "Hours past line" is the run's own span, never an assumed cadence.
+    /// Whether autovacuum is also off server-wide is read off the <c>CONFIG_PG_AUTOVACUUM_OFF</c> fact the config read emitted earlier
+    /// in this pass, never a second <c>pg_server_config</c> read. An absent config fact reads as 0.
     /// </summary>
     private async Task ReadAutovacuumDisabledAsync(AnalysisContext context, List<Fact> facts, Dictionary<string, double> bases)
     {
@@ -986,10 +857,8 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
 
     /// <summary>
     /// Emits <c>PG_STALE_STATISTICS</c> (#12135) for the table with the most modifications past its own analyze
-    /// line, from <see cref="PgTargetStaleStatisticsSql"/>. One fact, like the backlog: the worst table is the
-    /// subject, the top <see cref="FactRanked.MaxObjects"/> ride in <see cref="Fact.Ranked"/> by name, and the
-    /// count of tables that met the gate is <see cref="PgTargetScorer.StaleStatsTablesKey"/>. No rows, no fact.
-    /// Its own degrade, on the same table as the backlog (42P01 on a pre-V68 store is quiet).
+    /// line, from <see cref="PgTargetStaleStatisticsSql"/>. The count of tables that met the gate is
+    /// <see cref="PgTargetScorer.StaleStatsTablesKey"/>. Own degrade (42P01 on a pre-V68 store is quiet).
     /// </summary>
     private async Task ReadStaleStatisticsAsync(AnalysisContext context, List<Fact> facts, Dictionary<string, double> bases)
     {
@@ -1087,9 +956,8 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
     }
 
     /// <summary>
-    /// The partitioned-parent statistics fact (#12135), from <see cref="PgTargetStalePartitionedParentSql"/>. One fact, the
-    /// stale-statistics shape: the worst parent is the subject, the top three ride in <see cref="Fact.Ranked"/> and the count
-    /// that met the gate is <see cref="PgTargetScorer.StaleStatsTablesKey"/>. No rows, no fact.
+    /// The partitioned-parent statistics fact (#12135), from <see cref="PgTargetStalePartitionedParentSql"/>, in the
+    /// stale-statistics shape. The gate count is <see cref="PgTargetScorer.StaleStatsTablesKey"/>.
     /// </summary>
     private async Task ReadStalePartitionedStatisticsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -1343,14 +1211,10 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
     }
 
     /// <summary>
-    /// One <see cref="Fact.Ranked"/> entry for a backlog row, in the backlog family's own vocabulary: the ratio
-    /// to the table's own line as the value, and ratio + the run's hours + the run's slope per hour as figures
-    /// under the same metadata key names the subject's figures ride under (#3691 lane 43). The slope figure is
-    /// omitted when the run has no span to divide by — the same honesty <see cref="PgTargetScorer.BacklogSlopeComputableKey"/>
-    /// gives the subject, expressed here by the figure's absence rather than by a companion flag, because an
-    /// entry's figures are read by name and a zero slope means "flat", not "unknown".
-    /// <para>A null <paramref name="objectName"/> is not ranked: <see cref="RankedObject"/> exists to carry a
-    /// NAME, and the store's name columns are nullable.</para>
+    /// One <see cref="Fact.Ranked"/> entry for a backlog row: the ratio to the table's own line as the value, and ratio, run hours
+    /// and slope per hour as figures under the subject's metadata key names (#3691). The slope figure is omitted when the run has no span to divide by,
+    /// because a zero slope means "flat", not "unknown".
+    /// A null <paramref name="objectName"/> is not ranked, since <see cref="RankedObject"/> carries a name and the store's name columns are nullable.
     /// </summary>
     private static void StampBacklogRanked(
         Fact fact,
@@ -1381,9 +1245,8 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
     /// <summary>
     /// Emits <c>PG_WRAPAROUND_TREND</c> for the relatively-worst (database, counter) and returns that
     /// database's <c>autovacuum_freeze_max_age</c> (0 when nothing was read) for the xmin fact's ramp.
-    /// "Worst" is decided by <see cref="PgTargetScorer.GradeWraparoundCounter"/> — the same walk the alert
-    /// evaluator takes — severity first, then the counter's fraction of its OWN setting, so a Critical
-    /// MultiXact is never hidden behind a merely-warning XID with a bigger raw number.
+    /// "Worst" is decided by <see cref="PgTargetScorer.GradeWraparoundCounter"/>, severity first, then the fraction of the counter's own setting,
+    /// so a Critical MultiXact is never hidden behind a Warning XID with a bigger raw number.
     /// </summary>
     private async Task<long> ReadWraparoundTrendAsync(AnalysisContext context, List<Fact> facts)
     {

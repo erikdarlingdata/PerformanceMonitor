@@ -19,20 +19,10 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The window's instance CPU from <c>pg_cpu_utilization</c> — Aurora / Performance Insights only — in one read:
-    /// the peak and average of BOTH percentages the collector stores, how many rows carried a capacity sample, the
-    /// capacity figures at the peak, and the newest sample's time. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window
-    /// (naive UTC). No <c>GROUP BY</c>, so the header is one row even over an empty window and <c>sample_count = 0</c>
-    /// is the "this flavour does not write the table" signal the D6 disclosure reads.
-    ///
-    /// <para><b>Two percentages, one of which may be banded (#3281).</b> <c>cpu_percent</c> is Performance Insights'
-    /// <c>os.cpuUtilization.total.avg</c>: percent of the capacity CURRENTLY ALLOCATED. On the <c>db.serverless</c>
-    /// class the whole measured fleet runs (153 of 153), that allocation is re-sized continuously, so a one-vCPU
-    /// minute reads exactly 100 while the instance sits at a third of its configured ceiling — measured at one such
-    /// minute: 4 of 12 ACUs. <c>acu_utilization_percent</c> is percent of the CONFIGURED ceiling, where 100 means the
-    /// ceiling really is reached. The fleet card, <c>get_fleet_overview</c> and the PostgreSQL High CPU alert all
-    /// band on the second and only report the first; this family does the same, and the raw reading rides as
-    /// "was a core pinned", never as a grade.</para>
+    /// Window instance CPU from <c>pg_cpu_utilization</c> (Aurora only) in one read. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
+    /// No <c>GROUP BY</c>, so an empty window still returns one row with <c>sample_count = 0</c>, meaning the flavour does not write the table.
+    /// <c>cpu_percent</c> is percent of the capacity currently allocated, which serverless re-sizes, so it can read 100 at a third
+    /// of the ceiling. <c>acu_utilization_percent</c> is percent of the configured ceiling and is what bands (#3281).
     /// </summary>
     public const string PgTargetCpuWindowSql = @"
 WITH peak AS (
@@ -70,18 +60,9 @@ AND   w.collection_time >= $2
 AND   w.collection_time <= $3";
 
     /// <summary>
-    /// <c>PG_CPU_PERCENT</c> (filled by lane 9 — #3542 step 9; design §2a): ONE fact, emitted only when the window has rows,
-    /// so on stock PostgreSQL the family is structurally absent — core PostgreSQL exposes no instance-CPU counter in
-    /// any version and the only source is the AWS API, which <c>PgCpuUtilizationCollector.AppliesTo</c> gates to
-    /// Aurora. The D6 coverage disclosure says "CPU: not collected on this flavour"; this method says nothing.
-    ///
-    /// <para><b>The value is the bandable percentage</b> — <see cref="FleetCpuProvenance.CpuBandInputPercent"/>'s
-    /// pick for a Performance Insights reading, which is the capacity percent — when the window carried one, and the
-    /// raw <c>cpu_percent</c> otherwise with <c>capacity_measured = 0</c> beside it so the scorer refuses to grade it
-    /// (<c>PgTargetScorer.Cpu.cs</c>: "Unknown, never Healthy", the card's own #3271 rule) and the advice says which
-    /// figure it is looking at. Every input rides in the metadata: both peaks, both averages, the sample counts,
-    /// the ACU figures at the peak and the newest sample's age against the window's end. The peak is the window's
-    /// maximum five-minute average — the collector's grain — never an instantaneous reading.</para>
+    /// <c>PG_CPU_PERCENT</c>: one fact, only when the window has rows, so stock PostgreSQL (no instance-CPU counter) has none.
+    /// The value is the bandable capacity percentage when present, else raw <c>cpu_percent</c> with <c>capacity_measured = 0</c>
+    /// so the scorer refuses to grade it (#3271). The peak is the maximum five-minute average, never an instantaneous reading.
     /// </summary>
     private partial async Task CollectCpuFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -204,9 +185,8 @@ AND   w.collection_time <= $3";
     }
 
     /// <summary>
-    /// The window's host CPU from <c>pg_host_stats</c> (#12100), the self-hosted source of <c>PG_CPU_PERCENT</c>. <c>$1</c> server_id,
-    /// <c>$2</c>/<c>$3</c> window (naive UTC). Each stored figure is a short two-sample reading, so the peak is the highest of those and not a
-    /// five minute average.
+    /// Window host CPU from <c>pg_host_stats</c> (#12100), the self-hosted source of <c>PG_CPU_PERCENT</c>. <c>$1</c> server_id,
+    /// <c>$2</c>/<c>$3</c> window (naive UTC). Each figure is a short two-sample reading, not a five minute average.
     /// </summary>
     public const string PgTargetHostCpuWindowSql = @"
 SELECT

@@ -217,7 +217,8 @@ public static class AlertChainLink
             "Failed Agent Job" or "Long-Running Job" or "Agent Not Running" => AlertServerTab.RunningJobs,
             "Collection Stopped" or "Collection Gap At Start" or "Collection Gaps In History" => AlertServerTab.CollectionHealth,
             "Server Unreachable" or "Server Restored" or "Instance Restarted" or "Memory Dumps" or "AG Failover" or "AG Replica Disconnected" or "AG Replica Reconnected"
-                or "AG Sync Fell Behind" or "AG Database Suspended" => AlertServerTab.Overview,
+                or "AG Sync Fell Behind" or "AG Database Suspended"
+                or "Distributed AG Link Disconnected" or "Distributed AG Link Not Healthy" or "Distributed AG Lag" => AlertServerTab.Overview,
             _ => AlertServerTab.None
         };
     }

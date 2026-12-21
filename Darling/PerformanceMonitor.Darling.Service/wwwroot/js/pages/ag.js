@@ -31,6 +31,7 @@ import {
   emptyStrip,
   noticeStrip,
   localTime,
+  serverClockTime,
   relTime,
   fmtInt,
   fmtText,
@@ -91,12 +92,77 @@ export async function renderAg(main, opts) {
 
   const d = res.data;
   const groups = (d && d.availability_groups) || [];
-  if (!groups.length) {
+  const dagRows = dagLinkRows(d, fleetCards);
+  if (!groups.length && !dagRows.length) {
     showPage(main, "ag", [pageHead(d), emptyStrip(NO_AGS_MESSAGE)]);
     return;
   }
 
-  showPage(main, "ag", [pageHead(d), truncationNote(d), rollup(d), ...groups.map((g) => agCard(g, fleetCards, groups))]);
+  showPage(main, "ag", [
+    pageHead(d),
+    truncationNote(d),
+    groups.length ? rollup(d) : null,
+    ...groups.map((g) => agCard(g, fleetCards, groups)),
+    distributedSection(dagRows, d),
+  ]);
+}
+
+/* #12342: the distributed availability groups, one row per link and reporting server. A distributed AG joins two whole groups, so the
+   row names the group this server hosts, the group on the other side, and the link's connected state and synchronization health (the
+   API's pre-banded link fields; nothing is re-derived here). The worst lag and the last commit are over every database of the link. */
+const DAG_COLUMNS = [
+  { key: "dag_name", label: "Distributed AG", name: true },
+  { key: "local_group", label: "Local group" },
+  { key: "remote_group", label: "Remote group" },
+  { key: "connected", label: "Connected", sevKey: "connected_severity" },
+  { key: "sync_health", label: "Sync health", sevKey: "sync_health_severity" },
+  { key: "worst_lag", label: "Worst database lag", render: dagLagCell },
+  { key: "last_commit", label: "Last commit", render: dagCommitCell },
+  { key: "reported_by", label: "Reported by" },
+];
+
+/* The table rows for the API's distributed_ags, or [] when there are none. */
+export function dagLinkRows(d, fleetCards) {
+  const dags = (d && Array.isArray(d.distributed_ags) && d.distributed_ags) || [];
+  return dags.map((v) => ({
+    dag_name: v.dag_name,
+    local_group: v.local_group,
+    remote_group: v.remote_group || "",
+    connected: v.link_connected_state,
+    connected_severity: v.link_connected_state_severity,
+    link_down: v.link_connected_state_severity === "Critical",
+    sync_health: v.link_synchronization_health,
+    sync_health_severity: v.link_synchronization_health_severity,
+    worst_lag: v.worst_secondary_lag_seconds,
+    database_count: v.database_count,
+    last_commit: v.latest_commit_time,
+    reported_by: displayNameFor(fleetCards || [], v.server_name),
+    severity: v.severity,
+    is_stale: v.is_stale,
+  }));
+}
+
+/* The section under the group cards, null (mount skips it) when no server in scope has a distributed AG. */
+export function distributedSection(rows, d) {
+  if (!rows || !rows.length) return null;
+  const cut = d && d.distributed_ags_truncated === true
+    ? el("div", { class: "meta", text: "Some distributed availability groups are not shown (" + fmtInt(d.distributed_ags_total) + " in scope)." })
+    : null;
+  return el("div", { class: "ag-distributed" }, [
+    el("h3", { text: "Distributed availability groups" }),
+    cut,
+    VIZ.table({ rows }, { rowsKey: "rows", columns: DAG_COLUMNS }),
+  ]);
+}
+
+function dagLagCell(r) {
+  /* A lag of 0 on a disconnected link is an idle link's staleness, not a link that has caught up (#12342). */
+  return r.worst_lag == null ? el("span", { class: "muted", text: "—" }) : el("span", { text: fmtInt(r.worst_lag) + " s" + (r.worst_lag === 0 && r.link_down ? " (link down)" : "") });
+}
+
+/* last_commit_time is the monitored server's own clock, so it is shown as written (serverClockTime), not moved into the browser's zone. */
+function dagCommitCell(r) {
+  return r.last_commit == null ? el("span", { class: "muted", text: "—" }) : el("span", { text: serverClockTime(r.last_commit) });
 }
 
 /* #5042: the tiles count every view in scope, so when a response says it was cut (a limit or a byte cap) the page

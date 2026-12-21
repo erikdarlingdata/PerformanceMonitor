@@ -13,16 +13,14 @@ using System.Text.Json;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Reads one PostgreSQL JSON plan into a <see cref="PgPlan"/> (#12275). The root is <c>{"Plan": {...}}</c> as
-/// <c>auto_explain</c> writes it (the collector's parser drops <c>Query Text</c> and keeps the tree), or the
-/// <c>EXPLAIN (FORMAT JSON)</c> array of one such object, or a bare node object. Children nest under <c>"Plans"</c>
-/// arrays at any depth, InitPlans, SubPlans and CTE scans included.
+/// Reads one PostgreSQL JSON plan into a <see cref="PgPlan"/> (#12275). The root is <c>{"Plan": {...}}</c> as <c>auto_explain</c> writes it
+/// (the collector's parser drops <c>Query Text</c> and keeps the tree), or the <c>EXPLAIN (FORMAT JSON)</c> array of one such object, or a
+/// bare node object. Children nest under <c>"Plans"</c> arrays at any depth, InitPlans, SubPlans and CTE scans included.
 ///
-/// <para>A plan that does not parse, or has no root node, is null: the collector stored what <c>auto_explain</c> wrote,
-/// and a truncated log line or a foreign row is a plan with no nodes, not an error. A number is read only when the field is
-/// a JSON number; any other shape is null, never guessed and never 0. The nesting limit is 256 JSON levels (about 128 plan
-/// levels, each node and its <c>Plans</c> array being two), four times the default, so a deep real plan reads and the walk below
-/// cannot run the stack out.</para>
+/// <para>A plan that does not parse, or has no root node, is null: a truncated log line or a foreign row is a plan with no nodes, not an
+/// error. A number is read only when the field is a JSON number, and any other shape is null, never guessed and never 0. The nesting limit
+/// is 256 JSON levels (about 128 plan levels, each node and its <c>Plans</c> array being two), four times the default, so a deep real plan
+/// reads and the walk below cannot run the stack out.</para>
 /// </summary>
 internal static class PgPlanParser
 {

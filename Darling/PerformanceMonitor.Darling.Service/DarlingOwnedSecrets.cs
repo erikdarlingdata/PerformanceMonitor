@@ -24,10 +24,9 @@ public sealed record DarlingOwnedSet(IReadOnlyList<string> Paths, IReadOnlyList<
 }
 
 /// <summary>
-/// Process-wide holder for the owned set. A static is used because <c>DarlingConfig.Load</c> is called
-/// separately by the worker, the MCP host and the web host, and the server-add core is a static method with
-/// no dependency injection: each host populates the holder the same way from <c>Load</c>, and the add core
-/// reads it. Written once at startup (<see cref="Set"/>), then read; the reference swap is atomic.
+/// Process-wide holder for the owned set. Static because the worker, the MCP host, the web host and the static
+/// server-add core all need it and each populates it from <c>DarlingConfig.Load</c>. Written once at startup
+/// (<see cref="Set"/>), then read.
 /// </summary>
 public static class DarlingOwnedSecrets
 {
@@ -73,19 +72,14 @@ public static class DarlingOwnedSecrets
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     /// <summary>Null when <paramref name="password"/> is not an <c>env:</c>/<c>file:</c> reference or the reference
-    /// points at nothing Darling owns; otherwise <see cref="ReferenceRefusalText"/>.
-    /// Identity comparison (volume + file ID of each owned path, a small known set) catches a symlink, a case variant and a
-    /// Windows short name. A hard link placed outside every owned directory is out of scope: making one needs local read
-    /// access to the target, which already defeats this control, and finding one would mean statting every file under the
-    /// owned directories (thousands, in the database data directory) on an interactive path.
-    /// When the identity of the referenced path, or of a directory above it, cannot be determined, the answer depends on
-    /// WHY. A path that does not exist (no file, no directory) has no identity and is accepted: the reference may name a
-    /// file that is not there yet, and the connection attempt reports the real failure. A path that exists but cannot be
-    /// examined (access denied, or any other failure that is not absence) is REFUSED, because nothing proves it is not one
-    /// of Darling's own files; the refusal text is the same sentence. The identity source reports absence by returning
-    /// null and every other failure by throwing.
-    /// An owned path whose own identity cannot be read contributes no identity to the comparison; the text comparison
-    /// still covers it.</summary>
+    /// points at nothing Darling owns, otherwise <see cref="ReferenceRefusalText"/>.
+    /// Identity comparison (volume + file ID of each owned path) catches a symlink, a case variant and a Windows short name.
+    /// A hard link outside every owned directory is out of scope: making one needs read access to the target, and finding
+    /// one would mean statting every file under the owned directories.
+    /// When identity cannot be determined: a path that does not exist is accepted (the connection attempt reports the real
+    /// failure), and a path that exists but cannot be examined is REFUSED, since nothing proves it is not a Darling file.
+    /// The identity source reports absence by returning null and every other failure by throwing.
+    /// An owned path whose own identity cannot be read contributes none, and the text comparison still covers it.</summary>
     internal static string? ReferenceRefusal(string? password) => ReferenceRefusal(password, s_current);
 
     internal static string? ReferenceRefusal(string? password, DarlingOwnedSet owned)
@@ -168,11 +162,9 @@ public static class DarlingOwnedSecrets
         return false;
     }
 
-    /// <summary>True when the file, or any directory above it, IS an owned file or directory — by volume and file ID,
-    /// so a hard link, a bind mount, a Windows 8.3 short name and a case variant all arrive at the same identity. A file
-    /// that does not exist has no identity of its own; its nearest existing ancestor still does. Also true when the
-    /// identity of the file or of an ancestor exists but cannot be read (see <see cref="Safe"/>): with no way to prove the
-    /// path is not owned, it is treated as owned. Absence is not that case and does not refuse.</summary>
+    /// <summary>True when the file, or any directory above it, IS an owned file or directory by volume and file ID, so a
+    /// hard link, bind mount, 8.3 short name and case variant all match. A missing file uses its nearest existing ancestor.
+    /// Also true when an identity exists but cannot be read (see <see cref="Safe"/>). Absence does not refuse.</summary>
     private static bool ReachesOwned(string path, string real, HashSet<FileId> ownedIds, Func<string, FileId?> identityOf)
     {
         foreach (var start in new[] { path, real })
@@ -640,11 +632,10 @@ internal static class FileIdentity
         (BitConverter.ToUInt32(buffer, 0) & (StatxNlink | StatxUid)) == (StatxNlink | StatxUid);
 
     /// <summary>
-    /// The owner and link count of the file at <paramref name="path"/> (#5366); null only when nothing is there. A link is
-    /// followed, as the file check's own read does. Linux asks <c>statx</c>, which has one layout on every architecture
-    /// and is in every glibc from 2.28 (plain <c>stat</c> is exported only from 2.33); macOS reads <c>stat</c>. Anything
-    /// else (a missing entry point, a failed call, a buffer that lacks the owner or link count, a platform this does not
-    /// know) THROWS with a sentence naming the file: the caller must never take "could not read" for "fine".
+    /// The owner and link count of the file at <paramref name="path"/> (#5366), or null when nothing is there. A link is
+    /// followed. Linux asks <c>statx</c> (in every glibc from 2.28, while plain <c>stat</c> is exported only from 2.33),
+    /// macOS reads <c>stat</c>. Anything else (a missing entry point, a failed call, a short buffer, an unknown platform)
+    /// THROWS naming the file: "could not read" must never be taken for "fine".
     /// </summary>
     internal static UnixFileOwner? UnixOwnerOf(string path)
     {
@@ -694,9 +685,9 @@ internal static class FileIdentity
 
     /// <summary>
     /// Whether the file at <paramref name="path"/>, every link followed, is a regular file (#8006): a <c>passwordKey</c>
-    /// key is never read from a directory, a device, a FIFO (whose open would wait for a writer) or a socket. Null only
-    /// when nothing is there. The file type is <c>stx_mode</c> (2 bytes at 28) on Linux and <c>st_mode</c> (2 bytes at 4)
-    /// on macOS. Anything else throws with a sentence naming the file, as <see cref="UnixOwnerOf"/> does.
+    /// key is never read from a directory, device, FIFO (whose open waits for a writer) or socket. Null when nothing is
+    /// there. The type is <c>stx_mode</c> (2 bytes at 28) on Linux and <c>st_mode</c> (2 bytes at 4) on macOS. Anything
+    /// else throws naming the file, as <see cref="UnixOwnerOf"/> does.
     /// </summary>
     internal static bool? UnixIsRegularFile(string path)
     {

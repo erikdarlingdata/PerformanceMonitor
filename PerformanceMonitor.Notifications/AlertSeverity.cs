@@ -213,6 +213,9 @@ internal static class AlertSeverity
             "AG Replica Reconnected" => ("#16A34A", "RESOLVED", "\U0001F7E2"),
             "AG Sync Fell Behind" => ("#D97706", "WARNING", "\U0001F7E0"),
             "AG Database Suspended" => ("#D97706", "WARNING", "\U0001F7E0"),
+            /* #12342: the distributed AG link alerts. Each fires with an explicit severity, so these arms style an alert-history replay. */
+            "Distributed AG Link Disconnected" => ("#DC2626", "CRITICAL", "\U0001F534"),
+            "Distributed AG Link Not Healthy" or "Distributed AG Lag" => ("#D97706", "WARNING", "\U0001F7E0"),
             /* #5825: a resolution's own name ("CPU Resolved", "Blocking Cleared", "Capture Restored") headlines the
                clear Darling now sends, and a clear reads green like the two recovery edges above, not INFO-blue. */
             _ when IsResolutionTitle(metricName) => ("#16A34A", "RESOLVED", "\U0001F7E2"),
