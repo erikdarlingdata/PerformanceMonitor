@@ -15,9 +15,8 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #6254: what the runner keeps per server between runs for Query Store reads: the ship guard (rows a look-back read has
-/// shipped) and the capturing-secondary tracker (#6279). In memory: a restart empties the guard (one read rewrites its window,
-/// healed within a flush) and re-seeds the tracker from the store.
+/// #6254: what the runner keeps per server between runs for Query Store reads: the ship guard and the capturing-secondary tracker
+/// (#6279). In memory: a restart empties the guard and re-seeds the tracker from the store.
 /// </summary>
 internal sealed class QueryStoreServerReplicaState
 {

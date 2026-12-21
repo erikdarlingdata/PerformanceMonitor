@@ -15,9 +15,8 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12133: reads the stored relations that hold each database's wraparound floor (<c>pg_wraparound_tables</c>) for
-/// <c>get_pg_wraparound_tables</c>: every row of the server's newest capture in the window, oldest unfrozen id first. One collection time
-/// covers every database of a run, so a database dropped since an older run is not listed from that run.
+/// #12133: reads the stored relations that hold each database's wraparound floor (<c>pg_wraparound_tables</c>): every row of the server's
+/// newest capture in the window, oldest unfrozen id first. One collection time covers every database of a run.
 /// </summary>
 public static class DarlingPgWraparoundTablesReader
 {
