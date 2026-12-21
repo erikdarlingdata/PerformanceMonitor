@@ -29,9 +29,8 @@ public abstract class ComparisonItemBase
     public double BaselineAvgReads { get; set; }
 
     /// <summary>
-    /// #11995: hours the current and the baseline window were really read over (the baseline after
-    /// <c>ShiftComparisonRange</c> ended it where the window starts, not the nominal pick). 0 is unknown, and then
-    /// <see cref="ExecutionDeltaPct"/> compares the raw counts.
+    /// #11995: hours the current and the baseline window were really read over (the baseline after <c>ShiftComparisonRange</c>
+    /// ended it where the window starts). 0 is unknown, and then <see cref="ExecutionDeltaPct"/> compares the raw counts.
     /// </summary>
     public double WindowHours { get; set; }
     public double BaselineWindowHours { get; set; }

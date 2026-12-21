@@ -134,8 +134,7 @@ public partial class ColumnFilterPopup : UserControl
 
     /// <summary>
     /// The header text of the column a filter button belongs to: the text beside the button in the column's header panel, or
-    /// null when there is none. The popup's heading shows this rather than the bound property name the button carries in its
-    /// Tag, so a filter on a Server column reads "Filter: Server" and not "Filter: ServerName".
+    /// null. The popup heading shows this and not the bound property name in the button's Tag ("Filter: Server", not "Filter: ServerName").
     /// </summary>
     public static string? ColumnHeaderFor(Button filterButton)
     {
@@ -318,10 +317,9 @@ public partial class ColumnFilterPopup : UserControl
     }
 
     /// <summary>
-    /// The value part of the filter: the ticks when the column has a list and a tick was changed. Otherwise whatever
-    /// the filter already held (#5565: the mode is chosen when the list changes, so a text-only Apply leaves a value
-    /// filter that today's rows have drifted away from as it was; a column whose list is not offered now, with a value
-    /// filter stored earlier, keeps it unless the reader cleared it).
+    /// The value part of the filter: the ticks when the column has a list and a tick changed, else whatever the filter
+    /// already held. #5565: the mode is chosen when the list changes, so a text-only Apply leaves an earlier value filter alone,
+    /// and a column whose list is not offered now keeps a stored value filter unless the reader cleared it.
     /// </summary>
     private void BuildValuePart(ColumnFilterState state)
     {

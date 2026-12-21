@@ -12,25 +12,22 @@ using System.Linq;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The metric names a mute rule editor offers (#8350): the alert types the engines judge mute rules against, read from the
-/// one census that names them (<see cref="AlertFamily.MetricFamilies"/>), so the editors and the engines hold one list and an
-/// alert of any censused type can be muted by type alone. An editor takes the families its app raises: the Viewer every family,
-/// Lite the performance and agent-job families without the PostgreSQL names, since only the Darling service raises the rest and
-/// a rule for a name an app never raises matches nothing.
+/// The metric names a mute rule editor offers (#8350), read from <see cref="AlertFamily.MetricFamilies"/> so the
+/// editors and the engines hold one list. An editor takes the families its app raises: the Viewer every family,
+/// Lite the performance and agent-job families without the PostgreSQL names, since only Darling raises those.
 /// </summary>
 public static class MuteRuleMetricList
 {
     /// <summary>
-    /// Every censused metric name, grouped by family in <see cref="AlertFamily.All"/>'s order and in census order within a
-    /// family. The dynamic shapes (<c>Custom:</c>, <c>External:</c>, <c>Analysis:</c>) have no fixed names to list; an
-    /// editor opened from such an alert adds the alert's own name instead.
+    /// Every censused metric name, grouped by <see cref="AlertFamily.All"/> family order. The dynamic shapes
+    /// (<c>Custom:</c>, <c>External:</c>, <c>Analysis:</c>) have no fixed names, so an editor opened from one
+    /// adds the alert's own name.
     /// </summary>
     public static IReadOnlyList<string> Names { get; } = For(AlertFamily.All, sqlServerOnly: false);
 
     /// <summary>
-    /// The censused names of <paramref name="families"/>, in <see cref="AlertFamily.All"/>'s family order and census order
-    /// within a family. <paramref name="sqlServerOnly"/> leaves out the PostgreSQL alerts, which the census keeps in the
-    /// performance family and only the Darling service raises.
+    /// The censused names of <paramref name="families"/>, in family and census order.
+    /// <paramref name="sqlServerOnly"/> leaves out the PostgreSQL alerts, which only Darling raises.
     /// </summary>
     public static IReadOnlyList<string> For(IReadOnlyList<string> families, bool sqlServerOnly)
     {

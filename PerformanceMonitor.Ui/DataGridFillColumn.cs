@@ -19,15 +19,14 @@ using System.Windows.Data;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #7383: keeps a grid's fixed columns at the width they were given when the grid also has a fill (<c>Width="*"</c>) column.
-/// WPF's DataGrid, once its columns no longer fit, takes the missing width back from every column, fixed ones included, down to
-/// their <see cref="DataGridColumn.MinWidth"/> (20 by default): a 26-column grid in a window narrower than its columns showed a 20 px PID
-/// column and headers reading "Bacl" and "Us", and never a horizontal scrollbar. With this on, a fill column is held at an absolute width
-/// that is whatever the viewport has left after the fixed columns, never below a floor, so the fixed columns keep their width and the grid
-/// scrolls sideways when the columns do not fit. A wider window still grows the fill column.
-/// Applied app-wide by the implicit DataGrid style in the theme dictionaries and by the keyed grid styles, as
-/// <see cref="DataGridSortBehavior.SortDescendingFirst"/> is. A fixed column the user drags narrower or wider stays where it is dropped and
-/// the fill column takes up the difference. The fill column itself cannot be dragged: it always takes what the others leave.
+/// #7383: keeps a grid's fixed columns at their given width when the grid also has a fill (<c>Width="*"</c>) column. Once its
+/// columns do not fit, WPF's DataGrid takes the missing width back from every column down to
+/// <see cref="DataGridColumn.MinWidth"/> (20 by default), so a narrow window showed a 20 px PID column and no horizontal
+/// scrollbar. With this on, a fill column is held at an absolute width of what the viewport has left after the fixed columns,
+/// never below a floor, so the grid scrolls sideways when the columns do not fit. A wider window still grows it.
+/// Applied app-wide by the implicit DataGrid style and the keyed grid styles, as <see cref="DataGridSortBehavior.SortDescendingFirst"/> is.
+/// A fixed column the user drags stays where it is dropped and the fill column takes the difference. The fill column
+/// itself cannot be dragged.
 /// </summary>
 public static class DataGridFillColumn
 {
@@ -59,9 +58,9 @@ public static class DataGridFillColumn
     private static readonly ConditionalWeakTable<DataGrid, NotifyCollectionChangedEventHandler> s_itemsChanged = new();
 
     /// <summary>
-    /// Scroll viewers whose content scrolls by pixel because their grid is empty (see <see cref="KeepEmptyGridScrollable"/>), each with what its
-    /// <see cref="ScrollViewer.CanContentScroll"/> held before: the binding to its grid that WPF gives a template's scroll viewer, a local value, or
-    /// <see cref="DependencyProperty.UnsetValue"/> for neither.
+    /// Scroll viewers whose content scrolls by pixel because their grid is empty (see <see cref="KeepEmptyGridScrollable"/>), each
+    /// with the <see cref="ScrollViewer.CanContentScroll"/> it held: the binding to its grid from WPF's template, a local value,
+    /// or <see cref="DependencyProperty.UnsetValue"/> for neither.
     /// </summary>
     private static readonly ConditionalWeakTable<ScrollViewer, object> s_emptyScroll = new();
 
@@ -186,14 +185,12 @@ public static class DataGridFillColumn
     }
 
     /// <summary>
-    /// #8223: an empty grid never scrolls sideways. WPF takes the scroll extent from the rows, so with none the extent is 0: columns that do not fit
-    /// (the health grids, all fixed columns, empty most of the time) were cut at the edge, the last one mid-header, with no way to reach the rest. While the
-    /// grid is empty and its columns are wider than the viewport, the scroll viewer scrolls by pixel and its content is held as wide as the columns, so
-    /// the horizontal scroll bar shows and the headers scroll with it. Rows arriving put it back to scrolling by row.
-    /// <para>#8534: it goes back by restoring the scroll viewer's binding to its grid, which takes effect at once. Clearing the value would leave the
-    /// property at its default, scrolling by pixel, until the scroll viewer is next measured, and the rows that just arrived are measured before
-    /// it: a rows presenter with no scroll owner is given unbounded height and builds a container for every row it was handed, thousands where a
-    /// dozen are in view. With the binding back, the presenter has its scroll owner before the layout pass and builds only the rows in view.</para>
+    /// #8223: an empty grid never scrolls sideways, because WPF takes the scroll extent from the rows. While the grid is empty and
+    /// its columns are wider than the viewport, the scroll viewer scrolls by pixel and its content is held as wide as the columns,
+    /// so the horizontal scroll bar shows. Rows arriving put it back to scrolling by row.
+    /// #8534: it goes back by restoring the scroll viewer's binding to its grid, which takes effect at once. Clearing the value
+    /// would leave the property scrolling by pixel until the next measure, and the arriving rows are measured first: a rows
+    /// presenter with no scroll owner gets unbounded height and builds a container for every row, thousands where a dozen show.
     /// </summary>
     private static void KeepEmptyGridScrollable(DataGrid grid, ScrollViewer scroll)
     {

@@ -11,14 +11,11 @@ using System;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The custom time range a tab holds (#4766): a pair of naive-UTC instants, or nothing when a preset ("last 4
-/// hours") is selected. The pickers on screen are a rendering of this pair in the display zone, not the state:
-/// a display-mode switch re-renders the same instants in the new zone (<see cref="Render"/>), so 06:30Z reads
-/// 06:30 in UTC, 01:30 in a US Eastern server's zone and 23:30 the day before in a US Pacific desktop's, and
-/// switching back returns to exactly 06:30Z. Only a typed edit parses text back into an instant
-/// (<see cref="ApplyEdit"/>), and it does that through <see cref="DisplayZone.ToUtcBound"/>.
-///
-/// <para>Not thread-safe: a tab's state, read and written on its UI thread.</para>
+/// The custom time range a tab holds (#4766): a pair of naive-UTC instants, or nothing when a preset is selected. The pickers
+/// are a rendering of this pair in the display zone, not the state: a display-mode switch re-renders the same instants in the
+/// new zone (<see cref="Render"/>) and switching back returns to the same instants. Only a typed edit parses text back into an
+/// instant (<see cref="ApplyEdit"/>), through <see cref="DisplayZone.ToUtcBound"/>.
+/// Not thread-safe: read and written on the tab's UI thread.
 /// </summary>
 public sealed class CustomRangeState
 {
@@ -49,9 +46,8 @@ public sealed class CustomRangeState
     }
 
     /// <summary>
-    /// The held range as the wall clock of <paramref name="zone"/>, for the pickers to show, or <c>null</c> for a
-    /// preset. Each bound is rendered as its own instant, so a bound in the repeated hour shows that occurrence's
-    /// wall time and a switch of zone changes only the text.
+    /// The held range as the wall clock of <paramref name="zone"/> for the pickers, or <c>null</c> for a preset. Each bound is
+    /// rendered as its own instant, so a bound in the repeated hour shows that occurrence's wall time.
     /// </summary>
     public (DateTime From, DateTime To)? Render(TimeZoneInfo zone)
     {
@@ -65,9 +61,9 @@ public sealed class CustomRangeState
 
     /// <summary>
     /// A typed edit: reads <paramref name="wall"/> as a wall-clock bound in <paramref name="zone"/>
-    /// (<see cref="DisplayZone.ToUtcBound"/>), holds it as that side of the range when a range is held, and returns
-    /// the instant. When a preset is in force nothing is held to change, so the bound is only converted: the caller
-    /// pairs it with the other picker's value and calls <see cref="Set"/>. It does not check the pair's order.
+    /// (<see cref="DisplayZone.ToUtcBound"/>), holds it as that side when a range is held, and returns the instant. With a
+    /// preset in force the bound is only converted, and the caller pairs it with the other picker and calls <see cref="Set"/>.
+    /// It does not check the pair's order.
     /// </summary>
     public DateTime ApplyEdit(DateTime wall, BoundSide side, TimeZoneInfo zone)
     {
