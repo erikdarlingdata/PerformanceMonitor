@@ -51,7 +51,7 @@ internal static class ParitySource
             throw new FileNotFoundException($"Repo file not found: {relativePath} (resolved to {full})");
         }
 
-        return File.ReadAllText(full);
+        return SplitRepoFile.ReadAllText(full);
     }
 
     /// <summary>Returns the full paths of every <c>*.cs</c> file directly under a repo-relative directory.</summary>
