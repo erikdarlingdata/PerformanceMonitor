@@ -61,8 +61,6 @@ Before you build or run tests, read `build-and-test.md` in this folder.
    - Anything else that drags (a test, a build, a rig step) is a bug too. Find out why before you run it again, and
      say what you found in the PR body.
    - The product's time bars, and the check behind each, are in `PERF-BARS.md` in this folder. Name the row your change moves.
-   - The timing rule is adapted from the `diagnosing-bugs` skill in github.com/mattpocock/skills (MIT license), and
-     the re-time rule from the `performance-optimization` skill in github.com/addyosmani/agent-skills (MIT license).
 3. Fix it in the surrounding style. Write comments by the comment rules in the repo `CLAUDE.md`. Results stay identical unless the issue asks otherwise.
 4. Cover it with a behaviour test that fails on the old code, and prove that once by reverting. Add live tests wherever the relations or rows read change.
 
@@ -70,9 +68,8 @@ While you work:
 - Lite parity is mandatory: make the same fix in Lite wherever the same read or pattern exists there.
 - A new SQL predicate on a nullable column is NULL-safe: `NOT (a = 'x' AND ...)` is NULL, and drops the row, when `a` is NULL. Use `IS NOT DISTINCT FROM` or `coalesce`, and add a fixture row with the NULL.
 - A failure that survives two fixes stops that item. Do not try a third. Set it aside with the evidence in the PR body: the failing command, its output, and both fixes tried. Then move on. Never weaken an assert to get green.
-- Fix small in-lane defects in the same PR. File an issue only for large or design-level work.
+- Fix small in-lane defects in the same PR. File an issue only for large or design-level work of your own task.
 - A review finding you think is wrong: answer it in the PR body with the file and symbol that refute it, or the ruling that settles it. "Intentional" alone is not an answer. Evidence the reviewer cannot read goes to the coordinator, not into an argument. If you cannot cite either, fix it.
-   - The Evidence and Reversible lines are adapted from the `pr` skill in github.com/mattpocock/skills (MIT license), and the contest rule from the `egm-resolve` skill in github.com/google/elephant-goldfish-model (Apache-2.0 license).
 
 ## Store migrations
 
