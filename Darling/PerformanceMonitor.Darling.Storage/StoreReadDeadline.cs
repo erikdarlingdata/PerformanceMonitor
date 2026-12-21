@@ -14,16 +14,15 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// #11067: a store read under a deadline the caller stops waiting at. Npgsql does not stop a connection open that is waiting
-/// in startup or authentication when its token is cancelled: the open ends only on the connection's own Timeout (15 s unless
-/// the connection string sets one), which can be past a section's deadline. The caller answers at the deadline and the
-/// abandoned read ends at that Timeout, sees its cancelled token, and closes its connection through its own disposal.
+/// in startup or authentication when its token is cancelled: the open ends only on the connection's own Timeout, which can
+/// be past a section's deadline. The caller answers at the deadline and the abandoned read ends at that Timeout.
 /// </summary>
 internal static class StoreReadDeadline
 {
     /// <summary>
-    /// Runs <paramref name="read"/> with <paramref name="token"/> and waits until <paramref name="token"/> is cancelled. A
-    /// cancel throws <see cref="OperationCanceledException"/> at once, even while the read waits on an open. The abandoned
-    /// read's failure is observed, so it never surfaces as an unobserved task exception.
+    /// Runs <paramref name="read"/> with <paramref name="token"/> and waits until it is cancelled. A cancel throws
+    /// <see cref="OperationCanceledException"/> at once, even while the read waits on an open. The abandoned read's failure is
+    /// observed, so it never surfaces as an unobserved task exception.
     /// </summary>
     internal static async Task<T> WithinAsync<T>(Func<CancellationToken, Task<T>> read, CancellationToken token)
     {

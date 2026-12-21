@@ -19,9 +19,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// The add and edit form for one custom alert rule (#6390). Validate and Save build the definition through
-/// <see cref="AlertRuleEditorModel.TryBuild"/> (which ends in <see cref="CustomAlertRuleDefinition.TryParse"/>, the web's
-/// validator) and the expiry through <see cref="CustomAlertExpiry"/>, and show the refusal in place. The window does the
-/// store write.
+/// <see cref="AlertRuleEditorModel.TryBuild"/>, which ends in <see cref="CustomAlertRuleDefinition.TryParse"/>, the web's
+/// validator, and show the refusal in place. The window does the store write.
 /// </summary>
 public partial class AlertRuleEditDialog : Window
 {

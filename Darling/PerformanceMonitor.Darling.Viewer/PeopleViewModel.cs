@@ -67,8 +67,7 @@ public static class ViewerPersonCommands
 
     /// <summary>
     /// Sends one command through <paramref name="run"/> and reads the answer. A null result means the wait ended with the
-    /// command still running, so the answer says to read the list again before retrying. A refusal comes back as the
-    /// service's own sentence.
+    /// command still running, so the answer says to read the list again before retrying.
     /// </summary>
     public static async Task<PersonCommandAnswer> SendAsync(PersonCommandRun run, string commandType, string argsJson, string login, CancellationToken cancellationToken = default)
     {

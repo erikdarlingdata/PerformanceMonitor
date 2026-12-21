@@ -13,9 +13,9 @@ using System.Text.Json;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12190: when a base backup was last seen on a self-hosted PostgreSQL server. The collector stores the newest <c>.backup</c> history file
-/// of <c>pg_wal</c> as one element with the key <c>base_backup</c> inside the <c>tablespaces</c> JSON of <c>pg_disk_usage</c>, and this reads
-/// it back. The value is a lower bound and information only: no finding fires from it. A missing file proves nothing.
+/// #12190: when a base backup was last seen on a self-hosted PostgreSQL server, read back from the <c>base_backup</c> element
+/// of the <c>tablespaces</c> JSON of <c>pg_disk_usage</c>. The value is a lower bound and information only: no finding fires
+/// from it. A missing file proves nothing.
 /// </summary>
 public static class PgBaseBackupSeen
 {
@@ -91,9 +91,8 @@ public static class PgBaseBackupSeen
     }
 
     /// <summary>
-    /// True when the stored <c>tablespaces</c> JSON holds a measured tablespace list: an array with at least one element that has a
-    /// <c>name</c>. An array with only the <c>base_backup</c> element (the sizing failed or was denied) is the same as NULL, so a failed
-    /// sizing never reads as an empty measured list.
+    /// True when the stored <c>tablespaces</c> JSON holds a measured tablespace list: an array with at least one element that has
+    /// a <c>name</c>. An array with only <c>base_backup</c> (the sizing failed or was denied) counts as NULL, not an empty list.
     /// </summary>
     public static bool HasTablespaces(string? tablespacesJson)
     {

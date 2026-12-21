@@ -44,10 +44,7 @@ public interface ISlackRequestThreadStore
 /// <summary>
 /// #7656: one journal row the thread pass posts, with its request. <see cref="PostKey"/> is <c>request</c> for the
 /// <c>opened</c> row, <c>action_unknown:&lt;called_id&gt;</c> for a change with no result, else
-/// <c>&lt;event&gt;:&lt;journal_id&gt;</c>. <see cref="CalledDetailJson"/> is the <c>action_called</c> row's detail for a
-/// change's result row, <see cref="ClaimNo"/> the claim's number among the request's claims, <see cref="Verdict"/> and
-/// <see cref="RootCause"/> the report's for the <c>reported</c> row, and <see cref="OpenedAtUtc"/> when the request opened,
-/// which the pass holds against the route's bot channel stamp.
+/// <c>&lt;event&gt;:&lt;journal_id&gt;</c>. <see cref="OpenedAtUtc"/> is held against the route's bot channel stamp.
 /// </summary>
 public sealed record SlackThreadJournalRow(
     long JournalId, string Event, DateTime EventTimeUtc, string Actor, string? Reason, string? DetailJson, string PostKey,
