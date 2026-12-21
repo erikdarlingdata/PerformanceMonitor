@@ -14,7 +14,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>#12514: the Viewer logs a failed vacuum-advice read as a warning with its inner cause, at most once per server per gap, and an expected skip as debug.</summary>
+/// <summary>#12514: the Viewer logs a failed vacuum-advice read as a warning with its inner cause, at most once per server per gap and as debug in between, and an expected skip as debug.</summary>
 public sealed class ViewerVacuumReadFailureLogTests
 {
     private static readonly DateTime Start = new(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
@@ -34,11 +34,17 @@ public sealed class ViewerVacuumReadFailureLogTests
         Assert.Single(debugs);
 
         ViewerDataService.LogSkippedVacuumSource(gate, 1, Start, "source", failure, readFailed: true, Warn, Debug);
-        ViewerDataService.LogSkippedVacuumSource(gate, 1, Start.AddMinutes(1), "source", failure, readFailed: true, Warn, Debug);
         Assert.Single(warnings);
         Assert.Contains("the inner cause", warnings[0]);
+        Assert.Single(debugs);
+
+        ViewerDataService.LogSkippedVacuumSource(gate, 1, Start.AddMinutes(1), "source", failure, readFailed: true, Warn, Debug);
+        Assert.Single(warnings);
+        Assert.Equal(2, debugs.Count);
+        Assert.Contains("the inner cause", debugs[1]);
 
         ViewerDataService.LogSkippedVacuumSource(gate, 2, Start.AddMinutes(1), "source", failure, readFailed: true, Warn, Debug);
         Assert.Equal(2, warnings.Count);
+        Assert.Equal(2, debugs.Count);
     }
 }

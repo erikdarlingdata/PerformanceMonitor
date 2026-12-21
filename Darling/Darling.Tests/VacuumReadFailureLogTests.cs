@@ -18,8 +18,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12514: a failed vacuum-advice read reaches the service log as a warning at most once per server per gap, and a skipped source the store simply
-/// does not have stays a debug line. The clock is passed in, so nothing here waits.
+/// #12514: a failed vacuum-advice read reaches the service log as a warning at most once per server per gap and as a debug line in between, and a
+/// skipped source the store simply does not have is a debug line. The clock is passed in, so nothing here waits.
 /// </summary>
 public sealed class VacuumReadFailureLogTests
 {
@@ -51,14 +51,22 @@ public sealed class VacuumReadFailureLogTests
         Assert.Equal(1, logger.CountAtLevel(LogLevel.Debug));
 
         DarlingMcpPgAutovacuumTools.LogSkippedSource(logger, gate, 1, Start, "source", failure, readFailed: true);
+        Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
+        Assert.Equal(1, logger.CountAtLevel(LogLevel.Debug));
+
         DarlingMcpPgAutovacuumTools.LogSkippedSource(logger, gate, 1, Start.AddMinutes(1), "source", failure, readFailed: true);
         Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
+        Assert.Equal(2, logger.CountAtLevel(LogLevel.Debug));
         Assert.Same(failure, Assert.Single(logger.ExceptionsAtLevel(LogLevel.Warning)));
+        Assert.Same(failure, logger.ExceptionsAtLevel(LogLevel.Debug)[1]);
 
         DarlingMcpPgAutovacuumTools.LogSkippedSource(logger, gate, 2, Start.AddMinutes(1), "source", failure, readFailed: true);
         Assert.Equal(2, logger.CountAtLevel(LogLevel.Warning));
+        Assert.Equal(2, logger.CountAtLevel(LogLevel.Debug));
     }
 
+    /* Covers IsFailedRead. Each catch in ReadAsync passes it the call's token; ReadAsync cannot be driven here, as a
+       cancelled token stops ReadTablesAsync before any catch. */
     [Fact]
     public void AReadThatFaultsOnACancelledCall_IsAnExpectedSkip_AndLogsNoWarning()
     {

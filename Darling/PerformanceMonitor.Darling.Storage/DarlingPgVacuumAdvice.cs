@@ -138,11 +138,14 @@ WHERE server_id = $1";
 
         var wraparound = new List<PgVacuumRecommendations.WraparoundBasis>();
         List<PgVacuumRecommendations.DatabaseAgeBasis>? databaseAges = null;
+        /* A missing table (42P01) is an expected skip only on a read of a table a newer rung made: pg_wraparound_tables (V378) here (#12514). */
+        var onRungTable = false;
         try
         {
             var databases = (await DarlingPgWraparoundReader.GetPgWraparoundAsync(postgres, serverId, start, end, includeCleared: false, cancellationToken: cancellationToken))
                 .Where(r => r.IsCurrent).ToList();
             var freeze = databases.ToDictionary(r => r.DatabaseName, r => r.AutovacuumFreezeMaxAge, StringComparer.Ordinal);
+            onRungTable = true;
             var listRows = await DarlingPgWraparoundTablesReader.ReadAsync(postgres, serverId, start, end, null, cancellationToken);
             var due = listRows
                 .Where(r => r.XidAge is { } age && r.DatabaseName is { } db && freeze.TryGetValue(db, out var max) && PgFreezeState.IsDue(age, max) && r.IsTemp != true)
@@ -201,13 +204,15 @@ WHERE server_id = $1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            skipped?.Invoke("the wraparound ages could not be read for the recommendations", ex, IsFailedRead(ex, true, cancellationToken));
+            skipped?.Invoke("the wraparound ages could not be read for the recommendations", ex, IsFailedRead(ex, onRungTable, cancellationToken));
             databaseAges = null;
         }
 
         PgVacuumRecommendations.ServerBasis? server = null;
         List<PgVacuumRecommendations.IndexPhaseBasis>? indexPhase = null;
         var rdsSettings = false;
+        /* pg_autovacuum_workers (V379) is the rung table here, pg_server_config is not (#12514). */
+        onRungTable = true;
         try
         {
             var window = await DarlingPgAutovacuumWorkersReader.ReadWindowAsync(postgres, serverId, start, end, cancellationToken);
@@ -215,6 +220,7 @@ WHERE server_id = $1";
             if (readable > 0)
             {
                 long? maxWorkers = null, costLimit = null;
+                onRungTable = false;
                 foreach (var row in await DarlingPgServerConfigReader.GetCurrentConfigAsync(postgres, serverId, 2000, cancellationToken))
                 {
                     /* RDS for PostgreSQL has no engine kind of its own (it is "postgres", like a self-hosted server), and its endpoint is not stored. Its
@@ -234,6 +240,7 @@ WHERE server_id = $1";
                 }
 
                 server = new PgVacuumRecommendations.ServerBasis(readable, window.SaturatedSamples, maxWorkers, costLimit);
+                onRungTable = true;
                 indexPhase = (await DarlingPgVacuumAdviceReader.ReadIndexPhaseAsync(postgres, serverId, start, end, cancellationToken))
                     .Select(r => new PgVacuumRecommendations.IndexPhaseBasis(r.DatabaseName, r.Relation, r.Samples, r.IndexPhaseSamples))
                     .ToList();
@@ -241,7 +248,7 @@ WHERE server_id = $1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            skipped?.Invoke("the autovacuum worker samples could not be read for the recommendations", ex, IsFailedRead(ex, true, cancellationToken));
+            skipped?.Invoke("the autovacuum worker samples could not be read for the recommendations", ex, IsFailedRead(ex, onRungTable, cancellationToken));
             server = null;
             indexPhase = null;
         }

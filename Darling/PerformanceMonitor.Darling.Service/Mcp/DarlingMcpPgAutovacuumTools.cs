@@ -357,7 +357,7 @@ public sealed class DarlingMcpPgAutovacuumTools
 
     private static readonly VacuumReadFailureLogGate ReadFailureGate = new();
 
-    /// <summary>A skipped advice source: an expected skip is a debug line, a failed read a warning at most once per server per <see cref="VacuumReadFailureLogGate.MinGap"/> (#12514).</summary>
+    /// <summary>A skipped advice source: an expected skip is a debug line, a failed read a warning at most once per server per <see cref="VacuumReadFailureLogGate.MinGap"/> and a debug line otherwise (#12514).</summary>
     internal static void LogSkippedSource(
         ILogger? logger, VacuumReadFailureLogGate gate, int serverId, DateTime nowUtc, string what, Exception ex, bool readFailed)
     {
@@ -368,6 +368,10 @@ public sealed class DarlingMcpPgAutovacuumTools
         else if (gate.IsDue(serverId, nowUtc))
         {
             logger?.LogWarning(ex, "get_pg_autovacuum_health: {What} (server {ServerId}), further failed reads for this server are not logged for a while", what, serverId);
+        }
+        else
+        {
+            logger?.LogDebug(ex, "get_pg_autovacuum_health: {What} (server {ServerId}), failed read held back by the log gate", what, serverId);
         }
     }
 
