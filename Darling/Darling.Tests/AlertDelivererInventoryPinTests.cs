@@ -219,17 +219,29 @@ public sealed class AlertDelivererInventoryPinTests
     }
 
     [Fact]
-    public void FireAsyncFiltersBeforeItLogsOrDelivers()
+    public async Task EngineFire_DeliversTheOutcomeAfterTheStatementFilter()
     {
-        var engine = CSharpSourceWalker.StripCommentsAndStrings(ReadRepoFile("PerformanceMonitor.Alerting", "AlertEngine.cs"));
-        var start = engine.IndexOf("Task<AlertDelivery?> FireAsync(AlertOutcome outcome", StringComparison.Ordinal);
-        Assert.True(start > 0, "FireAsync not found");
-        var body = CSharpSourceWalker.BraceBalanced(engine, engine.IndexOf('{', start));
+        /* #12489: the old pin read AlertEngine.cs for the order of the filter, the log line and delivery. The engine now
+           runs a real fire: a long-running query whose text is a sensitive statement reaches the deliverer withheld. */
+        var h = new AlertEngineTests.Harness();
+        h.Settings.LongRunningQueryEnabled = true;
+        h.Adapter.LongRunning.Add(new LongRunningQueryInfo
+        {
+            SessionId = 71,
+            DatabaseName = "StackOverflow",
+            QueryText = "CREATE LOGIN [a] WITH PASSWORD = 'hunter2'",
+            ElapsedSeconds = 2159,
+            CpuTimeMs = 1000,
+            QueryHash = "0x9AAF0129E4E9AD07",
+        });
 
-        var filter = body.IndexOf("AlertStatementFilter.Apply(outcome)", StringComparison.Ordinal);
-        Assert.True(filter >= 0, "FireAsync does not run the statement filter");
-        Assert.True(filter < body.IndexOf("_logger", StringComparison.Ordinal), "the filter must run before the log line");
-        Assert.True(filter < body.IndexOf("_deliverer.DeliverAndReportAsync", StringComparison.Ordinal), "the filter must run before delivery");
+        await h.Build().EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal("Long-Running Query", fired.MetricName);
+        var everything = System.Text.Json.JsonSerializer.Serialize(fired);
+        Assert.DoesNotContain("hunter2", everything, StringComparison.Ordinal);
+        Assert.Contains(SensitiveStatements.PlaceholderText, everything, StringComparison.Ordinal);
     }
 
     [Theory]
