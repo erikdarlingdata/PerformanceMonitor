@@ -21,58 +21,43 @@ using static PerformanceMonitor.Analysis.Baselines.AnomalyThresholds;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Anomaly detection for a PostgreSQL-target pass (#3542) — the engine-sibling of <see cref="PgAnomalyDetector"/>
-/// behind the same <see cref="IAnomalyDetector"/> seam. Same posture throughout: one baseline-data gate ahead of
-/// every detector, each detector fenced in its own try so one metric's failure costs the pass that metric and
-/// nothing else, and every anomaly fact keyed <c>ANOMALY_PG_*</c> (<see cref="PgTargetFactKeys"/>) so the shared
-/// scorer routes it to the PostgreSQL ramps rather than the SQL Server literals (#3584). <b>The gate is whole-pass and
-/// one-tabled, by design:</b> <see cref="HasBaselineDataSql"/> asks whether <c>pg_database_stats</c> has rows in the
-/// 30 days before the window — the coverage witness of the #3542 D-list, the one universal one-minute series — and
-/// a target whose database-stats collector fails gets no anomaly of ANY family, however healthy its other tables,
-/// stated here so a reader of an anomaly-less pass looks at that collector first (lane 35's ask).
+/// Anomaly detection for a PostgreSQL-target pass (#3542), the engine-sibling of <see cref="PgAnomalyDetector"/> behind the same
+/// <see cref="IAnomalyDetector"/> seam. One baseline-data gate runs ahead of every detector, each detector is fenced in its own try so one
+/// metric's failure costs the pass only that metric, and every anomaly fact is keyed <c>ANOMALY_PG_*</c> (<see cref="PgTargetFactKeys"/>) so the
+/// shared scorer routes it to the PostgreSQL ramps (#3584). <b>The gate is whole-pass and one-tabled, by design:</b> <see cref="HasBaselineDataSql"/>
+/// asks whether <c>pg_database_stats</c> has rows in the 30 days before the window (the coverage witness of the #3542 D-list, the one universal
+/// one-minute series), so a target whose database-stats collector fails gets no anomaly of ANY family. Look at that collector first in an
+/// anomaly-less pass.
 ///
-/// <para><b>The five detectors (lane 9, #3542 step 9; design §2b).</b> Three z-score families through the shared
-/// <see cref="AnomalyGate"/> — transactions per second (<see cref="PgTargetFactKeys.AnomalyTps"/>), session count
-/// (<see cref="PgTargetFactKeys.AnomalySessionSpike"/>) and, on Aurora only, percent of the configured capacity
-/// ceiling (<see cref="PgTargetFactKeys.AnomalyCpuSpike"/>) — and two ratio-vs-own-baseline families: the
-/// deadlock rate off the reset-aware counter difference (<see cref="PgTargetFactKeys.AnomalyDeadlockRate"/>) and
-/// the Aurora all-types wait rate (<see cref="PgTargetFactKeys.AnomalyWaitProfile"/>). Each reads its window
-/// statistic from the SAME raw table and the SAME difference its regular fact reads (the PG_TPS / PG_DEADLOCK_RATE
-/// read, the session peak read, the Aurora wait read), and its baseline from <see cref="PgTargetBaselineProvider"/>'s
-/// matching arm, so the number an anomaly is judged against is the number the fact it folds into states. The v2
-/// and wave-3 detectors (I/O latency, replication lag, WAL volume, blocking) and lane 24's stock SAMPLED wait profile
-/// (<see cref="PgTargetFactKeys.AnomalySampledWaitProfile"/> — <c>pg_wait_sampling</c> over <c>sampled_ms</c>, the
-/// Aurora profile's sibling on another instrument) each live in their own partial file.</para>
+/// <para><b>The v1 detectors.</b> Three z-score families through the shared <see cref="AnomalyGate"/>: transactions per second
+/// (<see cref="PgTargetFactKeys.AnomalyTps"/>), session count (<see cref="PgTargetFactKeys.AnomalySessionSpike"/>) and, on Aurora only, percent of the
+/// configured capacity ceiling (<see cref="PgTargetFactKeys.AnomalyCpuSpike"/>). Two ratio-vs-own-baseline families: the deadlock rate off the
+/// reset-aware counter difference (<see cref="PgTargetFactKeys.AnomalyDeadlockRate"/>) and the Aurora all-types wait rate
+/// (<see cref="PgTargetFactKeys.AnomalyWaitProfile"/>). Each reads its window statistic from the SAME raw table and difference its regular fact reads,
+/// and its baseline from <see cref="PgTargetBaselineProvider"/>'s matching arm, so the number an anomaly is judged against is the number the fact it
+/// folds into states. The I/O latency, replication lag, WAL volume and blocking detectors and the stock SAMPLED wait profile
+/// (<see cref="PgTargetFactKeys.AnomalySampledWaitProfile"/>) each live in their own partial file.</para>
 ///
-/// <para><b>The metadata is the shared gate's, unchanged.</b> A z-family fact carries <c>deviation_sigma</c>,
-/// <c>fire_threshold</c>, <c>baseline_low_quality</c>, <c>fallback_exceedance</c>, <c>baseline_samples</c> and the
-/// baseline context (<c>confidence</c>, <c>baseline_tier</c>, median / MAD) exactly as <see cref="PgAnomalyDetector"/>
-/// writes them, so <c>FactScorer.ScoreAnomalyFact</c> and <c>IsExtremeAnomaly</c> grade a PostgreSQL anomaly through
-/// the ramp and the extremity escape #3584 built without knowing the engine — the membership that routes them
-/// there is <c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>. The ratio families carry <c>ratio</c>, <c>is_new</c>
-/// and <c>fallback_exceedance</c> and are graded by <c>PgTargetScorer.ScoreRatioAnomaly</c>. Every fact also carries
-/// <c>threshold_lineage</c>, the verdict on the PostgreSQL floors and bars in <c>AnomalyThresholds</c> the fact was
-/// gated on: 1 when every one of them is fleet-measured (the #3691 calibration of 2026-09-19 — TPS floor and
-/// fallback, CPU floor and fallback), 0 when at least one is still a chosen number (the session COUNT floors, which
-/// are unmeasured in count terms; the wait profile's borrowed heavy-tail cutoff; and the ratio arms' ramp spans in
-/// <c>PgTargetScorer.Anomaly.cs</c>, so the deadlock-rate and wait-profile anomalies stay at 0 even though their
-/// own floors are measured and the firing multiple <c>PgRatioAnomalyThreshold</c> was read on 2026-09-20 — well
-/// placed for TPS, which never grades on it; routine alone for the wait rate, where the measured magnitude floor
-/// and the peak-AND-mean gate do the work; an empty interval on 22 (server, bucket) pairs for deadlocks, which
-/// places nothing). Each constant names its lineage, and <c>get_analysis_facts</c> shows the flag.</para>
+/// <para><b>The metadata is the shared gate's.</b> A z-family fact carries <c>deviation_sigma</c>, <c>fire_threshold</c>, <c>baseline_low_quality</c>,
+/// <c>fallback_exceedance</c>, <c>baseline_samples</c> and the baseline context (<c>confidence</c>, <c>baseline_tier</c>, median / MAD) as
+/// <see cref="PgAnomalyDetector"/> writes them, so <c>FactScorer.ScoreAnomalyFact</c> and <c>IsExtremeAnomaly</c> grade a PostgreSQL anomaly without
+/// knowing the engine. <c>PgTargetScorer.IsDeviationScoredAnomalyKey</c> routes them. The ratio families carry <c>ratio</c>, <c>is_new</c> and
+/// <c>fallback_exceedance</c> and are graded by <c>PgTargetScorer.ScoreRatioAnomaly</c>. Every fact also carries <c>threshold_lineage</c>, the verdict on
+/// the PostgreSQL floors and bars in <c>AnomalyThresholds</c>: 1 when every one is fleet-measured (the #3691 calibration of 2026-09-19: TPS and CPU
+/// floors and fallbacks), 0 when at least one is a chosen number (the session COUNT floors, the wait profile's borrowed heavy-tail cutoff, and the
+/// ratio arms' ramp spans in <c>PgTargetScorer.Anomaly.cs</c>). The deadlock-rate and wait-profile anomalies stay at 0 though their floors are
+/// measured and <c>PgRatioAnomalyThreshold</c> was read on 2026-09-20: that read placed the multiple for TPS (which never grades on it), found it
+/// routine for the wait rate, and found an empty interval for deadlocks on 22 (server, bucket) pairs. Each constant names its lineage, and
+/// <c>get_analysis_facts</c> shows the flag.</para>
 ///
-/// <para><b>A known, deferred residue, copied rather than fixed (#3538 A8).</b> Like every SQL Server z-detector,
-/// the window statistic is the PEAK per-collection value and the baseline bucket is a distribution of PER-SAMPLE
-/// values, so "Nσ" reads the maximum of k samples against a per-sample frame and is biased high in proportion to
-/// log k — a four-hour window of one-minute samples pulls the expected peak roughly 2.5 robust sigmas above the
-/// median on a Gaussian series before anything is wrong. The bias is the same on both engines and the shipped
-/// cutoffs were calibrated with it in; correcting it (a per-window-max baseline, or an order-statistic
-/// adjustment) is a cross-engine change to the gate and its calibration, not something to invent for one engine
-/// in one lane. Stated here so the comparison's shape is not mistaken for a per-sample one.</para>
+/// <para><b>A known, deferred residue (#3538 A8).</b> As in every SQL Server z-detector, the window statistic is the PEAK per-collection value and the
+/// baseline bucket is a distribution of PER-SAMPLE values, so "N sigma" reads the maximum of k samples against a per-sample frame and is biased high in
+/// proportion to log k (a four-hour window of one-minute samples pulls the expected peak roughly 2.5 robust sigmas above the median on a Gaussian
+/// series). The bias is the same on both engines and the shipped cutoffs were calibrated with it in. Correcting it (a per-window-max baseline, or an
+/// order-statistic adjustment) is a cross-engine change to the gate and its calibration.</para>
 ///
-/// <para><b>Window bounds and the observed clock.</b> Every window read is <c>&gt;= $2 AND &lt;= $3</c>, the
-/// PostgreSQL fact reads' closed shape, bound naive-UTC; the deadlock rate divides by
-/// <see cref="AnalysisContext.ObservedDurationMs"/> (the coverage witness's observed time, #3538 A7), never the
+/// <para><b>Window bounds and the observed clock.</b> Every window read is <c>&gt;= $2 AND &lt;= $3</c>, the PostgreSQL fact reads' closed shape, bound
+/// naive-UTC. The deadlock rate divides by <see cref="AnalysisContext.ObservedDurationMs"/> (the coverage witness's observed time, #3538 A7), never the
 /// nominal window, so a 24-hour read and a 4-hour read of the same server say the same rate.</para>
 /// </summary>
 public sealed partial class PgTargetAnomalyDetector : IAnomalyDetector
@@ -89,10 +74,9 @@ public sealed partial class PgTargetAnomalyDetector : IAnomalyDetector
     }
 
     /// <summary>
-    /// Baseline-data gate: <c>pg_database_stats</c> as canary — the one universal one-minute series (D3), the
-    /// same table the coverage witness and the data-span gate read, so the three cannot disagree about whether
-    /// this server has history. <c>$2</c> is <c>context.TimeRangeEnd.AddDays(-30)</c>, bound naive-UTC — never a
-    /// bare <c>now()</c> — so an anchored pass (#2506) asks about the 30 days before ITS window.
+    /// Baseline-data gate: <c>pg_database_stats</c> as canary, the one universal one-minute series (D3) and the table the coverage witness and the
+    /// data-span gate read, so the three cannot disagree about whether this server has history. <c>$2</c> is <c>context.TimeRangeEnd.AddDays(-30)</c>,
+    /// bound naive-UTC and never a bare <c>now()</c>, so an anchored pass (#2506) asks about the 30 days before ITS window.
     /// </summary>
     public const string HasBaselineDataSql = @"
 SELECT COUNT(*)
@@ -103,12 +87,10 @@ WHERE server_id = $1 AND collection_time >= $2";
        the PgAnomalyDetector convention. ── */
 
     /// <summary>
-    /// #3653 A8 option B (lane L3a): the TPS tile read — <see cref="DatabaseCounterWindowSql"/>'s per-collection
-    /// rated series, but grouped by target-local hour (<c>WindowTiles.LocalHourSql</c>) instead of collapsed to one
-    /// window row, and without the deadlock columns the ratio path alone needs. A NEW const, on purpose: the
-    /// deadlock-rate detector keeps reading <see cref="DatabaseCounterWindowSql"/> unchanged (that path never took
-    /// tiles — the design's ratio-family exclusion), so this text cannot drift into it. Binds <c>$4..$6</c> from
-    /// the analysis window's clock (design §1), same as every other tiled read here.
+    /// #3653 A8 option B: the TPS tile read. <see cref="DatabaseCounterWindowSql"/>'s per-collection rated series, grouped by target-local hour
+    /// (<c>WindowTiles.LocalHourSql</c>) instead of collapsed to one window row, without the deadlock columns only the ratio path needs. A NEW const,
+    /// so the deadlock-rate detector keeps reading <see cref="DatabaseCounterWindowSql"/> unchanged (the ratio family never took tiles). Binds
+    /// <c>$4..$6</c> from the analysis window's clock, as every tiled read here.
     /// </summary>
     public const string TpsTileWindowSql = @"
 WITH sampled AS (
@@ -155,12 +137,10 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>
-    /// The window's transactions per second, per collection, then peak / average / count — the PG_TPS read's
-    /// difference (<c>PgTargetFactCollector.PgTargetDatabaseCountersSql</c>: per-series <c>LAG</c>, <c>GREATEST</c>
-    /// clamp, explicit reset) rated over each collection's own gap, exactly as the <c>pg_tps</c> baseline arm rates
-    /// it, so peak and bucket are in one unit. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC). The
-    /// deadlock difference rides in the same scan (summed, and per database for the fold) so the two families
-    /// read the table once each rather than twice.
+    /// The window's transactions per second, per collection, then peak / average / count. It uses the PG_TPS read's difference
+    /// (<c>PgTargetFactCollector.PgTargetDatabaseCountersSql</c>: per-series <c>LAG</c>, <c>GREATEST</c> clamp, explicit reset) rated over each
+    /// collection's own gap, as the <c>pg_tps</c> baseline arm rates it, so peak and bucket are in one unit. <c>$1</c> server_id, <c>$2</c>/<c>$3</c>
+    /// window (naive UTC). The deadlock difference rides in the same scan (summed, and per database for the fold) so the table is read once.
     /// </summary>
     public const string DatabaseCounterWindowSql = @"
 WITH sampled AS (
@@ -206,9 +186,9 @@ SELECT (SELECT MAX(tps) FROM rated)                                             
        (SELECT CAST(coalesce(deadlocks, 0) AS bigint) FROM top_deadlock_database) AS top_deadlock_count";
 
     /// <summary>
-    /// The window's instance-wide session count per capture (the denormalised <c>total_sessions</c>, picked by
-    /// <c>MAX</c> — the PG_CONNECTION_SATURATION read's rule), then peak / average / count. Exception-table caveat as
-    /// on the baseline arm: a quiet minute stores no capture and is absent from both sides alike.
+    /// The window's instance-wide session count per capture (the denormalised <c>total_sessions</c>, picked by <c>MAX</c>, the
+    /// PG_CONNECTION_SATURATION read's rule), then peak / average / count. As on the baseline arm, a quiet minute stores no capture and is absent from
+    /// both sides alike.
     /// </summary>
     public const string SessionWindowSql = @"
 WITH per_collection AS (
@@ -224,9 +204,8 @@ SELECT MAX(total_sessions) AS peak_sessions,
 FROM per_collection";
 
     /// <summary>
-    /// #3653 A8 option B (lane L3a): <see cref="SessionWindowSql"/>'s tile twin — keeps the <c>per_collection</c>
-    /// CTE (the recipe's rule for a family that already has one) and groups the OUTER select by target-local hour
-    /// instead of collapsing it to one row. Binds <c>$4..$6</c> from the analysis window's clock.
+    /// #3653 A8 option B: <see cref="SessionWindowSql"/>'s tile twin. It keeps the <c>per_collection</c> CTE and groups the OUTER select by target-local
+    /// hour instead of collapsing it to one row. Binds <c>$4..$6</c> from the analysis window's clock.
     /// </summary>
     public const string SessionTileWindowSql = @"
 WITH per_collection AS (
@@ -246,12 +225,10 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>
-    /// The window's percent-of-configured-capacity (Aurora): peak / average / count of <c>acu_utilization_percent</c>
-    /// (#3281 — the bandable quantity; rows without a capacity sample are not samples), the time of the peak, and
-    /// beside it the peak RAW <c>cpu_percent</c> for the advice to state as "was a core pinned", never to grade.
-    /// The peak-time subquery's ORDER BY ends <c>DESC NULLS LAST, collection_time DESC</c> like the tile twin's
-    /// (#4731); its <c>IS NOT NULL</c> filter already keeps a NULL out, so the clause changes no result here and
-    /// keeps the one shape.
+    /// The window's percent-of-configured-capacity (Aurora): peak / average / count of <c>acu_utilization_percent</c> (#3281, the bandable quantity,
+    /// so rows without a capacity sample are not samples), the time of the peak, and beside it the peak RAW <c>cpu_percent</c> for the advice to state
+    /// as "was a core pinned", never to grade. The peak-time ORDER BY ends <c>DESC NULLS LAST, collection_time DESC</c> like the tile twin's (#4731), and
+    /// the <c>IS NOT NULL</c> filter already keeps a NULL out, so the clause changes no result here and keeps the one shape.
     /// </summary>
     public const string CpuWindowSql = @"
 SELECT MAX(acu_utilization_percent) AS peak_capacity_pct,
@@ -267,12 +244,10 @@ FROM pg_cpu_utilization
 WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3";
 
     /// <summary>
-    /// #3653 A8 option B (lane L3a): <see cref="CpuWindowSql"/>'s tile twin, one row per target-local hour. The
-    /// peak-time subquery becomes the per-tile <c>array_agg ORDER BY … DESC)[1]</c> the recipe names (replacing the
-    /// <c>ORDER BY … LIMIT 1</c> shape, which cannot be windowed per tile). The ORDER BY ends <c>DESC NULLS LAST,
-    /// collection_time DESC</c>, so a NULL <c>acu_utilization_percent</c> (which <c>MAX</c> ignores) is never the
-    /// peak time and a tie reports the later sample (#4731). Also carries the raw <c>cpu_percent</c>
-    /// peak PER TILE (design's "extra window scalars" rule) — the detector reports the worst tile's. Binds
+    /// #3653 A8 option B: <see cref="CpuWindowSql"/>'s tile twin, one row per target-local hour. The peak-time subquery becomes the per-tile
+    /// <c>array_agg ORDER BY ... DESC)[1]</c> (an <c>ORDER BY ... LIMIT 1</c> cannot be windowed per tile). The ORDER BY ends
+    /// <c>DESC NULLS LAST, collection_time DESC</c>, so a NULL <c>acu_utilization_percent</c> (which <c>MAX</c> ignores) is never the peak time and a tie
+    /// reports the later sample (#4731). It also carries the raw <c>cpu_percent</c> peak PER TILE, and the detector reports the worst tile's. Binds
     /// <c>$4..$6</c> from the analysis window's clock.
     /// </summary>
     public const string CpuTileWindowSql = @"
@@ -289,26 +264,21 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>
-    /// The window's Aurora all-types wait rate per collection (CPU excluded; the three-state interval of the wait
-    /// partial and the <c>pg_wait_ms_per_sec</c> baseline arm — stored <c>NULLIF</c>, NULL <c>LAG</c>, a restart
-    /// collection is not a sample), then PEAK, MEAN, total and the count of rated collections. The MEAN is the
-    /// #3691 parity line ("Aurora wait-profile detector lacks the peak-AND-mean gate"): the same arm and the same
-    /// guard as the peak, so a NULL-interval collection contributes NULL to both aggregates and both ignore it —
-    /// peak and mean describe the same sample set and the gate compares like with like. The column order is the
-    /// reader's ordinal contract (0 peak, 1 mean, 2 total, 3 sample count, 4 collection count), pinned. Zero rows
-    /// means this flavour does not write the table and the detector sits out; stock's sampled estimate is its own
-    /// detector (<c>SampledWaitRateWindowSql</c>, lane 24).
+    /// The window's Aurora all-types wait rate per collection (CPU excluded), with the three-state interval of the wait partial and the
+    /// <c>pg_wait_ms_per_sec</c> baseline arm (stored <c>NULLIF</c>, NULL <c>LAG</c>, a restart collection is not a sample), then PEAK, MEAN, total and the
+    /// count of rated collections. The MEAN (#3691 parity) uses the same arm and guard as the peak, so a NULL-interval collection contributes NULL to both
+    /// and the gate compares like with like. The column order is the reader's ordinal contract (0 peak, 1 mean, 2 total, 3 sample count, 4 collection
+    /// count), pinned. Zero rows means this flavour does not write the table and the detector sits out. Stock's sampled estimate is its own detector
+    /// (<c>SampledWaitRateWindowSql</c>).
     /// </summary>
     public const string WaitRateWindowSql = @"
 WITH per_collection AS (
     SELECT collection_time,
            CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu') AS DOUBLE PRECISION) / 1000.0 AS total_wait_ms,
-           /* #8106: each (wait_type, wait_event) row carries its own sample_interval_seconds, the seconds since that
-              event's previous sighting, so the collection credits every row measured over a positive interval whole
-              and rates the sum over its cadence, the shortest interval any of its rows measured (the total then equals
-              the sum of its parts). A row whose interval is 0 adds nothing; a collection whose every row is 0 (a
-              restart) has no cadence and is not a sample; a pre-V128 collection (no stored interval) rates its total
-              over the LAG. */
+           /* #8106: each (wait_type, wait_event) row carries its own sample_interval_seconds, the seconds since that event's previous sighting. The
+              collection credits every row measured over a positive interval whole and rates the sum over its cadence, the shortest interval any of its
+              rows measured (the total then equals the sum of its parts). A row whose interval is 0 adds nothing, a collection whose every row is 0 (a
+              restart) has no cadence and is not a sample, and a pre-V128 collection (no stored interval) rates its total over the LAG. */
            CASE WHEN MAX(sample_interval_seconds) IS NULL
                 THEN coalesce(CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu') AS DOUBLE PRECISION), 0) / 1000.0 / NULLIF(extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER (ORDER BY collection_time)))), 0)
                 ELSE coalesce(CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu' AND sample_interval_seconds > 0) AS DOUBLE PRECISION), 0) / 1000.0
@@ -326,23 +296,19 @@ SELECT MAX(ms_per_sec)                                                  AS peak_
 FROM per_collection";
 
     /// <summary>
-    /// #3653 A8 option B (lane L3a): <see cref="WaitRateWindowSql"/>'s tile twin — keeps the <c>per_collection</c>
-    /// CTE (it already exposes <c>collection_time</c> under that name, so <c>WindowTiles.LocalHourSql</c> reads it
-    /// unchanged) and groups the OUTER select by target-local hour. Column order per tile mirrors the whole-window
-    /// read's ordinal contract (0 peak, 1 mean, 2 total, 3 sample count, 4 collection count), with <c>local_hour</c>
-    /// first so <c>WindowTiles.ReadTile</c> reads it at ordinal 0 like every other tiled read here. Binds
-    /// <c>$4..$6</c> from the analysis window's clock.
+    /// #3653 A8 option B: <see cref="WaitRateWindowSql"/>'s tile twin. It keeps the <c>per_collection</c> CTE (it already exposes <c>collection_time</c>,
+    /// so <c>WindowTiles.LocalHourSql</c> reads it unchanged) and groups the OUTER select by target-local hour. Column order per tile mirrors the
+    /// whole-window ordinal contract (0 peak, 1 mean, 2 total, 3 sample count, 4 collection count), with <c>local_hour</c> first so
+    /// <c>WindowTiles.ReadTile</c> reads it at ordinal 0. Binds <c>$4..$6</c> from the analysis window's clock.
     /// </summary>
     public const string WaitRateTileWindowSql = @"
 WITH per_collection AS (
     SELECT collection_time,
            CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu') AS DOUBLE PRECISION) / 1000.0 AS total_wait_ms,
-           /* #8106: each (wait_type, wait_event) row carries its own sample_interval_seconds, the seconds since that
-              event's previous sighting, so the collection credits every row measured over a positive interval whole
-              and rates the sum over its cadence, the shortest interval any of its rows measured (the total then equals
-              the sum of its parts). A row whose interval is 0 adds nothing; a collection whose every row is 0 (a
-              restart) has no cadence and is not a sample; a pre-V128 collection (no stored interval) rates its total
-              over the LAG. */
+           /* #8106: each (wait_type, wait_event) row carries its own sample_interval_seconds, the seconds since that event's previous sighting. The
+              collection credits every row measured over a positive interval whole and rates the sum over its cadence, the shortest interval any of its
+              rows measured (the total then equals the sum of its parts). A row whose interval is 0 adds nothing, a collection whose every row is 0 (a
+              restart) has no cadence and is not a sample, and a pre-V128 collection (no stored interval) rates its total over the LAG. */
            CASE WHEN MAX(sample_interval_seconds) IS NULL
                 THEN coalesce(CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu') AS DOUBLE PRECISION), 0) / 1000.0 / NULLIF(extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER (ORDER BY collection_time)))), 0)
                 ELSE coalesce(CAST(SUM(GREATEST(delta_wait_time_us, 0)) FILTER (WHERE lower(wait_type) IS DISTINCT FROM 'cpu' AND sample_interval_seconds > 0) AS DOUBLE PRECISION), 0) / 1000.0
@@ -378,24 +344,19 @@ ORDER BY total_ms DESC
 LIMIT 6";
 
     /// <summary>
-    /// The detectors, in order, behind the gate. Each is fenced in its own try so one metric's failure costs the
-    /// pass that metric and nothing else (<see cref="PgAnomalyDetector"/>'s per-detector tolerance), and each
-    /// reaches the shared bucket machinery through <see cref="Baselines"/>.
+    /// The detectors, in order, behind the gate. Each is fenced in its own try so one metric's failure costs the pass only that metric
+    /// (<see cref="PgAnomalyDetector"/>'s per-detector tolerance), and each reaches the shared bucket machinery through <see cref="Baselines"/>.
     ///
-    /// <para>#9966: the detectors run one after another through <see cref="StageDeadline.RunDetectorsInTurnAsync"/>,
-    /// the loop the SQL Server detector runs one at a time. When the context carries a
-    /// <see cref="AnalysisContext.DetectorDeadline"/> (an on-demand pass), a detector that has not finished when it
-    /// fires is stopped, adds no fact and no failure line, and is named in
-    /// <see cref="AnalysisContext.DetectorsLeftOutForTime"/>. One not started by then is not started and is named the
-    /// same way. The gate read stays on the pass's token: it is one count, and it decides whether any detector runs.
-    /// With no deadline (the scheduled pass) every detector runs to its end.</para>
+    /// <para>#9966: the detectors run one after another through <see cref="StageDeadline.RunDetectorsInTurnAsync"/>. With an
+    /// <see cref="AnalysisContext.DetectorDeadline"/> (an on-demand pass), a detector not finished when it fires is stopped, adds no fact and no failure
+    /// line, and is named in <see cref="AnalysisContext.DetectorsLeftOutForTime"/>, and one not started by then is not started and named the same way. The
+    /// gate read stays on the pass's token: it is one count, and it decides whether any detector runs. With no deadline (the scheduled pass) every
+    /// detector runs to its end.</para>
     ///
-    /// <para>#9972: a baseline compute the stopped detector was waiting for, an unkeyed series or a keyed set, goes on, on
-    /// the provider's own token, and is stored when it finishes, so the same call again finds it
-    /// (<see cref="PgBaselineProvider.KeepComputesForThisFlow"/>). The detectors run one after another, so one pass
-    /// leaves at most one such compute behind, and it counts toward <see cref="KeptBaselineComputes.MaxInFlight"/> with
-    /// the SQL Server detectors' computes: one past that limit runs on the detector's token, stops with it and stores
-    /// nothing. With no deadline the pass's token cancels its baseline computes.</para>
+    /// <para>#9972: a baseline compute the stopped detector was waiting for (an unkeyed series or a keyed set) goes on, on the provider's own token,
+    /// and is stored when it finishes, so the same call again finds it (<see cref="PgBaselineProvider.KeepComputesForThisFlow"/>). One pass leaves at
+    /// most one such compute behind, and it counts toward <see cref="KeptBaselineComputes.MaxInFlight"/> with the SQL Server detectors' computes. One past
+    /// that limit runs on the detector's token, stops with it and stores nothing. With no deadline the pass's token cancels its baseline computes.</para>
     /// </summary>
     public async Task<List<Fact>> DetectAnomaliesAsync(AnalysisContext context)
     {
@@ -425,9 +386,8 @@ LIMIT 6";
     }
 
     /// <summary>
-    /// The detectors in the order a pass runs them. A reply names one the time budget left out by the words of its
-    /// method between <c>Detect</c> and <c>Anomalies</c> (<see cref="PgAnomalyDetector.DetectorName"/>):
-    /// <c>bad_actor_share</c> for <see cref="DetectBadActorShareAnomalies"/>.
+    /// The detectors in the order a pass runs them. A reply names one the time budget left out by the words of its method between <c>Detect</c> and
+    /// <c>Anomalies</c> (<see cref="PgAnomalyDetector.DetectorName"/>): <c>bad_actor_share</c> for <see cref="DetectBadActorShareAnomalies"/>.
     /// </summary>
     internal Func<AnalysisContext, List<Fact>, Task>[] Detectors() =>
     [
@@ -480,10 +440,9 @@ LIMIT 6";
     internal PgTargetBaselineProvider Baselines => _baselineProvider;
 
     /// <summary>
-    /// <see cref="PgAnomalyDetector"/>'s gate, verbatim but for the SQL: silent on a genuine fault BY DESIGN (an
-    /// unreadable canary reads as "no baseline data" and detection sits out the pass), with shutdown residue
-    /// excluded (#2299) so a stop mid-gate unwinds to the pass's one Information line instead of masquerading as
-    /// an empty baseline.
+    /// <see cref="PgAnomalyDetector"/>'s gate with the PostgreSQL SQL. Silent on a genuine fault BY DESIGN (an unreadable canary reads as "no baseline
+    /// data" and detection sits out the pass), with shutdown residue excluded (#2299) so a stop mid-gate unwinds to the pass's one Information line
+    /// instead of masquerading as an empty baseline.
     /// </summary>
     private async Task<bool> HasBaselineDataAsync(int serverId, DateTime windowEnd, CancellationToken cancellationToken)
     {
@@ -512,12 +471,11 @@ LIMIT 6";
        every bound naive-UTC. ── */
 
     /// <summary>
-    /// <see cref="PgTargetFactKeys.AnomalyTps"/>: the window's peak per-collection transactions per second against
-    /// the <c>pg_tps</c> bucket, through the shared gate — robust modified-z at the standard 3.5 cutoff when the
-    /// bucket carries median/MAD, classical 2σ otherwise, <see cref="AnomalyThresholds.PgTpsFloor"/> as the
-    /// magnitude ceiling on the trusted path and <see cref="AnomalyThresholds.PgTpsFallback"/> as the bar on an
-    /// untrustworthy one. No regular parent: throughput is context, and a TPS anomaly stays its own card unless
-    /// a sibling load anomaly corroborates it (<c>PgTargetScorer.Anomaly.cs</c>).
+    /// <see cref="PgTargetFactKeys.AnomalyTps"/>: the window's peak per-collection transactions per second against the <c>pg_tps</c> bucket, through the
+    /// shared gate: robust modified-z at the standard 3.5 cutoff when the bucket carries median/MAD, classical 2 sigma otherwise,
+    /// <see cref="AnomalyThresholds.PgTpsFloor"/> as the magnitude ceiling on the trusted path and <see cref="AnomalyThresholds.PgTpsFallback"/> as the
+    /// bar on an untrustworthy one. No regular parent: throughput is context, and a TPS anomaly stays its own card unless a sibling load anomaly
+    /// corroborates it (<c>PgTargetScorer.Anomaly.cs</c>).
     /// </summary>
     private async Task DetectTpsAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
@@ -592,14 +550,11 @@ LIMIT 6";
     }
 
     /// <summary>
-    /// <see cref="PgTargetFactKeys.AnomalySessionSpike"/>: the window's peak capture session count against the
-    /// <c>pg_session_count</c> bucket. The floors are COUNTS with unmeasured lineage (a fraction of
-    /// <c>max_connections</c> is meaningless as a constant, and this detector cannot see the config fact — it has
-    /// the context, not the fact set), and they stay unmeasured after the 2026-09-19 calibration, which read
-    /// sessions as a fraction of each server's ceiling and not as counts — so <c>threshold_lineage</c> stays 0 here;
-    /// the ceiling-aware arm is the regular <c>PG_CONNECTION_SATURATION</c> fact,
-    /// which the reconciler folds this anomaly into and which is the never-blind arm on a young store, so the
-    /// fallback bar here is deliberately high enough not to be that finding twice.
+    /// <see cref="PgTargetFactKeys.AnomalySessionSpike"/>: the window's peak capture session count against the <c>pg_session_count</c> bucket. The floors
+    /// are COUNTS with unmeasured lineage: a fraction of <c>max_connections</c> is meaningless as a constant, this detector sees the context and not the
+    /// config fact, and the 2026-09-19 calibration read sessions as a fraction of each server's ceiling, not counts, so <c>threshold_lineage</c> stays 0.
+    /// The ceiling-aware arm is the regular <c>PG_CONNECTION_SATURATION</c> fact, which the reconciler folds this anomaly into and which is the never-blind
+    /// arm on a young store, so the fallback bar here is high enough not to be that finding twice.
     /// </summary>
     private async Task DetectSessionAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
@@ -671,11 +626,10 @@ LIMIT 6";
     }
 
     /// <summary>
-    /// <see cref="PgTargetFactKeys.AnomalyCpuSpike"/> (Aurora / Performance Insights only): the window's peak
-    /// percent of the CONFIGURED capacity ceiling against the <c>pg_cpu</c> bucket. On stock PostgreSQL the table
-    /// has no rows for the server, the baseline is empty and the detector contributes nothing — structurally
-    /// absent, which the D6 disclosure says out loud; on a provisioned Aurora instance with no capacity sample the
-    /// same, by the card's "Unknown, never Healthy" rule (#3271). Folds into <c>PG_CPU_PERCENT</c>.
+    /// <see cref="PgTargetFactKeys.AnomalyCpuSpike"/> (Aurora / Performance Insights only): the window's peak percent of the CONFIGURED capacity ceiling
+    /// against the <c>pg_cpu</c> bucket. On stock PostgreSQL the table has no rows for the server, the baseline is empty and the detector contributes
+    /// nothing (structurally absent, which the D6 disclosure says). A provisioned Aurora instance with no capacity sample is the same, by the card's
+    /// "Unknown, never Healthy" rule (#3271). Folds into <c>PG_CPU_PERCENT</c>.
     /// </summary>
     private async Task DetectCpuAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
@@ -762,18 +716,15 @@ LIMIT 6";
     }
 
     /// <summary>
-    /// <see cref="PgTargetFactKeys.AnomalyDeadlockRate"/>: the window's deadlocks per OBSERVED hour (the reset-aware
-    /// counter difference the <c>PG_DEADLOCK_RATE</c> fact takes, over <see cref="AnalysisContext.ObservedDurationMs"/>)
-    /// as a RATIO of the <c>pg_deadlock_rate</c> bucket's mean — the event-family shape, because a healthy server's
-    /// deadlock series is mostly zeros and a modified z against a collapsed frame would be arithmetic, not evidence.
-    /// Trustworthy bucket: fires at <see cref="AnomalyThresholds.PgRatioAnomalyThreshold"/>× the mean AND at least
+    /// <see cref="PgTargetFactKeys.AnomalyDeadlockRate"/>: the window's deadlocks per OBSERVED hour (the reset-aware counter difference the
+    /// <c>PG_DEADLOCK_RATE</c> fact takes, over <see cref="AnalysisContext.ObservedDurationMs"/>) as a RATIO of the <c>pg_deadlock_rate</c> bucket's mean.
+    /// This is the event-family shape, because a healthy server's deadlock series is mostly zeros and a modified z against a collapsed frame would be
+    /// arithmetic, not evidence. Trustworthy bucket: fires at <see cref="AnomalyThresholds.PgRatioAnomalyThreshold"/> x the mean AND at least
     /// <see cref="AnomalyThresholds.PgDeadlockRateFloorPerHour"/>. Untrustworthy: fires on the rate alone at
-    /// <see cref="AnomalyThresholds.PgDeadlockRateFallbackPerHour"/> — the regular fact's own measured Warning
-    /// tier — marked <c>is_new</c> with NO sentinel ratio (the composer renders "first occurrence", and the scorer
-    /// grades <c>fallback_exceedance</c>), unless the bucket is a measured zero (<c>baseline_zero_history</c>, #4731;
-    /// see <see cref="BuildDeadlockRateMetadata"/>), which the composer words as one. Stamped with the database that
-    /// deadlocked most, as the regular fact is,
-    /// because the reconciler folds on (family, database) and a server-scoped anomaly would never meet a
+    /// <see cref="AnomalyThresholds.PgDeadlockRateFallbackPerHour"/> (the regular fact's measured Warning tier), marked <c>is_new</c> with NO sentinel
+    /// ratio (the composer renders "first occurrence" and the scorer grades <c>fallback_exceedance</c>), unless the bucket is a measured zero
+    /// (<c>baseline_zero_history</c>, #4731, see <see cref="BuildDeadlockRateMetadata"/>), which the composer words as one. Stamped with the database that
+    /// deadlocked most, as the regular fact is, because the reconciler folds on (family, database) and a server-scoped anomaly would never meet a
     /// database-scoped parent.
     /// </summary>
     private async Task DetectDeadlockRateAnomalies(AnalysisContext context, List<Fact> anomalies)
@@ -813,17 +764,13 @@ LIMIT 6";
     }
 
     /// <summary>
-    /// The deadlock-rate anomaly's firing rule and metadata, factored out of <see cref="DetectDeadlockRateAnomalies"/>
-    /// unchanged so the rule can be pinned without a database: the fact's metadata, or <c>null</c> when the window
-    /// does not clear the bar its baseline sets.
-    /// <para><b>#4731: <c>baseline_zero_history</c>.</b> A bucket that cleared its tier's sample and distinct-day
-    /// floors and held nothing but zeros (<see cref="BaselineBucket.IsZeroHistory"/>) is never
-    /// <see cref="BaselineBucket.IsTrustworthy"/> — trustworthy needs dispersion to divide by, and an all-zero bucket
-    /// has none — so it takes the <c>is_new</c> arm below with a rate it cannot state a ratio against. That arm is
-    /// right about the firing rule and the scorer (the absolute Warning tier decides, <c>ratio</c> stays 0) and wrong
-    /// about the WORDS: "first occurrence, no baseline yet" is what a thin bucket says, and this bucket is dense and
-    /// measured zero. The stamp is what tells the composer which of the two it is looking at; <c>is_new</c>,
-    /// <c>ratio</c> and <c>fallback_exceedance</c> are exactly what they were.</para>
+    /// The deadlock-rate anomaly's firing rule and metadata, factored out of <see cref="DetectDeadlockRateAnomalies"/> so the rule can be pinned without
+    /// a database: the fact's metadata, or <c>null</c> when the window does not clear the bar its baseline sets.
+    /// <para><b>#4731: <c>baseline_zero_history</c>.</b> A bucket that cleared its tier's sample and distinct-day floors and held nothing but zeros
+    /// (<see cref="BaselineBucket.IsZeroHistory"/>) is never <see cref="BaselineBucket.IsTrustworthy"/>, since trustworthy needs dispersion to divide by. It
+    /// takes the <c>is_new</c> arm below with a rate it cannot state a ratio against. That arm is right for the firing rule and the scorer (the absolute
+    /// Warning tier decides, <c>ratio</c> stays 0) and wrong for the WORDS: "first occurrence, no baseline yet" is what a thin bucket says, and this bucket
+    /// is dense and measured zero. The stamp tells the composer which one it is.</para>
     /// </summary>
     internal static Dictionary<string, double>? BuildDeadlockRateMetadata(
         BaselineBucket baseline, long deadlocks, double ratePerHour, double observedHours, long topDatabaseCount)
@@ -866,11 +813,9 @@ LIMIT 6";
             ["fallback_exceedance"] = fallbackExceedance,
             ["fire_threshold"] = PgRatioAnomalyThreshold,
             ["top_database_count"] = topDatabaseCount,
-            /* 0, not 1: the floor (1/h) and the fallback (the measured alert tier) are measured, and the 2026-09-20
-               read of PgRatioAnomalyThreshold found only 22 of 8,400 (server, bucket) pairs with a non-zero centre
-               and no ratio at 3 in 7 days — an empty interval on a population too thin to PLACE the multiple, so
-               it stays an unplaced bar here (this arm is the is_new one in practice); and the scorer's ramp span
-               (PgTargetScorer.RatioAnomalySaturation) is chosen. One unplaced bar keeps the flag at 0. */
+            /* 0, not 1: the floor (1/h) and the fallback (the measured alert tier) are measured, but the 2026-09-20 read of PgRatioAnomalyThreshold found
+               only 22 of 8,400 (server, bucket) pairs with a non-zero centre and no ratio at 3 in 7 days, an empty interval on a population too thin to
+               PLACE the multiple, and the scorer's ramp span (PgTargetScorer.RatioAnomalySaturation) is chosen. One unplaced bar keeps the flag at 0. */
             ["threshold_lineage"] = 0,
         };
         AddBaselineContext(metadata, baseline);
