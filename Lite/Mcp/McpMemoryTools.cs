@@ -260,7 +260,7 @@ public sealed class McpMemoryTools
                 requestedStart, windowEnd, "memory_pressure_events");
 
             string? rowCapNote = page.Truncated
-                ? $"Showing the newest {page.ShownEvents} of {page.TotalEvents} events in the window (limit {limit}); the older {Math.Max(0, page.TotalEvents - page.ShownEvents)} are left out. Raise limit (max {McpHelpers.MaxTop}) or narrow the window with hours_back and as_of to see them. summary counts the whole window."
+                ? McpEventListBudget.RowCapLimitNote(page.ShownEvents, page.TotalEvents, limit, McpHelpers.MaxTop)
                 : null;
             var reply = JsonSerializer.Serialize(new
             {

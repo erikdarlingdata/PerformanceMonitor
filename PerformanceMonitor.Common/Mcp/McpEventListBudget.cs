@@ -23,9 +23,24 @@ public static class McpEventListBudget
     /// rows once the budget cut the page, so this names the events kept and the window's total, and leaves the way to the older
     /// events to <c>budget_note</c>.
     /// </summary>
-    public static string BudgetCutLimitNote(long shownEvents, long totalEvents) =>
-        string.Create(CultureInfo.InvariantCulture,
-            $"Showing the newest {shownEvents} of {totalEvents} events in the window. The older {Math.Max(0, totalEvents - shownEvents)} are left out, and the reply ran out of room before the row cap did. budget_note says how to read them. summary counts the whole window.");
+    public static string BudgetCutLimitNote(long shownEvents, long totalEvents)
+    {
+        var leftOut = Math.Max(0, totalEvents - shownEvents);
+        return string.Create(CultureInfo.InvariantCulture,
+            $"Showing the newest {shownEvents:#,0} of {totalEvents:#,0} events in the window. {CountText.Plural(leftOut, "older event")} {CountText.WasOrWere(leftOut)} left out, and the reply ran out of room before the row cap did. budget_note says how to read the older events. summary counts the whole window.");
+    }
+
+    /// <summary>
+    /// The <c>limit_note</c> of a page the row cap (<paramref name="limit"/>) cut while the response budget did not (#12519): the events
+    /// shown of the window's total, how many older events were left out, and the ways to read them. <paramref name="maxLimit"/> is the
+    /// tool's largest accepted <c>limit</c>.
+    /// </summary>
+    public static string RowCapLimitNote(long shownEvents, long totalEvents, int? limit, int maxLimit)
+    {
+        var leftOut = Math.Max(0, totalEvents - shownEvents);
+        return string.Create(CultureInfo.InvariantCulture,
+            $"Showing the newest {shownEvents:#,0} of {totalEvents:#,0} events in the window (limit {limit:#,0}); {CountText.Plural(leftOut, "older event")} {CountText.WasOrWere(leftOut)} left out. Raise limit (max {maxLimit:#,0}) or narrow the window with hours_back and as_of to see them. summary counts the whole window.");
+    }
 
     /// <summary>
     /// Names the events left off (<paramref name="leftOff"/>, "oldest"), the <c>limit</c> that fits a page, and the ways to the
