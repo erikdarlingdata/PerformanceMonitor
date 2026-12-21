@@ -27,7 +27,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// server's <see cref="ServerClock"/> (<see cref="DarlingServerClockReader"/>, as <c>DarlingDefaultTraceReader</c> does):
 /// its time zone, else the newest <c>server_properties.utc_offset_minutes</c> (V16), else UTC.</para>
 /// <para>The value is converted, not labelled, because <c>collection_time</c> in the same payload is naive UTC and a local
-/// <c>start_time</c> beside it makes a job that just started read as started the server's whole offset earlier.</para>
+/// <c>start_time</c> beside it makes a job that just started look like it began the server's whole offset earlier.</para>
 /// </summary>
 internal static class DarlingJobReader
 {
