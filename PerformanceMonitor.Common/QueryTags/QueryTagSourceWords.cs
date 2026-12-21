@@ -27,6 +27,7 @@ public static class QueryTagSourceWords
         ["blocking_reports"] = "blocked process report",
         ["blocking_snapshots"] = "blocking snapshot",
         ["deadlocks"] = "deadlock",
+        ["pg_active_sessions"] = "PostgreSQL session sample",
     };
 
     /// <summary>The words for one section, for example "query stats". Throws for a section with no entry.</summary>
