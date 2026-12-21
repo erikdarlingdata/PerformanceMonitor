@@ -1051,7 +1051,7 @@ public static class CollectorEngineCapability
     /// #8913: the collectors whose whole job is one optional extension that Amazon Aurora PostgreSQL does not offer. The extension is
     /// absent from <c>pg_available_extensions</c> there, so no setup step exists, and a precondition that sends the operator to a
     /// parameter-group change and a reboot cannot work. #12551: the engine kind alone answers this first
-    /// (<see cref="ManagedPostgresExtensions"/>), so the stored extension census no longer changes what these two read.
+    /// (<see cref="ManagedPostgresExtensions"/>), so the stored extension census does not decide what these two read.
     /// </summary>
     public static readonly IReadOnlySet<string> AuroraOptionalExtensionCollectors = new HashSet<string>(StringComparer.Ordinal)
     {

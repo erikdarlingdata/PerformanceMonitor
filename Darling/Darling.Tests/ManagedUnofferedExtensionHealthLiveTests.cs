@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -113,6 +114,34 @@ public sealed class ManagedUnofferedExtensionHealthLiveTests
         Assert.Equal("needs_setup", fleet.GetProperty("servers").EnumerateArray().Single().GetProperty("outcome").GetString());
         Assert.Equal(1, fleet.GetProperty("servers_needing_setup").GetInt32());
         Assert.Empty(fleet.GetProperty("not_applicable").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task TheConnectUpsert_StoresTheRdsEndpoint_AndAProbeThatReadNoVersionKeepsIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, dataSource) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = dataSource;
+
+        async Task<object?> StoredAfterAsync(bool rds, int major)
+        {
+            await DarlingObservability.UpsertServerAsync(dataSource, new ServerRuntime
+            {
+                Config = new MonitoredServer { Name = "un-connect", Host = "un-connect" },
+                ConnectionString = "Host=un-connect",
+                Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = major, IsAwsRds = rds },
+                StorageName = "un-connect",
+                ServerId = 12551001,
+            }, null, ct);
+            await using var read = new NpgsqlCommand("SELECT is_aws_rds FROM servers WHERE server_id = 12551001", connection);
+            return await read.ExecuteScalarAsync(ct);
+        }
+
+        Assert.Equal(true, await StoredAfterAsync(rds: true, major: 17));
+        Assert.Equal(true, await StoredAfterAsync(rds: true, major: 0));
+        Assert.Equal(false, await StoredAfterAsync(rds: false, major: 17));
     }
 
     [Theory]

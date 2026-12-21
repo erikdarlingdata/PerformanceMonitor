@@ -45,9 +45,9 @@ public static class DarlingObservability
        never belongs to another address. The registry is never purged and keeps a removed registration's row, so the identity outlives
        the registration.
 
-       is_aws_rds (V225, #6894) is written on BOTH arms too: whether the target is an Amazon RDS for SQL Server instance is a probed fact, and the
-       collectors RDS gates off never run there, so this column is the only place the read side can learn why they have no data. NULL off a
-       PostgreSQL target, where it is not a SQL Server fact and makes no claim.
+       is_aws_rds (V225, #6894) is written on BOTH arms too: whether the target is an Amazon RDS instance, probed on SQL Server and read from the
+       endpoint on PostgreSQL (#12551). The collectors RDS gates off never run there, so this column is the only place the read side can learn
+       why they have no data.
 
        is_aws_rds_web_or_express (V226, #6893) is written on BOTH arms in the same way: whether that RDS instance is on the Web or Express edition is a
        probed fact the engine edition cannot carry (SERVERPROPERTY('EngineEdition') is 2 for both Web and Standard), and the four Extended Events
@@ -292,11 +292,9 @@ ON CONFLICT (server_id) DO UPDATE SET
                read none. */
             command.Parameters.AddWithValue((object?)machineIdentity ?? DBNull.Value);
             /* V225 (#6894): the connector's RDS probe on SQL Server. #12551: a PostgreSQL target's IsAwsRds comes from its endpoint, and the health
-               reads need it too, because RDS for PostgreSQL has no engine kind of its own. */
-            command.Parameters.AddWithValue(
-                server.Target.Engine == CollectorTargetEngine.SqlServer
-                    || (server.Target.Engine == CollectorTargetEngine.PostgreSql && server.Target.PostgresMajorVersion > 0)
-                    ? server.Target.IsAwsRds : (object)DBNull.Value);
+               reads need it too, because RDS for PostgreSQL has no engine kind of its own. The endpoint is known on every connect, so a probe that
+               read no version does not blank it. */
+            command.Parameters.AddWithValue(server.Target.IsAwsRds);
             /* V226 (#6893): the same probe's Web or Express fact, under the same SQL Server only guard. */
             command.Parameters.AddWithValue(
                 server.Target.Engine == CollectorTargetEngine.SqlServer ? server.Target.IsAwsRdsWebOrExpress : (object)DBNull.Value);
