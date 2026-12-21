@@ -9,12 +9,10 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V377 (#12106): the timeline id and the recovery state on <c>collect.pg_write_stats</c>. Two nullable columns, no default and no backfill, a
-/// catalog change only (V139's shape on this table). <c>timeline_id</c> is <c>pg_control_checkpoint().timeline_id</c>, NULL when the login holds no
-/// EXECUTE on it or the target is Aurora, and <c>in_recovery</c> is <c>pg_is_in_recovery()</c>. A promotion raises the first and turns the second
-/// from true to false without moving the postmaster start time, so the restart list reads both across consecutive samples. NULL is the honest value
-/// for a row stored before this rung and a read treats it as unknown, never as a change. An older build writes its own column list, so the columns
-/// stay NULL for the rows it writes.
+/// V377 (#12106): the timeline id and recovery state on <c>collect.pg_write_stats</c>, two nullable columns (catalog change only).
+/// <c>timeline_id</c> is <c>pg_control_checkpoint().timeline_id</c>, NULL without EXECUTE on it or on Aurora, and <c>in_recovery</c> is
+/// <c>pg_is_in_recovery()</c>. A promotion raises the first and turns the second from true to false without moving the postmaster start time,
+/// so the restart list reads both across consecutive samples. NULL means unknown, never a change.
 /// </summary>
 public static class PgWriteStatsTimeline
 {

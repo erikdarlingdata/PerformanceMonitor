@@ -9,17 +9,13 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V334 (#10435): <c>collect.overview_baseline_entries</c>, the Overview baseline table. One row per server, metric and key day holds the
-/// 30-day baseline the provider computes for that day (the 193 tier rows of the robust scaffold, as parallel arrays), the window start, and
-/// the clock the tiers were keyed on (<c>utc_offset_minutes</c>, <c>time_zone_id</c>). The service writes the rows for the two daily
-/// Overview lanes (CPU and the I/O latency chart) once a day; the Viewer reads the row for today's key before it computes, so a first open
-/// of a server tab reads a primary key instead of a 30-day aggregate.
+/// V334 (#10435): <c>collect.overview_baseline_entries</c>, the Overview baseline table. One row per server, metric and key day holds the 30-day baseline the provider computes for that day
+/// (the tier rows of the robust scaffold as parallel arrays), the window start, and the clock the tiers were keyed on (<c>utc_offset_minutes</c>, <c>time_zone_id</c>).
+/// The service writes the rows for the two daily Overview lanes (CPU and the I/O latency chart) once a day. The Viewer reads today's row before it computes, so a first open of a server tab reads a primary key and not a 30-day aggregate.
 ///
-/// <para><c>compute_version</c> names the compute the row came from. A reader skips a row whose version it does not know and computes
-/// instead, so a build that changes the compute bumps <see cref="ComputeVersion"/> and never reads an older build's answer as its own.</para>
+/// <para><c>compute_version</c> names the compute the row came from. A reader skips a row whose version it does not know and computes instead, so a build that changes the compute bumps <see cref="ComputeVersion"/>.</para>
 ///
-/// <para><b>An older build ignores the table.</b> It neither writes nor reads it, and nothing it reads changes, so the rollback list needs
-/// no line for this rung.</para>
+/// <para>An older build neither writes nor reads the table, so the rollback list needs no line for this rung.</para>
 /// </summary>
 public static class OverviewBaselineEntries
 {

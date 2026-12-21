@@ -15,26 +15,16 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V322 (#9863): drops <c>collect.idx_query_stats_host_hourly_hash</c>, the <c>(server_id, query_hash, bucket)</c> index of the hourly host
-/// rollup. V287 creates it and V322 drops it, so a fresh store makes the empty index and removes it in the same ladder, and V287's text stays
-/// as it shipped.
-///
-/// <para><b>The one read it served.</b> The wide row joins the materialized units, so the only read by <c>query_hash</c> is the query-tag
-/// filter. That filter also carries <c>server_id</c> and the bucket range, so <c>ux_query_stats_host_hourly</c> serves it, and without this
-/// index it reads a wider range of that index, which is slower on a long window. The index's cost is the build's own writes: every row the
-/// hourly build inserts lands on a random leaf of it, and those leaf reads are most of the build's block reads.</para>
-///
-/// <para><b>A short exclusive lock.</b> A plain <c>DROP INDEX</c> takes <c>ACCESS EXCLUSIVE</c> on the rollup for an instant, inside the
-/// migration's transaction, so a build running at that moment makes the migration wait and the next build waits behind it. It cannot be
-/// <c>CONCURRENTLY</c> inside a transaction. Idempotent.</para>
-///
-/// <para><b>The service re-asserts the drop on each start.</b> The rung runs once, so a store stamped V322 that holds the index again (an
-/// operator who restored it for an older build, then upgraded again, or created it by hand) would keep it, and the viewer reads the index's
-/// absence as the V322 mark, so it would read that store as V321. <see cref="PgMigrations.MigrateAsync(NpgsqlConnection, ILogger, CancellationToken)"/>
-/// calls <see cref="ReassertAsync"/> after the ladder on every start, like the database-default <c>search_path</c> beside it. It reads the
-/// catalog first and takes no lock while the index is absent, which is every start but the one that finds it.</para>
-///
-/// <para><b>An older build ignores the drop.</b> It never names the index. A build older than V287 never had it.</para>
+/// V322 (#9863): drops <c>collect.idx_query_stats_host_hourly_hash</c>, the <c>(server_id, query_hash, bucket)</c>
+/// index of the hourly host rollup. V287 still creates it, so a fresh store makes the empty index and removes it
+/// in the same ladder.
+/// <para>Its only reader, the query-tag filter, is served by <c>ux_query_stats_host_hourly</c>. The index costs
+/// the hourly build random-leaf writes.</para>
+/// <para>A plain <c>DROP INDEX</c> takes <c>ACCESS EXCLUSIVE</c> on the rollup for an instant and cannot be
+/// <c>CONCURRENTLY</c> inside the migration's transaction.</para>
+/// <para>The service re-asserts the drop on each start (<see cref="ReassertAsync"/>), because a store stamped V322
+/// that holds the index again would keep it, and the viewer reads the index's absence as the V322 mark. It reads
+/// the catalog first and takes no lock while the index is absent.</para>
 /// </summary>
 public static class HostHourlyHashIndexDrop
 {
@@ -57,9 +47,8 @@ public static class HostHourlyHashIndexDrop
     public const string IndexPresentSql = "SELECT to_regclass('collect." + IndexName + "') IS NOT NULL";
 
     /// <summary>
-    /// The <c>lock_timeout</c> of the re-assert's drop. The drop takes <c>ACCESS EXCLUSIVE</c> on the rollup, so one queued behind the
-    /// hourly build would hold up every later reader of the rollup. It gives up at this bound instead, the failure is logged, and the next
-    /// start retries it.
+    /// The <c>lock_timeout</c> of the re-assert's drop. Its <c>ACCESS EXCLUSIVE</c> queued behind the hourly build would
+    /// block every later reader of the rollup, so it gives up at this bound, logs, and the next start retries.
     /// </summary>
     public const int ReassertLockTimeoutSeconds = 5;
 
@@ -67,10 +56,9 @@ public static class HostHourlyHashIndexDrop
     private const int ReassertCommandTimeoutSeconds = 30;
 
     /// <summary>
-    /// Drops the index when it is there, with <see cref="DropSql"/>, in its own transaction under <see cref="ReassertLockTimeoutSeconds"/>.
-    /// Returns true when it dropped the index and false when the index was absent or the drop failed. A failure (a lock timeout, an
-    /// owner-only privilege, a read-only session) is logged as a warning that carries the statement to run by hand and never fails the start,
-    /// and the transaction rolls back, so the connection is clean for the caller.
+    /// Drops the index when present, in its own transaction under <see cref="ReassertLockTimeoutSeconds"/>. Returns true
+    /// when it dropped it. A failure (lock timeout, owner-only privilege, read-only session) logs a warning with the
+    /// statement to run by hand, never fails the start, and rolls back.
     /// </summary>
     public static async Task<bool> ReassertAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {

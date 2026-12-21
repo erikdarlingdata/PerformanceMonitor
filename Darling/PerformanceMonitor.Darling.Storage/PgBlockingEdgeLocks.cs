@@ -9,10 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V391 (#12276): the lock each blocked backend waits for, on <c>collect.pg_blocking_edges</c>: its lock type and mode, the relation oid and, when the lock's
-/// database is the one the collector is connected to, the relation name. Four nullable columns, no default and no backfill: a catalog-only ADD COLUMN, so nothing is
-/// rewritten, and NULL is what a row stored before the rung (or one whose blocked backend had no ungranted lock row at the read) holds. An older build never names
-/// the columns, so a rollback reads nothing differently, and the rows it stores leave them NULL.
+/// V391 (#12276): the lock each blocked backend waits for, on <c>collect.pg_blocking_edges</c>: lock type and mode, relation oid and, when
+/// the lock's database is the collector's, the relation name. Nullable columns with no default, so the ADD COLUMN is catalog-only. NULL is
+/// what a row stored before the rung, or one whose blocked backend had no ungranted lock row at the read, holds.
 /// </summary>
 public static class PgBlockingEdgeLocks
 {

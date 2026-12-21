@@ -10,31 +10,20 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// V355 (#11275): <c>ux_query_stats_collection</c> on the per-collection summary (<see cref="QueryStatsCollectionSummary"/>) gains
-/// <c>INCLUDE (n, sum_elapsed, sum_exec, max_interval)</c>, with the same key <c>(server_id, collection_time, database_name)</c> and the same
-/// <c>NULLS NOT DISTINCT</c>. The plan-cache duration trend's week and day reads take one server's whole hours from the summary. Rows of every
-/// server share a heap page, so the read with the key alone fetches about one heap page per seven rows it wants. With the four measures in the
-/// index the same read is an index-only scan, and the table is all-visible on a store that is vacuumed. A separate covering index measured worse
-/// (about twice the index bytes and three times the added WAL on the collector's upsert) for the same read plan, so the unique index itself is
-/// widened.
-///
-/// <para><b>The swap.</b> <see cref="MigrationSql"/> builds the new index under <see cref="BuildName"/>, drops the old one and renames the new
-/// one to <see cref="QueryStatsCollectionSummary.KeyIndexName"/>, all in the ladder's own transaction (<c>CONCURRENTLY</c> cannot run in it, the
-/// reason V280, V293 and V348 give). A unique index therefore exists at every moment any other session can see: the collector's
-/// <c>ON CONFLICT (server_id, collection_time, database_name)</c> infers its arbiter from the key columns, not from a name, and the key is the
-/// same. What it costs is a lock: the build holds SHARE on the summary, which blocks the collector's upsert (and every other write) and not reads
-/// for the build's length, the DROP and the RENAME hold ACCESS EXCLUSIVE from their statement to the commit, a few milliseconds. The rung's
-/// <c>lock_timeout</c> is V348's (<see cref="PgMigrations.MigrationCommandTimeoutSeconds"/> less 20 s) so a held lock fails the start instead of
-/// waiting out the command bound. The ladder runs at service start, before the collectors do, so nothing writes during the build in practice.</para>
-///
-/// <para><b>Both store kinds.</b> The summary is a plain table on every store (V286), so the rung is one statement list and needs no
-/// TimescaleDB branch. A fresh store runs V286's text and then this rung, which swaps its fresh empty index in no time.</para>
-///
-/// <para><b>Idempotent.</b> The rung does nothing when the index already carries the INCLUDE columns. The ladder's transaction rolls a failed
-/// build back, so no <see cref="BuildName"/> index survives one, and a hand-made one is dropped first. When the old index is missing the new
-/// one is built and renamed.</para>
-///
-/// <para><b>Rolling back.</b> An older build reads the same rows through the same key and the same name, and the extra INCLUDE columns change no
-/// read it makes, so a rollback needs no step and no README line.</para>
+/// <c>INCLUDE (n, sum_elapsed, sum_exec, max_interval)</c> with the same key and <c>NULLS NOT DISTINCT</c>. Rows of every server share
+/// a heap page, so the plan-cache duration trend's one-server read fetched about one heap page per seven rows. With the measures in the
+/// index it is an index-only scan. A separate covering index measured worse (about twice the index bytes and three times the added WAL
+/// on the collector's upsert), so the unique index itself is widened.
+/// <para><see cref="MigrationSql"/> builds the new index under <see cref="BuildName"/>, drops the old one and renames the new one to
+/// <see cref="QueryStatsCollectionSummary.KeyIndexName"/> in the ladder's transaction (<c>CONCURRENTLY</c> cannot run in it, as V280,
+/// V293 and V348 note). A unique index exists at every moment, and the collector's <c>ON CONFLICT</c> infers its arbiter from the key
+/// columns, not a name. The build holds SHARE on the summary, which blocks writes and not reads for the build's length. The DROP and
+/// RENAME hold ACCESS EXCLUSIVE for a few milliseconds. The rung's <c>lock_timeout</c> is V348's
+/// (<see cref="PgMigrations.MigrationCommandTimeoutSeconds"/> less 20 s). The ladder runs before the collectors start.</para>
+/// <para>The summary is a plain table on every store (V286), so there is no TimescaleDB branch.</para>
+/// <para>Idempotent: nothing happens when the index already carries the INCLUDE columns. A failed build rolls back, so no
+/// <see cref="BuildName"/> index survives, and a hand-made one is dropped first. A missing old index is built and renamed.</para>
+/// <para>Rolling back needs no step: an older build reads through the same key and name.</para>
 /// </summary>
 public static class QueryStatsCollectionCoveringIndex
 {

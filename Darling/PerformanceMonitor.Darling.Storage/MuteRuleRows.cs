@@ -13,8 +13,7 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The <c>config_mute_rules</c> column list and the row-to-<see cref="MuteRule"/> mapping, once (#11361). The mute rule store and the
-/// Severe Error coverage resolver both read rules, and two copies of a twenty-column mapping drift when a column is added.
+/// The <c>config_mute_rules</c> column list and the row-to-<see cref="MuteRule"/> mapping, once (#11361), shared by the mute rule store and the Severe Error coverage resolver.
 /// Timestamps are stored naive-UTC and tagged UTC on read.
 /// </summary>
 public static class MuteRuleRows
