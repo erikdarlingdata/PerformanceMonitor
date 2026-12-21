@@ -488,6 +488,8 @@ public sealed partial class DarlingMcpAlertTools
            settings.json (App.LoadAlertSettings), so Lite's payload can adopt them verbatim. */
         notify_connection_down_at_startup = s.NotifyConnectionDownAtStartup,
         connection_refire_minutes = s.ConnectionRefireMinutes,
+        /* #12412: every PostgreSQL alert family the service raises, each with its settings key, on/off and bars. Read-only: a round-trip hands it back and the writer ignores it. */
+        postgresql_alerts = DarlingPgAlertFamilies.Build(s),
         cpu = new { enabled = s.CpuEnabled, threshold_percent = s.CpuThresholdPercent, mode = s.CpuMode },
         blocking = new
         {
@@ -3502,6 +3504,8 @@ public sealed partial class DarlingMcpAlertTools
                 /* #2417: bounds mirror DarlingAlertSettings' clamps EXACTLY -- Clamp(0, 1440) on the
                    refire, nothing to clamp on the at-startup opt-in. Zero is IN range because 0 is the
                    shipped configuration (one alert per outage, no re-fire), not an invalid one. */
+                /* #12412: the read-only PostgreSQL family list coming home from a get_alert_settings round-trip. Our own text, claims no column, not validated. */
+                case "postgresql_alerts": break;
                 case "notify_connection_down_at_startup": AddBool("notify_connection_down_at_startup", prop.Value, "notify_connection_down_at_startup"); break;
                 case "connection_refire_minutes": AddInt("connection_refire_minutes", prop.Value, "connection_refire_minutes", 0, 1440); break;
                 case "cooldown_minutes": AddInt("cooldown_minutes", prop.Value, "cooldown_minutes", 1, 120); break;

@@ -701,8 +701,8 @@ public static class PostgresAlertEvaluator
             PgSequenceCriticalPercent);
     }
 
-    private const double PgSequenceCriticalPercent = 95;
-    private const double PgSequenceCriticalDays = 7;
+    public const double PgSequenceCriticalPercent = 95;
+    public const double PgSequenceCriticalDays = 7;
 
     public static Finding? EvaluateWraparound(PostgresWraparoundAlertInfo db)
     {
