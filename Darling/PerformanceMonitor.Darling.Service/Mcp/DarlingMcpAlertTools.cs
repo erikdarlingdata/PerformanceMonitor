@@ -794,7 +794,7 @@ public sealed partial class DarlingMcpAlertTools
         "they can also be disabled or deleted (set_notification_route_enabled / delete_notification_route). " +
         "match_status on an exact-metric route says whether its metric can ever match: in_taxonomy (a family, a dynamic prefix, a stored custom rule or the change-watch name carries it), " +
         "seen_in_history (no family names it, but a retained alert carried it, and last_seen_utc is the newest such alert) or no_alert_carries (neither: the route matches nothing today). " +
-        "A family, prefix, wildcard or analysis route has a null match_status. match_status_read false means the one alert history read failed, so those routes have no status.")]
+        "A family, prefix, wildcard or analysis route has a null match_status. match_status_read false means the custom alert rule read or the one alert history read failed, so the routes that read decides have no status.")]
     public static async Task<string> GetNotificationRoutes(
         NpgsqlDataSource postgres,
         CancellationToken cancellationToken = default)
@@ -1183,20 +1183,31 @@ public sealed partial class DarlingMcpAlertTools
 
     /// <summary>#12401: each exact-metric route's <c>match_status</c>. The stored custom rules are read only when a route names a
     /// <c>Custom:</c> metric, and the alert history is read ONCE for every metric no family names (never per route), and only when
-    /// there is one. A history read that fails (not a cancellation) leaves those routes without a status and
-    /// <c>historyRead</c> false: the route list is still answered.</summary>
+    /// there is one. A custom rule read or a history read that fails (a store or timeout error, not a cancellation) leaves the routes it
+    /// decides without a status and <c>historyRead</c> false: the route list is still answered. A <c>Custom:</c> route whose rules could
+    /// not be read is never looked up in the history as an unknown name, so it never reads <c>no_alert_carries</c> by mistake.</summary>
     private static async Task<(Func<string, (string? Status, DateTime? LastSeenUtc)> Status, bool HistoryRead)> ReadMatchStatusAsync(
         NpgsqlDataSource postgres, IReadOnlyList<PgNotificationRouteStore.RouteSummary> routes, CancellationToken cancellationToken)
     {
         var matches = routes.Select(r => r.MetricMatch).ToList();
         IReadOnlyList<string> customNames = Array.Empty<string>();
-        if (matches.Any(m => (m ?? string.Empty).TrimStart().StartsWith("Custom:", StringComparison.OrdinalIgnoreCase)))
+        var customRead = true;
+        if (matches.Any(IsCustomMatch))
         {
-            var rules = await new CustomAlertRuleStore(postgres, McpCommandDeadlines.ReadSeconds).ListAsync(cancellationToken);
-            customNames = rules.Select(r => CustomAlertEvaluator.MetricNameFor(r.Id)).ToList();
+            try
+            {
+                var rules = await new CustomAlertRuleStore(postgres, McpCommandDeadlines.ReadSeconds).ListAsync(cancellationToken);
+                customNames = rules.Select(r => CustomAlertEvaluator.MetricNameFor(r.Id)).ToList();
+            }
+            catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+            {
+                customRead = false;
+            }
         }
 
-        var unknown = NotificationRouteKinds.UnknownExactMetrics(matches, customNames);
+        /* #12401: without the rules a Custom: name cannot be told from an unknown one, so it is neither looked up in the history nor
+           given a status. */
+        var unknown = NotificationRouteKinds.UnknownExactMetrics(matches.Where(m => customRead || !IsCustomMatch(m)), customNames);
         IReadOnlyDictionary<string, DateTime>? lastSeen = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         if (unknown.Count > 0)
         {
@@ -1210,8 +1221,13 @@ public sealed partial class DarlingMcpAlertTools
             }
         }
 
-        return (match => NotificationRouteKinds.MatchStatus(match, customNames, lite: false, lastSeen), lastSeen is not null);
+        return (match => !customRead && IsCustomMatch(match)
+            ? (null, null)
+            : NotificationRouteKinds.MatchStatus(match, customNames, lite: false, lastSeen), customRead && lastSeen is not null);
     }
+
+    private static bool IsCustomMatch(string? match) =>
+        (match ?? string.Empty).TrimStart().StartsWith("Custom:", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Each route's investigation requests in the last hour and day (#5632), or null when the read fails: the
     /// route list is still answered, with the use unknown.</summary>
