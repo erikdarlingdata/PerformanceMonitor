@@ -28,12 +28,10 @@ public partial class RemoteCollectorService
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _attentionDefinitionReplaced = new();
 
     /// <summary>
-    /// Ensures the client-timeout XE session (the attention event, #5640) exists and is running. The session comes
-    /// from the shared builder (<see cref="AlwaysOnXeSessions"/>), so there is no Lite copy of its DDL: the same statement
-    /// Darling sends. Server-scoped for on-prem, Azure MI and AWS RDS; on Azure SQL DB a database-scoped session in EVERY
-    /// monitored database through the shared always-on driver, as the deadlock and blocked-process sessions are (#1535, #4961).
-    /// Skipped when the attention collector is disabled for the server. A server that refuses raises
-    /// <see cref="XeSessionEnsureException"/> before the read, so a failed ensure never records a zero-row SUCCESS.
+    /// Ensures the client-timeout XE session (the attention event, #5640) exists and is running. The session comes from the
+    /// shared builder (<see cref="AlwaysOnXeSessions"/>). Server-scoped for on-prem, Azure MI and AWS RDS. On Azure SQL DB it is a
+    /// database-scoped session in every monitored database (#1535, #4961). Skipped when the collector is disabled. A refusing
+    /// server raises <see cref="XeSessionEnsureException"/>, so a failed ensure never records a zero-row SUCCESS.
     /// </summary>
     public async Task EnsureAttentionXeSessionAsync(ServerConnection server, int engineEdition = 0, CancellationToken cancellationToken = default)
     {
@@ -76,9 +74,8 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// On-prem / Azure MI / AWS RDS: starts the server-scoped client-timeout session when it is stopped, and creates and starts
-    /// it when it is missing, with the statement the shared builder makes. A session of that name with another definition (an
-    /// older definition of our own session, L4) is dropped and created again, once per run of the app.
+    /// On-prem, Azure MI and AWS RDS: starts the server-scoped client-timeout session when stopped, and creates it when missing.
+    /// A session of that name with another definition is dropped and created again, once per run of the app.
     /// </summary>
     private async Task EnsureAttentionXeSessionOnPremAsync(SqlConnection connection, ServerConnection server, CancellationToken cancellationToken)
     {

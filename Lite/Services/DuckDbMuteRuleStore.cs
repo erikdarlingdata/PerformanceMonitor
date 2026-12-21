@@ -16,28 +16,16 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// DuckDB-backed <see cref="IMuteRuleStore"/> over <c>config_mute_rules</c>.
-/// Wraps the persistence that previously lived directly inside
-/// <see cref="MuteRuleService"/> (LoadAsync / PersistRuleAsync / RemoveRuleAsync /
-/// UpdateRuleAsync / SetRuleEnabledAsync / PurgeExpiredRulesAsync) — verbatim SQL.
-/// EVERY method throws on failure; <see cref="MuteRuleService"/> keeps the
-/// try/catch + logging + in-memory cache (persist-then-cache ordering preserved).
-/// <see cref="LoadAllAsync"/> throws too, so an empty list is the answer "this store holds no rules" and
-/// never also the answer "I could not read them". A swallow here would be worse than an empty answer:
-/// the rows read before the fault are already in the list, so it would report a silently NARROWED set in
-/// force rather than an absent one, and the caller cannot tell a short list from a short table.
-///
-/// <para><b>Four of the five write-lock sites are earned; <see cref="InsertAsync"/> is not (#2463).</b>
-/// Worth saying because <c>FindingStore.MuteStoryAsync</c> writes a mute row under the READ lock, and the
-/// pair reads as one convention contradicting another. It is not the same species of write.
-/// <c>config_mute_rules</c> is UPDATEd by an operator (<see cref="UpdateAsync"/>,
-/// <see cref="SetEnabledAsync"/>) and DELETEd by both the operator and a timer-driven expiry purge
-/// (<see cref="DeleteAsync"/>, <see cref="DeleteExpiredAsync"/>) that can be running at the same instant;
-/// DuckDB fails the loser of such a collision rather than queueing it, and the write lock is what stops
-/// that happening. <c>analysis_muted</c> only gets appends of new rows, so its append needs only the read
-/// lock; its one DELETE, <c>FindingStore.UnmuteStoryAsync</c>, takes the write lock like the deletes here. <see cref="InsertAsync"/> is an append too and by the rule needs only the read lock;
-/// it is left on the write lock so this store speaks with one voice. The rule and the measurements are
-/// on <c>DuckDbInitializer.s_dbLock</c>.</para>
+/// DuckDB-backed <see cref="IMuteRuleStore"/> over <c>config_mute_rules</c>. Every method throws on failure and
+/// <see cref="MuteRuleService"/> keeps the try/catch, logging and in-memory cache (persist-then-cache order).
+/// <see cref="LoadAllAsync"/> throws too, so an empty list never also means "could not read": a swallow would report a
+/// silently NARROWED set in force, since the rows read before the fault are already in the list.
+/// <para>The write lock on <see cref="InsertAsync"/> is spare (#2463), unlike the other sites.
+/// <c>FindingStore.MuteStoryAsync</c> appends under the READ lock, and an append needs only that.
+/// <c>config_mute_rules</c> is UPDATEd by an operator (<see cref="UpdateAsync"/>, <see cref="SetEnabledAsync"/>) and
+/// DELETEd by the operator and a timer-driven expiry purge (<see cref="DeleteAsync"/>, <see cref="DeleteExpiredAsync"/>)
+/// that can run at the same instant. DuckDB fails the loser of a collision, so those take the write lock.
+/// <see cref="InsertAsync"/> stays on it so the store speaks with one voice. Rule on <c>DuckDbInitializer.s_dbLock</c>.</para>
 /// </summary>
 public sealed class DuckDbMuteRuleStore : IMuteRuleStore
 {

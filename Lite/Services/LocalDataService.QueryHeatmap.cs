@@ -196,9 +196,9 @@ LIMIT ${limitIndex}";
     private const long MicrosecondTicks = 10;
 
     /// <summary>
-    /// #9965: the start of the newest <paramref name="cap"/> bins, on the epoch origin the read bins on, or null when the window starts inside them
-    /// (the read is then the whole window). The slice reads from <c>boundary - 1 microsecond</c>, so <c>collection_time &gt; start</c> means
-    /// <c>collection_time &gt;= boundary</c>. Darling twin: <c>DarlingQueryHeatmapReader.NewestBinsFloor</c>.
+    /// #9965: the start of the newest <paramref name="cap"/> bins, on the epoch origin the read bins on, or null when the window
+    /// starts inside them (the read is then the whole window). The slice reads from <c>boundary - 1 microsecond</c>, so
+    /// <c>collection_time &gt; start</c> means <c>collection_time &gt;= boundary</c>. Darling twin: <c>DarlingQueryHeatmapReader.NewestBinsFloor</c>.
     /// </summary>
     internal static DateTime? NewestHeatmapBinsFloor(DateTime startUtc, DateTime endUtc, int bucketMinutes, int cap)
     {
@@ -219,13 +219,10 @@ LIMIT ${limitIndex}";
     }
 
     /// <summary>
-    /// Whether this server has query stats AT ALL, and whether it has any inside the window.
-    /// <para>One round trip for the two facts that decide what an empty grid means, run only on the empty
-    /// path. It probes the DATA rather than SUCCESS rows in the collection log, and that is a judgement
-    /// about which kind of table this is: <c>query_stats</c> is PERIODIC, not an edge table — the collector
-    /// writes rows every cycle for whatever is in the plan cache, so a server with no rows at all is a
-    /// server nobody collected. Reads <c>v_query_stats</c>, the same view the read itself uses. Darling
-    /// twin: <c>DarlingQueryHeatmapReader.HeatmapCoverageSql</c>.</para>
+    /// Whether this server has query stats at all, and whether it has any inside the window: one round trip, run only on the empty
+    /// path. It probes the data, not SUCCESS rows in the collection log, because <c>query_stats</c> is periodic (the collector writes
+    /// rows every cycle), so a server with no rows is one nobody collected. Reads <c>v_query_stats</c>, as the read itself does.
+    /// Darling twin: <c>DarlingQueryHeatmapReader.HeatmapCoverageSql</c>.
     /// </summary>
     public async Task<(bool HasAny, bool HasInWindow)> GetQueryHeatmapCoverageAsync(
         int serverId, int hoursBack = 24, DateTime? asOfUtc = null)

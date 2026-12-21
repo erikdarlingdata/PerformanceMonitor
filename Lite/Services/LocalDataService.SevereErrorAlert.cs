@@ -18,9 +18,9 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The DuckDB read of the Severe Error alert (#8890): the <c>error_reported</c> events the system_health collector first stored after the given time, each
-/// stored event once (<see cref="StoredEventCopies.SystemHealthEvents"/>), shredded and filtered by the shared <see cref="SevereErrorAlertRule"/>, with each
-/// database id named as it was at the error's time. Darling's twin is <c>DarlingAlertReadAdapter.GetSevereErrorsAsync</c>.
+/// The DuckDB read of the Severe Error alert (#8890): the <c>error_reported</c> events the system_health collector first stored after the given time,
+/// each stored event once (<see cref="StoredEventCopies.SystemHealthEvents"/>), shredded and filtered by <see cref="SevereErrorAlertRule"/>, with each
+/// database id named as it was at the error's time. Darling twin: <c>DarlingAlertReadAdapter.GetSevereErrorsAsync</c>.
 /// </summary>
 public sealed partial class LocalDataService
 {

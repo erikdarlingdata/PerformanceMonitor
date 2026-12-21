@@ -32,9 +32,8 @@ public partial class RemoteCollectorService
 
     /// <summary>
     /// #5813, Darling's <c>NoteQueryStoreReadTimeout</c> twin: one database's live Query Store read ran out of
-    /// <see cref="QueryStoreReadBudgetSpan"/>. Counts it in the run's fan-out cost under its plain name, so
-    /// <c>slowest_item</c> names it, and logs it at Warning once per database per UTC day (Debug for the rest of that
-    /// day). Returns false, doing nothing, for every other exception, so the caller's own log line stands.
+    /// <see cref="QueryStoreReadBudgetSpan"/>. Counts it in the run's fan-out cost under its plain name, so <c>slowest_item</c>
+    /// names it, and logs it at Warning once per database per UTC day (Debug after). Returns false for every other exception.
     /// </summary>
     private bool NoteQueryStoreReadTimeout(ServerConnection server, int serverId, Exception exception, FanoutCostAccumulator fanout)
     {
@@ -59,10 +58,7 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Collects Query Store data via the shared <see cref="QueryStoreCollector"/> definition
-    /// (the actual_state enumeration probe, the live PRODUCTVERSION check deciding the
-    /// 2017+/2022+ column gates, the last_execution_time incremental watermark, and the
-    /// per-database sp_executesql query live there — the cross-SKU parity contract).
+    /// Collects Query Store data via the shared <see cref="QueryStoreCollector"/> definition.
     /// </summary>
     private async Task<int> CollectQueryStoreAsync(ServerConnection server, CancellationToken cancellationToken)
     {

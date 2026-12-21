@@ -139,12 +139,9 @@ public class UtilizationEfficiencyRow
     public int EngineEdition { get; set; }
     public string ProvisioningStatus { get; set; } = "";
 
-    /// <summary>
-    /// False when the 24-hour window held no CPU sample at all. The row's <see cref="ProvisioningStatus"/> is then
-    /// the empty no-verdict value, and <see cref="P95CpuPct"/> is a 0 that came from nothing rather than from a
-    /// measured idle server. The right-sizing rules read this so a server that sent no CPU sample is not told to
-    /// shrink.
-    /// </summary>
+    /// <summary>False when the 24-hour window held no CPU sample at all. <see cref="ProvisioningStatus"/> is then empty and
+    /// <see cref="P95CpuPct"/> is a 0 from nothing, not from a measured idle server. The right-sizing rules read this so a server that sent no
+    /// CPU sample is not told to shrink.</summary>
     public bool HasCpuSample => ProvisioningStatus.Length > 0;
 
     /// <summary>The Avg CPU figure: a dash when the window held no CPU sample (<see cref="HasCpuSample"/> false), never the 0.00% that
@@ -176,13 +173,10 @@ public class UtilizationEfficiencyRow
     /// storage alone can read a perfect 100 beside a "No Data" card, so with no CPU sample there is no score, not a partial one.</summary>
     public string HealthScoreText => HasCpuSample ? $"Health: {HealthScore}" : "Health: -";
 
-    /// <summary>
-    /// The health score for these figures: CPU p95, the buffer pool's share of physical memory, and free storage. The memory
-    /// term reads <see cref="PhysicalMemoryMb"/> and <see cref="BufferPoolMb"/>, which come from <c>memory_stats</c>. On an Azure
-    /// SQL Database those are the database's own (its memory limit, not the host's RAM), so the memory term is worked the same way
-    /// on every edition. A window with no CPU sample (<see cref="HasCpuSample"/> false) leaves the CPU term out: its p95 is a 0
-    /// that came from nothing, and scoring that 0 would hand the server a full 100.
-    /// </summary>
+    /// <summary>The health score for these figures: CPU p95, the buffer pool's share of physical memory, and free storage. The memory term
+    /// reads <see cref="PhysicalMemoryMb"/> and <see cref="BufferPoolMb"/> from <c>memory_stats</c>, which on an Azure SQL Database are the
+    /// database's own (its memory limit, not the host's RAM), so the term works the same on every edition. A window with no CPU sample
+    /// (<see cref="HasCpuSample"/> false) leaves the CPU term out: its p95 is a 0 from nothing, and scoring it would give the server a full 100.</summary>
     public int ComputeHealthScore() =>
         FinOpsHealthCalculator.Score(HasCpuSample, P95CpuPct, PhysicalMemoryMb, BufferPoolMb, FreeSpacePct);
 }

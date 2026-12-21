@@ -17,22 +17,17 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The server's probed <c>SERVERPROPERTY('EngineEdition')</c> from its newest collected
-    /// <c>v_server_properties</c> row, or <see cref="CollectorEngineCapability.UnknownEngineEdition"/> when the
-    /// server has no row yet (one that has never completed a collection).
+    /// The server's probed <c>SERVERPROPERTY('EngineEdition')</c> from its newest collected <c>v_server_properties</c> row, or
+    /// <see cref="CollectorEngineCapability.UnknownEngineEdition"/> when the server has no row yet.
     ///
-    /// <para><b>The durable fact is the collected row, not a registry column.</b> This used to read
-    /// <c>servers.sql_engine_edition</c>, but nothing in this SKU ever inserts a <c>servers</c> row — the only
-    /// writer was an UPDATE that matched nothing — so the read answered unknown for every server and the
-    /// <c>not_collected</c> gate in <see cref="Mcp.McpEngineCapability"/> never fired on Azure SQL Database.
-    /// <c>server_properties</c> is written by the collector on every cycle and is what the analysis engine
-    /// already reads its own edition fact from (<c>DuckDbFactCollector</c>), so both answer from the same row.</para>
+    /// <para>The durable fact is the collected row, not a registry column: nothing in this SKU inserts a <c>servers</c> row, so a
+    /// <c>servers.sql_engine_edition</c> read answers unknown for every server and the <c>not_collected</c> gate in
+    /// <see cref="Mcp.McpEngineCapability"/> never fires on Azure SQL Database. The analysis engine reads its edition fact from the same row
+    /// (<c>DuckDbFactCollector</c>).</para>
     ///
-    /// <para><b>Read from the STORE, not from the in-memory connection status</b> (#2511). The MCP surface
-    /// resolves a server to the deterministic storage-name hash, not to the ServerManager's config id, so the
-    /// live <c>ServerConnectionStatus</c> is not reachable from a tool by the id it holds. Deliberately takes NO
-    /// <c>asOfUtc</c>: an engine edition is a property of the server, not of a window, and a read that
-    /// accepted an anchor here would invite a caller to believe the capability answer had moved with it.</para>
+    /// <para>Read from the STORE, not the in-memory connection status (#2511): the MCP surface resolves a server to the storage-name hash, so the
+    /// live <c>ServerConnectionStatus</c> is not reachable by the id a tool holds. Takes no <c>asOfUtc</c> on purpose: an engine edition is a
+    /// property of the server, not of a window.</para>
     /// </summary>
     public async Task<int> GetSqlEngineEditionAsync(int serverId)
     {
@@ -60,15 +55,12 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Every server's stored engine edition in one read, keyed by server id: the edition of the newest
-    /// <c>v_server_properties</c> row, the row <see cref="GetSqlEngineEditionAsync"/> reads for one server. A server
-    /// whose newest row has no edition is left out. Lite seeds the Azure master scope from it at startup
-    /// (<see cref="KnownEngineEditions"/>).
+    /// Every server's stored engine edition in one read, keyed by server id: the edition of the newest <c>v_server_properties</c> row, the row
+    /// <see cref="GetSqlEngineEditionAsync"/> reads for one server. A server whose newest row has no edition is left out. Lite seeds the Azure
+    /// master scope from it at startup (<see cref="KnownEngineEditions"/>).
     ///
-    /// <para>One grouped read, not one read per server: the view reads the Parquet archive, and each read scans it
-    /// again. <c>arg_max_null</c>, not <c>arg_max</c>: <c>arg_max</c> skips a NULL edition (a row archived before
-    /// the column existed) and would answer an older row's, where <see cref="GetSqlEngineEditionAsync"/> answers the
-    /// newest row's.</para>
+    /// <para>One grouped read, not one per server, because each read scans the Parquet archive again. <c>arg_max_null</c>, not <c>arg_max</c>:
+    /// <c>arg_max</c> skips a NULL edition (a row archived before the column existed) and would answer an older row's.</para>
     /// </summary>
     public async Task<IReadOnlyDictionary<int, int>> GetStoredEngineEditionsAsync()
     {
@@ -93,12 +85,10 @@ GROUP BY server_id";
         return editions;
     }
 
-    /// <summary>
-    /// This server's SQL Server major version (13 is SQL Server 2016), from the <c>product_version</c> of the newest stored
-    /// <c>server_properties</c> row, the row <see cref="GetSqlEngineEditionAsync"/> reads. 0 when the store has no row or the version
-    /// does not parse, which the collector gates take as unknown and assume newest. Read from the store for the same reason the edition
-    /// is: a desktop tab and the MCP tools resolve a server by its storage id, not by a live connection.
-    /// </summary>
+    /// <summary>This server's SQL Server major version (13 is SQL Server 2016) from the <c>product_version</c> of the newest stored
+    /// <c>server_properties</c> row, the row <see cref="GetSqlEngineEditionAsync"/> reads. 0 when the store has no row or the version does not
+    /// parse, which the collector gates take as unknown and assume newest. Read from the store because a desktop tab and the MCP tools resolve a
+    /// server by storage id, not a live connection.</summary>
     public async Task<int> GetSqlMajorVersionAsync(int serverId)
     {
         using var connection = await OpenConnectionAsync();

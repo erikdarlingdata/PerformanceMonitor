@@ -17,19 +17,16 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Single source for the configured "ignored" (benign/idle) wait types — the per-user editable
-/// %LOCALAPPDATA%\PerformanceMonitorLite-Data\config\ignored_wait_types.json, falling back to the copy
-/// bundled next to the exe. Used by BOTH the collector (skip at collection) and the wait-stats tab
-/// queries (skip at display) so the two can't drift. Display-side filtering is what hides waits already
-/// collected before the filter was active — copying the JSON only stops NEW collection, it can't remove
-/// existing DuckDB rows (#1240).
+/// Single source for the "ignored" (benign/idle) wait types: the per-user %LOCALAPPDATA%\PerformanceMonitorLite-Data\config\
+/// ignored_wait_types.json, falling back to the copy bundled next to the exe. The collector (skip at collection) and the
+/// wait-stats queries (skip at display) both use it. Display-side filtering hides waits already collected, which copying
+/// the JSON cannot remove (#1240).
 /// </summary>
 public static class IgnoredWaitTypes
 {
     /// <summary>
-    /// Loads the ignored wait-type set (case-insensitive): the per-user copy first, then the bundled
-    /// copy next to the exe. Best-effort — returns an empty set if neither file is present or parsing
-    /// fails (callers warn when the result is empty).
+    /// Loads the ignored wait-type set (case-insensitive): the per-user copy first, then the bundled copy. Best-effort, returns an
+    /// empty set if neither file is present or parsing fails (callers warn when it is empty).
     /// </summary>
     public static HashSet<string> Load()
     {
@@ -70,11 +67,8 @@ public static class IgnoredWaitTypes
     }
 
     /// <summary>
-    /// The 124 names v3.8.0 bundled, name for name and in order (git show v3.8.0:Lite/config/ignored_wait_types.json).
-    /// A per-user file with no <c>seen_defaults</c> property was written by v3.8.0 or earlier, and every one
-    /// of those releases shipped exactly this list, so that is what such a file has seen. Any later default
-    /// differs from it, and from the <c>seen_defaults</c> every merged file then carries, with no further
-    /// change here.
+    /// The 124 names v3.8.0 bundled, in order (git show v3.8.0:Lite/config/ignored_wait_types.json). A per-user file with no
+    /// <c>seen_defaults</c> property was written by v3.8.0 or earlier, which all shipped this list, so that is what it has seen.
     /// </summary>
     internal static readonly string[] V380Defaults =
     [
@@ -125,12 +119,10 @@ public static class IgnoredWaitTypes
     private const string SeenProperty = "seen_defaults";
 
     /// <summary>
-    /// Merges the bundled defaults the per-user file has not seen yet into its <c>ignored_waits</c>, once.
-    /// The user's file wins everywhere else: a default they removed stays removed, their own additions and
-    /// ordering stay, and every other property survives. Writes the file only when something changed,
-    /// through a temp file and a move so a crash can't leave it half-written. Best-effort: a missing,
-    /// unreadable, locked or malformed file is logged and left exactly as it was. Returns true when the
-    /// file was rewritten.
+    /// Merges the bundled defaults the per-user file has not seen yet into its <c>ignored_waits</c>, once. A default the user removed
+    /// stays removed and their additions, ordering and other properties stay. Writes only when something changed, through a temp
+    /// file and a move so a crash cannot leave it half-written. Best-effort: a missing, unreadable, locked or malformed file is
+    /// logged and left as it was. Returns true when the file was rewritten.
     /// </summary>
     public static bool MergeNewDefaults(string bundledPath, string userPath)
     {
@@ -200,11 +192,10 @@ public static class IgnoredWaitTypes
     }
 
     /// <summary>
-    /// The pure merge over the parsed per-user document. <paramref name="merged"/> is a copy with the new
-    /// defaults appended to <c>ignored_waits</c> and <c>seen_defaults</c> set to what the file has now seen;
-    /// it is the input itself when nothing changed. Returns false, with the input untouched, when nothing
-    /// needs writing or when the document's shape is not the expected one;
-    /// <paramref name="refusal"/> says why in the second case and is null when there was simply nothing new.
+    /// The pure merge over the parsed per-user document. <paramref name="merged"/> is a copy with the new defaults appended to
+    /// <c>ignored_waits</c> and <c>seen_defaults</c> updated, or the input itself when nothing changed. Returns false with the input
+    /// untouched when nothing needs writing or the document's shape is unexpected, and <paramref name="refusal"/> says why in the
+    /// second case.
     /// </summary>
     internal static bool TryMergeNewDefaults(JsonObject user, IReadOnlyCollection<string> bundled, out JsonObject merged, out string? refusal)
     {
@@ -288,15 +279,12 @@ public static class IgnoredWaitTypes
     }
 
     /// <summary>
-    /// Builds a SQL predicate <c>AND rtrim(wait_type) NOT IN ('A','B',...)</c> excluding the ignored types, or an
-    /// empty string when there is nothing to exclude. Names are sanitized to [A-Za-z0-9_] before being
-    /// inlined, so the literals are injection-safe (the source is controlled config and SQL Server
-    /// wait_type names are always identifiers). Applied at display time so benign waits already in the
-    /// DuckDB don't surface in the wait-stats tab/picker.
-    /// <para>The stored name is compared without its trailing spaces: rows collected before the collectors
-    /// trimmed wait names (<c>WaitTypeName.Trim</c>) keep the DMV's trailing space, for example
-    /// <c>SQP_STATS_REPORTING </c>, until retention removes them, and the entry <c>SQP_STATS_REPORTING</c> has to
-    /// hide those too. A read that groups or looks up by wait name keys on the same <c>rtrim(wait_type)</c>.</para>
+    /// Builds a SQL predicate <c>AND rtrim(wait_type) NOT IN ('A','B',...)</c> excluding the ignored types, or an empty string when
+    /// there is nothing to exclude. Names are sanitized to [A-Za-z0-9_] before being inlined, so the literals are injection-safe.
+    /// Applied at display time so waits already in the DuckDB don't surface in the wait-stats tab.
+    /// <para>The stored name is compared without trailing spaces: rows collected before the collectors trimmed wait names
+    /// (<c>WaitTypeName.Trim</c>) keep the DMV's trailing space, for example <c>SQP_STATS_REPORTING </c>, until retention removes
+    /// them. A read that groups or looks up by wait name keys on the same <c>rtrim(wait_type)</c>.</para>
     /// </summary>
     public static string BuildExclusionClause(IReadOnlyCollection<string>? ignored)
     {

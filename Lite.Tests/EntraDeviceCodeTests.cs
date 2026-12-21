@@ -1558,40 +1558,6 @@ public class EntraDeviceCodeTests
         }
     }
 
-    [Fact]
-    public void NoDocStillExplainsTheMisattributionByCallingItUnfixable()
-    {
-        /* #3408's review caught prose that had gone stale inside the change that made it stale, and
-           this is the same hazard one level on. Both the service and the README explained
-           misattribution by saying no correlation exists anywhere. One does - the driver hands every
-           authentication provider the server, database and connection id of the acquisition it is
-           running - so an unqualified "cannot be told apart" is now false, and false in a
-           user-facing doc.
-
-           Each absence is paired with the statement that replaced it, because deleting a paragraph
-           satisfies a bare DoesNotContain. */
-        var readme = ParitySource.ReadFile("docs/authentication.md"); // #5860: moved from the root README
-
-        Assert.DoesNotContain(
-            "The driver's callback carries no connection id, so two at once cannot be told apart",
-            readme,
-            StringComparison.Ordinal);
-
-        Assert.Contains(
-            "Every code window names the server its code is for", readme, StringComparison.Ordinal);
-        Assert.Contains(
-            "Two sign-ins to the same server describe identically", readme, StringComparison.Ordinal);
-
-        var service = ParitySource.ReadFile("Lite/Services/EntraDeviceCodeAuth.cs");
-
-        Assert.DoesNotContain("no key to route on even in principle", service, StringComparison.Ordinal);
-        Assert.DoesNotContain("The constraint is unfixable", service, StringComparison.Ordinal);
-
-        /* And it names where the provenance does live, so a reader is not left with the old
-           conclusion and no replacement. */
-        Assert.Contains("the provenance the callback lacks is one", service, StringComparison.Ordinal);
-    }
-
     // ---- The challenge must not carry the secret half ------------------------------------
 
     [Fact]

@@ -17,20 +17,18 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #6254: what the Add and Edit server dialog's Test button does for a server that names a Query Store replica. Collection reads
-/// Query Store from the replica and, when the replica cannot be reached, from the primary without saying so, so a Test that only
-/// opened the primary would report "works" for a replica that is down or refuses the login. This opens the replica connection the
-/// way collection builds it (<see cref="ServerConnection.WithQueryStoreReplicaHost"/> over the same connection string the primary
-/// test used: the replica host and <c>ApplicationIntent=ReadOnly</c>, nothing else changed) and reports the result apart from the
-/// primary's. A replica that does not open is a warning, never a failed test.
+/// #6254: what the Add and Edit server dialog's Test button does for a server that names a Query Store replica. Collection reads Query
+/// Store from the replica and, when it cannot be reached, from the primary without saying so, so a Test that only opened the primary
+/// would report "works" for a replica that is down or refuses the login. This opens the replica connection the way collection builds it
+/// (<see cref="ServerConnection.WithQueryStoreReplicaHost"/>: the replica host and <c>ApplicationIntent=ReadOnly</c>) and reports the
+/// result apart from the primary's. A replica that does not open is a warning, never a failed test.
 /// </summary>
 internal static class QueryStoreReplicaConnectionTest
 {
     /// <summary>
     /// Opens the replica connection built from <paramref name="primaryConnectionString"/> and <paramref name="replicaHost"/>. Returns
-    /// null when the replica text is empty (nothing to test), otherwise the host as it will be used and the error, null when the
-    /// replica opened. Never throws except for cancellation. <paramref name="createConnection"/> is a test seam; null opens a
-    /// <see cref="SqlConnection"/>, which is what collection opens.
+    /// null when the replica text is empty, otherwise the host as it will be used and the error (null when the replica opened). Throws
+    /// only for cancellation. <paramref name="createConnection"/> is a test seam, and null opens a <see cref="SqlConnection"/>.
     /// </summary>
     internal static async Task<(string Host, string? Error)?> RunAsync(
         string primaryConnectionString,
@@ -91,9 +89,9 @@ internal static class QueryStoreReplicaConnectionTest
                 + "Collection reads Query Store from the primary until the replica can be reached.";
 
     /// <summary>
-    /// #6459: the sentence for a Query Store replica typed against an Azure SQL Database (EngineEdition 5), or null for any other
-    /// engine or an empty box. Azure SQL Database has no readable-replica Query Store read: collection never opens the replica
-    /// (<c>replicaConfigured</c> is false for it), so the setting is saved and has no effect, and the dialog says so.
+    /// #6459: the sentence for a Query Store replica typed against an Azure SQL Database (EngineEdition 5), or null for any other engine
+    /// or an empty box. Collection never opens the replica there (<c>replicaConfigured</c> is false), so the setting is saved and has no
+    /// effect, and the dialog says so.
     /// </summary>
     internal static string? IgnoredOnAzureSqlDatabaseNote(int engineEdition, string? replicaHost) =>
         engineEdition == PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition

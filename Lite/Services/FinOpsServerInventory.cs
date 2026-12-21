@@ -17,33 +17,19 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Assembles the FinOps Server Inventory rows: one row per server the monitor still lists, read live from the server
-/// or, when that read fails, built from the newest collected <c>server_properties</c> row the store holds for it, with
-/// the collected overlay (average CPU, storage total, idle database count, provisioning status) laid on top.
-/// Lifted out of <c>FinOpsTab</c> so the fail-safes below can be pinned without a window.
-///
-/// <para><b>A server that cannot be reached keeps its place.</b> Its row comes from its newest collected properties and
-/// is marked last known with that row's collection time (<see cref="ServerPropertyRow.IsLastKnown"/>), so an inventory
-/// of offline servers still lists what was collected. Only a server with neither a live answer nor a collected row is
-/// left out, and <see cref="EmptyText"/> says so when that empties the grid.</para>
-///
-/// <para><b>The overlay is an optional extra and can never cost the grid a row.</b> Its read
-/// (<see cref="LocalDataService.GetServerMetricsAsync"/>) and its per-server merge are both guarded here: an
-/// exception in either is logged and the rows still come back, marked <see cref="ServerPropertyRow.OverlayReadFailed"/>,
-/// so a Status or Health cell with no value reads "Could not read" and never "Not collected", which is a statement
-/// about the server that a failed read cannot make.</para>
-///
-/// <para><b>Servers come from the monitor's own list, not from the collected data.</b> The collected set
-/// also holds a server removed from the list until retention purges its rows; looking each listed server up
-/// by id means those entries are never read and a removed server never appears in the inventory.</para>
+/// Assembles the FinOps Server Inventory rows: one per listed server, read live or, when that fails, built from the newest
+/// collected <c>server_properties</c> row (marked <see cref="ServerPropertyRow.IsLastKnown"/>), with the collected overlay on top.
+/// A server with neither a live answer nor a collected row is left out, and <see cref="EmptyText"/> says so when the grid empties.
+/// The overlay read and merge are guarded: a failure is logged, the rows still come back marked
+/// <see cref="ServerPropertyRow.OverlayReadFailed"/>, and an empty cell reads "Could not read", never "Not collected".
+/// Rows come from the monitor's own list, so a removed server whose rows retention has not purged never appears.
 /// </summary>
 internal static class FinOpsServerInventory
 {
     /// <summary>
-    /// What the grid says when it is empty. With no server listed, nothing was collected. With servers listed, every one
-    /// of them is missing because its live read failed and no collected row stood in: the store holds none for it, or, for
-    /// <paramref name="unreadableServers"/> of them, the collected read itself threw, which the sentence says rather than
-    /// claiming nothing was collected.
+    /// What the grid says when it is empty. With no server listed, nothing was collected. Otherwise every listed server's live read
+    /// failed and no collected row stood in: the store holds none, or for <paramref name="unreadableServers"/> of them the collected
+    /// read threw, which the sentence says.
     /// </summary>
     internal static string EmptyText(int listedServers, int unreadableServers)
     {
@@ -63,7 +49,7 @@ internal static class FinOpsServerInventory
     /// <param name="Rows">One row per server that answered live or had a collected row, in list order.</param>
     /// <param name="ListedServers">The servers the monitor lists.</param>
     /// <param name="UnreadableServers">The servers left out because their collected read threw after the live read failed.</param>
-    /// <param name="OverlayReadFailed">True when the fleet-wide read of the collected overlay threw; every row is then marked
+    /// <param name="OverlayReadFailed">True when the fleet-wide overlay read threw, which marks every row
     /// <see cref="ServerPropertyRow.OverlayReadFailed"/>.</param>
     internal sealed record InventoryBuild(List<ServerPropertyRow> Rows, int ListedServers, int UnreadableServers, bool OverlayReadFailed = false)
     {
@@ -72,20 +58,18 @@ internal static class FinOpsServerInventory
     }
 
     /// <summary>
-    /// The inventory rows for <paramref name="servers"/>, in list order, with the counts behind the empty sentence. A
-    /// server whose live read fails is logged and built from its collected row, marked last known; with no collected row
-    /// it is left out, and so is one whose collected read throws, which the result counts. A failing overlay read or
-    /// merge is logged and marks the rows it failed for, whose empty Status and Health cells then read "Could not read".
+    /// The inventory rows for <paramref name="servers"/>, in list order, with the counts behind the empty sentence. A failed live read
+    /// falls back to the collected row, marked last known. No collected row, or a throwing read, leaves the server out. A failing
+    /// overlay read or merge is logged and marks the rows it failed for.
     /// </summary>
     /// <param name="servers">The servers the monitor lists. Only these can produce a row.</param>
-    /// <param name="readLive">One server's live properties (a real network call to the monitored server).</param>
+    /// <param name="readLive">One server's live properties (a network call to the monitored server).</param>
     /// <param name="readCollected">One server's newest collected <c>server_properties</c> row, or null when the store holds none.</param>
     /// <param name="readCollectedMetrics">The fleet-wide collected overlay, keyed by the storage-name hash id.</param>
-    /// <param name="readClock">One server's own clock, the one its Last Updated cell reads in Server Time. Null leaves a live row
-    /// without one (it reads the active tab's) and a last-known row with the clock its collected row recorded.</param>
-    /// <param name="readStatus">One server's connection status, the one the sidebar shows. A server left out for want of a collected
-    /// row is logged with it (#9769): whether Lite has connected to it, and the last connection error when it has not. Null logs the
-    /// live read's own failure alone.</param>
+    /// <param name="readClock">One server's own clock, which its Last Updated cell reads in Server Time. Null leaves a live row
+    /// without one and a last-known row with the clock its collected row recorded.</param>
+    /// <param name="readStatus">One server's connection status, as the sidebar shows it. A server left out for want of a collected
+    /// row is logged with it (#9769). Null logs the live read's own failure alone.</param>
     public static async Task<InventoryBuild> BuildAsync(
         IEnumerable<ServerConnection> servers,
         Func<ServerConnection, Task<ServerPropertyRow>> readLive,
@@ -138,11 +122,9 @@ internal static class FinOpsServerInventory
     }
 
     /// <summary>
-    /// The last-known row for a server whose live read failed: its newest collected properties, or no row when the store
-    /// holds none (<c>ReadFailed</c> false) or the read throws (<c>ReadFailed</c> true), which the empty sentence tells
-    /// apart. Either way the server is left out and the log says which; the throw never propagates, so it costs the grid
-    /// no other row. The line that says a server is left out for want of a collected row also says why there is none
-    /// (<see cref="NoCollectedPropertiesReason"/>, #9769).
+    /// The last-known row for a server whose live read failed: its newest collected properties, or no row when the store holds none
+    /// (<c>ReadFailed</c> false) or the read throws (<c>ReadFailed</c> true). The throw never propagates. The log says why a left-out
+    /// server has no row (<see cref="NoCollectedPropertiesReason"/>, #9769).
     /// </summary>
     internal static async Task<(ServerPropertyRow? Row, bool ReadFailed)> ReadLastKnownAsync(
         ServerConnection server,
@@ -168,13 +150,10 @@ internal static class FinOpsServerInventory
     }
 
     /// <summary>
-    /// The sentence that says why a server whose live read failed has no collected properties either (#9769), in the words the
-    /// connection log and the sidebar already use. A server whose host this user has not confirmed is not connected to at all, and
-    /// the live read's refusal (<see cref="ServerHostNotConfirmedException"/>, from <c>CredentialResolver.RequireConfirmedHost</c>)
-    /// carries the rule. One the connection check found down gives the check's own sentence
-    /// (<see cref="ServerConnectionStatus.UnreachableReason"/>), the last connection error with the time the outage began. One the
-    /// check found online has connected, so the sentence says the collector has stored nothing for it yet, with the live read's failure.
-    /// Anything else gives the live read's failure, the last connection attempt there is. Empty when neither is known.
+    /// Why a server whose live read failed has no collected properties either (#9769), in the connection log's words. An unconfirmed
+    /// host gives the live refusal (<see cref="ServerHostNotConfirmedException"/>). A server the check found down gives
+    /// <see cref="ServerConnectionStatus.UnreachableReason"/>. One found online says nothing is stored yet. Otherwise the live
+    /// failure. Empty when neither is known.
     /// </summary>
     internal static string NoCollectedPropertiesReason(Exception? liveFailure, ServerConnectionStatus? status)
     {
@@ -196,14 +175,10 @@ internal static class FinOpsServerInventory
     }
 
     /// <summary>
-    /// A last-known inventory row from a collected <c>server_properties</c> row. The version reads as a live row's does
-    /// (the product version with its update level, else its level). The collector stores no host OS, start time or AG
-    /// replica role for the inventory, so those cells stay blank, and a 0 socket or core count is a value the store never
-    /// had, so it reads as blank too. A row with no CPU count and no memory is one the collector stored when the monitoring
-    /// login was denied the hardware read, so it carries the Hardware Note a live row gets for that denial
-    /// (<see cref="LocalDataService.HardwareUnavailableNote"/>). Last Updated is the row's collection time, an instant in UTC as
-    /// a live row's read time is, and the row carries the clock its collected row recorded for the server (none when that row
-    /// has no UTC offset), which the Last Updated cell reads in Server Time.
+    /// A last-known inventory row from a collected <c>server_properties</c> row. The collector stores no host OS, start time or AG
+    /// replica role, so those stay blank, and a 0 socket or core count reads blank. A row with no CPU count and no memory was stored
+    /// when the login was denied the hardware read, so it carries <see cref="LocalDataService.HardwareUnavailableNote"/>. Last Updated
+    /// is the collection time in UTC, read in the collected row's recorded clock (none when it has no UTC offset).
     /// </summary>
     internal static ServerPropertyRow FromCollected(ServerPropertiesRow collected)
     {
@@ -275,18 +250,12 @@ internal static class FinOpsServerInventory
     }
 
     /// <summary>
-    /// Lays a newer fleet overlay onto rows already built, each found by its <see cref="ServerPropertyRow.StorageServerId"/>. It
-    /// reads nothing itself: the caller passes the one store read, so the rows' live properties are not read again. Every row is
-    /// marked with <paramref name="readFailed"/>.
-    ///
-    /// <para><b>After a good read each row shows what a load over the same overlay shows it.</b> The entry's average CPU, idle
-    /// database count, verdict and score replace the row's, a missing one included, so a server whose last CPU sample has left
-    /// the 24-hour window reads "Not collected" in Status and Health. The storage total is the entry's, or the one the row's own
-    /// read brought (<see cref="ServerPropertyRow.OwnStorageTotalGb"/>) when the entry has none. A server with no entry is laid
-    /// as one whose entry holds nothing.</para>
-    ///
-    /// <para><b>After a failed read every row keeps the values it has.</b> The overlay passed with it is empty and says nothing
-    /// about any server, so no value is taken off a row, and a cell with no value reads "Could not read".</para>
+    /// Lays a newer fleet overlay onto rows already built, each found by its <see cref="ServerPropertyRow.StorageServerId"/>. It reads
+    /// nothing itself, and every row is marked with <paramref name="readFailed"/>.
+    /// After a good read the entry's average CPU, idle database count, verdict and score replace the row's, a missing one included.
+    /// The storage total is the entry's, or <see cref="ServerPropertyRow.OwnStorageTotalGb"/> when the entry has none. A server with
+    /// no entry is laid as one whose entry holds nothing.
+    /// After a failed read the overlay is empty, so no value is taken off a row and a cell with no value reads "Could not read".
     /// </summary>
     internal static void ReapplyCollectedMetrics(
         IEnumerable<ServerPropertyRow> rows,
@@ -310,9 +279,9 @@ internal static class FinOpsServerInventory
     }
 
     /// <summary>
-    /// Lays one server's collected metrics onto its row. A server with no entry keeps the row as it is. Every lookup
-    /// finishes before the first assignment, so a failure leaves the overlay unapplied rather than half applied; it is
-    /// logged, marks the row <see cref="ServerPropertyRow.OverlayReadFailed"/> and never propagates.
+    /// Lays one server's collected metrics onto its row. A server with no entry keeps the row. Every lookup finishes before the first
+    /// assignment, so a failure leaves the overlay unapplied, never half applied. It is logged, marks the row
+    /// <see cref="ServerPropertyRow.OverlayReadFailed"/> and never propagates.
     /// </summary>
     internal static void ApplyCollectedMetrics(
         ServerPropertyRow item,

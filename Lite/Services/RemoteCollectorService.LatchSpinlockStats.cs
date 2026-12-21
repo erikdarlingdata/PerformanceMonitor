@@ -16,17 +16,13 @@ namespace PerformanceMonitorLite.Services;
 public partial class RemoteCollectorService
 {
     /// <summary>
-    /// Collects latch statistics from sys.dm_os_latch_stats via the shared
-    /// <see cref="LatchStatsCollector"/> definition (query text, delta rules, and payload order
-    /// live there — the cross-SKU parity contract).
+    /// Collects latch statistics from sys.dm_os_latch_stats via the shared <see cref="LatchStatsCollector"/> definition.
     /// </summary>
     private Task<int> CollectLatchStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(LatchStatsCollector.Instance, server, cancellationToken);
 
     /// <summary>
-    /// Collects spinlock statistics from sys.dm_os_spinlock_stats via the shared
-    /// <see cref="SpinlockStatsCollector"/> definition (query text, delta rules, and payload order
-    /// live there — the cross-SKU parity contract).
+    /// Collects spinlock statistics from sys.dm_os_spinlock_stats via the shared <see cref="SpinlockStatsCollector"/> definition.
     /// </summary>
     private Task<int> CollectSpinlockStatsAsync(ServerConnection server, CancellationToken cancellationToken)
         => RunCollectorDefinitionAsync(SpinlockStatsCollector.Instance, server, cancellationToken);

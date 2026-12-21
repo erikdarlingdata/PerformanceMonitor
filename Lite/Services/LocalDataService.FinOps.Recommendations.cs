@@ -25,12 +25,8 @@ public partial class LocalDataService
     // FinOps Recommendations Engine
     // ============================================
 
-    /// <summary>
-    /// Returns the Availability Group role of the connected instance: "Primary",
-    /// "Secondary", or "Standalone". "Standalone" is also returned for non-AG
-    /// instances and any platform where the AG state DMVs are unavailable
-    /// (e.g. Azure SQL Database), so callers can treat it as "not a secondary".
-    /// </summary>
+    /// <summary>Returns the Availability Group role of the connected instance: "Primary", "Secondary", or "Standalone". "Standalone" also
+    /// covers non-AG instances and platforms without the AG state DMVs (e.g. Azure SQL Database), so callers can treat it as "not a secondary".</summary>
     private static async Task<string> GetAgReplicaRoleAsync(SqlConnection connection)
     {
         /* The DMV is referenced only inside dynamic SQL guarded by an OBJECT_ID
@@ -66,12 +62,8 @@ SELECT @role;";
         }
     }
 
-    /// <summary>
-    /// Returns the number of Always On Availability Groups hosted on this instance that
-    /// use advanced features (i.e. are NOT Basic Availability Groups). Advanced AGs are
-    /// Enterprise-only; Basic AGs run on Standard Edition. Returns 0 for non-AG instances
-    /// or any platform where the AG catalog views are unavailable.
-    /// </summary>
+    /// <summary>Returns the number of Availability Groups hosted on this instance that use advanced features (NOT Basic AGs, which run on
+    /// Standard Edition). Returns 0 for non-AG instances or platforms without the AG catalog views.</summary>
     private static async Task<int> GetAdvancedAgCountAsync(SqlConnection connection)
     {
         /* sys.availability_groups returns one row per AG the local instance hosts a
@@ -105,10 +97,9 @@ SELECT @count;";
     }
 
     /// <summary>
-    /// True for an edition that is paid for as Enterprise, the only editions the licensing advice ("Enterprise may not be
-    /// required", the downgrade savings) can apply to. A Developer or Evaluation edition (including "Enterprise Developer Edition"
-    /// and "Enterprise Evaluation Edition") has no license fee to save, so neither gets licensing advice. Express needs no clause of
-    /// its own: no Express edition string contains "Enterprise", so the first test already leaves it out.
+    /// True for an edition paid for as Enterprise, the only editions the licensing advice ("Enterprise may not be required", the downgrade
+    /// savings) applies to. Developer and Evaluation editions (including "Enterprise Developer Edition") have no license fee to save. Express
+    /// needs no clause: no Express edition string contains "Enterprise".
     /// </summary>
     internal static bool EditionNeedsLicensingAdvice(string? edition) =>
         !string.IsNullOrEmpty(edition)
@@ -124,16 +115,14 @@ SELECT @count;";
         (await GetRecommendationsWithNoteAsync(serverId, connectionString, utilityConnectionString, monthlyCost)).Rows;
 
     /// <summary>
-    /// The recommendations plus the note for databases the per-database rules skipped (#5558). A database this node holds only as a
-    /// secondary copy in an Availability Group is judged on the primary: its settings and contents replicate, so each node would raise
-    /// the same idle, dev/test, TDE and compression finding for it. The set comes from the stored Availability Group snapshots and fails
-    /// open (no rows, stale rows, NULL or RESOLVING roles, a standalone server, Azure SQL Database: nothing is skipped). The low IO
-    /// latency rule keeps every database, because each replica's own storage is that replica's own cost. Live SQL results are filtered here
-    /// in C#, so no Availability Group query is added.
-    /// <para>Instance-level role: the Enterprise edition note still keys on <c>GetAgReplicaRoleAsync</c>, because an edition is one
-    /// decision for the whole group and is not a finding about any single database. The per-database set replaces it only for the
-    /// TDE blocker list, where an instance that is primary for one group and secondary for another still lists the databases it
-    /// holds as primary.</para>
+    /// The recommendations plus the note for databases the per-database rules skipped (#5558). A database this node holds only as an
+    /// Availability Group secondary copy is judged on the primary, because its settings and contents replicate and each node would raise the
+    /// same idle, dev/test, TDE and compression finding. The set comes from the stored AG snapshots and fails open (no rows, stale rows, NULL or
+    /// RESOLVING roles, a standalone server, Azure SQL Database: nothing is skipped). The low IO latency rule keeps every database, because each
+    /// replica's storage is its own cost. Live SQL results are filtered here in C#, so no AG query is added.
+    /// <para>The Enterprise edition note still keys on <c>GetAgReplicaRoleAsync</c>, because an edition is one decision for the whole group.
+    /// The per-database set replaces it only for the TDE blocker list, where an instance primary for one group and secondary for another
+    /// still lists the databases it holds as primary.</para>
     /// </summary>
     public async Task<(List<RecommendationRow> Rows, string? SkippedNote)> GetRecommendationsWithNoteAsync(
         int serverId, string connectionString, string utilityConnectionString, decimal monthlyCost)
@@ -974,10 +963,9 @@ AND   sqlserver_cpu_utilization IS NOT NULL";
     internal const int IdleCoverageDays = 7;
 
     /// <summary>
-    /// The bounds of the idle-coverage check at <paramref name="nowUtc"/>: the first UTC day that must hold a sample (seven days
-    /// back), the start of today (exclusive end: today is not required, so coverage does not vanish from 00:00 UTC until the first
-    /// sample of the day), and the instant the oldest query-stats sample must be at or before (now minus seven days). The per-server
-    /// check and the fleet read share it.
+    /// The bounds of the idle-coverage check at <paramref name="nowUtc"/>: the first UTC day that must hold a sample, the start of today
+    /// (exclusive end, so coverage does not vanish from 00:00 UTC until the day's first sample), and the instant the oldest query-stats sample
+    /// must be at or before. The per-server check and the fleet read share it.
     /// </summary>
     internal static (DateTime StartDay, DateTime EndDay, DateTime OldestCutoff) IdleCoverageBounds(DateTime nowUtc) =>
         (nowUtc.Date.AddDays(-IdleCoverageDays), nowUtc.Date, nowUtc.AddDays(-IdleCoverageDays));
@@ -990,33 +978,26 @@ AND   sqlserver_cpu_utilization IS NOT NULL";
         : "Idle databases cannot be judged yet: query stats do not cover each of the last 7 days.";
 
     /// <summary>
-    /// True when the server's query stats cover a full 7 days: BOTH the oldest sample is at or before now minus 7 days, AND each of
-    /// the 7 complete UTC days before today holds at least one sample. The advice text claims "no query activity in 7 days", so all
-    /// 7 days must have been watched. The oldest sample alone is not enough: after a collection gap (the app was closed for nine
-    /// days) the oldest sample is old, yet the days since hold no sample, and every database reads as idle because nothing was
-    /// watching. The per-day check alone is not enough either: seven dates can all hold a sample after only six days and a few
-    /// minutes of history. Today is not required, so a covered server stays covered just after 00:00 UTC. Without the coverage there
-    /// is no idle row at all.
+    /// True when the server's query stats cover a full 7 days: the oldest sample is at or before now minus 7 days AND each of the 7 complete
+    /// UTC days before today holds a sample. The advice claims "no query activity in 7 days", so all 7 must have been watched. The oldest
+    /// sample alone fails after a collection gap (it is old, yet the days since hold none, and every database reads as idle). The per-day
+    /// check alone fails too: seven dates can hold a sample after six days of history. Today is not required, so a covered server stays
+    /// covered just after 00:00 UTC. Without coverage there is no idle row at all.
     /// </summary>
     internal async Task<bool> HasQueryStatsCoverageAsync(int serverId) =>
         (await IdleCoveredServerIdsAsync(DateTime.UtcNow, serverId)).Contains(serverId);
 
     /// <summary>
-    /// The servers (all of them, or just <paramref name="serverId"/>) whose query stats meet the idle-coverage rule at
-    /// <paramref name="nowUtc"/>, the one place the per-server check and the fleet read take it from so they cannot drift (#7014). The rule
-    /// is two conditions, and each reads only what it needs:
+    /// The servers (all, or just <paramref name="serverId"/>) whose query stats meet the idle-coverage rule at <paramref name="nowUtc"/>, the
+    /// one place the per-server check and the fleet read take it from (#7014). Two conditions, each reading only what it needs:
     /// <list type="number">
-    /// <item>Each of the 7 complete UTC days holds a sample: a count over a WHERE range, so the archive side reads only the Parquet row
-    /// groups whose <c>collection_time</c> statistics overlap that window and not every archived day.</item>
-    /// <item>The oldest sample is at or before now minus 7 days: an existence question, not a MIN. The hot <c>query_stats</c> table
-    /// answers it for a server that has a row at or before the cutoff (the default 7 hot days put the cutoff at the edge of the hot
-    /// table, so a long-running server is often decided there). For the rest, one probe per server over the archive that stops at
-    /// the first matching row, so a server whose oldest sample is archived is decided without reading the whole archive.</item>
+    /// <item>Each of the 7 complete UTC days holds a sample: a count over a WHERE range, so the archive side reads only the Parquet row groups
+    /// whose <c>collection_time</c> statistics overlap that window.</item>
+    /// <item>The oldest sample is at or before now minus 7 days: an existence question, not a MIN. The hot <c>query_stats</c> table answers it
+    /// for a server with a row at or before the cutoff. For the rest, one probe per server over the archive stops at the first matching row.</item>
     /// </list>
-    /// The statements run in turn. The hot <c>query_stats</c> read and the windowed day count share one connection, and the bounded
-    /// probes over the archive run on a second one; the profile reports only the last statement per connection, which is harmless for
-    /// the hot read because it touches no Parquet and so has nothing to miss. The answer for a
-    /// server is the old MIN and COUNT(DISTINCT) over the whole view, unchanged.
+    /// The hot read and the windowed day count share one connection and the archive probes run on a second one. The profile reports only the
+    /// last statement per connection, which is harmless for the hot read because it touches no Parquet.
     /// </summary>
     internal async Task<HashSet<int>> IdleCoveredServerIdsAsync(DateTime nowUtc, int? serverId)
     {
