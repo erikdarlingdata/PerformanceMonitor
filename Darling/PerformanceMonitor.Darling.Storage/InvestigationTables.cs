@@ -11,30 +11,22 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store's tables for Level 1 investigations that an alert hands to the operator's own agent (V184, #5632 Phase A).
-/// Only the text lives here; the V184 rung embeds it.
-///
-/// <para><b>What each table holds.</b> <c>config.investigation_requests</c> is one request per server and alert family
-/// while its alerts keep firing (a sliding 30-minute grouping window, capped at 4 hours), with its state (open, claimed, reported, closed, expired), the current claim and its lease,
-/// the claim count, the expiry, and the brief composed at claim. <c>config.investigation_request_alerts</c> holds a row
-/// per alert that opened or joined a request, and per incident dedup key of that alert, so a later alert carrying a known
-/// key joins the same request. <c>config.investigation_reports</c> holds the one report an agent returned for a request.
-/// <c>config.investigation_journal</c> is append-only, like <c>collect.plan_force_actions</c>: every open, join, limit,
-/// claim, lease expiry, report and refusal, with a <c>once_key</c> that is unique where set, so an event that must be
-/// recorded once (a limit per route per hour, a refusal per request and reason, a lease expiry per claim) is inserted
-/// with <c>ON CONFLICT DO NOTHING</c>. <c>config.investigation_notes</c> are notes about a server or a finding that a
-/// person approves before a brief carries them, and <c>config.agent_environment_profiles</c> the free-text profile per
-/// server, tag or fleet.</para>
-///
-/// <para><b>The route columns.</b> <c>config.config_notification_routes</c> gains the agent level (NULL inherits, 0 is
-/// off and stops the lookup, 1 investigates), the hourly and daily request limits (20 and 100 by default, ruling R6),
-/// the lease and the expiry in minutes. Each is a constant default or nullable, so the <c>ADD COLUMN</c> is catalog-only
-/// and every stored route keeps its effect (NULL level: no agent).</para>
-///
-/// <para><b>Write privileges are taken away where the tables are made</b>, as V180 does: the last statement revokes every
-/// write privilege on the six tables from PUBLIC and from the <c>admin</c>, <c>viewer</c> and <c>mcp</c> roles when they
-/// exist. The narrow writes the <c>mcp</c> role holds (column UPDATE on the claim and report columns, INSERT on reports,
-/// the journal and notes) and the viewer's are provisioning's, re-asserted on every start.</para>
+/// The tables for Level 1 investigations that an alert hands to the operator's own agent (V184, #5632). Only the text lives
+/// here, and the V184 rung embeds it.
+/// <para><c>config.investigation_requests</c> is one request per server and alert family while its alerts keep firing (a
+/// sliding 30-minute grouping window capped at 4 hours), with its state, claim, lease, claim count, expiry and the brief
+/// composed at claim. <c>config.investigation_request_alerts</c> holds a row per alert and per incident dedup key, so a later
+/// alert with a known key joins the same request. <c>config.investigation_reports</c> holds the one report an agent returned.
+/// <c>config.investigation_journal</c> is append-only, like <c>collect.plan_force_actions</c>, and its unique <c>once_key</c>
+/// lets an event that must be recorded once insert with <c>ON CONFLICT DO NOTHING</c>. <c>config.investigation_notes</c> are
+/// notes a person approves before a brief carries them, and <c>config.agent_environment_profiles</c> the free-text profile
+/// per server, tag or fleet.</para>
+/// <para><c>config.config_notification_routes</c> gains the agent level (NULL inherits, 0 is off and stops the lookup, 1
+/// investigates), the hourly and daily request limits, the lease and the expiry. Each is a constant default or nullable, so
+/// the <c>ADD COLUMN</c> is catalog-only and a stored route with a NULL level has no agent.</para>
+/// <para>As V180 does, the last statement revokes every write privilege on the six tables from PUBLIC and from the
+/// <c>admin</c>, <c>viewer</c> and <c>mcp</c> roles when they exist. The narrow writes those roles hold are provisioning's,
+/// re-asserted on every start.</para>
 /// </summary>
 public static class InvestigationTables
 {
@@ -46,9 +38,8 @@ public static class InvestigationTables
         new[] { "blocking", "query_performance", "resources", "availability", "jobs", "self_monitor", "other" };
 
     /// <summary>
-    /// The route columns, the six tables and their indexes, as the V184 rung runs them. Every statement is guarded, so a
-    /// re-run changes nothing. The rung embeds this text, so once V184 has shipped, editing it edits a shipped rung: add a
-    /// new rung instead.
+    /// The route columns, the six tables and their indexes, as the V184 rung runs them. Every statement is guarded, so a re-run
+    /// changes nothing. The rung embeds this text, so editing it edits a shipped rung: add a new rung instead.
     /// </summary>
     public const string CreateSql = @"
 ALTER TABLE config.config_notification_routes

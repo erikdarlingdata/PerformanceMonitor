@@ -9,35 +9,13 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The watch-item lifecycle for the fleet sweep (#3466): pure transition arithmetic over the
-/// hysteresis counters <c>collect.fleet_sweep_watch_items</c> stores, shared here so the sweep
-/// engine's gates and the store's rows can never disagree about what a state name means.
-///
-/// <para><b>Why hysteresis is the contract and not a tuning choice.</b> The evidence day's finding,
-/// carried verbatim in #3466's requirements: every escalation gate that fired usefully required
-/// consecutive-read confirmation, and every single-sample gate that existed historically had already
-/// been documented as noise by prior operators. So a single elevated read cannot OPEN an item and a
-/// single quiet read cannot CLOSE one — both directions, because the failure modes differ. A
-/// single-sample open pages operators about blips; a single-sample close retires an episode the next
-/// sweep would have re-opened, and the report then presents one continuing problem as a parade of
-/// new ones, destroying the carried-with-trend reading the sweep exists to provide.</para>
-///
-/// <para><b>The states.</b> <c>pending</c> — sighted, below the entry bar; the sweep engine tracks
-/// it but the report does not carry it as open. <c>open</c> — the entry bar was met THIS sweep (the
-/// "opened" transition the report renders). <c>carried</c> — open in a prior sweep and not yet
-/// closed, whether this sweep's read held or lapsed below the exit bar (the standing miss count IS
-/// the trend the "carried" rendering shows). <c>closed</c> — the exit bar was met; the row keeps its
-/// stamps as the record of the episode, and a later sighting starts a fresh entry count rather than
-/// resuming the old one, because evidence separated by a confirmed close is evidence of a NEW
-/// episode.</para>
-///
-/// <para><b>Why the two bars are constants here and not store knobs.</b> Both are the spec's own
-/// figures: "escalate on two consecutive elevated reads" is the entry bar, and "closed after two
-/// quiet hours" is the exit bar at the default hourly cadence — two consecutive quiet SWEEPS, which
-/// is the unit the counters actually measure, so the bar scales with the configured cadence instead
-/// of silently loosening when an operator sweeps less often. Per-item thresholds are a knob nobody
-/// has measured a need for; when one arrives it arrives as data on the watch item with these as the
-/// defaults, the #3297 route, rather than as a second compile-time constant to migrate later.</para>
+/// The watch-item lifecycle for the fleet sweep (#3466): pure transition arithmetic over the hysteresis
+/// counters <c>collect.fleet_sweep_watch_items</c> stores.
+/// <para>Hysteresis is the contract (#3466): a single elevated read cannot open an item and a single quiet
+/// read cannot close one. States: <c>pending</c> (below the entry bar, not reported as open), <c>open</c>
+/// (entry bar met this sweep), <c>carried</c> (open earlier, not yet closed), <c>closed</c> (exit bar met;
+/// a later sighting starts a fresh entry count).</para>
+/// <para>The two bars are constants, two consecutive sweeps each, so they scale with the sweep cadence.</para>
 /// </summary>
 public static class FleetSweepWatchStateMachine
 {
@@ -65,11 +43,7 @@ public static class FleetSweepWatchStateMachine
     /// quiet hours", stated in sweeps so the bar rides the configured cadence.</summary>
     public const int ExitConsecutiveSweeps = 2;
 
-    /// <summary>
-    /// One transition's outcome: the state to store, the counters as they now stand, and the two
-    /// edge flags the report renders ("opened" / "closed" are per-sweep transitions, not states, so
-    /// they are answered here rather than re-derived by comparing rows).
-    /// </summary>
+    /// <summary>One transition's outcome: the state to store, the counters, and the per-sweep opened/closed edge flags.</summary>
     public readonly record struct WatchAdvance(
         string State,
         int ConsecutiveHits,
@@ -89,9 +63,8 @@ public static class FleetSweepWatchStateMachine
     }
 
     /// <summary>
-    /// Advances one item by one sweep. <paramref name="conditionHeld"/> is the engine's reading this
-    /// sweep; the state and counters are the stored row's. Pure, so the hysteresis boundaries are
-    /// unit-testable without a store — <c>FleetSweepStateRungTests</c> pins them exactly.
+    /// Advances one item by one sweep. <paramref name="conditionHeld"/> is the engine's reading this sweep.
+    /// Pure, so <c>FleetSweepStateRungTests</c> pins the hysteresis boundaries without a store.
     /// </summary>
     public static WatchAdvance Advance(
         string state, bool conditionHeld, int consecutiveHits, int consecutiveMisses)

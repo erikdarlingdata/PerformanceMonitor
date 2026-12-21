@@ -11,29 +11,16 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V354 (#11213): <c>collect.query_stats_grant_hourly</c>, a grant-only hourly continuous aggregate over <c>collect.query_stats</c>. The high-impact
-/// read's memory rank takes each hash's newest grant inside its span. The io hourly cannot carry that (a continuous aggregate's query takes no new
-/// column, and a sibling io hourly would hold a second copy of every rollup column), so this aggregate holds one column, the newest row's pick.
-///
-/// <para><b>Key and column.</b> (server_id, query_hash, bucket), <c>bucket = time_bucket('1 hour', collection_time)</c>. <c>grant_pick</c> is
-/// <c>MAX(ARRAY[...])</c> of the same four-element array the high-impact reader's hourly route builds for its <c>newest</c> pick: collection time and
-/// plan creation time as epoch microseconds, the CPU delta, then the grant. A missing creation time or CPU delta takes the smallest bigint and a missing
-/// grant takes -1, so each sorts below every real value, and the reader maps -1 back to NULL. Collection time leads, so the array's maximum is the
-/// hour's newest row under the raw statement's own order (collection time, creation time, CPU delta). The database is not in the key because the
-/// grant pass groups by hash alone.</para>
-///
-/// <para><b>Row filter.</b> The honest-source filter (<see cref="TimescaleSupport.IntervalHonestSourceFilter"/>), <c>delta_execution_count &gt; 0</c> and
-/// a non-empty <c>query_hash</c>, the filter the reader's raw statement applies.</para>
-///
-/// <para><b>Lifecycle.</b> Materialized only and created <c>WITH NO DATA</c>, nothing refilled by the rung. It is off the hourly phase grid
-/// (<see cref="TimescaleSupport.OffGridAggregates"/>) with the io hourly's refresh policy (start offset one day, end offset and schedule one hour), so its
-/// first run fills the last day. The reader gates on this aggregate's coverage, so an empty aggregate is safe. Retention
-/// <see cref="RetentionInterval"/> through the registry's retention list, a leaf whose coverage is itself. It is not compressed: it holds three days,
-/// and the off-grid rollups of that size (the hourly wait totals, five days) are not either.</para>
-///
-/// <para><b>A store without TimescaleDB</b> gets nothing: the rung and the ensure sweep return early. The reader that uses this aggregate never runs there.</para>
-///
-/// <para><b>Rolling back.</b> An older build never reads this aggregate, so rolling back past it needs no step and no README line.</para>
+/// V354 (#11213): <c>collect.query_stats_grant_hourly</c>, a grant-only hourly continuous aggregate over
+/// <c>collect.query_stats</c> that holds each hour's newest grant for the high-impact read's memory rank.
+/// <para><c>grant_pick</c> is <c>MAX(ARRAY[...])</c> of the four-element array the reader's hourly route builds:
+/// collection time and plan creation time as epoch microseconds, the CPU delta, then the grant. A missing
+/// creation time or CPU delta takes the smallest bigint and a missing grant takes -1, so each sorts below every
+/// real value, and the reader maps -1 back to NULL.</para>
+/// <para>Created <c>WITH NO DATA</c>, materialized only, off the hourly phase grid
+/// (<see cref="TimescaleSupport.OffGridAggregates"/>) with the io hourly's refresh policy, so its first run
+/// fills the last day. Not compressed. A store without TimescaleDB gets nothing. An older build never reads it,
+/// so rolling back needs no step.</para>
 /// </summary>
 public static class GrantHourlyRollup
 {
@@ -78,9 +65,8 @@ WITH NO DATA";
             phaseMinutes: null);
 
     /// <summary>
-    /// The rung's text: the aggregate where TimescaleDB is installed and <c>query_stats</c> is a hypertable (catalog-only, <c>WITH NO DATA</c>), nothing
-    /// elsewhere. The ensure sweep that follows gives it the refresh policy and the retention. Idempotent, and no refill marker, because the policy fills
-    /// the one day the reader needs.
+    /// The rung's text: the aggregate where TimescaleDB is installed and <c>query_stats</c> is a hypertable, nothing
+    /// elsewhere. Idempotent, with no refill marker because the refresh policy fills the day the reader needs.
     /// </summary>
     public static readonly string MigrationSql = $@"
 DO $$
