@@ -167,7 +167,7 @@ public static class PgVacuumRecommendations
         IReadOnlyDictionary<string, double> Numbers);
 
     /// <param name="ProgressCollected">False when the worker progress samples are not stored: the index phase flag is then left out.</param>
-    /// <param name="FreezeListNote">One sentence per database whose age is past <c>autovacuum_freeze_max_age</c> while no relation in the stored per-relation list is (#12430), or null.</param>
+    /// <param name="FreezeListNote">One sentence per database whose age is past <c>autovacuum_freeze_max_age</c> while no relation in the stored per-relation list is (#12430), or null. It names the list's oldest relation as the holder of the age.</param>
     public sealed record Result(IReadOnlyList<Recommendation> Items, string Basis, bool ProgressCollected, string LargeTableNote, string? FreezeListNote = null);
 
     public static Result Build(
@@ -237,7 +237,8 @@ public static class PgVacuumRecommendations
 
     /// <summary>
     /// #12430: a database whose age is past <c>autovacuum_freeze_max_age</c> (the rule behind <c>freeze_not_due</c>) while no relation in the stored per-relation
-    /// list has reached it has its oldest relation outside that list, so the age has no freeze item to explain it. One sentence per such database, or null.
+    /// list has reached it has no freeze item to explain it. The list's oldest relation is the one that holds the database's age, shown at its age from the older
+    /// list capture (or the database has no row in the list, which means it was not read). One sentence per such database, or null.
     /// </summary>
     internal static string? FreezeListNote(IEnumerable<DatabaseAgeBasis>? databaseAges, IReadOnlyList<WraparoundBasis> list)
     {
@@ -254,14 +255,35 @@ public static class PgVacuumRecommendations
             if (rows.Any(w => PgFreezeState.IsDue(w.XidAge, d.FreezeMaxAge)))
                 continue;
 
-            var held = rows.Count == 0
-                ? "holds no relation of this database"
-                : string.Create(CultureInfo.InvariantCulture, $"holds no relation past it (the oldest is {rows.Max(w => w.XidAge):N0})");
-            var captured = d.ListCapturedAtUtc is { } c
-                ? string.Create(CultureInfo.InvariantCulture, $"captured {c:yyyy-MM-dd HH:mm} UTC")
-                : "not captured for this database";
+            if (rows.Count == 0)
+            {
+                /* The collector keeps the top relations of every database it reads, so a database with no row was not read at all. */
+                sentences.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"The age of database {d.Database} ({d.XidAge:N0}, sampled {d.MeasuredAtUtc:yyyy-MM-dd HH:mm} UTC) is past autovacuum_freeze_max_age ({d.FreezeMaxAge:N0}) but the per-relation list was not captured for this database, so no freeze item names the relation that holds that age."));
+                continue;
+            }
+
+            /* The list keeps the oldest relations by age, and the relation that sets the database's age is always the oldest, so it is rank 1 here. Its
+               listed age is from the list capture and the database age is from the newer sample, which is why the two differ. */
+            var oldest = rows
+                .OrderByDescending(w => w.XidAge)
+                .ThenBy(w => w.Schema, StringComparer.Ordinal)
+                .ThenBy(w => w.Relation, StringComparer.Ordinal)
+                .First();
+            var relation = oldest.Relation ?? "(unnamed relation)";
+            var name = string.IsNullOrEmpty(oldest.Schema) ? relation : oldest.Schema + "." + relation;
+            if (string.Equals(oldest.RelKind, "t", StringComparison.Ordinal) && !string.IsNullOrEmpty(oldest.OwnerTable))
+                name += " (the TOAST table of " + (string.IsNullOrEmpty(oldest.OwnerSchema) ? oldest.OwnerTable : oldest.OwnerSchema + "." + oldest.OwnerTable) + ")";
+
+            var capturedAt = d.ListCapturedAtUtc ?? oldest.SampledAtUtc;
+            var captured = capturedAt is { } c
+                ? string.Create(CultureInfo.InvariantCulture, $"the list capture at {c:yyyy-MM-dd HH:mm} UTC")
+                : "the list capture";
+            var lag = oldest.XidAge < d.XidAge * 0.9
+                ? " Its age is well below the database age, so datfrozenxid can also lag: it stays where it was after the oldest relation is dropped, until the next vacuum in that database."
+                : "";
             sentences.Add(string.Create(CultureInfo.InvariantCulture,
-                $"The age of database {d.Database} ({d.XidAge:N0}, sampled {d.MeasuredAtUtc:yyyy-MM-dd HH:mm} UTC) is past autovacuum_freeze_max_age ({d.FreezeMaxAge:N0}) but the stored per-relation list ({captured}) {held}, so the relation that holds that age is not in the list and no freeze item names it."));
+                $"The age of database {d.Database} ({d.XidAge:N0}, sampled {d.MeasuredAtUtc:yyyy-MM-dd HH:mm} UTC) is past autovacuum_freeze_max_age ({d.FreezeMaxAge:N0}) but no relation in the stored per-relation list is. {name} is the relation that holds the database's age, and the {oldest.XidAge:N0} listed for it is its age at {captured}, not at the age sample. Call get_pg_wraparound_tables after the next capture for its current age.{lag}"));
         }
 
         return sentences.Count == 0 ? null : string.Join(" ", sentences);
