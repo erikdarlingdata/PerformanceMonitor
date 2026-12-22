@@ -566,16 +566,30 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     public async Task ACappedPassWhoseDaysAddNoBlock_IsDueAfterACheckpoint_AndGetsTheLargerCap()
     {
         await SeedSixDaysAsync();
-        Assert.Equal((1, true), await CappedPassAsync(Roomy()));
-        _ = CheckpointedSumsBytes();
-        Assert.Equal((1, true), await CappedPassAsync(Roomy()));
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            for (var d = 8; d <= 30; d++)
+            {
+                Snapshot(connection, _today.AddDays(-d).AddHours(3), 1, 1, "Adhoc");
+            }
+        }
 
-        /* The second day fits in the blocks the first one took, so the CHECKPOINT leaves the block count as it was. */
+        for (var pass = 0; pass < 2; pass++)
+        {
+            Assert.Equal((1, true), await CappedPassAsync(Roomy()));
+            _ = CheckpointedSumsBytes();
+        }
+
+        Assert.Equal((2, true), await CappedPassAsync(Roomy()));
+
+        /* The pass's two days fit in blocks already in use, so the CHECKPOINT leaves the block count as it was. */
         var before = SumsBytesAsTheyStand();
         Assert.Equal(before, CheckpointedSumsBytes());
 
         Assert.True(await DueAfterACappedPassAsync());
-        Assert.Equal((2, true), await CappedPassAsync(Roomy()));
+        Assert.Equal((4, true), await CappedPassAsync(Roomy()));
     }
 
     [Fact]
