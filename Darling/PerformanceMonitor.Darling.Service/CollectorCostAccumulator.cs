@@ -25,9 +25,8 @@ namespace PerformanceMonitor.Darling.Service;
 /// for <c>query_store</c> mostly the store probe and write. <c>get_collector_cost</c> carries the caveat and <c>get_collection_log</c>'s
 /// <c>sql_store_ms</c> the per-run split.</para>
 /// <para>AWS-API collectors book their AWS calls as sql_ms (#9523): <c>pg_deadlocks</c>, <c>pg_log_events</c> and <c>pg_plan_capture</c> on
-/// an
-/// RDS or Aurora target, and <c>pg_cpu_utilization</c>, via the RDS log API and Performance Insights. Their storage_ms is the store's own
-/// time (<c>DarlingCollectorRunner.RdsRunPhases</c>).</para>
+/// an RDS or Aurora target, and <c>pg_cpu_utilization</c>, via the RDS log API and Performance Insights. Their
+/// storage_ms is the store's own time (<c>DarlingCollectorRunner.RdsRunPhases</c>).</para>
 /// </summary>
 public sealed class CollectorCostAccumulator
 {

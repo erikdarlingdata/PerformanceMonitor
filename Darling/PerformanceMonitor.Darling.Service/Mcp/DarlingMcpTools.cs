@@ -1335,9 +1335,8 @@ public sealed class DarlingMcpTools
 
     /// <summary>
     /// #4198: the bytes spread across MANY findings, so the default chain page is small (<c>limit</c> raises it, <c>findings_truncated</c> flags more) and
-    /// confidence_basis
-    /// and advice preview to <see cref="FindingTextPreviewLength"/> characters (<c>full_text</c> opts back in). remediation_command is
-    /// NEVER
+    /// confidence_basis and advice preview to <see cref="FindingTextPreviewLength"/> characters (<c>full_text</c> opts
+    /// back in). remediation_command is NEVER
     /// previewed: a destructive change's two-sided risk disclosure cut in half is worse than not shown.
     /// </summary>
     private const int FindingTextPreviewLength = 160;
@@ -1815,9 +1814,9 @@ WHERE d.server_id = $1";
     /// <summary>
     /// Resolves <c>mute_analysis_finding</c>'s <c>server_name</c> with the rule <c>remove_server</c> shares
     /// (<see cref="DarlingMcpServerAdminTools.ResolveForRemoval"/>): the one exact storage-name match (case-sensitive), else every exact
-    /// match on
-    /// storage or display name, else every partial match. Anything but exactly one match is refused with the candidates named.
-    /// #4734: a first-match rule mutes an arbitrary sibling when per-database and <c>:RO</c> registrations of one host share a name.
+    /// match on storage or display name, else every partial match. Anything but exactly one match is refused with the
+    /// candidates named. #4734: a first-match rule mutes an arbitrary sibling when per-database and <c>:RO</c>
+    /// registrations of one host share a name.
     /// <para>Pure, for tests. The tool writes only when <see cref="MuteScope.Answer"/> is null and echoes the resolved
     /// <see cref="MuteScope.Label"/>.
     /// No match is <c>not_found</c>, and a blank name matches nothing: omit <c>server_name</c> to mute across all servers.</para>

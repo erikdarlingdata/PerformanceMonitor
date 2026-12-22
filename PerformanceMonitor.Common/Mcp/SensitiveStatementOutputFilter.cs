@@ -54,9 +54,8 @@ public static class SensitiveStatementOutputFilter
     /// An unreadable content (blob) or refused result is replaced whole by the refusal text, so the manifest digest differs and a skills
     /// client refuses it.
     /// <para>#11140: the result's <c>_meta</c> is swept and kept (<see cref="SweepResource"/>). A thrown <see cref="McpException"/> is
-    /// rethrown
-    /// with its message swept, because the SDK writes it into the error response outside the result sweep. The request is read
-    /// null-conditionally so a test can run the filter without an SDK request context.</para>
+    /// rethrown with its message swept, because the SDK writes it into the error response outside the result sweep. The
+    /// request is read null-conditionally so a test can run the filter without an SDK request context.</para>
     /// </summary>
     public static McpRequestFilter<ReadResourceRequestParams, ReadResourceResult> ReadResourceInstance =>
         next => async (request, cancellationToken) =>

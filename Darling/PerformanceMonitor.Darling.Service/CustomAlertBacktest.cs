@@ -298,9 +298,8 @@ public static class CustomAlertBacktest
     /// With <paramref name="sampleSet"/> a visit is one set of steps, so servers can differ by up to the largest set
     /// (<see cref="MaxSetSteps"/>).
     /// <paramref name="sample"/> is one panel query. The query cap is checked before each query, the time cap before each and as
-    /// cancellation
-    /// of the one in flight, which is not counted. Any other throw ends that server's replay (<see cref="ServerReplay.FailureReason"/>)
-    /// only.
+    /// cancellation of the one in flight, which is not counted. Any other throw ends that server's replay
+    /// (<see cref="ServerReplay.FailureReason"/>) only.
     /// <para>#11777: the first set is <see cref="FirstSetSteps"/> steps in one round trip, later ones sized by <see cref="NextSetSteps"/>.
     /// Every step counts against <paramref name="maxQueries"/>. A set that throws, even past its own deadline, sends that server to
     /// <paramref name="sample"/>, one step per visit. Only the time cap cancelling a set stops the replay, discarding that set.</para>

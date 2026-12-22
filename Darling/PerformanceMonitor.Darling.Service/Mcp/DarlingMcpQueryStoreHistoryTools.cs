@@ -108,8 +108,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     /// <see cref="HistorySql"/> over <c>query_store_interval_wide</c> (#5300), one row per interval. $4 is the gate's <c>ReadStart</c>.
     /// The <c>first_execution_time</c> floor is the grid's (#4605). The upper bound (#5523,
     /// <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/>) stops an old window walking newer rows, and drops a row only when clock
-    /// skew
-    /// exceeds the slack. Static readonly: the interval literal derives from a TimeSpan.
+    /// skew exceeds the slack. Static readonly: the interval literal derives from a TimeSpan.
     /// <para>#5807: the equalities and the <c>first_execution_time</c> range are the key of
     /// <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/>. Keep predicates on the bare column, or the index and pruning
     /// are lost.</para>
@@ -126,11 +125,11 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     /// snapshot, so a row collected after the end must not answer. <c>asof_late</c> reads each such interval at its newest raw snapshot in
     /// $4 to $5.
     /// Where raw holds none and does not reach the end, the table row stands, marked <c>from_after_end</c>. Where raw reaches the end and
-    /// holds
-    /// none, the interval is left out, as in the raw read. Same rules as <see cref="QueryStoreRegressionBaseline.AsOfLateSelectSql"/>.
-    /// The probe has a literal and a per-row floor (both less <c>AsOfProbeClockSlack</c>). The per-row one excludes raw chunks at run time. Both clocks are UTC, so the slack
-    /// is far
-    /// smaller than the wide gate's. After <see cref="HistoryTableSql"/>'s columns come the interval id, the outcome and the flag.
+    /// holds none, the interval is left out, as in the raw read. Same rules as
+    /// <see cref="QueryStoreRegressionBaseline.AsOfLateSelectSql"/>. The probe has a literal and a per-row floor (both
+    /// less <c>AsOfProbeClockSlack</c>). The per-row one excludes raw chunks at run time. Both clocks are UTC, so the
+    /// slack is far smaller than the wide gate's. After <see cref="HistoryTableSql"/>'s columns come the interval id,
+    /// the outcome and the flag.
     /// </summary>
     internal static readonly string HistoryTableAsOfSql = $$"""
         WITH asof_late AS MATERIALIZED (
@@ -284,10 +283,9 @@ public sealed class DarlingMcpQueryStoreHistoryTools
 
     /// <summary>
     /// The grid's tier choice (#5300): the pre-check and gate of <c>DarlingDataReader.TryGetQueryStoreTopFromTableAsync</c> in one
-    /// read-only
-    /// REPEATABLE READ transaction, so decision and read see one snapshot. The window's end is the gate's literal end, because before
-    /// <c>applied_through</c> the table's newest snapshot can sit past it. Null when the gate says raw or anything before the table read
-    /// fails.
+    /// read-only REPEATABLE READ transaction, so decision and read see one snapshot. The window's end is the gate's
+    /// literal end, because before <c>applied_through</c> the table's newest snapshot can sit past it. Null when the
+    /// gate says raw or anything before the table read fails.
     /// Cancellation propagates.
     /// </summary>
     internal static Task<(List<HistoryRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan)?> TryReadFromTableAsync(

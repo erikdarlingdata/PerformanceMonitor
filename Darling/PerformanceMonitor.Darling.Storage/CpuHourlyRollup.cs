@@ -18,15 +18,13 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para>Key (server_id, bucket, sample_hour): <c>time_bucket</c> is on <c>collection_time</c>, but a late or catch-up poll carries earlier
 /// hours' minutes, so one sample hour can sit in several bucket rows, which <see cref="CpuHourlyRollupReader"/> adds back together.</para>
 /// <para>Rows hold the count, sum, max and a <c>histogram(cpu, 0, 128, 128)</c> (slot 1 below 0, slot k + 2 for [k, k + 1), last slot 128
-/// and
-/// above). Power-of-two bounds keep bucket arithmetic exact, where 0 to 101 misplaces some whole percents. SQL Server's p95 is exact,
-/// PostgreSQL's is the whole percent at or below it (#10524). SQL Server also keeps the other-process CPU's non-NULL count, sum and
-/// max.</para>
+/// and above). Power-of-two bounds keep bucket arithmetic exact, where 0 to 101 misplaces some whole percents. SQL
+/// Server's p95 is exact, PostgreSQL's is the whole percent at or below it (#10524). SQL Server also keeps the
+/// other-process CPU's non-NULL count, sum and max.</para>
 /// <para>No CPU count is stored: the reader takes it from <c>collect.server_properties</c>, whose default retention the rung raises to the
 /// rollups' (<see cref="ServerPropertiesRetentionSql"/>).</para>
 /// <para>A minute stored twice (no key on it in raw: a clock step past the watermark tolerance, or two writers) is counted twice. The
-/// reader
-/// flags such a sample hour (<see cref="MaxRowsPerSampleHourFor"/>) and never trims it.</para>
+/// reader flags such a sample hour (<see cref="MaxRowsPerSampleHourFor"/>) and never trims it.</para>
 /// <para>A continuous aggregate (materialized only, <c>WITH NO DATA</c>) over a hypertable, else a plain view
 /// (<see cref="CreateSqlServerFallbackViewSql"/>) the ensure sweep replaces once the table is a hypertable. Off the hourly phase grid
 /// (<see cref="TimescaleSupport.OffGridAggregates"/>) with <c>wait_stats_hourly</c>'s refresh policy. Retention is

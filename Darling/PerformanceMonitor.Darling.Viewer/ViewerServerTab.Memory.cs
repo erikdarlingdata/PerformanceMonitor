@@ -21,13 +21,11 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>
 /// The Memory inner tab, mirroring Lite, reading through <see cref="ViewerDataService"/>. Points sit at naive-UTC instants and labels use
 /// <see cref="ViewerTimeHelper.CurrentDisplayZone"/> (Lite shifts by <c>UtcOffsetMinutes</c>). All sub-tabs reload on Memory-tab
-/// activation,
-/// so there is no SelectionChanged handler.
+/// activation, so there is no SelectionChanged handler.
 /// <para><b>Pressure-event time:</b> <c>sample_time</c> is naive UTC (<c>SYSUTCDATETIME()</c>, pinned by
 /// <c>CollectorTimestampFrameTests</c>),
 /// so it plots raw. CPU's is server local time and needs the #1262 de-skew, which assumes the newest sample is about a minute old: wrong
-/// for
-/// the sparse resource-monitor ring buffer.</para>
+/// for the sparse resource-monitor ring buffer.</para>
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -562,9 +560,9 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// Raises or hides the "Showing since" banner of the Memory Pressure Events chart (#4966): bars appear only where pressure was
-    /// recorded, so
-    /// missing data reads as no pressure. It names the earlier of the probe's coverage start and the earliest event drawn
-    /// (<see cref="PressureRowsDrawn"/>), because a first collection stores the ring buffer's history.
+    /// recorded, so missing data reads as no pressure. It names the earlier of the probe's coverage start and the
+    /// earliest event drawn (<see cref="PressureRowsDrawn"/>), because a first collection stores the ring buffer's
+    /// history.
     /// </summary>
     /// <param name="banner">The chart's banner.</param>
     /// <param name="probe">The chart's data-start probe, started beside its read.</param>

@@ -22,8 +22,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// The hourly tick that keeps the object usage chain (#9349) current:
 /// <see cref="ObjectUsageChainBuilder.BuildPairAsync(NpgsqlDataSource, int, string, int, CancellationToken)"/>
 /// for each (server, database) with unfolded <c>collect.index_object_stats</c> snapshots. Housekeeping only, never a request path or the
-/// MCP
-/// role, and it never writes <c>index_object_stats</c>.
+/// MCP role, and it never writes <c>index_object_stats</c>.
 /// <para>A pair is built when it has no watermark or one older than the server's newest raw snapshot. Listings read no index rows, and the raw ones are bounded on <c>collection_time</c> to <see cref="ListingWindowDays"/> days (chunk exclusion), so a pair with no row in the window is
 /// dead.</para>
 /// <para>A server with no watermark is backfilled once over all history, and one whose rows are all older than the window is still found

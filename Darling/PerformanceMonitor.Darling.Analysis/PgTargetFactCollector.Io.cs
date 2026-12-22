@@ -27,8 +27,7 @@ public sealed partial class PgTargetFactCollector
     /// <summary>
     /// <c>pg_io_stats</c> (<c>pg_stat_io</c>, PG 16+) data-file counters differenced per identity, then summed. <c>$1</c> server_id,
     /// <c>$2</c>/<c>$3</c> window, <c>$4</c> <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> (#8156: a longer interval spans an
-    /// outage
-    /// and is left out). Only <c>object_type = 'relation'</c>: temp relations and WAL have other latencies.
+    /// outage and is left out). Only <c>object_type = 'relation'</c>: temp relations and WAL have other latencies.
     /// Partitioned per (backend_type, object_type, context) as in <c>PgTargetFactCollector.Buffer.cs</c>, with the reset rule of
     /// <c>DarlingPgDatabaseReader.PgDatabaseSql</c>. One <c>stats_reset</c> guards both families because <c>pg_stat_io</c> resets as one
     /// view.
@@ -99,8 +98,7 @@ FROM sampled";
     /// (#3541).
     /// Otherwise graded only above <see cref="PgTargetScorer.IoMinimumOps"/>, else <see cref="PgTargetScorer.IoInsufficientOpsKey"/> = 1.
     /// <c>ops_per_sec</c> divides by <see cref="AnalysisContext.ObservedDurationMs"/> (#3538). The write fact needs a reported write
-    /// counter
-    /// (none on Aurora) and is never graded: there is no measured write bar.
+    /// counter (none on Aurora) and is never graded: there is no measured write bar.
     /// </summary>
     private async partial Task CollectIoFactsAsync(AnalysisContext context, List<Fact> facts)
     {

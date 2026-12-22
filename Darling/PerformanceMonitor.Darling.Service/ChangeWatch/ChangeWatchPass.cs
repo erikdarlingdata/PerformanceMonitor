@@ -30,13 +30,11 @@ namespace PerformanceMonitor.Darling.Service.ChangeWatch;
 /// #6234: the change watch's pass for SQL Server targets, on the investigation sweep's tick.
 /// <para><b>Detect</b>, at most once per <see cref="DetectInterval"/> per target (the database-scoped config diff is the store's costliest
 /// statement): server and database config, trace flag and plan forcing changes, restarts and resizes (#10253) open or extend a watch for the server. The
-/// last-detect
-/// time is in memory, so a restart detects all. Store marks and change keys prevent missed or double records
-/// (<see cref="DetectLookback"/>).</para>
+/// last-detect time is in memory, so a restart detects all. Store marks and change keys prevent missed or double
+/// records (<see cref="DetectLookback"/>).</para>
 /// <para><b>Evaluate</b>, every run: each ended watch, including ones that ended while the service was down, is compared with the hour
-/// before
-/// and the same hour a week earlier. A moved measure opens ONE <c>change_watch</c> request through the dispatcher's gate, else the watch
-/// closes quietly.</para>
+/// before and the same hour a week earlier. A moved measure opens ONE <c>change_watch</c> request through the
+/// dispatcher's gate, else the watch closes quietly.</para>
 /// </summary>
 public sealed partial class ChangeWatchPass
 {
@@ -914,9 +912,8 @@ WHERE after.hit IS NULL";
 
     /// <summary>
     /// #10253: a faulted start-time check runs before the claim, so claim here and count the attempt: it is retried once stale and closes
-    /// as
-    /// failed at <see cref="ChangeWatchStore.MaxAttempts"/>. An open due watch defers every later change of its server until they age out
-    /// of the
+    /// as failed at <see cref="ChangeWatchStore.MaxAttempts"/>. An open due watch defers every later change of its
+    /// server until they age out of the
     /// detect look-back. The warning is logged once the claim is held (null: another pass has it). A claim fault reaches the caller's
     /// catch.
     /// </summary>

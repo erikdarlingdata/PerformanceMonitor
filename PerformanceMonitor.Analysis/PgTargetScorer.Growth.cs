@@ -19,8 +19,7 @@ namespace PerformanceMonitor.Analysis;
 /// growth.
 /// Too few samples are not graded, and a fact with nothing to grade says which gate withheld it.
 /// <para>Bars are measured (#4404), so every fact carries <c>threshold_lineage = 1</c>. The two co-fire boosts are severity lifts, not
-/// bars,
-/// and stay <b>unmeasured</b>. No bar reuses a SQL Server constant.</para>
+/// bars, and stay <b>unmeasured</b>. No bar reuses a SQL Server constant.</para>
 /// <para>Both bytes and fraction must hold, and the grade is the WEAKER arm's ramp.</para>
 /// <para>The metadata keys are the whole interface between <c>PgTargetFactCollector.Growth.cs</c>, the grade and the advice. A missing key
 /// reads as 0, which does not fire. Top databases ride as <c>growth_bytes_&lt;database&gt;</c> / <c>growth_pct_&lt;database&gt;</c>,
@@ -173,8 +172,7 @@ public static partial class PgTargetScorer
     /// <summary>
     /// The BEST of the named databases' and the instance total's <see cref="GrowthGrade"/>, or 0 without a graded subject. Stamps
     /// <see cref="GrowthGradedSubjectKey"/> for the advice. An earliest size of zero passes the fraction arm, so the bytes line decides
-    /// alone
-    /// (a database created inside the lookback).
+    /// alone (a database created inside the lookback).
     /// </summary>
     private static double ScoreDatabaseGrowth(Fact fact)
     {

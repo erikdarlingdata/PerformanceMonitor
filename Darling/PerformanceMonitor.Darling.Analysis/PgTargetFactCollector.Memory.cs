@@ -284,9 +284,8 @@ ORDER BY w.collection_time";
     /// composition fact, the configured sum riding its metadata. Too few rows with <c>memory_total_bytes</c>: the same with
     /// <c>reason_memory_columns_sparse</c>.
     /// The composition fact needs <c>shared_buffers</c>, <c>work_mem</c> and <c>max_connections</c> (a partial sum understates). It is the
-    /// worst
-    /// case at the peak backends over the window's minimum total (<c>overcommit_basis = 1</c>), with <c>configured_overcommit_ratio</c>
-    /// beside it.
+    /// worst case at the peak backends over the window's minimum total (<c>overcommit_basis = 1</c>), with
+    /// <c>configured_overcommit_ratio</c> beside it.
     /// With no sampled level the configured ratio is the value and the basis is 0 (<see cref="EmitMemoryFacts"/>).
     /// An optional term missing from the fact was absent or did not normalise.
     /// The denominator is the minimum reported total, not <c>configured_memory_bytes</c>, because a Serverless instance is most exposed at

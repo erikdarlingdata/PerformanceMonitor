@@ -19,9 +19,8 @@ namespace PerformanceMonitor.Collectors;
 /// <para><c>sample_count</c> is a sample: <c>pg_qualstats.sample_rate</c> defaults to <c>1/max_connections</c>, so the rate rides on every
 /// row. <c>worst_estimate_error_ratio</c> says the planner misreads the column, while selectivity says an index might help.</para>
 /// <para>Per database: rows are cluster-wide but <c>lrelid</c> and <c>lattnum</c> are OIDs local to their database, so an unscoped join
-/// drops
-/// rows or names a wrong column (#2544, #2599). Databases without the extension raise <c>42883</c> and degrade to a named non-fatal
-/// skip.</para>
+/// drops rows or names a wrong column (#2544, #2599). Databases without the extension raise <c>42883</c> and degrade to
+/// a named non-fatal skip.</para>
 /// </summary>
 public sealed class PgPredicateStatsCollector : PostgresCollectorDefinitionBase<PgPredicateStatsCollector.Row>
 {

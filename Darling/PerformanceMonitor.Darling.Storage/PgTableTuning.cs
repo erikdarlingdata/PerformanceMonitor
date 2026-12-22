@@ -31,13 +31,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para>#4247: drop an index only if its slowest reader, without it, stays under half that reader's deadline.</para>
 /// <para>A drop goes through <see cref="GuardedDrop"/> (own transaction, <see cref="DropLockTimeoutSeconds"/>) so it never holds ACCESS
 /// EXCLUSIVE behind a live reader. A blocked drop (<c>55P03</c>) leaves the implicit transaction aborted, so <see cref="ApplyAsync"/>
-/// issues
-/// a best-effort <c>ROLLBACK</c> after every caught failure.</para>
+/// issues a best-effort <c>ROLLBACK</c> after every caught failure.</para>
 /// <para>#6539: every <c>ALTER TABLE ... SET</c> goes through <see cref="GuardedAlter"/>, and a busy table is skipped until the next
 /// pass.</para>
 /// <para>#8949: ALTER only when the catalog differs (<see cref="AlterIsConvergedAsync"/>). Even a no-op takes SHARE UPDATE EXCLUSIVE on
-/// every
-/// chunk and TOAST table and cancels autovacuum, so an hourly ALTER starves a long vacuum.</para>
+/// every chunk and TOAST table and cancels autovacuum, so an hourly ALTER starves a long vacuum.</para>
 /// </summary>
 public static class PgTableTuning
 {

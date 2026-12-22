@@ -197,14 +197,14 @@ public static class P95FitFailureWords
 /// <summary>
 /// The CPU headroom projection (#10524). <paramref name="NoProjectionReason"/> set means no hour to project from, and only
 /// <paramref name="Summary"/> (state NoData) is filled. The summary's today's use is the highest hourly 95th percentile in the 24 hours
-/// before
-/// as-of, in percent of today's CPUs, null (with a today_use assumption) with no counted hour. <paramref name="Hours"/> is empty on a quiet
-/// answer. <paramref name="QueriesMultiplierApplied"/> is the request clamped to the highest offered when the check passes, else 1.
-/// <paramref name="ProjectedWeeklyPeak"/> is the highest projected hourly 95th percentile over the lookahead at that multiplier, rounded.
-/// <see cref="UnroundedPeakPercent"/> and <see cref="UnroundedTodayPeakPercent"/> are unrounded, at that multiplier and at today's queries.
-/// With <paramref name="BandMeasured"/> false (history too thin) the band fields of <paramref name="Hours"/> equal the projection and a
-/// consumer shows no band. <paramref name="CpuCountChanges"/> lists the first and newest changes, up to
-/// <see cref="CpuHeadroomEngine.MaxCpuCountChangesListed"/>, and <see cref="CpuCountChangesLeftOut"/> counts the rest (#10640).
+/// before as-of, in percent of today's CPUs, null (with a today_use assumption) with no counted hour.
+/// <paramref name="Hours"/> is empty on a quiet answer. <paramref name="QueriesMultiplierApplied"/> is the request
+/// clamped to the highest offered when the check passes, else 1. <paramref name="ProjectedWeeklyPeak"/> is the highest
+/// projected hourly 95th percentile over the lookahead at that multiplier, rounded. <see cref="UnroundedPeakPercent"/>
+/// and <see cref="UnroundedTodayPeakPercent"/> are unrounded, at that multiplier and at today's queries. With
+/// <paramref name="BandMeasured"/> false (history too thin) the band fields of <paramref name="Hours"/> equal the
+/// projection and a consumer shows no band. <paramref name="CpuCountChanges"/> lists the first and newest changes, up
+/// to <see cref="CpuHeadroomEngine.MaxCpuCountChangesListed"/>, and <see cref="CpuCountChangesLeftOut"/> counts the rest (#10640).
 /// </summary>
 public sealed record CpuProjection(
     string? NoProjectionReason,

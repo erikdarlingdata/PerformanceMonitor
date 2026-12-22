@@ -15,19 +15,16 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The distributed availability group (DAG) link projection for the AG tab of the Darling viewer and Lite (#12342). Both apps hand it rows
-/// of
-/// <c>dag_link_states</c> and <c>dag_link_db_states</c>, so the two grids cannot reach different verdicts. Pure.
+/// of <c>dag_link_states</c> and <c>dag_link_db_states</c>, so the two grids cannot reach different verdicts. Pure.
 /// <para>One <see cref="DagLinkView"/> per (reporting server, DAG). A database row with no link row is dropped, as
 /// <see cref="AgTopology.BuildCards"/> does, because the two collectors sweep separately.</para>
 /// <para><b>Sides.</b> <c>is_local = true</c> is the LOCAL group, the other REMOTE. A NULL (quorum loss) row is neither: it shows as remote
 /// only when no row is known remote, flagged side unknown. Link connection state and health come from the REMOTE row (on the global
-/// primary,
-/// the forwarder's), else the side-unknown row, and the local row only when neither exists (a forwarder sees only its own side).
-/// See <see cref="JudgedRowIndex"/>.</para>
+/// primary, the forwarder's), else the side-unknown row, and the local row only when neither exists (a forwarder sees
+/// only its own side). See <see cref="JudgedRowIndex"/>.</para>
 /// <para><b>Worst database lag</b> is the largest <c>secondary_lag_seconds</c> among unsuspended databases: while suspended the DMV
-/// measures
-/// staleness, not volume at risk. Suspended databases are counted beside it and band the link Critical. <b>Last commit time</b> is the
-/// newest
+/// measures staleness, not volume at risk. Suspended databases are counted beside it and band the link Critical.
+/// <b>Last commit time</b> is the newest
 /// <c>last_commit_time</c> over the link's databases.</para>
 /// </summary>
 public static class DagLinkTopology

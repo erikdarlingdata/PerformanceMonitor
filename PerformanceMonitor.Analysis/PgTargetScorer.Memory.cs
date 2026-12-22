@@ -16,14 +16,12 @@ namespace PerformanceMonitor.Analysis;
 /// <c>memory_total_bytes</c> (a scaled-down Aurora Serverless v2 is where overcommit bites). <c>PG_HOST_MEMORY_PRESSURE</c> is the
 /// reclaimable (free plus cached) share at its worst SUSTAINED point.
 /// <para>A CONVENTION reading (D5): <c>work_mem</c> is per sort or hash node, so the sum is a CEILING. Over the box it is an ADVISORY card
-/// at
-/// <see cref="ConfigAdvisoryBase"/>, reaching the 0.5 incident line ONLY when <c>PG_HOST_MEMORY_PRESSURE</c> or <c>PG_TEMP_SPILL</c> fired
-/// (amplifiers on that fact's <see cref="Fact.BaseSeverity"/>). The 2× band amplifies the SAME co-fire, so arithmetic alone never lifts
-/// the card (pinned).</para>
+/// at <see cref="ConfigAdvisoryBase"/>, reaching the 0.5 incident line ONLY when <c>PG_HOST_MEMORY_PRESSURE</c> or
+/// <c>PG_TEMP_SPILL</c> fired (amplifiers on that fact's <see cref="Fact.BaseSeverity"/>). The 2× band amplifies the
+/// SAME co-fire, so arithmetic alone never lifts the card (pinned).</para>
 /// <para>Lineage: the 1.0 and <c>effective_cache_size</c> plausibility lines are engine-defined, everything else is UNMEASURED.
 /// <c>threshold_lineage</c> is always 0 on the pressure fact. On overcommit it is 1 while only the engine's line decided, 0 once the 2×
-/// band
-/// participated.</para>
+/// band participated.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -177,9 +175,8 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// Base severity. Overcommit: <see cref="ConfigAdvisoryBase"/> at or past <see cref="OvercommitRatioLine"/>, else 0 (D5). Pressure: 0
-    /// below
-    /// the warning line, then the shared formula on the SHORTAGE (1 minus the reclaimable share) so the scale ascends. The
-    /// <c>unavailable</c>
+    /// below the warning line, then the shared formula on the SHORTAGE (1 minus the reclaimable share) so the scale
+    /// ascends. The <c>unavailable</c>
     /// shape scores 0 and stamps its lineage. Any other <c>pg_memory</c> key is 0.
     /// </summary>
     /* filled by lane 32 of #3691 — the marker stays, as v1's did. */
