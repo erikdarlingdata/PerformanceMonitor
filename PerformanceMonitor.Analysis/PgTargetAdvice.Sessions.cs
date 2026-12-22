@@ -152,7 +152,9 @@ public static partial class PgTargetAdvice
         var killed = fact.Metadata.GetValueOrDefault("sessions_killed");
         var dropped = fact.Metadata.GetValueOrDefault("dropped_sessions");
         var sessions = fact.Metadata.GetValueOrDefault("sessions");
-        var share = fact.Metadata.GetValueOrDefault("dropped_share");
+        var share = fact.Metadata.TryGetValue("dropped_share", out var measured)
+            ? string.Format(CultureInfo.InvariantCulture, " ({0:0}%)", measured * 100)
+            : string.Empty;
         var (word, count, meaning, remedy) =
             abandoned >= fatal && abandoned >= killed
                 ? ("abandoned", abandoned, "the client went away without closing the connection",
@@ -168,9 +170,9 @@ public static partial class PgTargetAdvice
         {
             Headline = string.Format(CultureInfo.InvariantCulture, "{0:N0} sessions ended badly, mostly {1}", dropped, word),
             Investigation = string.Format(CultureInfo.InvariantCulture,
-                "{0:N0} sessions ended badly in this window against {1:N0} new sessions ({2:0}%): {3:N0} abandoned, {4:N0} fatal, {5:N0} killed. " +
+                "{0:N0} sessions ended badly in this window against {1:N0} new sessions{2}: {3:N0} abandoned, {4:N0} fatal, {5:N0} killed. " +
                 "{6:N0} were {7}: {8}.{9}",
-                dropped, sessions, share * 100, abandoned, fatal, killed, count, word, meaning, where),
+                dropped, sessions, share, abandoned, fatal, killed, count, word, meaning, where),
             Remediation = remedy,
         };
     }

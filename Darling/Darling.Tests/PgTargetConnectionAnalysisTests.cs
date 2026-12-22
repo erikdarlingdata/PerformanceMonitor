@@ -153,6 +153,70 @@ FROM generate_series(0, 59) AS m", ct, Server, Name, Start, sessions, killed);
     }
 
     [Theory]
+    [InlineData(0, false)]
+    [InlineData(3, true)]
+    public async Task DroppedSessions_CountEveryDatabasesSessions_AndReadTheSameAsTheTrend(int scale, bool fires)
+    {
+        await RunAsync(async (postgres, connection, ct) =>
+        {
+            /* Filled every fifteenth minute. appdb drops sessions, quietdb and the shared row only add new ones, and resetdb's counters restart
+               at minute 40, between two filled rows and to values above the old ones, so only the base counters show it. */
+            await ExecAsync(connection, @"
+INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, tup_returned,
+    sessions, sessions_abandoned, sessions_fatal, sessions_killed)
+SELECT m, $3 + m * interval '1 minute', $1, $2, d.name, CASE WHEN d.resets AND m >= 40 THEN m ELSE 1000 + m END, 0,
+    CASE WHEN f.filled THEN m END, CASE WHEN f.filled THEN 10 + m * d.new_sessions END, CASE WHEN f.filled THEN m * d.abandoned END,
+    CASE WHEN f.filled THEN 0 END, CASE WHEN f.filled THEN m * d.killed END
+FROM generate_series(0, 59) AS m
+CROSS JOIN (VALUES ('appdb', 10, $4, 0, false), ('quietdb', 20, 0, 0, false), (NULL, 1, 0, 0, false), ('resetdb', 5, 0, 1, true)) AS d(name, new_sessions, abandoned, killed, resets)
+CROSS JOIN LATERAL (SELECT m % 15 = 0 AS filled) AS f", ct, Server, Name, Start, scale);
+
+            long sessions = 0, abandoned = 0, killed = 0;
+            foreach (var database in new[] { "appdb", "quietdb", null, "resetdb" })
+            {
+                var points = await DarlingPgTrendReader.GetDatabaseTrendAsync(postgres, Server, database, Start, Start.AddHours(1), 61, ct);
+                sessions += points.Sum(p => p.Sessions ?? 0);
+                abandoned += points.Sum(p => p.SessionsAbandoned ?? 0);
+                killed += points.Sum(p => p.SessionsKilled ?? 0);
+            }
+
+            var dropped = (await new PgTargetFactCollector(postgres).CollectFactsAsync(Context()))
+                .SingleOrDefault(f => f.Key == PgTargetFactKeys.SessionsDropped);
+
+            /* resetdb: 15 and 15 before the restart, then all 45 of the row after it. */
+            Assert.Equal(75, killed);
+            Assert.Equal(fires, dropped is not null);
+            if (dropped is null)
+                return;
+            Assert.Equal(sessions, dropped.Metadata["sessions"]);
+            Assert.Equal(abandoned, dropped.Metadata["sessions_abandoned"]);
+            Assert.Equal(killed, dropped.Metadata["sessions_killed"]);
+            Assert.Equal("appdb", dropped.DatabaseName);
+        });
+    }
+
+    [Fact]
+    public async Task DroppedSessions_WithNoNewSession_ShowNoPercentage()
+    {
+        await RunAsync(async (postgres, connection, ct) =>
+        {
+            await ExecAsync(connection, @"
+INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, tup_returned,
+    sessions, sessions_abandoned, sessions_fatal, sessions_killed)
+SELECT m, $3 + m * interval '1 minute', $1, $2, 'appdb', 1000 + m, 0, 1000 + m, 500, 0, 0, CASE WHEN m < 30 THEN 0 ELSE 25 END
+FROM generate_series(0, 59) AS m", ct, Server, Name, Start);
+
+            var dropped = Assert.Single(await new PgTargetFactCollector(postgres).CollectFactsAsync(Context()), f => f.Key == PgTargetFactKeys.SessionsDropped);
+
+            Assert.False(dropped.Metadata.ContainsKey("dropped_share"));
+            new FactScorer().ScoreAll([dropped]);
+            Assert.Equal(0.5, dropped.Severity);
+            var advice = PgTargetAdvice.Compose(dropped.Key, new Dictionary<string, Fact> { [dropped.Key] = dropped })!;
+            Assert.Contains("against 0 new sessions: ", advice.Investigation, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task TheSaturationCard_NamesTheHolders_WhenTheConnectionCollectorHasRows(bool withRows)

@@ -428,20 +428,52 @@ LIMIT 25";
     }
 
     /// <summary>
-    /// The databases whose session counters moved in the window, and whether the abandoned, fatal or killed ones did (#12769).
-    /// $1 server_id, $2/$3 window (UTC). Only these are differenced.
+    /// Each database's sessions established, abandoned, fatal and killed over the window (#12769). $1 server_id, $2/$3 window (UTC).
+    /// The rules of <see cref="DarlingPgTrendReader.DatabaseTrendSql"/>, for every database in one pass: the session counters are
+    /// differenced between filled rows only, and a fallen counter, or a restart on any row since the last filled one, takes the new value whole.
     /// </summary>
-    public const string PgTargetSessionCounterDatabasesSql = @"
+    public const string PgTargetSessionEndingsSql = @"
+WITH stepped AS (
+    SELECT database_name,
+           tup_returned IS NOT NULL AS filled,
+           sessions, sessions_abandoned, sessions_fatal, sessions_killed,
+           coalesce(LEAST(xact_commit - LAG(xact_commit) OVER series, xact_rollback - LAG(xact_rollback) OVER series,
+                          blks_read - LAG(blks_read) OVER series, blks_hit - LAG(blks_hit) OVER series,
+                          temp_files - LAG(temp_files) OVER series, temp_bytes - LAG(temp_bytes) OVER series,
+                          deadlocks - LAG(deadlocks) OVER series) < 0, false) AS rewound,
+           COUNT(tup_returned) OVER series - CASE WHEN tup_returned IS NULL THEN 0 ELSE 1 END AS segment
+    FROM pg_database_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    WINDOW series AS (PARTITION BY database_name ORDER BY collection_time)
+),
+/* A segment is the rows after one filled row up to and including the next, so it holds one filled row at most. */
+segments AS (
+    SELECT database_name, segment, bool_or(rewound) AS rewound,
+           max(sessions) FILTER (WHERE filled) AS sessions,
+           max(sessions_abandoned) FILTER (WHERE filled) AS abandoned,
+           max(sessions_fatal) FILTER (WHERE filled) AS fatal,
+           max(sessions_killed) FILTER (WHERE filled) AS killed
+    FROM stepped
+    GROUP BY database_name, segment
+),
+steps AS (
+    SELECT database_name, rewound, sessions, abandoned, fatal, killed,
+           sessions - LAG(sessions) OVER series AS d_sessions,
+           abandoned - LAG(abandoned) OVER series AS d_abandoned,
+           fatal - LAG(fatal) OVER series AS d_fatal,
+           killed - LAG(killed) OVER series AS d_killed
+    FROM segments
+    WINDOW series AS (PARTITION BY database_name ORDER BY segment)
+)
 SELECT database_name,
-       coalesce(max(sessions_abandoned + sessions_fatal + sessions_killed) <> min(sessions_abandoned + sessions_fatal + sessions_killed), false) AS has_drops
-FROM pg_database_stats
-WHERE server_id = $1
-AND   collection_time >= $2
-AND   collection_time <= $3
-AND   sessions IS NOT NULL
-GROUP BY database_name
-HAVING max(sessions) <> min(sessions)
-OR     max(sessions_abandoned + sessions_fatal + sessions_killed) <> min(sessions_abandoned + sessions_fatal + sessions_killed)";
+       CAST(coalesce(SUM(CASE WHEN d_sessions IS NOT NULL AND (rewound OR d_sessions < 0) THEN sessions ELSE d_sessions END), 0) AS bigint),
+       CAST(coalesce(SUM(CASE WHEN d_abandoned IS NOT NULL AND (rewound OR d_abandoned < 0) THEN abandoned ELSE d_abandoned END), 0) AS bigint),
+       CAST(coalesce(SUM(CASE WHEN d_fatal IS NOT NULL AND (rewound OR d_fatal < 0) THEN fatal ELSE d_fatal END), 0) AS bigint),
+       CAST(coalesce(SUM(CASE WHEN d_killed IS NOT NULL AND (rewound OR d_killed < 0) THEN killed ELSE d_killed END), 0) AS bigint)
+FROM steps
+GROUP BY database_name";
 
     /// <summary>
     /// The three largest users and applications of the connection capture nearest $4, at or before the window's end, then the capture's totals.
@@ -508,49 +540,29 @@ UNION ALL
 
     /// <summary>
     /// <c>PG_SESSIONS_DROPPED</c> (#12769): abandoned, fatal and killed sessions in the window against the sessions established in it,
-    /// differenced by <see cref="DarlingPgTrendReader.GetDatabaseTrendAsync"/>, so a counter reset reads the same as on the trend.
+    /// differenced by <see cref="PgTargetSessionEndingsSql"/>, so a counter reset reads the same as on the database trend.
     /// </summary>
     private async Task ReadDroppedSessionsAsync(AnalysisContext context, List<Fact> facts)
     {
         try
         {
-            var databases = new List<(string? Name, bool HasDrops)>();
+            var perDatabase = new List<(string? Database, long Sessions, long Abandoned, long Fatal, long Killed)>();
             await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken))
             {
-                using var cmd = new NpgsqlCommand(PgTargetSessionCounterDatabasesSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+                using var cmd = new NpgsqlCommand(PgTargetSessionEndingsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
                 cmd.Parameters.AddWithValue(context.ServerId);
                 cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
                 cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
                 using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
                 while (await reader.ReadAsync(context.CancellationToken))
-                    databases.Add((reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetBoolean(1)));
-            }
-
-            /* One bucket wider than the window: at most two points per database, and they are summed. */
-            var bucketMinutes = (int)Math.Ceiling((context.TimeRangeEnd - context.TimeRangeStart).TotalMinutes) + 1;
-            var perDatabase = new List<(string? Database, long Sessions, long Abandoned, long Fatal, long Killed)>();
-            var countedDrops = false;
-            foreach (var (database, hasDrops) in databases.OrderByDescending(d => d.HasDrops))
-            {
-                /* The databases with drops come first. Below the minimum, the others' sessions can't change the answer and aren't read. */
-                if (!hasDrops && !countedDrops)
-                {
-                    if (perDatabase.Sum(d => d.Abandoned + d.Fatal + d.Killed) < PgTargetScorer.DroppedSessionsMinimum)
-                        return;
-                    countedDrops = true;
-                }
-
-                var points = await DarlingPgTrendReader.GetDatabaseTrendAsync(
-                    _postgres, context.ServerId, database, context.TimeRangeStart, context.TimeRangeEnd, bucketMinutes, context.CancellationToken);
-                perDatabase.Add((database,
-                    points.Sum(p => p.Sessions ?? 0), points.Sum(p => p.SessionsAbandoned ?? 0),
-                    points.Sum(p => p.SessionsFatal ?? 0), points.Sum(p => p.SessionsKilled ?? 0)));
+                    perDatabase.Add((reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4)));
             }
 
             long sessions = perDatabase.Sum(d => d.Sessions), abandoned = perDatabase.Sum(d => d.Abandoned),
                 fatal = perDatabase.Sum(d => d.Fatal), killed = perDatabase.Sum(d => d.Killed);
             var dropped = abandoned + fatal + killed;
-            var share = sessions > 0 ? dropped / (double)sessions : 1.0;
+            /* No share when no session was established: the count alone decides. */
+            double? share = sessions > 0 ? dropped / (double)sessions : null;
             if (dropped < PgTargetScorer.DroppedSessionsMinimum || share < PgTargetScorer.DroppedSessionsShare)
                 return;
 
@@ -559,7 +571,7 @@ UNION ALL
                 abandoned >= fatal && abandoned >= killed ? d => d.Abandoned : fatal >= killed ? d => d.Fatal : d => d.Killed;
             var top = perDatabase.OrderByDescending(dominant).ThenBy(d => d.Database, StringComparer.Ordinal).First().Database;
 
-            facts.Add(new Fact
+            var fact = new Fact
             {
                 Source = PgTargetSources.SessionsSource,
                 Key = PgTargetFactKeys.SessionsDropped,
@@ -574,9 +586,11 @@ UNION ALL
                     ["sessions_fatal"] = fatal,
                     ["sessions_killed"] = killed,
                     ["sessions"] = sessions,
-                    ["dropped_share"] = share,
                 },
-            });
+            };
+            if (share is { } measured)
+                fact.Metadata["dropped_share"] = measured;
+            facts.Add(fact);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {

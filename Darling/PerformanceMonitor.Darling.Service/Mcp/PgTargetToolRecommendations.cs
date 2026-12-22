@@ -333,17 +333,15 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.AnomalyTps] = DatabaseReads(),
         [PgTargetFactKeys.AnomalySessionSpike] =
         [
-            new("get_pg_connection_trend", "Connections over the window against the usual level for this hour"),
             new("get_pg_connections", "Who holds the connections, by state, database, user, application and client"),
         ],
         [PgTargetFactKeys.AnomalyConnectionStorm] =
         [
-            new("get_pg_connection_trend", "New sessions per minute over the window"),
             new("get_pg_connections", "The clients and applications opening the new connections"),
         ],
         [PgTargetFactKeys.SessionsDropped] =
         [
-            new("get_pg_database_trend", "The abandoned, fatal and killed session counts per database over the window"),
+            new("get_pg_database_stats", "The abandoned, fatal and killed session counts per database over the window"),
         ],
         [PgTargetFactKeys.AnomalyCpuSpike] =
         [
@@ -367,7 +365,6 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.IoWriteLatencyMs] = IoReads(),
         [PgTargetFactKeys.AnomalyIoLatency] =
         [
-            new("get_pg_io_trend", "Read latency over the window against the usual level for this hour"),
             new("get_pg_io_stats", "Reads, read time and evictions by backend type and context (PG 16+)"),
         ],
         [PgTargetFactKeys.ReplicationLag] =
@@ -508,10 +505,11 @@ internal static class PgTargetToolRecommendations
         new("get_pg_log_events", "The engine's written lock_wait events between the samples"),
     ];
 
+    /* #12769: get_pg_io_trend left this row. /core's closure sits at the ruled 90 and the connections read took its place there.
+       The trend is the same reads and timings as a series, and the stats read above carries them. */
     private static List<ToolRecommendation> IoReads() =>
     [
         new("get_pg_io_stats", "Reads, writes and their timings by backend type and context (PG 16+)"),
-        new("get_pg_io_trend", "Read and write latency over the window"),
         new("get_pg_server_config", "track_io_timing, without it the timings are zero, not fast"),
     ];
 

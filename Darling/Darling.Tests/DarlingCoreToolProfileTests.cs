@@ -153,6 +153,7 @@ public sealed class DarlingCoreToolProfileTests
     /// trend only repeated the counters database_stats already names in the same row, so it left the row to hold the band.
     /// get_pg_index_gaps (#12137) takes the place of get_pg_wait_trend the same way: the trend is the wait profile as a series,
     /// and the wait reads beside it in the row already name the waits.
+    /// get_pg_connections (#12769) takes the place of get_pg_io_trend the same way: the trend is the I/O stats read as a series.
     /// </summary>
     private static readonly List<string> ExpectedClosure =
     [
@@ -196,6 +197,7 @@ public sealed class DarlingCoreToolProfileTests
         "get_pg_blocking",
         "get_pg_buffer_usage",
         "get_pg_column_stats",
+        "get_pg_connections",
         "get_pg_cpu_utilization",
         "get_pg_database_stats",
         "get_pg_deadlock_detail",
@@ -206,7 +208,6 @@ public sealed class DarlingCoreToolProfileTests
         "get_pg_index_usage",
         "get_pg_instance_events",
         "get_pg_io_stats",
-        "get_pg_io_trend",
         "get_pg_kernel_stats",
         "get_pg_lock_stats",
         "get_pg_log_events",

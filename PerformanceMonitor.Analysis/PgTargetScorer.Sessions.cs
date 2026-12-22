@@ -202,7 +202,8 @@ public static partial class PgTargetScorer
 
             case PgTargetFactKeys.SessionsDropped:
             {
-                /* Warning at most: 0.5 at the bar, 1.0 once half the sessions ended badly, and no amplifier (#12769). */
+                /* Info at the bar (0.5), warning at most (1.0 once half the sessions ended badly), and no amplifier (#12769).
+                   With no new session there is no share, and the count alone scores 0.5. */
                 if (!fact.Metadata.TryGetValue("dropped_sessions", out var dropped) || dropped < DroppedSessionsMinimum)
                     return 0.0;
                 var droppedShare = fact.Metadata.GetValueOrDefault("dropped_share");
