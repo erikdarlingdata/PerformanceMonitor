@@ -12,20 +12,12 @@ using System.Globalization;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// The attributed-CPU denominator for the top-queries/procedures MCP reads (#2320): how much of the instance's
-    /// actually-consumed CPU the returned ranking explains. Both SKUs' tools hand the caller numerator, denominator and ratio
-    /// instead of leaving the division to be re-derived, so there is ONE computation here.
-    ///
-    /// <para>The denominator is measured: the SQL process's average CPU% over the window (the cpu_utilization series) times
-    /// core count (server_properties) times window seconds. When a piece is missing (no CPU samples, no properties snapshot, or
-    /// a series covering too little of the window) the ratio is OMITTED, never invented (#2320).</para>
-    ///
-    /// <para><b>The core count is what the server is given.</b> On an Azure SQL Database the stored <c>cpu_count</c> is the
-    /// number of schedulers the database can see (a 1-vCore serverless database reads 2), not the CPU it is given. There the
-    /// count is the <c>vcore_count</c> parsed from the service objective, and a DTU-model objective or an elastic pool, which
-    /// name no vCores, has none: the ratio is omitted with <see cref="CoreCountNotApplicableNote"/>.
-    /// <see cref="ServerHardwareScope.OwnCpuCount"/> holds that rule, and the overload that takes the engine edition applies
-    /// it.</para>
+    /// The CPU denominator for the top-queries/procedures MCP reads (#2320): one computation for both SKUs' tools, which return
+    /// numerator, denominator and ratio. The denominator is measured (average SQL CPU% times core count times window seconds),
+    /// and the ratio is OMITTED, never invented, when a piece is missing or CPU samples cover too little of the window.
+    /// <para>On Azure SQL Database <c>cpu_count</c> counts visible schedulers, not the CPU given, so <c>vcore_count</c> is used.
+    /// DTU objectives and elastic pools name no vCores: ratio omitted with <see cref="CoreCountNotApplicableNote"/>.
+    /// <see cref="ServerHardwareScope.OwnCpuCount"/> holds the rule, applied by the engine-edition overload.</para>
     /// </summary>
     public static class CpuAttribution
     {
@@ -85,11 +77,9 @@ namespace PerformanceMonitor.Common
                 avgSqlCpuPercent, cpuCount, CoreCountUnavailableNote);
 
         /// <summary>
-        /// The computation for a caller that holds the server's <c>server_properties</c> columns: the overload above, with the
-        /// core count resolved through <see cref="ServerHardwareScope.OwnCpuCount"/>. Off an Azure SQL Database (or with no
-        /// row, <paramref name="engineEdition"/> null) that is <paramref name="cpuCount"/>. On one it is
-        /// <paramref name="vcoreCount"/>, or none for a DTU-model objective or an elastic pool, and the ratio is omitted with
-        /// <see cref="CoreCountNotApplicableNote"/>.
+        /// The overload above with the core count resolved by <see cref="ServerHardwareScope.OwnCpuCount"/>: <paramref name="cpuCount"/>
+        /// off Azure SQL Database (or with a null <paramref name="engineEdition"/>), else <paramref name="vcoreCount"/>, and no ratio
+        /// (<see cref="CoreCountNotApplicableNote"/>) when there is none.
         /// </summary>
         public static Result Compute(
             double rankedCpuSeconds,

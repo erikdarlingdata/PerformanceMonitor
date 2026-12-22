@@ -15,14 +15,14 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// What the store says about which collectors have ever run for one server. Empty-state notes ask <see cref="NeverRan"/> and <see cref="NotYetRunNote"/>.
+/// What the store says about which collectors have ever run for one server, for <see cref="NeverRan"/> and <see cref="NotYetRunNote"/>.
 /// </summary>
-/// <param name="LoggedCollectors">Collectors with at least one collection_log row for the server, in all retained history.</param>
-/// <param name="CollectorsWithData">In-scope collectors whose data table holds at least one row for the server.</param>
-/// <param name="ServerHasAnyLogRow">Whether the server has a collection_log row from any collector.</param>
-/// <param name="ServerLastCollectedUtc">The server's newest collection_log row from any collector, or null when there is none.</param>
-/// <param name="ServerFirstCollectedUtc">The server's oldest collection_log row from any collector, or null when there is none.
-/// With <paramref name="ServerLastCollectedUtc"/> it decides the first-run grace; null makes no grace claim.</param>
+/// <param name="LoggedCollectors">Collectors with a collection_log row in all retained history.</param>
+/// <param name="CollectorsWithData">In-scope collectors whose data table holds a row for the server.</param>
+/// <param name="ServerHasAnyLogRow">Whether any collector logged a row.</param>
+/// <param name="ServerLastCollectedUtc">Newest log row of any collector, or null.</param>
+/// <param name="ServerFirstCollectedUtc">Oldest log row of any collector, or null.
+/// With <paramref name="ServerLastCollectedUtc"/> it decides the first-run grace. Null makes no grace claim.</param>
 public sealed record CollectorRunHistory(
     IReadOnlySet<string> LoggedCollectors,
     IReadOnlySet<string> CollectorsWithData,
@@ -148,12 +148,9 @@ public sealed record CollectorRunHistory(
 public partial class LocalDataService
 {
     /// <summary>
-    /// Reads, for one server, the collectors with a collection_log row in all retained history, whether any such row exists, the first and
-    /// last collection, and which collectors behind the "not collected" surfaces have a data row. A data row proves a run after its log row ages out.
-    ///
-    /// <para>The log read goes through <c>v_collection_log</c> (hot table and archive): archival moves a log row out of the hot table after
-    /// seven days, and a load-only collector such as trace_flags logs once. A false never-ran note needs those rows aged out of the archive
-    /// (<see cref="RetentionService.ArchiveRetentionMonths"/> months) on a Lite not restarted since, on a surface already empty.</para>
+    /// Reads one server's <see cref="CollectorRunHistory"/>. A data row proves a run after its log row ages out.
+    /// <para>The log read uses <c>v_collection_log</c> (hot table and archive) because archival moves rows out of the hot table
+    /// and a load-only collector such as trace_flags logs once.</para>
     /// </summary>
     public async Task<CollectorRunHistory> GetCollectorRunHistoryAsync(int serverId)
     {

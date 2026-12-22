@@ -45,20 +45,19 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
 }
 
 /// <summary>
-/// The window-floor notice a time-ranged MCP tool writes beside <c>hours_back</c> (#4966), in the shape and wording of Lite's
-/// <c>McpQueryTools.WindowNotice</c>. A test holds the two sentences equal to Lite's.
-///
-/// <para>The probe is <see cref="DataWindowFloor.GetAsync"/>, never <see cref="DataWindowFloor.GetForServerAsync"/>: the latter
-/// answers null for windows of 90 minutes or less, which on an empty answer reads as "not covered".</para>
+/// The window-floor notice a time-ranged MCP tool writes beside <c>hours_back</c> (#4966), worded like Lite's
+/// <c>McpQueryTools.WindowNotice</c> (a test holds the two equal).
+/// <para>Probes with <see cref="DataWindowFloor.GetAsync"/>, never <see cref="DataWindowFloor.GetForServerAsync"/>, which answers
+/// null for windows of 90 minutes or less and would read as "not covered".</para>
 /// </summary>
 internal static class DarlingMcpWindowNotice
 {
     /// <summary>
-    /// The notice for a probe's <paramref name="floor"/> (null: no coverage start). On an empty answer a null floor means NOT
-    /// covered (<c>window_truncated</c> true, no <c>effective_start</c>). On an answer WITH rows it means covered at the requested start.
-    /// <paramref name="tail"/> is one more sentence a truncated note carries. <paramref name="tailFor"/> (#6750) picks it from the
+    /// The notice for a probe's <paramref name="floor"/> (null: no coverage start). A null floor means NOT covered on an empty answer
+    /// (<c>window_truncated</c> true, no <c>effective_start</c>) and covered at the requested start on an answer with rows.
+    /// <paramref name="tail"/> is one more sentence for a truncated note. <paramref name="tailFor"/> (#6750) picks it from the
     /// effective start and replaces <paramref name="tail"/>. Neither is read for a store subject.
-    /// <paramref name="retentionRemoved"/> (#9104) closes an empty, floorless note with the retention sentence in place of the
+    /// <paramref name="retentionRemoved"/> (#9104) ends an empty, floorless note with the retention sentence instead of the
     /// collection health pointer.
     /// </summary>
     internal static McpWindowNotice Build(
@@ -129,12 +128,11 @@ internal static class DarlingMcpWindowNotice
     }
 
     /// <summary>
-    /// <see cref="Build"/> with its coverage probe, skipped for a window no longer than <see cref="DurationTrendRouting.TruncationSlack"/>
-    /// that answered rows (it is covered whatever the probe would read). <paramref name="listOnly"/> probes whatever the window, for
-    /// an answer whose windowed list is empty but carries other data. An EMPTY answer is always probed.
-    ///
-    /// <para>A probe that throws, other than by the caller's cancel, is logged at Warning and answers
-    /// <see cref="McpWindowNotice.Unavailable"/>, so a failed second read never turns rows already read into an error.</para>
+    /// <see cref="Build"/> with its coverage probe. An answer with rows over a window within
+    /// <see cref="DurationTrendRouting.TruncationSlack"/> skips the probe unless <paramref name="listOnly"/> (an empty windowed
+    /// list beside other data). An EMPTY answer is always probed.
+    /// <para>A probe failure other than the caller's cancel logs a Warning and answers <see cref="McpWindowNotice.Unavailable"/>,
+    /// so rows already read are not turned into an error.</para>
     /// </summary>
     internal static async Task<McpWindowNotice> ReadAsync(
         Func<Task<DateTime?>> probe, DateTime requestedStart, DateTime windowEnd, string table, string? tail = null, bool emptyAnswer = false,

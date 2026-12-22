@@ -164,21 +164,16 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// Refreshes all lane data for the given time range: hours-back for a preset, or the custom From/To when one is picked.
-    /// Reads run against explicit naive-UTC windows derived here.
-    ///
-    /// <para>Ten reads go out at once against a ten-permit pool, so the fan-out width is declared below: at a 30-day range each
-    /// read is slow and a deadline from one read in isolation does not bound them (#3004).</para>
-    ///
-    /// <para>A read that fails costs its lane, which is drawn as failed (<see cref="ShowFailed"/>). The return value names the
-    /// reads that failed (<see cref="OverviewLaneReadFailures.Summary"/>), so the host does not call the tab refreshed; null when
-    /// all ten completed.</para>
+    /// Refreshes all lanes for a preset or custom range, over explicit naive-UTC windows.
+    /// <para>Ten reads go out at once against a ten-permit pool, so the fan-out width is declared below: one read's deadline
+    /// does not bound them (#3004).</para>
+    /// <para>A failed read costs its lane, drawn as failed (<see cref="ShowFailed"/>). Returns the failed reads
+    /// (<see cref="OverviewLaneReadFailures.Summary"/>) so the host does not call the tab refreshed, or null.</para>
     /// </summary>
     /// <param name="hoursBack">The preset window, in hours back from now.</param>
     /// <param name="fromDate">A custom window's start, or null.</param>
     /// <param name="toDate">A custom window's end, or null.</param>
-    /// <param name="timer">#8549: the load's phase clock. Each read is booked on it by name, so a SlowLoad line says which read or lane
-    /// was slow. Null for a refresh that is not an inner-tab load.</param>
+    /// <param name="timer">#8549: books each read by name for the SlowLoad line. Null outside an inner-tab load.</param>
     public async Task<string?> RefreshAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, ViewerLoadTimer? timer = null)
     {
         if (_dataService == null || _isRefreshing) return null;
