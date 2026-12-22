@@ -22,11 +22,10 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// The DERIVED form of <see cref="WatermarkPolicyTests.TheLiteSuite_RunsOnEveryTreeTheHorizonPinScans"/>.
+/// Every file a Lite test reads is covered by a path filter that runs the Lite suite.
 ///
-/// <para>That pin closed ONE instance: <c>Darling/PerformanceMonitor.Darling.Service</c> belongs only to the
-/// <c>darling</c> path filter, so a Darling-only PR skipped the Lite suite that scans it. #2830 then hit the
-/// same class twice more — <c>Lite.Tests/QueryStoreSliceTieBreakSourceTests.cs</c> read DARLING'S counterpart
+/// <para><c>Darling/PerformanceMonitor.Darling.Service</c> belongs only to the <c>darling</c> path filter, so without
+/// its own entry a Darling-only PR skips the Lite suite that reads it. #2830 hit this class twice — <c>Lite.Tests/QueryStoreSliceTieBreakSourceTests.cs</c> read DARLING'S counterpart
 /// guard as source and asserted on the site total declared there, and raising that total 12 -> 18 fired
 /// <c>darling</c> but not <c>lite</c>. Six checks green, merged, and the nightly on the merge commit failed
 /// what the PR could not run. <c>dev</c> was red for ~20 minutes.</para>

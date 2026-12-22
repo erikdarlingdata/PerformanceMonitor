@@ -1093,7 +1093,7 @@ public class CollectionBackgroundService : BackgroundService
         try
         {
             var built = await ObjectUsageDaySums.BuildAsync(
-                _duckDb, _logger, ObjectUsageDaySumsDaysPerPass, DateTime.UtcNow, stoppingToken, budget: ObjectUsageDaySumsPassBudget);
+                _duckDb, _logger, ObjectUsageDaySumsDaysPerPass, DateTime.UtcNow, stoppingToken, budget: ObjectUsageDaySumsPassBudget, resetPoint: HotStoreReset);
             _lastObjectUsageDaySumsTime = DateTime.UtcNow;
             if (built > 0)
             {

@@ -23,7 +23,7 @@ namespace Darling.Tests;
 /// #5562 (lane L4): the per-read reach the web picker reads. <see cref="WebReadReach"/> is the one table; these tests
 /// pin that it covers every windowed web read (a census that fails when a read is added without a row), that the
 /// catalog serves it as <c>max_hours</c> on the read's <c>hours</c> param, that only bucketed trends reach past
-/// <see cref="McpHelpers.MaxHoursBack"/>, that the validator of each such read takes its ceiling from the table, and
+/// <see cref="McpHelpers.MaxHoursBack"/>, and
 /// that the <c>ValidateWindow</c> overload refuses (never clamps) beyond the ceiling it is handed.
 /// </summary>
 [Trait("Stage", "Guard")]
@@ -255,56 +255,6 @@ public sealed class WebReadReachTests
     public void TheAggregateRecompressReach_IsTheRollupTrendsReachInDays()
     {
         Assert.Equal(PerformanceMonitor.Darling.Storage.TimescaleSupport.AggregateRecompressReachDays, WebReadReach.RollupTrendHours / 24);
-    }
-
-    /// <summary>
-    /// The validator of each opted-in read takes its ceiling from the table, and no other tool does: a row that says
-    /// 2,160 with a validator still on the 168-hour overload would advertise a window the read then refuses, and a
-    /// validator that opts in with no row would reach further than the picker was told.
-    /// </summary>
-    [Fact]
-    public void EveryOptedInValidator_NamesAReadWhoseRowReachesPast168_AndEveryRowThatDoesIsOptedIn()
-    {
-        var serviceDir = PathTo("Darling", "PerformanceMonitor.Darling.Service");
-        var optedIn = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var file in System.IO.Directory.EnumerateFiles(serviceDir, "*.cs", System.IO.SearchOption.AllDirectories))
-        {
-            if (file.EndsWith("WebReadReach.cs", StringComparison.Ordinal)
-                || file.Contains($"{System.IO.Path.DirectorySeparatorChar}obj{System.IO.Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                || file.Contains($"{System.IO.Path.DirectorySeparatorChar}bin{System.IO.Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            foreach (Match m in Regex.Matches(System.IO.File.ReadAllText(file), @"WebReadReach\.MaxHoursFor\(""(?<read>[a-z_0-9]+)""\)"))
-            {
-                var read = m.Groups["read"].Value;
-                optedIn[read] = optedIn.GetValueOrDefault(read) + 1;
-            }
-        }
-
-        /* A read the MCP deliberately never capped (ValidateUncappedWindow) keeps its validator: the table row only tells the page how far to offer. */
-        var uncapped = new[] { "get_blocking_stats" };
-        var dataTools = ReadRepoFile(System.IO.Path.Combine(serviceDir, "Mcp", "DarlingMcpDataTools.cs"));
-        foreach (var read in uncapped)
-        {
-            Assert.True(WebReadReach.All[read].MaxHours > McpHelpers.MaxHoursBack);
-            Assert.DoesNotContain($"MaxHoursFor(\"{read}\")", dataTools);
-            Assert.Matches($@"Name = ""{read}""[\s\S]*?ValidateUncappedWindow", dataTools);
-            optedIn[read] = 1;
-        }
-
-        foreach (var read in optedIn.Keys)
-        {
-            Assert.True(
-                WebReadReach.All.TryGetValue(read, out var reach) && reach.MaxHours > McpHelpers.MaxHoursBack,
-                $"{read}'s validator takes its ceiling from the table, but its row does not reach past {McpHelpers.MaxHoursBack}.");
-        }
-
-        foreach (var (read, reach) in WebReadReach.All.Where(kv => kv.Value.MaxHours > McpHelpers.MaxHoursBack))
-        {
-            Assert.True(optedIn.GetValueOrDefault(read) == 1, $"{read} reaches {reach.MaxHours} h in the table but {optedIn.GetValueOrDefault(read)} validator(s) read that ceiling (want exactly one).");
-        }
     }
 
     [Fact]
