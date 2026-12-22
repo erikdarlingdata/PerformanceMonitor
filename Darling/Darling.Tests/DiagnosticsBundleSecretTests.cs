@@ -256,4 +256,43 @@ public sealed class DiagnosticsBundleSecretTests
         Assert.DoesNotContain(ExternalId, text, StringComparison.Ordinal);
         Assert.DoesNotContain("123456789012", text, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("SET PASSWORD = N'abc' GO", "SET PASSWORD = [redacted] GO")]
+    [InlineData("grant access_token=abc", "grant access_token=[redacted]")]
+    [InlineData("client_secret=abc;x=1", "client_secret=[redacted];x=1")]
+    [InlineData("db_password = N'abc', @x = 1", "db_password = [redacted], @x = 1")]
+    [InlineData("sent x-api-key: abc", "sent x-api-key: [redacted]")]
+    [InlineData("""{"password":"abc"}""", """{"password":[redacted]}""")]
+    [InlineData("""{"client_secret": "abc", "n": 1}""", """{"client_secret": [redacted], "n": 1}""")]
+    [InlineData("pwd='ab''cd';x=1", "pwd=[redacted];x=1")]
+    [InlineData("""Password="ab""cd";x=1""", "Password=[redacted];x=1")]
+    [InlineData("""{"password":"ab\"cd","n":1}""", """{"password":[redacted],"n":1}""")]
+    [InlineData("""{"token":"ab\\","n":"v"}""", """{"token":[redacted],"n":"v"}""")]
+    [InlineData("""body {\"password\":\"abc\",\"n\":1}""", """body {\"password\":[redacted],\"n\":1}""")]
+    [InlineData("""body {\"password\":\"ab\\\"cd\",\"n\":1}""", """body {\"password\":[redacted],\"n\":1}""")]
+    [InlineData("""body {\"token\":\"ab\\\\\",\"n\":1}""", """body {\"token\":[redacted],\"n\":1}""")]
+    [InlineData("""body {\"password\":\"ab\\\"cd""", """body {\"password\":[redacted]""")]
+    [InlineData("""{"password":"ab\"cd""", """{"password":[redacted]""")]
+    [InlineData("""{"password":"ab\""", """{"password":[redacted]""")]
+    [InlineData("open PWD='ab cd", "open PWD=[redacted]")]
+    [InlineData("""{"n":1,"password":"ab cd""", """{"n":1,"password":[redacted]""")]
+    /* A backslash before the closing quote of a connection string value is part of the value, not an escape. */
+    [InlineData("""Password="ab\";token="cd" """, """Password=[redacted];token=[redacted] """)]
+    /* The unquoted value of the first key runs into the second key: its quoted value goes too. */
+    [InlineData("access_token=x password='abc' end", "access_token=[redacted] end")]
+    [InlineData("token=x, pwd=N'abc'", "token=[redacted]")]
+    public void SecretPairShapes_LoseTheWholeValue_AndKeepTheKey(string text, string expected) =>
+        Assert.Equal(expected, SecretTextGuard.RedactText(text));
+
+    [Theory]
+    [InlineData("tokenizer=fast")]
+    [InlineData("secretary: Bob")]
+    [InlineData("""{"secretary":"Bob","tokenizer":"x"}""")]
+    [InlineData("dedup_key=5")]
+    [InlineData("api keyboard: x")]
+    [InlineData("max_tokens=4096")]
+    [InlineData("mytoken=5")]
+    [InlineData("the password was wrong for user 'bob'")]
+    public void TextWithNoSecretPair_ComesBackUnchanged(string text) => Assert.Equal(text, SecretTextGuard.RedactText(text));
 }
