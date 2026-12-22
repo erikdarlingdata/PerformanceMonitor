@@ -57,7 +57,7 @@ WHERE h.hour >= $1 AND h.hour < $1 + interval '1 day';";
 
     /// <summary>
     /// Builds one day ($1 day start, $2 built_at) in ONE statement, so fingerprint and hourly rows share a snapshot. <c>fp</c> holds only
-    /// servers whose pairs ALL have <c>hash_built_seq = late_seq</c>. A <c>chg</c> server (no ledger row or another fingerprint) has its
+    /// servers whose pairs ALL have <c>hash_built_seq = late_seq</c>. A <c>chg</c> one (in <c>fp</c>, no matching ledger row) has its
     /// day rows replaced and ledger row upserted. A <c>gone</c> server (ledger row, not in <c>fp</c>) loses both. The
     /// sets are disjoint, so no CTE touches a ledger key twice. Other servers are left alone. Sums stay exact
     /// (<c>numeric</c>). Returns day and ledger rows written and removed, and servers left alone.

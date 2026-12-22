@@ -27,7 +27,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// "Query Store held nothing".</para>
 ///
 /// <para><see cref="RunTickAsync"/> runs after <c>QueryStoreTopDaily.RunTickAsync</c> and copies, newest first and at most
-/// <see cref="MaxBuildsPerTick"/> a tick, each (server, day) rebuilt since it was copied, each in its own transaction with its built
+/// <see cref="MaxBuildsPerTick"/> a tick, each (server, day) with a newer summary build, each in its own transaction with its built
 /// row. It deletes days past retention. The summary's cleanup never touches this table.</para>
 ///
 /// <para>Days older than the summary keeps cannot be rebuilt, so a shortened retention applies only after standing unchanged for
