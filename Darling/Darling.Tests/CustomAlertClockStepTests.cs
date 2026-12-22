@@ -199,7 +199,7 @@ public sealed class CustomAlertClockStepTests
             new PgAlertHistoryStore(dataSource, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds),
             defaultIntervalSeconds: 60, cacheTtl: TimeSpan.FromSeconds(30), new CapturingTestLogger());
         var monitored = new[] { (1, "PROD01") };
-        Assert.Empty((await evaluator.BuildHealthReportAsync(monitored, ct))!.NeverFiring);
+        Assert.Empty((await evaluator.BuildHealthReportAsync(monitored, ct))!.NeverFiringRules);
 
         /* The clock steps back an hour after that refresh, so the refresh time is an hour ahead of now. */
         typeof(CustomAlertEvaluator).GetField("_cacheRefreshedUtc", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
@@ -210,7 +210,7 @@ public sealed class CustomAlertClockStepTests
             + "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1},\"scope\":{\"mode\":\"servers\",\"servers\":[\"NOT_MONITORED\"]}}",
             true, "test", ct));
 
-        Assert.Single((await evaluator.BuildHealthReportAsync(monitored, ct))!.NeverFiring);
+        Assert.Single((await evaluator.BuildHealthReportAsync(monitored, ct))!.NeverFiringRules);
     }
 
     /// <summary>One evaluator over a deliverer we control, plus the (rule, server) state carried from pass to pass the way
