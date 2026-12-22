@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <param name="ForeignZoneLines">#4046 part 1b: lines skipped as stamped in a zone other than the target's UTC
 /// <c>log_timezone</c>, the twin of <see cref="PerformanceMonitor.Collectors.PgServerLogTail.ForeignZoneLinesMeasurement"/>.
 /// 0 for transports without a zone-stamped prefix and when the setting could not be read.</param>
-/// <param name="CsvRecordsDiscarded">#4053 part c1: records the csv parser discarded as a resync fragment or bad shape, the twin of
+/// <param name="CsvRecordsDiscarded">#4053 part c1: the sum of the five causes in <see cref="CsvDiscards"/>, for reads whose carry committed, the twin of
 /// <see cref="PerformanceMonitor.Collectors.PgLogEventsCollector.CsvRecordsDiscardedMeasurement"/>. 0 outside the csvlog-aware ingestors.</param>
 /// <param name="CsvDiscards">#12603: the same discards split by cause, counted only for a read whose carry committed. Its
 /// <see cref="CsvDiscardCounts.Total"/> is <paramref name="CsvRecordsDiscarded"/> for the ingestors that report it.</param>

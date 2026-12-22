@@ -12,7 +12,7 @@ namespace PerformanceMonitor.Collectors;
 /// The csvlog records one read dropped, by cause (#12603). <see cref="Total"/> is the figure <c>csv_records_discarded</c> reports.
 /// </summary>
 /// <param name="ShapeRejected">Records that do not have the shape of a csvlog record.</param>
-/// <param name="HeadFragment">The cut end of a read that began inside a record.</param>
+/// <param name="HeadFragment">The first segment of a read whose start is unknown, which it could not parse: usually the cut end of a record, sometimes a whole malformed one.</param>
 /// <param name="CarryOverBound">A carried unfinished record that grew past the carry bound.</param>
 /// <param name="TruncationNotice">A portion that RDS cut at its size limit and ended with its truncation notice.</param>
 /// <param name="RotationDrop">A carried unfinished record dropped when its file rotated away.</param>

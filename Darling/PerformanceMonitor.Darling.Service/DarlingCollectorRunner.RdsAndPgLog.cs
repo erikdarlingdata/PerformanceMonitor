@@ -126,6 +126,15 @@ public sealed partial class DarlingCollectorRunner
             ref _rdsLogEvents,
             () => new RdsLogEventIngestor(_postgres, logHashKey, logger: _logger, resume: RdsResumeStoreFor(PgLogEventsCollector.Instance.Name), verifier: _rdsVerifier, lookups: _rdsLookups, roles: _awsRoles));
 
+    /// <summary>#12603: hands this runner the deadlock ingestor <see cref="PublishedRdsDeadlockIngestor"/> returns, so a test can run <see cref="IngestRdsDeadlocksAsync"/> over a scripted RDS client.</summary>
+    internal void UseRdsDeadlockIngestorForTests(RdsDeadlockIngestor ingestor) => Volatile.Write(ref _rdsDeadlocks, ingestor);
+
+    /// <summary>#12603: hands this runner the log-event ingestor <see cref="PublishedRdsLogEventIngestor"/> returns, so a test can run <see cref="IngestRdsLogEventsAsync"/> over a scripted RDS client.</summary>
+    internal void UseRdsLogEventIngestorForTests(RdsLogEventIngestor ingestor) => Volatile.Write(ref _rdsLogEvents, ingestor);
+
+    /// <summary>#12603: when set, the RDS routes take their <c>log_timezone</c> and <c>log_destination</c> answers from here and open no connection to the target, so a test can run a csvlog route with no target to read.</summary>
+    internal (bool TimezoneIsUtc, bool UsesCsvlog)? TargetLogSettingsForTests { get; set; }
+
     /// <summary>The one CPU ingestor of this runner, built the first time a target needs it.</summary>
     internal RdsCpuIngestor PublishedRdsCpuIngestor()
         => LazyInitializer.EnsureInitialized(ref _rdsCpu, () => new RdsCpuIngestor(_postgres, logger: _logger, verifier: _rdsVerifier, lookups: _rdsLookups, roles: _awsRoles));
@@ -445,6 +454,11 @@ LIMIT 1";
     private async Task<(bool IsUtc, PgLogZoneCheck? ZoneCheck)> TryReadLogTimezoneAsync(
         ServerRuntime server, CancellationToken cancellationToken)
     {
+        if (TargetLogSettingsForTests is { } fixedSettings)
+        {
+            return (fixedSettings.TimezoneIsUtc, null);
+        }
+
         try
         {
             var provider = TargetProviders.For(server.Target);
@@ -540,13 +554,13 @@ LIMIT 1";
     /// <summary>#4046 part 1b: the managed route's foreign-zone count, on a throwaway context so the RDS ingest
     /// path can report it the same way <see cref="PgServerLogTail.MeasureForeignZoneLines"/> does for the
     /// self-hosted collectors.</summary>
-    private IReadOnlyList<CollectorMeasurement> MeasurementsFor(
+    internal IReadOnlyList<CollectorMeasurement> MeasurementsFor(
         ServerRuntime server, int foreignZoneLines, int csvRecordsDiscarded = 0, int forgedCaptures = 0,
         int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, int slowStatementsDropped = 0,
         CsvDiscardCounts csvDiscards = default)
     {
         if (foreignZoneLines <= 0 && csvRecordsDiscarded <= 0 && forgedCaptures <= 0 && raiseShapedSkipped <= 0
-            && filesSkipped <= 0 && !resumeFileMissing && slowStatementsDropped <= 0)
+            && filesSkipped <= 0 && !resumeFileMissing && slowStatementsDropped <= 0 && csvDiscards.Total <= 0)
         {
             return CollectorContext.NoMeasurements;
         }
@@ -725,6 +739,11 @@ LIMIT 1";
     private async Task<(bool UsesCsvlog, PgLogErrorVerbosity ErrorVerbosity)> TryReadPgLogUsesCsvlogAsync(
         ServerRuntime server, CancellationToken cancellationToken, bool readErrorVerbosity = false)
     {
+        if (TargetLogSettingsForTests is { } fixedSettings)
+        {
+            return (fixedSettings.UsesCsvlog, PgLogErrorVerbosity.Unknown);
+        }
+
         try
         {
             var provider = TargetProviders.For(server.Target);

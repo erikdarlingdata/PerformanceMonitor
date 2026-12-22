@@ -61,9 +61,12 @@ public sealed class RdsCsvlogDiscardCauseTests
         Assert.Equal(entries, portion.Entries.Count);
     }
 
-    /// <summary>A file that ends inside a record is dropped when the log rotates. The drop is its own count, and the total is that count.</summary>
-    [Fact]
-    public async Task ARotationDrop_RaisesOnlyItsOwnCount_AndTheTotal()
+    /// <summary>A file that ends inside a record is dropped when the log rotates. Each csvlog reader counts the drop as its own cause, and the total is that count.</summary>
+    [Theory]
+    [InlineData("log events")]
+    [InlineData("deadlocks")]
+    [InlineData("plans")]
+    public async Task ARotationDrop_RaisesOnlyItsOwnCount_AndTheTotal(string reader)
     {
         var rest = RestOf(Failed(2));
         var client = new ScriptedRds(
@@ -71,7 +74,7 @@ public sealed class RdsCsvlogDiscardCauseTests
             (rest[..(rest.Length / 2)], false, "A-2"),
             (Failed(3), false, "B-1"));
         await using var store = NpgsqlDataSource.Create(DeadStore);
-        var ingest = IngestorFor("log events", client, store);
+        var ingest = IngestorFor(reader, client, store);
 
         await ingest();
 
