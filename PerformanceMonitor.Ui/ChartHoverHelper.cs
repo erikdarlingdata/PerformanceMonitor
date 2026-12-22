@@ -72,13 +72,13 @@ internal sealed class ChartHoverHelper
 
     /// <param name="chart">The chart to attach to.</param>
     /// <param name="unit">The unit printed after a value.</param>
-    /// <param name="enableClickIsolate">Whether a click isolates the series under the cursor.</param>
     /// <param name="displayZone">
     /// Set when the chart plots the UTC instant as X: the hover time is then that instant in the zone, with the
     /// UTC offset added when the wall time is ambiguous (<see cref="DisplayZone.Format"/>). Read on every hover.
     /// </param>
-    public ChartHoverHelper(ScottPlot.WPF.WpfPlot chart, string unit, bool enableClickIsolate = true,
-        Func<TimeZoneInfo>? displayZone = null)
+    /// <param name="enableClickIsolate">Whether a click isolates the series under the cursor.</param>
+    public ChartHoverHelper(ScottPlot.WPF.WpfPlot chart, string unit, Func<TimeZoneInfo>? displayZone,
+        bool enableClickIsolate = true)
     {
         _chart = chart;
         _unit = unit;

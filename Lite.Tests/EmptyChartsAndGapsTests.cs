@@ -52,7 +52,7 @@ public sealed class EmptyChartsAndGapsTests
         StaTestThread.Run(() =>
         {
             var chart = new ScottPlot.WPF.WpfPlot();
-            new SystemHealthChartRenderer(new ChartRenderHelper(), t => t)
+            new SystemHealthChartRenderer(new ChartRenderHelper(), t => t, displayZone: null)
                 .RenderSickSpinlocksChart(chart, null, new List<SystemHealthRecord>(), Start.ToOADate(), Start.AddHours(1).ToOADate());
             AssertEmptyLook(chart, "No Sick Spinlocks data in this window");
             Assert.DoesNotContain("No data for selected time range", chart.Plot.GetPlottables<ScottPlot.Plottables.Text>().Select(t => t.LabelText));
