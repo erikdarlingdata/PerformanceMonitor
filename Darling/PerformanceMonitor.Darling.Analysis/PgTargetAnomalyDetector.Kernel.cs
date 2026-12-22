@@ -163,7 +163,7 @@ ORDER BY 1";
             var tiles = new List<WindowTile>();
             /* top_query_id has no home in WindowTile (a family-specific extra scalar, design's "worst tile" rule),
                so it rides beside the tile list keyed by the tile's own LocalHour. */
-            var topQueryIdByTile = new Dictionary<DateTime, double>();
+            var topQueryIdByTile = new Dictionary<DateTime, long>();
 
             await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken))
             {
@@ -182,7 +182,7 @@ ORDER BY 1";
                     var tile = WindowTiles.ReadTile(reader, localHourOrdinal: 0, peakOrdinal: 1, meanOrdinal: 2, samplesOrdinal: 3, peakTimeOrdinal: 4);
                     tiles.Add(tile);
                     if (!reader.IsDBNull(5))
-                        topQueryIdByTile[tile.LocalHour] = Convert.ToDouble(reader.GetValue(5));
+                        topQueryIdByTile[tile.LocalHour] = reader.GetInt64(5);
                 }
             }
 
@@ -199,7 +199,7 @@ ORDER BY 1";
             BaselineBucket baseline;
             double peakCores, meanCores;
             long ratedSamples;
-            double? topQueryId;
+            long? topQueryId;
 
             if (tv is null)
             {
@@ -217,9 +217,9 @@ ORDER BY 1";
                 peakCores = whole.Peak;
                 meanCores = whole.Mean;
                 ratedSamples = whole.Samples;
-                /* The whole-window fallback's top query: the WORST tile's own value — there is no whole-window
-                   aggregate for a scalar WindowTiles.WholeWindow does not carry. */
-                topQueryId = topQueryIdByTile.Count > 0 ? topQueryIdByTile.Values.Max() : null;
+                /* The top statement of the tile whose peak this is; WholeWindow gives a tie to the later tile. */
+                var peakHour = tiles.Last(t => t.Peak == whole.Peak).LocalHour;
+                topQueryId = topQueryIdByTile.TryGetValue(peakHour, out var worst) ? worst : null;
             }
             else
             {
@@ -237,8 +237,6 @@ ORDER BY 1";
             metadata["peak_cores_busy"] = peakCores;
             metadata["mean_cores_busy"] = meanCores;
             metadata["mean_sigma"] = decision.MeanSigma ?? 0.0;
-            if (topQueryId is { } topId)
-                metadata[PgTargetScorer.KernelTopQueryIdKey] = topId;
             /* The ratio the advice states ("4.2 cores busy against a routine of 1.1 for this hour"): peak over the
                bucket's robust centre — the median when the bucket has one, the mean otherwise — the same centre the
                deviation prose names, so the sentence's two numbers agree. Stamped only when the centre is a number
@@ -255,6 +253,7 @@ ORDER BY 1";
                 Key = PgTargetFactKeys.AnomalyCpuBurn,
                 Value = peakCores,
                 ServerId = context.ServerId,
+                QueryId = topQueryId,
                 Metadata = metadata,
             });
         }

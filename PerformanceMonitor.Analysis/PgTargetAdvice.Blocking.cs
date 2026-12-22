@@ -294,7 +294,6 @@ public static partial class PgTargetAdvice
     {
         var queryMs = fact.Metadata.GetValueOrDefault(PgTargetScorer.LongRunningQueryMaxMsKey);
         var pid = fact.Metadata.GetValueOrDefault(PgTargetScorer.LongRunningQueryPidKey);
-        var queryId = fact.Metadata.GetValueOrDefault(PgTargetScorer.LongRunningQueryIdKey);
         var runnerCaptures = fact.Metadata.GetValueOrDefault("runner_captures_seen");
         var recurring = fact.Metadata.GetValueOrDefault(PgTargetScorer.LongRunningQueryCapturesKey);
         var waiting = fact.Metadata.GetValueOrDefault(PgTargetScorer.LongRunningQueryWaitingKey) > 0;
@@ -307,7 +306,7 @@ public static partial class PgTargetAdvice
 
         var inv = new StringBuilder();
         inv.Append(CultureInfo.InvariantCulture,
-            $"The longest-running active statement in the window: {runner}{database}, pid {pid:0}{(queryId != 0 ? $", query_id {queryId:0}" : ", no query_id on the row")}, had been running for {FormatDuration(queryMs)} at its longest sighting{(hasLastSeen ? $", last seen {FormatAge(lastSeenSeconds)} before the window's end" : string.Empty)}, over the {FormatDuration(PgTargetScorer.LongRunningQueryWarningMs)} floor in {runnerCaptures:0} {(runnerCaptures == 1 ? "capture" : "captures")}; {runners:0} distinct {(runners == 1 ? "runner was" : "runners were")} over the floor across {capturesWithRunners:0} {(capturesWithRunners == 1 ? "capture" : "captures")}.");
+            $"The longest-running active statement in the window: {runner}{database}, pid {pid:0}{(fact.QueryId is { } queryId ? $", query_id {queryId}" : ", no query_id on the row")}, had been running for {FormatDuration(queryMs)} at its longest sighting{(hasLastSeen ? $", last seen {FormatAge(lastSeenSeconds)} before the window's end" : string.Empty)}, over the {FormatDuration(PgTargetScorer.LongRunningQueryWarningMs)} floor in {runnerCaptures:0} {(runnerCaptures == 1 ? "capture" : "captures")}; {runners:0} distinct {(runners == 1 ? "runner was" : "runners were")} over the floor across {capturesWithRunners:0} {(capturesWithRunners == 1 ? "capture" : "captures")}.");
         inv.Append(waiting
             ? " Its sightings carried a wait event other than Lock: it was waiting on I/O, IPC or a lightweight lock at least once, not only burning CPU."
             : " Its sightings carried no wait event: it was on CPU each time it was sampled.");

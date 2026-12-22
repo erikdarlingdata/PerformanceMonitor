@@ -105,9 +105,6 @@ public static partial class PgTargetScorer
     public const string LongRunningQueryMaxMsKey = "max_query_ms";
     /// <summary>Metadata key: the longest runner's backend pid (see <see cref="BlockingHeadPidKey"/>).</summary>
     public const string LongRunningQueryPidKey = "runner_pid";
-    /// <summary>Metadata key: the longest runner's <c>query_id</c> (PostgreSQL's normalised fingerprint; 0 when the
-    /// row carried none — pre-14, <c>compute_query_id</c> off, or redacted).</summary>
-    public const string LongRunningQueryIdKey = "runner_query_id";
     /// <summary>Metadata key: the most captures any ONE runner (pid + query_id) was seen over the floor in — the
     /// persistence witness.</summary>
     public const string LongRunningQueryCapturesKey = "runner_captures";

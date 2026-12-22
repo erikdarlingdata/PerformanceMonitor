@@ -301,14 +301,12 @@ SELECT
         };
         if (row.TopQueryId is { } topId)
         {
-            burn.Metadata[PgTargetScorer.KernelTopQueryIdKey] = topId;
+            burn.QueryId = topId;
             burn.Metadata[PgTargetScorer.KernelTopQueryShareKey] = cpuMs > 0 ? row.TopQueryCpuMs / cpuMs : 0;
             burn.Metadata["top_query_cpu_ms"] = row.TopQueryCpuMs;
             /* The statement's database travels through the one string seam a server-scoped fact has that the
-               reconciler does not fold on (DatabaseName is the fold key — and this fact is the server's, not the
-               database's); the id itself is a double in Metadata, exact to 2^53, which every queryid is not, so the
-               advice renders it with "0" formatting and the bad-actor hop matches through PgTargetFactKeys.BadActorKey
-               on the same double. */
+               reconciler does not fold on (DatabaseName is the fold key, and this fact is the server's, not the
+               database's). */
             if (row.TopQueryDatabase is { Length: > 0 } db)
                 burn.ObjectName = db;
         }

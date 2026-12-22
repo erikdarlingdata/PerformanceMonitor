@@ -50,10 +50,8 @@ public static partial class PgTargetScorer
     public const string KernelUserShareKey = "user_share";
     /// <summary>Plan CPU (<c>plan_user_time + plan_system_time</c>) as a share of all CPU counted.</summary>
     public const string KernelPlanCpuShareKey = "plan_cpu_share";
-    /// <summary>The <c>query_id</c> that burned the most CPU in the window — the CPU bad actor, a different ordering
-    /// from lane 7's exec-time one.</summary>
-    public const string KernelTopQueryIdKey = "top_query_id";
-    /// <summary>That statement's share of the window's CPU.</summary>
+    /// <summary>The share of the window's CPU burned by the statement <see cref="Fact.QueryId"/> names — the CPU bad
+    /// actor, a different ordering from lane 7's exec-time one.</summary>
     public const string KernelTopQueryShareKey = "top_query_share";
     /// <summary>The kernel source's own rated time in ms — the cores-busy denominator.</summary>
     public const string KernelObservedMsKey = "kernel_observed_ms";
