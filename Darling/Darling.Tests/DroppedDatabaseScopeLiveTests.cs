@@ -466,7 +466,7 @@ VALUES ($1, $2, $3, 'procedure_stats', $4, 100, 'SUCCESS', NULL, 1, 80, 20)",
                 CollectionIdGenerator.Next(), at, serverId, serverName, database);
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 @"INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, waiting_tasks_count, wait_time_ms, signal_wait_time_ms, delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms, sample_interval_seconds)
-                  VALUES ($1,$2,$3,$4,'QDS_ASYNC_QUEUE',10,100,0,1,$5,0,60)",
+                  VALUES ($1,$2,$3,$4,'QDS_LOADDB',10,100,0,1,$5,0,60)",
                 CollectionIdGenerator.Next(), at, serverId, serverName, waitMs);
         }
 
@@ -481,7 +481,7 @@ VALUES ($1, $2, $3, 'procedure_stats', $4, 100, 'SUCCESS', NULL, 1, 80, 20)",
         Assert.Equal(1, median.GetProperty("databases_in_read_cost_median").GetInt32());
         Assert.Equal(90.0, median.GetProperty("slowest_share_pct").GetDouble());
         Assert.Equal(1, median.GetProperty("databases_in_churn_median").GetInt32());
-        Assert.InRange(median.GetProperty("qds_wait_ms_per_hour").GetDouble(), 1.0, 1_000_000.0);
+        Assert.Equal(216000.0, median.GetProperty("qds_wait_ms_per_hour").GetDouble());
     }
 
     [Fact]

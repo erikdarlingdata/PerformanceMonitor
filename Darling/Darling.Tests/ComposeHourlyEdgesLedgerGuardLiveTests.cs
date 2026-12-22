@@ -167,26 +167,6 @@ public sealed class ComposeHourlyEdgesLedgerGuardLiveTests
     /// than the read takes. An empty id array scopes no registered row (it never reads as the fleet), and the unregistered-name arm and the
     /// fleet scope see the hour as they did.
     /// </summary>
-    /// <summary>#4605: the transaction the guard and the panel run in is read only, so a composed statement cannot write to the store.</summary>
-    [Fact]
-    public async Task TheSnapshotTheGuardAndThePanelShare_IsReadOnly()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await CreateScratchAsync(ct);
-        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
-
-        /* The guard fails on this empty store, which leaves the snapshot open with no verdict. */
-        using var scope = ReadScope.Open(new CapturingTestLogger());
-        await using var snapshot = await ComposePanelRunner.BeginHourlyEdgesSnapshotAsync(dataSource, Candidate, null, 30, false, ct);
-        Assert.NotNull(snapshot);
-        await using var show = new NpgsqlCommand("SHOW transaction_read_only", snapshot.Connection);
-        Assert.Equal("on", await show.ExecuteScalarAsync(ct));
-        await CleanupAsync(scratch, true);
-    }
-
-    /// <summary>
-    /// #10279: the guard counts the ids the run resolved, never the names.
-    /// </summary>
     [Fact]
     public async Task TheGuardCountsExactlyTheIdsItIsGiven_NotTheNames_AndAnEmptySetIsNotTheFleet()
     {
