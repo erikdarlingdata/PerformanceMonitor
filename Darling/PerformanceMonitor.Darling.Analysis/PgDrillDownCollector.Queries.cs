@@ -45,10 +45,10 @@ WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
 ORDER BY sqlserver_cpu_utilization DESC
 LIMIT 1";
 
-    /// <summary>#7896: one entry per request. A long request is sampled in several snapshots with climbing CPU, so keep its
-    /// longest sample before ranking. <see cref="PerformanceMonitor.Analysis.QueriesAtSpikeRequestKey"/> defines the request
-    /// key. A NULL computed start or request_id groups as one key. Lite's twin is
-    /// DrillDownCollector.CollectQueriesAtSpike.</summary>
+    /// <summary>#7896: each request once, at its longest sample, before ranking and cutting to five, since snapshots
+    /// repeat a live request. A request is (session_id, request_id, request_no), request_no counting gaps over
+    /// <see cref="PerformanceMonitor.Analysis.QueriesAtSpikeRequestKey.StartGapSeconds"/> between computed starts.
+    /// NULLs group as one key. Lite's twin is DrillDownCollector.CollectQueriesAtSpike.</summary>
     public const string QueriesAtSpikeSql = $@"
 SELECT collection_time, session_id, database_name, status,
        cpu_time_ms, total_elapsed_time_ms, logical_reads,
@@ -159,22 +159,18 @@ LIMIT 5";
     }
 
     /// <summary>
-    /// #3648: <c>max_dop</c> in <c>sys.dm_exec_query_stats</c> is a per-plan high-water mark since the plan was cached, so
-    /// <c>MAX</c> over a query_hash would report a plan compiled before a MAXDOP pin. <c>max_dop</c> is therefore the newest
-    /// plan's reading, and the cross-plan maximum is <c>max_dop_any_plan</c>. NULL stays null, never 0.
-    ///
-    /// <para>#11246: both apps print the text at the group's newest <c>collection_time</c>, ties to the greatest text in code
-    /// point order. Here the pick needs <c>COLLATE "C"</c>, which DuckDB lacks, so Lite cannot share this SQL.</para>
-    ///
-    /// <para>#3959: rank and cut without the statement text, since <c>v_query_stats</c> resolves text from the fleet-wide
-    /// <c>query_text_dim</c> for every row. Keep the window range predicates on every per-group read so TimescaleDB drops
-    /// chunks at plan time.</para>
-    ///
-    /// <para>#11897: rank by <c>SUM(delta_worker_time)</c> alone and read the other figures for the five only, by the
-    /// (server_id, query_hash, collection_time) index. A newest row with no <c>max_dop</c> prints null.</para>
-    ///
-    /// <para>NULL database or hash keys need two <c>UNION ALL</c> arms: equality (index served) and
-    /// <c>IS NOT DISTINCT FROM</c> behind a one-time NULL test. An <c>OR</c> would give up the index.</para>
+    /// #3648: DMV <c>max_dop</c> is a per-plan high-water mark, so <c>MAX</c> over a hash could report a DOP that predates a
+    /// MAXDOP 1 pin.
+    /// <para><c>max_dop</c> is the NEWEST plan's reading. The cross-plan figure is <c>max_dop_any_plan</c> with its last
+    /// seen time and <c>plan_count</c>. NULL stays null, not 0 (the DMV never reports 0). Columns are appended so ordinals
+    /// hold. Text is the newest <c>collection_time</c>'s, ties by <c>COLLATE "C"</c>, which Lite's DuckDB lacks
+    /// (#11246).</para>
+    /// <para>Ranking and the cut to five happen without text, read afterwards (#3959, #5320). Range predicates stay on every
+    /// per-group read so chunks are dropped at plan time.</para>
+    /// <para>Ranking is <c>SUM(delta_worker_time)</c> only, and other figures are read for the five by the
+    /// (server_id, query_hash, collection_time) index (#11897). A newest row with no reading prints null.</para>
+    /// <para>NULL keys need <c>IS NOT DISTINCT FROM</c>: each read is two <c>UNION ALL</c> arms, equality for the index and
+    /// the NULL arm behind a one-time filter. An <c>OR</c> would lose the index.</para>
     /// </summary>
     public const string TopCpuQueriesSql = @"
 WITH ranked AS
@@ -536,10 +532,10 @@ FROM offenders AS o
 ORDER BY o.worker_ratio DESC";
 
     /// <summary>
-    /// #5361: the whole inline text of the parameter-sensitive plans the reader keeps, which
-    /// <see cref="ParameterSensitiveSql"/> only flags because it runs before the cap. <c>$4</c> to <c>$6</c> are parallel arrays
-    /// of database, query hash and plan hash, NULL matching NULL. The extra <c>= ANY</c> on the hash lets the index serve it.
-    /// The text is the view's own <c>COALESCE</c> (#1767).
+    /// Inline text for the parameter-sensitive plans the reader keeps (#5361), flagged <c>has_inline_text</c> but not
+    /// carried. Each row is the newest with executions. $1-$3 server and window, $4-$6 database, query hash and plan hash
+    /// arrays, NULL matching NULL. <c>= ANY</c> is also stated so the index serves it. <see cref="StatementPreview"/>
+    /// judges and cuts the text (#5320, #1767).
     /// </summary>
     public const string ParameterSensitiveInlineTextSql = @"
 SELECT DISTINCT ON (q.database_name, q.query_hash, q.query_plan_hash)
@@ -803,9 +799,9 @@ WHERE digest = ANY($1)";
     ];
 
     /// <summary>
-    /// #11347: for a pass anchored at an instant, interval-table rows stored after the window end ($4) read as raw's newest
-    /// snapshot at or before it (<see cref="QueryStoreAsOfSplit"/>), as the fact reads them. The caller then applies
-    /// <see cref="EndingAtTheWindow"/>. Throws when the statement has no interval table half.
+    /// #11347: <paramref name="sql"/> for a pass anchored at an instant, reading rows stored after the window end ($4) as
+    /// the interval's newest snapshot at or before it (<see cref="QueryStoreAsOfSplit"/>), as the fact does. The caller
+    /// then applies <see cref="EndingAtTheWindow"/>. Throws with no interval table half to split.
     /// </summary>
     internal static string SplittingAtTheWindow(string sql, bool days) =>
         days ? WithLateLookups(SplitTableHalves(sql, true)) : SplitTableHalves(sql, false);
@@ -1297,10 +1293,11 @@ FROM top_five AS t
 ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", t.database_name, t.query_id, t.query_hash NULLS LAST, t.replica_role NULLS LAST";
 
     /// <summary>
-    /// The force target of the best plan, for the five output rows (#10260). <c>MAX(plan_id)</c> is a wrong target when the id
-    /// also belongs to another hash group: Query Store renumbers after a clear, restore or database recreate, so a force would
-    /// name a different plan. <c>plan_pick</c> takes an id of the best hash that no other group holds, newest group first.
-    /// With none, the row is not forceable and <c>best_plan_withheld_reason</c> says why.
+    /// Picks the force target for the five output rows from <c>plan_pairs</c> (#10260). Query Store renumbers ids after a
+    /// clear, restore or drop and recreate, so <c>MAX(plan_id)</c> may name another hash group's plan. <c>plan_pick</c>
+    /// takes a plan_id of the best hash that no other group holds, newest first, not one whose map hash differs.
+    /// With none, <c>best_plan_id</c> is 0 and unforceable with a reason (<c>plan_id_reused</c>, <c>plan_hash_moved</c> or
+    /// <c>plan_id_unconfirmed</c>).
     /// </summary>
     private const string RegressedQueriesPlanPick = @"plan_pick AS
 (
@@ -1359,17 +1356,21 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         "CASE WHEN pick.plan_id IS NULL THEN CASE WHEN COALESCE(pick.hash_groups, 0) = 0 THEN 'plan_id_unconfirmed' WHEN pick.reused THEN 'plan_id_reused' ELSE 'plan_hash_moved' END END";
 
     /// <summary>
-    /// The regressed-queries read over per-day totals for closed days and the interval table for the rest (#5794, #5448,
-    /// #5812). $1 to $7 as <see cref="RegressedQueriesTableSql"/>, $8 built days, $9 live floor, $10 each built day's
-    /// watermark, all from the same REPEATABLE READ snapshot as this read.
-    ///
-    /// <para>One difference from the table twin: it matches exact (database, query_id) pairs, not two <c>ANY</c> lists, because
-    /// query ids are numbered per database and an offender the fact excluded must not reach a force (#5630). The table twin
-    /// keeps the list match (#5957).</para>
-    ///
-    /// <para>The live half seeks per pair through an explicit LATERAL. Do not write it as <c>(database_name, query_id) IN
-    /// (SELECT ... FROM unnest(...))</c>: over the partitioned table that semi-join loses the seek and times out. NULL offenders
-    /// are not supported: the caller runs <see cref="RegressedQueriesTableSql"/>.</para>
+    /// <see cref="RegressedQueriesTableSql"/> over per-day totals for closed days (#5794), split as
+    /// <c>PgFactCollector.PlanRegressionDailySql</c> splits (#5448, #5812). $1-$7 as the table twin, $8 built days
+    /// (<see cref="PlanRegressionDaily.BuiltDaysSql"/>), $9 live floor, $10 watermarks aligned with $8. $8-$10 come from
+    /// the same REPEATABLE READ snapshot as this read.
+    /// <para>Why: the table twin reads every offender row from every partition, mostly cold heap reads.</para>
+    /// <para>Same rows: totals are exact sums. Routes differ only for a snapshot collected over a day before its last
+    /// execution. <c>query_hash</c> and <c>query_text</c> are looked up for the five rows only.</para>
+    /// <para>One difference: the table twin matches <c>database_name = ANY($5) AND query_id = ANY($6)</c>, admitting cross
+    /// pairs since ids are per database. This read matches exact pairs, so an excluded offender never reaches a force
+    /// (#5630). The table twin keeps the old match (#5957),
+    /// pinned by <c>PlanRegressionDrillDownDailyParityLiveTests</c>.</para>
+    /// <para>Drive the interval table per pair by LATERAL on
+    /// <see cref="QueryStoreBackgroundIndexes.LatestDatabaseQueryFirstExec"/>. A
+    /// <c>(database_name, query_id) IN (SELECT ... unnest)</c> semi-join loses the seek over the partitioned table and
+    /// times out. NULL offenders are unsupported: the caller runs the table read.</para>
     /// </summary>
     public static string RegressedQueriesDailySql => RegressedQueriesHead + RegressedQueriesDailyMiddle + RegressedQueriesDailyTail;
 
@@ -1652,9 +1653,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
     internal const string StatementFilterPlaceholder = "TRUE /*STMT*/";
 
     /// <summary>
-    /// #10262: keeps only the fact's statements, by <see cref="PlanRegressionOffender.StatementFilter"/>'s two key lists, so a
-    /// statement the input check left out never reaches the list or a force. A NULL-hash row of such a query is dropped too.
-    /// A query with any NULL-hash offender keeps every row.
+    /// #10262: keeps only the fact's statements, by <see cref="PlanRegressionOffender.StatementFilter"/>'s two key lists
+    /// at <paramref name="queriesParameter"/> and the next, so a left-out statement never reaches a force. A NULL-hash row
+    /// of a filtered query is dropped. A query with a NULL-hash offender keeps every row.
     /// </summary>
     internal static string RegressedQueriesStatementFilterSql(int queriesParameter) =>
         "($" + queriesParameter + "::text[] IS NULL"
@@ -1662,12 +1663,11 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
         + " OR (query_hash IS NOT NULL AND (database_name || chr(1) || query_id::text || chr(1) || query_hash) = ANY($" + (queriesParameter + 1) + "::text[])))";
 
     /// <summary>
-    /// Top regressed queries behind a PLAN_REGRESSION finding: Detector B's 14-day comparison, not the analysis window, so
-    /// the older best-plan baseline is present. It covers the fact's offenders (#3902), or every query if the fact did not run.
-    ///
-    /// <para>#5794: when the fact read per-day totals, this runs <see cref="RegressedQueriesDailySql"/> and re-reads the built
-    /// days in one REPEATABLE READ transaction, not from the fact: a day rebuilt or marked late between two snapshots would
-    /// count twice or not at all.</para>
+    /// Regressed queries behind a PLAN_REGRESSION finding: Detector B for the top 5 offenders over its own 14-day window,
+    /// NOT the analysis window, so the best-plan baseline is present (#3902, all queries if the fact did not run).
+    /// <para>#5794: when the fact read per-day totals and listed offenders, runs <see cref="RegressedQueriesDailySql"/>.
+    /// Built days and watermarks are read again in one REPEATABLE READ READ ONLY transaction, because a rebuild between
+    /// snapshots would count a day twice or not at all. Otherwise the table read runs.</para>
     /// </summary>
     private async Task CollectRegressedQueries(AnalysisFinding finding, AnalysisContext context)
     {

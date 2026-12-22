@@ -22,9 +22,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Orchestrates the analysis pipeline (collect, score, traverse, persist) for one server and window.
-/// <para>Port of Lite's AnalysisService. The window is host UTC, as collectors stamp <c>collection_time</c>.</para>
-/// <para>#3542: two engine sets (SQL Server, PostgreSQL target), picked per call because one singleton serves all servers.</para>
+/// Runs the analysis pipeline (collect, score, traverse, persist) for one server and window, on demand or on a timer.
+/// Findings are mute-filtered and enriched before insert. The window is host UTC, like the collectors' <c>collection_time</c>,
+/// so <c>ServerUtcOffset</c> stays zero. The engine set is picked per call from <c>servers.engine_kind</c> (#3542).
 /// </summary>
 public sealed class DarlingAnalysisService
 {
@@ -247,14 +247,15 @@ public sealed class DarlingAnalysisService
     }
 
     /// <param name="postgres">The store, read as whatever role this data source connects as.</param>
-    /// <param name="planFetcher">Optional. The SQL Server drill-down's cached-plan fetch.</param>
+    /// <param name="planFetcher">Optional, the SQL Server drill-down's cached-plan fetch.</param>
     /// <param name="logger">Optional.</param>
-    /// <param name="baselineCache">#3941: the process's shared baseline tier. Null keeps each provider's cache private.</param>
-    /// <param name="analyzerConfig">#4535: the plan analyzer's per-rule config. Null is the default config.</param>
-    /// <param name="sqlServerCollectorWrapper">#9149 test seam: wraps the SQL Server fact collector.</param>
-    /// <param name="sqlServerDetectorWrapper">#9879 test seam: wraps the SQL Server anomaly detector.</param>
-    /// <param name="pgTargetCollectorWrapper">#11817 test seam: wraps the PostgreSQL-target fact collector.</param>
-    /// <param name="pgTargetDetectorWrapper">#11817 test seam: wraps the PostgreSQL-target anomaly detector.</param>
+    /// <param name="baselineCache">The process's shared baseline tier (#3941). Null keeps each provider's cache private.</param>
+    /// <param name="analyzerConfig">The plan analyzer's per-rule config (#4535). Null is
+    /// <see cref="PerformanceMonitor.PlanAnalysis.AnalyzerConfig.Default"/>.</param>
+    /// <param name="sqlServerCollectorWrapper">Test seam (#9149): wraps the SQL Server set's fact collector. Null keeps it.</param>
+    /// <param name="sqlServerDetectorWrapper">Test seam (#9879): wraps the SQL Server set's anomaly detector. Null keeps it.</param>
+    /// <param name="pgTargetCollectorWrapper">Test seam (#11817): the PostgreSQL-target set's fact collector.</param>
+    /// <param name="pgTargetDetectorWrapper">Test seam (#11817): the PostgreSQL-target set's anomaly detector.</param>
     public DarlingAnalysisService(
         NpgsqlDataSource postgres,
         IPlanFetcher? planFetcher = null,
@@ -306,10 +307,10 @@ public sealed class DarlingAnalysisService
     }
 
     /// <summary>
-    /// Runs the full pipeline for a server. Default range: the last 4 hours, host UTC.
-    /// <para>#2506: <paramref name="asOfUtc"/> moves the window's END. An anchored pass does not persist.</para>
-    /// <para>#5633: <c>persistCollectionCaveats</c> is true only for the scheduled pass. The <c>mcp</c> role cannot write
-    /// <c>collect.analysis_collection_caveats</c>.</para>
+    /// Runs the full analysis pipeline for a server. The default range is the last 4 hours on the host UTC clock.
+    /// <para><paramref name="asOfUtc"/> moves the END of the window off "now" (#2506). An anchored pass does not persist
+    /// (<see cref="AnalysisContext.PersistFindings"/>). <c>persistCollectionCaveats</c> is true only for the scheduled pass:
+    /// only the service role may write <c>collect.analysis_collection_caveats</c> (#5633).</para>
     /// </summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
         Justification = "The two tokens are at positions 4 and 5 and the Darling worker passes them POSITIONALLY. " +
@@ -1048,11 +1049,12 @@ public sealed class DarlingAnalysisService
     }
 
     /// <summary>
-    /// Collect, detect and score without graph traversal. Returns scored facts, the window coverage (#3538, null only
-    /// when collection threw) and the collection caveats (#3691). Nothing persists.
-    /// <para>#2506: <paramref name="asOfUtc"/> anchors the window's END. #3691: detection skips a never-observed window.</para>
-    /// <para>#8570: <paramref name="sources"/> limits reading to the families those sources and their scoring need.</para>
-    /// <para>#10096: families and detectors run under on-demand budgets, and what they leave out is named, not failed.</para>
+    /// Collect, detect and score without graph traversal: raw facts, window coverage (#3538) and collection failures (#3691).
+    /// Coverage is returned, not held on a property, because two on-demand callers can overlap. Null only when collection threw.
+    /// <para><paramref name="asOfUtc"/> anchors the window's END, null is "now" (#2506). Nothing here persists. The detector
+    /// skips a window the collector never observed, because a deviation is measured against the window's own rate.</para>
+    /// <para><paramref name="sources"/>, when set, limit the families read, the detector run and the facts returned (#8570).
+    /// Families and detectors run under on-demand budgets, and what they leave out is named, not failed (#10096).</para>
     /// </summary>
     public Task<(List<Fact> Facts, WindowCoverage? Coverage, CollectionCaveatState Caveats)> CollectAndScoreFactsAsync(
         int serverId, string serverName, int hoursBack = 4, DateTime? asOfUtc = null, CancellationToken cancellationToken = default) =>
@@ -1149,8 +1151,9 @@ public sealed class DarlingAnalysisService
     }
 
     /// <summary>
-    /// audit_config's read (#4192): narrow family collection, no coverage witness or anomaly detector.
-    /// <para>#4206: the scorer runs, because the PostgreSQL AuditConfig projection maps <see cref="Fact.Severity"/>.</para>
+    /// audit_config's read (#4192): the engine's config family collection only, with no coverage witness or anomaly detector.
+    /// Falls back to <see cref="IFactCollector.CollectFactsAsync"/> for any other collector. The scorer still runs, because
+    /// the PostgreSQL AuditConfig projection maps <see cref="Fact.Severity"/> to ok/review/warning (#4206).
     /// </summary>
     public async Task<List<Fact>> CollectConfigAuditFactsAsync(
         int serverId, string serverName, DateTime? asOfUtc = null, CancellationToken cancellationToken = default)
@@ -1197,10 +1200,10 @@ public sealed class DarlingAnalysisService
     }
 
     /// <summary>
-    /// Facts for two periods, each with its window coverage (#3538), plus per-server dispersion for the baselined metrics so
-    /// <c>compare_analysis</c> can band in robust sigma. The bucket is the comparison window's START hour by day-of-week, as
-    /// the anomaly detectors read it. A failed baseline read gives an empty map (absolute rule).
-    /// <para>#5558: the last two elements are the secondary-replica sets each context filtered with.</para>
+    /// Analyzes two periods and returns each side's facts and observed coverage (#3538), plus the stored dispersion that
+    /// <c>compare_analysis</c> bands deltas with. The dispersion bucket is the comparison window's START hour by day-of-week,
+    /// as the anomaly detectors read it. A failed baseline read gives an empty map. The last two elements are the
+    /// secondary-replica sets each window filtered with, null when collection threw (#5558).
     /// </summary>
     public async Task<(List<Fact> BaselineFacts, List<Fact> ComparisonFacts, WindowCoverage? BaselineCoverage, WindowCoverage? ComparisonCoverage, IReadOnlyDictionary<string, BaselineBucket> Dispersion, IReadOnlySet<string>? BaselineSecondaries, IReadOnlySet<string>? ComparisonSecondaries)> ComparePeriodsAsync(
         int serverId, string serverName,
@@ -1216,9 +1219,10 @@ public sealed class DarlingAnalysisService
     }
 
     /// <summary>
-    /// <see cref="ComparePeriodsAsync"/> on demand (#10096): both windows share one <see cref="OnDemandFamilyBudget"/>
-    /// deadline, and a family either window left out is removed from both, and named.
-    /// <para>#10454: a baseline metric not finished in time is absent (absolute rule), and its compute keeps running (#9972).</para>
+    /// <see cref="ComparePeriodsAsync"/> for <c>compare_analysis</c> (#10096): both windows share one family deadline, and a
+    /// family either window left out is removed from both before scoring. Baseline lookups share that deadline (#10454): an
+    /// unfinished metric takes the absolute rule, is named in <see cref="ComparisonFamilyCuts.BaselinesLeftOut"/>, and keeps
+    /// computing for a later call (#9972).
     /// </summary>
     public Task<(List<Fact> BaselineFacts, List<Fact> ComparisonFacts, WindowCoverage? BaselineCoverage, WindowCoverage? ComparisonCoverage, IReadOnlyDictionary<string, BaselineBucket> Dispersion, IReadOnlySet<string>? BaselineSecondaries, IReadOnlySet<string>? ComparisonSecondaries, ComparisonFamilyCuts FamilyCuts)> ComparePeriodsOnDemandAsync(
         int serverId, string serverName,
@@ -1348,8 +1352,9 @@ public sealed class DarlingAnalysisService
     }
 
     /// <summary>
-    /// #10096: removes from both windows each family one window left out for time, so a one-sided family never reads as new or
-    /// resolved facts. Returns the families left out, baseline first. #11813: also counts families outside the budget.
+    /// Removes each family one window left out for time from the other window too (#10096), so a one-sided family cannot
+    /// count as all new or resolved. Returns the families left out, baseline window's first.
+    /// <para><paramref name="familiesRanOutsideBudget"/> says the collector runs families the budget does not govern (#11813).</para>
     /// </summary>
     internal static ComparisonFamilyCuts LeaveOutOfBothWindows(
         AnalysisContext baselineContext, List<Fact> baselineFacts, AnalysisContext comparisonContext, List<Fact> comparisonFacts,
@@ -1542,8 +1547,9 @@ public sealed class DarlingAnalysisService
     }
 
     /// <summary>
-    /// Mutes a finding pattern and returns what the write did, including <see cref="MuteRegistration.Failed"/> (#3541, #3653).
-    /// An empty <see cref="AnalysisFinding.StoryPath"/> means only the hash is known, and the store resolves the path.
+    /// Mutes a finding pattern and returns what the write did, including <see cref="MuteRegistration.Failed"/> (#3653).
+    /// An empty <see cref="AnalysisFinding.StoryPath"/> means only the hash is known, so the store resolves the path from
+    /// retained findings, or writes a placeholder.
     /// </summary>
     public async Task<MuteWriteResult> MuteFindingAsync(AnalysisFinding finding, string? reason = null)
     {
@@ -1555,8 +1561,9 @@ public sealed class DarlingAnalysisService
     }
 
     /// <summary>
-    /// Removes the mute for <paramref name="storyPathHash"/> in one scope: one server, or all servers when null or 0 (#6383).
-    /// The read returns both scopes, so filter to the exact scope. Duplicate rows (no unique key) are all removed.
+    /// Removes the mute for <paramref name="storyPathHash"/> in one scope: a server, or all servers when null or 0 (#6383).
+    /// The store read returns both scopes, so the exact scope is filtered here. The hash match is case-sensitive like the
+    /// mute filter, and duplicate rows are all removed (no unique key).
     /// </summary>
     public async Task<UnmuteWriteResult> UnmuteFindingAsync(int? serverId, string storyPathHash)
     {
@@ -1779,9 +1786,9 @@ AND   capture_time >= COALESCE(
 ORDER BY database_name, capture_time";
 
     /// <summary>
-    /// #5633: successful zero-row <c>trace_flags</c> runs, the only sign the last flag was disabled.
-    /// <c>$1</c> server_id, <c>$2</c> window start, <c>$3</c> window end. Runs in the window plus the newest before it,
-    /// no older than the retention floor. Reads base <c>collection_log</c>, not <c>v_collection_log</c>.
+    /// Successful <c>trace_flags</c> runs that stored zero rows (#5633): without them "the last flag was disabled" is
+    /// invisible. Bounded like <see cref="TraceFlagSnapshotsForAttributionSql"/>. <c>$1</c> server_id, <c>$2</c> window start,
+    /// <c>$3</c> window end. Reads the base <c>collection_log</c> like every attribution read.
     /// </summary>
     public static readonly string EmptyTraceFlagRunsForAttributionSql = $@"
 (SELECT collection_time
@@ -1805,9 +1812,9 @@ UNION ALL
  LIMIT 1)";
 
     /// <summary>
-    /// #11030: successful zero-row <c>server_config</c> runs (nothing changed). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window.
-    /// Returns run START (log time minus <c>duration_ms</c>) so a change landing mid-run stays inside the trace anchor span.
-    /// Bounds use the stored log time. No retention floor: older runs never matter.
+    /// Successful <c>server_config</c> runs that stored zero rows (#11030): the change's observation gap starts at the newest.
+    /// Each row is the run's START, because the log row is stamped at run END and a change can land during the run.
+    /// The bounds stay on the stored log time. <c>$1</c> server_id, <c>$2</c> window start, <c>$3</c> window end.
     /// </summary>
     public const string EmptyServerConfigRunsForAttributionSql = @"
 (SELECT collection_time - make_interval(secs => COALESCE(duration_ms, 0) / 1000.0) AS collection_time
@@ -1846,11 +1853,13 @@ AND   capture_time >= COALESCE(
 ORDER BY capture_time, trace_flag";
 
     /// <summary>
-    /// #3740: msg 15457 (sp_configure) lines from the default trace between the two config captures. Selected by
-    /// <c>error_number</c>, which is language independent.
-    /// <para><c>event_time</c> is the server's LOCAL time, captures are naive UTC. The SQL window is widened an hour and
-    /// <see cref="ServerLocalTimes.TraceLinesInWindow"/> applies the exact one per line, across DST (#4821). No offset reads as UTC.</para>
-    /// <para>#8570: the redundant <c>collection_time</c> bound lets the read use the index. A day covers clock skew.</para>
+    /// The default trace's sp_configure lines (msg 15457) in <c>($2, $3]</c>, naive UTC (#3740). Selected on
+    /// <c>error_number</c>, which does not change with the instance's language. The base table has no <c>v_*</c> view.
+    /// <para>The stored <c>event_time</c> is the monitored server's LOCAL wall clock, so the SQL window is widened an hour each
+    /// side with no LIMIT and <see cref="ServerLocalTimes.TraceLinesInWindow"/> applies the exact window after conversion
+    /// (#4821). A server with no offset reads as UTC.</para>
+    /// <para>The redundant <c>collection_time</c> bound makes the read walk the index (#8570). A line is collected after it
+    /// happens, with a day of margin for clock skew.</para>
     /// </summary>
     public const string ReconfigureTraceLinesForAttributionSql = @"
 WITH newest AS (
@@ -1880,13 +1889,12 @@ AND   dte.event_time - make_interval(mins => svr.offset_minutes) <= $3 + interva
 ORDER BY event_time_local";
 
     /// <summary>
-    /// #3653, #3740: when a config value (server setting, database option, trace flag) changed inside the window, compare the
-    /// four hours before and after and append ONE <c>CONFIG_CHANGED</c> fact. See <see cref="ConfigChangeAttribution"/>.
-    /// <para>Each family diffs against its own capture times, since collectors stamp seconds apart. The default trace says
-    /// when, else the first observation is used.</para>
-    /// <para>Engine gate is by reference so an unstamped (NULL kind) server attributes like a stamped SQL Server one.</para>
-    /// <para>#9879: on demand the compare has a deadline, and snapshot and trace reads stop at the pass end. What is cut is
-    /// named. #2299: a store fault means no card, and shutdown propagates.</para>
+    /// Step 2.5 of the pass (#3653, #3740): if a config value first appears changed inside the window, compares the four hours
+    /// before and after and appends one <c>CONFIG_CHANGED</c> fact (<see cref="ConfigChangeAttribution"/>).
+    /// <para>Each family is grouped against its OWN capture times, because the collectors stamp them seconds apart. The diff
+    /// says what changed, and the trace line (when it resolves) says when.</para>
+    /// <para>The engine gate is by identity, so an unstamped (NULL kind) row attributes like a stamped SQL Server row.</para>
+    /// <para>On-demand passes bound the compare (#9879) and name it as left out. A store fault means no card and one Warning.</para>
     /// </summary>
     private async Task AttributeConfigChangesAsync(AnalysisEngineSet engine, AnalysisContext context, List<Fact> facts)
     {
@@ -2320,9 +2328,9 @@ FROM servers
 WHERE server_id = $1";
 
     /// <summary>
-    /// The engine set for <paramref name="serverId"/>, read from the registry on EVERY call (#3542), since a re-pointed
-    /// registration changes engine. NULL, unknown or missing selects SQL Server (#2530). No catch: defaulting on a
-    /// transient fault would run SQL Server analysis against a PostgreSQL target and persist its verdict.
+    /// Which engine set analyzes <paramref name="serverId"/>, decided from the registry on every call (#3542).
+    /// Anything not PostgreSQL, including NULL or a missing row, selects SQL Server. No cache: a re-pointed registration
+    /// changes <c>engine_kind</c>. No catch: falling back to SQL Server would persist a wrong verdict for a PostgreSQL target.
     /// </summary>
     internal async Task<(AnalysisEngineSet Engine, string? EngineKind)> ResolveEngineAsync(int serverId, CancellationToken cancellationToken)
     {

@@ -29,10 +29,10 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 internal sealed record PlanFetchPendingFigures(int? Pending, int? OldestSeconds, int? LeftOut);
 
 /// <summary>
-/// Service-side reads for <see cref="DarlingMcpDataTools"/>. Windows are naive-UTC <c>collection_time</c>, sent
-/// <c>Kind=Unspecified</c> (<c>Kind=Utc</c> throws in Npgsql 6+).
-/// <para>SQL is public for tests. <c>server_properties</c> and <c>procedure_stats</c> have no <c>v_*</c> view. Query text and
-/// plan reads use <c>v_query_stats</c> (#1767), since the base columns are NULL.</para>
+/// Service-side reads for the core data MCP tools (<see cref="DarlingMcpDataTools"/>). Window bounds are naive UTC, sent
+/// <c>Kind=Unspecified</c> because a <c>Kind=Utc</c> DateTime maps to timestamptz and throws.
+/// <para>SQL strings are public consts so tests pin them without Postgres. A read of <c>query_text</c> or
+/// <c>query_plan_xml</c> uses <c>v_query_stats</c> because the base columns are NULL (#1767).</para>
 /// </summary>
 internal static partial class DarlingDataReader
 {
@@ -72,9 +72,9 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// Top query-stats groups by summed <c>delta_worker_time</c> (#3523), over-fetching to drop WAITFOR shells (#5309, #5313).
-    /// $1 server_id, $2/$3 window, $4 top, $5 database filter, $6 max_dop floor (0 = none), $7 pass 1 candidate limit,
-    /// $8 databases to leave out (#7725).
+    /// Top query-stats groups by (database, query_hash), ranked by summed <c>delta_worker_time</c> (#3523), over-fetched to drop
+    /// WAITFOR shells (#5309, #5313). $1 server_id, $2/$3 window (naive UTC), $4 top, $5 database (NULL = all),
+    /// $6 max_dop floor (0 = none), $7 pass 1 candidate limit, $8 databases to leave out (#7725).
     /// </summary>
     public static readonly string TopQueriesSql = $"""
         WITH winners AS MATERIALIZED (
@@ -375,10 +375,9 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// <see cref="TopQueriesSql"/> rolled up so proc-hosted dynamic SQL ranks as its parent (#2235), a sibling because
-    /// <c>GROUP BY</c> cannot be parameterized.
-    /// <para>Ad-hoc rows have NULL <c>host_object_name</c>, so they key on their own <c>query_hash</c> or they would pool per
-    /// database (#2012).</para>
+    /// The top-queries read rolled up so proc-hosted dynamic SQL ranks as its parent (#2235). A sibling const because
+    /// Postgres cannot parameterize <c>GROUP BY</c>. The <c>CASE</c> keys ad-hoc rows (NULL host object) on their own
+    /// <c>query_hash</c> so they do not pool per database (#2012).
     /// </summary>
     public static readonly string TopQueriesByHostObjectSql = $"""
         WITH winners AS MATERIALIZED (
@@ -640,13 +639,11 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// The hourly-tier twin of <see cref="TopQueriesSql"/> (#4231, <see cref="RollupCoverage.StitchedRelationSql"/>). The rollup
-    /// has no <c>host_object_name</c> or <c>query_text</c>, so proc-hosted statements collapse (<c>precision_note</c>).
-    /// $1 server_id, $2/$3 window ($3 exclusive), $4 top, $5 database filter, $6 candidate limit, $7 databases to leave out,
-    /// $8 materialization ceiling, bound only when known.
-    /// <para><c>$FROM$</c>, <c>$CEIL$</c> and <c>$IOSUMS$</c> (#5329) are string.Replace placeholders.</para>
-    /// <para>#10111: ranking sums are double precision because numeric states made rows wide enough to spill. The reader passes
-    /// <c>floatSums: true</c> to <see cref="TopRankings.Apply"/>.</para>
+    /// The hourly-tier twin of <see cref="TopQueriesSql"/> (#4231) over the rollups. No <c>host_object_name</c> there, so
+    /// grouping is <c>(database_name, query_hash)</c>. $1 server_id, $2/$3 window ($3 exclusive), $4 top, $5 database,
+    /// $6 candidate limit, $7 databases to leave out, $8 materialization ceiling, bound only when known.
+    /// <para><c>$FROM$</c>, <c>$CEIL$</c> and <c>$IOSUMS$</c> are string.Replace placeholders (the SQL holds braces). Ranking
+    /// sums are double precision so wide aggregate rows do not spill (#10111).</para>
     /// </summary>
     public static readonly string TopQueriesHourlySql = $"""
         WITH ranked AS MATERIALIZED (
@@ -830,9 +827,8 @@ internal static partial class DarlingDataReader
     public static readonly string QueryStoreWindowFloorSql = RawWindowFloor.FloorSql(RawWindowFloor.Table.QueryStoreStats);
 
     /// <summary>
-    /// Window, <c>first_execution_time</c> range and database predicates shared by <see cref="QueryStoreTopTablePrefix"/> and
-    /// <see cref="QueryStoreWindowProbeTableRowsSql"/>. $2 the gate's <c>ReadStart</c>, $3 window end (exclusive), $5 databases.
-    /// Declared above its users because static initializers run in textual order.
+    /// The interval-table read's window, <c>first_execution_time</c> range and database predicates. $2 the gate's
+    /// <c>ReadStart</c>, $3 window end (exclusive), $5 databases. Declared above its users: static initializers run in textual order.
     /// </summary>
     private static readonly string QueryStoreTopTableWindowSql = $$"""
             AND   {{QueryStoreIntervalWide.IntervalStartExpressionSql}} >= $2
@@ -843,12 +839,11 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// The table read's head (#3953): the wide table already holds the latest snapshot per interval, so <c>rn</c> is 1.
-    /// $2 the gate's <c>ReadStart</c>, $3 window end. The floor clamp is a <c>collection_time</c> while windows place by interval
-    /// start (#7814), so it omits one interval at the floor. $6 is repeated since <c>execution_type_desc</c> is a GROUP BY key.
-    /// <para>The <c>first_execution_time</c> floor (#4605, <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>) filters on an
-    /// index key, and the upper bound (#5523, #7814, <see cref="QueryStoreIntervalWide.IntervalStartFirstExecMarginSql"/>) closes
-    /// the range. An interval starting before $3 can hold a first execution up to its own length later.</para>
+    /// The table read's head (#3953): <c>query_store_interval_wide</c> already holds the latest snapshot per interval, so
+    /// <c>rn</c> is a literal 1. $2 is the gate's <c>ReadStart</c>, clamped to raw's chunk floor (#7814 omits one interval there).
+    /// $6 is repeated because <c>execution_type_desc</c> is a <c>ranked</c> GROUP BY key.
+    /// <para>The <c>first_execution_time</c> floor and ceiling (#4605, #5523) bound the index range and drop no row, since an
+    /// interval starting before $3 can first execute up to its own length later (#7814).</para>
     /// </summary>
     private static readonly string QueryStoreTopTablePrefix = $$"""
         WITH deduped AS (
@@ -884,9 +879,9 @@ internal static partial class DarlingDataReader
     public static readonly string QueryStoreTopTableSplitSql = QueryStoreTopTableSplitPrefix + QueryStoreTopSuffix;
 
     /// <summary>
-    /// The table twin of <see cref="QueryStoreTopSql"/> (#3953), chosen by <see cref="QueryStoreIntervalWide.ReadsTableAsync"/>.
-    /// Every filter combination must agree with it. $1 server_id, $2 <c>ReadStart</c>, $3 window end, $4 top, $5 database,
-    /// $6 execution outcome. Declared after <see cref="QueryStoreTopTablePrefix"/> because static initializers run in order.
+    /// The table twin of <see cref="QueryStoreTopSql"/> (#3953), every filter combination must agree with it. Shares
+    /// <see cref="QueryStoreTopSuffix"/>. $1 server_id, $2 <c>ReadStart</c>, $3 window end, $4 top, $5 database, $6 outcome.
+    /// Declared after <see cref="QueryStoreTopTablePrefix"/> because static initializers run in textual order.
     /// </summary>
     public static readonly string QueryStoreTopTableSql = QueryStoreTopTablePrefix + QueryStoreTopSuffix;
 
@@ -920,12 +915,12 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// The long-window read (#5094): <see cref="QueryStoreTopTableSql"/>'s answer with whole UTC days from
-    /// <c>collect.query_store_top_daily</c>. $1 server_id, $2 <c>ReadStart</c>, $3 window end, $4 top, $5 database, $6 outcome,
-    /// $7 module, $8 <c>S</c> and $9 <c>E</c>: days <c>[S, E)</c> from the summary, edges from the wide table (#5523).
-    /// <para>Weighted sums stay exact <c>numeric</c> (V240, #7169) so the result matches the table read bit for bit.
-    /// Edges and days sit on <c>collection_time</c>, not interval start (#7814), because a continuous aggregate buckets one column.
-    /// Staleness can miss a late row or count a moved row twice until the second pass (<see cref="QueryStoreTopDaily"/>).</para>
+    /// The long-window read (#5094): whole days <c>[$8, $9)</c> from <c>collect.query_store_top_daily</c>, edges from the wide
+    /// table by <c>collection_time</c>, each bounded by <see cref="QueryStoreIntervalWide.FirstExecUpperSlack"/> (#5523).
+    /// $1 server_id, $2 <c>ReadStart</c>, $3 end (exclusive), $4 top, $5 database, $6 outcome, $7 module.
+    /// <para>Arms carry <c>avg * execution_count</c> as <c>numeric</c> (V240, #7169) so the clean case equals the table read
+    /// bit for bit. Edges place rows by <c>collection_time</c>, not interval start (#7814), because a continuous aggregate buckets
+    /// on one column. Approximate only through summary staleness (V161 comment in <c>PgMigrations</c>).</para>
     /// </summary>
     public static readonly string QueryStoreTopDailyTableSql = $$"""
         WITH parts AS NOT MATERIALIZED (
@@ -1031,9 +1026,9 @@ internal static partial class DarlingDataReader
     private static readonly string[] TrendIgnoredWaitTypes = IgnoredWaitDefaults.All.Select(w => w.ToUpperInvariant()).ToArray();
 
     /// <summary>
-    /// Blocked sessions per database per collection, DISTINCT sessions. A session blocked on itself is a parallel query's exchange
-    /// wait and is excluded (#7577). $1 server_id, $2/$3 window, $4 databases <c>text[]</c> (#5244, NULL = all), $5 bucket minutes.
-    /// <para>#7974: bucketed, the sum is divided by EVERY collection that ran (nothing blocked counts 0).</para>
+    /// Blocked-session count per database per collection. Blocked means a task with <c>blocking_session_id > 0</c> and not its
+    /// own session (parallel exchange waits, #7577). DISTINCT sessions. Bucketed, divided by EVERY collection that ran (#7974).
+    /// $1 server_id, $2/$3 window (naive UTC), $4 databases (NULL = all, #5244), $5 bucket minutes.
     /// </summary>
     public static readonly string BlockedSessionTrendSql = $$"""
         WITH per_collection AS
@@ -1108,10 +1103,9 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// Blocking-duration aggregate per minute. XE blocked-process reports are primary, and DMV snapshots count only when the
-    /// filtered XE source is empty, or one incident counts twice. $1 server_id, $2/$3 window, $4 <see cref="EventWindowFloor"/>
-    /// (chunk exclusion on <c>collection_time</c>, #4229), $5 databases <c>text[]</c> (#5244).
-    /// <para>Both arms drop parallel self-waits (#6645, #6705) to reconcile with <c>get_blocking_trend</c>.</para>
+    /// Blocking-duration aggregate per minute. XE blocked-process reports are primary, the DMV snapshot only when XE has no
+    /// rows for the chosen databases, so one incident is not counted twice. Parallel self-waits are excluded (#6645, #6705).
+    /// $1 server_id, $2/$3 window, $4 <see cref="EventWindowFloor"/> for $2 so chunks can be excluded (#4229), $5 databases.
     /// </summary>
     public static readonly string BlockingDurationStatsSql = $$"""
         WITH bpr AS (
@@ -1472,9 +1466,9 @@ internal sealed class CollectorHealth
     public double ProductiveRunPercent => TotalRuns > 0 ? (double)RunsWithRows / TotalRuns * 100 : 0;
 
     /// <summary>
-    /// The sentence for a collector that spent and stored nothing (#3017), or null if it stored something. A denial means it could
-    /// not read, faulted runs (#3754) say so, a note defers to <see cref="LastNote"/> (#3160), and a run that never asked its source
-    /// (#12153) comes first. Otherwise it is an event collector at rest or an empty source. Never banded.
+    /// The sentence for a collector that spent and stored NOTHING, or null when it stored something (#3017). Zero output with a
+    /// current denial means it could not read. Faulted runs say so (#3754), a note defers to <see cref="LastNote"/> (#3160),
+    /// and a newest run that never asked its source speaks first (#12153). Read here, never banded.
     /// </summary>
     public string? OutputFinding =>
         /* #3240: an all-extension-missing window read NOTHING, so both of the formatter's zero-output
@@ -1511,9 +1505,9 @@ internal sealed class CollectorHealth
         ? (DateTime.UtcNow - LastRunTime.Value).TotalHours
         : HoursSinceLastSuccess;
 
-    /// <summary>The cadence the collector runs at here (#4999): per-server override, else fleet-wide, else shipped default. An
-    /// on-load collector's 0 reads as the daily recapture (#4000). Unknown names keep 0, since daily would leave a dark collector
-    /// HEALTHY too long. Also used by the sweep-pressure roll-up (#2296).</summary>
+    /// <summary>The collector's cadence via <c>EffectiveRecurringIntervalMinutes</c> (#4000): an on-load collector's 0 reads as the
+    /// daily recapture. An unknown name keeps 0, so a dark collector is not banded HEALTHY for a day. Uses the server's effective
+    /// frequency when the read stamped it (#4999). Internal for the sweep-pressure roll-up (#2296).</summary>
     internal int FrequencyMinutes =>
         EffectiveFrequencyMinutes
         ?? (CollectorScheduleDefaults.All.TryGetValue(CollectorName, out var schedule)

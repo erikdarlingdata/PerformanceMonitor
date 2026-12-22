@@ -262,12 +262,9 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// Collectors due for one server, from per-server run state.
-    ///
-    /// <para>On-load collectors become due on <see cref="CollectorScheduleDefaults.OnLoadRecaptureMinutes"/> too, so a
-    /// long-open tab still re-captures config and a trace flag turned off eventually clears (#3929, #3930).</para>
-    ///
-    /// <para>A collector with a run time is due once a day inside the 60-minute grace after its slot (#4938).</para>
+    /// Collectors due for a server. An on-load collector is also due every
+    /// <see cref="CollectorScheduleDefaults.OnLoadRecaptureMinutes"/>, as in Darling (#3929, #3930). A
+    /// <see cref="CollectorSchedule.RunAt"/> collector is due once a day within 60 minutes of its slot (#4938).
     /// </summary>
     public IReadOnlyList<CollectorSchedule> GetDueCollectorsForServer(string serverId)
         => GetDueCollectorsForServer(serverId, DateTime.UtcNow);
@@ -278,11 +275,11 @@ public class ScheduleManager
     public IReadOnlyList<CollectorSchedule> GetDueCollectorsForServer(string serverId, DateTime atUtc)
         => GetDueCollectorsForServer(serverId, atUtc, atUtc);
 
-    /// <summary>The collectors due at the caller's cycle time <paramref name="atUtc"/> (#4640), with
-    /// <paramref name="nowUtc"/> the wall clock. A run later than <paramref name="nowUtc"/> is a clock that stepped back, so
-    /// the collector is due now (#4732). A run between the two happened since the cycle time (a tab-open or refresh run)
-    /// and is not due again (#7269), so a step back smaller than the wait for the server's turn waits out the step plus one
-    /// interval.</summary>
+    /// <summary>
+    /// The collectors due at <paramref name="atUtc"/> (#4640). A run recorded after <paramref name="nowUtc"/> means the clock
+    /// stepped back, so it is due now (#4732). One between <paramref name="atUtc"/> and <paramref name="nowUtc"/> ran since
+    /// the cycle time and is not due again (#7269), so a step back smaller than that wait is read as a run.
+    /// </summary>
     public IReadOnlyList<CollectorSchedule> GetDueCollectorsForServer(string serverId, DateTime atUtc, DateTime nowUtc)
     {
         lock (_lock)
@@ -403,8 +400,8 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// #4938: one line per enabled collector with a valid run time, for the schedule editor: the exact next run for a
-    /// <paramref name="serverId"/>, else the hour servers spread across.
+    /// #4938: a next-run line per enabled collector with a valid run time, for the schedule editor. Without a
+    /// <paramref name="serverId"/> it gives the hour the servers spread across.
     /// </summary>
     internal IReadOnlyList<string> DescribeRunTimes(string? serverId, IEnumerable<CollectorSchedule> schedules, DateTime atUtc)
     {
@@ -462,8 +459,8 @@ public class ScheduleManager
     internal readonly record struct RunTimeSetting(string Collector, int RunAtMinute, int IntervalMinutes, bool Enabled);
 
     /// <summary>
-    /// #4938: which of <paramref name="collectors"/> have an applicable run time on one server, keyed by the storage id
-    /// health reads use. Disabled collectors are listed, so "no run time" and "disabled" stay distinct.
+    /// #4938: which collectors have a run time on one server, keyed by the storage id the health reads use. An invalid time,
+    /// or an interval that is not whole days, is none. Disabled collectors are listed too.
     /// </summary>
     internal IReadOnlyList<RunTimeSetting> GetRunTimeSettingsForStorageServer(
         ServerManager servers, int storageServerId, IEnumerable<string> collectors)
@@ -560,8 +557,8 @@ public class ScheduleManager
     internal static bool IsDailyOrLonger(int effectiveIntervalMinutes) => effectiveIntervalMinutes >= DailyIntervalMinutes;
 
     /// <summary>
-    /// #4938: how far back a daily-or-longer collector's last run counts: its interval plus a day. Older reads as never run.
-    /// The start-up read and <see cref="Mcp.McpCollectorRunTimes"/> both apply it, so they name the same next run.
+    /// #4938: how old a daily-or-longer collector's last run may be and still count (interval plus a day). The start-up read
+    /// and get_collection_health both apply it, so they name the same next run.
     /// </summary>
     internal static TimeSpan LastRunFloor(int effectiveIntervalMinutes) =>
         TimeSpan.FromMinutes(effectiveIntervalMinutes) + TimeSpan.FromDays(1);
@@ -671,8 +668,8 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// A server's effective cadence for one collector, keyed by the storage-name hash the analysis pipeline and alert adapter
-    /// use (#3896, #1812). Null means "use the shipped default".
+    /// A server's effective cadence for one collector, keyed by the storage-name hash rather than the connection GUID. Null
+    /// means use the shipped default. Used by #3896 and the alert freshness bounds (#1812, #1839).
     /// </summary>
     public int? GetFrequencyForStorageServer(ServerManager servers, int serverId, string collectorName)
     {
@@ -714,9 +711,10 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// #9270: a <c>database_config</c> capture with a database in a transitional state holds engine defaults for a day, so a
-    /// due recapture backdates the last run to make it due after <see cref="CollectorScheduleDefaults.TransitionalRecaptureMinutes"/>
-    /// minutes. Run-time and disabled collectors are left alone. Returns whether it was made due.
+    /// #9270: a <c>database_config</c> capture with a transitional-state database holds engine defaults. With
+    /// <paramref name="recaptureDue"/> the collector is made due in
+    /// <see cref="CollectorScheduleDefaults.TransitionalRecaptureMinutes"/> minutes. Run-time, disabled and unlisted
+    /// collectors are left alone. Returns whether it was made due early.
     /// </summary>
     public bool ScheduleTransitionalRecaptureForServer(string serverId, string collectorName, bool recaptureDue, DateTime nowUtc)
     {
@@ -758,9 +756,9 @@ public class ScheduleManager
     private static readonly string[] s_instanceSnapshotCollectors = ["server_properties", "server_config", "trace_flags"];
 
     /// <summary>
-    /// #10166: after a restart no collector run fails on, the on-load instance snapshots stay stale until their daily
-    /// recapture, so an identity change (<see cref="ServerEpoch.IdentityChangesMeasurement"/>) makes the three due on the
-    /// next sweep. Scheduled, run-time and disabled collectors are left alone. Returns how many it made due.
+    /// #10166: when a run saw the instance identity change (<see cref="ServerEpoch.IdentityChangesMeasurement"/>), makes the
+    /// on-load snapshot collectors due on the next sweep. Fixed-schedule, run-time, disabled and unlisted ones keep their
+    /// schedule. Returns how many it made due.
     /// </summary>
     public int ScheduleInstanceSnapshotsAfterRestartForServer(string serverId, DateTime nowUtc)
     {
@@ -803,9 +801,8 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// #4938: records a failed attempt (error, denied, declined sign-in, lock yield) as the run of a daily-or-longer
-    /// collector, matching the start-up read that counts any collection_log row. A failing collector then runs once, not on
-    /// every sweep. More frequent, unlisted and disabled collectors stay due.
+    /// #4938: records a failed attempt as the run of a daily-or-longer collector (<see cref="IsDailyOrLonger"/>), matching
+    /// the start-up read, which counts every collection_log row. Otherwise a failing collector runs every sweep.
     /// </summary>
     public void MarkCollectorAttemptForServer(string serverId, string collectorName, DateTime attemptTime)
     {
@@ -904,8 +901,8 @@ public class ScheduleManager
     internal const string StatusOwnSchedule = "Own schedule";
 
     /// <summary>
-    /// Preset, Status and tooltip of one Settings row, from the schedule list the server runs on. Preset says which preset the
-    /// intervals match and Status whose list it is, so "Custom" with "Uses default" is a valid pair.
+    /// The Preset, Status and tooltip of a Settings row. Preset says which intervals match, Status says whose list it is, so
+    /// "Custom" beside "Uses default" is valid (an edited or older default).
     /// </summary>
     internal ServerScheduleSummary GetServerScheduleSummary(string serverId)
     {
@@ -1123,8 +1120,8 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// #10999: one-time move for a file below <see cref="CurrentScheduleVersion"/>, because a saved default never follows a
-    /// new shipped one: server_config at exactly 0 becomes 60, in the default schedule and every override. The caller saves.
+    /// #10999: one-time move for files below <see cref="CurrentScheduleVersion"/>: a server_config frequency of exactly 0
+    /// becomes 60. Other frequencies are the operator's and stay. The caller saves.
     /// </summary>
     private void ApplyScheduleVersionMoves()
     {
@@ -1242,8 +1239,7 @@ public class ScheduleManager
 
     /// <summary>
     /// Why a frequency can't be honored, or null (#3532). A delta-family collector past
-    /// <see cref="CollectorDeltaCalculator.MaxDeltaFrequencyMinutes"/> exceeds the delta gap policy and records permanent
-    /// zeros. The write APIs throw it as a backstop.
+    /// <see cref="CollectorDeltaCalculator.MaxDeltaFrequencyMinutes"/> would record permanent zeros.
     /// </summary>
     internal static string? FrequencyError(string collectorName, int frequencyMinutes)
     {
@@ -1272,8 +1268,8 @@ public class ScheduleManager
         "Lite collects only while it is open. If Lite is closed at this time, that day's run is skipped.";
 
     /// <summary>
-    /// #4938: why a run time can't be honored, or null. Blank is fine. Otherwise it must be 24-hour HH:MM and the effective
-    /// interval a day or longer (so an on-load collector's daily re-run counts).
+    /// #4938: why a run time can't be honored, or null. Needs HH:MM and an effective interval of a day or more. Texts are
+    /// shared (<see cref="CollectorRunTime"/>) so editors and CLI agree.
     /// </summary>
     internal static string? RunAtError(string collectorName, int frequencyMinutes, string? runAt)
     {
@@ -1297,9 +1293,8 @@ public class ScheduleManager
     internal static string? NormalizeRunAt(string? runAt) => string.IsNullOrWhiteSpace(runAt) ? null : runAt.Trim();
 
     /// <summary>
-    /// Clamps a loaded delta-family frequency above the cap (#3532), since a hand-edited file would store permanent zero
-    /// deltas. Saves only when <paramref name="save"/> is set: the load of a rejected file must not write the user's file
-    /// (#9772).
+    /// Clamps loaded delta-family frequencies above the cap (#3532), since a hand-edited file can carry one. Saves only if
+    /// <paramref name="save"/>: a rejected file's backup is clamped in memory only (#9772).
     /// </summary>
     private void SanitizeDeltaFrequencies(bool save = true)
     {
@@ -1342,8 +1337,8 @@ public class ScheduleManager
         schedules.Count > 0 && schedules.All(s => !s.Enabled);
 
     /// <summary>
-    /// The preset a schedule list matches, or "Custom": the single source of preset logic for this class and the editor
-    /// window. "Off" is checked first so the combo can pick a named preset again and raise SelectionChanged (#9569).
+    /// The preset matching a schedule list, or "Custom". The single source of preset logic. "Off" (all rows off) is checked
+    /// first so the combo can pick a named preset again (#9569). An empty list is never Off.
     /// </summary>
     internal static string DetectPreset(List<CollectorSchedule> schedules)
     {
@@ -1371,8 +1366,8 @@ public class ScheduleManager
     }
 
     /// <summary>
-    /// Applies a preset in place. "Off" only clears Enabled (#9569). A named preset sets intervals and, when every row was off,
-    /// restores each row's shipped default enablement. Retention is never changed. Unknown names are a no-op.
+    /// Applies a preset in place. "Off" only clears Enabled (#9569). A named preset sets intervals and, if every row was off,
+    /// restores each row's shipped default, so opt-in collectors stay off. Retention never changes. Unknown names do nothing.
     /// </summary>
     internal static void ApplyPreset(List<CollectorSchedule> schedules, string presetName)
     {

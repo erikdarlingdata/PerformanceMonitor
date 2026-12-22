@@ -15,46 +15,33 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Explicit command deadlines for the MCP and web read surface (#2874). Npgsql's default surfaces as
-/// <c>Exception while reading from stream</c>, which reads as a network fault (#2810, #2871, #2796).
-///
-/// <para>The role-level <c>statement_timeout</c> set from <c>compose_statement_timeout_seconds</c> is not enough: a
-/// bring-your-own PostgreSQL may have none (and as owner none applies, #3914), an operator can raise it to 600 s for one
-/// view, and a role <c>SET</c> only takes effect on new sessions, so pooled connections keep the old ceiling.</para>
-///
-/// <para>MCP tools take no <c>CancellationToken</c>, so there the deadline is the only bound. A held pooled connection is a
-/// <c>postgres.exe</c> process, so longer holds mean more spawns (#2901).</para>
-///
-/// <para>Shipped reads take a fixed constant. The composed-query runner takes the operator's configured value.</para>
+/// Explicit command deadlines for the MCP and web reads (#2874). Npgsql's 30 s default surfaces as
+/// <c>Exception while reading from stream</c>, which reads as a network fault (#2810).
+/// <para>The role <c>statement_timeout</c> is not enough: a bring-your-own store or owner login may have none (#3914),
+/// an operator can raise it for every <c>mcp</c> statement, and a role <c>SET</c> only reaches new sessions. MCP calls
+/// carry no <c>CancellationToken</c>, so there the deadline is the only bound.</para>
+/// <para>Shipped reads take a constant. The composed-query runner follows the operator's setting.</para>
 /// </summary>
 internal static class McpCommandDeadlines
 {
     /// <summary>
-    /// Deadline for the shipped-shape commands under <c>Mcp/</c> and <see cref="CustomViewStore"/>, including their single-row
-    /// config writes. See <see cref="StorageCommandDeadlines.McpReadSeconds"/>.
-    ///
-    /// <para>Deliberately above the role's server-side ceiling (#4442), so the server timeout fires first: <c>57014</c> names
-    /// the cause, while Npgsql's own deadline looks like a network fault (#2826). <c>McpReadCommandTimeoutTests</c> pins the
-    /// direction.</para>
+    /// The deadline for the shipped-shape commands under <c>Mcp/</c> and <see cref="CustomViewStore"/>, including its
+    /// single-row config writes.
+    /// <para>Above the managed role's ceiling on purpose (#4442): the server's <c>57014</c> names the cause, while
+    /// Npgsql's own deadline reads as a network fault (#2826). <c>McpReadCommandTimeoutTests</c> pins this.</para>
     /// </summary>
     internal const int ReadSeconds = StorageCommandDeadlines.ComposedReadSeconds;
 
     /// <summary>
-    /// The composed-query deadline when the configured value cannot be read: the shipped default (#4442). Any lookup failure
-    /// (row not seeded, pre-V78 store, missing grant) falls to this smaller value, never a larger one. Cancellation is
-    /// re-thrown.
+    /// The composed-query deadline when the configured value cannot be read (#4442). Any lookup failure lands on this
+    /// smaller value, never a larger one. Cancellation is re-thrown.
     /// </summary>
     internal const int ComposedQueryFallbackSeconds = 60;
 
     /// <summary>
-    /// Deadline for the composed-query runner, which runs operator-authored SQL, so the operator's
-    /// <c>compose_statement_timeout_seconds</c> bounds it rather than <see cref="ReadSeconds"/>.
-    ///
-    /// <para>Read from the store on each run, not cached or plumbed from the host, because the knob is hot-swappable (#2918)
-    /// and the MCP tool has only the data source.</para>
-    ///
-    /// <para>Clamped by <see cref="StoreConfigProvider.ClampComposeStatementTimeoutSeconds"/> so a hand-edited row cannot widen
-    /// it. Null or non-positive maps to <see cref="ComposedQueryFallbackSeconds"/>.</para>
+    /// The composed-query deadline, from <c>compose_statement_timeout_seconds</c>: it runs operator SQL, so the operator's
+    /// bound applies. Read from the store per run, not cached or plumbed from the host, because it is hot-swappable
+    /// (#2918). Clamped so a hand-edited row cannot exceed the role setting.
     /// </summary>
     internal static async Task<int> ResolveComposedQuerySecondsAsync(
         NpgsqlDataSource postgres, CancellationToken cancellationToken)

@@ -23,13 +23,8 @@ public sealed partial class PgTargetFactCollector
     /* filled by lane 17 of #3691 — the blocking / active-query family (design §2a). The marker stays, as v1's did. */
 
     /// <summary>
-    /// Every blocked to blocking edge the window sampled, one row per (capture, pair), without statement text. The
-    /// reconstruction needs pids, states, durations and the blocker's identity, and the text is the one column a
-    /// doubles-only fact cannot carry (<c>get_pg_blocking</c> is where the operator reads it). Durations keep the
-    /// collector's <c>-1</c> sentinel through <c>coalesce</c> so NULL and "no transaction" both read as "not known", and
-    /// the reconstructor ignores negatives. Ordered by capture so the reader groups on a change of <c>collection_time</c>.
-    /// Not capped, because a cap that cut a capture in half would reconstruct a chain that never existed, and the rows
-    /// are narrow.
+    /// Every blocked-to-blocking edge in the window, without statement text. A NULL duration is <c>-1</c> ("not known"), which the
+    /// reconstructor ignores. Ordered by capture so the reader can group. Not capped: a cut capture would rebuild a false chain.
     /// <para><c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).</para>
     /// </summary>
     public const string PgTargetBlockingEdgesSql = @"
@@ -55,22 +50,15 @@ AND   blocking_pid IS NOT NULL
 ORDER BY collection_time, blocking_pid, blocked_pid";
 
     /// <summary>
-    /// How many times the <c>pg_blocking</c> collector looked in the window and how many looks recorded any edge, by alias
-    /// to <see cref="DarlingPgBlockingReader.PgBlockingCaptureCountsSql"/> (where <c>get_pg_blocking</c> takes
-    /// <c>captures_total</c>), so the fact and the tool agree. <c>collection_log</c> is the one non-collector table an
-    /// analysis read may name (the FROM/JOIN census admits it by name): only the log knows how often a collector ran and
-    /// found nothing, which separates "no blocking" from "not sampled". <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window.
+    /// The capture counts <c>get_pg_blocking</c> uses (<see cref="DarlingPgBlockingReader.PgBlockingCaptureCountsSql"/>), so fact and
+    /// tool agree. Only <c>collection_log</c> tells "no blocking" from "not sampled". <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window.
     /// </summary>
     public const string PgTargetBlockingCaptureCountsSql = DarlingPgBlockingReader.PgBlockingCaptureCountsSql;
 
     /// <summary>
-    /// The two engine settings this family states: <c>deadlock_timeout</c> (the engine's "a lock wait this long is logged"
-    /// line, carried as context and never a bar) and <c>log_lock_waits</c> (off, and the event fact is
-    /// <c>unavailable</c> rather than a false zero). From the latest <c>pg_server_config</c> snapshot at or before the
-    /// window's end, in the config family's read shape (<c>PgTargetFactCollector.Config.cs</c>) including its three-value
-    /// <c>source</c> exclusion, copied for the reason that file gives. The config family emits neither name as a context
-    /// fact, so this family reads them itself. <c>$1</c> server_id, <c>$2</c> window end, <c>$3</c> the lower bound
-    /// <see cref="ConfigSnapshotLowerBounds"/> hands it (#3928).
+    /// <c>deadlock_timeout</c> (context, never a bar) and <c>log_lock_waits</c> (off makes the event fact <c>unavailable</c>, not zero),
+    /// from the latest <c>pg_server_config</c> snapshot at or before the window's end. <c>$1</c> server_id, <c>$2</c> window end,
+    /// <c>$3</c> the lower bound from <see cref="ConfigSnapshotLowerBounds"/> (#3928).
     /// </summary>
     public const string PgTargetBlockingSettingsSql = @"
 SELECT
@@ -96,48 +84,16 @@ AND   c.role_name IS NULL
 AND   c.name IN ('deadlock_timeout', 'log_lock_waits')";
 
     /// <summary>
-    /// The window's <c>lock_wait</c> family of <c>pg_log_events</c> (#3601), the engine's record of lock waits that
-    /// outlived <c>deadlock_timeout</c>, at event grain. Four line shapes: <c>still waiting for … after N ms</c> (written
-    /// when a wait crosses the timeout and again each time the backend's latch wakes while still waiting, PostgreSQL 18's
-    /// <c>ProcSleep</c>, so one wait can leave several lines with larger <c>N</c>), <c>acquired … after N ms</c> (the
-    /// wait's true length), <c>avoided deadlock … after N ms</c> and <c>detected deadlock … after N ms</c>.
-    ///
-    /// <para><b>Each stored line counts once, in the window of its first sighting.</b> The resumed log read re-reads an
-    /// overlap, so one line (<c>raw_line_hash</c>) can be stored by two passes. <c>in_window</c> keeps one row per
-    /// distinct line collected in the window and <c>first_seen</c> drops a line an earlier pass stored. A line is never
-    /// collected before it occurred, so an earlier sighting lies in <c>[occurred_at, $2)</c> (a NULL <c>occurred_at</c>
-    /// searches all history and stays correct). This assumes, as <c>DarlingPgLogEventReader</c> does, that the target's
-    /// clock is not ahead of the store's.</para>
-    ///
-    /// <para><b>Each lock wait counts once, at the line that opens it.</b> <c>waits</c> keeps a <c>still waiting</c>
-    /// line only when no earlier line of the same wait exists in the table: same backend (the pid in the message), same
-    /// lock text, a strictly smaller <c>after N ms</c>, and an <c>occurred_at</c> within
-    /// <c>[L.occurred_at − (N + 1 s), L.occurred_at]</c>. A backend waits on one lock at a time and every line of a wait
-    /// lies between its start and the line's own time, so the probe is bounded by <c>N</c>. The one-second pad covers
-    /// whole-second <c>%t</c> stamps. Two separate waits by one backend count twice. A line with no parsable lock text,
-    /// duration or time counts as its own wait. Residual: a re-wait by the same backend on the same lock text that
-    /// starts within one second after the previous wait's opening line folds into it. The probe reads what was collected
-    /// up to the opener candidate's own first sighting (<c>first_collected</c>). A wait whose earlier line was collected
-    /// only after that counts at its first line collected in the window, which needs out-of-order collection that a
-    /// single log file's read does not produce.</para>
-    ///
-    /// <para><b>The duration is read off the message, not the <c>duration_ms</c> column.</b> <c>PgLockWaitEventParser</c>
-    /// lifts no metrics, so <c>duration_ms</c> and <c>relation_name</c> are NULL on every lock_wait row (the autovacuum
-    /// family fills them). The number is in <c>message</c>, stored as PostgreSQL wrote it (#3944), so
-    /// <c>after ([0-9.]+) ms</c> is the engine's figure. <c>coalesce</c> prefers the column if a parser fills it. The
-    /// relation likewise comes from the stored <c>CONTEXT</c> (<c>while updating tuple (0,7) in relation "orders"</c>)
-    /// when the column is NULL.</para>
-    ///
-    /// <para><b>The window is on <c>collection_time</c></b> (the indexed column, stamped per batch by the five-minute log
-    /// collector), so an event is in the window when it was collected in it. A line written in the last minutes and
-    /// collected after the end is the next pass's. This is bounded by one collector cadence and is the rule every
-    /// PostgreSQL family applies.</para>
-    ///
-    /// <para><b>The output.</b> <c>still_waiting</c> counts waits. <c>acquired</c>, <c>deadlocks</c>, <c>lines</c>,
-    /// <c>max_wait_ms</c>, <c>acquired_wait_ms</c> and <c>last_event_at</c> are over the distinct lines first sighted in
-    /// the window. <c>top_relation</c> and <c>top_fingerprint</c> weigh each wait once, at its opener. <c>log_captures</c>
-    /// (SUCCESS runs of the <c>pg_log_events</c> collector from <c>collection_log</c>) tells "no lines" from "nobody was
-    /// reading the log", since the collector is optional. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window.</para>
+    /// The window's <c>lock_wait</c> lines of <c>pg_log_events</c> (#3601). PostgreSQL can log one wait several times
+    /// (<c>still waiting</c> on each latch wake), then <c>acquired</c> or a deadlock line.
+    /// <para>Each stored line counts once, at its first sighting, since the resumed log read re-reads an overlap. This assumes the
+    /// target's clock is not ahead of the store's.</para>
+    /// <para>Each wait counts once, at its opener: no earlier line with the same pid and lock text, a smaller <c>after N ms</c> and
+    /// an <c>occurred_at</c> within N plus a second before (the pad covers whole-second <c>%t</c> stamps). A re-wait on the same
+    /// lock within a second folds into the previous one.</para>
+    /// <para>The duration and relation are read off <c>message</c> and <c>CONTEXT</c>, because the parser leaves those columns NULL
+    /// on lock_wait rows (#3944). The window is on <c>collection_time</c>. <c>log_captures</c> tells "no lines" from "nobody
+    /// read the log". <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window.</para>
     /// </summary>
     public const string PgTargetLockWaitEventsSql = @"
 WITH in_window AS (
@@ -256,21 +212,9 @@ FROM shape AS s
 CROSS JOIN looked AS l";
 
     /// <summary>
-    /// The window's long-running active statements from <c>pg_session_states</c>: every stored row in the <c>active</c>
-    /// state on a <c>client backend</c> whose <c>query_duration_ms</c> is at or over <c>$4</c> (the scorer's WARNING bar,
-    /// passed so the SQL carries no second copy), grouped by runner (pid + <c>query_id</c> + application + role +
-    /// database), with recurrence as distinct captures, the longest sighting, and how many sightings carried a wait
-    /// event. Longest first, capped at 25 runners (<c>runners</c> states the count seen).
-    ///
-    /// <para>Three exclusions. <c>backend_type &lt;&gt; 'client backend'</c> drops autovacuum workers, the checkpointer
-    /// and walsenders (a walsender is "active" for the life of the standby, and a long autovacuum is the vacuum family's).
-    /// <c>wait_event_type = 'Lock'</c> rows belong to the blocking chain, since a statement queued behind a lock is a
-    /// waiter and grading it here would count one wait twice. Redacted rows are excluded by the flag, because under
-    /// redaction <c>state</c> and the durations are NULL for backends the login does not own.</para>
-    ///
-    /// <para>The table stores a row only past the collector's floors (thirty seconds of open transaction). A NULL
-    /// <c>query_id</c> (pre-14, <c>compute_query_id</c> off) groups as 0 so the runner is still identified by pid.
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window, <c>$4</c> floor ms.</para>
+    /// Long-running <c>active</c> statements on client backends at or over <c>$4</c> ms, grouped by runner, longest first.
+    /// <c>Lock</c> waits belong to the blocking chain and would count twice. Redacted rows are excluded because redaction NULLs
+    /// <c>state</c> and durations. A NULL <c>query_id</c> (pre-14) groups as 0. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window.
     /// </summary>
     public const string PgTargetLongRunningQuerySql = @"
 WITH runners AS (
@@ -333,24 +277,10 @@ ORDER BY i.max_query_ms DESC, i.captures_seen DESC, i.pid
 LIMIT 25";
 
     /// <summary>
-    /// <c>PG_BLOCKING_CHAIN</c> from the window's <c>pg_blocking_edges</c> (reconstructed per capture by the
-    /// <c>BlockingChainReconstructor</c> port from the <c>get_pg_blocking</c> reader, root attributed, recurrence counted
-    /// across captures), <c>PG_LOCK_WAIT_EVENTS</c> from <c>pg_log_events</c> where <c>family = 'lock_wait'</c> (event
-    /// grain, rated over observed time), and <c>PG_LONG_RUNNING_QUERY</c> from <c>pg_session_states</c>' active rows. The
-    /// pattern is <c>PgTargetFactCollector.Sessions.cs</c>: one connection, one read per fact, no rows over the floor
-    /// means no fact. The chain fact states its capture count so a sample is never read as an event log.
-    ///
-    /// <para>Emission order is settings, chain, events, long runner. Both the chain fact (it states
-    /// <c>deadlock_timeout</c>) and the event fact (it needs <c>log_lock_waits</c> to tell a zero from blindness) carry
-    /// the settings. The chain precedes the events so the event advice can name the root the chain attributed. The family
-    /// runs after every other family, so the idle-in-transaction and Lock-wait facts are already in the list for the graph
-    /// to join by key.</para>
-    ///
-    /// <para>Every read is inside one <c>try</c> with the shared three-outcome degrade. <c>pg_log_events</c> arrived in
-    /// V129 and <c>pg_blocking_edges</c> in V71, so a pre-migration store raises 42P01, which the reporter classifies
-    /// quiet, and one unavailable table costs this server the whole family this pass. WHY is logged (#2826). An
-    /// abandonment is not swallowed (#2443). Every rate divides by <see cref="AnalysisContext.ObservedDurationMs"/> and
-    /// every age is measured from the window's end.</para>
+    /// <c>PG_BLOCKING_CHAIN</c>, <c>PG_LOCK_WAIT_EVENTS</c> and <c>PG_LONG_RUNNING_QUERY</c>. Settings are read first and the chain
+    /// precedes the events so their advice can name the chain's root. The family runs last so the graph can join other facts by key.
+    /// <para>A store before V129 or V71 raises 42P01, which is classified quiet and costs the whole family this pass (#2826).
+    /// An abandonment is not swallowed (#2443).</para>
     /// </summary>
     private async partial Task CollectBlockingFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -478,12 +408,9 @@ LIMIT 25";
     internal sealed record PgBlockingCapture(DateTime CapturedAt, IReadOnlyList<PgBlockingHead> Heads, int BlockedSessions, bool HasCycle);
 
     /// <summary>
-    /// The <c>BlockingChainReconstructor</c> idea, ported and not its code: the SQL Server reconstructor's
-    /// (spid, ecid, monitor_loop) triples, 1900-01-01 sentinel and report dedupe do not exist here. A PostgreSQL capture is
-    /// one moment's edge list. A head is a <c>blocking_pid</c> that is not any row's <c>blocked_pid</c> in the capture,
-    /// the sessions behind it are the waiters reachable by "who is blocked by X" edges, and depth is the largest
-    /// shortest distance from the head to one of them. A waiter blocked by two pids (parallel workers, multiple lock holders) is counted behind each head. A visited
-    /// set on every walk tolerates cycles, and a blocked pid no head reaches is a cycle in flight, reported on the capture.
+    /// Reconstructs one capture's edge list. A head is a <c>blocking_pid</c> no row lists as blocked, and depth is the largest
+    /// shortest distance from it. A waiter blocked by two pids counts behind each head. A visited set tolerates cycles, and a
+    /// blocked pid no head reaches is a cycle in flight.
     /// </summary>
     internal static PgBlockingCapture ReconstructBlockingCapture(DateTime capturedAt, IReadOnlyList<PgBlockingEdgeSample> edges)
     {
@@ -561,14 +488,10 @@ LIMIT 25";
     }
 
     /// <summary>
-    /// <c>PG_BLOCKING_CHAIN</c>: every edge in the window, grouped by capture and reconstructed. Across the window it keeps
-    /// the deepest chain, the peak blocked count, the head with the most sessions behind it summed over its captures (the
-    /// named head, <see cref="Fact.ObjectName"/> <c>application as role</c> and <see cref="Fact.DatabaseName"/>), and the
-    /// most captures any head was root of (the persistence witness, since the chronic head need not be the most-blocked
-    /// one). <see cref="Fact.Value"/> is the longest blocked wait in seconds and
-    /// <see cref="PgTargetScorer.BlockingMaxBlockedQueryMsKey"/> is what grades. No edge in the window gives no fact. The
-    /// fact carries <c>captures_total</c> from <c>collection_log</c> beside <c>captures_with_blocking</c>, so "blocking in
-    /// 3 captures" reads as 3 of 240 looks, never three events.
+    /// <c>PG_BLOCKING_CHAIN</c>: every edge in the window, reconstructed per capture. The named head is the one with the most
+    /// sessions behind it over its captures, and persistence is the most captures any head was root of.
+    /// <see cref="PgTargetScorer.BlockingMaxBlockedQueryMsKey"/> grades. <c>captures_total</c> keeps sampled captures from reading
+    /// as events. No edge gives no fact.
     /// </summary>
     private async Task<bool> ReadBlockingChainAsync(
         NpgsqlConnection connection, AnalysisContext context, List<Fact> facts, PgBlockingSettings settings, DateTime windowEnd)
@@ -723,21 +646,11 @@ LIMIT 25";
     /* ── the events: the engine's own record ── */
 
     /// <summary>
-    /// <c>PG_LOCK_WAIT_EVENTS</c> from <see cref="PgTargetLockWaitEventsSql"/>. There are four shapes and three are not
-    /// "nothing". Events present gives a graded fact (count, longest wait, waits per observed hour, the most-waited
-    /// relation as <see cref="Fact.ObjectName"/>). No events with <c>log_lock_waits</c> on and the log collector running
-    /// is a measured zero (<c>no_events = 1</c>, base 0). No events with the setting off is <c>unavailable</c>
-    /// (<c>reason_log_lock_waits_off</c>), because the engine wrote nothing. No events with the setting unknown
-    /// (<c>reason_log_lock_waits_unknown</c>) or on with no SUCCESS run of the log collector in the window
-    /// (<c>reason_log_collector_silent</c>) is also <c>unavailable</c>. An event that did arrive settles the question
+    /// <c>PG_LOCK_WAIT_EVENTS</c>. Events give a graded fact. No events is a measured zero (<c>no_events = 1</c>) only with
+    /// <c>log_lock_waits</c> on and the log collector running, else <c>unavailable</c>. An event that arrived settles it
     /// whatever the snapshot says.
-    ///
-    /// <para>The three silent shapes are emitted only beside a chain fact from the same window
-    /// (<paramref name="chainEmitted"/>), where the operator needs to know whether the engine's record corroborates the
-    /// sample. On a healthy server silence is ordinary, and a fact stating it every pass would add a row to every quiet
-    /// target's <c>get_analysis_facts</c> (the "quiet server, no facts" contract, held by three families' e2e pins). With
-    /// events present the fact is emitted regardless, because the engine wrote waits down whether or not the
-    /// one-minute sample caught them.</para>
+    /// <para>The silent shapes are emitted only beside a chain fact (<paramref name="chainEmitted"/>), so a quiet server has no
+    /// facts.</para>
     /// </summary>
     private async Task ReadLockWaitEventsAsync(
         NpgsqlConnection connection, AnalysisContext context, List<Fact> facts, PgBlockingSettings settings, DateTime windowEnd, bool chainEmitted)
@@ -826,12 +739,8 @@ LIMIT 25";
     /* ── the long runner: the active-query half of §2a ── */
 
     /// <summary>
-    /// <c>PG_LONG_RUNNING_QUERY</c> from <see cref="PgTargetLongRunningQuerySql"/>: no row over the floor gives no fact.
-    /// Otherwise one fact for the window named for the longest runner (<see cref="Fact.ObjectName"/>
-    /// <c>application as role</c>, <see cref="Fact.DatabaseName"/>), with <see cref="Fact.Value"/> its longest sighting in
-    /// seconds and metadata for the milliseconds the scorer grades, the runner's pid (the seam to the chain's head),
-    /// <c>query_id</c>, the most captures any runner recurred in, how many runners were over the floor, and the window's
-    /// shape. Runs inside the caller's <c>try</c>.
+    /// <c>PG_LONG_RUNNING_QUERY</c>: one fact for the window, named for the longest runner, or none when nothing is over the floor.
+    /// Its pid links to the chain's head. Runs inside the caller's <c>try</c>.
     /// </summary>
     private async Task ReadLongRunningQueryAsync(NpgsqlConnection connection, AnalysisContext context, List<Fact> facts, DateTime windowEnd)
     {

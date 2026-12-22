@@ -7,8 +7,8 @@ using System.Text.Json;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Builds copy-paste T-SQL remediation, one <c>sp_query_store_force_plan</c> block per regressed query, for
-/// PLAN_REGRESSION only. PARAMETER_SENSITIVITY returns null: forcing its worst plan locks in a plan bad for some values.
+/// Builds copy-paste T-SQL remediation for PLAN_REGRESSION findings only (one sp_query_store_force_plan block per query).
+/// <para>PARAMETER_SENSITIVITY returns null: forcing the worst plan locks in a plan bad for some parameter values.</para>
 /// </summary>
 public static class FactRemediation
 {
@@ -20,9 +20,9 @@ public static class FactRemediation
         GenerateForFinding(finding, states: null);
 
     /// <summary>
-    /// <see cref="GenerateForFinding(AnalysisFinding)"/> with read-time forcing and plan-correction state (#8542):
-    /// blocked targets get comments only, a target with no row keeps its statement under
-    /// <see cref="StateUnknownLine"/>. A failed read passes <paramref name="stateUnavailableReason"/>.
+    /// <see cref="GenerateForFinding(AnalysisFinding)"/> with read-time forcing state (#8542). A blocked target gets no
+    /// runnable statement, and a target with no state row is marked unknown.
+    /// A non-null <paramref name="stateUnavailableReason"/> opens the text by saying no target was checked.
     /// </summary>
     public static string? GenerateForFinding(
         AnalysisFinding finding,
@@ -75,8 +75,8 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The percent-autogrowth action (online, metadata-only <c>MODIFY FILE</c>), or null with no offending file.
-    /// It persists the <see cref="FileGrowthTarget"/>s because the drill-down is ephemeral.
+    /// The percent-autogrowth "set" action for a FILE_AUTOGROWTH_PERCENT finding, or null when no file offends.
+    /// Carries the per-file <see cref="FileGrowthTarget"/>s through persistence because the drill-down is ephemeral.
     /// </summary>
     public static RemediationAction? BuildFileAutogrowthAction(AnalysisFinding finding)
     {
@@ -91,8 +91,8 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The missing-index advisory action, or null with no suggestion. Copy-paste only, never Apply: creating an index is
-    /// a judgement call. It persists the CREATE statements because the drill-down is ephemeral.
+    /// The missing-index action for a MISSING_INDEX finding, or null when there is no suggestion.
+    /// Copy-paste only, with no Apply handler: creating an index is a judgement call.
     /// </summary>
     public static RemediationAction? BuildMissingIndexAction(AnalysisFinding finding)
     {
@@ -199,8 +199,8 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The destructive RCSI action for a DB_CONFIG finding, or null. Needs a <c>config_issues</c> row with <c>rcsi</c>
-    /// false and contention fields. It goes on a separate "Enable RCSI (advanced)" item.
+    /// The destructive RCSI action for a DB_CONFIG finding, or null. A separate entry point from <see cref="BuildAction"/>.
+    /// The caller emits it on a second "Enable RCSI (advanced)" detail item.
     /// </summary>
     public static RemediationAction? BuildRcsiAction(AnalysisFinding finding)
     {
@@ -220,9 +220,9 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Every per-database RCSI target of a DB_CONFIG finding. Gates on real contention
-    /// (<see cref="FactRiskDisclosure.ReaderWriterMeaningfulPct"/>, null never qualifies): without reader/writer
-    /// blocking RCSI only adds tempdb version-store cost.
+    /// Every per-database RCSI target a DB_CONFIG finding qualifies for, capped. RCSI without reader/writer blocking only
+    /// adds tempdb version-store cost, so <c>rcsi_reader_writer_pct</c> must reach
+    /// <see cref="FactRiskDisclosure.ReaderWriterMeaningfulPct"/> (null never qualifies).
     /// </summary>
     public static IReadOnlyList<RcsiTarget> CollectRcsiTargets(AnalysisFinding finding)
     {
@@ -350,11 +350,13 @@ public static class FactRemediation
         !string.IsNullOrEmpty(replicaRole) && !IsPrimaryReplicaRow(replicaRole);
 
     /// <summary>
-    /// The single parse of PLAN_REGRESSION force-plan targets, used by the preview and <see cref="BuildAction"/>.
-    /// <para>De-dup on (database, query_id) keeps the first row, the primary's when both exist (#1882, #7417): the
-    /// statement omits <c>@replica_group_id</c> and so forces on the primary (see
-    /// <see href="https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-query-store-force-plan-transact-sql">
-    /// docs</see>). The group id is not collected, and it can re-point after failovers.</para>
+    /// The single parse of force-plan targets from a PLAN_REGRESSION drill-down, used by the preview and
+    /// <see cref="BuildAction"/>.
+    /// <para>One query can regress on a primary and an AG secondary. The primary's row wins, because the statement omits
+    /// <c>@replica_group_id</c> and so forces on the primary (#1882, #7417).</para>
+    /// <para>The argument is omitted because the collector stores only <c>replica_name</c>, and ids re-point across
+    /// failovers. See
+    /// <see href="https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-query-store-replicas">sys.query_store_replicas</see>.</para>
     /// </summary>
     public static IReadOnlyList<ForcePlanTarget> ExtractPlanRegressionTargets(AnalysisFinding finding)
     {
@@ -369,9 +371,9 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// One query's slot (#10260). A query whose best plan is not forceable keeps its slot, so a secondary's row cannot
-    /// put a statement on the primary's regression. It renders its reason and no statement.
-    /// <see cref="IdShared"/> means another plan of the best hash has that plan_id.
+    /// One query's slot in the force-plan list (#10260). A query whose best plan has no force target keeps its slot, so a
+    /// secondary's row cannot take it, and renders its reason with no statement.
+    /// <see cref="IdShared"/> is true when another plan_id of the best hash is the id of a different plan.
     /// </summary>
     private sealed record PlanRegressionSlot(ForcePlanTarget Target, string? WithheldReason, bool IdShared);
 
@@ -490,8 +492,8 @@ public static class FactRemediation
         "-- Note: another plan_id of this best plan is also the plan_id of a different plan of this query. This plan_id names the best plan only, but check it against sys.query_store_plan before running the statement.";
 
     /// <summary>
-    /// Renders <see cref="ExtractPlanRegressionTargets"/>. A golden test pins the output byte for byte, so replica
-    /// lines (#1882) appear only when <c>replica_role</c> is set.
+    /// Renders <see cref="ExtractPlanRegressionTargets"/>. A golden test pins the output byte for byte.
+    /// The #1882 replica lines appear only when the target has a <c>replica_role</c>.
     /// </summary>
     private static string? GenerateForPlanRegression(
         AnalysisFinding finding,
@@ -611,8 +613,9 @@ public static class FactRemediation
     private const string CheckBeforeForcing = "Check get_plan_corrections and sys.query_store_plan before forcing.";
 
     /// <summary>
-    /// The comment over a statement whose state read ran but holds no row (#8542). It starts with
-    /// <see cref="StateNotReadPrefix"/> and the statement stays, since nothing observed is not a blocker.
+    /// The "state unknown, check before forcing" line for a target with no state row (#8542). The statement stays,
+    /// because nothing observed is not a blocker. Null when <paramref name="states"/> is null
+    /// (<see cref="WithStateNotRead"/> covers that).
     /// </summary>
     private static string? StateUnknownLine(
         ForcePlanTarget target,
@@ -647,8 +650,8 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Blockers that withhold a statement (#8542): the whole gate's list when any comes from forcing or plan-correction
-    /// state. The finding's own two blockers only add a caution or disclosure (#1882, #2138).
+    /// The full blocker list that withholds a target's statement (#8542), only when at least one blocker comes from the
+    /// forcing or automatic-plan-correction state. The two finding-carried blockers never withhold (#1882, #2138).
     /// </summary>
     private static IReadOnlyList<ForcePlanBlocker> BlockersFor(
         ForcePlanTarget target,
@@ -722,11 +725,11 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The #1882 disclosure for a non-primary replica's regression: the statement omits <c>@replica_group_id</c>, which
-    /// <see href="https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-query-store-force-plan-transact-sql">
-    /// defaults to the primary</see>.
-    /// <para>It names the lookup and no scoped statement (#1914): the documented four-argument order fails with error
-    /// 12463, SQL Server 2025 accepts a wrong group id silently, and the id re-points across failovers.</para>
+    /// The #1882 disclosure for a regression measured on a non-primary replica: the force statement omits
+    /// <c>@replica_group_id</c>, so it is primary-scoped while its evidence is not.
+    /// <para>The scoped form is described and never spelled out as paste-ready (#1914). On SQL Server 2022 and 2025 the
+    /// documented four-argument order errors, parameter names are not validated, and 2025 accepts an invalid group id.
+    /// The operator reads the current ids off the live server.</para>
     /// </summary>
     private static void AppendSecondaryReplicaDisclosure(StringBuilder sb, ForcePlanTarget target)
     {
@@ -774,10 +777,12 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The force-plan policy gate (#2138), target-carried half: <c>parameter_sensitivity_cofired</c> (#2140) and
-    /// <c>secondary_replica_evidence</c> (#1882). The read-time half is
-    /// <see cref="ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/> (#3652). The bot uses
-    /// <see cref="ForcePlanBotPolicy.Blockers"/>.
+    /// The target-carried half of the force-plan gate (#2138, #3652). The bot judges through
+    /// <see cref="ForcePlanBotPolicy.Blockers"/>, not this overload.
+    /// <list type="bullet">
+    /// <item><b>parameter_sensitivity_cofired</b>: the plan cache shows the PSP signature (#2140).</item>
+    /// <item><b>secondary_replica_evidence</b>: measured on a non-primary, but the statement forces the primary (#1882).</item>
+    /// </list>
     /// </summary>
     public static IReadOnlyList<string> ForcePlanBlockers(ForcePlanTarget target)
     {
@@ -801,10 +806,18 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The whole gate (#3652): the target-carried blockers plus the store's forcing and plan-correction state. Pure.
-    /// A null state fires no state blocker, and a null <c>plan_is_forced</c> is not forced. <c>apc_withdrew_it</c> is checked after the
-    /// failure arm, so <c>Expired / ForcingFailed</c> is named a failure. An <c>Active</c> recommendation blocks only
-    /// the bot (<see cref="ForcePlanBotPolicy.ReasonApcNamesPlanAsRegressed"/>, #4736).
+    /// The whole gate (#3652): the target-carried blockers plus the store's forcing and plan-correction state.
+    /// Pure: the caller reads the state, and a null state yields the target-only verdict. A null <c>plan_is_forced</c>
+    /// fires nothing.
+    /// <list type="bullet">
+    /// <item><b>apc_owns_it</b>: AUTO-forced, or automatic plan correction is verifying or succeeded with this plan.</item>
+    /// <item><b>already_forced</b>: this or another plan is forced and not AUTO.</item>
+    /// <item><b>forcing_failed_on_this_plan</b>: a recorded force failure, or <c>Reverted</c>/<c>ForcingFailed</c>.</item>
+    /// <item><b>apc_withdrew_it</b>: <c>Expired</c>. Checked after failures, so <c>Expired / ForcingFailed</c> is a failure.</item>
+    /// <item><b>apc_resolved_differently</b>: <c>Success</c> with a different <c>last_good_plan_id</c>.</item>
+    /// </list>
+    /// An <c>Active</c> recommendation blocks only the unattended bot
+    /// (<see cref="ForcePlanBotPolicy.ReasonApcNamesPlanAsRegressed"/>, #4736).
     /// </summary>
     public static IReadOnlyList<ForcePlanBlocker> ForcePlanBlockers(ForcePlanTarget target, ForcePlanTargetState? state)
     {
@@ -1197,9 +1210,9 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The back-out note for any replica-attributed target:
+    /// Back-out note for any target attributed to a replica. Force defaults <c>@replica_group_id</c> to the primary but
     /// <see href="https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-query-store-unforce-plan-transact-sql">
-    /// unforce</see> defaults to the local replica, so run off the primary it leaves the forced plan in place.
+    /// unforce</see> defaults it to the local replica, so run elsewhere it leaves the forced plan in place.
     /// </summary>
     private static void AppendUnforceScopeNote(StringBuilder sb, ForcePlanTarget target)
     {
@@ -1555,8 +1568,9 @@ public static class FactRemediation
         RenderCopyPasteCommand(action, states: null);
 
     /// <summary>
-    /// <see cref="RenderCopyPasteCommand(RemediationAction?)"/> with read-time force-plan state (#8542): blocked targets
-    /// are commented out, and a failed read passes <paramref name="stateUnavailableReason"/>. Other shapes ignore both.
+    /// <see cref="RenderCopyPasteCommand(RemediationAction?)"/> with read-time forcing state (#8542). A blocked target gets
+    /// no statement. A non-null <paramref name="stateUnavailableReason"/> opens the text by saying the state was not read.
+    /// Non force-plan shapes ignore both.
     /// </summary>
     public static string? RenderCopyPasteCommand(
         RemediationAction? action,
@@ -1593,8 +1607,8 @@ public static class FactRemediation
             return sb.Length == 0 ? null : sb.ToString();
         }
 
-        // sp_query_store_force_plan is database-scoped, so each target is its own USE + EXEC block.
-        // #1882: a non-primary target gets a short disclosure. Byte-exact goldens pin the shape without replica_role.
+        // Force-plan is database-scoped, so each target is its own USE + EXEC block. A non-primary target gets a two-line
+        // disclosure (#1882), short because a paste target buried in prose stops being one. Goldens pin the non-AG shape.
         if (action.Targets is { Count: > 0 } forceTargets)
         {
             var blocks = new List<string>(forceTargets.Count);

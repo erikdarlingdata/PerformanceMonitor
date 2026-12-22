@@ -17,19 +17,17 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Parses PostgreSQL deadlock reports from the server log (#2661). PostgreSQL writes <c>ERROR: deadlock detected</c>
-/// with a <c>DETAIL:</c> block holding the whole graph, with nothing to enable.
-///
-/// <para><c>log_error_verbosity = terse</c> drops DETAIL, so the ERROR line is logged while this parser matches nothing.
-/// Check the verbosity before believing an empty result (#3030).</para>
+/// Parses PostgreSQL deadlock reports from the server log (#2661): <c>ERROR: deadlock detected</c> plus a
+/// <c>DETAIL:</c> graph. Nothing needs enabling.
+/// <para><c>log_error_verbosity = terse</c> drops DETAIL, so this matches nothing while the log still shows deadlocks
+/// (#3030).</para>
 /// </summary>
 public static class PgDeadlockLogParser
 {
-    /// <param name="GraphText">The DETAIL block with tab indenting stripped and each participant's query normalized (#4005):
-    /// literals are <c>?</c>, and an unreadable query is withheld (<see cref="PgLogTextRedactor.RedactDetail"/>, #3944).
-    /// The wait-for lines stay as written, as the evidence.</param>
+    /// <param name="GraphText">The DETAIL block, tabs stripped, queries normalized (#4005): literals are <c>?</c>, an
+    /// unreadable query is withheld (<see cref="PgLogTextRedactor.RedactDetail"/>). Wait-for lines stay as written.</param>
     /// <param name="VictimStatement">The victim's query as <paramref name="GraphText"/> holds it.</param>
-    /// <param name="DeadlockHash">Identity across repeated log reads, which both routes can make (#3008). See
+    /// <param name="DeadlockHash">Identity across repeated log reads (both routes can re-read, #3008). See
     /// <see cref="IdentityOf"/>.</param>
     public readonly record struct ParsedDeadlock(
         DateTime OccurredAtUtc,
@@ -178,16 +176,16 @@ public static class PgDeadlockLogParser
         RegexOptions.Compiled | RegexOptions.Multiline);
 
     /// <summary>
-    /// Every deadlock in a raw slab of server log. An unparseable block is skipped.
-    ///
-    /// <para>(#3009) <c>pg_read_file</c> re-reads a bounded tail, so a log growing faster than that loses bytes. The RDS
-    /// route is consume-once, so a report straddling a chunk boundary is never completed. A chunk ending mid-DETAIL still
-    /// parses, so callers withhold a report cut by the end of a read (<see cref="UnfinishedTailStart"/>,
-    /// <see cref="IsUnfinished"/>, #4735).</para>
-    ///
-    /// <para>A non-UTC stamped zone throws <see cref="PgLogTimezoneUnsupportedException"/> and abandons the whole read, so
-    /// no partial history is stored. Nothing is lost: the tail is re-read, and the RDS marker commits after the write
-    /// (#3008). That does not cover a truncated block, which commits and advances past the fragment.</para>
+    /// Every deadlock in a raw slab of server log. An unparseable block is skipped, since bounded reads cut reports.
+    /// <para>Recovery (#3009): <see cref="PgDeadlocksCollector"/>'s <c>pg_read_file</c> route re-reads a tail, so fast
+    /// logs can lose bytes. The RDS route is consume-once, so a straddling report is never completed.</para>
+    /// <para>A chunk ending mid-DETAIL still matches and stores a partial graph. Only a participant count above the edge
+    /// count betrays it.</para>
+    /// <para>Readers withhold a report cut at the end: <see cref="UnfinishedTailStart"/> and <see cref="IsUnfinished"/>
+    /// (#4735).</para>
+    /// <para>A non-UTC zone throws <see cref="PgLogTimezoneUnsupportedException"/> and abandons the whole read, so no
+    /// partial history is stored. Nothing is lost: the text is re-read (#3008). A truncated block that commits is not
+    /// covered.</para>
     /// </summary>
     public static List<ParsedDeadlock> Extract(string? logBody) => Extract(logBody, logTimezoneIsUtc: false, out _);
 
@@ -290,20 +288,20 @@ public static class PgDeadlockLogParser
     }
 
     /// <summary>
-    /// One report from a candidate block's log text, or null with no deadlock report or wait edge. Read through
-    /// <see cref="PgLogEntryAssembler"/> (#4005), so the label and DETAIL are the same backend's and a HINT after the DETAIL
-    /// proves it whole (<see cref="PgLogEntry.DetailComplete"/>).
+    /// One report from a candidate block, or null without a report or wait edge. Read through
+    /// <see cref="PgLogEntryAssembler"/> (#4005), so label, DETAIL and backend match and a HINT proves it whole
+    /// (<see cref="PgLogEntry.DetailComplete"/>).
     /// </summary>
-    /// <exception cref="PgLogTimezoneUnsupportedException">The prefix zone is not zero-offset, so the timestamp is local and
-    /// cannot be stored (#2993). See <see cref="IsZeroOffsetLogZone"/>.</exception>
+    /// <exception cref="PgLogTimezoneUnsupportedException">The prefix zone is not zero-offset (#2993,
+    /// <see cref="IsZeroOffsetLogZone"/>).</exception>
     public static ParsedDeadlock? FromReport(string? reportText) => FromReport(reportText, logTimezoneIsUtc: false, out _);
 
     /// <summary>
-    /// <see cref="FromReport(string?)"/> for a caller that read the target's <c>log_timezone</c> with the text (#4046). When
-    /// it renders UTC (<see cref="IsUtcLogTimezoneSetting"/>), another zone's line is skipped and counted in
-    /// <paramref name="foreignZoneLines"/>, so one planted line cannot refuse every read.
+    /// <see cref="FromReport(string?)"/> with the target's <c>log_timezone</c> (#4046): when it renders UTC, another-zone
+    /// line is skipped and counted in <paramref name="foreignZoneLines"/>, so a planted line cannot refuse every read.
     /// </summary>
-    /// <exception cref="PgLogTimezoneUnsupportedException">Only when <paramref name="logTimezoneIsUtc"/> is false.</exception>
+    /// <exception cref="PgLogTimezoneUnsupportedException">Only when <paramref name="logTimezoneIsUtc"/> is false:
+    /// see <see cref="FromReport(string?)"/>.</exception>
     public static ParsedDeadlock? FromReport(string? reportText, bool logTimezoneIsUtc, out int foreignZoneLines) =>
         FromReport(reportText, logTimezoneIsUtc, zones: null, out foreignZoneLines);
 
@@ -369,9 +367,8 @@ public static class PgDeadlockLogParser
         message == ReportMessage || message == VerboseStatePrefix + ReportMessage;
 
     /// <summary>
-    /// #4058: true when a matched "deadlock detected" row was not written by PostgreSQL's <c>DeadLockReport</c>: a PL/pgSQL
-    /// <c>RAISE</c> or a verbose <c>Location</c> naming another C function. Callers return null, so a forged row cannot be
-    /// stored.
+    /// #4058: true when a matched deadlock entry was not written by PostgreSQL's <c>DeadLockReport</c>: a PL/pgSQL
+    /// <c>RAISE</c> or a verbose <c>Location</c> naming another function. Callers return null, so a forged row is not stored.
     /// </summary>
     public static bool IsRaiseShaped(PgLogEntry e) =>
         PgLogEntryProvenance.RaisedByPlpgsql(e) || PgLogEntryProvenance.ReportedByOther(e, "DeadLockReport");
@@ -445,9 +442,11 @@ public static class PgDeadlockLogParser
     }
 
     /// <summary>
-    /// Whether a log-prefix zone token means exactly zero offset, so the timestamp is already UTC. Detection, not
-    /// conversion: an abbreviation such as <c>CST</c> is ambiguous. Judged per line, because the token was written under
-    /// the setting in force then. The <c>log_timezone</c> read only decides what a rejected line means (#4046).
+    /// Whether a log-prefix zone token means offset exactly zero, so the stamp is UTC.
+    /// <para>Detection, not conversion: abbreviations like <c>CST</c> are ambiguous. Anything not known zero is nonzero.</para>
+    /// <para>Per line, not per server: the token reflects the setting then (<c>Europe/London</c> stamps <c>GMT</c> in
+    /// winter), and the managed route cannot ask. The setting only decides what a rejected line means
+    /// (<see cref="IsUtcLogTimezoneSetting"/>, #4046).</para>
     /// </summary>
     public static bool IsZeroOffsetLogZone(string? zone)
     {
@@ -478,14 +477,11 @@ public static class PgDeadlockLogParser
     }
 
     /// <summary>
-    /// Whether <c>log_timezone</c> stamps every line at zero offset all year (#4046), so a line in another zone cannot be
-    /// the server's own and is skipped and counted.
-    ///
-    /// <para>PostgreSQL writes <c>%u</c> and <c>%d</c> into <c>log_line_prefix</c> unescaped, so one failed login with a
-    /// newline in the role name forges a whole line.</para>
-    ///
-    /// <para>An allowlist of zone names, never the offset now (<c>Europe/London</c> writes <c>BST</c> in summer). A POSIX
-    /// spec like <c>UTC0</c> keeps the refusal. No majority rule: a flood of failed logins could outnumber real lines.</para>
+    /// Whether a <c>log_timezone</c> setting stamps every line at zero offset all year (#4046), so another-zone line
+    /// cannot be the server's own.
+    /// <para><c>%u</c> and <c>%d</c> are unescaped, so one failed login with a newline writes a whole forged line.</para>
+    /// <para>An allowlist, never "the offset now": <c>Europe/London</c> writes <c>BST</c> in summer. A POSIX spec like
+    /// <c>UTC0</c> keeps the refusal. No majority rule: failed logins could outnumber genuine lines.</para>
     /// </summary>
     public static bool IsUtcLogTimezoneSetting(string? setting) =>
         !string.IsNullOrWhiteSpace(setting) && s_utcLogTimezoneSettings.Contains(setting.Trim());
@@ -532,11 +528,9 @@ public static class PgDeadlockLogParser
     }
 
     /// <summary>
-    /// Identity for a report (#4005): <see cref="HashOf"/> over its timestamp and normalized graph, so a repeat read stores
-    /// it once. Never hash the raw graph: an unkeyed hash of text holding a literal is a test for that literal (#4004).
-    ///
-    /// <para>The timestamp separates deadlocks that differ only in literals, and keeps this from equalling the graph-only
-    /// hash of a row stored before #4005 (<see cref="RawGraphHashSql"/>).</para>
+    /// Report identity (#4005): <see cref="HashOf"/> over timestamp and normalized graph, so repeats store once.
+    /// <para>Never the raw graph: an unkeyed hash of a literal tests for it (#4004). The timestamp separates deadlocks
+    /// that differ only in literals and tells pre-#4005 rows apart (<see cref="RawGraphHashSql"/>).</para>
     /// </summary>
     public static string IdentityOf(DateTime occurredAtUtc, string graph) =>
         HashOf(occurredAtUtc.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "\n" + graph);

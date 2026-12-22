@@ -14,17 +14,20 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The Long-Running Query alert's opt-out (#3653): sessions matching a program-name prefix or exact login are not
-/// evaluated. Mute rules instead silence a fire already decided.
-/// <para>Defaults are SQL Agent job steps (a prefix, since the name embeds job id and step) and the SYSTEM and
-/// NETWORK SERVICE logins. The application's admin login and named humans are never default-excluded. Defaults
-/// apply only when the key is absent: a present empty list excludes nothing.</para>
-/// <para>Match is case-insensitive: programs by literal prefix (no wildcards), logins exactly, so <c>svc</c> cannot
-/// swallow <c>svc_owner</c>. Empty entries are dropped.</para>
-/// <para>Applied in the read before the row cap, on both SKUs (also <c>excludedDatabases</c> on the SQL Server
-/// reads, #3742): excluded sessions are the longest running and would fill the cap. The PostgreSQL-target read
-/// still applies it after (#3743). <see cref="Classify"/> is the same rule in C#. A session matching both arms
-/// counts once, under the program prefix.</para>
+/// The Long-Running Query alert's opt-out knob (#3653): sessions matching <see cref="ProgramNamePrefixes"/> or
+/// <see cref="Logins"/> are not read, counted, fingerprinted or rendered, unlike a mute rule.
+/// <list type="bullet">
+/// <item><description>Default-excluded: SQL Agent job-step programs by prefix, and <c>NT AUTHORITY\SYSTEM</c> and
+/// <c>NETWORK SERVICE</c> logins. Admin and named logins are not: real long-runners arrive under them.</description></item>
+/// </list>
+/// <para>Defaults apply only when the settings key is absent. A present but empty list stays cleared.</para>
+/// <para>Programs match by literal prefix, logins exactly, both case-insensitive. Empty entries are dropped, since an
+/// empty prefix matches everything. Null or empty session values match nothing.</para>
+/// <para>Applied in the read before the row cap, as is <c>excludedDatabases</c> (#3742), or the excluded sessions,
+/// longest by construction, would fill the cap and hide real ones. The PostgreSQL-target read applies its list after
+/// its cap (#3743). <see cref="BuildSqlPredicates(string, string, int)"/> is shared by both stores and
+/// <see cref="Classify"/> is the C# form.</para>
+/// <para>Counts are sessions, and one matching both arms counts under the program prefix.</para>
 /// </summary>
 /// <param name="ProgramNamePrefixes">Normalised <c>program_name</c> prefixes (see <see cref="Normalize"/>).</param>
 /// <param name="Logins">Normalised exact <c>login_name</c> values.</param>
@@ -178,30 +181,30 @@ public sealed record LongRunningQueryExclusions(IReadOnlyList<string> ProgramNam
             .Replace("_", "\\_", StringComparison.Ordinal);
 
     /// <summary>
-    /// The program and login arms as SQL, with positional operands numbered from
-    /// <paramref name="firstParameterOrdinal"/>. One text serves DuckDB and PostgreSQL. An empty arm is <c>FALSE</c>.
-    /// Login is counted <c>AND NOT</c> program, and <c>COALESCE</c> keeps a NULL column from making the OR unknown.
+    /// The two arms as SQL over the two columns, operands bound from <paramref name="firstParameterOrdinal"/> (programs,
+    /// then logins). Same text on DuckDB and PostgreSQL. An empty arm is <c>FALSE</c>.
+    /// <para>Callers filter on <c>NOT (program OR login)</c> and count login <c>AND NOT</c> program.
+    /// <c>COALESCE(col, '')</c> keeps NULL from making the OR unknown.</para>
     /// </summary>
-    /// <param name="programNameColumn">The SQL expression for <c>program_name</c>, e.g. <c>r.program_name</c>.</param>
+    /// <param name="programNameColumn">The SQL expression for <c>program_name</c>.</param>
     /// <param name="loginNameColumn">The SQL expression for <c>login_name</c>.</param>
-    /// <param name="firstParameterOrdinal">The <c>$n</c> the first operand binds as; operands are returned in binding order.</param>
+    /// <param name="firstParameterOrdinal">The <c>$n</c> the first operand binds as.</param>
     public LongRunningQueryExclusionSql BuildSqlPredicates(string programNameColumn, string loginNameColumn, int firstParameterOrdinal) =>
         BuildSqlPredicates(programNameColumn, loginNameColumn, databaseNameColumn: null, excludedDatabases: null, firstParameterOrdinal);
 
     /// <summary>
-    /// The three arms including <c>excludedDatabases</c> (#3742). Database operands bind after the logins, so no
-    /// existing ordinal moves (#3736). An entry holding <c>*</c> is a pattern (#9050), else exact and case-insensitive.
-    /// A row with no database name is kept, so blank entries are normalised away. The database count excludes rows the
-    /// program or login arm already removed.
+    /// <see cref="BuildSqlPredicates(string, string, int)"/> plus the <c>excludedDatabases</c> arm
+    /// <see cref="LongRunningQueryExclusionSql.DatabasePredicate"/> (#3742), case-insensitive. Database operands bind after
+    /// logins so no ordinal moves (#3736). An entry holding <c>*</c> is a pattern (<see cref="ToDatabaseLikeOperand"/>,
+    /// #9050), others exact (<see cref="ToExactLikeOperand"/>).
+    /// <para>A row with no database name is kept, which is why the list is normalised: a blank entry would match it.</para>
+    /// <para>Count order is program, login, then database, so the three counts sum to the sessions removed.</para>
     /// </summary>
-    /// <param name="programNameColumn">The SQL expression for <c>program_name</c>, e.g. <c>r.program_name</c>.</param>
+    /// <param name="programNameColumn">The SQL expression for <c>program_name</c>.</param>
     /// <param name="loginNameColumn">The SQL expression for <c>login_name</c>.</param>
-    /// <param name="databaseNameColumn">The SQL expression for <c>database_name</c>. Null means no database arm and
-    /// <paramref name="excludedDatabases"/> is ignored.</param>
-    /// <param name="excludedDatabases">The raw <c>excludedDatabases</c> setting. Null or empty spells the arm
-    /// <c>FALSE</c>.</param>
-    /// <param name="firstParameterOrdinal">The <c>$n</c> the first operand binds as. Order: program prefixes, logins,
-    /// databases.</param>
+    /// <param name="databaseNameColumn">The SQL expression for <c>database_name</c>, or null for no database arm.</param>
+    /// <param name="excludedDatabases">The shared setting, raw, normalised here. Null or empty gives <c>FALSE</c>.</param>
+    /// <param name="firstParameterOrdinal">The <c>$n</c> the first operand binds as, in program, login, database order.</param>
     public LongRunningQueryExclusionSql BuildSqlPredicates(
         string programNameColumn, string loginNameColumn, string? databaseNameColumn,
         IReadOnlyList<string>? excludedDatabases, int firstParameterOrdinal)
@@ -262,26 +265,26 @@ public enum LongRunningQueryExclusionArm
 }
 
 /// <summary>
-/// The exclusion arms as SQL booleans (<c>FALSE</c> when empty) with operands in binding order, from
-/// <see cref="LongRunningQueryExclusions.BuildSqlPredicates(string, string, string, IReadOnlyList{string}, int)"/>.
+/// The knob arms and the <c>excludedDatabases</c> list (#3742) as SQL, with operands in program, login, database order.
+/// An arm with no entries is <c>FALSE</c>.
 /// </summary>
-/// <param name="ProgramPrefixPredicate">True for a row whose <c>program_name</c> starts with any configured prefix.</param>
-/// <param name="LoginPredicate">True for a row whose <c>login_name</c> equals any configured login.</param>
-/// <param name="DatabasePredicate">True for a row whose <c>database_name</c> equals an excluded database or matches a
-/// pattern (#9050), case-insensitively. No database name never matches.</param>
+/// <param name="ProgramPrefixPredicate">True when <c>program_name</c> starts with a configured prefix.</param>
+/// <param name="LoginPredicate">True when <c>login_name</c> equals a configured login.</param>
+/// <param name="DatabasePredicate">True when <c>database_name</c> equals an excluded database or matches a
+/// <c>*</c> pattern (#9050), case-insensitively. No database name never matches.</param>
 /// <param name="Operands">The <c>LIKE</c> operands, in <c>$n</c> order.</param>
 public sealed record LongRunningQueryExclusionSql(string ProgramPrefixPredicate, string LoginPredicate, string DatabasePredicate, IReadOnlyList<string> Operands);
 
 /// <summary>
-/// The sessions the alert evaluates and how many each arm removed before the row cap (#3653, #3742). Counts come
-/// from the read since the engine cannot see removed rows. The three sum to the total removed.
+/// What the Long-Running Query read returns (#3653): the evaluated sessions and how many were removed ahead of the row
+/// cap, where the engine cannot see them. <see cref="ExcludedByDatabase"/> (#3742) counts only sessions neither knob arm
+/// had, and <see cref="ExcludedCount"/> stays the knob's two arms.
 /// </summary>
-/// <param name="Sessions">The evaluated sessions, longest elapsed first, capped at the configured maximum.</param>
-/// <param name="ExcludedByProgramPrefix">Distinct sessions removed by a program prefix, including ones that also
-/// matched a login.</param>
-/// <param name="ExcludedByLogin">Distinct sessions removed by login that matched no prefix.</param>
-/// <param name="ExcludedByDatabase">Distinct sessions removed only by <c>excludedDatabases</c> (#3742). Zero for a
-/// read with no database arm (#3743).</param>
+/// <param name="Sessions">Evaluated sessions, longest first, capped.</param>
+/// <param name="ExcludedByProgramPrefix">Distinct sessions removed by prefix, including ones also matching a login.</param>
+/// <param name="ExcludedByLogin">Distinct sessions removed by login only.</param>
+/// <param name="ExcludedByDatabase">Distinct sessions removed by the database list only. Zero on the
+/// PostgreSQL-target read (#3743).</param>
 public sealed record LongRunningQueryReadResult(List<LongRunningQueryInfo> Sessions, int ExcludedByProgramPrefix, int ExcludedByLogin, int ExcludedByDatabase)
 {
     /// <summary>Sessions removed by either KNOB arm — the two knob counts' sum, exact because a session is counted

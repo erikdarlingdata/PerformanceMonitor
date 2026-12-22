@@ -29,51 +29,23 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The per-alert triage page's API (#2710, option 2): <c>GET /api/triage</c> assembles, ON READ, the context
-/// an on-call person needs for one alert firing — the matching <c>config_alert_log</c> row(s), the recent
-/// collection log, and the alert-type-relevant collected data — from what the store already holds. Nothing is
-/// written anywhere when an alert links here (the webhook channels compute the URL from server + metric +
-/// firing instant + dedup key, because the history row does not exist yet at payload-build time), so there is
-/// no per-alert artifact to provision and nothing to GC; a link older than retention degrades to a page of
-/// honest empties rather than a 404.
-///
-/// <para><b>Sections reuse the <c>/api/read</c> dispatch, never re-implement it.</b> Each alert-type-relevant
-/// read runs through the SAME <see cref="DarlingWebEndpoints.BuildReadDispatch"/> handler the read surface
-/// serves (bound from a synthetic query string), so there is zero SQL/projection drift between a triage
-/// section and the corresponding read endpoint — the #1562 no-drift rule applied to this surface. The
-/// window is anchored AT the firing instant via each tool's own <c>as_of</c> anchor (#2495), so a link
-/// clicked hours later still shows the data around the incident, not around the click.</para>
-///
-/// <para><b>Degrade, never 500.</b> Every fallible step — server resolution, the alert-history match, each
-/// section's read — is caught per-step and reported inside the page body (<c>notes</c> / a section
-/// <c>error</c>), because the whole point of the link is to be useful when something is wrong. An alert type
-/// with no mapping (a self-alert, a future metric) falls back to <see cref="DefaultSections"/>; an alert
-/// whose context carried no Database/InvolvedObjects loses nothing here, because the page is keyed on
-/// server + metric + time, not on incident fields. A read that does not apply to the server's engine answers
-/// with its own not-collected/empty envelope, which the page renders as an honest empty.</para>
-///
-/// <para><b>Exposure.</b> Same posture as the rest of the web surface: the auth middleware (token→cookie +
-/// CIDR, loopback exempt from CIDR only) runs before this route, and everything served here is already
-/// reachable via <c>/api/read/*</c> — this endpoint adds assembly, not reach.</para>
+/// <c>GET /api/triage</c> (#2710): assembles, on read, one alert firing's context from the store. Nothing is written
+/// when an alert links here, so a link past retention shows empties, not a 404. Sections reuse the <c>/api/read</c>
+/// dispatch so they cannot drift from it (#1562), anchored at the firing instant (#2495). Every step fails into the
+/// page body, never a 500. Same auth as the rest of the web surface.
 /// </summary>
 internal static class DarlingTriageEndpoint
 {
-    /// <summary>One triage section: a display title plus the <c>/api/read</c> read it runs and the fixed
-    /// query params it binds (wire keys, exactly what the dispatch lambda reads — <c>hours</c>, <c>limit</c>,
-    /// <c>top</c>, ...). The server and the <c>as_of</c> anchor are injected per request, EXCEPT on a
-    /// <paramref name="FleetLevel"/> section: those reads take no server at all (#2768), so injecting one
-    /// would bind a parameter the tool does not read and imply a scope the section does not have.</summary>
+    /// <summary>A title, a <c>/api/read</c> read and its fixed query params (wire keys). Server and <c>as_of</c> are added
+    /// per request, except on a <paramref name="FleetLevel"/> section, whose read takes no server (#2768).</summary>
     internal sealed record TriageSection(
         string Title, string Read, IReadOnlyDictionary<string, string> Params, bool FleetLevel = false);
 
     private static TriageSection S(string title, string read, params (string Key, string Value)[] parameters) =>
         Section(title, read, fleetLevel: false, parameters);
 
-    /// <summary>A FLEET-LEVEL section (#2768): a read that answers about the monitoring store or the whole
-    /// fleet and therefore takes no <c>server</c>. Used by the store self-alert family, whose alerts fire
-    /// under the synthetic <see cref="DarlingSelfAlertEvaluator.StoreServerLabel"/> (or the opted-in
-    /// <c>peers.storeName</c> — #3500; either way, not a registered target) and have no per-server scope to
-    /// drill into.</summary>
+    /// <summary>A FLEET-LEVEL section (#2768): a read about the store or fleet, which takes no <c>server</c>. Store
+    /// self-alerts fire under a synthetic label or <c>peers.storeName</c> (#3500), with no server to drill into.</summary>
     private static TriageSection F(string title, string read, params (string Key, string Value)[] parameters) =>
         Section(title, read, fleetLevel: true, parameters);
 
@@ -89,18 +61,8 @@ internal static class DarlingTriageEndpoint
         return new TriageSection(title, read, map, fleetLevel);
     }
 
-    /// <summary>
-    /// The resolution-title → firing-metric aliases (review catch on this PR): the active→inactive edge
-    /// records <c>resolution.Title</c> — not the firing metric — into <c>config_alert_log.metric_name</c>
-    /// (<c>DarlingSelfAlertEvaluator</c>'s resolution write), and the Alert History page's Triage link makes
-    /// every one of those rows a reachable entry point. Without these keys a "CPU Resolved" row landed on the
-    /// thin fallback, losing exactly the CPU drill-down that would confirm the recovery. Each alias maps to
-    /// the SAME section list as its firing metric — confirming a recovery asks the same questions as
-    /// investigating the firing, one window later. The AG and Server Unreachable/Restored families need no
-    /// entry here: their recovery edges deliver under their own metric names, mapped directly below; Failed
-    /// Agent Job has no resolution edge at all. Declared ABOVE <see cref="SectionsByMetric"/> deliberately:
-    /// static field initializers run in declaration order, and the map builder reads this list.
-    /// </summary>
+    /// <summary>Resolution title to firing metric: history records <c>resolution.Title</c>, and its Triage link lands here.
+    /// Declared ABOVE <see cref="SectionsByMetric"/>: static initializers run in declaration order.</summary>
     internal static readonly IReadOnlyList<(string Alias, string Canonical)> ResolutionAliases = new[]
     {
         ("CPU Resolved", "High CPU"),
@@ -169,18 +131,8 @@ internal static class DarlingTriageEndpoint
         (DarlingSelfAlertEvaluator.NotificationChannelRecoveredMetric, DarlingSelfAlertEvaluator.NotificationChannelFailingMetric),
     };
 
-    /// <summary>
-    /// The store self-alerts that fire under a MONITORED SERVER's name rather than the store's label — the
-    /// self-monitor family's per-server members. The condition is about the monitor (a collector that stopped,
-    /// a capture session that is gone, a collector whose own cost regressed) but it is scoped to ONE server,
-    /// the alert carries that server's real name, and the per-server reads are exactly the drill-down an
-    /// operator wants. They are named here because they are the EXCEPTION to the family rule in
-    /// <see cref="IsFleetLevelStoreMetric"/>, and the exception list is the half that does not grow: the
-    /// population that keeps growing is the fleet-level one (#3833), and nothing has to be added here when it
-    /// does. Declared ABOVE <see cref="SectionsByMetric"/> because the map's alias loop calls
-    /// <see cref="IsFleetLevelStoreMetric"/> during type initialization, and static fields initialize in
-    /// declaration order.
-    /// </summary>
+    /// <summary>Store self-alerts that fire under a monitored server's name: the exceptions to
+    /// <see cref="IsFleetLevelStoreMetric"/>. Declared above <see cref="SectionsByMetric"/>, whose initializer reads it.</summary>
     internal static readonly IReadOnlyList<string> PerServerSelfMonitorMetrics = new[]
     {
         "Collection Stopped",
@@ -188,17 +140,8 @@ internal static class DarlingTriageEndpoint
         "Collector Cost Regression",
     };
 
-    /// <summary>
-    /// The alert-type → relevant-reads mapping, keyed by the EXACT <c>MetricName</c> the alert engine fires
-    /// (the same string the history row and the mute rules key on — <c>AlertEngine</c> /
-    /// <c>DarlingSelfAlertEvaluator</c> / <c>PostgresAlertEvaluator</c> literals), plus the
-    /// <see cref="ResolutionAliases"/> — see there for why a RESOLUTION row needs its own key. Hours are
-    /// lookback BEFORE the firing instant (the per-request <c>as_of</c> anchors each window's END there),
-    /// sized per signal: short for point-in-time state (active queries), a day for trends whose shape is the
-    /// finding. A metric not listed here — a self-alert, or a metric added later — falls back to
-    /// <see cref="DefaultSections"/> rather than failing, and the pinned test only guards that every read
-    /// named HERE really dispatches.
-    /// </summary>
+    /// <summary>Exact alert <c>MetricName</c> (plus <see cref="ResolutionAliases"/>) to its reads. Hours are lookback before
+    /// the firing instant. An unlisted metric gets <see cref="DefaultSections"/>.</summary>
     internal static readonly IReadOnlyDictionary<string, IReadOnlyList<TriageSection>> SectionsByMetric =
         BuildSectionsByMetric();
 
@@ -495,11 +438,8 @@ internal static class DarlingTriageEndpoint
         S("Server summary", "get_server_summary"),
     };
 
-    /// <summary>The store self-alert family's sections (#2768), all FLEET-LEVEL, so none binds a server.
-    /// <c>get_store_metrics</c> twice: its summary (the store's size and growth, its largest objects first),
-    /// and its background jobs as a list of their own, because since #3903 the summary carries the jobs in a
-    /// nested list the card's table does not render, and the job-family alerts are about exactly those rows.
-    /// <c>get_collector_cost</c> is what drives the ingest volume those numbers move with.</summary>
+    /// <summary>Store self-alert sections (#2768), all fleet-level. <c>get_store_metrics</c> runs twice because the card
+    /// table does not render the nested jobs list (#3903).</summary>
     private static TriageSection[] StoreSections() => new[]
     {
         F("Store size and growth", "get_store_metrics", ("days_back", "30")),
@@ -522,34 +462,9 @@ internal static class DarlingTriageEndpoint
     internal static readonly TriageSection CollectionLogSection =
         S("Recent collection log", "get_collection_log", ("hours", "2"), ("limit", "100"));
 
-    /// <summary>
-    /// Does this metric NAME say the alert is fleet-level — about the monitoring store itself rather than a
-    /// monitored server (#3833)?
-    ///
-    /// <para><b>Why the name and not the request's server.</b> #2768 fixed this page for the store family by
-    /// adding four names to <see cref="SectionsByMetric"/>, and every self-alert family that landed after it
-    /// — the retention hold, the collector-cost digest, the fleet sweep rollup, the custom-rule health check,
-    /// TOAST slack, checkpointer pressure, the analysis singles digest — arrived without an entry and
-    /// silently reopened the original defect for its own metric: the page emitted the fleet-level note and
-    /// then rendered two per-server sections under it, each reading "Could not resolve server". A list that
-    /// has to be maintained in step with a growing taxonomy keeps falling behind; a rule does not. So the
-    /// decision is derived from the <see cref="AlertFamily"/> census — the taxonomy a new alert cannot ship
-    /// without being added to, because <c>NotificationRoutingTests</c> reds when it is not — and the four-name
-    /// list is no longer what makes a store alert render correctly.</para>
-    ///
-    /// <para><b>Both store-fired families count.</b> <see cref="AlertFamily.SelfMonitor"/> is the monitor's own
-    /// health and <see cref="AlertFamily.Reports"/> is the three daily documents the store composes about
-    /// ITSELF and the fleet (the collector-cost digest, the fleet sweep rollup, the analysis singles digest) —
-    /// all fired under the store's label, and the digest is the metric the #3833 report was filed against.
-    /// <see cref="AlertFamily.Canonical"/> folds a delivered recovery name onto its firing, and
-    /// <see cref="ResolutionAliases"/> covers the resolution TITLES the store writes to history, so an
-    /// all-clear row ("Retention Hold Cleared", "Store TOAST Slack Cleared") is fleet-level exactly like the
-    /// firing it clears — the #2768 lesson that "Store Disk Pressure" was mapped while its own resolution was
-    /// not.</para>
-    ///
-    /// <para>PURE, and keyed on the metric alone: the arm is testable without a request, which a predicate
-    /// reading the request-scoped server label would not be.</para>
-    /// </summary>
+    /// <summary>Whether the metric NAME is a store alert (#3833). Derived from <see cref="AlertFamily"/> (the
+    /// <c>SelfMonitor</c> and <c>Reports</c> families and their resolution titles), so a new store alert needs no
+    /// <see cref="SectionsByMetric"/> entry. Keyed on the metric alone, so it is testable without a request.</summary>
     internal static bool IsFleetLevelStoreMetric(string? metricName)
     {
         if (string.IsNullOrWhiteSpace(metricName))
@@ -583,13 +498,8 @@ internal static class DarlingTriageEndpoint
             || string.Equals(family, AlertFamily.Reports, StringComparison.Ordinal);
     }
 
-    /// <summary>The sections for one metric: the exact-name mapping, else the store's own reads when the
-    /// metric NAME says the alert is fleet-level (<see cref="IsFleetLevelStoreMetric"/> — #3833), else
-    /// <see cref="DefaultSections"/>. The mapping stays an OVERRIDE layer rather than the gate: the six
-    /// entries with tailored reads (disk pressure's store metrics, stale-mute's rule list, the TLS
-    /// certificate's history) keep them, and every other store metric gets correct sections instead of the
-    /// per-server fallback's two resolver errors. Null/blank (a hand-built URL) still falls back rather than
-    /// erroring.</summary>
+    /// <summary>The metric's mapped sections, else the store's if fleet-level (#3833), else
+    /// <see cref="DefaultSections"/>, which also covers a null or blank metric.</summary>
     internal static IReadOnlyList<TriageSection> SectionsFor(string? metricName)
     {
         if (string.IsNullOrWhiteSpace(metricName))
@@ -679,24 +589,9 @@ internal static class DarlingTriageEndpoint
     /// pins compare against <see cref="DefaultSections"/>.</summary>
     private static readonly IReadOnlyList<TriageSection> s_fleetLevelStoreSections = StoreSections();
 
-    /// <summary>
-    /// Is this link's <c>server</c> the label the fleet-level store self-alerts fire under (#2768)? Those
-    /// alerts are ABOUT the monitoring store, which is not a monitored SQL Server and is not in the
-    /// registry, so resolving it is guaranteed to fail. Recognising it lets the page skip resolution
-    /// entirely — no page-level "Could not resolve server" warning for a server that was never supposed to
-    /// resolve — and skip the standing per-server collection-log section, which needs a server to mean
-    /// anything. Compared case-insensitively and trimmed, matching how the history filter and
-    /// <see cref="SectionsFor"/> treat their inputs, because the label arrives back through a URL.
-    ///
-    /// <para>No longer strictly pure since #3500: an opted-in <c>peers.storeName</c> is a second spelling of
-    /// the same fleet-level fact, read from the ambient <see cref="DarlingPeerDirectory"/> snapshot the
-    /// worker and the MCP host both publish from the same file — the established channel for exactly this
-    /// block, rather than a second config load. BOTH spellings stay recognised on an opted-in store on
-    /// purpose: a channel still holds links minted before the opt-in, and a link is a promise. The
-    /// documented cost of the ambient read is the field's stated non-goal — a storeName that shadows a
-    /// monitored server's display name makes that server's links read fleet-level too, which is why the
-    /// config comment says not to reuse one.</para>
-    /// </summary>
+    /// <summary>Whether <c>server</c> is a store self-alert label (#2768), which would never resolve. Also matches
+    /// <c>peers.storeName</c> (#3500) from the ambient <see cref="DarlingPeerDirectory"/>, and keeps the default label so
+    /// links sent before an opt-in work. A storeName that shadows a server's name makes that server fleet-level.</summary>
     internal static bool IsFleetLevelStoreServer(string? server)
     {
         if (string.IsNullOrWhiteSpace(server))
@@ -724,15 +619,8 @@ internal static class DarlingTriageEndpoint
     /// lookback for its window math rather than copying the constant.</summary>
     internal static readonly TimeSpan AlertMatchLookback = TimeSpan.FromHours(24);
 
-    /// <summary>
-    /// PURE: resolves the link's <c>at</c> instant into (the anchor the page is ABOUT, the <c>as_of</c> value
-    /// the section reads are anchored on). A missing/unparseable <c>at</c> anchors at now with a null
-    /// <c>as_of</c> (each tool's own "window ends now" default). A parseable one is clamped to
-    /// [now − slack ceiling handled by the tools themselves] going forward: the read anchor is
-    /// <c>min(at + slack, now)</c>, and when that lands within a minute of now the <c>as_of</c> is omitted
-    /// entirely — sending "now" as an explicit anchor buys nothing and risks the tools' future-anchor refusal
-    /// on a skewed clock.
-    /// </summary>
+    /// <summary>PURE: turns <c>at</c> into (page anchor, <c>as_of</c>). The read anchor is <c>min(at + slack, now)</c>.
+    /// Within a minute of now <c>as_of</c> is omitted, so a skewed clock is not refused as future.</summary>
     internal static (DateTime AnchorUtc, string? AsOf) ResolveAnchor(string? at, DateTime nowUtc)
     {
         if (string.IsNullOrWhiteSpace(at)
@@ -761,11 +649,8 @@ internal static class DarlingTriageEndpoint
     /// <summary>#5506 part 3: the admission route name of <c>/api/triage</c>.</summary>
     internal const string TriageRoute = "triage";
 
-    /// <summary>
-    /// Maps <c>GET /api/triage</c>. Called once from <see cref="DarlingWebEndpoints.MapAll"/>, after the auth
-    /// middleware like every sibling route; <paramref name="analysis"/> is the same shared instance the read
-    /// dispatch receives (none of the mapped sections currently need it, but the dispatch signature does).
-    /// </summary>
+    /// <summary>Maps <c>GET /api/triage</c>, after the auth middleware. <paramref name="analysis"/> only satisfies the
+    /// dispatch signature.</summary>
     public static void Map(WebApplication app, NpgsqlDataSource postgres, DarlingAnalysisService analysis, ILogger logger, ReadAdmission? readAdmission = null,
         ReadLatencyRecorder? readLatencyRecorder = null)
     {
@@ -995,16 +880,9 @@ internal static class DarlingTriageEndpoint
         });
     }
 
-    /// <summary>Runs one section through its <c>/api/read</c> dispatch handler (a synthetic query string over
-    /// the REAL binding + tool code), returning <c>{title, read, data}</c> on success — <c>data</c> is the
-    /// tool's own JSON, miss envelope included — or <c>{title, read, error}</c> when the tool refused the
-    /// request (its <c>{"status":"invalid", ...}</c> envelope since #3739) or answered with a bare message,
-    /// each reduced to its OWN sentence here because <c>error</c> on this page is TEXT the card renders. A tool
-    /// that caught an exception (its <c>{"status":"error", ...}</c> envelope since #3653 Q11) or a
-    /// binding-layer throw instead gets a fixed sentence (#4283: never <c>ex.Message</c>), and the real text
-    /// goes to the service log once through <see cref="DarlingWebFailureLog.Report(ILogger,string,long,string,System.Threading.CancellationToken)"/>.
-    /// Never throws for a broken section (one card on the page, not a dead page) and never for a caller who has gone (the section
-    /// ends quietly, #5678).</summary>
+    /// <summary>Runs one section through the real <c>/api/read</c> handler, returning <c>data</c> or a text <c>error</c>.
+    /// A caught exception shows a fixed sentence, never <c>ex.Message</c> (#4283). Never throws for a broken section,
+    /// and ends quietly if the caller left (#5678).</summary>
     internal static async Task<JsonObject> RunSectionAsync(
         TriageSection section,
         IReadOnlyDictionary<string, DarlingWebEndpoints.ReadToolHandler> dispatch,

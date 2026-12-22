@@ -16,16 +16,19 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Turns a slab of PostgreSQL <c>stderr</c>-format log into <see cref="PgLogEntry"/> records (#3601): a primary line
-/// plus <c>DETAIL:</c>/<c>HINT:</c>/... companions and tab continuations, ending at the next primary line.
-/// <para>Both prefix families are alternatives in one pattern (a union misreads UTC on an IPv6 <c>%r</c>). <c>%Q</c> glues
-/// the query id to the label, so the label is found lazily. #4041: fields may sit between zone and pid.</para>
-/// <para>#12065: a verbose server writes a SQLSTATE front and a <c>LOCATION:</c> line, counted only as the same backend's
-/// companion after the forged-label rule. #12075: a known <c>log_error_verbosity</c> decides instead.</para>
-/// <para><c>csvlog</c> and <c>jsonlog</c> targets read as quiet.</para>
-/// <para>#2993: a non-zero zone offset throws, since such a line parses but lands in the wrong hour. #4046: if the target's
-/// <c>log_timezone</c> renders UTC, such a line is client-planted and is skipped and counted instead.</para>
-/// <para>Cut head lines and an unterminated tail are dropped. An entry cut before a companion is stored as arrived (#3009).</para>
+/// Turns PostgreSQL <c>stderr</c> server log into <see cref="PgLogEntry"/> records (#3601). An entry is a primary line
+/// plus companions (DETAIL, HINT, STATEMENT, CONTEXT, QUERY, LOCATION) with tab-led continuations.
+/// <para>Both prefix families are alternatives in one pattern: <c>%m [%p] </c> ends the zone at a space,
+/// <c>%t:%r:%u@%d:[%p]:</c> at a colon, and a union would misread IPv6 <c>%r</c>. <c>%Q</c> glues the query id to the
+/// label, so the label is found LAZILY (#4041).</para>
+/// <para>Verbose (#12065, #12075): SQLSTATE follows the severity and a <c>LOCATION:</c> companion appears. Then the
+/// message loses its five-character front into <see cref="PgLogEntry.SqlState"/>.</para>
+/// <para>Only <c>stderr</c> format: csvlog or jsonlog reads as quiet.</para>
+/// <para>#2993: a non-zero-offset zone throws <see cref="PgLogTimezoneUnsupportedException"/>, since the line would
+/// land in the wrong hour. Unless the caller's <c>log_timezone</c> says UTC (#4046): then other-zone lines are skipped
+/// and counted, because <c>%u</c> and <c>%d</c> let any client forge a line through a failed login.</para>
+/// <para>Cut head and a final unterminated line are dropped. An entry cut before a companion is stored as read and a
+/// later read stores it whole (#3009).</para>
 /// </summary>
 public static class PgLogEntryAssembler
 {
@@ -111,12 +114,18 @@ public static class PgLogEntryAssembler
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// Whether the matched label is forged in front of the line's REAL label (#4501). The window sits in a client-controlled
-    /// field, capped at 63 bytes of printable ASCII.
-    /// <para>Refused iff ALL: the window fits (63 bytes plus <paramref name="separator"/>), is all 0x20-0x7E, ends with the
-    /// separator when given, and <paramref name="matchedLabel"/> and the next label disagree (neither equal nor both
-    /// ERROR/FATAL/PANIC, since real messages nest libpq errors). A refused line ends the open entry.</para>
-    /// <para><paramref name="applyCheck"/> false: the prefix has no client field after the pid.</para>
+    /// Whether <paramref name="matchedLabel"/> is a forgery planted before the line's real label (#4501).
+    /// Refuse iff ALL of:
+    /// <list type="number">
+    /// <item>the window up to the next label is at most 63 bytes (NAMEDATALEN-1) plus <paramref name="separator"/>;</item>
+    /// <item>it is all printable ASCII 0x20-0x7E;</item>
+    /// <item>it ends with <paramref name="separator"/> if given, so a client value cannot pose as prefix
+    /// punctuation;</item>
+    /// <item>the two labels disagree (differing and not both ERROR/FATAL/PANIC, as a real message can carry a libpq
+    /// error).</item>
+    /// </list>
+    /// <paramref name="applyCheck"/> false skips it: no client field follows the pid. A refused line is dropped and ends
+    /// the open entry.
     /// </summary>
     private static readonly HashSet<string> s_errorClass = new(StringComparer.Ordinal) { "ERROR", "FATAL", "PANIC" };
 
@@ -212,8 +221,9 @@ public static class PgLogEntryAssembler
     };
 
     /// <summary>
-    /// Every complete entry, in order. No prefix, so <see cref="IsForgedLabel"/> runs with no separator check (#4501).
-    /// Prefer <see cref="Assemble(string?, bool, string?, out int)"/> when the prefix is known.
+    /// Every complete entry in the slab, in log order. With no <c>log_line_prefix</c> the forgery rule runs without the
+    /// separator check (#4501), so it keeps less. Prefer <see cref="Assemble(string?, bool, string?, out int)"/> when
+    /// known.
     /// </summary>
     /// <exception cref="PgLogTimezoneUnsupportedException">A primary line's zone is not zero-offset. Abandons every entry
     /// assembled so far (#2993).</exception>
@@ -232,18 +242,20 @@ public static class PgLogEntryAssembler
     }
 
     /// <summary>
-    /// <see cref="Assemble(string?, bool, string?, out int)"/> for a NAMED local <c>log_timezone</c> (#6866): only lines
-    /// <paramref name="zones"/> proved are kept, the rest are skipped and counted (#4046). Null zones behaves as that overload.
+    /// <see cref="Assemble(string?, bool, string?, out int)"/> for a NAMED local <c>log_timezone</c> the server proved
+    /// (#6866, <see cref="PgLogNamedZone"/>). Only lines <paramref name="zones"/> holds are kept, others are counted in
+    /// <paramref name="foreignZoneLines"/> and end the open entry (#4046). Null <paramref name="zones"/> is that overload.
     /// </summary>
     public static List<PgLogEntry> Assemble(
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, out int foreignZoneLines)
         => Assemble(logBody, logTimezoneIsUtc, logLinePrefix, zones, PgLogErrorVerbosity.Unknown, out foreignZoneLines);
 
     /// <summary>
-    /// The overload for a caller that read <c>log_error_verbosity</c> (#12075). <see cref="PgLogErrorVerbosity.Verbose"/>
-    /// takes the <c>SSSSS: </c> front off into <see cref="PgLogEntry.SqlState"/>, Default and Terse take none, and Unknown
-    /// takes it only from entries with a <c>LOCATION:</c> line.
-    /// <para>The setting is server-wide, so a session-level override is read by the server's value.</para>
+    /// <see cref="Assemble(string?, bool, string?, PgLogZoneMap?, out int)"/> with the target's
+    /// <c>log_error_verbosity</c> (#12075, <see cref="PgLogFormatCapability.ErrorVerbosityAsync"/>).
+    /// <see cref="PgLogErrorVerbosity.Verbose"/> moves the <c>SSSSS: </c> front into <see cref="PgLogEntry.SqlState"/>,
+    /// Default and Terse never do, Unknown only for entries with a <c>LOCATION:</c> line.
+    /// <para>The value is server-wide: a session-level override is read by the server's value.</para>
     /// </summary>
     public static List<PgLogEntry> Assemble(
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, PgLogErrorVerbosity verbosity, out int foreignZoneLines)
@@ -317,10 +329,13 @@ public static class PgLogEntryAssembler
     }
 
     /// <summary>
-    /// Whether the forgery rule applies for a <c>log_line_prefix</c>, and its separator (#4501). Null prefix applies it with no
-    /// separator. No <c>%a</c>/<c>%u</c>/<c>%d</c> between <c>%p</c> and the label means no forgery surface. Otherwise the
-    /// separator is the literal text after the last escape.
-    /// <para>Not guarded: a padded field wider than 63 bytes, or a field between the client field and the label.</para>
+    /// Whether the forgery rule applies for a collected <c>log_line_prefix</c>, and its separator (#4501).
+    /// <list type="bullet">
+    /// <item>Null prefix: apply with no separator check.</item>
+    /// <item>No client field (<c>%a</c>, <c>%u</c>, <c>%d</c>) between <c>%p</c> and the label: does not apply.</item>
+    /// <item>Otherwise apply, with the literal text after the last escape as separator.</item>
+    /// </list>
+    /// <para>Unguarded: a padded field over 63 bytes, and a field rendered between the client field and the label.</para>
     /// </summary>
     internal static (bool ApplyCheck, string? Separator) ForgeryCheckFor(string? logLinePrefix)
     {
@@ -375,11 +390,14 @@ public static class PgLogEntryAssembler
     private static readonly Regex s_anyEscape = new("(?<!%)%(?!%)-?\\d*.", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// Entries for a caller that read <c>log_timezone</c> with the text (#4046). If it renders UTC, a non-zero-offset line is
-    /// client-planted: skipped, counted and ending the open entry. Otherwise behaves as <see cref="Assemble(string?)"/>,
-    /// refusing rather than skipping, so no unmarked partial history is stored. No separator check (#4501).
+    /// Every complete entry, for a caller that read <c>log_timezone</c> with <paramref name="logBody"/> (#4046).
+    /// <para>If it renders UTC, a non-zero-offset line was planted through <c>%u</c> or <c>%d</c>: skipped, counted in
+    /// <paramref name="foreignZoneLines"/>, and it ends the open entry.</para>
+    /// <para>Otherwise as <see cref="Assemble(string?)"/>, refusal included, so no partial history is stored unmarked.</para>
+    /// <para>No <c>log_line_prefix</c>, so no separator check (#4501).</para>
     /// </summary>
-    /// <exception cref="PgLogTimezoneUnsupportedException">Only when <paramref name="logTimezoneIsUtc"/> is false.</exception>
+    /// <exception cref="PgLogTimezoneUnsupportedException">Only when <paramref name="logTimezoneIsUtc"/> is false: see
+    /// <see cref="Assemble(string?)"/>.</exception>
     public static List<PgLogEntry> Assemble(string? logBody, bool logTimezoneIsUtc, out int foreignZoneLines) =>
         Assemble(logBody, logTimezoneIsUtc, applyForgeryCheck: true, separator: null, zones: null, PgLogErrorVerbosity.Unknown, out foreignZoneLines);
 

@@ -40,22 +40,24 @@ internal sealed record IntervalFloorWarmUpResult(
     bool Cancelled);
 
 /// <summary>
-/// #5581: after a retention drain, runs the read gate's floor read once per server in the background, so the first
-/// real Query Store read does not pay for walking dead index entries (the walk marks them dead).
-/// <para>It runs the shipped <c>PlainTableFloorSql</c> constants, so it walks the gate's own index (a source pin
-/// checks this). The wide gate's all-servers floor (#7746) walks another index, so it runs once per pass too.</para>
-/// <para>Gated on <see cref="LeftDeadEntries"/>. Dropped partitions leave none (#5573). A transaction older than the
-/// drain keeps entries live, which the warm-up cannot fix.</para>
-/// <para>Runs in the background <c>_purgeTask</c> slot, never on the collection loop. Each server has a short
-/// <c>lock_timeout</c>, so it never queues behind an ACCESS EXCLUSIVE and stalls collectors. A failure never counts
-/// as a failed purge.</para>
+/// #5581: after a retention drain removed rows from an interval table, runs the read gate's floor read once per server
+/// in the background, so the first real Query Store read does not pay for it. The floor read walks dead index entries
+/// with a heap fetch each until a read marks them or vacuum removes them.
+/// <para>It runs the shipped <c>PlainTableFloorSql</c> constants so it walks the gate's own index (a source test pins
+/// this). The all-servers floor (<see cref="QueryStoreIntervalWide.PlainTableFloorAllServersSql"/>, #7746) uses another
+/// index and runs once per pass.</para>
+/// <para>Only the legacy and DEFAULT partitions are row-deleted (#5573). A transaction open before the drain ended
+/// keeps entries live, so that walk repeats.</para>
+/// <para>Runs at the end of <see cref="DarlingRetention.PurgeWithPacerAsync"/>, never on the collection loop. Each
+/// server has its own connection with a short <c>lock_timeout</c>: a queued ACCESS EXCLUSIVE request skips the server
+/// rather than stalling collector writes. No failure counts as a failed purge.</para>
 /// </summary>
 internal static class QueryStoreIntervalFloorWarmUp
 {
     /// <summary>
-    /// The client-side command timeout for one server's floor read, in seconds, well above a slow first read after a drain.
-    /// A read that passes it is logged and skipped, but it has marked the dead entries it walked past, so the next pass
-    /// continues from there.
+    /// The client-side command timeout for one server's floor read, in seconds. The slowest first read measured after a drain
+    /// was 38.9 s, so this is about 7x that. A read that passes it is logged and skipped, but it has already marked the dead
+    /// entries it walked past, so the next pass continues from there.
     /// </summary>
     internal const int FloorReadTimeoutSeconds = 300;
 
@@ -133,15 +135,17 @@ internal static class QueryStoreIntervalFloorWarmUp
     }
 
     /// <summary>
-    /// #10258: closes the drain's commit-log group, then flushes WAL, before the warm-up's first read. An index entry is
-    /// marked dead only once the deleter's row is hinted, and PostgreSQL withholds the hint while that group (32 ids)
-    /// holds an unflushed asynchronous commit, such as the retention run-record.
-    /// <para><see cref="CloseGroupSql"/> first spends ids past the group (PostgreSQL 13, USAGE on plpgsql), or later
-    /// async commits raise the group's LSN again.</para>
-    /// <para>The flush commits one <c>pg_logical_emit_message</c> record with <c>synchronous_commit = local</c>:
-    /// <c>on</c> would block on a down standby, and a commit that only takes an id flushes nothing.</para>
-    /// <para>Never throws. Failures warn once per kind, then log at debug. The failure and cancel arms send an explicit
-    /// <c>ROLLBACK</c>, since Npgsql skips the batched COMMIT after an error. Internal for a standby live test.</para>
+    /// #10258: once before the warm-up's first read, closes the drain's commit-log group and flushes WAL. PostgreSQL
+    /// withholds the XMAX_COMMITTED hint bit (needed to mark entries dead) while the deleter's group of 32 transaction ids
+    /// holds an unflushed asynchronous commit, such as the retention run-record. Changes no rows.
+    /// <para>Order matters: <see cref="CloseGroupSql"/> first spends ids past the group (a later async commit in it would
+    /// raise its LSN again), then a <c>synchronous_commit = local</c> transaction writes a transactional
+    /// <c>pg_logical_emit_message</c> record and commits. An id-only transaction flushes nothing. <c>local</c> because
+    /// <c>on</c> would block on a down synchronous standby. Needs PostgreSQL 13 and USAGE on plpgsql.</para>
+    /// <para>Each command has a <see cref="FlushTimeoutSeconds"/>-second timeout. Never throws. A failed group close still
+    /// flushes, a cancel during it skips the flush. The first failure of each kind (step and type) warns, later ones are
+    /// debug. The batch leaves an aborted block on failure, so failure and cancel arms send an explicit <c>ROLLBACK</c>.</para>
+    /// <para>Internal for the standby live test.</para>
     /// </summary>
     internal static async Task FlushWalAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {
