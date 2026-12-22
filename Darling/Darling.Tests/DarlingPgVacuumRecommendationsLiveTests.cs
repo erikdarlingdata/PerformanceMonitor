@@ -202,11 +202,6 @@ FROM generate_series(1, 20) AS g",
     }
 
     /// <summary>
-    /// #12362 part B: analyze runs do not count toward the per-table cap of 100. A table with 110 vacuum runs and 40 newer analyze runs reads as
-    /// "at least 100" vacuum runs (on a read that ranked all 150 runs it held only 60 vacuum runs and printed that as exact). A table with 60 vacuum
-    /// and 40 analyze runs reads exactly 60.
-    /// </summary>
-    /// <summary>
     /// #12680: PostgreSQL 18 caps the trigger line at <c>autovacuum_vacuum_max_threshold</c>. An often-vacuumed table whose line is the cap is told to
     /// raise the cap, and one below the cap keeps the scale factor advice and is told of a cap of its own. Without the setting (before 18) neither happens.
     /// </summary>
@@ -276,6 +271,11 @@ FROM generate_series(1, 20) AS g",
         }
     }
 
+    /// <summary>
+    /// #12362 part B: analyze runs do not count toward the per-table cap of 100. A table with 110 vacuum runs and 40 newer analyze runs reads as
+    /// "at least 100" vacuum runs (on a read that ranked all 150 runs it held only 60 vacuum runs and printed that as exact). A table with 60 vacuum
+    /// and 40 analyze runs reads exactly 60.
+    /// </summary>
     [Fact]
     public async Task AnalyzeRuns_DoNotUseUpTheVacuumRunCap_ThePrintedCountIsAtLeastOnlyPastTheCap()
     {

@@ -37,7 +37,7 @@ SELECT
     collection_time,
     blocked_pid,
     blocking_pid,
-    coalesce(blocked_query_duration_ms, -1)          AS blocked_query_ms,
+    coalesce(blocked_wait_ms, blocked_query_duration_ms, -1) AS blocked_query_ms,
     coalesce(blocked_xact_duration_ms, -1)           AS blocked_xact_ms,
     coalesce(blocking_is_idle_in_transaction, false) AS blocking_is_idle_in_transaction,
     coalesce(database_name, '')                      AS database_name,

@@ -188,7 +188,7 @@ public static partial class PgTargetAdvice
         if (lockWaitFired)
             inv.Append(" Lock waits crossed their own bar in the wait profile for the same window: the measured time waited and the sampled chain are two readings of one contention.");
         inv.Append(CultureInfo.InvariantCulture,
-            $" The bars are {FormatDuration(PgTargetScorer.BlockingWaitWarningMs)} and {FormatDuration(PgTargetScorer.BlockingWaitCriticalMs)} of blocked statement duration: unmeasured, chosen and not read from the fleet (threshold_lineage = 0); deadlock_timeout on this server is {FormatDuration(deadlockTimeoutMs)}{(deadlockTimeoutFromSnapshot ? " (from the config snapshot)" : " (the engine default, no snapshot named it)")}, so every wait this finding describes outlived it many times over.");
+            $" The bars are {FormatDuration(PgTargetScorer.BlockingWaitWarningMs)} and {FormatDuration(PgTargetScorer.BlockingWaitCriticalMs)} of blocked wait: unmeasured, chosen and not read from the fleet (threshold_lineage = 0); deadlock_timeout on this server is {FormatDuration(deadlockTimeoutMs)}{(deadlockTimeoutFromSnapshot ? " (from the config snapshot)" : " (the engine default, no snapshot named it)")}, so every wait this finding describes outlived it many times over.");
 
         var rem = new StringBuilder();
         if (headIdle)

@@ -245,6 +245,7 @@ public class PgBlockingCollectorDefinitionTests
             ("blocked_lock_mode", CollectorColumnType.Varchar),
             ("blocked_lock_relation_oid", CollectorColumnType.BigInt),
             ("blocked_lock_relation_name", CollectorColumnType.Varchar),
+            ("blocked_wait_ms", CollectorColumnType.BigInt),
         };
 
         var actual = PgBlockingCollector.Instance.PayloadColumns;
@@ -277,6 +278,7 @@ public class PgBlockingCollectorDefinitionTests
                 "SELECT * FROM orders WHERE id = $1", 240_000L, 239_500L,
                 3, true, false,
                 "transactionid", "ShareLock", DBNull.Value, DBNull.Value,
+                1_200L,
             });
 
         var rows = await PgBlockingCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -293,6 +295,7 @@ public class PgBlockingCollectorDefinitionTests
         Assert.Equal("ShareLock", row.BlockedLockMode);
         Assert.Null(row.BlockedLockRelationOid);
         Assert.Null(row.BlockedLockRelationName);
+        Assert.Equal(1_200, row.BlockedWaitMs);
         /* The identities are distinct and non-zero — the read must not collapse them onto the pid. */
         Assert.NotEqual(row.BlockedBackendId, row.BlockingBackendId);
     }
@@ -317,6 +320,7 @@ public class PgBlockingCollectorDefinitionTests
                 DBNull.Value, DBNull.Value, DBNull.Value,
                 1, false, false,
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
+                DBNull.Value,
             });
 
         var rows = await PgBlockingCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);

@@ -1314,6 +1314,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V395 (#12640): the partition-attached flag on index usage, no probe sentinel. The rewind drops the column.
         new(395, null,
             "ALTER TABLE IF EXISTS collect.pg_index_usage_stats DROP COLUMN IF EXISTS is_attached;"),
+        // V396 (#12692): the blocked session's lock wait on the blocking edges, no probe sentinel. The rewind drops the column.
+        new(396, null,
+            "ALTER TABLE IF EXISTS collect.pg_blocking_edges DROP COLUMN IF EXISTS blocked_wait_ms;"),
     ];
 
     /// <summary>
