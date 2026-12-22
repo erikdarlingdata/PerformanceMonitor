@@ -267,7 +267,8 @@ public sealed class AlertActionFailureTests : IDisposable
         {
             var (ruleEnabled, boxChecked) = StaTestThread.Run(() => PerformanceMonitorLite.Tests.DialogWalkTestHost.WithTheme(() =>
             {
-                var window = new PerformanceMonitorLite.Windows.ManageMuteRulesWindow(ThrowingMuteService());
+                var window = new PerformanceMonitorLite.Windows.ManageMuteRulesWindow(
+                    new MuteRuleService(new RefusingStore(), new AppLoggerAdapter<MuteRuleService>()));
                 /* The two-way binding has already flipped the rule and the box when the click handler runs. */
                 var rule = new MuteRule { Enabled = false };
                 var box = new System.Windows.Controls.CheckBox { DataContext = rule, IsChecked = false };
