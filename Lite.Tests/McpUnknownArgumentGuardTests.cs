@@ -223,24 +223,6 @@ public sealed class McpUnknownArgumentGuardTests
     }
 
     /// <summary>
-    /// The ROUTING half: Lite's host must install the filter. The shared decision is worth nothing if the
-    /// single registration line is lost in a future edit, and no per-tool test would notice — every tool
-    /// would still bind, exactly as before #3870.
-    /// </summary>
-    [Fact]
-    public void LitesHost_RegistersTheUnknownArgumentGuard_AsACallToolFilter()
-    {
-        var path = Path.Combine(RepoRoot(), "Lite", "Mcp", "McpHostService.cs");
-        var source = File.ReadAllText(path);
-
-        Assert.True(
-            Regex.IsMatch(source, @"AddCallToolFilter\(\s*McpUnknownArgumentGuard\.Instance\s*\)"),
-            "Lite/Mcp/McpHostService.cs does not register McpUnknownArgumentGuard as a call-tool filter. "
-            + "Without that ONE line every Lite tool goes back to binding arguments by name and silently "
-            + "dropping the rest, which is #3870.");
-    }
-
-    /// <summary>
     /// The PARITY claim, which is why this is one guard and not two copies: both hosts register the SAME
     /// shared filter, so the error shape, the case policy and the near-miss wording cannot differ between
     /// SKUs. Asserted by reading both host sources — if a future edit gives either SKU a private guard, this

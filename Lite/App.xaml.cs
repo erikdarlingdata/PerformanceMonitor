@@ -640,17 +640,20 @@ public partial class App : Application
                hand-off to a running Lite: it leaves a reason in the log (AppLogger.Initialize has not run, so the log folder is
                created here) and ends with the init-failed code, where a quiet exit 0 would read as success to a scheduled task.
                A start with a window also shows the reason once. */
+            var startLogRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var startLogDirectory = Services.DataRootMigration.LogDirectoryForStart(
+                Path.Combine(startLogRoot, Services.DataRootMigration.LegacyRootName),
+                Path.Combine(startLogRoot, Services.DataRootMigration.DataRootName));
             if (_instanceCoordinator.FailureReason is { } startFailure)
             {
-                var failureRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                StartFailureLog.Write(startFailure, Services.DataRootMigration.LogDirectoryForStart(
-                    Path.Combine(failureRoot, Services.DataRootMigration.LegacyRootName),
-                    Path.Combine(failureRoot, Services.DataRootMigration.DataRootName)));
+                StartFailureLog.Write(startFailure, startLogDirectory);
                 Shutdown(_startupPlan.ExitCodeAfterOwnershipFailure(
                     startFailure, reason => MessageBoxHandoffPrompts.ShowStartFailed("Performance Monitor Lite", reason)));
                 return;
             }
 
+            /* #12563: the logger is not initialized yet, so a headless hand-off exit writes the lines the check buffered. */
+            _startupPlan.WritesStartLogAfterHandoffExit(startLogDirectory);
             Shutdown();
             return;
         }
@@ -1234,13 +1237,8 @@ public partial class App : Application
 
         try
         {
-            /* Reads through a SettingsReader rather than JsonNode.TryGetPropertyValue, which would be the
-               more natural pairing with the guard's parsed Root. Two reasons: it keeps this loader the same
-               shape as LoadAlertSettings below, and #2418's SettingsSampleTests extracts the documented key
-               list by regexing the TryGetProperty key literals out of this very file. Spelled any other way
-               this key silently drops out of that guard, and settings.sample.json is then free to document a
-               setting nothing reads. (Which is also why the call is not written out in this comment: the
-               extractor cannot tell a comment from code, and would read the example as a real key.) */
+            /* Reads through a SettingsReader rather than JsonNode.TryGetPropertyValue, which keeps this loader the same
+               shape as LoadAlertSettings below. */
             using var doc = System.Text.Json.JsonDocument.Parse(settings.Text);
             var read = new SettingsReader(doc.RootElement);
 
@@ -1452,15 +1450,6 @@ public partial class App : Application
                it cannot read instead of throwing on it. Before this, all eighty-seven shared one try, so one
                key of the wrong shape abandoned every read after it and which settings survived depended on
                where the bad key sat in the file — an implementation detail of this method's line order.
-
-               The reads keep their existing call shape on purpose and not by habit: #2418's
-               SettingsSampleTests regexes the key literals out of this file by the method NAME, and requires
-               every key it finds to be documented in settings.sample.json and vice versa. A helper spelled
-               any other way makes all eighty-seven vanish from that extraction and lets the sample drift
-               exactly the way #2418 was filed about -- which is what PR #2428 hit. So SettingsReader's method
-               carries the same name deliberately, and the extractor needed no change. (The call is not
-               written out here for the reason the sibling loader above gives: the extractor cannot tell a
-               comment from code, and would read the example as a real key.)
 
                The clamps moved into the reader with the reads. They were repeated inline at every call site,
                and two of the forms — (int)Math.Max(0, v.GetInt64()) — narrowed AFTER the floor, so a

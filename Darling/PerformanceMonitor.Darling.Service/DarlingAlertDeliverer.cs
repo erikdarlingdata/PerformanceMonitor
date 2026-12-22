@@ -736,12 +736,25 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
     {
         lock (_deliveredFires)
         {
-            var key = (serverKey, firing);
-            if (_deliveredFires.TryGetValue(key, out var fire) && fire.FiredTiers.Remove(identity, out var tier))
+            /* #12577: under auto-resolve an AG replica is one incident whichever server saw it, so another server's record
+               answers when this one has none. */
+            var anyServer = identity.Length > 0 && _settings.PagerDutyAutoResolve;
+            var keys = _deliveredFires
+                .Where(e => e.Key.MetricName == firing && (anyServer || e.Key.ServerKey == serverKey) && e.Value.FiredTiers.ContainsKey(identity))
+                .Select(e => e.Key)
+                .OrderByDescending(k => k.ServerKey == serverKey)
+                .ToList();
+            if (keys.Count > 0)
             {
-                if (fire.FiredTiers.Count == 0)
+                var tier = _deliveredFires[keys[0]].FiredTiers[identity];
+                foreach (var key in keys)
                 {
-                    _deliveredFires.Remove(key);
+                    var fire = _deliveredFires[key];
+                    fire.FiredTiers.Remove(identity);
+                    if (fire.FiredTiers.Count == 0)
+                    {
+                        _deliveredFires.Remove(key);
+                    }
                 }
 
                 return tier;

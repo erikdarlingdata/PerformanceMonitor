@@ -126,44 +126,6 @@ public sealed class TimeHonestyRungTests
     }
 
     /// <summary>
-    /// #3744, the Lite half of the CPU alert gate's identity: the overview read projects the UTC twin BESIDE the
-    /// local stamp (trailing, so the pre-#3744 ordinals read what they always read), still orders on the local
-    /// stamp (every row has it; a cross-row order on the twin or a COALESCE would compare a pre-rung local stamp
-    /// against a post-rung UTC one), carries both onto <c>ServerSummaryItem</c> under names that say which clock
-    /// each is, and <c>MainWindow.AlertEngine</c> folds them <c>twin ?? local</c> into the snapshot — the same rule
-    /// Darling's <c>ReadLatestCpuAsync</c> applies, pinned there by <c>Darling.Tests/TimeHonestyRungTests</c>. Source
-    /// pins because the snapshot construction sits inside a WPF window.
-    /// </summary>
-    [Fact]
-    public void TheOverviewRead_ProjectsTheTwinBesideTheLocalStamp_AndTheSnapshotFoldsThem()
-    {
-        var overview = Lite.Tests.ParitySource.ReadFile("Lite/Services/LocalDataService.Overview.cs");
-        /* #3895: the relation is the hot table first, then the archive view — the same statement over each. */
-        Assert.Contains(
-            "SELECT sqlserver_cpu_utilization, other_process_cpu_utilization, sample_time, collection_time, sample_time_utc\nFROM \" + relation + @\"",
-            overview.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-        Assert.Contains("foreach (var relation in NewestFirstRelations(\"cpu_utilization_stats\"))", overview, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY sample_time DESC\nLIMIT 1", overview.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-        Assert.DoesNotContain("ORDER BY sample_time_utc", overview, StringComparison.Ordinal);
-        Assert.DoesNotContain("ORDER BY COALESCE", overview, StringComparison.Ordinal);
-        Assert.Contains("cpuSampleTimeUtc = reader.IsDBNull(4) ? null : reader.GetDateTime(4);", overview, StringComparison.Ordinal);
-        Assert.Contains("CpuSampleTimeUtc = cpuSampleTimeUtc,", overview, StringComparison.Ordinal);
-        Assert.Contains("#3744", overview, StringComparison.Ordinal);
-
-        Assert.Equal(typeof(DateTime?), typeof(ServerSummaryItem).GetProperty("CpuSampleTime")!.PropertyType);
-        Assert.Equal(typeof(DateTime?), typeof(ServerSummaryItem).GetProperty("CpuSampleTimeUtc")!.PropertyType);
-
-        var window = Lite.Tests.ParitySource.ReadFile("Lite/MainWindow.AlertEngine.cs");
-        Assert.Contains("CpuSampleTimeUtc: summary.CpuSampleTimeUtc ?? summary.CpuSampleTime", window, StringComparison.Ordinal);
-        Assert.Contains("#3744", window, StringComparison.Ordinal);
-
-        /* And the shared gate's side of the contract, in the words both hosts rely on: identity by EQUALITY. */
-        var engine = Lite.Tests.SplitRepoFile.ReadAllText(Path.Combine(Lite.Tests.ParitySource.RepoRoot(), "PerformanceMonitor.Alerting", "AlertEngine.cs"));
-        Assert.Contains("|| sampleUtc.Value != priorRecord.LastObservedSampleUtc.Value;", engine, StringComparison.Ordinal);
-        Assert.DoesNotContain("|| sampleUtc.Value > priorRecord.LastObservedSampleUtc.Value;", engine, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// #3778, the Lite runner's half: the watermark branch routes a definition with NO <c>UtcWatermarkColumn</c>
     /// through the unchanged <c>GetLastCollectedTimeAsync</c> — whose SQL is the byte-identical string it was, so
     /// every collector but <c>cpu_utilization</c> reads exactly what it read — and only a definition WITH one

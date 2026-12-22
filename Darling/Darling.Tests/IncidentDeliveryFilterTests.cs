@@ -329,7 +329,7 @@ public sealed class IncidentDeliveryFilterTests
             context, null, deliverableDedupKeys: null, aggregateRoster: RosterItem());
 
         Assert.Equal(
-            "13:AG Replica Disconnected:OrdersAG:REPLICA-A",
+            "AG Replica Disconnected:OrdersAG:REPLICA-A",
             WebhookAlertService.DerivePagerDutyDedupKey(
                 "13", "AG Replica Disconnected", render.Context, autoResolve: true));
     }
