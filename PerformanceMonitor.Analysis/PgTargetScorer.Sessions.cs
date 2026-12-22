@@ -205,9 +205,9 @@ public static partial class PgTargetScorer
                 /* Warning at most: 0.5 at the bar, 1.0 once half the sessions ended badly, and no amplifier (#12769). */
                 if (!fact.Metadata.TryGetValue("dropped_sessions", out var dropped) || dropped < DroppedSessionsMinimum)
                     return 0.0;
-                var share = fact.Metadata.GetValueOrDefault("dropped_share");
+                var droppedShare = fact.Metadata.GetValueOrDefault("dropped_share");
                 fact.Metadata["threshold_lineage"] = 0;
-                return 0.5 + 0.5 * Math.Clamp((share - DroppedSessionsShare) / (0.5 - DroppedSessionsShare), 0.0, 1.0);
+                return 0.5 + 0.5 * Math.Clamp((droppedShare - DroppedSessionsShare) / (0.5 - DroppedSessionsShare), 0.0, 1.0);
             }
 
             case PgTargetFactKeys.IdleInTransaction:
