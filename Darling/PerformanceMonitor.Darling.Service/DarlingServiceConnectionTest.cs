@@ -175,6 +175,15 @@ public static class DarlingServiceConnectionTest
                 await TryCancelAsync(commandId);
                 throw;
             }
+            catch (Exception ex)
+            {
+                /* #12708: the store failed during the wait. The caller still tests this server and the rest itself. */
+                var cancelled = await TryCancelAsync(commandId);
+                _unavailable = $"The store failed while this command waited for the service's answer ({ex.Message}).";
+                return new ServiceTestOutcome(null, _unavailable + (cancelled
+                    ? " The queued request was cancelled."
+                    : " The queued request could not be cancelled, so the service may be running it or may have run it."));
+            }
 
             /* Out of time. A row the service never claimed is failed so it cannot run later; a row it IS running is left to it (it clears its own
                args_json when it reports). Either way the service did not answer in time. */
@@ -183,15 +192,17 @@ public static class DarlingServiceConnectionTest
             return new ServiceTestOutcome(null, _unavailable);
         }
 
-        private async Task TryCancelAsync(long commandId)
+        /// <summary>True when this call cancelled the row while it was still pending.</summary>
+        private async Task<bool> TryCancelAsync(long commandId)
         {
             try
             {
-                await _queue.CancelPendingAsync(commandId, CancellationToken.None);
+                return await _queue.CancelPendingAsync(commandId, CancellationToken.None);
             }
             catch (Exception)
             {
                 /* best effort: the service's expiry is the backstop for a row nobody is waiting for */
+                return false;
             }
         }
 
