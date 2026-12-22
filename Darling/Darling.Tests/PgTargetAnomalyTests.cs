@@ -603,7 +603,7 @@ public sealed class PgTargetAnomalyTests
            #3691) and the measured capacity confirmer — four. */
         Assert.Equal(5, ((System.Collections.IEnumerable)amplifiers.Invoke(null, [PgTargetFactKeys.AnomalyTps])!).Cast<object>().Count());
         /* The wait profile: the four load siblings (incl. the burn), the measured CPU confirmer, and the named-wait corroborator. */
-        Assert.Equal(6, ((System.Collections.IEnumerable)amplifiers.Invoke(null, [PgTargetFactKeys.AnomalyWaitProfile])!).Cast<object>().Count());
+        Assert.Equal(7, ((System.Collections.IEnumerable)amplifiers.Invoke(null, [PgTargetFactKeys.AnomalyWaitProfile])!).Cast<object>().Count());
     }
 
     /* ───────────────────────── the CPU family and the load confirmer ───────────────────────── */

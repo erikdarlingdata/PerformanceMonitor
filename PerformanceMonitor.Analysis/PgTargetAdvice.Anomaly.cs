@@ -53,7 +53,7 @@ public static partial class PgTargetAdvice
     private static readonly AdviceBlock s_sessionStatic = new(
         Headline: "Far more sessions were connected than this server's normal for this time of week",
         Investigation:
-            "The window's peak instance-wide session count (numbackends from pg_stat_database, summed over databases " +
+            "The window's peak instance-wide session count (numbackends from pg_database_stats, summed over databases " +
             "at one collection, idle sessions included) was judged against this " +
             "server's hour-of-week baseline. A session surge is often a connection-pool leak, a retry storm, or a " +
             "deploy that opened a second pool; if the connection-saturation finding fired in the same window this " +

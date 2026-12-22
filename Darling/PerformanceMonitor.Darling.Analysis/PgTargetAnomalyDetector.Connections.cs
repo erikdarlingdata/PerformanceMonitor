@@ -37,7 +37,7 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>The applications and clients with the most new connections in one capture. $1 server_id, $2 collection_time.</summary>
-    public const string ConnectionStormHoldersSql = @"
+    public static readonly string ConnectionStormHoldersSql = @"
 (SELECT 'application' AS kind, coalesce(nullif(application_name, ''), '(not set)') AS name, sum(new_connections)::bigint AS opened
  FROM pg_connection_stats
  WHERE server_id = $1 AND collection_time = $2 AND NOT is_total AND NOT is_other
