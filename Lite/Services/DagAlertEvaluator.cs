@@ -21,9 +21,8 @@ namespace PerformanceMonitorLite.Services;
 /// over the same <see cref="DagAlertPolicy"/> judgements, wording and metric names.
 /// <para>Three standing conditions per LINK (DAG + member AG): Disconnected, Not Healthy and Lag, each with a recovery notice. State is
 /// keyed by link, never by server, and one server judges each DAG (<see cref="DagAlertPolicy.ClassifyVantage"/>), so the global primary's
-/// and
-/// forwarder's views alert once. Disconnect repeats on the AG disconnect re-fire interval, the others on the connection one. A repeat of an
-/// alert no channel took is the failed-send retry (#4795).</para>
+/// and forwarder's views alert once. Disconnect repeats on the AG disconnect re-fire interval, the others on the
+/// connection one. A repeat of an alert no channel took is the failed-send retry (#4795).</para>
 /// <para>The caller delivers the result and reports each answer through <see cref="NoteSent"/>, which opens the re-fire window
 /// (#2426).</para>
 /// </summary>

@@ -12,12 +12,11 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// #4053: <c>logging_collector</c> is on and <c>log_destination</c> has <c>csvlog</c>, but <see cref="PgServerLogTail.TailCsvCteSql"/>
-/// found
-/// no <c>.csv</c> file yet, likely because <c>csvlog</c> was just added.
+/// found no <c>.csv</c> file yet, likely because <c>csvlog</c> was just added.
 /// <para>Distinct from <see cref="PgNoStderrLogFileException"/>, whose message would tell the operator to add <c>stderr</c> to a target
-/// read
-/// through <c>csvlog</c>. <c>PgLogEventsCollector</c>'s csvlog statement returns the marker in a <c>UNION ALL</c> arm beside
-/// <see cref="PgLoggingCollectorOffException.Marker"/>'s, and its <c>ReadAsync</c> throws this on <see cref="Marker"/>.</para>
+/// read through <c>csvlog</c>. <c>PgLogEventsCollector</c>'s csvlog statement returns the marker in a <c>UNION ALL</c>
+/// arm beside <see cref="PgLoggingCollectorOffException.Marker"/>'s, and its <c>ReadAsync</c> throws this on
+/// <see cref="Marker"/>.</para>
 /// </summary>
 public sealed class PgNoCsvlogFileException : Exception
 {

@@ -26,9 +26,8 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// lists in the look-back, so history under an earlier letter case stays reachable. Not every list: they arrive up to once a minute and no
 /// index holds the name, so a spelling held under an hour can be missed.</para>
 /// <para>The server resolves through <see cref="DarlingServerResolver.ResolveOrErrorAsync"/> (<see cref="NameClash.Refuse"/> for a tool
-/// that
-/// changes state). A server with no list in <see cref="DarlingMcpFindDatabaseTools.LookBack"/> resolves nothing. Every statement has a
-/// short timeout.</para>
+/// that changes state). A server with no list in <see cref="DarlingMcpFindDatabaseTools.LookBack"/> resolves nothing.
+/// Every statement has a short timeout.</para>
 /// </summary>
 internal static class DarlingMcpDatabaseNames
 {

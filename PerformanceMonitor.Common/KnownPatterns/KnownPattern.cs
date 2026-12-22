@@ -18,9 +18,9 @@ namespace PerformanceMonitor.Common.KnownPatterns;
 /// <para><paramref name="TimeOfDay"/> is wall-clock time in <paramref name="TimeZone"/> (IANA id, NULL is UTC),
 /// <paramref name="WindowMinutes"/>
 /// either side, because a local 02:00 job moves in UTC across daylight saving. <paramref name="ExpiresAtUtc"/> is naive UTC like a mute
-/// rule's,
-/// NULL never expires. <paramref name="Note"/> (at most <see cref="KnownPatternMatcher.MaxNoteLength"/> characters) is shown as context,
-/// never as an instruction. <paramref name="UpdatedBy"/> and <paramref name="UpdatedAtUtc"/> are NULL until edited.</para>
+/// rule's, NULL never expires. <paramref name="Note"/> (at most <see cref="KnownPatternMatcher.MaxNoteLength"/>
+/// characters) is shown as context, never as an instruction. <paramref name="UpdatedBy"/> and
+/// <paramref name="UpdatedAtUtc"/> are NULL until edited.</para>
 /// </summary>
 public sealed record KnownPattern(
     long Id,

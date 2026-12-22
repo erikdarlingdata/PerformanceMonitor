@@ -63,8 +63,7 @@ public static class DarlingPgIoReader
     /// <summary>
     /// One page of I/O combinations plus the denominators for their shares (#3541 A7).
     /// <para>The window totals cover EVERY combination that moved, not only the page, so they sit here and not on <see cref="PgIoRow"/>
-    /// where
-    /// a reader could sum a per-row copy.</para>
+    /// where a reader could sum a per-row copy.</para>
     /// <para><c>WindowTotalReadTimeMs</c> sums stored zeros when <c>track_io_timing</c> is off, and goes null with the other time
     /// figures.</para>
     /// </summary>
@@ -76,11 +75,10 @@ public static class DarlingPgIoReader
     /// <para>Untracked counters return 0, so a caller MUST read <c>write_counters_tracked</c> to tell "no writes" from "not measured".
     /// PostgreSQL uses NULL there, but <c>GREATEST(NULL, 0)</c> returns 0 and the outer <c>coalesce</c> flattens it.</para>
     /// <para>Aurora PostgreSQL 16 reports <c>writes = 0</c>, which reads as tracked (#8092), so <see cref="GetPgIoPageAsync"/> gates the
-    /// flag on the
-    /// registry's engine kind (<see cref="IsAuroraTargetAsync"/>): on Aurora <c>WriteCountersTracked</c> is false.</para>
+    /// flag on the registry's engine kind (<see cref="IsAuroraTargetAsync"/>): on Aurora <c>WriteCountersTracked</c> is
+    /// false.</para>
     /// <para><c>window_total_reads</c> and <c>window_total_read_time_ms</c> sum the grouped result before <c>LIMIT</c>, so they cover the
-    /// whole window
-    /// (#3541 A7). They are appended LAST so the positional reader's ordinals stand.</para>
+    /// whole window (#3541 A7). They are appended LAST so the positional reader's ordinals stand.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap.</para>
     /// </summary>
     public const string PgIoSql = """

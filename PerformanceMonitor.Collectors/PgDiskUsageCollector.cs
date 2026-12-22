@@ -24,9 +24,8 @@ namespace PerformanceMonitor.Collectors;
 /// measured at most hourly (#12107)
 /// and carried onto rows between. Core PostgreSQL has no free-space figure.</para>
 /// <para>An unreadable part is NULL, never zero. A directory function without EXECUTE raises 42501 and fails the whole row, so each listing
-/// is a string passed to
-/// <c>query_to_xml</c> behind <c>has_function_privilege</c> in a lazy <c>CASE</c>, with a <c>*_readable</c> flag: a plain <c>FROM
-/// pg_ls_waldir()</c> is checked at plan
+/// is a string passed to <c>query_to_xml</c> behind <c>has_function_privilege</c> in a lazy <c>CASE</c>, with a
+/// <c>*_readable</c> flag: a plain <c>FROM pg_ls_waldir()</c> is checked at plan
 /// start, even behind a one-time filter (#12190). <c>pg_ls_logdir()</c> raises 58P01 without the directory, so it is also gated on
 /// <c>logging_collector</c>.</para>
 /// <para>Aurora has no local <c>pg_wal</c> or meaningful archiver, so <see cref="AppliesTo"/> is false and the read answers

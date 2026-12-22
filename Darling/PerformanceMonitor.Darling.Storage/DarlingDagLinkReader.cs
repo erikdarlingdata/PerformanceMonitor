@@ -19,9 +19,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <see cref="DarlingAgStatesReader"/> never sees these rows, because the AG collectors skip <c>is_distributed = 1</c> groups.
 /// <para>Two steps like that reader (#4228): newest instant per server by ordered descent, then rows with a literal lower bound on
 /// <c>collection_time</c> so TimescaleDB can exclude chunks. It shares <see cref="DarlingAgStatesReader.SplitCurrentAndStale"/>, so a
-/// server
-/// whose DAG collection stopped does not drag the floor back, and the <c>servers.is_enabled</c> and unregistered-server exclusions.
-/// The two tables are windowed independently, as their collectors sweep separately.</para>
+/// server whose DAG collection stopped does not drag the floor back, and the <c>servers.is_enabled</c> and
+/// unregistered-server exclusions. The two tables are windowed independently, as their collectors sweep
+/// separately.</para>
 /// </summary>
 public static class DarlingDagLinkReader
 {

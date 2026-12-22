@@ -43,9 +43,8 @@ public partial class ServerTab
     /// shows while it is disabled, read live each refresh.
     /// <para>The grid reads only the newest <see cref="LocalDataService.LongQueryGridCap"/> completions, so "Showing since" is cap-aware
     /// (#4989): a capped read is worded from its oldest completion, with no slack. An uncapped read keeps the coverage notice unless a
-    /// shown
-    /// completion has an earlier event time (a first run stores completions up to <see cref="CollectorContext.EventFallbackWindow"/>
-    /// older),
+    /// shown completion has an earlier event time (a first run stores completions up to
+    /// <see cref="CollectorContext.EventFallbackWindow"/> older),
     /// then it names the oldest shown (<see cref="EarlierOfFloorAndRowShown"/>), as the viewer's event grids do.</para>
     /// </summary>
     /// <summary>#7416: the monitor's own statements stay hidden until the box is ticked (on an idle server they are every long completion).

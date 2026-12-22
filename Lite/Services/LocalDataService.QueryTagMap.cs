@@ -82,12 +82,10 @@ public partial class LocalDataService
     /// <c>built_version</c> it REBUILDS: replaces every map row in one transaction and sets <c>built_version</c>. Otherwise it EXTENDS:
     /// resolves
     /// only keys seen at or after <paramref name="cursors"/> (a missing server starts at the epoch), at most <paramref name="keyCap"/> per
-    /// server,
-    /// oldest first. <paramref name="cursors"/> is updated after the commit.
+    /// server, oldest first. <paramref name="cursors"/> is updated after the commit.
     /// <para>#9308: an extend also rebuilds the oldest due server (<see cref="QueryTagMapCursor.MaxRebuildAge"/>), so keys whose sightings
-    /// retention
-    /// deleted leave the map. The rebuild waits for <see cref="QueryTagMapCursor.RebuildStartupGrace"/> of <paramref name="serviceAge"/>. A
-    /// null age never staggers.</para>
+    /// retention deleted leave the map. The rebuild waits for <see cref="QueryTagMapCursor.RebuildStartupGrace"/> of
+    /// <paramref name="serviceAge"/>. A null age never staggers.</para>
     /// <para>Lite writes rebuild and extends in ONE transaction, so a failed age rebuild rolls back the pass. With
     /// <paramref name="ageBackoffUntil"/>
     /// given, that server is recorded for <see cref="QueryTagMapCursor.AgeRebuildBackoff"/> and the pass reruns without age rebuild. A
