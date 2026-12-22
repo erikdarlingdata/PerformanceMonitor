@@ -11,14 +11,13 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
-using System.Threading;
 using System.Threading.Tasks;
-using Amazon.RDS;
 using Amazon.RDS.Model;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Targets;
 using Xunit;
+using static Darling.Tests.RdsCsvlogDiscardSupport;
 
 namespace Darling.Tests;
 
@@ -83,40 +82,6 @@ public sealed class RdsCsvlogRotationLastRecordTests
         }
 
         return files;
-    }
-
-    /// <summary>A listing a test sets between cycles, and a script of (body, pending, marker) answers served in order.</summary>
-    private sealed class ScriptedRds : AmazonRDSClient
-    {
-        public ScriptedRds(params (string Body, bool Pending, string? Marker)[] script)
-            : base(new Amazon.Runtime.BasicAWSCredentials("a", "b"), Amazon.RegionEndpoint.USEast1)
-        {
-            Script = new Queue<(string, bool, string?)>(script);
-        }
-
-        public List<DescribeDBLogFilesDetails> Files { get; set; } = Listing(FileA);
-
-        public Queue<(string Body, bool Pending, string? Marker)> Script { get; }
-
-        public List<DownloadDBLogFilePortionRequest> Downloads { get; } = new();
-
-        public override Task<DescribeDBLogFilesResponse> DescribeDBLogFilesAsync(
-            DescribeDBLogFilesRequest request, CancellationToken cancellationToken = default)
-            => Task.FromResult(new DescribeDBLogFilesResponse { DescribeDBLogFiles = Files });
-
-        public override Task<DownloadDBLogFilePortionResponse> DownloadDBLogFilePortionAsync(
-            DownloadDBLogFilePortionRequest request, CancellationToken cancellationToken = default)
-        {
-            Downloads.Add(request);
-            var (body, pending, marker) = Script.Dequeue();
-
-            return Task.FromResult(new DownloadDBLogFilePortionResponse
-            {
-                LogFileData = body,
-                AdditionalDataPending = pending,
-                Marker = marker,
-            });
-        }
     }
 
     /// <summary>The ingestor over a scripted client, and the seconds of the events it stores. While <paramref name="writeFailures"/> is above

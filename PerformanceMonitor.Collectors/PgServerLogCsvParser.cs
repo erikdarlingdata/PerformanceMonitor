@@ -118,8 +118,22 @@ public static class PgServerLogCsvParser
     /// when no boundary was found.</param>
     public static List<PgLogEntry> Parse(string body, CsvBodyEdges edges, out int recordsDiscarded, out int consumedLength)
     {
+        var entries = ParseCounted(body, edges, out var discards, out consumedLength);
+        recordsDiscarded = discards.Total;
+        return entries;
+    }
+
+    /// <summary>
+    /// <see cref="Parse(string, CsvBodyEdges, out int, out int)"/> with the discards split by cause (#12603): a record that fails the
+    /// shape check, and the head of a read that starts inside a record. The unverified branch counts every unusable segment as a shape
+    /// reject. The carry-bound, truncation-notice and rotation counts are the carry's, not the parser's.
+    /// </summary>
+    public static List<PgLogEntry> ParseCounted(string body, CsvBodyEdges edges, out CsvDiscardCounts discards, out int consumedLength)
+    {
         var entries = new List<PgLogEntry>();
-        recordsDiscarded = 0;
+        var shapeRejected = 0;
+        var headFragment = 0;
+        discards = default;
         consumedLength = 0;
         if (string.IsNullOrEmpty(body))
         {
@@ -185,9 +199,13 @@ public static class PgServerLogCsvParser
                parse looked at and could not use, so they are counted (#4709). Before, the whole body counted as ONE
                discard however many records it held, and a server whose every record was rejected read as nearly
                quiet. At least one is still reported, because the body was not empty. */
-            recordsDiscarded = Math.Max(1, marks.Count - 1 - CountParseableRecords(body, marks));
+            discards = new CsvDiscardCounts(ShapeRejected: Math.Max(1, marks.Count - 1 - CountParseableRecords(body, marks)));
             return entries;
         }
+
+        /* The first segment of a read whose start is not stated is where the read began, so a read that began inside a record
+           leaves its cut end there. A forward walk from a stated start has no such segment. */
+        var headMayBeCut = !edges.HasFlag(CsvBodyEdges.StartsOnRecordBoundary);
 
         for (var r = 0; r + 1 < marks.Count; r++)
         {
@@ -202,12 +220,17 @@ public static class PgServerLogCsvParser
             {
                 entries.Add(entry);
             }
+            else if (r == 0 && headMayBeCut && marks[0] == -1)
+            {
+                headFragment++;
+            }
             else
             {
-                recordsDiscarded++;
+                shapeRejected++;
             }
         }
 
+        discards = new CsvDiscardCounts(ShapeRejected: shapeRejected, HeadFragment: headFragment);
         consumedLength = marks.Count > 0 ? marks[^1] + 1 : 0;
         return entries;
     }
