@@ -35,7 +35,7 @@ public class PgTargetNamedHopsTests
             PgTargetFactKeys.IdleInTransaction, PgTargetFactKeys.BlockingChain, PgTargetFactKeys.LongRunningQuery,
             PgTargetFactKeys.LockWaitEvents, PgTargetFactKeys.AutovacuumBacklog, PgTargetFactKeys.XminHold,
             PgTargetFactKeys.BloatTrend, PgTargetFactKeys.IndexBloatTrend,
-            PgTargetFactKeys.ReplicationLag, PgTargetFactKeys.SlotRetention, PgTargetFactKeys.SlotXmin,
+            PgTargetFactKeys.ReplicationLag, PgTargetFactKeys.SlotRetention, PgTargetFactKeys.SlotXmin, PgTargetFactKeys.SlotDecodingSpill,
         ], FactIdentity.PostgresKeys);
         Assert.All(FactIdentity.PostgresKeys, k => Assert.True(PgTargetFactKeys.IsPgKey(k)));
         Assert.True(FactIdentity.IsIdentityBearingKey(PgTargetFactKeys.BadActorKey(7001)));
