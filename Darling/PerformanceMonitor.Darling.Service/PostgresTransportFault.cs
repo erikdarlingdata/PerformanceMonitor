@@ -14,22 +14,14 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The one predicate behind every "is this store fault worth another attempt" decision: a transport-level fault (socket
-/// reset, stream failure, client-side deadline) rather than a definitive answer from a working server.
-///
-/// <para>A <see cref="PostgresException"/> anywhere in the chain is never a transport fault. The backend received the
-/// statement and replied (duplicate key, missing relation, a full disk, or its own <c>statement_timeout</c> at SQLSTATE
-/// 57014), an identical second attempt gets the identical answer, and re-attempting past a SQLSTATE hides an actionable
-/// error.</para>
-///
-/// <para>Two callers share it: <see cref="DarlingCollectorRunner"/>'s store write re-attempts once on a fresh connection,
-/// and <see cref="DarlingManagedPostgres"/>'s first-connection loop re-attempts six times with a two-second pause. The
-/// policies differ and the question does not, so one copy keeps them from disagreeing.</para>
-///
-/// <para>The chain is walked because Npgsql wraps: a client-side command deadline arrives as an
-/// <see cref="NpgsqlException"/> whose inner exception is a <see cref="TimeoutException"/>, and a lost connection wraps an
-/// <see cref="IOException"/>. Both render as "Exception while reading from stream", so neither the outermost type nor the
-/// message tells them apart from a server reply.</para>
+/// The one predicate for "is this store fault worth another attempt": a transport fault (socket reset, stream failure,
+/// client deadline), not an answer from a working server.
+/// <para>A <see cref="PostgresException"/> anywhere in the chain is never one: the server replied (including its own
+/// <c>statement_timeout</c>, 57014), so a retry gets the same answer and hides an actionable error.</para>
+/// <para>Shared by <see cref="DarlingCollectorRunner"/>'s store write and <see cref="DarlingManagedPostgres"/>'s first-connection
+/// loop. Their retry policies differ, the question does not.</para>
+/// <para>The chain is walked because Npgsql wraps <see cref="TimeoutException"/> and <see cref="IOException"/> inside
+/// <see cref="NpgsqlException"/>.</para>
 /// </summary>
 internal static class PostgresTransportFault
 {
