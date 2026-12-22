@@ -1061,18 +1061,9 @@ AND   ca.user_view_name = '{view}'";
     }
 
     /// <summary>
-    /// The bucket-aligned slices of [from, to), NEWEST FIRST, walking down from the current coverage floor toward raw's oldest row.
-    ///
-    /// <para>The direction is a data-safety property. <c>min(bucket)</c> is the resume point, the completion verdict, and what the
-    /// #1680 arming gate reads. Oldest-first set it to its final value on the first slice, so an interrupted run left holes, the
-    /// next run reported "nothing to do", and the gate armed the 4-day raw purge over a window whose only copy was the raw rows
-    /// (killed at slice 32 of 43 on a live store, 47 of 264 buckets missing, re-run exited 0).</para>
-    ///
-    /// <para>Descending, the floor reaches raw's oldest row only once the last slice has run, so <c>floor &lt;= raw_oldest</c> implies
-    /// completeness under any interruption. An early stop leaves the floor visibly above the target, a truthful short.</para>
-    ///
-    /// <para>Mid-slice interruption needs no bookkeeping: a refresh commits per batch with <c>refresh_newest_first</c>, so a killed
-    /// slice leaves its newer portion materialized and the next run's top slice re-covers the remainder from the measured floor.</para>
+    /// The bucket-aligned slices of [from, to), NEWEST FIRST. The direction is a data-safety property:
+    /// <c>min(bucket)</c> is the resume point, completion verdict and #1680 arming gate, so an interrupted run must
+    /// leave it visibly above the target. A killed slice is re-covered by the next run (<c>refresh_newest_first</c>).
     /// </summary>
     public static IEnumerable<(DateTime FromUtc, DateTime ToUtc)> Slices(DateTime fromUtc, DateTime toUtc)
     {
@@ -1097,13 +1088,8 @@ AND   ca.user_view_name = '{view}'";
 }
 
 /// <summary>
-/// Carries the run's refresh-option capability and the sink that tells the operator when it is missing. <c>options</c> is 2.21+,
-/// so a pre-2.21 store answers 42883 once, and from then on the run stops re-attempting the 5-argument form and has already said
-/// so. Latching without disclosing would leave the operator trusting a <c>refresh_newest_first</c> guarantee the store lacks.
-///
-/// <para>The sink is a REQUIRED constructor argument and parameter on the refresh entry points: as an optional
-/// <c>Action&lt;string&gt;?</c> both production call sites omitted it and nothing flagged that. Required, the compiler forces every
-/// caller to decide where the disclosure goes.</para>
+/// Says once when the store lacks refresh <c>options</c> (TimescaleDB before 2.21 raises 42883) and so the
+/// <c>refresh_newest_first</c> guarantee. The sink is a REQUIRED argument so every caller decides where it goes.
 /// </summary>
 public sealed class RefreshDisclosure
 {
