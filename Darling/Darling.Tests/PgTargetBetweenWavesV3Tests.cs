@@ -132,7 +132,7 @@ public sealed class PgTargetBetweenWavesV3Tests
         var burnRoot = Anomaly(PgTargetFactKeys.AnomalyCpuBurn, ("deviation_sigma", 25.0), ("fire_threshold", 3.5), ("baseline_low_quality", 0), ("confidence", 1.0));
         new FactScorer().ScoreAll([burnRoot, Anomaly(PgTargetFactKeys.AnomalyTps, ("deviation_sigma", 4.0), ("fire_threshold", 3.5)), Anomaly(PgTargetFactKeys.AnomalySessionSpike, ("deviation_sigma", 4.0), ("fire_threshold", 3.5))]);
         Assert.Equal(1.6, burnRoot.Severity, precision: 9);
-        Assert.Equal(4, burnRoot.AmplifierResults.Count);   /* session, TPS, capacity anomaly, the capacity fact — never itself */
+        Assert.Equal(5, burnRoot.AmplifierResults.Count);   /* session, storm, TPS, capacity anomaly, the capacity fact — never itself */
         Assert.DoesNotContain(burnRoot.AmplifierResults, r => r.Description.StartsWith("CPU-burn anomaly co-fired", StringComparison.Ordinal));
 
         /* A burn that did not fire confirms nothing: the predicate reads the base, not the presence. */

@@ -56,7 +56,7 @@ public sealed class PgTargetBetweenWavesV2Tests
         Assert.Contains("pg_database_size_stats", DarlingRetentionHorizons.BaselineServingRawCollectors);
         /* #12132: the pg_autovacuum_workers arm reads pg_autovacuum_workers directly: it joined (14 → 15). */
         Assert.Contains("pg_autovacuum_workers", DarlingRetentionHorizons.BaselineServingRawCollectors);
-        Assert.Equal(15, DarlingRetentionHorizons.BaselineServingRawCollectors.Count);
+        Assert.Equal(16, DarlingRetentionHorizons.BaselineServingRawCollectors.Count);
     }
 
     /* ───────────────────────── item 2: the quarter-hour grain ───────────────────────── */

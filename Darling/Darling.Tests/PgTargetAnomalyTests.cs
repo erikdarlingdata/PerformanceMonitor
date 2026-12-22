@@ -86,7 +86,7 @@ public sealed class PgTargetAnomalyTests
     [
         (MetricNames.PgTps, "pg_database_stats"),
         (MetricNames.PgDeadlockRate, "pg_database_stats"),
-        (MetricNames.PgSessionCount, "pg_session_states"),
+        (MetricNames.PgSessionCount, "pg_database_stats"),
         (MetricNames.PgWaitMsPerSec, "pg_wait_stats"),
         (MetricNames.PgCpu, "pg_cpu_utilization"),
         (MetricNames.PgIoReadLatency, "pg_io_stats"),
@@ -186,7 +186,7 @@ public sealed class PgTargetAnomalyTests
     public void TheSessionArm_PicksTheDenormalisedTotal_TheWaitArm_KeepsTheThreeStateIntervalAndExcludesCpu_TheCpuArm_ReadsCapacityNeverRawCpu()
     {
         var sessions = PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgSessionCount)!;
-        Assert.Contains("MAX(total_sessions)::DOUBLE PRECISION AS v", sessions, StringComparison.Ordinal);
+        Assert.Contains("SUM(numbackends)::DOUBLE PRECISION AS v", sessions, StringComparison.Ordinal);
         Assert.Contains("GROUP BY collection_time", sessions, StringComparison.Ordinal);
 
         var waits = PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgWaitMsPerSec)!;
@@ -299,7 +299,7 @@ public sealed class PgTargetAnomalyTests
 
         Assert.Contains("FROM pg_database_stats", PgTargetAnomalyDetector.HasBaselineDataSql, StringComparison.Ordinal);
         Assert.Contains("FROM pg_database_stats", PgTargetAnomalyDetector.DatabaseCounterWindowSql, StringComparison.Ordinal);
-        Assert.Contains("FROM pg_session_states", PgTargetAnomalyDetector.SessionWindowSql, StringComparison.Ordinal);
+        Assert.Contains("FROM pg_database_stats", PgTargetAnomalyDetector.SessionWindowSql, StringComparison.Ordinal);
         Assert.Contains("FROM pg_cpu_utilization", PgTargetAnomalyDetector.CpuWindowSql, StringComparison.Ordinal);
         Assert.Contains("FROM pg_wait_stats", PgTargetAnomalyDetector.WaitRateWindowSql, StringComparison.Ordinal);
         Assert.Contains("FROM pg_wait_stats", PgTargetAnomalyDetector.WaitContribWindowSql, StringComparison.Ordinal);
@@ -324,7 +324,7 @@ public sealed class PgTargetAnomalyTests
         /* The window reads share the fact reads' shapes. */
         Assert.Contains("stats_reset", PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgTps)!, StringComparison.Ordinal);
         Assert.Contains("(xact_commit + xact_rollback) - LAG(xact_commit + xact_rollback) OVER series", PgTargetAnomalyDetector.DatabaseCounterWindowSql, StringComparison.Ordinal);
-        Assert.Contains("MAX(total_sessions)::DOUBLE PRECISION", PgTargetAnomalyDetector.SessionWindowSql, StringComparison.Ordinal);
+        Assert.Contains("SUM(numbackends)::DOUBLE PRECISION", PgTargetAnomalyDetector.SessionWindowSql, StringComparison.Ordinal);
         Assert.Contains("MAX(acu_utilization_percent) AS peak_capacity_pct", PgTargetAnomalyDetector.CpuWindowSql, StringComparison.Ordinal);
         Assert.Contains("MIN(NULLIF(sample_interval_seconds, 0))", PgTargetAnomalyDetector.WaitRateWindowSql, StringComparison.Ordinal);
         Assert.Contains("IS DISTINCT FROM 'cpu'", PgTargetAnomalyDetector.WaitRateWindowSql, StringComparison.Ordinal);
@@ -336,7 +336,7 @@ public sealed class PgTargetAnomalyTests
         Assert.Contains("FROM pg_database_stats", PgTargetAnomalyDetector.TpsTileWindowSql, StringComparison.Ordinal);
         Assert.Contains("local_hour", PgTargetAnomalyDetector.TpsTileWindowSql, StringComparison.Ordinal);
         Assert.DoesNotContain("deadlocks", PgTargetAnomalyDetector.TpsTileWindowSql, StringComparison.Ordinal);
-        Assert.Contains("FROM pg_session_states", PgTargetAnomalyDetector.SessionTileWindowSql, StringComparison.Ordinal);
+        Assert.Contains("FROM pg_database_stats", PgTargetAnomalyDetector.SessionTileWindowSql, StringComparison.Ordinal);
         Assert.Contains("local_hour", PgTargetAnomalyDetector.SessionTileWindowSql, StringComparison.Ordinal);
         Assert.Contains("FROM pg_cpu_utilization", PgTargetAnomalyDetector.CpuTileWindowSql, StringComparison.Ordinal);
         Assert.Contains("local_hour", PgTargetAnomalyDetector.CpuTileWindowSql, StringComparison.Ordinal);
@@ -409,7 +409,7 @@ public sealed class PgTargetAnomalyTests
            cores busy; both z-score, both deviation-scored), plus lane 34's own-normal share of ONE statement
            (a keyed series — z-score, deviation-scored), plus lane 38's database-growth anomaly (the instance
            total's growth in bytes per day — z-score, deviation-scored, registered by the family that fills it). */
-        Assert.Equal(15, anomalyKeys.Count);
+        Assert.Equal(16, anomalyKeys.Count);
         Assert.True(PgTargetScorer.IsPgRatioAnomalyKey(PgTargetFactKeys.AnomalySampledWaitProfile));
         Assert.True(PgTargetScorer.IsDeviationScoredAnomalyKey(PgTargetFactKeys.AnomalyBlocking));
         Assert.True(PgTargetScorer.IsDeviationScoredAnomalyKey(PgTargetFactKeys.AnomalyPlanRegression));
@@ -516,7 +516,7 @@ public sealed class PgTargetAnomalyTests
         /* Four arms since the third between-waves batch of #3691 (TPS, capacity anomaly, CPU-burn anomaly, the measured
            capacity fact); the burn arm is declared and unmatched here — no ANOMALY_PG_CPU_BURN in this set — so the
            two-corroborator result is unchanged. The stock pair (TPS + burn → 1.6) is pinned in PgTargetBetweenWavesV3Tests. */
-        Assert.Equal(4, extreme.AmplifierResults.Count);
+        Assert.Equal(5, extreme.AmplifierResults.Count);
         Assert.Equal(2, extreme.AmplifierResults.Count(r => r.Matched));
 
         /* Alone: released from the cap, but base maxes at 1.0 — nothing to page on. */
@@ -601,7 +601,7 @@ public sealed class PgTargetAnomalyTests
         Assert.Empty((System.Collections.IEnumerable)amplifiers.Invoke(null, [PgTargetFactKeys.AnomalyDeadlockRate])!);
         /* TPS: the two load siblings, the CPU-burn anomaly (the stock confirmer, since the third between-waves batch of
            #3691) and the measured capacity confirmer — four. */
-        Assert.Equal(4, ((System.Collections.IEnumerable)amplifiers.Invoke(null, [PgTargetFactKeys.AnomalyTps])!).Cast<object>().Count());
+        Assert.Equal(5, ((System.Collections.IEnumerable)amplifiers.Invoke(null, [PgTargetFactKeys.AnomalyTps])!).Cast<object>().Count());
         /* The wait profile: the four load siblings (incl. the burn), the measured CPU confirmer, and the named-wait corroborator. */
         Assert.Equal(6, ((System.Collections.IEnumerable)amplifiers.Invoke(null, [PgTargetFactKeys.AnomalyWaitProfile])!).Cast<object>().Count());
     }
@@ -728,7 +728,7 @@ public sealed class PgTargetAnomalyTests
         /* Every static block: non-null for the five, null otherwise, and each names its table. */
         foreach (var (key, table) in new[]
         {
-            (PgTargetFactKeys.AnomalyTps, "pg_database_stats"), (PgTargetFactKeys.AnomalySessionSpike, "pg_session_states"),
+            (PgTargetFactKeys.AnomalyTps, "pg_database_stats"), (PgTargetFactKeys.AnomalySessionSpike, "pg_database_stats"),
             (PgTargetFactKeys.AnomalyCpuSpike, "pg_cpu_utilization"), (PgTargetFactKeys.AnomalyDeadlockRate, "pg_stat_database.deadlocks"),
             (PgTargetFactKeys.AnomalyWaitProfile, "pg_wait_stats"),
         })
@@ -882,9 +882,9 @@ WITH s AS (
 )
 INSERT INTO pg_database_stats
     (collection_id, collection_time, server_id, server_name, database_name,
-     xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset)
+     xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset, numbackends)
 SELECT $1 + n, $2 + (n * interval '1 minute'), $3, $4, 'appdb',
-       SUM(commits) OVER (ORDER BY n), 0, 100, 9000, 0, 0, SUM(deadlock_inc) OVER (ORDER BY n), NULL
+       SUM(commits) OVER (ORDER BY n), 0, 100, 9000, 0, 0, SUM(deadlock_inc) OVER (ORDER BY n), NULL, CASE WHEN n >= $5 THEN 120 ELSE 20 + (n % 3) END
 FROM s", start, spikeFrom, deadlocksFrom, minutes, ct);
 
             await PlantSeriesAsync(connection, @"
@@ -976,9 +976,9 @@ FROM generate_series(0, $7, 5) AS n", start, spikeFrom, deadlocksFrom, minutes, 
             await TopUpSeriesAsync(connection, @"
 INSERT INTO pg_database_stats
     (collection_id, collection_time, server_id, server_name, database_name,
-     xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset)
+     xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset, numbackends)
 SELECT $1 + k, $2 + (k * interval '1 minute'), $3, $4, 'appdb',
-       seeded_end.xact_commit + 3600 * k, 0, 100, 9000, 0, 0, seeded_end.deadlocks, NULL
+       seeded_end.xact_commit + 3600 * k, 0, 100, 9000, 0, 0, seeded_end.deadlocks, NULL, 120
 FROM generate_series(1, $5) AS k
 CROSS JOIN (SELECT xact_commit, deadlocks FROM pg_database_stats WHERE server_id = $3 AND collection_time = $2) AS seeded_end",
                 end, topUpMinutes, expectedRows: topUpMinutes, ct);

@@ -64,6 +64,7 @@ public static class DarlingRetentionHorizons
             "cpu_utilization", "file_io_stats",
             "pg_database_stats", "pg_session_states", "pg_wait_stats", "pg_cpu_utilization",
             "pg_replication_stats", "pg_io_stats", "pg_write_stats",
+            "pg_connection_stats",
             "pg_blocking",
             "pg_wait_sampling",
             "pg_statement_stats",

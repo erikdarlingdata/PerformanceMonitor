@@ -127,7 +127,7 @@ public static class DarlingPgConnectionStatsReader
         $"gained >= 0 AND seconds > 0 AND seconds <= {MaxRatedGapSeconds.ToString(CultureInfo.InvariantCulture)} AND NOT server_changed";
 
     /* The server starts that changed, from the day before $2 to $3. */
-    private const string ServerChangesCte = """
+    private static string ServerChangesCte => """
         server_changes AS MATERIALIZED (
             SELECT previous_sample, collection_time AS changed_by
             FROM (
