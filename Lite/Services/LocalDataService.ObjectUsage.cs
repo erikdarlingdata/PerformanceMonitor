@@ -82,7 +82,7 @@ FROM v_query_store_stats
 WHERE server_id = $1
 AND   database_name = $2
 AND   COALESCE(interval_start_time_utc, collection_time) >= $3
-AND   collection_time >= $3 - INTERVAL '1 day'";
+AND   collection_time >= $3 - INTERVAL '1 day'/*RESIDUAL*/";
 
     /// <summary>
     /// The database's Query Store capture mode in the window, from the stored health snapshots (v64's <c>query_capture_mode</c>): the
@@ -200,11 +200,11 @@ JOIN wanted AS w
     /// (#8784 part 2), parsing the stored text at read time. A statement that does not parse is counted and not searched. The covered
     /// days are <paramref name="executions"/>'. With <paramref name="phases"/> the time is split into statement open, execute, fetch
     /// and parse (#9885, #11909), the parse being the time inside <see cref="ObjectReferenceAggregator.Add"/>. A test passes its own
-    /// <paramref name="scanCache"/> to count the parses.
+    /// <paramref name="scanCache"/> to count the parses. A read with no sums takes only rows collected at or before <paramref name="throughUtc"/> (#12648).
     /// </summary>
     internal async Task<ObjectReferenceWindow> GetObjectReferencesAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ObjectExecutionWindow executions, ReadPhaseSplit? phases = null,
-        QueryTextScanCache? scanCache = null, ObjectUsageDayPlan? dayPlan = null, LockedConnection? open = null)
+        QueryTextScanCache? scanCache = null, ObjectUsageDayPlan? dayPlan = null, LockedConnection? open = null, DateTime? throughUtc = null)
     {
         ArgumentNullException.ThrowIfNull(databaseName);
         ArgumentNullException.ThrowIfNull(executions);
@@ -218,7 +218,7 @@ JOIN wanted AS w
         long parseTicks = 0, executeTicks = 0, fetchTicks = 0;
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = ObjectUsageStatementsSqlFor(dayPlan);
+            command.CommandText = ObjectUsageStatementsSqlFor(dayPlan, throughUtc);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
             command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
@@ -298,9 +298,10 @@ JOIN wanted AS w
     /// <summary>
     /// Reads the module executions for one database over the window, from the stored Query Store rows. With <paramref name="phases"/>
     /// the time is split (#11909) into "executions execute" (ExecuteReaderAsync to its first ReadAsync), "executions fetch" (the rest
-    /// of that loop) and "executions" (the open, the span read and the capture mode read).
+    /// of that loop) and "executions" (the open, the span read and the capture mode read). A read with no sums takes only rows collected at
+    /// or before <paramref name="throughUtc"/>, the span included (#12648).
     /// </summary>
-    internal async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, ObjectUsageDayPlan? dayPlan = null, LockedConnection? open = null)
+    internal async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, ObjectUsageDayPlan? dayPlan = null, LockedConnection? open = null, DateTime? throughUtc = null)
     {
         var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         long executeTicks = 0, fetchTicks = 0;
@@ -317,7 +318,7 @@ JOIN wanted AS w
             int? daysWithData = null;
             using (var span = connection.CreateCommand())
             {
-                span.CommandText = ObjectUsageExecutionSpanSql;
+                span.CommandText = ObjectUsageThroughSqlFor(ObjectUsageExecutionSpanSql, dayPlan.UsesSums ? null : throughUtc);
                 span.Parameters.Add(new DuckDBParameter { Value = serverId });
                 span.Parameters.Add(new DuckDBParameter { Value = databaseName });
                 span.Parameters.Add(new DuckDBParameter { Value = start });
@@ -336,7 +337,7 @@ JOIN wanted AS w
             var modules = new List<ObjectExecutionTotals>();
             using (var command = connection.CreateCommand())
             {
-                command.CommandText = ObjectUsageExecutionsSqlFor(dayPlan);
+                command.CommandText = ObjectUsageExecutionsSqlFor(dayPlan, throughUtc);
                 command.Parameters.Add(new DuckDBParameter { Value = serverId });
                 command.Parameters.Add(new DuckDBParameter { Value = databaseName });
                 command.Parameters.Add(new DuckDBParameter { Value = start });

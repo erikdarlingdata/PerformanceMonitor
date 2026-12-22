@@ -394,15 +394,16 @@ public sealed class QueryTagRuleStore
     /// </summary>
     public async Task<IReadOnlyList<QueryTagSightingRow>> ReadSightingsAsync(int? serverId, DateTimeOffset since, int maxRows, CancellationToken ct = default)
     {
-        /* A page that is full is the page the table holds. A short page may have lost places to stamps that have no sighting row (a key
-           moved out and not yet pruned), so it is read again with those dropped before the cut, which costs a probe per stamp in the window. */
-        var page = await ReadSightingsPageAsync(QueryTagSightingStamps.ReadSightingsSql, serverId, since, maxRows, ct);
-        return page.Count >= maxRows ? page : await ReadSightingsPageAsync(QueryTagSightingStamps.ReadSightingsOrphanFreeSql, serverId, since, maxRows, ct);
+        /* A read that picked maxRows sightings holds the newest keys. A shorter pick may have lost places to stamps that have no sighting row
+           (a key moved out and not yet pruned), so it is read again with those dropped before the cut, which costs a probe per stamp in the window. */
+        var (page, picked) = await ReadSightingsPageAsync(QueryTagSightingStamps.ReadSightingsSql, serverId, since, maxRows, ct);
+        return picked >= maxRows ? page : (await ReadSightingsPageAsync(QueryTagSightingStamps.ReadSightingsOrphanFreeSql, serverId, since, maxRows, ct)).Rows;
     }
 
-    private async Task<List<QueryTagSightingRow>> ReadSightingsPageAsync(string sql, int? serverId, DateTimeOffset since, int maxRows, CancellationToken ct)
+    private async Task<(List<QueryTagSightingRow> Rows, long Picked)> ReadSightingsPageAsync(string sql, int? serverId, DateTimeOffset since, int maxRows, CancellationToken ct)
     {
         var rows = new List<QueryTagSightingRow>();
+        var picked = 0L;
         /* A sighting was last seen at the later of its own stamp and its stamp row (QueryTagSightingStamps), so the read takes both. */
         await using var command = Command(sql);
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = since.UtcDateTime, NpgsqlDbType = NpgsqlDbType.TimestampTz });
@@ -417,9 +418,10 @@ public sealed class QueryTagRuleStore
                 reader.GetString(2),
                 Text(reader, 3), Text(reader, 4), Text(reader, 5), Text(reader, 6), Text(reader, 7), Text(reader, 8),
                 new DateTimeOffset(reader.GetDateTime(9).ToUniversalTime())));
+            picked = reader.GetInt64(10);
         }
 
-        return rows;
+        return (rows, picked);
     }
 
     private NpgsqlCommand Command(string sql)

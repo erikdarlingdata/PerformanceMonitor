@@ -441,6 +441,29 @@ public sealed class DarlingMcpQueryTagRuleToolsLiveTests
         });
     }
 
+    /// <summary>#12706: a key seen again recently has an older caller that sorts past the bound by time. It is judged on both, and the
+    /// stamp row's time is the one that ranks the key.</summary>
+    [Fact]
+    public async Task ACutRead_JudgesAKeyOnItsOlderCallersToo()
+    {
+        await WithStoreAsync(async (source, ct) =>
+        {
+            var tag = await NewTagAsync(source, "Billing", null, ct);
+            await PlantBulkKeysAsync(source, DarlingMcpQueryTagRuleTools.TestSightingRows, ct);
+            await ExecAsync(source,
+                "INSERT INTO collect.query_tag_sightings (server_id, key_kind, key, application_name, last_seen) VALUES " +
+                $"({ServerA}, 'hash', '0x5HARED', 'App', now() - interval '30000 seconds'), ({ServerA}, 'hash', '0x5HARED', 'billing', now() - interval '30001 seconds')", ct);
+            await ExecAsync(source,
+                "INSERT INTO collect.query_tag_sighting_stamps (server_id, key_kind, key, application_name, last_seen) VALUES " +
+                $"({ServerA}, 'hash', '0x5HARED', 'App', now())", ct);
+
+            var result = Parse(await DarlingMcpQueryTagRuleTools.TestQueryTagRule(source, field: "application", pattern: "billing", tag_id: tag, cancellationToken: ct));
+
+            Assert.True((bool)result["sightings_truncated"]!);
+            Assert.Equal(1, (int)result["keys_matched"]!);
+        });
+    }
+
     [Fact]
     public async Task HeldSamples_KeepTheirReservedSlots_WhenManyMoreKeysWouldBeTagged()
     {

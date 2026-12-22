@@ -1,0 +1,170 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Tests;
+using Xunit;
+
+namespace Lite.Tests;
+
+/// <summary>
+/// The record of the Query Store runs writing to a store (#12648): a run is listed under its stamp from the moment it has one until its
+/// method ends, on every exit, and no other collector is listed. The object usage read leaves the oldest listed stamp's rows out.
+/// </summary>
+public sealed class QueryStoreRunsInFlightTests : IDisposable
+{
+    private readonly List<DuckDbInitializer> _initializers = [];
+    private readonly string _tempDir;
+    private readonly string _dbPath;
+    private readonly string _configDir;
+
+    public QueryStoreRunsInFlightTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_" + Guid.NewGuid().ToString("N")[..8]);
+        _configDir = Path.Combine(_tempDir, "config");
+        Directory.CreateDirectory(_configDir);
+        _dbPath = Path.Combine(_tempDir, "test.duckdb");
+    }
+
+    public void Dispose()
+    {
+        foreach (var initializer in _initializers)
+        {
+            initializer.Dispose();
+        }
+
+        try
+        {
+            if (Directory.Exists(_tempDir))
+            {
+                Directory.Delete(_tempDir, recursive: true);
+            }
+        }
+        catch
+        {
+            /* Best-effort cleanup */
+        }
+    }
+
+    [Fact]
+    public void TheOldestStamp_IsThatOfTheOldestRunOfTheServerNotYetEnded()
+    {
+        var runs = new QueryStoreRunsInFlight();
+        var stamp = new DateTime(2026, 12, 22, 3, 0, 0, DateTimeKind.Utc);
+        Assert.Null(runs.Oldest(1));
+
+        var newer = runs.Enter(1, stamp.AddMinutes(5));
+        var older = runs.Enter(1, stamp);
+        var anotherServer = runs.Enter(2, stamp.AddMinutes(-9));
+        Assert.Equal(stamp, runs.Oldest(1));
+
+        older.Dispose();
+        Assert.Equal(stamp.AddMinutes(5), runs.Oldest(1));
+        Assert.Equal(stamp.AddMinutes(-9), runs.Oldest(2));
+
+        newer.Dispose();
+        Assert.Null(runs.Oldest(1));
+        anotherServer.Dispose();
+        Assert.Null(runs.Oldest(2));
+    }
+
+    [Fact]
+    public void ARunEndedTwice_DoesNotEndAnotherRunOfTheSameStamp()
+    {
+        var runs = new QueryStoreRunsInFlight();
+        var stamp = new DateTime(2026, 12, 22, 3, 0, 0, DateTimeKind.Utc);
+        var first = runs.Enter(1, stamp);
+        var second = runs.Enter(1, stamp);
+
+        first.Dispose();
+        first.Dispose();
+        Assert.Equal(stamp, runs.Oldest(1));
+
+        second.Dispose();
+        Assert.Null(runs.Oldest(1));
+    }
+
+    [Fact]
+    public async Task AQueryStoreRun_IsListedWhileItReads_AndEndsWhenItFinishes()
+    {
+        var fixture = await BuildFixtureAsync();
+        DateTime? whileReading = null;
+        fixture.Service.AzureDatabaseListOverrideForTests = (_, _) =>
+        {
+            whileReading = fixture.DuckDb.QueryStoreRuns.Oldest(fixture.ServerId);
+            return Task.FromResult(new List<string>());
+        };
+
+        await fixture.Service.RunCollectorDefinitionAsync(QueryStoreCollector.Instance, fixture.Server, CancellationToken.None);
+
+        Assert.NotNull(whileReading);
+        Assert.Null(fixture.DuckDb.QueryStoreRuns.Oldest(fixture.ServerId));
+    }
+
+    [Fact]
+    public async Task AQueryStoreRunThatFailsHalfWay_EndsItsRecord()
+    {
+        var fixture = await BuildFixtureAsync();
+        DateTime? whileReading = null;
+        fixture.Service.AzureDatabaseListOverrideForTests = (_, _) =>
+        {
+            whileReading = fixture.DuckDb.QueryStoreRuns.Oldest(fixture.ServerId);
+            throw new InvalidOperationException("the database list failed");
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => fixture.Service.RunCollectorDefinitionAsync(QueryStoreCollector.Instance, fixture.Server, CancellationToken.None));
+
+        Assert.NotNull(whileReading);
+        Assert.Null(fixture.DuckDb.QueryStoreRuns.Oldest(fixture.ServerId));
+    }
+
+    [Fact]
+    public async Task ARunOfAnotherCollector_IsNotListed()
+    {
+        var fixture = await BuildFixtureAsync();
+        var listed = true;
+        fixture.Service.AzureDatabaseListOverrideForTests = (_, _) =>
+        {
+            listed = fixture.DuckDb.QueryStoreRuns.Oldest(fixture.ServerId) is not null;
+            return Task.FromResult(new List<string>());
+        };
+
+        await fixture.Service.RunCollectorDefinitionAsync(LongQueryCompletionsCollector.Instance, fixture.Server, CancellationToken.None);
+
+        Assert.False(listed);
+    }
+
+    private sealed record Fixture(RemoteCollectorService Service, ServerConnection Server, int ServerId, DuckDbInitializer DuckDb);
+
+    /// <summary>A logical-server registration on the Azure SQL Database engine edition, so a collector takes the per-database loop.</summary>
+    private async Task<Fixture> BuildFixtureAsync()
+    {
+        var duckDb = new DuckDbInitializer(_dbPath);
+        _initializers.Add(duckDb);
+        await duckDb.InitializeFromTemplateAsync();
+
+        var serverManager = new ServerManager(_configDir);
+        var server = new ServerConnection { ServerName = "azure-test", DisplayName = "azure-test" };
+        serverManager.AddServer(server);
+        serverManager.GetConnectionStatus(server.Id).SqlEngineEdition = 5;
+
+        var service = new RemoteCollectorService(
+            duckDb, serverManager, new ScheduleManager(_configDir),
+            installIdStore: new InstallIdStore(_configDir, "test-machine", null));
+        return new Fixture(service, server, RemoteCollectorService.GetServerId(server), duckDb);
+    }
+}

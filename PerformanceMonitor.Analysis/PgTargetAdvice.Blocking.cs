@@ -35,7 +35,7 @@ public static partial class PgTargetAdvice
             "pg_blocking_edges stores, once a minute, every (blocked, blocking) pair pg_blocking_pids() reported, " +
             "with both sides' state and duration. The analysis reconstructs each capture into chains: a HEAD is a " +
             "blocker that is not itself blocked, the sessions behind it are every waiter reachable through the " +
-            "edges, depth is the longest such path. The chain is graded on the blocked side's OWN statement duration " +
+            "edges, depth is the longest such path. The chain is graded on how long the blocked side had waited, by its own clock " +
             "(30 s WARNING, 5 min CRITICAL, unmeasured bars, chosen not read from the fleet; threshold_lineage = 0) " +
             "and never on how many captures saw it: the collector SAMPLES, so a wait shorter than the cadence is " +
             "invisible and one seen three times was blocked for at least what its own clock says, not three " +
@@ -188,7 +188,7 @@ public static partial class PgTargetAdvice
         if (lockWaitFired)
             inv.Append(" Lock waits crossed their own bar in the wait profile for the same window: the measured time waited and the sampled chain are two readings of one contention.");
         inv.Append(CultureInfo.InvariantCulture,
-            $" The bars are {FormatDuration(PgTargetScorer.BlockingWaitWarningMs)} and {FormatDuration(PgTargetScorer.BlockingWaitCriticalMs)} of blocked statement duration: unmeasured, chosen and not read from the fleet (threshold_lineage = 0); deadlock_timeout on this server is {FormatDuration(deadlockTimeoutMs)}{(deadlockTimeoutFromSnapshot ? " (from the config snapshot)" : " (the engine default, no snapshot named it)")}, so every wait this finding describes outlived it many times over.");
+            $" The bars are {FormatDuration(PgTargetScorer.BlockingWaitWarningMs)} and {FormatDuration(PgTargetScorer.BlockingWaitCriticalMs)} of blocked wait: unmeasured, chosen and not read from the fleet (threshold_lineage = 0); deadlock_timeout on this server is {FormatDuration(deadlockTimeoutMs)}{(deadlockTimeoutFromSnapshot ? " (from the config snapshot)" : " (the engine default, no snapshot named it)")}, so every wait this finding describes outlived it many times over.");
 
         var rem = new StringBuilder();
         if (headIdle)

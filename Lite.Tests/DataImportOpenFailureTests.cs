@@ -69,9 +69,11 @@ public sealed class DataImportOpenFailureTests : IDisposable
         Assert.False(result.Success);
         Assert.Equal(0, retryPrompts);
         Assert.NotNull(result.ErrorMessage);
-        Assert.Contains("corrupt", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("lock", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("cancel", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        /* The message names the file, and the temp folder's own name can hold one of these words ("blocking" holds "lock"). */
+        var message = result.ErrorMessage.Replace(_tempRoot, "", StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("corrupt", message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("lock", message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("cancel", message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]

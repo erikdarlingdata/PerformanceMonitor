@@ -79,7 +79,8 @@ public sealed class PgBlockingCollector : PostgresCollectorDefinitionBase<PgBloc
         string? BlockedLockType = null,
         string? BlockedLockMode = null,
         long? BlockedLockRelationOid = null,
-        string? BlockedLockRelationName = null);
+        string? BlockedLockRelationName = null,
+        long? BlockedWaitMs = null);
 
     /* The synthetic backend identity is worth explaining because it looks like noise. A pid is reused: on a
        busy instance the same number can be two different backends within one retention window, so a history
@@ -103,7 +104,7 @@ public sealed class PgBlockingCollector : PostgresCollectorDefinitionBase<PgBloc
     /// </summary>
     private static string SensitiveTextCase(string column) => PgSensitiveStatementFilter.SqlPredicate(column);
 
-    private static readonly string QueryText = @"
+    private static readonly string QueryTemplate = @"
 WITH activity AS
 (
     SELECT
@@ -157,7 +158,8 @@ waiting_locks AS
         l.locktype::text                                        AS lock_type,
         l.mode::text                                            AS lock_mode,
         l.database                                              AS lock_database,
-        l.relation                                              AS lock_relation
+        l.relation                                              AS lock_relation,
+        /*wait_start*/                                          AS wait_start
     FROM pg_catalog.pg_locks AS l
     WHERE EXISTS (SELECT 1 FROM edges)
     AND   NOT l.granted
@@ -224,7 +226,12 @@ SELECT
     " + /* The name only when the lock's database is the one this connection is in, because pg_class is that database's
        catalog: another database's oid can match a local table by accident, and naming it would be wrong. The oid stays
        either way, as PgLockStatsCollector stores it. */ @"
-    c.relname::text                                             AS blocked_lock_relation_name
+    c.relname::text                                             AS blocked_lock_relation_name,
+    " + /* #12692: how long the lock wait has lasted. NULL with no wait start; 0 if the target's clock stepped back. */ @"
+    CASE
+        WHEN wl.wait_start IS NOT NULL
+        THEN greatest(0, (extract(epoch FROM (clock_timestamp() - wl.wait_start)) * 1000)::bigint)
+    END                                                         AS blocked_wait_ms
 FROM edges AS e
 JOIN activity AS blocked
   ON  blocked.pid = e.blocked_pid
@@ -239,6 +246,14 @@ LEFT JOIN pg_catalog.pg_class AS c
   AND wl.lock_database = (SELECT d.oid FROM pg_catalog.pg_database AS d WHERE d.datname = current_database())
 ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
 
+    /// <summary>
+    /// #12692: <c>pg_locks.waitstart</c> is PostgreSQL 14 and later, so an earlier major never names it. Major 0 (not probed) reads as the newest.
+    /// </summary>
+    internal static string BuildQueryText(int postgresMajorVersion) => QueryTemplate.Replace(
+        "/*wait_start*/",
+        postgresMajorVersion is 0 or >= 14 ? "l.waitstart" : "NULL::timestamptz",
+        System.StringComparison.Ordinal);
+
     public override string Name => "pg_blocking";
 
     public override string TargetTable => "pg_blocking_edges";
@@ -249,7 +264,7 @@ ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
+    public override CollectorQuery BuildQuery(CollectorContext context) => new(BuildQueryText(context.Target.PostgresMajorVersion));
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -288,6 +303,9 @@ ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
         new CollectorColumn("blocked_lock_mode", CollectorColumnType.Varchar),
         new CollectorColumn("blocked_lock_relation_oid", CollectorColumnType.BigInt),
         new CollectorColumn("blocked_lock_relation_name", CollectorColumnType.Varchar),
+        /* #12692 (V396): milliseconds the blocked backend has waited for its lock. NULL before PostgreSQL 14, when waitstart was not set
+           yet, and on rows stored before the rung: readers then use blocked_query_duration_ms. */
+        new CollectorColumn("blocked_wait_ms", CollectorColumnType.BigInt),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -326,7 +344,8 @@ ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
                 BlockedLockType: Text(reader, 26),
                 BlockedLockMode: Text(reader, 27),
                 BlockedLockRelationOid: reader.IsDBNull(28) ? null : reader.GetInt64(28),
-                BlockedLockRelationName: Text(reader, 29)));
+                BlockedLockRelationName: Text(reader, 29),
+                BlockedWaitMs: reader.IsDBNull(30) ? null : reader.GetInt64(30)));
         }
 
         /* Zero rows is the overwhelmingly common case and the healthy one. It must never read as a failure —
@@ -370,6 +389,7 @@ ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
             .Value(row.BlockedLockType)
             .Value(row.BlockedLockMode)
             .Value(row.BlockedLockRelationOid)
-            .Value(row.BlockedLockRelationName);
+            .Value(row.BlockedLockRelationName)
+            .Value(row.BlockedWaitMs);
     }
 }

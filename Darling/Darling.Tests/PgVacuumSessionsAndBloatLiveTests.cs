@@ -79,8 +79,11 @@ public sealed class PgVacuumSessionsAndBloatLiveTests
             CurrentDatabaseName = observer.Database,
         };
         PgBlockingCollector.Row? edge = null;
+        var until = DateTime.UtcNow.AddSeconds(30);
         while (edge is null)
         {
+            Assert.True(DateTime.UtcNow < until, $"backend {waiter.ProcessID} never showed a blocking edge");
+            await Task.Delay(100, ct);
             await using var command = new NpgsqlCommand(PgBlockingCollector.Instance.BuildQuery(context).Text, observer);
             await using var reader = await command.ExecuteReaderAsync(ct);
             var edges = await PgBlockingCollector.Instance.ReadAsync(reader, context, ct);

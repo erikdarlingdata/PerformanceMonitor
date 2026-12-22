@@ -24,7 +24,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// run "as of" that step, and the decision is <see cref="AlertPersistenceGate.Evaluate"/> applied the way
 /// <c>CustomAlertEvaluator.EvaluateRuleForServerAsync</c> applies it: a no-data step freezes the streak.
 /// <para><b>Load.</b> One call is bounded by <see cref="MaxSpan"/>, <see cref="MaxServers"/>, <see cref="MaxQueries"/> and
-/// <see cref="MaxElapsed"/>, with steps never finer than <see cref="StepsPerSpan"/> per span. A replay a cap stops is answered partial.</para>
+/// <see cref="MaxElapsed"/> (<see cref="StepFor"/> says how fine the steps are). A replay a cap stops is answered partial.</para>
 /// </summary>
 public static class CustomAlertBacktest
 {
@@ -43,25 +43,33 @@ public static class CustomAlertBacktest
     /// <summary>The longest one call runs.</summary>
     public static readonly TimeSpan MaxElapsed = TimeSpan.FromSeconds(60);
 
-    /// <summary>The finest step is span / this, so one server costs at most this many queries.</summary>
+    /// <summary>The step is no finer than span / this, unless the rule's window is shorter than that.</summary>
     public const int StepsPerSpan = 288;
 
     /// <summary>The cadence assumed for a source no collector in the catalog writes: one minute.</summary>
     public static readonly TimeSpan FallbackCadence = TimeSpan.FromMinutes(1);
 
-    /// <summary>The step: the larger of the source's collection cadence and span / <see cref="StepsPerSpan"/>. A finer step
-    /// than the cadence would only re-read the same samples.</summary>
-    public static TimeSpan StepFor(TimeSpan span, TimeSpan cadence)
+    /// <summary>#12706: the step. It is the larger of the source's collection cadence and span / <see cref="StepsPerSpan"/>, cut to the
+    /// rule's <paramref name="window"/> so no time goes unread between two steps, and never shorter than the live engine's evaluation
+    /// period, so a replay never counts a breach more often than the live engine. That period is the rule's interval (null means one
+    /// sweep) in whole sweeps, and when it is longer than the window the live engine leaves time unread too.</summary>
+    public static TimeSpan StepFor(TimeSpan span, TimeSpan cadence, TimeSpan window, int? evaluationIntervalSeconds)
     {
-        var floor = TimeSpan.FromTicks(Math.Max(1, span.Ticks / StepsPerSpan));
-        return cadence > floor ? cadence : floor;
+        var sweep = CustomAlertEvaluator.SweepInterval;
+        var interval = evaluationIntervalSeconds is int seconds ? TimeSpan.FromSeconds(seconds) : sweep;
+        var livePeriod = TimeSpan.FromTicks(Math.Max(1, (interval.Ticks + sweep.Ticks - 1) / sweep.Ticks) * sweep.Ticks);
+
+        var perSpan = TimeSpan.FromTicks(Math.Max(1, (span.Ticks + StepsPerSpan - 1) / StepsPerSpan));
+        var step = cadence > perSpan ? cadence : perSpan;
+        step = step > window ? window : step;
+        return step > livePeriod ? step : livePeriod;
     }
 
     /// <summary>The step times, oldest first, ending exactly at <paramref name="endUtc"/>: <c>end - (n - k) * step</c> for
-    /// k = 1..n, n = span / step (at least one).</summary>
+    /// k = 1..n, n = span / step rounded up, so the oldest step's window reaches the start of the span.</summary>
     public static IReadOnlyList<DateTime> StepTimes(DateTime endUtc, TimeSpan span, TimeSpan step)
     {
-        var count = (int)Math.Max(1, span.Ticks / step.Ticks);
+        var count = (int)Math.Max(1, (span.Ticks + step.Ticks - 1) / step.Ticks);
         var times = new DateTime[count];
         for (var k = 0; k < count; k++)
         {
