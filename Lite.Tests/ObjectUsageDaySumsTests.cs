@@ -1846,6 +1846,44 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         Assert.Equal((0, false), await SlowPassAsync(resetPoint: new HotStoreResetLimit(0.000001, "test")));
     }
 
+    [Fact]
+    public async Task APassTheBudgetEnded_AsksToRunAgain_ThoughADayOfAServerNobodyReadIsHeldBack()
+    {
+        await InitStoreAsync();
+        void Seed(int server, int from, int to)
+        {
+            using var held = _store!.AcquireReadLock();
+            using var c = _store.CreateConnection();
+            c.Open();
+            for (var d = from; d <= to; d++)
+            {
+                var at = _today.AddDays(-d).AddHours(3);
+                Snapshot(c, at, at, "Sales", 1, d * 100L, 5, "Adhoc", "select 1 from dbo.Orders", viaDimension: false, serverId: server);
+            }
+        }
+
+        /* Five days with sums on disk fill more than half of a target that has room for four more. */
+        Seed(ServerId, 40, 44);
+        await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        double target;
+        using (_store!.AcquireWriteLock(TimeSpan.FromSeconds(30)))
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Run(c, "CHECKPOINT");
+            target = 1.9 * ObjectUsageDaySums.UsedBytes(c);
+        }
+
+        /* The other server's recent day comes before the older days of the server that was read, and is held at half of the target. */
+        Seed(ServerId, 45, 50);
+        Seed(Busy, 3, 3);
+        ObjectUsageDaySums.NoteAsked(_store, ServerId, _today.AddHours(12));
+
+        Assert.Equal(
+            (ObjectUsageDaySums.BudgetFloorTries, true),
+            await SlowPassAsync(resetPoint: new HotStoreResetLimit(target / ObjectUsageDaySums.BuildTargetBytes(1.0), "test")));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

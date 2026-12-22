@@ -304,8 +304,8 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// first and newest day first within it, then those of the other servers, newest day first across servers. Older days follow, asked
     /// servers' first, newest first (#12771). A pass stays within <paramref name="maxDays"/> and <paramref name="budget"/> (#12496) and no new day or grown rebuild past <see cref="BuildTargetBytes"/> of <paramref name="resetPoint"/> (#12536, #12575),
     /// and past <see cref="UnaskedShare"/> of it for a server nobody asked about.
-    /// Returns the days built. <paramref name="moreDueNow"/> is called when the budget ended the pass with days still due, no size target or
-    /// day cap held a day back and no writer waits, so the next pass can run at once (#12565).
+    /// Returns the days built. <paramref name="moreDueNow"/> is called when the budget ended the pass with days still due, no day cap held a day back,
+    /// the size target held back no day of a server asked about and no writer waits, so the next pass can run at once (#12565).
     /// <paramref name="afterStep"/> is a test seam called with the step's name after each hold.
     /// </summary>
     internal static async Task<int> BuildAsync(
@@ -438,7 +438,8 @@ AND   c.day < CAST($3 AS DATE)";
     /// <summary>What a store's last pass reported about the bound, so a stop and a failed measure are each logged when they start and not on every pass after (#12536).</summary>
     private sealed class BoundState
     {
-        internal bool Stopped;
+        /// <summary>The limit the last logged stop named (null: not stopped).</summary>
+        internal string? StoppedAt;
         internal bool MeasureFailed;
 
         /// <summary>The last measure known to hold every usable day, the source rows of those days, and how many days they are.</summary>
@@ -773,21 +774,22 @@ AND   c.day < CAST($3 AS DATE)";
             var state = boundState;
             if (newBuilt > 0)
             {
-                state.Stopped = false;
+                state.StoppedAt = null;
             }
 
             if (heldBack && measureFailure is null)
             {
-                if (!state.Stopped)
+                var unaskedStop = !askedHeldBack && usedAtStart <= target;
+                var limitName = unaskedStop ? "half of the size target, for servers nobody has read" : "the size target";
+                if (state.StoppedAt != limitName)
                 {
-                    var unaskedStop = !askedHeldBack && usedAtStart <= target;
                     logger?.LogInformation(
                         "Object usage day sums: the sums take {SumsMb:F1} MB and a pass builds no new day or grown rebuild past {LimitMb:F1} MB ({Limit}), {ResetMb:F0} MB being the reset point. The days not built are read from their rows",
                         usedAtStart / (1024.0 * 1024.0), (unaskedStop ? target * UnaskedShare : target) / (1024.0 * 1024.0),
-                        unaskedStop ? "half of the size target, for servers nobody has read" : "the size target", resetMb);
+                        limitName, resetMb);
                 }
 
-                state.Stopped = true;
+                state.StoppedAt = limitName;
             }
 
             if (measureFailure is not null && !state.MeasureFailed)
@@ -816,8 +818,9 @@ AND   c.day < CAST($3 AS DATE)";
         }
 
         /* The size target and the day cap rest on one pass per CHECKPOINT (#12575, #12655), so a pass they held back waits its interval, as
-           does one that built nothing, whose days may always fail. */
-        var followOn = budgetSpent && built > 0 && !heldBack && !anyCapped && sized && (!bounded || newTried < newCap) && !duckDb.WriterIsWaiting;
+           does one that built nothing, whose days may always fail. A day of a server nobody asked about, held at its smaller limit, does not
+           make the days of an asked server wait (#12771). */
+        var followOn = budgetSpent && built > 0 && !askedHeldBack && !anyCapped && sized && (!bounded || newTried < newCap) && !duckDb.WriterIsWaiting;
         boundState.ChainNewTried = followOn ? newTried : 0;
         if (followOn)
         {
