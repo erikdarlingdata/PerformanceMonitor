@@ -331,12 +331,12 @@ WHERE route_id = $1";
     public static string? RecipientsRefusal(string? recipients) => EmailSendCore.RecipientsRefusal(recipients);
 
     /// <summary>
-    /// Stores sealed destinations through <c>config.set_notification_route_destinations</c> on the caller's transaction (#6231), the function the <c>mcp</c> login writes through.
-    /// <paramref name="values"/> holds the teams, slack, generic, PagerDuty and recipients values in that order (a webhook value sealed for the route's own row, or empty).
-    /// <paramref name="columns"/> names the ones to change. Returns, in order, whether a value was saved before for each column named (null for one not named), never a stored value.
-    /// A database refusal propagates as a <see cref="PostgresException"/>.
-    /// <para>#6542 part 2: <paramref name="actor"/> is the operator-class MCP token's journal actor (<c>operator:</c> and its name), or null.
-    /// The function changes an agent route's destinations only for an operator actor.</para>
+    /// Stores sealed destinations through <c>config.set_notification_route_destinations</c> (#6231), which <c>mcp</c> writes
+    /// through, on the caller's transaction. <paramref name="values"/> is teams, slack, generic, PagerDuty, recipients (webhook
+    /// sealed for the route's own row, or empty), <paramref name="columns"/> names those to change. Returns per column whether a
+    /// value was saved before (null if not named), never a stored value. Refusals propagate as <see cref="PostgresException"/>.
+    /// <para>#6542: <paramref name="actor"/> is the operator MCP token's journal actor (<c>operator:</c> name) or null. An agent
+    /// route's destinations change only for an operator actor.</para>
     /// </summary>
     public static async Task<bool?[]> SetRouteDestinationsAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int routeId, string? actor, IReadOnlyList<string> columns, IReadOnlyList<string> values,
@@ -680,14 +680,14 @@ WHERE route_id = $1";
     }
 
     /// <summary>
-    /// Saves a route with its webhook destinations sealed (#5366) and returns its <c>route_id</c>. A new route is inserted with every destination empty to get
-    /// its id, because a sealed value is bound to the row it is stored in, then updated with the sealed values, in one transaction: a refusal rolls the insert back.
-    /// <paramref name="stored"/> is the row as read, for the values a blank box keeps. <paramref name="parent"/> holds each channel's proxy.
-    /// Throws <see cref="NotificationRouteRefusedException"/> for every refusal. A store error propagates.
-    /// <para>#6274: an edit locks the route row first and refuses it as <see cref="NotificationRouteRefusalKind.Conflict"/> when the row is gone or
-    /// <paramref name="stored"/> carries a <see cref="NotificationRouteDraft.ModifiedAtUtc"/> that is not the row's, so a change made elsewhere is not overwritten.
-    /// When <paramref name="login"/> names the person saving, a change to the route's agent level, limits, scope or match writes a
-    /// <c>route_agent_changed</c> journal row in the same transaction.</para>
+    /// Saves a route with webhook destinations sealed (#5366) and returns <c>route_id</c>. A new route is inserted with empty
+    /// destinations to get its id, as a sealed value is bound to its row, then updated, in one transaction.
+    /// <paramref name="stored"/> is the row as read (for blank boxes), <paramref name="parent"/> holds each channel's proxy.
+    /// Every refusal throws <see cref="NotificationRouteRefusedException"/>, store errors propagate.
+    /// <para>#6274: an edit locks the row first and refuses as <see cref="NotificationRouteRefusalKind.Conflict"/> if it is gone or
+    /// <paramref name="stored"/>'s <see cref="NotificationRouteDraft.ModifiedAtUtc"/> differs, so another change is not
+    /// overwritten. With <paramref name="login"/>, a change to agent level, limits, scope or match journals
+    /// <c>route_agent_changed</c> in the same transaction.</para>
     /// </summary>
     public static async Task<int> SaveAsync(
         NpgsqlDataSource dataSource, NotificationRouteDraft typed, NotificationRouteDraft? stored, WebhookProxies parent,

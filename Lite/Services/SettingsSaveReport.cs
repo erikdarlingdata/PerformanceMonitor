@@ -44,8 +44,7 @@ public static class SettingsSaveReport
     /// <param name="webhooksValid">Whether the generic webhook configuration validated.</param>
     /// <param name="memoryLimitValid">Whether the DuckDB memory limit box was inside its range (#5457).</param>
     /// <param name="credentialsSaved">Whether every password, webhook URL and routing key reached Windows Credential Manager
-    /// (#5772). Those writes bypass settings.json, so a failure is separate from <paramref name="documentWritten"/> and is
-    /// reported by <see cref="CredentialFailureText"/>.</param>
+    /// (#5772). Separate from <paramref name="documentWritten"/>, and reported by <see cref="CredentialFailureText"/>.</param>
     public static SettingsSaveOutcome Classify(
         bool documentWritten,
         bool mcpChanged,

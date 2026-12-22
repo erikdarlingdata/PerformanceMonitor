@@ -16,14 +16,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The ambient scope one recorded read runs inside (#5097). A recorder (the MCP tool filter, the <c>/api/read/*</c> loop, the
-/// composed-panel runner) opens it around the read. A reader that falls back to raw calls <see cref="NoteFallback"/>, and the
-/// recorder resolves the outcome through <see cref="Resolve"/> so an otherwise <c>Ok</c> read is recorded as
-/// <c>fallback_raw</c> or <c>gate_failed</c>. The scope carries the recorder's logger so a fallback reaches the service log.
+/// The ambient scope one recorded read runs inside (#5097). A recorder opens it, a reader that falls back to raw calls
+/// <see cref="NoteFallback"/>, and <see cref="Resolve"/> turns an <c>Ok</c> read into <c>fallback_raw</c> or
+/// <c>gate_failed</c>. It carries the recorder's logger so a fallback reaches the service log.
 ///
-/// <para>The <see cref="AsyncLocal{T}"/> holds a mutable object because a child async method's assignment never flows back to
-/// its caller, but a mutation of the caller's object does. <see cref="Open"/> restores the previous scope on dispose, so
-/// nesting is safe (the inner scope wins while open).</para>
+/// <para>The <see cref="AsyncLocal{T}"/> holds a mutable object because a child async method's assignment does not flow
+/// back to its caller, but a mutation does. <see cref="Open"/> restores the previous scope on dispose, so nesting is safe.</para>
 /// </summary>
 internal sealed class ReadScope
 {
@@ -393,13 +391,10 @@ internal sealed class ReadScope
     }
 
     /// <summary>
-    /// Adds one statement timing (#6795). The scope keeps the slowest <see cref="MaxStatements"/> by time, each with its arrival
-    /// ordinal, and counts the rest, so a read that opens with many small statements keeps the big ones that come later. This runs
-    /// for every statement, so one too fast to stay is counted and dropped under one short lock without labelling or hashing its
-    /// text. A statement that stays takes the lock twice: to take its ordinal and compare with the fastest kept, and after labelling
-    /// outside the lock to join the kept set, where the bound is enforced again. A tie keeps the earlier statement. The start is an
-    /// offset from <see cref="StartedUtc"/> (#10446): from <paramref name="startedUtc"/> when the caller has it, else one duration
-    /// before now, since a statement is noted as it ends.
+    /// Adds one statement timing (#6795), keeping the slowest <see cref="MaxStatements"/> whatever order they ran in, and
+    /// counting the rest. It runs for every statement, so one too fast to stay is dropped without labelling or hashing its text,
+    /// and one that stays is labelled outside the lock, the bound enforced again. A tie keeps the earlier statement. The start
+    /// is an offset from <see cref="StartedUtc"/> (#10446): <paramref name="startedUtc"/>, else one duration before now.
     /// </summary>
     internal void AddStatement(string? sql, double durationMs, long? rows, DateTime? startedUtc = null)
     {
