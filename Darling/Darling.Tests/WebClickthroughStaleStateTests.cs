@@ -176,10 +176,10 @@ public sealed class WebClickthroughStaleStateTests
 
     /// <summary>#6178: the Overview Threads chip of an Azure SQL Database server gives the reason beside its "n/a"; a box with no reading keeps a bare "n/a".</summary>
     [Fact]
-    public void TheThreadsChip_GivesTheReasonOnAzureSqlDatabase_AndNothingOnABox()
+    public void TheThreadsChip_IsLeftOutOnAzureSqlDatabase_AndShownOnABox()
     {
         var r = Run("azureThreads");
-        Assert.Equal("Threadsn/aAzure SQL Database has no thread data", Texts(r.GetProperty("azure"))[1]);
+        Assert.DoesNotContain(Texts(r.GetProperty("azure")), t => t.StartsWith("Threads", StringComparison.Ordinal));
         Assert.Equal("Threadsn/a", Texts(r.GetProperty("box"))[1]);
     }
 

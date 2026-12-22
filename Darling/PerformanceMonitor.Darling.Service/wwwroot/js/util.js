@@ -770,7 +770,7 @@ export function cappedReadNote(data, desc) {
   const total = Number(data.total_snapshots);
   const counts = shown > 0 && total > shown ? shown.toLocaleString() + " of " + total.toLocaleString() + " snapshots" : "rows";
   return {
-    text: "Partial window: this " + noun + " shows only the newest " + counts + ", back to " + localTime(oldest) + ", because it stops at its row limit.",
+    text: "Newest " + counts + " only, back to " + localTime(oldest),
     oldest,
   };
 }

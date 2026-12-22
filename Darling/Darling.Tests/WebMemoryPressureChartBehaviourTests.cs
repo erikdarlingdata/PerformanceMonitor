@@ -167,8 +167,8 @@ public sealed class WebMemoryPressureChartBehaviourTests
         {
             // The tab also draws a Plan Cache size trend over the window, whose heading is rightly just the range: look at the snapshot panels only.
             var head = Assert.Single(heads, h => h.StartsWith(title + " newest snapshot", StringComparison.Ordinal));
-            Assert.Contains("newest snapshot in last 24 hours", head, StringComparison.Ordinal);
-            Assert.Contains("a moment, not the window", head, StringComparison.Ordinal);
+            Assert.Contains("newest snapshot", head, StringComparison.Ordinal);
+            Assert.DoesNotContain("last 24 hours", head, StringComparison.Ordinal);
         }
     }
 

@@ -880,7 +880,7 @@ public sealed class ServerPageTabsTests
     {
         var js = ServerTabsJs;
 
-        Assert.Contains("are in the desktop viewer, not on this page", js, StringComparison.Ordinal);
+        Assert.Contains("are in the desktop viewer.", js, StringComparison.Ordinal);
         Assert.Contains("Plan analysis, cached-plan retrieval", js, StringComparison.Ordinal);
 
         /* The note renders — a `note` field with no renderer is the same silence in a different place. */

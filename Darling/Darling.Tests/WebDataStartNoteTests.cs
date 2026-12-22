@@ -481,7 +481,7 @@ public sealed class WebDataStartNoteTests
         if (!WebRangeKeptHistoryBehaviourTests.TryRun("floorTableTruncated", out var r)) return;
 
         var notice = Assert.Single(Strings(r, "notices"));
-        Assert.StartsWith("Partial window: this panel's data starts at 2026-01-02 00:00 UTC", notice, StringComparison.Ordinal);
+        Assert.StartsWith("Data starts 2026-01-02 00:00 UTC", notice, StringComparison.Ordinal);
         Assert.Single(Strings(r, "fetches"));
         Assert.Empty(Strings(r, "errors"));
     }
@@ -728,10 +728,8 @@ public sealed class WebDataStartNoteTests
     {
         string At(string key) => local.GetProperty(answer[key]!.GetValue<string>()).GetString()!;
         return answer["oldest_shown_utc"] is not null
-            ? "Partial window: this grid shows only the newest rows, back to " + At("oldest_shown_utc") + ", because it stops at its row limit. "
-              + "The window you asked for runs from " + At("window_start_utc") + " to " + At("window_end_utc") + "."
-            : "Partial window: this panel's data starts at " + At("data_start_utc") + ", after the window's start at " + At("window_start_utc") + ". "
-              + "It runs to " + At("window_end_utc") + ".";
+            ? "Newest rows only, back to " + At("oldest_shown_utc")
+            : "Data starts " + At("data_start_utc");
     }
 
     /// <summary>What a coverage note's answer carries: the sentence the server builds, and the three instants as fields.</summary>

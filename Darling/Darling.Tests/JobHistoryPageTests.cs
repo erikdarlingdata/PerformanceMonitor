@@ -87,7 +87,7 @@ public sealed class JobHistoryPageTests
     {
         var tabs = Wwwroot("js", "pages", "server-tabs.js");
         Assert.Contains("\"get_job_history\",\n        { server, hours: ctx.hours, limit: 100 },", tabs);
-        Assert.Contains("        JOB_HISTORY_COLUMNS,\n        ctx.label + \", newest 100 runs", tabs);
+        Assert.Contains("        JOB_HISTORY_COLUMNS,\n        \"newest 100 runs", tabs);
         var page = Regex.Matches(Page(), "\\{ key: \"([a-z_]+)\"").Select(m => m.Groups[1].Value).Where(k => k != "server");
         var block = tabs[tabs.IndexOf("const JOB_HISTORY_COLUMNS = [", StringComparison.Ordinal)..];
         var tab = Regex.Matches(block[..block.IndexOf("];", StringComparison.Ordinal)], "\\{ key: \"([a-z_]+)\"").Select(m => m.Groups[1].Value);

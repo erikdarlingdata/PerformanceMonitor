@@ -62,12 +62,12 @@ public sealed class WebNoticesAndRangeStripBehaviourTests
     public void ThePartialWindowNotice_StartsACapitalSentence_AndSaysEachDateOnce()
     {
         var capped = Result.Value.GetProperty("capped");
-        Assert.StartsWith("Partial window: this grid shows only the newest rows", capped.GetProperty("text").GetString());
+        Assert.StartsWith("Newest rows only, back to ", capped.GetProperty("text").GetString());
         Assert.Equal(1, capped.GetProperty("oldestCount").GetInt32());
         Assert.Equal(1, capped.GetProperty("startCount").GetInt32());
 
         var dataStart = Result.Value.GetProperty("dataStart");
-        Assert.StartsWith("Partial window: this panel's data starts at", dataStart.GetProperty("text").GetString());
+        Assert.StartsWith("Data starts ", dataStart.GetProperty("text").GetString());
         Assert.Equal(1, dataStart.GetProperty("firstCount").GetInt32());
 
         // A sentence the service wrote for a tool, drawn as it was sent, still opens with a capital.

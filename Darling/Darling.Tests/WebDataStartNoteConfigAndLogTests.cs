@@ -383,7 +383,7 @@ public sealed class ComposedPanelNoticeZoneTests
         }
 
         /* 2026-01-02 00:00 UTC is 05:30 in Kolkata, and the window's start 2025-12-26 05:30: the page's own localTime. */
-        Assert.StartsWith("Partial window: this panel's data starts at ", shown, StringComparison.Ordinal);
+        Assert.StartsWith("Data starts ", shown, StringComparison.Ordinal);
         Assert.DoesNotContain("UTC", shown, StringComparison.Ordinal);
         Assert.Contains("5:30", shown, StringComparison.Ordinal);
         Assert.EndsWith(" " + RowCapSentence, shown, StringComparison.Ordinal);
