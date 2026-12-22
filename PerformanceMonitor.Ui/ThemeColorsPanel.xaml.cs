@@ -18,18 +18,9 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The Colors section of the Settings window (#3577): the twelve adjustable palette colors of the current theme, each with a
-/// swatch, hex, picker and measured WCAG contrast ratio; Apply, Reset to default and Open file underneath.
-///
-/// <para>It edits the current theme. The theme combo live-previews through <see cref="ThemeManager.Apply"/> and this control
-/// follows <see cref="ThemeManager.ThemeChanged"/>. Overrides are stored per theme.</para>
-///
-/// <para>Nothing applies until Apply. Typing a hex or moving a slider updates the swatch and dependent readouts, but each Apply
-/// regenerates the theme dictionary, so the operator chooses when. Reset removes this theme's block and re-applies. Open file
-/// hands the JSON to the shell's editor, and <see cref="ThemeManager.WatchOverridesFile"/> applies what is saved.</para>
-///
-/// <para>The readout warns and never refuses: a ratio under 4.5:1 shows amber (3 to 4.5) or red (under 3) with a note, and Apply
-/// still works. Only a value that is not a color is declined.</para>
+/// The Settings window's Colors section (#3577): the current theme's adjustable colors with contrast ratios. Overrides are per theme.
+/// <para>Nothing applies until Apply, because each Apply regenerates the theme dictionary. Open file edits are applied by
+/// <see cref="ThemeManager.WatchOverridesFile"/>. A low contrast ratio only warns: just a value that is not a color is declined.</para>
 /// </summary>
 public partial class ThemeColorsPanel : UserControl
 {

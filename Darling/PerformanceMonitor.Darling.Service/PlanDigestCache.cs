@@ -12,29 +12,18 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One cached plan identity (#5158): the content digest the store holds for it (null for a plan over the capture cap),
-/// its measured size, whether a commit has proved it, and when this host last saw it.
-/// <paramref name="RenderedOrdinal"/> is the caller's count of the run that rendered the plan, never refreshed by a hit,
-/// 0 when the caller keeps none. <paramref name="Shape"/> is the caller's key for the plan's shape (what stays the same
-/// when a plan's bytes change only because its memory grant was adjusted in place), null when the caller keeps none.
+/// One cached plan identity (#5158): content digest (null for a plan over the capture cap), measured size, commit-proved flag,
+/// last seen. <paramref name="RenderedOrdinal"/> is the run that rendered it, not refreshed by a hit. <paramref name="Shape"/>
+/// is what stays the same when only the memory grant changes the plan's bytes. Unkept: 0 and null.
 /// </summary>
 internal readonly record struct PlanDigestEntry(
     string? Digest, long? Bytes, bool Confirmed, DateTime LastSeenUtc, long RenderedOrdinal = 0, string? Shape = null);
 
 /// <summary>
-/// What the host remembers about statement plans it has already committed, keyed by the identity a collector uses for
-/// "this exact plan" (#5158). One instance per server, held by the runner for the service's lifetime, so a restart
-/// starts empty and each server renders its plans once more.
-///
-/// <para>No store probe: a probe per run costs a round trip, measured as client-side time (#2831). An entry is
-/// <see cref="Confirmed"/> only after the batch that wrote its digest committed, so a hit means the store holds the plan.</para>
-///
-/// <para><see cref="AddPending"/> records a plan this run rendered, unusable until <see cref="ConfirmPending"/> runs after
-/// the commit. <see cref="DiscardPending"/> drops it when the write failed. <see cref="Evict"/> removes digests the store
-/// reported missing (case-insensitive: <c>PayloadDimensionWriter.FlushAsync</c> reports upper-case hex).
-/// <see cref="Prune"/> forgets identities unseen for a while so the map follows the plan cache.</para>
-///
-/// <para><typeparamref name="TKey"/> only needs value equality. Thread-safe per instance.</para>
+/// The statement plans this host has committed, keyed by a collector's "this exact plan" identity (#5158). One per server,
+/// in memory. No store probe (#2831): an entry is <see cref="Confirmed"/> only after the writing batch committed.
+/// <see cref="Evict"/> drops digests the store reports missing, case-insensitive: <c>PayloadDimensionWriter.FlushAsync</c>
+/// reports upper-case hex. Thread-safe per instance.
 /// </summary>
 internal sealed class PlanDigestCache<TKey>
     where TKey : IEquatable<TKey>

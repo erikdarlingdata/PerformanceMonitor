@@ -150,8 +150,7 @@ public partial class PlanViewerControl : UserControl
         (TryFindResource("CriticalTextBrush") as SolidColorBrush) ?? Brushes.OrangeRed;
 
     /// <summary>
-    /// Flips one Plan Insights card between its normal and quiet state. A card with nothing to report drops its header to the
-    /// muted foreground and dims its accent edge. The values come from PerformanceMonitor.PlanAnalysis.InsightCardStyle.
+    /// Sets one Plan Insights card normal or quiet (muted header, dimmed accent edge) per InsightCardStyle.
     /// </summary>
     /// <param name="header">The card's header TextBlock.</param>
     /// <param name="accentBrush">The card's own accent brush (its normal, non-empty header colour).</param>
@@ -264,12 +263,9 @@ public partial class PlanViewerControl : UserControl
     }
 
     /// <summary>
-    /// Gives the open side panels the widths <see cref="PlanPanelLayout.Fit"/> works out for the viewer's width, and the canvas
-    /// column its minimum. The Statements panel's asked-for width is read from its column first: a column narrower than the
-    /// last fit left it was moved by its splitter (a drag or arrow keys), and that width is asked for from then on. A click, a
-    /// drag against the canvas minimum and a cancelled drag change nothing. A viewer too narrow for both panels shows the one
-    /// opened last and closes the other, which returns when both fit again or the other closes. Before the first layout pass
-    /// there is no width to fit to.
+    /// Sizes the open side panels by <see cref="PlanPanelLayout.Fit"/>. A Statements column narrower than the last fit left it was
+    /// moved by its splitter, so that width becomes the asked-for one (a click, a drag against the canvas minimum and a cancelled
+    /// drag change nothing). Too narrow for both panels: the last opened shows, the other returns when it fits or the other closes.
     /// </summary>
     private void FitSidePanels()
     {

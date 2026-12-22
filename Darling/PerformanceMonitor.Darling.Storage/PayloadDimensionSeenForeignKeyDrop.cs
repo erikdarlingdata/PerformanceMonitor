@@ -16,17 +16,13 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V326 (#10025): drops the foreign key from each payload dimension's stamp table (<see cref="PayloadDimensionSeen"/>) to its
-/// dimension table. The key costs one random primary-key lookup per deleted dimension row, and the GC already deletes the stamps
-/// by heap position in the same statement (<see cref="PayloadDimensions.CursoredDeleteSql"/>).
-///
-/// <para><c>DROP CONSTRAINT</c> takes <c>ACCESS EXCLUSIVE</c> on both tables, so the rung waits at most <see cref="LockTimeoutSeconds"/>
-/// per lock, fails with <c>55P03</c>, rolls back, and the start's retry runs it again.</para>
-///
-/// <para><see cref="PgMigrations.MigrateAsync(NpgsqlConnection, ILogger, CancellationToken)"/> calls <see cref="ReassertAsync"/> on
-/// every start, because the viewer reads the keys' absence as the V326 mark and an operator may have put a key back.</para>
-///
-/// <para>A build from V298 to V325 relies on the key to remove stamps: see <c>docs/darling/admin.md</c> before rolling back past this rung.</para>
+/// V326 (#10025): drops each payload dimension stamp table's (<see cref="PayloadDimensionSeen"/>) foreign key, which costs a
+/// primary-key lookup per deleted row, and the GC already deletes the stamps (<see cref="PayloadDimensions.CursoredDeleteSql"/>).
+/// <para><c>DROP CONSTRAINT</c> takes <c>ACCESS EXCLUSIVE</c>, so it waits at most <see cref="LockTimeoutSeconds"/> per lock,
+/// fails <c>55P03</c>, rolls back and is retried at start.</para>
+/// <para><see cref="PgMigrations.MigrateAsync(NpgsqlConnection, ILogger, CancellationToken)"/> calls <see cref="ReassertAsync"/>
+/// every start: the viewer reads the keys' absence as the V326 mark, and an operator may have restored one.</para>
+/// <para>V298 to V325 builds need the key to remove stamps: see <c>docs/darling/admin.md</c> before rolling back.</para>
 /// </summary>
 public static class PayloadDimensionSeenForeignKeyDrop
 {

@@ -14,18 +14,12 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The CloudWatch instance signals of an Aurora or RDS PostgreSQL instance (#12056): free local storage, free storage space, serverless capacity, replica lag
-/// and the billed volume I/O. Free local storage is the twin of tempdb filling up: sorts and temp files live on the instance, and running out fails statements.
-///
-/// <para>There is no SQL. The source is CloudWatch <c>GetMetricData</c>, reached with the same credential chain and per-server role as the RDS events reader.
-/// The worker dispatches this collector's name to <c>DarlingCollectorRunner.IngestPgInstanceMetricsAsync</c>, so <see cref="BuildQuery"/> and
-/// <see cref="ReadAsync"/> never run.</para>
-///
-/// <para>Its own collector, not columns on <c>pg_instance_events</c>. An event is a row that happened once and is read as a list, a signal is the newest datapoint
-/// of a metric. Sharing the table would put signal rows into the events' count, kind filter and watermark. Sharing the collector would let a CloudWatch refusal
-/// hide in the events status when a role has <c>rds:DescribeEvents</c> but not <c>cloudwatch:GetMetricData</c>. Both tables are created by the same migration rung.</para>
-///
-/// <para>Stock PostgreSQL has no CloudWatch, so <see cref="AppliesTo"/> is false there.</para>
+/// The CloudWatch instance signals of an Aurora or RDS PostgreSQL instance (#12056). Free local storage is the twin of tempdb
+/// filling up: sorts and temp files live on the instance, and running out fails statements.
+/// <para>No SQL: the worker dispatches this name to <c>DarlingCollectorRunner.IngestPgInstanceMetricsAsync</c>, so
+/// <see cref="BuildQuery"/> and <see cref="ReadAsync"/> never run.</para>
+/// <para>Separate from <c>pg_instance_events</c>: signal rows would enter its count, kind filter and watermark, and a
+/// <c>cloudwatch:GetMetricData</c> refusal would hide in the events status. <see cref="AppliesTo"/> is false on stock PostgreSQL.</para>
 /// </summary>
 public sealed class PgInstanceMetricsCollector : PostgresCollectorDefinitionBase<PgInstanceMetricsCollector.Row>
 {

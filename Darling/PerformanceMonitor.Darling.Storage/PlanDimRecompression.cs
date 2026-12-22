@@ -18,19 +18,13 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The <c>--recompress-plan-dim</c> work (#2076): convert the plan dimension's pre-V54 text rows to the gzip form V54's write path produces, in bounded
-/// batches. The dimension GC retires a row only when its digest stops being re-seen and every sighting refreshes <c>last_seen</c>, so a stable plan's text
-/// row never converts by attrition. V54 (#2069) left that to this operator-paced verb, with <c>--dry-run</c> first.
-///
-/// <para><b>Safety.</b> Each row's gzip bytes are round-trip verified against the original text before the text column is nulled in the same UPDATE. A row
-/// that fails keeps its text and is reported. The update's predicate (<c>query_plan_xml IS NOT NULL</c>) makes every batch idempotent and the run
-/// resumable. The digest is computed over the uncompressed text (#2069), so it is untouched.</para>
-///
-/// <para><b>It does not shrink the file.</b> PostgreSQL keeps each converted row's old version as free space inside the relation, so the effect is that
-/// growth flatlines and live content shrinks. Handing space back to the volume is a separate <c>VACUUM FULL</c> or repack.</para>
-///
-/// <para><b>Scope.</b> Every statement names <c>collect.query_plan_dim</c> alone. Content stored since V362 (#11516) is in <c>collect.plan_content</c>,
-/// already gzip, and is not touched.</para>
+/// The <c>--recompress-plan-dim</c> verb (#2076): gzips the plan dimension's pre-V54 text rows in batches. A re-seen plan is never
+/// retired by the GC, so its text row never converts by itself (#2069).
+/// <para>Safety: the gzip bytes are round-trip verified before the text is nulled in the same UPDATE, and a failing row keeps its
+/// text. The <c>query_plan_xml IS NOT NULL</c> predicate makes batches idempotent and resumable. The digest is over the
+/// uncompressed text, so it does not change.</para>
+/// <para>It does not shrink the file: that needs <c>VACUUM FULL</c> or a repack. It touches only <c>collect.query_plan_dim</c>, not
+/// <c>collect.plan_content</c> (V362, #11516).</para>
 /// </summary>
 public static class PlanDimRecompression
 {

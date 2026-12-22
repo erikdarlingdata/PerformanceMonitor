@@ -127,17 +127,12 @@ public interface IServerTagStore
 }
 
 /// <summary>
-/// The fleet-tag store (V32 <c>config.server_tags</c> + <c>config.server_tag_map</c>) over Postgres. The viewer and the MCP tools both
-/// write through it, so the rules in <see cref="ServerTagRules"/> hold for every writer.
-///
-/// <para>Create, update and delete each run in one transaction that first takes a transaction-scoped advisory lock, re-reads the
-/// tags under it, runs the rules against that snapshot and only then writes, so two writers cannot both pass a duplicate-name or
-/// depth check against the same stale tree. A 23505 from the per-parent unique index backstops a writer that skips the lock (an
-/// older viewer build) and the cases where <c>lower()</c> and <c>ToLowerInvariant</c> disagree. Assign and unassign are single
-/// statements with no structure to protect.</para>
-///
-/// <para>A 42501 (the seat cannot write) propagates as <see cref="PostgresException"/> so each surface maps it to its own
-/// read-only message. Bare table names resolve through the connection's search_path to the <c>config</c> schema.</para>
+/// The fleet-tag store (V32 <c>config.server_tags</c> + <c>config.server_tag_map</c>). The viewer and MCP tools both write through
+/// it, so <see cref="ServerTagRules"/> holds for every writer.
+/// <para>Create, update and delete take a transaction advisory lock, re-read the tags, check the rules, then write, so two
+/// writers cannot both pass against a stale tree. The per-parent unique index (23505) backstops a writer that skips the lock
+/// (an older viewer) and <c>lower()</c> vs <c>ToLowerInvariant</c> differences. Assign and unassign are single statements.</para>
+/// <para>A 42501 propagates as <see cref="PostgresException"/> for each surface to map to its read-only message.</para>
 /// </summary>
 public sealed class ServerTagStore : IServerTagStore
 {
