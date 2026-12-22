@@ -26,6 +26,13 @@ render --set replicas=3
 assert_eq "$(dq '.spec.replicas')" "1" "replicas with --set replicas=3"
 assert_eq "$(dq '.spec.strategy.type')" '"Recreate"' "strategy with --set replicas=3"
 
+# The service start history is kept by host name, so a new pod keeps the old one's (#12637).
+t host_name_is_the_same_for_every_pod
+render
+assert_eq "$(dq '.spec.template.spec.hostname')" "\"${DEPLOY}\"" "host name"
+render --set fullnameOverride=darling.prod
+assert_eq "$(doc Deployment darling.prod | yq '.spec.template.spec.hostname')" "darling-prod" "host name of a name with a dot"
+
 t no_root_anywhere
 render
 assert_eq "$(dq '[.spec.template.spec.containers[], .spec.template.spec.initContainers[]] | map(select(.securityContext.allowPrivilegeEscalation != false)) | length')" "0" "allowPrivilegeEscalation"

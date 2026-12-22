@@ -386,7 +386,7 @@ FROM generate_series({firstQuery}, {firstQuery + queries - 1}) AS q", connection
             await AssertAnswersAsTopOneAsync(source, 1, start, End, DatabaseFilter.Of(new[] { "dbold", "dbafter" }), false, table, "a list with no database in the window", ct);
             await AssertAnswersAsTopOneAsync(source, 2, start, End, all, false, table, "only the monitor's own statements, keys ready", ct);
             await AssertAnswersAsTopOneAsync(source, 3, start, End, all, false, table, "only WAITFOR", ct);
-            await AssertAnswersAsTopOneAsync(source, 4, start, End, all, false, table, "an empty window", ct);
+            await AssertAnswersAsTopOneAsync(source, 4, start, End, all, false, "raw", "an empty window", ct);
             await AssertAnswersAsTopOneAsync(source, 5, start, End, all, true, table, "own, WAITFOR and one ordinary statement", ct);
             await AssertAnswersAsTopOneAsync(source, 6, start, End, all, false, table, "the monitor's own by key alone, keys ready", ct);
             await AssertAnswersAsTopOneAsync(source, 7, start, End, all, false, table, "rows before and after the window", ct);
