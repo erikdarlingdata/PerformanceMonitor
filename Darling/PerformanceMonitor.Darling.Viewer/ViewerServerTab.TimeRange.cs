@@ -18,12 +18,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The per-server toolbar's time window, auto-refresh and time-display state. The window is the shared
-/// <see cref="TimeRangePicker"/> (#5562), held as a <see cref="TimeRangeSpec"/> and drawn in this tab's display zone
-/// (<see cref="ViewerTimeHelper.DisplayZoneFor"/> on this tab's own server clock). A fixed range holds two naive-UTC
-/// instants, so a display-mode switch only redraws the text (#4766). Every inner-tab load reads
-/// <see cref="GetWindowUtc"/> (<see cref="ViewerTimeRangeWindow"/> does the arithmetic). There is no reach limit
-/// on the desktop (#5562): a long period goes through the retention routers.
+/// The per-server toolbar's time window, auto-refresh and time-display state. The window is the shared <see cref="TimeRangePicker"/>
+/// (#5562) as a <see cref="TimeRangeSpec"/> in this tab's display zone. A fixed range holds naive-UTC instants, so a display-mode
+/// switch only redraws the text (#4766). No reach limit on the desktop: long periods go through the retention routers.
 /// </summary>
 public partial class ViewerServerTab
 {

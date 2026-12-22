@@ -17,12 +17,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #5506 part 3: the keys of <see cref="ReadResultCache"/>: the surface, route, canonical arguments, write generation, then
-/// the <c>as_of</c> the caller sent or the TTL bucket <c>floor(now / TTL)</c>. A key built with <c>heldFromStore</c> (#6800,
-/// the whole-fleet read of a route in <see cref="ReadAdmission.FleetCachedRoutes"/>) carries no bucket: its entry lives its
-/// own TTL from when it is stored (<see cref="ReadResultCache.TryStore"/>). Anything that can change the answer is in the
-/// key. The surfaces never share a key (D4): the web passes other defaults, and a composed panel is keyed by the surface
-/// that ran it.
+/// #5506: keys of <see cref="ReadResultCache"/>: surface, route, canonical arguments, write generation, then the caller's
+/// <c>as_of</c> or the TTL bucket <c>floor(now / TTL)</c>. A <c>heldFromStore</c> key (#6800, whole-fleet read of a
+/// <see cref="ReadAdmission.FleetCachedRoutes"/> route) has no bucket and lives its own TTL from
+/// <see cref="ReadResultCache.TryStore"/>. Anything that can change the answer is in the key. Surfaces never share one (the web
+/// passes other defaults, a composed panel is keyed by the surface that ran it).
 /// </summary>
 internal static class ReadCacheKey
 {

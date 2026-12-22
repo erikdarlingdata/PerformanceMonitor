@@ -53,12 +53,11 @@ public static class SlackChatAnswers
 }
 
 /// <summary>
-/// #7659: the mentions. Only a message that mentions the bot counts, and one with a subtype (an edit, a broadcast) is ignored. A mention
-/// outside a request thread, or on a thread whose first request opened more than 7 days ago, opens nothing and is answered once. A mention
-/// from a person without <c>ask</c> writes a no-text journal row and is answered once. Otherwise the newest request of the thread decides:
-/// the message joins an unclaimed chat request, waits for a request in play, or opens a linked chat request under the thread's and the
-/// route's hourly caps. The message text, bounded and with bot mentions removed, reaches the agent only as <c>person_requests</c> on the
-/// claim answer.
+/// #7659: only messages mentioning the bot count, and subtypes (edit, broadcast) are ignored. A mention outside a request thread,
+/// or on a thread whose first request opened over 7 days ago, opens nothing and is answered once. A person without <c>ask</c> gets
+/// a no-text journal row and one answer. Otherwise the thread's newest request decides: join an unclaimed chat request, wait on one
+/// in play, or open a linked one under the thread's and route's hourly caps. The text, bounded and with bot mentions removed,
+/// reaches the agent only as <c>person_requests</c> on the claim answer.
 /// </summary>
 public sealed class SlackMentionHandler : ISlackEventHandlers
 {

@@ -9,12 +9,10 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V332 (#10245): the dated corrections the agent that submitted an investigation report may add after its request closes.
-/// <c>config.investigation_report_corrections</c> is append-only: one row per correction, beside the report it corrects.
-/// The foreign key to <c>config.investigation_reports</c> cascades, so a correction lives as long as its report. No role
-/// may UPDATE or DELETE a row: <c>mcp</c> holds INSERT (the <c>correct_investigation_report</c> tool) and every role reads.
-/// <para>An older build neither shows nor accepts corrections but leaves the rows, and a build that knows the table shows
-/// them again. The rollback list in docs/darling/admin.md says so.</para>
+/// V332 (#10245): dated corrections the submitting agent may add to an investigation report after its request closes.
+/// <c>config.investigation_report_corrections</c> is append-only and cascades with its report. No role may UPDATE or DELETE:
+/// <c>mcp</c> holds INSERT (<c>correct_investigation_report</c>), every role reads.
+/// <para>An older build ignores the rows but keeps them (see the rollback list in docs/darling/admin.md).</para>
 /// </summary>
 public static class InvestigationReportCorrections
 {

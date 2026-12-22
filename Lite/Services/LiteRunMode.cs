@@ -112,10 +112,9 @@ public sealed record LiteStartupPlan(bool Headless, bool Stop, bool PrintMcpToke
         Headless && StartFailureLog.WriteBuffered(logDirectory);
 
     /// <summary>
-    /// What a failed initialization does. A start with a window shows the error dialog and stays open. A headless start
-    /// has no one to read a dialog, and a process that stays up with no listener would hold the single-instance mutex
-    /// for good, so <c>--stop</c> would find nobody and a task's restart-on-failure would never fire. It shuts down with
-    /// <see cref="ExitInitFailed"/> (#9142).
+    /// Handles a failed initialization. A windowed start shows the error dialog and stays open. A headless one shuts down with
+    /// <see cref="ExitInitFailed"/> (#9142): staying up would hold the single-instance mutex with no listener, so <c>--stop</c>
+    /// would find nobody and restart-on-failure would never fire.
     /// </summary>
     /// <param name="shutdown">Ends the process with the given exit code.</param>
     /// <returns>True when the start was ended, so the caller skips the dialog.</returns>

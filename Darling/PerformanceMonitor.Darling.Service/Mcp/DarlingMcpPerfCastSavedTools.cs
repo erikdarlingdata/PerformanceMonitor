@@ -27,12 +27,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The saved PerfCast projections and the marks of resolved (#10531). <c>get_saved_perfcast_projections</c> lists a server's
-/// saved projections with its marks, or one in full. <c>mark_perfcast_problem_resolved</c> marks a problem resolved (a kind in
-/// <see cref="PerfCastProblemKinds"/>), <c>dismiss_perfcast_problem</c> dismisses one that came back and
-/// <c>remove_perfcast_problem_mark</c> removes one. The writes run <see cref="PerfCastSavedProjectionStore"/>, are served only
-/// with <c>mcp.allowWrites</c>, take the actor from the token (<see cref="DarlingMcpServerActionTools.ActorOf"/>), and are on
-/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>. A mark never changes what a projection holds or computes.
+/// Saved PerfCast projections and resolved marks (#10531). Writes go through <see cref="PerfCastSavedProjectionStore"/>,
+/// are served only with <c>mcp.allowWrites</c>, take the actor from the token
+/// (<see cref="DarlingMcpServerActionTools.ActorOf"/>), and are on <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>.
+/// A mark never changes what a projection holds or computes.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPerfCastSavedTools

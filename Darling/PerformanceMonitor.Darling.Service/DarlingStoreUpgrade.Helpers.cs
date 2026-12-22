@@ -617,13 +617,13 @@ internal sealed partial class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// What a size walk established. A deadline stop has <see cref="Complete"/> false and no error, so a report can tell "at
-    /// least" from "could not be read" (#11675).
+    /// What a size walk established. A deadline stop is not <see cref="Complete"/> and has no error, so "at least" differs from
+    /// "could not be read" (#11675).
     /// </summary>
-    /// <param name="Bytes">What was added up before the walk ended. A floor unless <paramref name="Complete"/>.</param>
+    /// <param name="Bytes">Total up to where the walk ended, a floor unless <paramref name="Complete"/>.</param>
     /// <param name="Complete">True when the walk reached the end of the directory.</param>
-    /// <param name="ErrorType">The exception type name that ended the walk, or null when none did.</param>
-    /// <param name="ErrorDirectory">The directory being enumerated when the error stopped the walk, or null when it is not known.</param>
+    /// <param name="ErrorType">Exception type name that ended the walk, or null.</param>
+    /// <param name="ErrorDirectory">Directory being enumerated when the error struck, or null if unknown.</param>
     internal sealed record DirectoryMeasurement(long Bytes, bool Complete, string? ErrorType, string? ErrorDirectory)
     {
         /// <summary>True when an error, not the deadline, ended the walk.</summary>

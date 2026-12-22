@@ -18,12 +18,10 @@ namespace PerformanceMonitor.Common;
 internal sealed record UnreadServerKey(string Key, string? DidYouMean);
 
 /// <summary>
-/// #9780: names the keys of an <c>add_servers</c> / <c>--add-server</c> entry that the add parse does not read. The parse
-/// drops an unread key silently, so <c>"name"</c> for <c>display_name</c> adds the server under its host name. The answer
-/// carries the key names and the entry is still processed.
-///
-/// <para>Darling (case-sensitive) and Lite (not) each build one over the keys their parse reads. Only key names are
-/// produced, so a password, client secret or external ID cannot reach the answer.</para>
+/// #9780: names the keys of an <c>add_servers</c> / <c>--add-server</c> entry that the add parse does not read, since it drops them
+/// silently (<c>"name"</c> for <c>display_name</c> adds the server under its host name). The entry is still processed.
+/// <para>Darling (case-sensitive) and Lite (not) each build one over the keys their parse reads. Only key names are produced,
+/// so a password, client secret or external ID cannot reach the answer.</para>
 /// </summary>
 internal sealed class AddServerEntryKeys
 {

@@ -25,13 +25,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #9259: one event type of the MCP Events extension (<c>io.modelcontextprotocol/events</c>, beta), a newly filed
-/// investigation request, served by <c>events/list</c> and <c>events/poll</c> (poll mode only: this host is stateless).
-/// <para>The source is the long poll's <c>opened</c> journal events, through the same cursor
-/// (<see cref="DarlingMcpInvestigationTools.WaitCursor"/>), so a request is delivered once. The store is the queue. An
-/// event's data is the <c>list_investigation_requests</c> row, under the same <c>mcp.dataDetail</c> masking.</para>
-/// <para>Served only where the investigation tools are served and with <c>mcp.allowEvents</c> on. Otherwise a poll is
-/// answered as an unknown event.</para>
+/// #9259: the newly filed investigation request event of the MCP Events extension (beta), served by <c>events/list</c> and
+/// <c>events/poll</c> (poll only: this host is stateless). The source is the long poll's <c>opened</c> journal events via
+/// <see cref="DarlingMcpInvestigationTools.WaitCursor"/>, so a request is delivered once, with the store as the queue.
+/// Data is the <c>list_investigation_requests</c> row under the same <c>mcp.dataDetail</c> masking.
+/// <para>Served only with the investigation tools and <c>mcp.allowEvents</c> on, else a poll is an unknown event.</para>
 /// </summary>
 internal static class DarlingMcpInvestigationEvents
 {

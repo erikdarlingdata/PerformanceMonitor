@@ -30,12 +30,10 @@ public sealed partial class PgTargetFactCollector
     }
 
     /// <summary>
-    /// #12054: <c>PG_JIT_SHARE</c>. Reads the window's top statements through <see cref="DarlingPgStatementReader"/>, the read
-    /// <c>get_pg_top_queries</c> serves, so the JIT time is the one the tool shows. The service's own statements are left out.
-    /// <see cref="JitShareFinding.Decide"/> picks the statements whose JIT time is a large share of their execution time. The share is set
-    /// against the execution time of the intervals the JIT time was differenced over (<c>JitMeasuredExecTimeMs</c>), so a window straddling
-    /// V369 is not diluted by intervals that reported no JIT. A window with no JIT figure (below PostgreSQL 15, or rows stored before V369)
-    /// emits nothing.
+    /// #12054: <c>PG_JIT_SHARE</c>. Reads top statements through <see cref="DarlingPgStatementReader"/> (the <c>get_pg_top_queries</c>
+    /// read, so JIT time matches the tool), leaving out the service's own. <see cref="JitShareFinding.Decide"/> picks those with a
+    /// large JIT share of <c>JitMeasuredExecTimeMs</c> (only intervals that reported JIT, so a window straddling V369 is not diluted).
+    /// No JIT figure (below PostgreSQL 15, or rows before V369) emits nothing.
     /// </summary>
     private async Task ReadJitShareFactAsync(AnalysisContext context, List<Fact> facts)
     {

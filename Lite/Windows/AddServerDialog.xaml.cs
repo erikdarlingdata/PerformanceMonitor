@@ -282,11 +282,8 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// True when the selected inline mode is one the user can abandon part-way through a sign-in, which is what
-    /// <c>ServerConnectionStatus.UserCancelledMfa</c> records and the background sweep reads to stop retrying.
-    ///
-    /// <para>Asked from the radios, not <see cref="AuthenticationTypes.RequiresInteractiveSignIn"/>, because the
-    /// radio-to-mode mapping already exists twice in this file and a third copy would drift.</para>
+    /// True when the inline mode is one the user can abandon mid sign-in (<c>ServerConnectionStatus.UserCancelledMfa</c>, which stops the
+    /// background sweep retrying). Asked from the radios because the radio-to-mode mapping already exists twice in this file.
     /// </summary>
     private bool InteractiveModeSelected =>
         EntraMfaAuthRadio.IsChecked == true || EntraDeviceCodeAuthRadio.IsChecked == true;
@@ -1119,12 +1116,8 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// #1828: SizeToContent growth is top-anchored, so expanding a tall auth panel can carry the pinned footer past the bottom
-    /// of the work area without hitting the MaxHeight clamp, which limits height and not position. When growth pushes the
-    /// bottom edge off-screen, pull the window up so the footer stays visible.
-    ///
-    /// <para>#1891: the work area is the one of the monitor this dialog is on. The clamp and the height cap live in
-    /// <see cref="WindowWorkArea"/>, shared with the Darling Viewer's twin.</para>
+    /// #1828: SizeToContent growth is top-anchored and MaxHeight limits height, not position, so pull the window up when the footer
+    /// goes off-screen. #1891: uses this monitor's work area. <see cref="WindowWorkArea"/> is shared with the Darling Viewer's twin.
     /// </summary>
     private void Dialog_SizeChanged(object sender, SizeChangedEventArgs e) => WindowWorkArea.Clamp(this);
 

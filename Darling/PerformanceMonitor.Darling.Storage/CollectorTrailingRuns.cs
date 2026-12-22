@@ -16,12 +16,10 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5646, #5666. The newest-runs success streak a collector's band reads (<c>CollectorHealthClassifier.Classify</c>'s <c>trailingSuccessRuns</c>),
-/// one definition for every read: the per-server Collection Health statements interpolate <see cref="RunOkSql"/> and
-/// <see cref="StreakFromFlagsSql"/>, and <see cref="FleetStreakSql"/> is built from the same pieces, so a collector bands the same on a server's
-/// tab and the fleet card.
-/// <para>The fleet roll-ups stay plain aggregates, with no fleet-wide sort of a week of <c>collection_log</c> in front of their GROUP BY (#3735).
-/// This read is asked only for pairs whose band the streak could change, so a healthy fleet runs nothing.</para>
+/// The newest-runs success streak a collector's band reads (#5646, #5666), one definition for every read: per-server
+/// Collection Health uses <see cref="RunOkSql"/> and <see cref="StreakFromFlagsSql"/>, and <see cref="FleetStreakSql"/>
+/// is built from the same, so tab and fleet card agree. Fleet roll-ups stay plain aggregates (#3735), and this read is
+/// asked only for pairs whose band the streak could change.
 /// </summary>
 public static class CollectorTrailingRuns
 {

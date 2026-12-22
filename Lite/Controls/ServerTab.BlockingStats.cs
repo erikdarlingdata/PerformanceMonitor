@@ -17,12 +17,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The Blocking Stats sub-tab: the blocking and deadlock SEVERITY companion to the count-only Trends sub-tab. A 2x2 chart grid
-/// and a window summary strip, computed on the fly from rows Lite already keeps. Blocking severity uses the same
-/// <c>blocked_process_reports</c> rows as the count trend, with the identical <c>v_dmv_blocking_snapshots</c> fallback so the
-/// two reconcile. Deadlock severity is parsed from <c>deadlock_graph_xml</c> over the same window as the deadlock count.
-/// Total is split from per-incident Max/Avg so the aggregate does not swamp the per-incident axis. Uses the shared chart idiom
-/// (<see cref="ChartStyle"/>, <see cref="ChartHoverHelper"/>, <see cref="ChartPalette"/>, UTC X with display-zone ticks).
+/// The Blocking Stats sub-tab: the blocking and deadlock SEVERITY companion to the count-only Trends sub-tab. Blocking severity uses
+/// the same <c>blocked_process_reports</c> rows as the count trend with the same <c>v_dmv_blocking_snapshots</c> fallback, so the two
+/// reconcile. Deadlock severity is parsed from <c>deadlock_graph_xml</c> over the deadlock count's window.
 /// </summary>
 public partial class ServerTab : UserControl
 {

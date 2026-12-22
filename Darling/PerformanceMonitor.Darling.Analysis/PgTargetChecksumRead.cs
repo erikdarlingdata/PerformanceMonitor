@@ -18,12 +18,11 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12130: the increase of <c>pg_database_stats.checksum_failures</c> per database over the window. <c>$1</c> server_id,
-    /// <c>$2</c>/<c>$3</c> window (naive UTC). The differencing is <see cref="PgTargetDatabaseCountersSql"/>'s, with one policy difference:
-    /// this is a count of failures, not a rate, so the gap policy that drops a difference spanning a collector outage does not apply. A reset
-    /// interval is dropped rather than clamped, because a counter that restarted from zero and climbed past its old value would read as that
-    /// many failures. A NULL counter (PostgreSQL older than 12, or checksums off) or a negative difference is left out by the
-    /// <c>raw_failures &gt; 0</c> test. <c>stats_reset_count</c> counts the reset intervals so the advice can say the figure may be low.
+    /// #12130: the increase of <c>checksum_failures</c> per database over the window. <c>$1</c> server_id, <c>$2</c>/<c>$3</c>
+    /// window (naive UTC). Differences like <see cref="PgTargetDatabaseCountersSql"/> but, as a failure count not a rate, no gap
+    /// drop. A reset interval is dropped, not clamped (a restarted counter that climbed past its old value would read as that many
+    /// failures). NULL (before PostgreSQL 12, or checksums off) or negative is excluded by <c>raw_failures &gt; 0</c>.
+    /// <c>stats_reset_count</c> counts resets so the advice can say the figure may be low.
     /// </summary>
     public const string PgTargetChecksumFailuresSql = @"
 WITH differenced AS (

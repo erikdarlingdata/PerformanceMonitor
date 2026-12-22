@@ -16,12 +16,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's Custom Views manager (#6390): list, create, edit, rename, move and delete over <c>config.custom_views</c>, with
-/// <see cref="CustomViewStore"/>'s statements and <see cref="CustomViewValidation.ValidateDefinition(string?)"/> on every
-/// definition. The viewer has no personal views: writes are shared and stamped with the Windows user name.
-///
-/// <para>The write gate is the login's own privilege on the table, not <see cref="IsReadOnly"/>
-/// (<see cref="GetCustomViewWriteAccessAsync"/>).</para>
+/// The viewer's Custom Views manager (#6390) over <c>config.custom_views</c>, with <see cref="CustomViewStore"/>'s statements and
+/// <see cref="CustomViewValidation.ValidateDefinition(string?)"/> on every definition. No personal views: writes are shared and
+/// stamped with the Windows user name. The write gate is the login's table privilege, not <see cref="IsReadOnly"/>
+/// (<see cref="GetCustomViewWriteAccessAsync"/>).
 /// </summary>
 public sealed partial class ViewerDataService
 {

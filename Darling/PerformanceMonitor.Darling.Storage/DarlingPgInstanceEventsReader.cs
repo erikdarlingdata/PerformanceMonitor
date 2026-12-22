@@ -15,12 +15,12 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads <c>collect.pg_instance_events</c> (#12056), the control-plane events of an Aurora or RDS PostgreSQL instance, for
-/// <c>get_pg_instance_events</c>. A handful of rows a day, so a plain windowed scan with no dedupe: the ingestor drops everything at or
-/// before its watermark.
-/// <para>Windowed on <c>event_time</c> (when AWS stamped the event), since the first run stores events from before itself. The lower
-/// <c>collection_time</c> bound is true of every admitted row and lets the planner use the index.</para>
-/// <para>The page contract follows the log events read: bound limit, one extra row to observe truncation, and <c>window_total</c> under the same kind filter.</para>
+/// Reads <c>collect.pg_instance_events</c> (#12056), Aurora/RDS PostgreSQL control-plane events, for <c>get_pg_instance_events</c>.
+/// Few rows a day and no dedupe: the ingestor drops everything at or before its watermark.
+/// <para>Windowed on <c>event_time</c> (AWS's stamp), since the first run stores older events. The <c>collection_time</c> lower bound
+/// holds for every admitted row and lets the planner use the index.</para>
+/// <para>Paging follows the log events read: bound limit, one extra row to see truncation, <c>window_total</c> under the same
+/// filter.</para>
 /// </summary>
 public static class DarlingPgInstanceEventsReader
 {

@@ -13,13 +13,12 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The rules for the per-server Azure resource id (#12299): the Azure Database for PostgreSQL flexible server Darling reads Azure Monitor
-/// metrics for. One validator for every surface, like <see cref="AwsRoleSettings"/>. The store's
-/// <c>config_monitored_servers_azure_resource_id_check</c> is a coarser backstop.
-/// <para>The id is the ARM id <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}</c>,
-/// compared case-insensitively as Azure does. The server name must equal the first label of the target's host, and the host must end
-/// <c>.postgres.database.azure.com</c>: the service never reads the resource to prove it owns the host, so the host ties the id to the
-/// server. Public cloud only. The subscription allow list is <c>AzureSubscriptionAllowlist</c> in the service.</para>
+/// The rules for the per-server Azure resource id (#12299) for reading Azure Monitor metrics. One validator for every surface,
+/// like <see cref="AwsRoleSettings"/>; the store CHECK <c>config_monitored_servers_azure_resource_id_check</c> is a coarser
+/// backstop.
+/// <para>The id is a flexible server's ARM id, compared case-insensitively. Public cloud only. Its server name must equal the
+/// host's first label and the host must end <c>.postgres.database.azure.com</c>, because the service never proves ownership.
+/// The subscription allow list is <c>AzureSubscriptionAllowlist</c> in the service.</para>
 /// </summary>
 public static class AzureResourceSettings
 {

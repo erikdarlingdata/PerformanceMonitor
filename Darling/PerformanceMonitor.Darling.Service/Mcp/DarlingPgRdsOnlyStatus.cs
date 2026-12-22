@@ -17,13 +17,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The not-collected answer for a PostgreSQL collector gated on <c>IsAurora || IsAwsRds</c> when a stock PostgreSQL server reads it
-/// (#12056, #12289). <c>IsAwsRds</c> comes from the endpoint host at connect and is never stored, so the store cannot tell the kind.
-/// It does hold whether the collector ever ran: a <c>postgres</c> target with no run on record was shut out by the gate.
-///
-/// <para>The look is anchored to the read's window end and bounded to <see cref="DarlingWorker.WatermarkFloorLookback"/>, a keyed probe
-/// on <c>idx_collection_log_watermark</c>. A target whose collector last ran longer ago answers the same, and the text says
-/// "in the last two days", never "never".</para>
+/// The not-collected answer for a collector gated on <c>IsAurora || IsAwsRds</c> read by stock PostgreSQL (#12056, #12289).
+/// <c>IsAwsRds</c> comes from the endpoint host at connect and is never stored, so a <c>postgres</c> target with no run on record
+/// is taken as shut out. The probe is anchored to the window end and bounded by <see cref="DarlingWorker.WatermarkFloorLookback"/>,
+/// so the text says "in the last two days", never "never".
 /// </summary>
 internal static class DarlingPgRdsOnlyStatus
 {

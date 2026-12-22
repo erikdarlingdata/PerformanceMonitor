@@ -1619,12 +1619,10 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Writes the per-item app-log lines for probe failures, capped at <see cref="EnumeratedCollectorDriver.MaxLoggedProbeFailures"/>
-    /// with the suppressed remainder reported as a count. The collection_log note says "see the app log" because the per-database
-    /// error text lands here. Darling's twin is <c>DarlingCollectorRunner.LogEnumerationProbeFailures</c>.
-    ///
-    /// <para>Serves an enumeration's second result set (#1837) and a payload collector's trailing one (#1851), which reaches
-    /// this by probing databases inside its own server-side cursor.</para>
+    /// Writes per-item app-log lines for probe failures, capped at <see cref="EnumeratedCollectorDriver.MaxLoggedProbeFailures"/>
+    /// with the rest counted. The collection_log note says "see the app log" because the error text lands here.
+    /// Serves an enumeration's second result set (#1837) and a payload collector's trailing one (#1851).
+    /// Darling's twin is <c>DarlingCollectorRunner.LogEnumerationProbeFailures</c>.
     /// </summary>
     internal void LogEnumerationProbeFailures<TRow>(
         ICollectorDefinition<TRow> definition,

@@ -17,12 +17,10 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Which servers and which UTC hours of <c>first_execution_time</c> each derived newest-row file holds (#11484), with the count of its
-/// Regular rows for each. A derived file never changes once written, so its map is read once per path, length and write time, by one
-/// narrow read, and kept beside the file's bounds (<c>QueryStoreReducedSource.KeepBoundsOf</c>). The compare's read by day names the
-/// files a hold must open from it and prices a hold from its counts. The map answers what a file holds and a day is the sum of its 24 hours.
-/// <para>An interval is in exactly one hour and day. A row with no <c>first_execution_time</c> has an entry of its own
-/// (<see cref="Entry.Hour"/> null).</para>
+/// Which servers and UTC hours of <c>first_execution_time</c> each derived newest-row file holds, with Regular row counts
+/// (#11484). Derived files never change, so a map is read once per path, length and write time and kept beside the file's bounds
+/// (<c>QueryStoreReducedSource.KeepBoundsOf</c>). The compare's read by day names and prices a hold from it. Rows with no
+/// <c>first_execution_time</c> have their own entry (<see cref="Entry.Hour"/> null).
 /// </summary>
 internal static class QueryStoreDayMap
 {

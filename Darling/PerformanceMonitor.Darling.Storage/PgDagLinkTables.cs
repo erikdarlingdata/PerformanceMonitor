@@ -9,12 +9,10 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V392 (#12342): the distributed availability group link tables, <c>collect.dag_link_states</c> (one row per distributed AG and member AG) and
-/// <c>collect.dag_link_db_states</c> (one row per distributed AG, member AG and database). Two new empty tables, each with its (server, time)
-/// index, nothing scanned and no existing table altered, so no answer of the ordinary AG tables changes. The text of each CREATE is what
-/// <c>PgSchemaGenerator</c> emits from the collector's payload columns, the shape V34 gave the ordinary AG tables. TimescaleDB hypertable conversion,
-/// compression and retention come from the collector catalog at runtime, as they do for every other collector table. An older build never reads or
-/// writes either table, so a rollback reads nothing differently, and the tables stay in the store unused.
+/// V392 (#12342): two new empty distributed AG link tables, <c>collect.dag_link_states</c> and
+/// <c>collect.dag_link_db_states</c>, with no existing table altered. Each CREATE is what <c>PgSchemaGenerator</c> emits
+/// from the collector's payload columns. Hypertable conversion, compression and retention come from the collector
+/// catalog at runtime. An older build never reads or writes them, so a rollback reads nothing differently.
 /// </summary>
 public static class PgDagLinkTables
 {

@@ -387,15 +387,13 @@ public static partial class DarlingCliCommands
         return (new EditServerTarget(only.ServerId, only.ServerName, only.DisplayName ?? only.ServerName, "", 0, "", null, ""), null);
     }
 
-    /// <summary>The verb's body over its two writes, so a test drives it without a store. <paramref name="edit"/> takes an edit_server request and returns its
-    /// answer. <paramref name="setEnabled"/> takes the server id and enabled state, so the enabled step reaches the row found at the start.
-    /// When the edit asks for the server's password, <paramref name="announce"/> prints where it will be sent, <paramref name="readPassword"/> reads it,
-    /// and the request is sent again with it. Both sends carry the target's <c>modified_at</c> as <c>expected_modified_at</c>.
-    /// A change during the connection test is refused after the password was sent, and <paramref name="passwordWasSent"/> tells the two cases apart.
-    /// <paramref name="passwordRefusal"/> is the reader's reason when no password comes back. A typed <c>env:</c> or <c>file:</c> reference and an
-    /// unstorable password are refused before the second send (<see cref="LoginPasswordRefusal"/>), as is one too long for SQL Server (<see cref="SqlServerPasswordRefusal"/>).
-    /// The enabled state is applied only after a successful edit. If it fails, the edit's lines stay and say the settings were saved.
-    /// Every line has non-printing characters escaped (<see cref="StoreConfigProvider.DriftText"/>).</summary>
+    /// <summary>The verb's body over its two writes, so a test drives it without a store. If the edit asks for the password,
+    /// <paramref name="announce"/> prints where it will be sent, <paramref name="readPassword"/> reads it and the request is
+    /// sent again. Both sends carry <c>modified_at</c> as <c>expected_modified_at</c>. A change during the connection test is
+    /// refused after the password was sent, and <paramref name="passwordWasSent"/> tells the cases apart. A typed <c>env:</c>
+    /// or <c>file:</c> reference, an unstorable password and one too long for SQL Server are refused before the second send.
+    /// <paramref name="passwordRefusal"/> explains a missing password. The enabled state is applied only after a successful
+    /// edit, and if that fails the edit's lines stay. Lines have non-printing characters escaped.</summary>
     internal static async Task<(IReadOnlyList<string> Lines, int ExitCode)> RunEditServerAsync(
         EditServerRequest request,
         Func<string, Task<string>> edit,

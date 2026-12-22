@@ -98,15 +98,11 @@ WHERE p.consumer_key NOT IN (SELECT l.consumer_key FROM listed AS l)
 GROUP BY p.hour_utc
 ORDER BY 1, 3, 2";
 
-    /// <summary>
-    /// The raw rows of one kind at the hours in $4, each hour its own range on collection_time inside [$2, $3]. A row collected at as_of
-    /// ($3) is in and one after it is out (#10677). A row at $2 with a positive interval holds no CPU inside the window, so it is left out
-    /// (<see cref="PerfCastRawCpu.Counts"/>), and one with a NULL or negative interval stays in. With an on-the-hour start a row at $2 is in
-    /// a whole hour and counts whole, as the rollup's bucket counts it, unless as_of falls in that same hour. The raw filters are the hourly
-    /// rollups' own (#10686): a NULL delta or zero sample interval is left out and a negative delta counts, so an hour reads the same CPU
-    /// from raw and from the rollup. In an edge hour a row counts only its part inside the window and that hour
-    /// (<see cref="CeilingsRawCpuMs"/>).
-    /// </summary>
+    /// <summary>The raw rows of one kind at the hours in $4, each its own range on collection_time inside [$2, $3], as_of
+    /// included (#10677). A row at $2 with a positive interval is left out (<see cref="PerfCastRawCpu.Counts"/>), but with an
+    /// on-the-hour start it counts whole with its hour, as in the rollup, unless as_of is in that hour. A NULL or negative
+    /// interval stays. Filters match the hourly rollups (#10686), so raw and rollup read the same CPU. An edge-hour row counts
+    /// only its part inside the window and hour (<see cref="CeilingsRawCpuMs"/>).</summary>
     private static string CeilingsRawPerHour(string relation, string key, string filter) => $@"
     SELECT
         h.hour_utc,
@@ -144,13 +140,10 @@ ORDER BY 1, 3, 2";
     AND   {filter}
     GROUP BY 1, 2";
 
-    /// <summary>
-    /// A stitched read of one kind (#10686): the hours in $4 inside the rollup's whole hours [$6, $7) from the stitched hourly
-    /// (<see cref="CeilingsRollupPlaceholder"/>, alias f), and the raw rows at the edges as two ranges, [$2, $6) and [$7, $3], with a row
-    /// collected at as_of in (#10677). Raw retention keeps 4 days, so the rollup answers a crossing hour older than that. Each hour is read
-    /// from one arm only. The raw arms count by <see cref="PerfCastRawCpu"/> (<see cref="CeilingsRawCpuMs"/>, #10899). The rollup counts
-    /// every row whole, and its hours are whole hours only.
-    /// </summary>
+    /// <summary>A stitched read of one kind (#10686): the hours in $4 inside the rollup's whole hours [$6, $7) from
+    /// <see cref="CeilingsRollupPlaceholder"/> (alias f), raw rows at the edges [$2, $6) and [$7, $3], as_of included
+    /// (#10677). Raw retention is 4 days, so the rollup answers older crossing hours. Each hour comes from one arm only.
+    /// Raw arms count by <see cref="PerfCastRawCpu"/> (#10899), the rollup counts every row whole.</summary>
     private static string CeilingsStitched(string relation, string rawKey, string rawFilter, string rollupKey, string rollupFilter) => $@"
 {CeilingsRawRange(relation, rawKey, rawFilter, "s.collection_time >= $2 AND s.collection_time < $6")}
     UNION ALL

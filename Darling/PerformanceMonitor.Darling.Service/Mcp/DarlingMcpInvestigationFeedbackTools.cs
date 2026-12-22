@@ -24,11 +24,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The rest of the investigation admin writes over MCP (#6400): <c>start_practice_request</c>, <c>save_environment_profile</c>
-/// and <c>record_investigation_feedback</c>. Each calls the store method the web route and the Viewer call
-/// (<see cref="InvestigationPracticeStore.OpenAsync"/>, <see cref="InvestigationRequestStore.SaveProfileAsync"/>,
-/// <see cref="InvestigationFeedbackStore.RecordAsync"/>). Served only with <c>mcp.allowWrites</c> and a token, and on
-/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>. The caller is the token
+/// The other investigation admin writes over MCP (#6400): <c>start_practice_request</c>, <c>save_environment_profile</c> and
+/// <c>record_investigation_feedback</c>, calling the same store methods as the web route and Viewer. Served only with
+/// <c>mcp.allowWrites</c> and a token, and on <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>. The caller is the token
 /// (<see cref="DarlingMcpInvestigationAdminTools.Actor"/>), never an argument.
 /// </summary>
 [McpServerToolType]

@@ -13,12 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12276: rebuilds the blocking trees of one capture from its stored (blocked, blocking) pid pairs. Pure, so the shape rules are tested
-/// without a store.
-/// <para>A pid is drawn once per capture, under the first blocker that reaches it. <c>pg_blocking_pids()</c> returns an array, so a waiter
-/// can sit behind two blockers, and drawing it under both would make the node count exponential on a lattice of such waiters. A cycle has
-/// no root by absence, so each cycle is one <see cref="PgBlockingTreeNode"/> of kind <c>cycle</c> holding its members, and the walk never
-/// enters it. Sessions queued behind a cycle hang under the cycle node.</para>
+/// #12276: rebuilds one capture's blocking trees from its stored (blocked, blocking) pid pairs. Pure.
+/// <para>A pid is drawn once, under the first blocker that reaches it: drawing a waiter under both its blockers would make the
+/// node count exponential on a lattice. Each cycle is one <see cref="PgBlockingTreeNode"/> of kind <c>cycle</c> holding its
+/// members, never entered by the walk, with sessions queued behind it hung under it.</para>
 /// </summary>
 public static class PgBlockingTreeBuilder
 {

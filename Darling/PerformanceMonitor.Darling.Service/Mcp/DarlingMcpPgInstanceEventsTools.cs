@@ -205,15 +205,9 @@ public sealed class DarlingMcpPgInstanceEventsTools
         }
     }
 
-    /// <summary>
-    /// Says why <c>instance_signals</c> is empty (#12056). The signals have their own collector, so a role without <c>cloudwatch:GetMetricData</c> shows
-    /// as that collector's precondition while the events still read.
-    /// </summary>
-    /// <summary>
-    /// The <c>unavailable</c> answer when the collector never succeeded in the window or its newest run ended in ERROR (#12056), else null. An empty list
-    /// after a failed run must not read as 'AWS recorded none'. The answer names the run's error class, never AWS's message text. A window with no run at
-    /// all is not judged here.
-    /// </summary>
+    /// <summary>The <c>unavailable</c> answer when the collector never succeeded in the window or its newest run ended in
+    /// ERROR (#12056), else null, so a failed run does not read as 'AWS recorded none'. Names the error class, never AWS's
+    /// message text. A window with no run is not judged here.</summary>
     private static async Task<string?> FailedRunStatusAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowStart, DateTime windowEnd, CancellationToken cancellationToken)
     {
@@ -358,13 +352,10 @@ public sealed class DarlingMcpPgInstanceEventsTools
         return document.RootElement.TryGetProperty("message", out var message) && message.GetString() is { Length: > 0 } text ? text : null;
     }
 
-    /// <summary>
-    /// The collector's gate, <see cref="PgInstanceEventsCollector.AppliesTo"/>, is <c>IsAurora || IsAwsRds</c>. The store holds the kind
-    /// <c>aurora-postgres</c> but not <c>IsAwsRds</c> (derived from the endpoint host at connect, never stored), so the store cannot tell stock PostgreSQL
-    /// from RDS. It does hold whether the collector ever ran: a <c>postgres</c> target with no run on record is one the gate shut out.
-    /// <para>The look is anchored to the window end and bounded to <see cref="DarlingWorker.WatermarkFloorLookback"/> on the server's own rows (a keyed
-    /// probe on <c>idx_collection_log_watermark</c>, so an empty read does not walk the 60-day log). The text says "in the last two days", never "never".</para>
-    /// </summary>
+    /// <summary>The store holds <c>aurora-postgres</c> but not <c>IsAwsRds</c>, the other half of
+    /// <see cref="PgInstanceEventsCollector.AppliesTo"/>. A <c>postgres</c> target with no run on record is one the gate shut
+    /// out. The look ends at the window end and is bounded to <see cref="DarlingWorker.WatermarkFloorLookback"/>, a keyed
+    /// probe (<c>idx_collection_log_watermark</c>). The text says "in the last two days", never "never".</summary>
     private static Task<string?> StockPostgresStatusAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, CancellationToken cancellationToken) =>
         DarlingPgRdsOnlyStatus.StatusAsync(

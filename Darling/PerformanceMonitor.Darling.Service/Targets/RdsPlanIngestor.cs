@@ -18,12 +18,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores <c>auto_explain</c> plans fetched from the RDS log API into <c>collect.pg_plan_capture</c> (#2538), the
-/// managed-PostgreSQL half of plan capture. It is not a collector because the text arrives over HTTPS with no database
-/// connection to the target. Parsing, redaction and hashing come from <c>PgPlanLogParser</c>, shared with the
-/// <c>pg_read_file</c> route, and the write goes through <c>PgCollectorRowWriter</c> and <c>PgPlanCaptureCollector</c>'s
-/// definition. Failure is per target and non-fatal: a missing IAM permission, a failover or a reader endpoint must not stop
-/// the other targets.
+/// Stores <c>auto_explain</c> plans from the RDS log API into <c>collect.pg_plan_capture</c> (#2538). Not a collector: the text
+/// arrives over HTTPS with no database connection to the target. Parsing, redaction and hashing (<c>PgPlanLogParser</c>) are
+/// shared with the <c>pg_read_file</c> route, writes go through <c>PgPlanCaptureCollector</c>'s definition. Failure is per target
+/// and non-fatal (IAM permission, failover, reader endpoint).
 /// </summary>
 public sealed class RdsPlanIngestor
 {
@@ -64,13 +62,12 @@ public sealed class RdsPlanIngestor
         _resume = resume;
     }
 
-    /// <param name="host">The target's connection host. A non-RDS host means this transport does not apply
-    /// (the <c>pg_read_file</c> route is used) and the outcome says so rather than reporting an empty log (#3017).</param>
-    /// <returns>Rows stored and whether the log was reached at all. <see cref="RdsIngestOutcome.SourceReached"/> keeps
-    /// the runner from claiming an empty log when nothing was read.</returns>
-    /// <param name="pgLogUsesCsvlog">#4053 part c3: whether the target's <c>log_destination</c> includes <c>csvlog</c>,
-    /// read by the caller because this ingestor has no connection to probe with. True reads the newest <c>.csv</c> file
-    /// through the shared <see cref="RdsCsvlogCarry"/> carry instead of the stderr file.</param>
+    /// <param name="host">A non-RDS host means this transport does not apply (the <c>pg_read_file</c> route is used), and the
+    /// outcome says so instead of reporting an empty log (#3017).</param>
+    /// <returns>Rows stored and whether the log was reached (<see cref="RdsIngestOutcome.SourceReached"/>, so an unread log is not
+    /// claimed empty).</returns>
+    /// <param name="pgLogUsesCsvlog">#4053: <c>log_destination</c> includes <c>csvlog</c> (the caller probes it). True reads the newest
+    /// <c>.csv</c> file through <see cref="RdsCsvlogCarry"/> instead of the stderr file.</param>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,

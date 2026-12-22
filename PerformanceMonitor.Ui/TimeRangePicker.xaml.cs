@@ -38,12 +38,9 @@ public sealed class TimeRangeChangedEventArgs : EventArgs
 }
 
 /// <summary>
-/// The shared time range picker (#5562) for Lite and the Darling Viewer: a button naming the range, the resolved
-/// start, end and zone beside it, and a popup with presets, calendar periods, a text box that shows what it parsed
-/// before Apply, and a calendar. A tab sets <see cref="ZoneProvider"/>, handles <see cref="RangeChanged"/>, and calls
-/// <see cref="Resolve"/> on every refresh so a live range keeps sliding.
-///
-/// <para>Themed through the brush keys both apps' dictionaries define. UI thread only.</para>
+/// The shared time range picker (#5562) for Lite and the Darling Viewer. A tab sets <see cref="ZoneProvider"/>,
+/// handles <see cref="RangeChanged"/>, and calls <see cref="Resolve"/> on every refresh so a live range keeps sliding.
+/// Themed through the brush keys both apps define. UI thread only.
 /// </summary>
 public partial class TimeRangePicker : UserControl
 {
@@ -184,11 +181,8 @@ public partial class TimeRangePicker : UserControl
         }
     }
 
-    /// <summary>
-    /// Adds one more rolling choice after the presets for a surface with a natural longest span (#5562 R8), such as Alert
-    /// History's "All". Pass <c>null</c> to remove it. A rolling-only picker still refuses it when its unit does not fit
-    /// (<see cref="RollingUnit"/>).
-    /// </summary>
+    /// <summary>Adds one more rolling choice after the presets, such as Alert History's "All" (#5562 R8). <c>null</c>
+    /// removes it. A rolling-only picker refuses it when its unit does not fit (<see cref="RollingUnit"/>).</summary>
     /// <param name="spec">The span the choice selects.</param>
     /// <param name="label">The button text, such as "All".</param>
     public void SetLongestChoice(TimeRangeSpec? spec, string label = "All")

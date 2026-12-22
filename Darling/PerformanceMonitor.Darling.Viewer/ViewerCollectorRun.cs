@@ -57,9 +57,9 @@ internal static class ViewerCollectorRun
     public const string ReadOnlyPurgeTip = "This viewer is connected read-only, so it cannot run the retention purge. " + ViewerReadOnlyException.HowToConnectAsAdmin;
 
     /// <summary>
-    /// #8103: the state of "Run all collectors now", applied at build and on each connection redraw. The seat is said first,
-    /// since no reconnect lets a read-only seat write. A writable seat's button is off with <see cref="ViewerServerTab.OfflineRunTip"/>
-    /// while the service has no connection to the server (a run would be skipped), and off with its ready tip while a run is in flight.
+    /// #8103: state of "Run all collectors now", applied at build and each connection redraw. Read-only comes first (no reconnect lets
+    /// that seat write). A writable seat's button is off with <see cref="ViewerServerTab.OfflineRunTip"/> while the service cannot
+    /// reach the server, and off with its ready tip while a run is in flight.
     /// </summary>
     /// <param name="readOnly"><see cref="ViewerDataService.IsReadOnly"/>.</param>
     /// <param name="serverDown">Whether the service's connect to this server has failed.</param>

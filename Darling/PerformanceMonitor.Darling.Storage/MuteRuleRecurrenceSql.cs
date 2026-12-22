@@ -22,12 +22,10 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class MuteRuleRecurrenceSql
 {
     /// <summary>
-    /// A boolean SQL expression, true when <paramref name="zoneExpression"/> (a text expression) names a time zone this PostgreSQL can convert to,
-    /// so <c>AT TIME ZONE</c> cannot raise <c>time zone not recognized</c>. Case-insensitive. NULL for a NULL zone, which a caller reads as "not known".
-    ///
-    /// <para>Uses <c>pg_input_is_valid</c> (PostgreSQL 16 and later) on a <c>timestamptz</c> literal, which resolves through the same tzdata in microseconds.
-    /// The shape test keeps a blank or a name with a space from reading as a zone. <c>pg_timezone_names</c> was rejected: it reads every zone file per evaluation
-    /// (about half a second), and a hashed or CTE copy is rebuilt per server row of the fleet statement.</para>
+    /// True when <paramref name="zoneExpression"/> (text) names a zone this PostgreSQL can convert to, so <c>AT TIME ZONE</c> cannot
+    /// raise. Case-insensitive. NULL for a NULL zone, which a caller reads as "not known".
+    /// <para>Uses <c>pg_input_is_valid</c> (PostgreSQL 16+). The shape test keeps a blank or spaced name out.
+    /// <c>pg_timezone_names</c> is too slow: it reads every zone file per evaluation.</para>
     /// </summary>
     public static string ZoneKnown(string zoneExpression) =>
         $"(({zoneExpression}) <> '' AND ({zoneExpression}) NOT LIKE '% %' AND pg_input_is_valid('2000-01-01 00:00 ' || ({zoneExpression}), 'timestamptz'))";

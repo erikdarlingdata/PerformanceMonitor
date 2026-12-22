@@ -4,12 +4,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5735: the one spelling of the <c>collection_log</c> row that records the collection slots a server's loop stepped over (Lite's twin is
-/// <c>CollectionCycleSkip</c>, #5643). It is not a collector run: <c>collector_name</c> is <see cref="CollectorName"/> and <c>status</c> is
-/// <see cref="Status"/>. It carries a real <c>server_id</c>, so the data_retention sentinel trick (server_id 0) does not hide it. Reads that count
-/// runs, rates or streaks, or test for any row, leave it out through <see cref="NotCycleRowSql"/>. A "last collected" read takes
-/// <see cref="CollectionRunSql.SuccessfulCollectorRun"/> (#8464). Raw log reads show it on purpose. <c>CollectionCycleReaderCensusTests</c> holds
-/// the line for later readers. The name is spelled once, in <see cref="CollectionRunSql.CycleRowCollectorName"/>.
+/// The one spelling of the <c>collection_log</c> row for collection slots a server's loop stepped over (#5735, Lite twin
+/// <c>CollectionCycleSkip</c> #5643). Not a collector run, with a real <c>server_id</c>. Run counts, rates, streaks and
+/// existence tests leave it out via <see cref="NotCycleRowSql"/>. "Last collected" reads take
+/// <see cref="CollectionRunSql.SuccessfulCollectorRun"/> (#8464). Raw log reads show it on purpose.
 /// </summary>
 public static class CollectionCycleRow
 {
@@ -34,11 +32,9 @@ public static class CollectionCycleRow
 }
 
 /// <summary>
-/// #5824: the one spelling of the <c>collection_log</c> row each server's scheduled analysis pass writes. The pass runs inside the server's
-/// sweep body, which holds a fleet collection slot, so this row is the only record of what it costs. It is not a collector run and
-/// <see cref="CollectionCycleRow.NotCycleRowSql"/> leaves it out of run counts. Its status is never <c>SUCCESS</c> (a finished pass is
-/// <see cref="Analyzed"/>), so a read that keeps <c>status = 'SUCCESS'</c> never counts it. The other statuses are the collectors' own:
-/// <c>ABANDONED</c> (past its deadline), <c>ERROR</c>, <c>SKIPPED</c>.
+/// The <c>collection_log</c> row each server's scheduled analysis pass writes (#5824), the only record of its cost. Not a
+/// collector run: <see cref="CollectionCycleRow.NotCycleRowSql"/> leaves it out of run counts. Its status is never
+/// <c>SUCCESS</c>, so <c>status = 'SUCCESS'</c> reads never count it.
 /// </summary>
 public static class AnalysisPassRow
 {

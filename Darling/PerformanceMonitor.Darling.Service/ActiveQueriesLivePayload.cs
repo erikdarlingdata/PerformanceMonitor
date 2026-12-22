@@ -14,13 +14,10 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Builds the <c>result_json</c> a <c>fetch_active_queries</c> command reports to the viewer: a live DMV snapshot of the running
-/// requests, shredded by <see cref="QuerySnapshotsCollector"/> into its <see cref="QuerySnapshotsCollector.Row"/> shape, so the
-/// viewer renders them in the same grid as stored rows.
-///
-/// <para>Pure, so a unit test pins the wire contract without a SQL Server: serialize here and assert
-/// <c>ViewerDataService.ParseActiveQueriesLiveResult</c> reconstructs the rows. Rows serialize whole and the viewer parses
-/// case-insensitively. <c>fetchedAtUtc</c> lets the viewer stamp each row's "collected" time, since the DMV row has none.</para>
+/// Builds a <c>fetch_active_queries</c> command's <c>result_json</c>: a live DMV snapshot in
+/// <see cref="QuerySnapshotsCollector.Row"/> shape, so the viewer uses the same grid as stored rows.
+/// <para>Pure, so the wire contract is unit-testable against <c>ViewerDataService.ParseActiveQueriesLiveResult</c>.
+/// <c>fetchedAtUtc</c> stamps each row's "collected" time, since the DMV row has none.</para>
 /// </summary>
 public static class ActiveQueriesLivePayload
 {

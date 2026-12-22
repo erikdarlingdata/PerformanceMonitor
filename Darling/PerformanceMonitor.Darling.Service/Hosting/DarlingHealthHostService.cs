@@ -28,13 +28,10 @@ using PerformanceMonitor.Darling.Service.Mcp;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// #8184: the opt-in health port for Kubernetes probes. It reads its own file-only <c>health</c> block (a change needs a restart)
-/// and serves <c>GET /livez</c> and <c>GET /readyz</c> from a slim Kestrel app with no token, no <c>allowFrom</c> and no TLS.
-/// On a front door <c>/readyz</c> adds a second line with the build object (#9431). It is registered before the worker so it
-/// listens before migrations and ownership checks, and it resolves no secret, so a <c>darling.json</c> that fails
-/// <c>Validate()</c> or names an unresolvable store secret still serves (<c>stopped</c>). A bad <c>health</c> block turns off
-/// only the port, with one Critical line. A file that cannot be read or parsed leaves the port off with an Error line. No
-/// failure here stops the service start.
+/// #8184: the opt-in health port for Kubernetes probes: <c>GET /livez</c> and <c>/readyz</c> from its own file-only <c>health</c>
+/// block, with no token, no <c>allowFrom</c> and no TLS. On a front door <c>/readyz</c> adds the build object (#9431).
+/// Registered before the worker so it listens before migrations. It resolves no secret, so a <c>darling.json</c> that fails
+/// validation or names an unresolvable store secret still serves (<c>stopped</c>). A bad block or file turns off only the port.
 /// </summary>
 internal sealed class DarlingHealthHostService : IHostedService, IAsyncDisposable
 {

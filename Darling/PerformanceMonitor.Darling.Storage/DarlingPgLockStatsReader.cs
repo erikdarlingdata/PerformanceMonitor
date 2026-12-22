@@ -15,13 +15,10 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads the stored lock samples (<c>pg_lock_stats</c>, #2544) rolled up over the window, with the CAPTURE COUNT as the denominator.
-/// <para>These are samples, not events: a minute-cadence collector sees a lock queue only if it existed when it looked, so three ungranted
-/// rows mean something different in 60 captures than in 4. <c>pg_blocking</c> follows the same rule.</para>
-/// <para>Ranked by ungranted first, then by wait. A granted lock is not a finding. <c>max_wait_ms</c> is the sharp end.</para>
-/// <para><c>relation_name</c> may be NULL for a real relation: <c>pg_locks</c> is cluster-wide and <c>pg_class</c> is per-database, so a lock in another
-/// database has an OID and no name. The name is never coalesced to something invented.</para>
-/// <para>Shared by the WPF tab and the MCP surface (#2530).</para>
+/// The stored lock samples (<c>pg_lock_stats</c>, #2544) over the window, with the CAPTURE COUNT as denominator. These are samples, not
+/// events: a queue is seen only if it existed at a capture. Ranked by ungranted first, then wait.
+/// <para><c>relation_name</c> may be NULL for a real relation: <c>pg_locks</c> is cluster-wide, <c>pg_class</c> per-database. Never
+/// coalesce it to an invented name. Shared by the WPF tab and the MCP surface (#2530).</para>
 /// </summary>
 public static class DarlingPgLockStatsReader
 {

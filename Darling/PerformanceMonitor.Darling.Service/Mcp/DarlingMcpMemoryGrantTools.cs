@@ -24,12 +24,8 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// <c>get_resource_semaphore</c> and <c>get_memory_grants</c>, stored reads through <see cref="DarlingMemoryGrantReader"/>.
-/// Two lenses on one collector table: the Dashboard's per-semaphore shape (with the workspace-memory ceiling) and Lite's
-/// per-pool grant-detail shape.
-/// <para>Each serves, under one <c>hours_back</c> / <c>as_of</c> window, <c>grants</c> (the newest snapshot, stamped
-/// <c>captured_at</c> with <c>age_seconds</c> against the window's end) and <c>window</c> (the per-semaphore or per-pool
-/// aggregate over every snapshot: peak waiters, peak grant, workspace floor, summed timeout and forced-grant deltas), so a
-/// grant storm hours ago is not hidden behind a calm latest snapshot (#3541 A10).</para>
+/// Each serves <c>grants</c> (newest snapshot, with its age) and <c>window</c> (aggregate over every snapshot), so an
+/// earlier grant storm is not hidden behind a calm latest snapshot (#3541 A10).
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpMemoryGrantTools
