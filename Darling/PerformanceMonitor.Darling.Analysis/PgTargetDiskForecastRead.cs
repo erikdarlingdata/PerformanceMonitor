@@ -57,8 +57,12 @@ public sealed partial class PgTargetFactCollector
         try
         {
             var end = context.TimeRangeEnd;
-            var data = await DarlingPgCapacityForecastReader.ReadAsync(_postgres, context.ServerId, end, context.CancellationToken);
-            if (PgTargetDiskForecastFinding.ToFact(PgCapacityForecast.Build(data, end).Disk, context.ServerId) is { } fact)
+            var data = await DarlingPgCapacityForecastReader.ReadDiskAsync(_postgres, context.ServerId, end, context.CancellationToken);
+            var disk = PgCapacityForecast.BuildDisk(data, end);
+            /* A read that failed is a collection failure of this family, as in the other families. */
+            if ((data.Host.Error ?? data.Cloud.Error) is { } error)
+                throw new InvalidOperationException(error);
+            if (PgTargetDiskForecastFinding.ToFact(disk, context.ServerId) is { } fact)
                 facts.Add(fact);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
