@@ -21,14 +21,11 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// Lite's twin of Darling's <c>PgPileupSnapshotReader</c>: reads the same-statement-pileup evaluation window from
-/// <c>v_query_snapshots</c> (the newest snapshot instants plus the baseline lookback behind them) and projects the rows the
-/// shared <see cref="SameStatementPileupDetector"/> evaluates (#3467).
-///
-/// <para>The read names <c>v_query_snapshots</c> alone because the trigger must be computable where the Query Store readers
-/// are disabled (#2296). Plan-XML columns are not projected (they expand about 30x on read) and the text is capped: the
-/// identity key is <c>query_hash</c>, the text serves only the null-hash surrogate and the drill-down preview. Row filters
-/// mirror the long-running-query alert's read (user sessions, no CDC capture). The shared detector holds the noise filters.</para>
+/// Lite's twin of Darling's <c>PgPileupSnapshotReader</c>: reads the pileup window from <c>v_query_snapshots</c> and
+/// projects rows for the shared <see cref="SameStatementPileupDetector"/> (#3467), which holds the noise filters.
+/// <para>It reads <c>v_query_snapshots</c> alone so the trigger works where Query Store readers are disabled (#2296). No
+/// plan XML (about 30x on read) and capped text: identity is <c>query_hash</c>, text serves only the null-hash surrogate and
+/// preview. Row filters mirror the long-running-query alert (user sessions, no CDC capture).</para>
 /// </summary>
 public class PileupSnapshotReader
 {
@@ -52,12 +49,10 @@ public class PileupSnapshotReader
     }
 
     /// <summary>
-    /// The evaluation window's rows, newest first, or an empty list on a read fault: a failed read costs one log line and this
-    /// cycle, never the collection loop. The row cap (<see cref="SameStatementPileupDetector.WindowRowCap"/>, the one Darling's
-    /// reader binds) is a tripwire against a runaway session count. The read binds one row more than the cap, so more than cap
-    /// rows means the cap cut the window. A cut short of the baseline floor the finding states returns the empty list with one
-    /// log line, and a cut past the floor drops the extra row (#8157). The trip is read off the returned rows, as in Darling's
-    /// reader, because the read delegate can run twice (#7256) and keeps no state outside its return value.
+    /// The window's rows, newest first, or empty on a read fault (one log line, never stops the loop). It binds
+    /// <see cref="SameStatementPileupDetector.WindowRowCap"/> (as Darling does) plus one, so more rows than the cap means a cut:
+    /// short of the baseline floor it returns empty with a log line, past the floor it drops the extra row (#8157). The trip is
+    /// read off the returned rows because the read delegate can run twice (#7256).
     /// </summary>
     public async Task<List<SameStatementPileupDetector.SnapshotRow>> ReadWindowAsync(
         int serverId, DateTime windowFloorUtc, CancellationToken cancellationToken)

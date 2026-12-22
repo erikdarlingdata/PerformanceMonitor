@@ -13,24 +13,14 @@ using System.Collections.Concurrent;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// In-process memoization of <see cref="QueryStoreFetchProbe"/>'s verdict, so a reference confirmed resolved-and-current
-/// recently never reaches the store's probe round trip.
-///
-/// <para><b>Why.</b> #3189 measured the touch-and-probe's final <c>SELECT</c> at 52.7% of <c>query_store</c> wall time: 30,950,148
-/// references examined in 24 hours to find 437,876 (1.4%) missing. The touch guard (#3216) only gates the WRITE, the verdict SELECT
-/// is unconditional (<see cref="QueryStoreLivenessTouchGuard"/>). Recurrence measured on top-N samples: 77.3% of plan ids and 80.1%
-/// of query ids recur between windows two hours apart, a lower bound.</para>
-///
-/// <para><b>Correctness.</b> An entry is trusted for at most <see cref="QueryStoreLivenessTouchGuard.GuardHours"/>, the staleness
-/// the touch guard already accepts for the same rows. The key is <c>(serverId, databaseName, id, hash)</c>, so an in-place plan
-/// rewrite is a MISS and falls through to a real probe that reports <c>HashStale</c>. A reference that is <c>!Resolved || HashStale</c>
-/// is never confirmed, so it is probed every cycle.</para>
-///
-/// <para><b>No <c>collectorName</c> in the key.</b> The carryover dictionaries track which collector owes a fetch (#2902). This cache
-/// answers "does the STORE resolve this id", independent of who asks.</para>
-///
-/// <para>Unbounded, not an LRU: entries are small, the id population is dimension-shaped (see <see cref="QueryStorePlanMap"/>), and an
-/// unreferenced id is just inert memory. If that matters, a periodic sweep on the expiry would fix it.</para>
+/// In-process memoization of <see cref="QueryStoreFetchProbe"/>'s verdict, so a recently confirmed reference skips the
+/// store round trip. The touch guard (#3216) gates only the write, the verdict SELECT is unconditional (#3189).
+/// <para>An entry is trusted for at most <see cref="QueryStoreLivenessTouchGuard.GuardHours"/>. The key is
+/// <c>(serverId, databaseName, id, hash)</c>, so an in-place plan rewrite is a MISS and a real probe reports
+/// <c>HashStale</c>. A <c>!Resolved || HashStale</c> reference is never confirmed.</para>
+/// <para>No collector name in the key (the carryover dictionaries track who owes a fetch, #2902): the question is whether
+/// the STORE resolves the id.</para>
+/// <para>Unbounded: entries are small and the id population is dimension-shaped (<see cref="QueryStorePlanMap"/>).</para>
 /// </summary>
 public sealed class QueryStoreProbeCache
 {
@@ -54,11 +44,9 @@ public sealed class QueryStoreProbeCache
     }
 
     /// <summary>
-    /// Records that a real probe just confirmed this (server, database, id, hash) resolved and current. Call ONLY for
-    /// <c>Resolved: true, HashStale: false</c>, anything else must keep being probed. <paramref name="nowUtc"/> is the instant the
-    /// entry counts from. Both sides pass <see cref="FetchProbeVerdict.ConfirmedAtUtc"/>, the store's stamp for the row, so an entry
-    /// expires when the touch guard lets the row be written again. Otherwise every entry confirmed in a process's first cycle would
-    /// expire together and the rows would be probed and written in one wave each guard window.
+    /// Records that a real probe confirmed this key. Call ONLY for <c>Resolved: true, HashStale: false</c>, anything else must
+    /// keep being probed. Both sides pass <see cref="FetchProbeVerdict.ConfirmedAtUtc"/> as <paramref name="nowUtc"/>, the
+    /// store's row stamp, so entries expire with the touch guard and not all together in one wave.
     /// </summary>
     public void Confirm(int serverId, string databaseName, long id, string? hash, DateTime nowUtc)
     {

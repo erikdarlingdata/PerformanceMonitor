@@ -36,24 +36,14 @@ public enum EntraAmbientCredentialFailureKind
 }
 
 /// <summary>
-/// Classifies a failed <see cref="AuthenticationTypes.EntraDefaultCredential"/> connection into "there is no Azure sign-in
-/// here" versus "one broke", and says in plain language what to do.
-///
-/// <para><c>DefaultAzureCredential</c> reports a chain of nine sources each saying it was unavailable, the unactionable text
-/// #3201 existed to stop showing, so the failure is named here.</para>
-///
-/// <para>Matched on message text, like <see cref="EntraBrokerFailure"/>. <c>Microsoft.Data.SqlClient</c> wraps the
-/// <c>AuthenticationFailedException</c> (a <c>CredentialUnavailableException</c> with an inner <c>AggregateException</c>), and
-/// reading a type would mean referencing <c>Azure.Identity</c> and pinning the app to the driver's version. Each source's own
-/// reason (including "run <c>az login</c>") is appended to the text by <c>CredentialUnavailableException.CreateAggregateException</c>.</para>
-///
-/// <para>Known blind spot: <c>CreateAggregateException</c> returns a single exception unchanged when the chain produced exactly
-/// one, so the marker is absent and this returns <see cref="EntraAmbientCredentialFailureKind.None"/>. The driver's chain
-/// always holds nine sources unless <c>AZURE_TOKEN_CREDENTIALS</c> narrows it, and the dialog then falls back to the driver's
-/// error plus the log pointer (#3201).</para>
-///
-/// <para>Unverified against a live Entra tenant. The markers are the message constants in <c>Azure.Identity</c> 1.18.0's
-/// <c>DefaultAzureCredential</c> (:63 and :64).</para>
+/// Classifies a failed <see cref="AuthenticationTypes.EntraDefaultCredential"/> connection into "no Azure sign-in here"
+/// versus "one broke", and says what to do, instead of the nine-source chain text (#3201).
+/// <para>Matched on message text, like <see cref="EntraBrokerFailure"/>: reading the exception type would mean referencing
+/// <c>Azure.Identity</c> and pinning to the driver's version.</para>
+/// <para>Blind spot: <c>CreateAggregateException</c> returns a single exception unchanged when the chain produced exactly
+/// one (possible if <c>AZURE_TOKEN_CREDENTIALS</c> narrows it), so this returns
+/// <see cref="EntraAmbientCredentialFailureKind.None"/> and the dialog falls back to the driver's error and log pointer.</para>
+/// <para>Unverified against a live Entra tenant. Markers are <c>Azure.Identity</c> 1.18.0 message constants.</para>
 /// </summary>
 public static class EntraAmbientCredentialFailure
 {

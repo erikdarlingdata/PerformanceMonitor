@@ -16,23 +16,20 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The legacy drain of the plan dimension (#11516). A stamp whose <c>content_day</c> is NULL reads its plan from <c>collect.query_plan_dim</c>.
-/// Once the store has run <c>plan_content_retention_days</c> + 1 + <see cref="GraceDays"/> days past the rung only long-lived legacy rows are left. The drain
-/// copies those into today's day partition, routes their stamps there in the same statement, then truncates the legacy table.
-///
-/// <para><b>The move.</b> One statement per batch of <see cref="BatchCap"/> stamps, in its own transaction, keyset-ordered by digest on
-/// <c>ix_query_plan_dim_seen_legacy</c>. It locks each legacy row (<c>FOR SHARE</c>) and its stamp (<c>FOR UPDATE</c>) before copying, so a legacy GC delete
-/// that committed first removes the row from the batch. A stamp moves only with a content row. <c>plan_content</c> holds one row per (digest, day), so
-/// existing content is not inserted again (<c>ON CONFLICT (digest, day) DO NOTHING</c>) and the stamp routes to the row there. A NULL-routed stamp with
-/// no legacy row holds no content and is deleted in the same statement: a touch keeps its <c>last_seen</c> fresh, so the legacy GC would never retire it
-/// and the finish would never find the table free of NULL-routed stamps.</para>
-///
-/// <para><b>The pass cap.</b> A pass covers at most <see cref="DrainStampsPerPass"/> stamps, all routed to today's partition, so no one day receives the
-/// whole long-lived set (its copy-forward at expiry is one statement). A pass that stops on the cap makes no finish attempt.</para>
-///
-/// <para><b>The finish.</b> With no NULL-routed stamp left, a transaction takes <c>ACCESS EXCLUSIVE</c> on <c>query_plan_dim</c> under a short
-/// <c>lock_timeout</c>, checks again and truncates it. A timeout leaves it for the next pass. The drain keeps running afterwards because an older build
-/// rolled back to writes NULL-routed stamps again.</para>
+/// The legacy drain of the plan dimension (#11516). A stamp with NULL <c>content_day</c> reads its plan from
+/// <c>collect.query_plan_dim</c>. After retention + 1 + <see cref="GraceDays"/> days past the rung only long-lived legacy
+/// rows are left: the drain copies them into today's partition, routes their stamps there in the same statement, then
+/// truncates the legacy table.
+/// <para><b>The move.</b> One transaction per <see cref="BatchCap"/> stamps, keyset-ordered by digest. It locks each legacy
+/// row (<c>FOR SHARE</c>) and stamp (<c>FOR UPDATE</c>) before copying, so a GC delete committed first removes the row from
+/// the batch. A stamp moves only with a content row. Existing (digest, day) content is not inserted again and the stamp
+/// routes to it. A NULL-routed stamp with no legacy row is deleted: touches keep it fresh, so GC would never retire it and
+/// the finish would never succeed.</para>
+/// <para><b>The pass cap.</b> At most <see cref="DrainStampsPerPass"/> stamps a pass, so no one day gets the whole set (its
+/// copy-forward at expiry is one statement). A pass that stops on the cap makes no finish attempt.</para>
+/// <para><b>The finish.</b> With no NULL-routed stamp left, take <c>ACCESS EXCLUSIVE</c> on <c>query_plan_dim</c> under a
+/// short <c>lock_timeout</c>, check again and truncate. A timeout waits for the next pass. The drain keeps running after,
+/// because a rolled-back older build writes NULL-routed stamps again.</para>
 /// </summary>
 public static class PlanContentLegacyDrain
 {
