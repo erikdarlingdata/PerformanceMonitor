@@ -608,7 +608,8 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql + SeenRowSql;
 
             if (!string.IsNullOrEmpty(seenBody))
             {
-                foreach (var seen in PlanRowsFromCsvEntries(PgServerLogCsvParser.Parse(seenBody, out _), out var forgedSeen, out var unreadableSeen))
+                var seenRows = PlanRowsFromCsvEntries(PgServerLogCsvParser.Parse(seenBody, out _), out var forgedSeen, out var unreadableSeen);
+                foreach (var seen in seenRows)
                 {
                     batch.Remove(seen);
                 }
