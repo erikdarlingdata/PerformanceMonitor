@@ -71,15 +71,11 @@ public static class DarlingOwnedSecrets
     private static StringComparison PathComparison =>
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    /// <summary>Null when <paramref name="password"/> is not an <c>env:</c>/<c>file:</c> reference or the reference
-    /// points at nothing Darling owns, otherwise <see cref="ReferenceRefusalText"/>.
-    /// Identity comparison (volume + file ID of each owned path) catches a symlink, a case variant and a Windows short name.
-    /// A hard link outside every owned directory is out of scope: making one needs read access to the target, and finding
-    /// one would mean statting every file under the owned directories.
-    /// When identity cannot be determined: a path that does not exist is accepted (the connection attempt reports the real
-    /// failure), and a path that exists but cannot be examined is REFUSED, since nothing proves it is not a Darling file.
-    /// The identity source reports absence by returning null and every other failure by throwing.
-    /// An owned path whose own identity cannot be read contributes none, and the text comparison still covers it.</summary>
+    /// <summary>Null when <paramref name="password"/> is not an <c>env:</c>/<c>file:</c> reference or points at nothing Darling
+    /// owns, else <see cref="ReferenceRefusalText"/>. Identity (volume + file ID) catches symlinks, case variants and short names. A hard link
+    /// outside every owned directory is out of scope. A missing path is accepted, and one that exists but cannot be examined is REFUSED.
+    /// The identity source returns null for absence and throws otherwise. An owned path with unreadable identity is covered by the
+    /// text comparison.</summary>
     internal static string? ReferenceRefusal(string? password) => ReferenceRefusal(password, s_current);
 
     internal static string? ReferenceRefusal(string? password, DarlingOwnedSet owned)

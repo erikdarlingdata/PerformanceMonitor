@@ -14,12 +14,9 @@ using System.Security.Cryptography.X509Certificates;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The store's TLS material as a real two-cert chain (#2117): a throwaway root CA whose key is discarded once it has signed the one
-/// server leaf, and the leaf postgres serves. A single self-signed end-entity cert (its own trust anchor) fails <c>VerifyFull</c>
-/// chain validation on a real Windows viewer, and a leaf under a CA root is the shape every chain engine accepts.
-/// <para>Discarding the CA key is load-bearing: nothing can mint another certificate under the distributed root, so trusting
-/// <c>root.crt</c> pins exactly one server identity. Rotation regenerates both.</para>
-/// <para>Pure (no file I/O or logger), so tests pin the chain under Npgsql's custom-root trust semantics on every OS.</para>
+/// The store's TLS chain (#2117): a throwaway root CA and one server leaf. A self-signed leaf fails <c>VerifyFull</c> on a real
+/// Windows viewer. Discarding the CA key is load-bearing: nothing can mint another certificate under the root, so trusting
+/// <c>root.crt</c> pins one server identity. Rotation regenerates both. Pure.
 /// </summary>
 internal static class StoreTlsCertificates
 {

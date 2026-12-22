@@ -265,12 +265,10 @@ ORDER BY 1";
     internal sealed record HourlyPlan(string Relation, DateTime From, DateTime To);
 
     /// <summary>
-    /// How one hourly kind reads [<paramref name="startUtc"/>, <paramref name="endUtc"/>] over <paramref name="coverage"/>, as the query heat map
-    /// plans its rollup read: the relation <see cref="RollupCoverage.IoServedHourlyFor"/> names for <paramref name="legacyHourly"/> (#10226),
-    /// read through <see cref="RollupCoverage.StitchedRelationSql"/> from the hourly tier's floor (<see cref="RollupCoverage.For"/>) to below
-    /// its ceiling (<see cref="RollupCoverage.HourlyEndCeiling"/>), cut to whole hours, with raw rows outside them. <c>Measured</c> is false
-    /// when the coverage has no floor or ceiling (a store without TimescaleDB, a failed probe). A measured coverage that serves no whole hour
-    /// has no plan, so the whole window reads raw.
+    /// How one hourly kind reads [<paramref name="startUtc"/>, <paramref name="endUtc"/>], planned as the query heat map plans its rollup
+    /// read (#10226): the hourly tier's whole hours from floor to <see cref="RollupCoverage.HourlyEndCeiling"/>, with raw rows outside.
+    /// <c>Measured</c> is false when coverage has no floor or ceiling. A measured coverage with no whole hour has no plan, so all reads
+    /// raw.
     /// </summary>
     internal static (bool Measured, HourlyPlan? Plan) PlanHourly(RollupCoverage coverage, string legacyHourly, DateTime startUtc, DateTime endUtc)
     {

@@ -21,13 +21,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The plan-cache and CPU-scheduler snapshot MCP tools (get_plan_cache_bloat, get_cpu_scheduler_pressure) over Darling's PostgreSQL store. They mirror the
-/// Dashboard's <c>McpDiagnosticTools</c> and <c>McpSchedulerTools</c> and Lite's <c>McpPlanCacheSchedulerTools</c>, through
-/// <see cref="DarlingPlanCacheSchedulerReader"/>: STORED reads of the latest snapshot. The <c>bloat_level</c> and <c>pressure_level</c> classifications
-/// (#1410) reproduce the reporting-view CASE logic.
-/// <para>#3541 A10: both tools take <c>(server_name, hours_back, as_of)</c> with Lite's parameter descriptions. <c>hours_back</c> is the span SEARCHED for
-/// the newest snapshot, not aggregated. Every payload publishes <c>captured_at</c> and <c>age_seconds</c> against the window's end, so a verdict from a
-/// stale row cannot pass as current.</para>
+/// The plan-cache and CPU-scheduler snapshot MCP tools over Darling's store, mirroring the Dashboard's <c>McpDiagnosticTools</c> and
+/// <c>McpSchedulerTools</c> and Lite's <c>McpPlanCacheSchedulerTools</c> through <see cref="DarlingPlanCacheSchedulerReader"/>.
+/// <c>bloat_level</c> and <c>pressure_level</c> (#1410) reproduce the reporting-view CASE logic.
+/// <para>#3541 A10: <c>hours_back</c> is the span SEARCHED for the newest snapshot, not aggregated. Payloads publish <c>captured_at</c>
+/// and <c>age_seconds</c> against the window's end, so a stale verdict cannot pass as current.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPlanCacheSchedulerTools
