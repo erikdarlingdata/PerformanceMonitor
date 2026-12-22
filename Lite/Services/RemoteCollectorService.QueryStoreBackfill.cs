@@ -525,8 +525,10 @@ public partial class RemoteCollectorService
         int written;
 
         /* The read lock, unlike a collector's write: the backfill runs outside the collection gate, so this lock is
-           what a reopen after a fatal error waits for, and what keeps this write out of the open's index rebuild. */
+           what a reopen after a fatal error waits for, and what keeps this write out of the open's index rebuild.
+           The write is marked: its stamp is below a no-sums object usage read's bound, so the read reruns when it straddles it (#12715). */
         using (_duckDb.AcquireReadLock(cancellationToken))
+        using (_duckDb.QueryStoreRuns.BeginWrite(serverId))
         using (var duckConnection = _duckDb.CreateConnection())
         {
             await duckConnection.OpenAsync(cancellationToken);

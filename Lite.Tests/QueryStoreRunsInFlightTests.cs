@@ -98,6 +98,57 @@ public sealed class QueryStoreRunsInFlightTests : IDisposable
     }
 
     [Fact]
+    public void TheWriteCount_MovesForTheServerOfEveryKindOfWrite_AndForNoOtherServer()
+    {
+        var runs = new QueryStoreRunsInFlight();
+        var stamp = new DateTime(2026, 12, 22, 3, 0, 0, DateTimeKind.Utc);
+        var first = runs.Mark(1);
+        var second = runs.Mark(2);
+        Assert.False(first.Writing);
+        Assert.True(runs.NoWriteSince(1, first));
+
+        runs.NoteWrite(2);
+        Assert.True(runs.NoWriteSince(1, first));
+        Assert.False(runs.NoWriteSince(2, second));
+
+        var enteredAt = runs.Mark(1);
+        runs.Enter(1, stamp).Dispose();
+        Assert.False(runs.NoWriteSince(1, enteredAt));
+        Assert.True(runs.Mark(1).Count >= enteredAt.Count + 2);
+
+        var noted = runs.Mark(1);
+        runs.NoteWrite(1);
+        Assert.False(runs.NoWriteSince(1, noted));
+
+        var allFirst = runs.Mark(1);
+        var allSecond = runs.Mark(2);
+        runs.NoteWriteToAllServers();
+        Assert.False(runs.NoWriteSince(1, allFirst));
+        Assert.False(runs.NoWriteSince(2, allSecond));
+    }
+
+    [Fact]
+    public void AWriteUnderWay_IsMarkedWriting_AndOnlyForItsServer()
+    {
+        var runs = new QueryStoreRunsInFlight();
+        var idle = runs.Mark(1);
+
+        var write = runs.BeginWrite(1);
+        var during = runs.Mark(1);
+        Assert.True(during.Writing);
+        Assert.False(runs.Mark(2).Writing);
+        Assert.False(runs.NoWriteSince(1, idle));
+        Assert.False(runs.NoWriteSince(1, during));
+
+        write.Dispose();
+        write.Dispose();
+        var ended = runs.Mark(1);
+        Assert.False(ended.Writing);
+        Assert.True(ended.Count > during.Count);
+        Assert.True(runs.NoWriteSince(1, ended));
+    }
+
+    [Fact]
     public async Task AQueryStoreRun_IsListedWhileItReads_AndEndsWhenItFinishes()
     {
         var fixture = await BuildFixtureAsync();

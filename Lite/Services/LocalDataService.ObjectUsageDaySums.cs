@@ -142,12 +142,13 @@ public partial class LocalDataService
     /// <summary>
     /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold so a writer gets in
     /// between them (#12566). A changed fingerprint of a summed day, a changed raw range start or archive view reruns the split read once,
-    /// then runs the one-transaction read. A plan with no sums reads both with the newest collection_time of a finished Query Store run as their upper bound (#12648).
-    /// <paramref name="afterPlan"/> and <paramref name="betweenReads"/> are test seams.
+    /// then runs the one-transaction read. A plan with no sums reads both with the newest collection_time of a finished Query Store run as their upper bound (#12648),
+    /// and a write to the server's Query Store rows that begins or ends meanwhile counts as a changed plan (#12715).
+    /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/> and <paramref name="betweenBoundReads"/> are test seams.
     /// </summary>
     internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, QueryTextScanCache? scanCache = null,
-        Func<Task>? afterPlan = null, Func<Task>? betweenReads = null)
+        Func<Task>? afterPlan = null, Func<Task>? betweenReads = null, Func<Task>? betweenBoundReads = null)
     {
         var token = ReadScope.Effective(CancellationToken.None);
         for (var attempt = 0; attempt < SplitReadTries; attempt++)
@@ -161,7 +162,9 @@ public partial class LocalDataService
             }
 
             /* Without sums both reads scan every row: the newest finished run's collection_time bounds them, so a batch landing between them is outside both (#12648). */
-            var through = plan.UsesSums ? (DateTime?)null : await ReadObjectUsageCollectedThroughTimedAsync(serverId, windowStartUtc, phases);
+            /* The write counter is read before the bound: a backfill slice or a delete at or below the bound that lands between the reads moves it (#12715). */
+            var writes = plan.UsesSums ? default : _duckDb.QueryStoreRuns.Mark(serverId);
+            var through = plan.UsesSums ? (DateTime?)null : await ReadObjectUsageCollectedThroughTimedAsync(serverId, windowStartUtc, phases, betweenBoundReads);
             await _duckDb.YieldToPollingWriterAsync(token);
             var executions = await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, throughUtc: through);
             await _duckDb.YieldToPollingWriterAsync(token);
@@ -175,7 +178,7 @@ public partial class LocalDataService
 
             /* The plan is read again under its own short hold: the reads took the days the first plan named, so an equal fingerprint means no day moved. */
             var again = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
-            if (SameReadDays(planned, again) && generation == _duckDb.ArchiveViewGeneration)
+            if (SameReadDays(planned, again) && generation == _duckDb.ArchiveViewGeneration && (plan.UsesSums || _duckDb.QueryStoreRuns.NoWriteSince(serverId, writes)))
             {
                 return (executions, references);
             }
@@ -201,9 +204,14 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
     /// and below the oldest Query Store run still writing. The runs are read after the newest stamp, so a run whose batch that read took is
     /// still listed or has landed every batch. With no row it is the minimum, which no row is at or below.
     /// </summary>
-    private async Task<DateTime> ReadObjectUsageCollectedThroughAsync(int serverId, DateTime windowStartUtc)
+    private async Task<DateTime> ReadObjectUsageCollectedThroughAsync(int serverId, DateTime windowStartUtc, Func<Task>? betweenBoundReads)
     {
         var newest = await ReadObjectUsageNewestCollectionAsync(serverId, windowStartUtc, null);
+        if (betweenBoundReads is not null)
+        {
+            await betweenBoundReads();
+        }
+
         if (newest is not { } through || _duckDb.QueryStoreRuns.Oldest(serverId) is not { } inFlight || through < inFlight)
         {
             return newest ?? DateTime.MinValue;
@@ -228,10 +236,10 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
         return await command.ExecuteScalarAsync() is DateTime newest ? newest : null;
     }
 
-    private Task<DateTime> ReadObjectUsageCollectedThroughTimedAsync(int serverId, DateTime windowStartUtc, ReadPhaseSplit? phases)
+    private Task<DateTime> ReadObjectUsageCollectedThroughTimedAsync(int serverId, DateTime windowStartUtc, ReadPhaseSplit? phases, Func<Task>? betweenBoundReads)
         => phases is null
-            ? ReadObjectUsageCollectedThroughAsync(serverId, windowStartUtc)
-            : phases.TimeAsync("collected through", () => ReadObjectUsageCollectedThroughAsync(serverId, windowStartUtc));
+            ? ReadObjectUsageCollectedThroughAsync(serverId, windowStartUtc, betweenBoundReads)
+            : phases.TimeAsync("collected through", () => ReadObjectUsageCollectedThroughAsync(serverId, windowStartUtc, betweenBoundReads));
 
     /// <summary><paramref name="sql"/> with its <c>/*RESIDUAL*/</c> rows limited to <c>collection_time</c> at or below <paramref name="throughUtc"/> (#12648), or as it is with none.</summary>
     internal static string ObjectUsageThroughSqlFor(string sql, DateTime? throughUtc)
