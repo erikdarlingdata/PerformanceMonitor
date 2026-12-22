@@ -26,20 +26,13 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Evaluates user-authored custom alert rules (#3285) on the service sweep, one generic loop. Called per server from above the
-/// connect gate, so a rule can still evaluate the collected store for a disconnected server.
-///
-/// <para>For each enabled rule applicable to the server: compile the rule's Scalar compose metric scoped to that server, run it on
-/// the viewer-role pool (which carries the <c>statement_timeout</c> cap and the least-privilege ACL), apply the predicate and the shared
-/// <see cref="AlertPersistenceGate"/>, and deliver through the same <see cref="IAlertDeliverer"/> the built-in alerts use, keyed on
-/// <c>metric_name = "Custom:&lt;rule_id&gt;"</c> (rename-safe). Anti-flap is the persistence gate, not a cooldown: firing is
-/// edge-triggered, and persisted state keeps a restart from re-firing an open incident.</para>
-///
-/// <para>No-data (an empty window, or an always-NULL measure such as ACU headroom on a provisioned instance) freezes the streak, so
-/// a data gap neither fires nor resolves. The exception is a source whose rows exist only while something is happening
-/// (<c>running_jobs</c>, <see cref="MeasureCatalog.RowsExistOnlyWhileActive"/>, #10193): an empty window is a clear sample there, but only when
-/// that server's collector logged a successful run in the window (<see cref="CollectorRanInWindowAsync"/>). A rule that no longer parses
-/// is logged and skipped rather than treated as healthy.</para>
+/// Evaluates user-authored custom alert rules (#3285) on the service sweep, per server and above the connect
+/// gate, so a disconnected server's stored data is still evaluated. Metrics run on the viewer-role pool
+/// (<c>statement_timeout</c> cap, least-privilege ACL). <c>metric_name = "Custom:&lt;rule_id&gt;"</c> survives a rename.
+/// <para>No data freezes the streak, so a gap neither fires nor resolves. For a source whose rows exist only while
+/// something happens (<see cref="MeasureCatalog.RowsExistOnlyWhileActive"/>, #10193), an empty window is a clear
+/// sample only if that server's collector logged a successful run in it (<see cref="CollectorRanInWindowAsync"/>).</para>
+/// <para>Anti-flap is the persistence gate, not a cooldown. A rule that does not parse is skipped, not healthy.</para>
 /// </summary>
 public sealed class CustomAlertEvaluator
 {
@@ -273,11 +266,8 @@ public sealed class CustomAlertEvaluator
     }
 
     /// <summary>
-    /// Decides whether an already-open incident's severity band changed on this observation (#3341), returning
-    /// the new severity to deliver or <c>null</c> for no change. Only an open incident (<paramref name="firing"/>) that is still
-    /// breaching (<paramref name="breaching"/>) and was already delivered (<paramref name="firedSeverity"/> non-null) can
-    /// change band: a clearing value holds its severity until the resolve edge. A change in either direction is delivered, and a
-    /// drop back to Warning is a severity change, not a resolve.
+    /// Returns the new severity to deliver when an open, still-breaching, already-delivered incident changes band
+    /// (#3341), else null. A drop back to Warning is a severity change, not a resolve.
     /// </summary>
     internal static AlertSeverityLevel? ClassifySeverityChange(
         bool firing, bool breaching, AlertSeverityLevel currentSeverity, string? firedSeverity)
@@ -499,11 +489,9 @@ public sealed class CustomAlertEvaluator
         || now >= CollectorCadence.ClampDue(retryAtUtc, now, FailedSendRetryCap);
 
     /// <summary>
-    /// #4795: reads what the channels did with one fire or severity-change send. Returns false when every channel
-    /// failed (<see cref="FailedSendBackoff.EveryChannelFailed"/>): it counts the failure, notes when the next
-    /// attempt is due (1, 2, 4 ... minutes, never past <see cref="FailedSendRetryCap"/>) and logs it. Anything
-    /// else returns true and ends the streak. A partial failure counts as delivered, because a retry would send it
-    /// a second time down the channel that worked.
+    /// #4795: returns false when every channel failed one send, and schedules the retry (1, 2, 4 ... minutes, capped at
+    /// <see cref="FailedSendRetryCap"/>). A partial failure counts as delivered: a retry would send the working
+    /// channel twice.
     /// </summary>
     private bool RecordSendResult(CustomAlertRule row, int serverId, string displayName, DateTime now, AlertDelivery? delivery)
     {
@@ -531,13 +519,12 @@ public sealed class CustomAlertEvaluator
         EvaluateScalarNowAsync(_viewer, def, storageName, now, rollups, coverage, composedSeconds, _logger, cancellationToken, unregistered, serverIds);
 
     /// <summary>
-    /// Compiles the rule's Scalar metric scoped to one server and reads its current value on the given pool. The sweep and the
-    /// <c>test_custom_alert_rule</c> tool (#3299) both call it, so a "would fire" preview cannot diverge from the sweep.
-    /// Returns null for no-data and for a metric that no longer compiles (logged). The caller treats null as no value, never a breach.
-    /// <para><paramref name="pool"/> must be a least-privilege role with the <c>statement_timeout</c> cap and the secret-column ACL,
-    /// never the owner or superuser pool.</para>
-    /// <para><paramref name="resolvedUnregistered"/> (#5525): the sweep looks up once per server which scoped names the registry
-    /// does not hold. The evaluate-now tool passes null and the lookup runs here.</para>
+    /// Reads the rule's current Scalar value for one server. The sweep and <c>test_custom_alert_rule</c> (#3299) share
+    /// it. Null means no data or a metric that does not compile, never a breach.
+    /// <para><paramref name="pool"/> must be a least-privilege role with the <c>statement_timeout</c> cap and the
+    /// secret-column ACL, never the owner or superuser pool.</para>
+    /// <para><paramref name="resolvedUnregistered"/> (#5525): the sweep's once-per-server lookup of scoped names the
+    /// registry does not hold. Null runs the lookup here.</para>
     /// </summary>
     public static async Task<double?> EvaluateScalarNowAsync(
         NpgsqlDataSource pool, CustomAlertRuleDefinition definition, string storageName, DateTime nowUtc,
@@ -591,14 +578,11 @@ public sealed class CustomAlertEvaluator
     }
 
     /// <summary>
-    /// #11777: the values of <see cref="EvaluateScalarNowAsync"/> at many instants on one server, in one statement per group of instants
-    /// whose compiled text and parameters differ only in the window's two bounds (the naive-UTC <c>$1</c> and <c>$2</c> of the compiler's
-    /// prelude). The statement unnests the bounds and runs the rule's compiled statement once per pair under a LEFT JOIN LATERAL, so
-    /// a pair reads what the single read does. An instant the set cannot answer the same way is left out and the caller reads it with
-    /// <see cref="EvaluateScalarNowAsync"/>: one that does not compile, one whose statement needs its own transaction (a folded ad hoc
-    /// handle, or server ids no caller resolved), and one whose text or other parameters differ from the rest (a route that changes inside
-    /// the span). The answer is keyed by the index into <paramref name="nowTimes"/>. A failed or timed out statement throws, and the caller
-    /// falls back to single reads. <paramref name="composedQuerySeconds"/> is the deadline of the whole set.
+    /// #11777: <see cref="EvaluateScalarNowAsync"/> at many instants on one server, one statement per group of instants
+    /// whose compiled text and non-window parameters match. An instant the set cannot answer identically is left out
+    /// (no compile, needs its own transaction, different text or parameters) and the caller reads it singly. The
+    /// result is keyed by index into <paramref name="nowTimes"/>. A failed statement throws.
+    /// <paramref name="composedQuerySeconds"/> is the deadline of the whole set.
     /// </summary>
     public static async Task<IReadOnlyDictionary<int, double?>> EvaluateScalarSetAsync(
         NpgsqlDataSource pool, CustomAlertRuleDefinition definition, string storageName, IReadOnlyList<DateTime> nowTimes,
@@ -766,12 +750,9 @@ public sealed class CustomAlertEvaluator
     }
 
     /// <summary>
-    /// Runs the compiled statement as the panel runner runs its own: on one connection of <paramref name="pool"/>, in a read only
-    /// transaction that ends with a rollback. A scoped storage name whose ids no caller resolved resolves to them here
-    /// (<see cref="ComposePanelRunner.BindServerIdsAsync"/>, #10279), so the planner knows the ids. A statement that folds the ad hoc handles
-    /// (<see cref="ComposeCompiled.FoldsAdHocHandles"/>, #9960) has <see cref="ComposePanelRunner.RaiseModuleKeyHashLimitAsync"/> raise
-    /// <c>hash_mem_multiplier</c>, because at a small <c>work_mem</c> the module keys are scanned once per fact row and the command times out.
-    /// The rollback drops the raised setting.
+    /// Runs the compiled statement in a read-only transaction that always rolls back. Unresolved storage names resolve
+    /// here so the planner knows the server ids (#10279). A statement folding ad hoc handles gets a raised
+    /// <c>hash_mem_multiplier</c> (#9960), or it times out at a small <c>work_mem</c>. The rollback drops it.
     /// </summary>
     private static async Task<object?> ReadScalarInTransactionAsync(
         NpgsqlDataSource pool, ComposeCompiled compiled, int composedQuerySeconds, CancellationToken cancellationToken)
@@ -852,13 +833,12 @@ public sealed class CustomAlertEvaluator
     }
 
     /// <summary>
-    /// Builds the <see cref="AlertOutcome"/> for one custom-rule fire. Pure, so the display-name wiring, the detail_text
-    /// sanitization and the metric key are unit-testable. The sanitized name rides <see cref="AlertOutcome.DisplayName"/>, while
-    /// <c>metric_name = "Custom:&lt;id&gt;"</c> stays the immutable history, mute and cooldown key.
+    /// Builds the <see cref="AlertOutcome"/> for one custom-rule fire. The sanitized name rides
+    /// <see cref="AlertOutcome.DisplayName"/>. <c>metric_name = "Custom:&lt;id&gt;"</c> stays the history, mute and cooldown key.
     /// </summary>
     /// <param name="serverDisplayName">The monitored server's display name (<see cref="AlertOutcome.ServerName"/>).</param>
-    /// <param name="label">#10165: the <see cref="CustomAlertRuleDefinition.LabelBy"/> value of the row behind the max or min, or null
-    /// for a rule without <c>labelBy</c> or a read that found nothing. It is monitored-server text and is sanitized like the rule name.</param>
+    /// <param name="label">#10165: the <see cref="CustomAlertRuleDefinition.LabelBy"/> value of the max or min row, or null.
+    /// It is monitored-server text and is sanitized like the rule name.</param>
     public static AlertOutcome BuildFireOutcome(
         CustomAlertRule row, CustomAlertRuleDefinition def, string serverKey, string serverDisplayName,
         double value, AlertSeverityLevel severity, bool muted, AlertHold? hold = null, string? label = null)
@@ -1190,11 +1170,9 @@ public sealed class CustomAlertEvaluator
     }
 
     /// <summary>
-    /// Decides whether one persisted (rule, server) state row should be torn down (#3305). A disabled rule's state is orphaned
-    /// (<c>ListEnabledAsync</c> skips it, so its incident never resolves), and an enabled rule's state for a server that left its
-    /// scope, or left monitoring (<paramref name="serverStorageName"/> null), is stale. Scope is the tag-aware
-    /// <see cref="RuleAppliesToServer"/> (#3350). Returns the reason, or null to keep the row. An enabled rule whose definition is not
-    /// in the cache (<paramref name="definition"/> null) is left alone.
+    /// Returns why one (rule, server) state row must be torn down (#3305, scope is tag-aware, #3350), or null to keep it.
+    /// A disabled rule's state is orphaned: its incident would never resolve. An enabled rule with no cached
+    /// <paramref name="definition"/> is left alone.
     /// </summary>
     internal static string? ClassifyStateTeardown(
         bool ruleEnabled, CustomAlertRuleDefinition? definition, IReadOnlySet<int>? tagServerIds,
@@ -1228,13 +1206,11 @@ public sealed class CustomAlertEvaluator
     }
 
     /// <summary>
-    /// Reconciles <c>custom_alert_state</c> against the live rules and monitored fleet (#3305): force-resolves and cleans the state of
-    /// disabled rules and of servers that left a rule's scope. Deleted rules need nothing here, since their state cascaded away and
-    /// their incidents were resolved on the delete path (<see cref="ResolveAndDeleteRuleAsync"/>). Failure-isolated per row and at
-    /// each load, and it only propagates cancellation.
+    /// Force-resolves and cleans <c>custom_alert_state</c> for disabled rules and out-of-scope servers (#3305). Deleted
+    /// rules are handled by <see cref="ResolveAndDeleteRuleAsync"/>. Failures are isolated per row and load.
     /// </summary>
-    /// <param name="monitoredServers">The current fleet: server id to (storage name for the scope check, display
-    /// name for the resolution row). A server absent from this map has left monitoring.</param>
+    /// <param name="monitoredServers">The current fleet by server id (storage name, display name). A server absent
+    /// from it has left monitoring.</param>
     public async Task ReconcileStateAsync(
         IReadOnlyDictionary<int, (string StorageName, string DisplayName)> monitoredServers,
         CancellationToken cancellationToken)
