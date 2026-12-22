@@ -16,14 +16,15 @@ public sealed class ViewerPgFunctionStatsTests
             new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc), null);
 
     [Fact]
-    public void Rows_NameEachOverloadByItsArguments_AndShareTheListedSelfTime()
+    public void Rows_NameEachOverloadByItsArguments_AndShareTheWholeWindowsSelfTime()
     {
-        var rows = PgDisplay.FunctionRows(new[] { Row("total", "integer", 4, 30, reset: true), Row("total", "text", 2, 10) });
+        var rows = PgDisplay.FunctionRows(new DarlingPgFunctionStatsReader.PgFunctionPage(
+            new[] { Row("total", "integer", 4, 30, reset: true), Row("total", "text", 2, 10) }, ActiveFunctions: 3, ActiveSelfTimeMs: 80));
 
         Assert.Equal("public.total(integer)", rows[0].Function);
         Assert.Equal("public.total(text)", rows[1].Function);
-        Assert.Equal(75.0, rows[0].SelfSharePctSort!.Value, 6);
-        Assert.Equal(25.0, rows[1].SelfSharePctSort!.Value, 6);
+        Assert.Equal(37.5, rows[0].SelfSharePctSort!.Value, 6);
+        Assert.Equal(12.5, rows[1].SelfSharePctSort!.Value, 6);
         Assert.Equal(7.5, rows[0].AvgSelfMsSort!.Value, 6);
         Assert.Equal("counters restarted in window", rows[0].Caveats);
         Assert.Equal("", rows[1].Caveats);

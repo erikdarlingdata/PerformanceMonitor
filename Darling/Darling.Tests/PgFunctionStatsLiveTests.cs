@@ -143,6 +143,38 @@ CREATE FUNCTION public.fn_work(label text) RETURNS void LANGUAGE plpgsql AS $$ B
         Assert.True(byName["reset"].GetProperty("counter_reset").GetBoolean());
         Assert.Equal(5, byName["kept"].GetProperty("calls").GetInt64());
         Assert.False(byName["kept"].GetProperty("counter_reset").GetBoolean());
+
+        /* 700 + 300 + 5 ms ran. The leader's share does not depend on how many rows were asked for. */
+        using var one = JsonDocument.Parse(await DarlingMcpPgFunctionTools.GetPgTopFunctions(dataSource, ServerName, top: 1, cancellationToken: ct));
+        Assert.Equal(69.7, Assert.Single(Functions(one)).GetProperty("self_share_pct").GetDouble());
+    }
+
+    [Fact]
+    public async Task AStepOverAServerChange_CountsNothing_AndMarksTheRow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await StoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        var times = new[] { now.AddMinutes(-20), now.AddMinutes(-15), now.AddMinutes(-10), now.AddMinutes(-5) };
+        /* The target moved to a server that had already counted more, so no counter fell. */
+        var calls = new long[] { 100, 110, 5000, 5007 };
+        for (var i = 0; i < times.Length; i++)
+        {
+            await InsertAsync(connection, times[i], 1, "moved", "", calls[i], calls[i], calls[i], null, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_write_stats (collection_id, collection_time, server_id, server_name, postmaster_start_time) VALUES ($1, $2, 912757, 'fn-srv', $3)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(times[i].AddSeconds(20)), DarlingMcpTestData.Naive(now.AddDays(i < 2 ? -9 : -30)));
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var doc = JsonDocument.Parse(await DarlingMcpPgFunctionTools.GetPgTopFunctions(dataSource, ServerName, cancellationToken: ct));
+        var moved = Assert.Single(Functions(doc));
+
+        Assert.True(moved.GetProperty("counter_reset").GetBoolean());
+        Assert.Equal(10, moved.GetProperty("calls").GetInt64());
     }
 
     [Fact]

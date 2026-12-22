@@ -1060,13 +1060,12 @@ internal static class PgDisplay
         public DateTime LastSeenUtc { get; init; }
     }
 
-    /// <summary>#12757: the Functions grid's rows. Self share is of the self time of the rows listed, as in <c>get_pg_top_functions</c>.</summary>
-    internal static List<FunctionRow> FunctionRows(IReadOnlyList<DarlingPgFunctionStatsReader.PgFunctionRow> rows)
+    /// <summary>#12757: the Functions grid's rows. Self share is of every active function's self time, as in <c>get_pg_top_functions</c>.</summary>
+    internal static List<FunctionRow> FunctionRows(DarlingPgFunctionStatsReader.PgFunctionPage page)
     {
-        var listedSelf = rows.Sum(r => r.SelfTimeMs);
-        return rows.Select(r =>
+        return page.Rows.Select(r =>
         {
-            var share = listedSelf > 0 ? 100.0 * r.SelfTimeMs / listedSelf : (double?)null;
+            var share = page.SelfSharePct(r);
             var avgSelf = r.Calls > 0 ? r.SelfTimeMs / r.Calls : (double?)null;
             var avgTotal = r.Calls > 0 ? r.TotalTimeMs / r.Calls : (double?)null;
             return new FunctionRow

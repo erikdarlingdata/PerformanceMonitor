@@ -40,9 +40,9 @@ public sealed class DarlingMcpPgFunctionTools
         "Time per function on a PostgreSQL target: calls, total and self milliseconds and averages in the window, per database and overload. <<GUIDE>> " +
         "Reads the pg_function_stats collector (every 5 minutes, per database, from pg_stat_user_functions), never a monitored server. " +
         "self_ms is time in the function's own code. total_ms also includes the functions it calls, so total_ms does not add up across functions. " +
-        "self_share_pct is the share of the self time of the functions listed, not of the server. identity_arguments keeps overloaded functions apart. " +
+        "self_share_pct is the share of the self time of every captured function active in the window, listed or not (of the one database when database_name is given). identity_arguments keeps overloaded functions apart. " +
         "Counters are differenced between a function's stored captures, so a function's first capture in the window is only its starting point. " +
-        "counter_reset true means a counter fell (a statistics reset or a recreated function), so some activity around it is not counted. " +
+        "counter_reset true means a counter fell (a statistics reset or a recreated function) or the server restarted or changed, so some activity around it is not counted. " +
         "Each capture keeps the top 200 functions of a database by total time and by self time. " +
         "track_functions is none by default, and then PostgreSQL records nothing: the answer is status precondition. pl counts PL/pgSQL and other procedural languages, " +
         "all adds SQL and C functions (a SQL function inlined into its caller is never counted). " +
@@ -123,8 +123,6 @@ public sealed class DarlingMcpPgFunctionTools
                     cancellationToken, start);
             }
 
-            var listedSelf = page.Rows.Sum(r => r.SelfTimeMs);
-
             return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
@@ -151,7 +149,7 @@ public sealed class DarlingMcpPgFunctionTools
                     self_ms = Math.Round(r.SelfTimeMs, 3),
                     avg_total_ms = Math.Round(r.TotalTimeMs / r.Calls, 3),
                     avg_self_ms = Math.Round(r.SelfTimeMs / r.Calls, 3),
-                    self_share_pct = listedSelf > 0 ? Math.Round(100.0 * r.SelfTimeMs / listedSelf, 1) : (double?)null,
+                    self_share_pct = page.SelfSharePct(r) is { } share ? Math.Round(share, 1) : (double?)null,
                     counter_reset = r.CounterReset,
                     last_seen = Format(r.LastSeen),
                     stats_reset = Format(r.StatsReset),
