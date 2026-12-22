@@ -241,8 +241,15 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     /// <summary>A reset point so small that any sums are past its target.</summary>
     private static HotStoreResetLimit Tiny() => new(0.0001, "test");
 
-    /// <summary>One pass. No CHECKPOINT runs inside it, as the app's post-collection CHECKPOINT runs between passes.</summary>
-    private Task<int> PassAsync(HotStoreResetLimit limit, ILogger? log = null, Action<string>? afterStep = null) =>
+    /// <summary>One pass for a server that was asked about, which may fill the whole target. No CHECKPOINT runs inside it, as the app's
+    /// post-collection CHECKPOINT runs between passes.</summary>
+    private Task<int> PassAsync(HotStoreResetLimit limit, ILogger? log = null, Action<string>? afterStep = null)
+    {
+        ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(12));
+        return UnaskedPassAsync(limit, log, afterStep);
+    }
+
+    private Task<int> UnaskedPassAsync(HotStoreResetLimit limit, ILogger? log = null, Action<string>? afterStep = null) =>
         ObjectUsageDaySums.BuildAsync(_store!, log, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken, afterStep: afterStep, resetPoint: limit);
 
     /// <summary>Passes with ample room and a CHECKPOINT after each, until one builds nothing. Returns the days built.</summary>
@@ -448,6 +455,26 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         var service = new LocalDataService(_store!);
         var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
         Assert.Equal(new[] { DateOnly.FromDateTime(_today.AddDays(-2)), DateOnly.FromDateTime(_today.AddDays(-3)) }, plan.SummedDays.OrderByDescending(d => d));
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task AServerNobodyAskedAbout_StopsAtHalfOfTheTarget_AndGetsADayOnceAskedAbout()
+    {
+        var start = await SeedSixDaysAsync();
+        var log = new LevelLog();
+        Assert.Equal(1, await UnaskedPassAsync(Roomy()));
+        var limit = LimitWithTarget(2.05 * CheckpointedSumsBytes());
+
+        /* The target has room for a second day, and half of it has not. */
+        Assert.Equal(0, await UnaskedPassAsync(limit, log));
+        Assert.Equal(1, log.StopLines);
+
+        Assert.Equal(1, await PassAsync(limit, log));
+
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(2, plan.SummedDays.Count);
         await AssertReadEqualsScanAsync(service, start, plan);
     }
 

@@ -129,7 +129,7 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
     }
 
     private async Task InsertStatementAsync(
-        DateTime collected, string database, long queryId, long intervalId, long executions, DateTime intervalStart, string? text)
+        DateTime collected, string database, long queryId, long intervalId, long executions, DateTime intervalStart, string? text, int? serverId = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var conn = await SeedConnectionAsync();
@@ -139,7 +139,7 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
              execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text)
             VALUES ($1,$2,$3,$4,$5,$6,1,'Regular','Adhoc',$7,$8,$9,$10,$10,$11)";
         void P(object? v) => cmd.Parameters.Add(new DuckDBParameter { Value = v ?? DBNull.Value });
-        P(_nextId--); P(collected); P(_serverId); P(ServerName); P(database); P(queryId); P(executions); P(collected); P(intervalId); P(intervalStart); P(text);
+        P(_nextId--); P(collected); P(serverId ?? _serverId); P(ServerName); P(database); P(queryId); P(executions); P(collected); P(intervalId); P(intervalStart); P(text);
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -327,6 +327,69 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         /* Without the cache the store is read again. */
         var uncached = JsonDocument.Parse(await McpObjectUsageTools.GetObjectUsage(_dataService, _serverManager, ServerName, Database, 60, 100, 0, Now)).RootElement;
         Assert.Equal(3, uncached.GetProperty("summary").GetProperty("objects").GetInt32());
+    }
+
+    /// <summary>Ten closed days for the tool's server and, with three times the source rows each, for two other servers.</summary>
+    private async Task SeedThreeServersAsync()
+    {
+        foreach (var (server, snapshots) in new[] { (_serverId, 1), (_serverId + 1, 3), (_serverId + 2, 3) })
+        {
+            for (var d = 2; d <= 11; d++)
+            {
+                for (var i = 0; i < snapshots; i++)
+                {
+                    await InsertStatementAsync(Day(d).AddMinutes(i), Database, i, d * 100L, 5, Day(d), "select 1 from dbo.Orders", server);
+                }
+            }
+        }
+    }
+
+    /// <summary>Two passes of a few days each, with a CHECKPOINT after each.</summary>
+    private async Task BuildSomeDaysAsync()
+    {
+        for (var pass = 0; pass < 2; pass++)
+        {
+            await ObjectUsageDaySums.BuildAsync(_duckDb, logger: null, maxDays: 3, nowUtc: Now, cancellationToken: TestContext.Current.CancellationToken);
+            using var readLock = _duckDb.AcquireReadLock();
+            var conn = await SeedConnectionAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "CHECKPOINT";
+            await cmd.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static void AssertReadFromSums(JsonElement reply)
+    {
+        var tables = reply.GetProperty("coverage")[0].GetProperty("tables");
+        Assert.True(tables.GetProperty("day_sums").GetInt32() > 0);
+        Assert.True(tables.TryGetProperty("day_sums_of", out _));
+    }
+
+    [Fact]
+    public async Task AServerThatWasRead_HasItsDaysBuiltFirst_ThoughOtherServersAreLarger()
+    {
+        await SeedThreeServersAsync();
+        await CallAsync(daysBack: 30);
+
+        await BuildSomeDaysAsync();
+
+        AssertReadFromSums(await CallAsync(daysBack: 30));
+    }
+
+    [Fact]
+    public async Task AReplyFromTheCache_CountsAsARead()
+    {
+        await SeedThreeServersAsync();
+        var cache = new ObjectUsageEvidenceCache();
+        Task<string> CallAt(DateTime now) => McpObjectUsageTools.GetObjectUsage(_dataService, _serverManager, ServerName, Database, 30, 100, 0, now, cache);
+
+        /* The read of the store is too long ago to count; the answer from the cache is what counts. */
+        await CallAt(Now.AddDays(-40));
+        await CallAt(Now);
+
+        await BuildSomeDaysAsync();
+
+        AssertReadFromSums(await CallAsync(daysBack: 30));
     }
 
     [Fact]
