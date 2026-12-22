@@ -209,7 +209,10 @@ public sealed partial class AlertEngine
                 _lastAlertedBlockingCount[key] = unannouncedWatermark;
                 await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingWatermarkMetric, unannouncedWatermark);
                 _pagedBlockingLongWait[key] = blockingLongWaitMark;
-                await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingLongWaitMetric, blockingLongWaitMark);
+                if (blockingDecision.LongWaitMark != blockingLongWaitMark)
+                {
+                    await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingLongWaitMetric, blockingLongWaitMark);
+                }
             }
         }
         else if (!blockingDecision.Active && wasBlockingActive)                     /* :185 */

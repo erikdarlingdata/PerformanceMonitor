@@ -1778,13 +1778,16 @@ public sealed partial class DarlingWorker
                hold this alert back for good. */
             if (!_pgBlockingWatermarkSeeded.ContainsKey(key))
             {
+                /* One load for both rows, so both share the one failed-read count. */
+                int? seededLongWait = null;
                 var seeded = await _seedLoadCap.LoadOrSeedEmptyAsync(
-                    () => stateStore.LoadEdgeTriggerWatermarkAsync(key, metricName),
+                    async () =>
+                    {
+                        var countRow = await stateStore.LoadEdgeTriggerWatermarkAsync(key, metricName);
+                        seededLongWait = await stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric);
+                        return countRow;
+                    },
                     _logger, nameof(PgAlertStateStore), key, "blocking count watermark", "PostgreSQL blocking watermark seed");
-                readClock.Restart();
-                var seededLongWait = await _seedLoadCap.LoadOrSeedEmptyAsync(
-                    () => stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric),
-                    _logger, nameof(PgAlertStateStore), key, "blocking long wait mark", "PostgreSQL blocking long wait seed");
                 readClock.Restart();
                 if (_pgBlockingWatermarkSeeded.TryAdd(key, true))
                 {
@@ -1910,8 +1913,11 @@ public sealed partial class DarlingWorker
                     }
 
                     _pagedPgBlockingLongWait[key] = longWaitMark;
-                    await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric, longWaitMark);
-                    readClock.Restart();
+                    if (decision.LongWaitMark != longWaitMark)
+                    {
+                        await stateStore.SaveEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric, longWaitMark);
+                        readClock.Restart();
+                    }
                 }
             }
             else if (!decision.Active && wasActive)
