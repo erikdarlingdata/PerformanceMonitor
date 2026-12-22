@@ -55,7 +55,7 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { pgTopQueryPanels, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTopQueryPanels, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs/pg-activity.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
@@ -1626,6 +1626,28 @@ export const POSTGRES_TABS = [
         ctx.label + ", what PostgreSQL itself uses on disk and the WAL archiver's counters (every 5 minutes). Free space on the volume is not available from core PostgreSQL",
         "No disk usage snapshot in this window. The collector runs every 5 minutes and does not run on Aurora. The MCP read explains each part, including the grant a missing figure needs."
       ),
+      ...fanout("get_pg_capacity_forecast", { server }, [
+        {
+          title: "Capacity Forecast",
+          subtitle: "when disk, transaction IDs, MultiXacts, sequences and connections run out, computed from the stored history",
+          viz: "table",
+          rowsKey: "capacity",
+          rowsFrom: pgCapacityRows,
+          columns: PG_CAPACITY_COLUMNS,
+          span: 2,
+          emptyText: "No capacity forecast.",
+        },
+        {
+          title: "Database Growth",
+          subtitle: "size and growth per database, fastest growing first",
+          viz: "table",
+          rowsKey: "growth",
+          rowsFrom: pgDatabaseGrowthRows,
+          columns: PG_DATABASE_GROWTH_COLUMNS,
+          span: 2,
+          emptyText: "No database size samples.",
+        },
+      ]),
       tablePanel(
         "Sequence Capacity",
         "get_pg_sequence_capacity",

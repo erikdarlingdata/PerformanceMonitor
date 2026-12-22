@@ -1845,6 +1845,7 @@ public partial class ViewerServerTab
         await LoadPgIndexBloatAsync(startUtc, endUtc, timer);
         await LoadPgIndexCandidatesAsync(startUtc, endUtc);
         await LoadPgPredicateStatsAsync(startUtc, endUtc, timer);
+        await LoadPgCapacityForecastAsync(endUtc, timer);
         await LoadPgSequenceCapacityAsync(startUtc, endUtc, timer);
         await LoadPgIndexGapsAsync(startUtc, endUtc, timer);
         await LoadPgDiskUsageAsync(startUtc, endUtc, timer);
@@ -1897,6 +1898,27 @@ public partial class ViewerServerTab
 
     /// <summary>The panel lists the busiest candidates only: the check takes ten, so a longer list is a scroll with nothing behind it.</summary>
     private const int PgIndexCandidateListLimit = 50;
+
+    /// <summary>
+    /// When the server runs out of disk, IDs, sequence values and connections, and how fast its databases grow (#12770), as of the window's end.
+    /// A failure shows its sentence on the panel and never breaks the tab.
+    /// </summary>
+    private async Task LoadPgCapacityForecastAsync(DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        try
+        {
+            var result = await Timed(timer, "PostgreSQL capacity forecast read", _dataService.GetPgCapacityForecastAsync(_server.ServerId, endUtc));
+            PgCapacityForecastGrid.ItemsSource = PgCapacityDisplay.Forecast(result);
+            PgDatabaseGrowthGrid.ItemsSource = PgCapacityDisplay.Growth(result);
+            ShowNote(PgCapacityForecastNote, new PanelNoteText("Computed from the stored history. A date is at most 365 days ahead.", null));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            PgCapacityForecastGrid.ItemsSource = null;
+            PgDatabaseGrowthGrid.ItemsSource = null;
+            ShowNote(PgCapacityForecastNote, new PanelNoteText($"The capacity forecast could not be read: {ex.Message}", null));
+        }
+    }
 
     /// <summary>
     /// Sequence and key column range headroom (#12052). The collector runs daily, so a shorter window may hold no row.
