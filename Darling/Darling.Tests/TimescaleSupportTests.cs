@@ -519,9 +519,10 @@ public sealed class TimescaleSupportTests
         var result = await TimescaleSupport.ReadStuckPolicyJobsAsync(
             connection, DateTime.UtcNow, logger: null, TestContext.Current.CancellationToken);
 
-        /* #3816: an unreadable pass is StorePolicyJobHealth.Empty — no stuck jobs AND no census. Both halves
+        /* #3816: an unreadable pass is StorePolicyJobHealth.Unread — no stuck jobs AND no census. Both halves
            are asserted, because the census is what the summary line reports: a pass that read nothing must
-           not be able to log "0 jobs read, nothing wrong" as if it had looked. */
+           not be able to log "0 jobs read, nothing wrong" as if it had looked. #12628: nor may it end an alert. */
+        Assert.False(result.Read);
         Assert.Empty(result.Stuck);
         Assert.Empty(result.Jobs);
     }
