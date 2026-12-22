@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// The fleet sweep's one wire shape (#3466), shared by the web <c>/api/sweeps</c> routes and the
 /// <c>get_sweep_reports</c> MCP tool.
 /// <para>Stored JSON is embedded as objects. A payload that does not parse is carried as a string, never dropped.</para>
-/// <para>Every run node carries <c>alerts_enabled</c> and <c>instruments_alive</c>. A master-off sweep carries
+/// <para>Every run node carries <c>alerts_enabled</c> and <c>instruments_alive</c>. A master-off sweep's detail shape carries
 /// <c>would_have_paged</c> even when empty, so it does not read as unchecked. Stored alerts-on documents can carry a
 /// fabricated empty one (#3478), which <see cref="BuildRunNode"/> strips from the embed, never the stored row.</para>
 /// <para>Sweep ids are JSON strings (#3487): they exceed JavaScript's <c>Number.MAX_SAFE_INTEGER</c>, including the two
