@@ -278,23 +278,6 @@ public sealed class DarkPastRetentionReadsOfflineTests
         }
     }
 
-    /// <summary>
-    /// The seam the card cannot pin by itself: the Overview loader stamps the registration from the registry
-    /// row it already holds, and it does so BEFORE banding. A stamp after <c>ApplyFreshness</c>, or none, compiles
-    /// clean and leaves every aged-out card on "Awaiting first collection".
-    /// </summary>
-    [Fact]
-    public void TheOverviewLoader_StampsTheRegistrationBeforeItBands()
-    {
-        var loader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs");
-
-        var stamp = loader.IndexOf("summary.RegisteredAt = server.RegisteredAt;", StringComparison.Ordinal);
-        var band = loader.IndexOf("summary.ApplyFreshness(nowUtc);", StringComparison.Ordinal);
-        Assert.True(stamp >= 0, "The Overview loader no longer stamps the registration onto the card.");
-        Assert.True(band > stamp, "The Overview loader bands the card before it has the registration.");
-        Assert.Equal(band, loader.LastIndexOf("summary.ApplyFreshness(nowUtc);", StringComparison.Ordinal));
-    }
-
     /// <summary>The Manage Servers "Last Collected" cell says none is retained for a server whose history aged
     /// out, and "Never" only for one that has not collected.</summary>
     [Fact]

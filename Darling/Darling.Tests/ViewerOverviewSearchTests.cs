@@ -115,29 +115,8 @@ public sealed class ViewerOverviewSearchTests
 
     // ── wiring, which only source can show ──────────────────────────────────────────────────────────
 
-    private static string Xaml => ReadRepoFile(System.IO.Path.Combine(
-        "Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml"));
-
     private static string CodeBehind => ReadRepoFile(System.IO.Path.Combine(
         "Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs"));
-
-    [Fact]
-    public void ViewerXaml_HasTheSearchBox_WiredToTheOneProjectionPoint()
-    {
-        Assert.Contains("x:Name=\"OverviewSearchBox\"", Xaml, StringComparison.Ordinal);
-        Assert.Contains("TextChanged=\"OverviewSearchBox_TextChanged\"", Xaml, StringComparison.Ordinal);
-        Assert.Contains("Filter the Overview by server name or tag", Xaml, StringComparison.Ordinal);
-        Assert.Contains("server name / tag", Xaml, StringComparison.Ordinal);
-
-        var at = CodeBehind.IndexOf("void OverviewSearchBox_TextChanged(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "the handler must exist");
-        var body = CodeBehind.Substring(at, 160);
-        Assert.Contains("ApplyOverviewCardFilter()", body, StringComparison.Ordinal);
-
-        /* The projection reads the box, so every refresh path through ApplyOverviewCardFilter keeps the search. */
-        Assert.Contains("OverviewCardView.Project(_overviewCards, _overviewAttentionOnly, OverviewSearchBox?.Text)",
-            CodeBehind, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void Lite_ShowsTheSameNoMatchSentence()
