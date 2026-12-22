@@ -608,6 +608,8 @@ function paintTabs(tabsSlot, server, tabId, card) {
   mount(tabsSlot, [subtabBar(server, tab, tabs), tabNoteSlot]);
   tabNotePostgres = isPostgresTarget(card);
   settleNoteHeight(tabsSlot, tabNoteSlot, tab, tabNotePostgres);
+  /* A card whose registry draws no note for the tab gives up the room the slot held for one before the card arrived. */
+  if (card && !tabNoteSlot.firstChild) releaseNoteHeight(tabsSlot);
   redrawPanels();
   return tabs;
 }
@@ -652,12 +654,11 @@ function releaseNoteHeight(slot) {
 }
 
 /** #12588: remembers the height the tab's note drew and holds it in the slot, so the next visit reserves that height before the card arrives and a note that
- *  drew differently replaces it. A tab that drew no note forgets its height and its slot reserves no note. A height that is not one (no layout, past the cap) leaves what was there. */
+ *  drew differently replaces it. A tab that drew no note forgets its height. A height that is not one (no layout, past the cap) leaves what was there. */
 export function settleNoteHeight(tabsSlot, noteSlot, tab, postgres) {
   const key = noteHeightKey(tab.id, postgres);
   if (!noteSlot.firstChild) {
     forgetNoteHeight(key);
-    if (tabsSlot) releaseNoteHeight(tabsSlot);
     return;
   }
   const px = Math.round(noteSlot.offsetHeight);
