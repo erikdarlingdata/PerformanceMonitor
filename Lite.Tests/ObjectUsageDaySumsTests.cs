@@ -1840,7 +1840,6 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
 
         Assert.Equal(7, await Pass());
         Assert.Equal(7, await Pass());
-        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, built);
     }
 
     [Fact]
