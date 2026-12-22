@@ -26,13 +26,11 @@ namespace PerformanceMonitor.Darling.Service.Hosting;
 internal enum WebOidcRole { Admin, Viewer, Denied }
 
 /// <summary>
-/// The web dashboard's OIDC sign-in (#2550): authorization code + PKCE, mapping IdP role/group claims onto the edit and read-only seats.
-/// This static class is pure (no clock it doesn't take, no I/O). <see cref="DarlingWebOidcClient"/> owns the network touches.
-///
-/// <para>The ID token's signature is not verified: the confidential client gets it directly from the token endpoint over its own TLS
-/// channel, and OIDC Core §3.1.3.7 rule 6 lets TLS server validation replace the signature check there. <see cref="ValidateIdTokenClaims"/>
-/// still checks iss, aud (+azp), exp and the nonce. Do not reuse this parse for browser-delivered tokens (implicit/hybrid flow, a bearer JWT),
-/// which require the signature.</para>
+/// The web dashboard's OIDC sign-in (#2550): authorization code + PKCE, mapping IdP claims to edit and read-only seats.
+/// Pure, <see cref="DarlingWebOidcClient"/> owns the network.
+/// <para>The ID token signature is not verified: it comes straight from the token endpoint over TLS (OIDC Core 3.1.3.7 rule 6),
+/// and <see cref="ValidateIdTokenClaims"/> checks iss, aud/azp, exp and nonce. Never reuse this parse for browser-delivered
+/// tokens (implicit/hybrid flow, a bearer JWT), which need the signature.</para>
 /// </summary>
 internal static class DarlingWebOidc
 {
@@ -354,12 +352,10 @@ internal static class DarlingWebOidc
        --------------------------------------------------------------------------------------------------- */
 
     /// <summary>
-    /// The seat's identity: the configured claim when <paramref name="subjectClaim"/> is set (required then: a token without it
-    /// returns null and the caller refuses), else the first usable of <see cref="DefaultSubjectClaims"/>.
-    ///
-    /// <para>The default chain's <c>email</c> step requires <c>email_verified</c> (#2730), or an unverified self-asserted address could be stamped
-    /// as a real operator in <c>updated_by</c> and the audit log. An unverified email falls through to <c>sub</c>. An operator who explicitly sets
-    /// <c>subjectClaim: "email"</c> opts out of the gate.</para>
+    /// The seat's identity: <paramref name="subjectClaim"/> when set (required, else null and the caller refuses), else the first
+    /// usable of <see cref="DefaultSubjectClaims"/>.
+    /// <para>The default <c>email</c> step requires <c>email_verified</c> (#2730), or a self-asserted address could be stamped as a
+    /// real operator in <c>updated_by</c> and the audit log. Setting <c>subjectClaim: "email"</c> opts out.</para>
     /// </summary>
     internal static string? ResolveSubject(JsonObject payload, string? subjectClaim)
     {

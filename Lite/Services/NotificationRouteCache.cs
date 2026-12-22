@@ -15,22 +15,16 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The expanded notification routes the alert path reads (#5750), loaded lazily and held until something that can change
-/// them calls <see cref="Invalidate"/>. <c>AppAlertSettings</c> is a stateless pass-through built in several places, so the
-/// cache is static: <see cref="Current"/> is what <c>IAlertSettings.NotificationRoutes</c> returns.
-/// <para>Invalidated by every write of <see cref="DuckDbNotificationRouteStore"/>, every <c>LocalDataService</c> tag writer that changes
-/// the tree or assignments, and <c>ServerManager.AddServer</c>, <c>UpdateServer</c>, <c>UpdateServerSettings</c>, <c>DeleteServer</c> and
-/// <c>ImportServersFromFile</c> (a rename changes the server's hash id). Not <c>SaveServers</c>, which also runs on last-connected updates.</para>
-/// <para>Invalidate does no I/O: it bumps a counter and starts ONE background reload, so it is safe under the DuckDB write lock the
-/// writers hold. The reload takes the DuckDB read lock, so it waits for the write that invalidated it. It is single-flight, and an
-/// Invalidate during a reload costs one extra load. Invalidate never takes the cache's gate, because a reload holds it while waiting
-/// for the read lock and the writer holding the write lock calls Invalidate, which would deadlock.</para>
-/// <para>The WPF dispatcher thread never loads and never takes the gate (#5750): the 30 second status timer and the synchronous start of
-/// an alert send run on it, and the load takes the read lock with no timeout. There <see cref="Current"/> returns the last snapshot and
-/// starts the background reload if one is due. An alert must not read the empty pre-load list, which would send a scoped server's alert
-/// to the app-wide destinations, so <c>EmailAlertService</c> awaits <see cref="WaitForFirstLoadAsync"/> before the send core reads the routes.</para>
-/// <para>A failed reload keeps the routes in force (the same posture as MuteRuleService), logs, and retries no sooner than 30 seconds
-/// later. A store whose tag tables cannot be read is handled inside the loader (tag-scoped routes match nothing).</para>
+/// The expanded notification routes the alert path reads (#5750), cached until <see cref="Invalidate"/>. Static because
+/// <c>AppAlertSettings</c> is built in several places.
+/// <para>Invalidated by writes of <see cref="DuckDbNotificationRouteStore"/>, <c>LocalDataService</c> tag writers, and
+/// <c>ServerManager</c> add, update, delete and import (a rename changes the hash id). Not <c>SaveServers</c>, which also runs
+/// on last-connected updates.</para>
+/// <para>Invalidate does no I/O (one single-flight background reload) and never takes the gate: the reload holds it while
+/// waiting for the DuckDB read lock, and writers call Invalidate under the write lock, which would deadlock.</para>
+/// <para>The WPF dispatcher thread never loads or takes the gate (#5750), since the load's read lock has no timeout.
+/// <c>EmailAlertService</c> awaits <see cref="WaitForFirstLoadAsync"/>, or a scoped server's alert would go app-wide.</para>
+/// <para>A failed reload keeps the current routes (as MuteRuleService does) and retries no sooner than 30 seconds later.</para>
 /// </summary>
 public static class NotificationRouteCache
 {

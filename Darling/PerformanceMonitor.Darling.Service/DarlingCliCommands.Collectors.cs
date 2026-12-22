@@ -420,13 +420,12 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
         public const int StoreUnavailable = 2;
     }
 
-    /// <summary><c>--enable-collector</c> / <c>--disable-collector</c> (#3752): flips one collector's <c>enabled</c> flag in <c>config.config_collector_schedules</c>,
-    /// fleet-wide or for one server with <c>--server</c>, and prints the rows read back.
-    /// <c>long_query_completions</c> ships OFF (#1496) and the only other writer was the Viewer's window, which a headless service lacks.
-    /// The verb owns no SQL: it runs the <c>enable_collector</c> plan from <see cref="DarlingCommandExecutor.ResolvePlan"/> in process (a queued command needs the running service), touching only <c>enabled</c>.
-    /// <c>--server</c> resolves by the write rule <see cref="DarlingMcpServerAdminTools.ResolveForRemoval"/> (#3541), refusing an ambiguous name with the candidates named.
-    /// No Windows guard (as <c>--add-server</c>): a managed store's DPAPI credential is checked where it is read.
-    /// Exit codes are <see cref="CollectorToggleExitCode"/>'s (#4744): 0 written and read back, 1 argument, config, credential or server-resolution problem, 2 store unreachable or refusing.</summary>
+    /// <summary><c>--enable-collector</c> / <c>--disable-collector</c> (#3752): flips one collector's <c>enabled</c> flag, fleet-wide
+    /// or for one <c>--server</c>, and prints the rows read back. It runs the <c>enable_collector</c> plan of
+    /// <see cref="DarlingCommandExecutor.ResolvePlan"/> in process and touches only <c>enabled</c>. <c>--server</c> resolves by
+    /// <see cref="DarlingMcpServerAdminTools.ResolveForRemoval"/> (#3541), refusing an ambiguous name.
+    /// Exit codes (<see cref="CollectorToggleExitCode"/>, #4744): 0 written and read back, 1 argument, config, credential or
+    /// server problem, 2 store unreachable or refusing.</summary>
     /// <param name="rest">The arguments AFTER the verb itself.</param>
     public static async Task<int> ToggleCollectorAsync(
         bool enable, string[] rest, TextWriter output, TextWriter error, CancellationToken cancellationToken)
@@ -1271,13 +1270,11 @@ ORDER BY rt.server_id NULLS FIRST, server_label, rt.server_id";
             .ToList();
     }
 
-    /// <summary><c>--drop-xe-sessions</c> (#4732): drops the Extended Events sessions Darling created on a server this service still monitors (run it before removing the server),
-    /// or with <c>--print-sql</c> prints the guarded statements.
-    /// A verb because the service does not drop them on server removal: the names are shared with Lite and other Darling services, and an unreachable server cannot be cleaned.
-    /// The server is resolved as <see cref="ValidateConfigAsync"/> does (<see cref="ResolveValidationTargetsAsync"/>) and reached through <see cref="DarlingServerConnector.ConnectAsync"/>.
-    /// A PostgreSQL target has no Extended Events and succeeds. An unknown name exits 1 and names <c>--print-sql</c>.
-    /// Exit codes are <see cref="DropXeSessionsExitCode"/>'s: 0 all dropped, listed or absent, 1 argument, configuration or name problem, 2 server unreachable or a drop refused.
-    /// No Windows guard (as <c>--enable-collector</c>): the paths that read DPAPI credentials say so.</summary>
+    /// <summary><c>--drop-xe-sessions</c> (#4732): drops Darling's Extended Events sessions on a monitored server (run before
+    /// removing it), or prints the guarded statements with <c>--print-sql</c>. Removal does not drop them because the names are
+    /// shared with Lite and other Darling services. A PostgreSQL target succeeds. An unknown name exits 1.
+    /// Exit codes (<see cref="DropXeSessionsExitCode"/>): 0 dropped, listed or absent, 1 argument, config or name problem,
+    /// 2 server unreachable or a drop refused.</summary>
     /// <param name="rest">The arguments AFTER the verb itself.</param>
     public static Task<int> DropXeSessionsAsync(
         string[] rest, TextWriter output, TextWriter error, CancellationToken cancellationToken) =>

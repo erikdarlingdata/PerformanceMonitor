@@ -20,20 +20,19 @@ namespace PerformanceMonitorLite.Helpers;
 public static class ConnectionFailureMessage
 {
     /// <summary>
-    /// Builds the detail block that follows "Could not connect to {server}.", including its leading blank line, or an empty string when there is nothing to say.
+    /// The detail block after "Could not connect to {server}.", including its leading blank line, or empty when there is nothing to say.
     /// </summary>
-    /// <param name="driverError">The exception message from the connection attempt, or null.</param>
+    /// <param name="driverError">The connection attempt's exception message, or null.</param>
     /// <param name="brokerFailure">
-    /// The broker stage from <see cref="EntraBrokerFailure.Classify"/>.
-    /// <see cref="EntraBrokerFailureKind.None"/> adds nothing.
+    /// The broker stage from <see cref="EntraBrokerFailure.Classify"/>. <see cref="EntraBrokerFailureKind.None"/> adds nothing.
     /// </param>
     /// <param name="ambientFailure">
     /// Why the ambient Azure credential chain failed, from <see cref="EntraAmbientCredentialFailure.Classify"/>.
-    /// <see cref="EntraAmbientCredentialFailureKind.None"/> adds nothing. Required, not defaulted, so a caller that forgets it fails to compile
-    /// instead of showing the opaque chain error this argument translates.
+    /// <see cref="EntraAmbientCredentialFailureKind.None"/> adds nothing. Required so a caller cannot forget it and show the opaque
+    /// chain error.
     /// </param>
     /// <param name="logDirectory">
-    /// The resolved directory holding the log files, or null/blank to omit the pointer. Omitted rather than guessed, since a wrong path reads as "there are no logs".
+    /// The resolved log directory, or null/blank to omit the pointer rather than guess (a wrong path reads as "there are no logs").
     /// </param>
     public static string Compose(
         string? driverError,

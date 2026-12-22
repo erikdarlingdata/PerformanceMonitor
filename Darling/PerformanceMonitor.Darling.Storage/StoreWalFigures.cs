@@ -16,21 +16,14 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store's own WAL figures (#9419): one hourly row per sweep (<c>object_kind = 'wal'</c> on <c>collect.store_metrics</c>) carrying
-/// <c>pg_stat_wal</c>'s CUMULATIVE counters and the size and file count of <c>pg_wal</c>.
-///
-/// <para>Columns and not the checkpointer row's shape: the WAL row needs eleven figures and a reset stamp that no existing column means, and
-/// borrowing <c>total_bytes</c> would put the row into the inventory's byte sums. V305 adds the nullable columns, and <c>total_bytes</c> stays empty.</para>
-///
-/// <para>Raw counters, with the read taking the difference, as the checkpointer row does (<see cref="StoreSelfMetrics.CheckpointerInsertSql"/>).
-/// <c>wal_stats_reset</c> is stored beside them, so a reset followed by more WAL than the whole earlier lifetime still reads as a reset.
-/// <c>pg_postmaster_start_time()</c> is not stored: a clean restart keeps the counters, and a crash moves <c>stats_reset</c>.</para>
-///
-/// <para>PostgreSQL 14 to 18: <c>pg_stat_wal</c> arrives in 14 with <c>wal_buffers_full</c>. In 18 the write and sync counts and times moved
-/// to <c>pg_stat_io</c>, so those four columns store NULL. Below 14 there is no view and no row.</para>
-///
-/// <para>The <c>pg_wal</c> size comes from <c>pg_ls_waldir()</c>, which needs <c>pg_monitor</c> or an EXECUTE grant. Without it the row has
-/// <c>wal_dir_bytes</c> and <c>wal_dir_files</c> NULL (never zero), and the read answers that part with a <c>precondition</c> and the grant.</para>
+/// The store's own WAL figures (#9419): one hourly <c>object_kind = 'wal'</c> row on <c>collect.store_metrics</c> with
+/// <c>pg_stat_wal</c>'s cumulative counters and <c>pg_wal</c>'s size and file count.
+/// <para>Own nullable columns (V305), leaving <c>total_bytes</c> empty so it stays out of the inventory byte sums.</para>
+/// <para>Raw counters, differenced at read (<see cref="StoreSelfMetrics.CheckpointerInsertSql"/>). <c>wal_stats_reset</c> marks
+/// resets. A clean restart keeps counters and a crash moves <c>stats_reset</c>, so the start time is not stored.</para>
+/// <para>PostgreSQL 14+ (no row below). From 18 the write and sync counts and times are in <c>pg_stat_io</c> and stored NULL.</para>
+/// <para><c>pg_ls_waldir()</c> needs <c>pg_monitor</c> or a grant. Without it the dir columns are NULL (never zero) and the
+/// read answers <c>precondition</c> with the grant.</para>
 /// </summary>
 public static class StoreWalFigures
 {

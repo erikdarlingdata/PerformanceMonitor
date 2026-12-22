@@ -13,21 +13,13 @@ using System.Text;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// An explicit map of PostgreSQL server encoding name (<c>current_setting('server_encoding')</c>) to a .NET encoding, for
-/// the <c>pg_read_binary_file</c> route (#4062). The binary route decodes in the connected database's own encoding, or a
-/// non-UTF8 database gets its non-ASCII text turned into U+FFFD.
-///
-/// <para>Most charsets are exact: LATIN1-4 (28591-28594), LATIN5 (28599), LATIN7 (28603), LATIN9 (28605),
-/// ISO_8859_5..8 (28595-28598), WIN866/874/125x, KOI8R (20866) and KOI8U (21866). The EUC entries are approximate and
-/// none throws: <c>EUC_CN</c> to 936 is GBK, a superset of GB2312 (an unmapped lead byte can pair with an ASCII byte in
-/// 0x40-0x7E and swallow it), <c>EUC_JP</c> to 51932 does not decode 3-byte JIS X 0212 sequences, and <c>EUC_KR</c> to
-/// 51949 goes through the same DBCS table path. An unmapped encoding (EUC_TW, EUC_JIS_2004, LATIN6, LATIN8, LATIN10,
-/// MULE_INTERNAL, anything that fails to resolve on this runtime) stays on the text route. There is no UTF-8 fallback for
-/// it, which would turn the text into U+FFFD silently.</para>
-///
-/// <para>Every <see cref="Encoding"/> handed out uses <see cref="EncoderFallback.ReplacementFallback"/> and a
-/// <see cref="DecoderReplacementFallback"/> of U+FFFD (not <c>"?"</c>), so an undecodable byte becomes U+FFFD instead of
-/// throwing, as <see cref="PgBinaryTailText"/> relies on for <see cref="Encoding.UTF8"/>.</para>
+/// Maps PostgreSQL <c>server_encoding</c> to .NET for the <c>pg_read_binary_file</c> route (#4062), which otherwise turns a
+/// non-UTF8 database's non-ASCII text into U+FFFD.
+/// <para>The EUC entries are approximate: 936 is GBK (a superset of GB2312 whose unmapped lead byte can swallow an ASCII byte),
+/// 51932 lacks JIS X 0212, and 51949 uses the DBCS path. Unmapped or unresolvable encodings stay on the text route, never
+/// a UTF-8 fallback, which would silently yield U+FFFD.</para>
+/// <para>Every <see cref="Encoding"/> handed out replaces bad bytes with U+FFFD instead of throwing, as
+/// <see cref="PgBinaryTailText"/> relies on for <see cref="Encoding.UTF8"/>.</para>
 /// </summary>
 public static class PgServerEncoding
 {

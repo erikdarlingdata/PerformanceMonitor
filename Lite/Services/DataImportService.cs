@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -213,26 +214,17 @@ SELECT
                     fileName = $"imported_{fileName}";
                 }
 
-                /* A copied Query Store file is read through the archive views' globs at once, so the generation moves on both
-                   sides of the copy and a get_object_usage read that straddles it runs again (#12731). */
+                /* A copied Query Store file is read through the archive views' globs at once. The generation moves before the copy and
+                   again when the file is placed, so a get_object_usage read that spans the placement runs again (#12731, #12743). */
                 var queryStore = fileName.Contains("_query_store_stats", StringComparison.OrdinalIgnoreCase);
+                var destPath = Path.Combine(_currentArchivePath, fileName);
                 if (queryStore)
                 {
                     _duckDb.BumpArchiveViewGeneration();
                 }
 
-                var destPath = Path.Combine(_currentArchivePath, fileName);
-                try
-                {
-                    File.Copy(sourceFile, destPath, overwrite: true);
-                }
-                finally
-                {
-                    if (queryStore)
-                    {
-                        _duckDb.BumpArchiveViewGeneration();
-                    }
-                }
+                CopyStepForTests?.Invoke(ImportCopyStep.Begun);
+                CopyIntoPlace(sourceFile, destPath, queryStore);
 
                 copied++;
             }
@@ -244,6 +236,73 @@ SELECT
 
         AppLogger.Info("DataImport", $"Copied {copied} parquet files to current archive");
         return copied;
+    }
+
+    /* A file is copied under its final name plus a segment unique to the copy and this ending, then moved into place when whole. No archive view
+       glob matches that name, so a read never meets a half-written file, and a copy never shares a name with a leftover of a killed import (#12743). */
+    internal const string StagedCopySuffix = ".importing";
+
+    private static readonly ConcurrentDictionary<string, byte> s_staging = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>True while an import copies or places the file staged at <paramref name="path"/> (#12743), so the archive sweep leaves it.</summary>
+    internal static bool IsStaging(string path) => s_staging.ContainsKey(Path.GetFullPath(path));
+
+    /// <summary>The points of one file's copy at which a test can hold it (#12743): after the first generation move, with the file whole under its staged name, and with the file in place after the second move.</summary>
+    internal enum ImportCopyStep
+    {
+        Begun,
+        Staged,
+        Placed,
+    }
+
+    internal Action<ImportCopyStep>? CopyStepForTests { get; set; }
+
+    private void CopyIntoPlace(string sourceFile, string destPath, bool queryStore)
+    {
+        var staged = $"{destPath}.{Guid.NewGuid().ToString("N")[..8]}{StagedCopySuffix}";
+        var placed = false;
+        s_staging[Path.GetFullPath(staged)] = 0;
+        try
+        {
+            File.Copy(sourceFile, staged);
+            CopyStepForTests?.Invoke(ImportCopyStep.Staged);
+
+            /* A Query Store file is placed under the write lock together with the second generation move: a read that holds the read lock
+               over several statements sees the store before the file or after it, never both (#12743). The byte copy is outside it. */
+            using (queryStore ? _duckDb.AcquireWriteLock() : null)
+            {
+                try
+                {
+                    File.Move(staged, destPath, overwrite: true);
+                    placed = true;
+                }
+                finally
+                {
+                    if (queryStore)
+                    {
+                        _duckDb.BumpArchiveViewGeneration();
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (!placed)
+            {
+                try
+                {
+                    File.Delete(staged);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    AppLogger.Warn("DataImport", $"Could not remove {Path.GetFileName(staged)}: {ex.Message}");
+                }
+            }
+
+            s_staging.TryRemove(Path.GetFullPath(staged), out _);
+        }
+
+        CopyStepForTests?.Invoke(ImportCopyStep.Placed);
     }
 
     /// <summary>

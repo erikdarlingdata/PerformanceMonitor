@@ -27,21 +27,19 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The collector schedule tools (#6227): <c>disable_collector</c>, <c>enable_collector</c>, <c>set_collector_frequency</c>,
-/// <c>set_collector_run_at</c> and <c>set_collector_retention</c> change one collector's row in <c>config.config_collector_schedules</c>
-/// (or <c>config_collector_run_times</c>), fleet-wide or for one server. <c>get_collector_schedules</c> reads the overrides back.
-/// <c>set_collector_databases</c> (#6396) goes through the command plane's plan (<see cref="CollectorDatabaseScope.Parse"/>), and
-/// <c>reset_collector_schedules</c> runs the Viewer's Reset to Defaults for one scope (<see cref="CollectorScheduleSql.ResetScopeAsync"/>,
-/// one transaction). Served under <c>mcp.allowWrites</c>, never offered to an investigation agent
-/// (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>).
+/// The collector schedule tools (#6227): they change one collector's row in <c>config.config_collector_schedules</c> (or
+/// <c>config_collector_run_times</c>), fleet-wide or per server. <c>set_collector_databases</c> (#6396) uses
+/// <see cref="CollectorDatabaseScope.Parse"/>, and <c>reset_collector_schedules</c> runs the Viewer's Reset to Defaults for one scope
+/// (<see cref="CollectorScheduleSql.ResetScopeAsync"/>, one transaction). Served under <c>mcp.allowWrites</c>, never offered to an
+/// investigation agent (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>).
 ///
-/// <para>Every tool but the reset builds the <see cref="ClaimedCommand"/> a queued command row would carry and runs the plan
-/// <see cref="DarlingCommandExecutor.ResolvePlan"/> returns, which holds the collector-name check, the bounds and the SQL, through
-/// <see cref="DarlingCommandExecutor.ExecuteStoreWriteAsync(NpgsqlDataSource, CommandPlan, CancellationToken)"/>. The reset has no plan and
-/// is not reachable from a queued command row. The server is resolved by <see cref="DarlingCliCommands.ResolveCollectorScopeAsync"/>, and a
-/// run time is judged by <see cref="DarlingCliCommands.RunAtIntervalRefusal"/>. This class owns no SQL and no validation.</para>
+/// <para>Every tool but the reset builds the <see cref="ClaimedCommand"/> a queued command would carry and runs
+/// <see cref="DarlingCommandExecutor.ResolvePlan"/> (name check, bounds, SQL) through
+/// <see cref="DarlingCommandExecutor.ExecuteStoreWriteAsync(NpgsqlDataSource, CommandPlan, CancellationToken)"/>. The reset has no
+/// plan and no queued command reaches it. <see cref="DarlingCliCommands.ResolveCollectorScopeAsync"/> resolves the server and
+/// <see cref="DarlingCliCommands.RunAtIntervalRefusal"/> judges a run time. This class owns no SQL and no validation.</para>
 ///
-/// <para>Every answer says what changed, what it was, and the call that puts it back. The service re-reads schedules on its next config poll.</para>
+/// <para>Every answer says what changed, what it was, and the call that puts it back.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpCollectorScheduleTools

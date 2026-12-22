@@ -11,28 +11,16 @@ using System;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The shared persistence/hysteresis primitive (#3282): how long a condition must hold before it counts.
-/// Pure: no I/O, no clock, no store. Given the prior <see cref="PersistenceState"/>, the observation, and
-/// <c>{breachSamples, clearSamples}</c>, it returns the next state and whether this is a rising edge
-/// (<see cref="PersistenceOutcome.Fire"/>), a falling edge (<see cref="PersistenceOutcome.Resolve"/>), or neither.
-/// The caller owns the state store and the delivery.
-///
-/// <para>One primitive because duration is a user-authored knob on custom-alert rules, and a debounce hardcoded
-/// into the built-ins would drift from it. A cooldown cannot fix flapping: it suppresses an alert that is still
-/// true, while a flapping alert stops being true before the cooldown bites (#3282).</para>
-///
-/// <para>The rising edge fires once, when a not-yet-firing subject reaches <c>breachSamples</c> consecutive breaches.
-/// The falling edge resolves once, when a firing subject reaches <c>clearSamples</c> consecutive clears. Values below 1
-/// clamp to 1, so <c>breachSamples = 1</c> fires on the first breach.</para>
-///
-/// <para>Severity banding is the caller's, decided each observation while firing. A Warning to Critical move is a
-/// severity change on an open incident, not a new rising edge.</para>
+/// The shared persistence/hysteresis primitive (#3282): how long a condition must hold before it counts. Pure, and the
+/// caller owns state storage and delivery. One copy, so built-ins cannot drift from the user-set duration on custom rules.
+/// <para>A cooldown cannot fix flapping: it suppresses an alert that is still true.</para>
+/// <para><see cref="PersistenceOutcome.Fire"/> and <see cref="PersistenceOutcome.Resolve"/> fire once, on reaching
+/// <c>breachSamples</c> or <c>clearSamples</c> consecutive observations (both clamp to 1).</para>
+/// <para>Severity is the caller's: Warning to Critical while firing is not a new rising edge.</para>
 /// </summary>
 public static class AlertPersistenceGate
 {
-    /// <summary>
-    /// Advances one subject's persistence state by a single observation. Pure.
-    /// </summary>
+    /// <summary>Advances one subject's persistence state by a single observation. Pure.</summary>
     /// <param name="prior">The subject's state from the last observation (<see cref="PersistenceState.Initial"/> if none).</param>
     /// <param name="breaching">Whether this observation's value breaches the rule's predicate.</param>
     /// <param name="breachSamples">Consecutive breaches required to fire (clamped to at least 1).</param>
