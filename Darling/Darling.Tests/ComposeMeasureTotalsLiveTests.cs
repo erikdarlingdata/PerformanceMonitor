@@ -24,6 +24,7 @@ namespace Darling.Tests;
 /// #12594: a source that holds one row per program, file, pool, clerk or cache type reads as the total of a capture, and a stored -1
 /// that means "not measured" reads as no data. Each case seeds several rows under one collection_time and runs the compiled panel.
 /// </summary>
+/* #1776 own-store: every test here works in its own database, which ScratchPostgres creates and drops. */
 public sealed class ComposeMeasureTotalsLiveTests
 {
     private const int ServerId = -125940;
