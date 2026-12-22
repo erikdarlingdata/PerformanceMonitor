@@ -14,11 +14,8 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The stored contract of the Query Store backfill worker (#2022/#2058): the collector_state identity and the
-/// hole-range codec, shared by both SKUs' workers and both hosts' clamp-site recording so rows written by one build
-/// decode in the next. Lives beside <see cref="WatermarkPolicy"/> because it is watermark-shaped state.
-/// <para>The worker stays per-SKU: each host owns its tick, connections and HORIZON (Darling's from its raw retention
-/// tier, Lite's from its resolved query_store retention). Only what is persisted is shared.</para>
+/// The Query Store backfill worker's stored contract (#2022/#2058): collector_state identity and hole-range codec.
+/// Both SKUs' workers and hosts share only what is persisted. Each host owns its tick, connections and HORIZON.
 /// </summary>
 public static class QueryStoreBackfillState
 {
@@ -68,15 +65,10 @@ public static class QueryStoreBackfillState
     public static readonly TimeSpan MinAdaptiveSpan = TimeSpan.FromMinutes(15);
 
     /// <summary>
-    /// How many consecutive failed slices one database may have before the backfill loop skips it for the databases
-    /// behind it. The candidate list is ordered the same every tick and a slice runs once per server per tick, so a
-    /// database whose slices always fail would otherwise be first forever.
-    /// <para>Why 3: the window narrows per server (<see cref="QueryStoreBackfillSliceSpans"/>), so a database first in
-    /// line on a server at the full span attempts the full span (0 failures), half of it (1) and
-    /// <see cref="MinAdaptiveSpan"/> (2). The third failure is the first at the narrowest span, so a database whose
-    /// slices merely time out gets one attempt there before it is skipped. Pinned against <see cref="AdaptiveSpan"/>.</para>
-    /// <para>A skipped database goes to the back of the line and is retried on any tick where no other database has
-    /// work. A completed slice clears its count.</para>
+    /// Consecutive failed slices before the backfill loop skips a database for the ones behind it (#4771). The list order
+    /// is fixed, so one that always fails would otherwise be first forever. The third failure is the first at
+    /// <see cref="MinAdaptiveSpan"/> for a server starting at the full span (<see cref="AdaptiveSpan"/>, <see cref="QueryStoreBackfillSliceSpans"/>).
+    /// <para>A skipped database is retried on any tick where no other has work. A completed slice clears its count.</para>
     /// </summary>
     public const int SkipAfterConsecutiveSliceFailures = 3;
 
@@ -228,11 +220,9 @@ public static class QueryStoreBackfillState
     }
 
     /// <summary>
-    /// Adds a newly clamped hole to whatever is already recorded (#9352). The dig works a hole from its ceiling down and
-    /// saves the ceiling as it goes, so a hole mid-dig has filled everything above its ceiling. When a clamp hole's floor
-    /// is at or above a pending hole's saved ceiling, the span between is already stored. It is kept apart, because
-    /// widening one hole over both would store a second copy of every row in that span. A hole that overlaps or touches a
-    /// pending one is merged with it. A malformed existing value counts as none.
+    /// Adds a newly clamped hole to those already recorded (#9352). The dig works down from the ceiling and saves it, so
+    /// a new hole whose floor is at or above a pending hole's saved ceiling stays separate: one hole over both would store
+    /// the span between twice. Overlapping or touching holes merge. A malformed existing value counts as none.
     /// </summary>
     public static string AddHole(string? existingEncoded, DateTime fromUtc, DateTime toUtc)
     {
@@ -299,11 +289,9 @@ public static class QueryStoreBackfillState
     }
 
     /// <summary>
-    /// #4197: the candidate-database union both SKUs' workers apply after their bounded store read, one shared rule.
-    /// <para>The bounded read (<c>collection_time &gt; floorLimit</c>) cannot find a database that has gone fully quiet,
-    /// because its rows are all older than <c>floorLimit</c>, yet a hole key still names it. That key is already loaded
-    /// into <paramref name="state"/>. Sorted ordinal, matching the store's <c>ORDER BY database_name</c>, so the walk
-    /// order the worker's loop depends on stays deterministic.</para>
+    /// The candidate-database union both SKUs' workers apply after their bounded store read (#4197). The bounded read
+    /// misses a fully quiet database, but its hole key in <paramref name="state"/> still names it. Sorted ordinal to
+    /// match the store's <c>ORDER BY database_name</c>, which the worker's loop depends on.
     /// </summary>
     public static List<string> MergeHoleDatabases(IEnumerable<string> candidateDatabases, IReadOnlyDictionary<string, string> state)
     {
@@ -321,11 +309,9 @@ public static class QueryStoreBackfillState
     }
 
     /// <summary>
-    /// #5483: the newest <c>database_states</c> snapshot for one server, bounded below at the backfill floor:
-    /// <c>$1</c> server_id, <c>$2</c> floor. One row per database (<c>database_name</c>, <c>collection_time</c>), none
-    /// when no snapshot newer than the floor exists. The same text runs on PostgreSQL and DuckDB. It is the unfiltered
-    /// <c>sys.databases</c> snapshot the orphan prune judges by (see <see cref="QueryStorePerDatabaseState"/>), not
-    /// query_store's filtered enumeration.
+    /// The newest <c>database_states</c> snapshot for one server newer than the backfill floor (#5483): <c>$1</c>
+    /// server_id, <c>$2</c> floor, one row per database, none when no snapshot qualifies. Same text on PostgreSQL and DuckDB.
+    /// It is the unfiltered snapshot the orphan prune judges by (<see cref="QueryStorePerDatabaseState"/>).
     /// </summary>
     public const string NewestSnapshotSql =
         "SELECT database_name, collection_time FROM database_states WHERE server_id = $1 AND collection_time = (SELECT MAX(collection_time) FROM database_states WHERE server_id = $1 AND collection_time > $2)";
@@ -362,11 +348,9 @@ public static class QueryStoreBackfillState
         "SELECT 1 FROM query_store_stats WHERE server_id = $1 AND database_name = $2 AND collection_time >= $3 LIMIT 1";
 
     /// <summary>
-    /// #5483: the candidates the newest <c>database_states</c> snapshot does not name, in candidate order. Compared
-    /// ordinally, as the orphan prune compares a state key to <c>prefix || database_name</c>: PostgreSQL and DuckDB both
-    /// compare text case-sensitively.
-    /// <para>Not a verdict by itself: a database created after the snapshot is absent and alive, so the caller asks
-    /// <see cref="RowAtOrAfterSnapshotSql"/> about each name before it drops one.</para>
+    /// The candidates the newest <c>database_states</c> snapshot does not name, in candidate order, compared ordinally as
+    /// the orphan prune does (#5483). Not a verdict: a database created after the snapshot is absent and alive, so the
+    /// caller asks <see cref="RowAtOrAfterSnapshotSql"/> about each name before dropping it.
     /// </summary>
     public static List<string> AbsentFromSnapshot(IEnumerable<string> candidates, ISet<string> snapshotDatabases)
     {

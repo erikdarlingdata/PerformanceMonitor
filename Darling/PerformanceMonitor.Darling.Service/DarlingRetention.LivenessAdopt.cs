@@ -33,16 +33,13 @@ public static partial class DarlingRetention
     private const int AdoptSliceGoesOn = 0;
 
     /// <summary>
-    /// The adopt step of a liveness table (the Query Store text's seen table and the two payload dimensions' stamp tables): gives
-    /// every source row with no liveness row one, a keyset slice at a time (<see cref="LivenessAdoptSlice"/>), from the cursor
-    /// <paramref name="state"/> holds. Returns false when it failed (warned). The pass goes on to the prune.
-    /// <para>Slices run until the end of the keys or <see cref="LivenessAdoptState.Budget"/> of their own run time, which leaves the
-    /// cursor for the next pass. Reaching the end clears it, unless the cycle adopted no row: then the table rests for
-    /// <see cref="LivenessAdoptState.DefaultRest"/>. Cursor, count and rest persist in <c>collect.collector_state</c> so a restart resumes.</para>
-    /// <para>A slice that hits <see cref="LivenessAdoptState.SliceTimeoutSeconds"/> is not a failure: the cursor stays and the next
-    /// slice is half the size. Any other error ends the step with a warning and counts as a failed table.</para>
-    /// <para>It deletes nothing, so it stays out of the purge's table accounting. Every slice is a batch of the drain loop, so it
-    /// waits for collection, pays for its WAL and stops at a slice boundary like any batch.</para>
+    /// Gives every source row of a liveness table (Query Store text seen table, payload dimension stamps) a liveness row,
+    /// in keyset slices (<see cref="LivenessAdoptSlice"/>) from the cursor in <paramref name="state"/>. False on failure
+    /// (warned), and the pass still prunes.
+    /// <para>Stops at <see cref="LivenessAdoptState.Budget"/> with cursor, count and rest in <c>collect.collector_state</c>. A full
+    /// cycle that adopted nothing rests for <see cref="LivenessAdoptState.DefaultRest"/>.</para>
+    /// <para>A slice hitting <see cref="LivenessAdoptState.SliceTimeoutSeconds"/> is not a failure: the next is half size.
+    /// It deletes nothing, and each slice is a drain-loop batch that waits for collection and pays for its WAL.</para>
     /// </summary>
     private static async Task<bool> AdoptMissingSeenRowsAsync(
         NpgsqlDataSource postgres,

@@ -24,16 +24,11 @@ public sealed record MeasuredSizePass(RelationSizePass Pass, DateTime MeasuredAt
 public readonly record struct StoreRelationSizesWrite(int Deleted, int Upserted);
 
 /// <summary>
-/// #9374: the newest measured size of every relation the Store Health reads size, held in the store so the Viewer's first
-/// open shows them at once. The size pass is most of the first open's wait on a store with many chunks, and sizes change slowly.
-/// <para>V301. <c>collect.store_relation_sizes_latest</c> holds one row per relation keyed by <c>rel_oid</c>, with the columns
-/// of <see cref="RelationSizePass"/>, so a read fed the stored rows runs the statement a live pass would feed.
-/// <c>collect.store_relation_sizes_measured</c> holds one row: when the pass finished. A dropped and recreated relation is a
-/// new oid, so an old size never attaches to it and its row goes at the next write.</para>
-/// <para><see cref="WriteAsync"/> runs in one transaction: it deletes rows of relations not in the pass, upserts the pass,
-/// and updates a row only where a stored column differs, because a full rewrite leaves a dead row version per relation on
-/// every write. The measured time is its own one-row table, since a per-row stamp would go stale on rows the upsert leaves
-/// alone or bring the dead rows back. No retention: the table is the newest pass and nothing else.</para>
+/// The newest measured size of every relation Store Health sizes, stored so the Viewer's first open shows them at once
+/// (#9374, V301). <c>collect.store_relation_sizes_latest</c> is keyed by <c>rel_oid</c>, so a recreated relation never
+/// inherits an old size. It has <see cref="RelationSizePass"/>'s columns, and there is no retention.
+/// <para><see cref="WriteAsync"/> is one transaction and deletes rows not in the pass, upserts it and rewrites only changed rows (no dead row versions).
+/// The measured time has its own one-row table for the same reason.</para>
 /// </summary>
 public static class StoreRelationSizesStore
 {
@@ -155,11 +150,10 @@ FROM collect.store_relation_sizes_latest AS l";
     }
 
     /// <summary>
-    /// The stored sizes and when they were measured, in the shape both presized reads take
+    /// The stored sizes and their measured time, for the presized reads
     /// (<see cref="DarlingStoreTableHealthReader.GetAsync(NpgsqlDataSource, DateTime, RelationSizePass, CancellationToken)"/> and
-    /// <see cref="DarlingStoreTableHealthReader.GetIndexesAsync(NpgsqlDataSource, RelationSizePass, CancellationToken)"/>), or
-    /// null for a store behind V301 or one nothing has written to, so the caller reads live. The stamp and rows are read in one
-    /// snapshot, so a write between the two reads cannot pair an old time with new rows.
+    /// <see cref="DarlingStoreTableHealthReader.GetIndexesAsync(NpgsqlDataSource, RelationSizePass, CancellationToken)"/>).
+    /// Null for a store behind V301 or never written, so the caller reads live. Stamp and rows are read in one snapshot.
     /// </summary>
     public static Task<MeasuredSizePass?> ReadLastSizesAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken = default) =>
         ReadLastSizesAsync(postgres, afterStamp: null, cancellationToken);
