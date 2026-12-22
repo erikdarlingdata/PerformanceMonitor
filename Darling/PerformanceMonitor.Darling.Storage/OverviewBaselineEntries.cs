@@ -9,12 +9,11 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V334 (#10435): <c>collect.overview_baseline_entries</c>, the Overview baseline table. One row per server, metric and key day holds the 30-day baseline the provider computes for that day
-/// (the tier rows of the robust scaffold as parallel arrays), the window start, and the clock the tiers were keyed on (<c>utc_offset_minutes</c>, <c>time_zone_id</c>).
-/// The service writes the rows for the two daily Overview lanes (CPU and the I/O latency chart) once a day. The Viewer reads today's row before it computes, so a first open of a server tab reads a primary key and not a 30-day aggregate.
-///
-/// <para><c>compute_version</c> names the compute the row came from. A reader skips a row whose version it does not know and computes instead, so a build that changes the compute bumps <see cref="ComputeVersion"/>.</para>
-///
+/// V334 (#10435): <c>collect.overview_baseline_entries</c>, one row per server, metric and key day holding that day's 30-day baseline and
+/// the clock the tiers were keyed on. The service writes the two daily Overview lanes (CPU, I/O latency) once a day, and the Viewer reads
+/// today's row before computing.
+/// <para><c>compute_version</c> names the compute. A reader skips a row with an unknown version and computes instead, so a build that
+/// changes the compute bumps <see cref="ComputeVersion"/>.</para>
 /// <para>An older build neither writes nor reads the table, so the rollback list needs no line for this rung.</para>
 /// </summary>
 public static class OverviewBaselineEntries

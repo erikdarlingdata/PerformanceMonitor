@@ -15,14 +15,12 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Whether the monitoring login can execute <c>pg_control_checkpoint()</c> (#12106), cached per target for an hour,
-/// the same shape and lifetime as <see cref="PgCurrentLogFileCapability"/>.
+/// Whether the monitoring login can execute <c>pg_control_checkpoint()</c> (#12106), cached per target for an hour, like
+/// <see cref="PgCurrentLogFileCapability"/>.
 ///
-/// <para>A probe and not a guard in the write-stats statement. <c>pg_control_checkpoint()</c> is the only source
-/// of the timeline id a promotion changes. PUBLIC can execute it by default (<c>proacl</c> is NULL), but a revoke
-/// is possible. PostgreSQL checks EXECUTE when the statement starts, so a <c>CASE</c> or
-/// <c>has_function_privilege</c> inside the statement still fails the whole read with 42501. The check is its own
-/// statement, and <see cref="PgWriteStatsCollector"/> sends a typed NULL when the answer is no.</para>
+/// <para>PUBLIC can execute it by default, but a revoke is possible. PostgreSQL checks EXECUTE at statement start, so a
+/// <c>CASE</c> or <c>has_function_privilege</c> inside the statement still fails with 42501. Hence a separate probe, and
+/// <see cref="PgWriteStatsCollector"/> sends a typed NULL when the answer is no.</para>
 /// </summary>
 public static class PgControlCheckpointCapability
 {

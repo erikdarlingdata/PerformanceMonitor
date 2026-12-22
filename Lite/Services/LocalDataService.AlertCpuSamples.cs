@@ -23,15 +23,12 @@ public partial class LocalDataService
     public const int AlertCpuSampleLimit = 32;
 
     /// <summary>
-    /// The recent CPU samples the alert engine's persistence gate judges one by one (#5642): the last
-    /// <see cref="AlertCpuSampleLookback"/> before <paramref name="nowUtc"/>, at most <paramref name="limit"/>, oldest
-    /// first in UTC. Only rows with a true <c>sample_time_utc</c> are listed (older rows have only the monitored server's
-    /// local stamp), so an empty list makes the engine fall back to the single latest sample.
-    ///
-    /// <para>The newest <paramref name="limit"/> rows are kept, then reversed, because bounding the oldest end would drop
-    /// the latest readings. Hot table first, then the archive view (#3895). <c>total</c> is SQL CPU plus other-process
-    /// CPU, as <see cref="ServerSummaryItem.TotalCpuPercent"/> reports. A row without other-process CPU (SQL Server on
-    /// Linux, #7682) has no total.</para>
+    /// Recent CPU samples the alert persistence gate judges one by one (#5642): the last <see cref="AlertCpuSampleLookback"/> before
+    /// <paramref name="nowUtc"/>, at most <paramref name="limit"/>, oldest first in UTC. Only rows with a true <c>sample_time_utc</c> are
+    /// listed, so an empty list makes the engine fall back to the single latest sample.
+    /// <para>The newest rows are kept, then reversed, so bounding does not drop the latest readings. Hot table first, then the archive view
+    /// (#3895). <c>total</c> is SQL plus other-process CPU, as <see cref="ServerSummaryItem.TotalCpuPercent"/>. A row without other-process
+    /// CPU (SQL Server on Linux, #7682) has no total.</para>
     /// </summary>
     public async Task<List<AlertCpuSample>> GetRecentCpuSamplesAsync(
         int serverId, DateTime nowUtc, int limit = AlertCpuSampleLimit)

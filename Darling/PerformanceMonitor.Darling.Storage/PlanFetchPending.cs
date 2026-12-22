@@ -9,15 +9,13 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V356 (#11334): the Query Store plan fetch's pending set on <c>collect.collection_log</c>, so collection health shows whether the fetch keeps up and how
-/// many plans the fetch rule leaves out.
-///
-/// <para>Three nullable <c>integer</c> columns, no default and no backfill (V110's shape). <c>plan_fetch_pending</c> is the plans that qualify for a fetch
-/// and were not fetched in the run. <c>plan_fetch_pending_oldest_s</c> is the age in seconds of the oldest, from when it became owed (#11365).
-/// <c>plan_fetch_left_out</c> is the unranked, unmapped plans that do not yet qualify. NULL means no figure was recorded and the read keeps it null.</para>
-///
-/// <para>The view refresh follows the columns as in V110: Postgres freezes a view's <c>SELECT *</c> list at CREATE, so without it
-/// <c>collect.v_collection_log</c> would serve the old columns on an upgraded store. An older build never names the columns.</para>
+/// V356 (#11334): the Query Store plan fetch's pending set on <c>collect.collection_log</c>, so collection health shows whether the fetch
+/// keeps up and how many plans its rule leaves out.
+/// <para><c>plan_fetch_pending</c> is plans that qualify and were not fetched in the run, <c>plan_fetch_pending_oldest_s</c> the age in
+/// seconds of the oldest from when it became owed (#11365), <c>plan_fetch_left_out</c> the unranked, unmapped plans that do not yet
+/// qualify. NULL means no figure was recorded and the read keeps it null.</para>
+/// <para>The view refresh follows the columns (V110): Postgres freezes a view's <c>SELECT *</c> list at CREATE, so without it
+/// <c>collect.v_collection_log</c> serves the old columns. An older build never names them.</para>
 /// </summary>
 public static class PlanFetchPending
 {

@@ -122,14 +122,12 @@ public static class QueryStoreWideGate
         [.. coverage.Where(c => c.AppliedThrough >= fromUtc).Select(c => c.ServerId)];
 
     /// <summary>
-    /// The `applied_behind` clause needs `applied_through >= toUtc - QueryStoreIntervalLength + AppliedMargin` (to + 30 min), for a
-    /// one-hour and a multi-hour window alike. Lag 3 (read at to + 2 h 20) and lag 2 (to + 1 h 20) pass when Darling is under
-    /// 1 h 50 / 50 min behind. Lag 1 (to + 50 min) passes only under 20 minutes behind, else it falls back to raw.
+    /// The `applied_behind` clause needs `applied_through >= toUtc - QueryStoreIntervalLength + AppliedMargin` (to + 30 min).
     /// Clause order: window_not_hour_aligned, window_too_old, table_missing, then per server (ascending server_id) no_coverage,
-    /// filled_late, applied_behind, pending. The first failure refuses the whole window. Servers checked: every coverage row whose
-    /// `applied_through` reaches the window start (Darling creates a server's coverage row before its first raw COPY). A removed
-    /// server with data in the window counts, one whose data ended before it does not. No server to check refuses as no_coverage,
-    /// since nothing vouches for the window. The monitored-server registry is not read: the export login is denied that table.
+    /// filled_late, applied_behind, pending. The first failure refuses the whole window.
+    /// Servers checked: every coverage row whose `applied_through` reaches the window start (Darling creates it before the first
+    /// raw COPY), so a removed server with data in the window counts. No server to check refuses as no_coverage. The server
+    /// registry is not read: the export login is denied that table.
     /// </summary>
     public static WideGateDecision Evaluate(
         DateTime fromUtc, DateTime toUtc, DateTime nowUtc, bool tablesExist,

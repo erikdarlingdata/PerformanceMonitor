@@ -58,13 +58,13 @@ LIMIT {LongQueryGridCap}";
     }
 
     /// <summary>
-    /// The <paramref name="limit"/> slowest completions in the window, for the MCP tool (#3541 A3), ranked in SQL by
-    /// <c>duration_microseconds DESC NULLS LAST</c> so attentions (NULL duration) follow, as Darling's <c>DarlingLongQueryReader</c>
-    /// orders it. Callers detecting truncation pass <c>limit + 1</c>. Windowed on the UTC helper because the MCP window is UTC.
-    /// <para>#7900: the window is on the event's own <c>event_time</c> with no collection-time bound, because later copies of an
-    /// event share its time. The grid read stays on <c>collection_time</c>, the data-start probe's column.</para>
-    /// <para>#5244: <paramref name="databaseNames"/> narrows the rows in the WHERE, before the ranking and <c>LIMIT</c>, so a cap
-    /// never counts another database's rows. Null or empty reads every database.</para>
+    /// The <paramref name="limit"/> slowest completions in the window for the MCP tool (#3541), by
+    /// <c>duration_microseconds DESC NULLS LAST</c> (attentions follow), as Darling's <c>DarlingLongQueryReader</c>.
+    /// Callers detecting truncation pass <c>limit + 1</c>. The window is UTC, as MCP's is.
+    /// <para>#7900: the window is on <c>event_time</c> with no collection-time bound, because later copies of an event
+    /// share its time. The grid read stays on <c>collection_time</c>, the data-start probe's column.</para>
+    /// <para>#5244: <paramref name="databaseNames"/> filters in the WHERE, before ranking and <c>LIMIT</c>. Null or
+    /// empty reads every database.</para>
     /// </summary>
     public async Task<List<LongQueryCompletionRow>> GetSlowestLongQueryCompletionsAsync(int serverId, int hoursBack, DateTime? asOfUtc, int limit, IReadOnlyList<string>? databaseNames = null, QueryTagReadScope? tags = null, bool includeMonitor = false)
     {

@@ -90,13 +90,10 @@ public static class PropertyRows
     public static bool SectionVisible(int visibleRowCount) => visibleRowCount > 0;
 
     /// <summary>
-    /// The name of a statement's <c>StatementParameterizationType</c>, the code the engine also records in
-    /// <c>sys.query_store_query.query_parameterization_type</c>: 0 None, 1 User, 2 Simple, 3 Forced. An
-    /// unknown code shows as its number.
-    /// A 0 reads "Not recorded", not "None": the engine writes 0 for a parameterized statement whenever the
-    /// database's Query Store is not READ_WRITE. When every parameter name is numbered (<c>@1</c>, <c>@2</c>)
-    /// a hint follows naming both readings, because simple parameterization numbers from <c>@1</c> and forced
-    /// from <c>@0</c>, but a prepared statement with numbered names gives the same plan XML.
+    /// The name of a <c>StatementParameterizationType</c> code (also <c>query_parameterization_type</c>). An unknown code shows as
+    /// its number. 0 reads "Not recorded", not "None": the engine writes 0 for a parameterized statement when Query Store is not
+    /// READ_WRITE. Numbered parameter names (<c>@1</c>, <c>@2</c>) get a hint naming both readings: simple numbers from <c>@1</c>
+    /// and forced from <c>@0</c>, but a prepared statement with numbered names gives the same plan XML.
     /// </summary>
     public static string ParameterizationTypeName(int code, IEnumerable<string> parameterNames) => code switch
     {

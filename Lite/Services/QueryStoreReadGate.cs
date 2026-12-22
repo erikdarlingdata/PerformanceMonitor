@@ -15,13 +15,11 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// One Query Store by Duration read at a time per server tab (#11695). The tab reads its grid (the refresh pass and the slicer's range
-/// pick) and its strip (an un-awaited load that outlives the pass that started it), so a superseded pass, a timer tick or a range pick
-/// could start a second read of the same view while the first held the store read lock. A read that arrives while another runs waits
-/// for it, in arrival order.
-/// <para>#11757: a read takes the token of the pass that started it. A read still waiting when its token is cancelled leaves the queue
-/// with <see cref="OperationCanceledException"/> and never holds the slot. A running read keeps the slot until it returns, since the
-/// read's own statement is what the token interrupts.</para>
+/// One Query Store by Duration read at a time per server tab (#11695), so a superseded pass, timer tick or range pick
+/// does not start a second read while the first holds the store read lock. Later reads wait in arrival order.
+/// <para>#11757: a read takes the token of the pass that started it. A waiting read whose token is cancelled leaves the
+/// queue with <see cref="OperationCanceledException"/> and never holds the slot. A running read keeps it until it
+/// returns.</para>
 /// </summary>
 internal sealed class QueryStoreReadGate
 {

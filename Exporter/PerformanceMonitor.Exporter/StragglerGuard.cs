@@ -10,15 +10,11 @@ namespace PerformanceMonitor.Exporter;
 public sealed record StragglerGuardResult(long LastCount, double WaitSeconds);
 
 /// <summary>
-/// Before a window is read, checks whether another session still has an open writing transaction that started before the
-/// window's collection cutoff. If so it waits and re-checks, up to a bounded number of tries, then proceeds regardless:
-/// it only warns. `WaitAsync` is injectable so tests never sleep for real.
-///
-/// The export's login is neither in `pg_read_all_stats` nor the store owner, so `pg_stat_activity` shows it NULL `state`,
-/// `backend_xid` and `xact_start` for the collectors' sessions and its own count is always 0. A Darling store has
-/// `collect.export_straggler_count`, a SECURITY DEFINER function that runs the same count as the owner. Once per run the guard
-/// probes for that function and its EXECUTE privilege. When either is missing, or the probe fails, it counts from
-/// `pg_stat_activity` and prints <see cref="FallbackLine"/> once.
+/// Before a window is read, waits (bounded tries) while another session has an open writing transaction that started before the window's
+/// collection cutoff, then proceeds regardless: it only warns. `WaitAsync` is injectable for tests.
+/// The export's login cannot see the collectors' transactions in `pg_stat_activity`, so its own count is always 0. A Darling store has
+/// `collect.export_straggler_count`, a SECURITY DEFINER function running the same count as the owner. When that function or its EXECUTE
+/// privilege is missing, or the probe fails, the count comes from `pg_stat_activity` and <see cref="FallbackLine"/> prints once.
 /// </summary>
 public static class StragglerGuard
 {

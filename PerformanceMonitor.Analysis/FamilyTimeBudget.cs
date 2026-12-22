@@ -16,13 +16,9 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// #9879: what an on-demand <c>analyze_server</c> reply says about the family reads its time budget stopped. The
-/// query-history families (parameter sensitivity, plan advisory, bad actor, procedure stats) each read every row of the
-/// window, so on a SQL Server target every family reads under the budget. One that has not finished is stopped and
-/// named in <c>families_left_out</c>, in the style of <c>findings_left_out</c>: which family, why, and where its
-/// findings can still be read.
-///
-/// <para>#9966: a PostgreSQL target has two families under the same budget, <c>queries</c> and <c>io</c>.</para>
+/// #9879: what an on-demand <c>analyze_server</c> reply says about family reads its time budget stopped. Query-history families
+/// read every row of the window, so each is bounded, and a stopped one is named in <c>families_left_out</c> with why and where
+/// to read it. #9966: PostgreSQL targets have two families under the same budget, <c>queries</c> and <c>io</c>.
 /// </summary>
 public static class FamilyTimeBudget
 {

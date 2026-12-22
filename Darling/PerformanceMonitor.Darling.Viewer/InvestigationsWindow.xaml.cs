@@ -20,13 +20,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Investigations window (#5632): the Level 1 requests an agent route opened, with each request's brief, alerts,
-/// report and journal and a Close with a reason, the notes a brief may carry, and the environment profile per fleet,
-/// server or tag. Every write is awaited and the list reloaded from the store.
-///
-/// <para>Each command checks its input first (the static <c>...Error</c> methods, which the STA tests call through the
-/// window) and says what is missing in the status line. A read-only seat (<c>postgres.connectAs = "viewer"</c>) sees
-/// no write controls.</para>
+/// The Investigations window (#5632): the Level 1 requests an agent route opened, with brief, alerts, report, journal and a Close with a
+/// reason, brief notes, and the environment profile per fleet, server or tag. Every write is awaited and the list reloaded.
+/// <para>Each command checks its input first (the static <c>...Error</c> methods, which the STA tests call through the window). A read-only
+/// seat (<c>postgres.connectAs = "viewer"</c>) sees no write controls.</para>
 /// </summary>
 public partial class InvestigationsWindow : Window
 {

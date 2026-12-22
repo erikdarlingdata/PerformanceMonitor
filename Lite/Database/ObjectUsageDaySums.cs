@@ -311,17 +311,16 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     }
 
     /// <summary>
-    /// Builds the days with no equal fingerprint in the catalog, in slices that each hold the read lock (#12495). The days of the last
-    /// <see cref="AskedDays"/> days come first: those of the servers asked about (<see cref="NoteAsked"/>), the most recently asked server
-    /// first and newest day first within it, then those of the other servers, newest day first across servers. Older days follow, asked
-    /// servers' first, newest first (#12771). A pass stays within <paramref name="maxDays"/> and <paramref name="budget"/> (#12496) and no new day or grown rebuild past <see cref="BuildTargetBytes"/> of <paramref name="resetPoint"/> (#12536, #12575),
-    /// and past <see cref="UnaskedShare"/> of it for a server nobody asked about.
-    /// Returns the days built. <paramref name="moreDueNow"/> is called when the budget ended the pass with days still due, no day cap held a day back,
-    /// the size target held back no day of a server asked about and no writer waits, so the next pass can run at once (#12565).
-    /// <paramref name="moreDueAfterMeasure"/> is called when the day cap left days, the size target held back no day of a server asked
-    /// about and the pass built one, so the next pass
-    /// can run once <see cref="SumsAreInFileAsync"/> is true (#12772).
-    /// <paramref name="afterStep"/> is a test seam called with the step's name after each hold.
+    /// Builds the days with no equal fingerprint in the catalog, in slices that each hold the read lock (#12495). Recent
+    /// <see cref="AskedDays"/> days first: asked servers (<see cref="NoteAsked"/>, latest asked first, newest day first), then other
+    /// servers newest first. Older days follow, asked servers first (#12771). A pass stays within <paramref name="maxDays"/> and
+    /// <paramref name="budget"/> (#12496). No new day or grown rebuild goes past <see cref="BuildTargetBytes"/> of
+    /// <paramref name="resetPoint"/> (#12536, #12575), or past <see cref="UnaskedShare"/> of it for a server nobody asked about.
+    /// Returns the days built. <paramref name="moreDueNow"/> runs when the budget ended the pass with days due, no day cap held one
+    /// back, the size target held back none for an asked server and no writer waits, so the next pass runs at once (#12565).
+    /// <paramref name="moreDueAfterMeasure"/> runs when the day cap left days, the size target held back none for an asked server and
+    /// the pass built one, so the next pass can run once <see cref="SumsAreInFileAsync"/> is true (#12772).
+    /// <paramref name="afterStep"/> is a test seam called with the step name after each hold.
     /// </summary>
     internal static async Task<int> BuildAsync(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken,

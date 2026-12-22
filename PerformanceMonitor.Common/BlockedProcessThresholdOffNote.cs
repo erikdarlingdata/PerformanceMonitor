@@ -15,14 +15,11 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #9518: the count the blocked_process_report collector leaves on its run when the monitored server's
-/// <c>blocked process threshold (s)</c> is 0 in use, and the sentence a blocking read turns it back into. With the threshold
-/// at 0 SQL Server never raises <c>blocked_process_report</c>, so the run reads the setting and nothing else. The label lives
-/// here so the writer and each reader move together (as <see cref="DefaultTraceOffNote"/>).
-///
-/// <para>A threshold of 0 can be deliberate (an estate may rely on the DMV blocking snapshots), so the run stays a SUCCESS
-/// and the count is neither a fault nor a precondition. The collector writes a COUNT, never a verdict: a read derives the
-/// answer from the newest run, so once the threshold is set the hint goes away by itself.</para>
+/// #9518: the count the blocked_process_report collector leaves on its run when <c>blocked process threshold (s)</c> is 0, and the
+/// sentence a blocking read turns it into. At 0 SQL Server never raises the report. The label lives here so writer and readers move
+/// together (as <see cref="DefaultTraceOffNote"/>).
+/// <para>0 can be deliberate (DMV blocking snapshots), so the run stays a SUCCESS. The collector writes a COUNT, and reads derive the
+/// answer from the newest run, so the hint goes away once the threshold is set.</para>
 /// </summary>
 public static class BlockedProcessThresholdOffNote
 {

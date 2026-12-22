@@ -16,13 +16,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The registry of named <see cref="ViewerCredentialProfile"/> records, the port of Lite's <c>ProfileManager</c>, used by
-/// <see cref="ManageServersWindow"/>. Stored as JSON in %APPDATA%\PerformanceMonitorDarling\viewer-profiles.json, with
-/// each secret in Credential Manager under <c>profile_{id}</c> through the same <see cref="IViewerServerSecretStore"/> as
-/// the server store (the prefix avoids collisions with bare-GUID server keys).
+/// The registry of named <see cref="ViewerCredentialProfile"/>s, port of Lite's <c>ProfileManager</c>, stored in
+/// %APPDATA%\PerformanceMonitorDarling\viewer-profiles.json. Secrets go to Credential Manager under
+/// <c>profile_{id}</c> (the prefix avoids collisions with server keys).
 ///
-/// <para>Holds a one-way reference to <see cref="ViewerServerStore"/> for the in-use check only: a profile cannot be deleted
-/// while a server references it. The path and the secret store are injectable for tests. The viewer never opens SqlClient.</para>
+/// <para>References <see cref="ViewerServerStore"/> only so an in-use profile cannot be deleted. The path and
+/// secret store are injectable for tests. The viewer never opens SqlClient.</para>
 /// </summary>
 public sealed class ViewerProfileStore
 {

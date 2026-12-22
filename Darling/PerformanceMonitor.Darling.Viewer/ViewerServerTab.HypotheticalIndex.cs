@@ -19,12 +19,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// "Would an index on this column help?" (#2612), asked from the predicate-statistics grid only, on demand and never
-/// scheduled, for a predicate row somebody is already looking at.
-///
-/// <para>
-/// The row's two reasons are different questions. Poor selectivity means an index might help. A large estimate error means
-/// the planner works from a wrong row count, which an index will not fix, so the dialog says that before the experiment runs.
-/// </para>
+/// scheduled. Poor selectivity means an index might help. A large estimate error means a wrong row count, which an index
+/// will not fix, so the dialog says that before the experiment runs.
 /// </summary>
 public partial class ViewerServerTab
 {

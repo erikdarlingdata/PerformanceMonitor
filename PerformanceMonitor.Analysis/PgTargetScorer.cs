@@ -12,22 +12,15 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Layer-1 base severity and Layer-2 amplifiers for the PostgreSQL-target fact vocabulary
-/// (<see cref="PgTargetFactKeys"/>), the <c>pg_</c> arm <see cref="FactScorer"/> delegates to (#3542).
+/// Layer-1 base severity and Layer-2 amplifiers for the PostgreSQL-target facts (<see cref="PgTargetFactKeys"/>), the
+/// <c>pg_</c> arm <see cref="FactScorer"/> delegates to (#3542). Every arm grades through
+/// <see cref="FactScorer.ApplyThresholdFormula"/> onto the same 0 to 2 scale, so a PostgreSQL 1.0 means a SQL Server 1.0.
 ///
-/// <para>One dispatcher per concern here routes by source to a partial method in its own file
-/// (<c>PgTargetScorer.Config.cs</c>, <c>.Write.cs</c>, ...). The formula is shared: every arm grades through
-/// <see cref="FactScorer.ApplyThresholdFormula"/> onto the same 0 to 2 scale (D5: fleet views mix engines, so a
-/// PostgreSQL 1.0 must mean a SQL Server 1.0), and the amplifier boost and cap arithmetic runs unchanged in
-/// <see cref="FactScorer.ScoreAll"/>.</para>
-///
-/// <para>Threshold lineage (#3538 A5/A7 via #3605): the PostgreSQL detectors inherit the SQL Server scorer's method,
-/// not its numbers. Every numeric bar in a <c>PgTargetScorer*.cs</c> partial carries, within the six lines above it,
-/// one lineage marker: <c>measured</c> (pNN over N days x M servers of the fleet, dated), <c>engine-defined</c> (the
-/// bar is the engine's own line, named), or <c>unmeasured</c> ("chosen, not measured, calibrate against
-/// &lt;table&gt; before the next release", with <c>threshold_lineage = 0</c>). <c>PgTargetThresholdLineageTests</c>
-/// scans for a bar without one. No PostgreSQL bar may be a SQL Server constant reused by value, and no gate may be an
-/// absolute-ms total: gates are rates or fractions of observed time so they scale with <c>hours_back</c>.</para>
+/// <para>Bars inherit the SQL Server scorer's method, not its numbers (#3605). Every numeric bar in a <c>PgTargetScorer*.cs</c>
+/// partial carries, within the six lines above it, a lineage marker: <c>measured</c> (pNN over N days x M servers, dated),
+/// <c>engine-defined</c> (the engine line, named), or <c>unmeasured</c> ("chosen, not measured, calibrate against &lt;table&gt;
+/// before the next release", with <c>threshold_lineage = 0</c>). <c>PgTargetThresholdLineageTests</c> scans for a bar without
+/// one. No bar reuses a SQL Server constant by value, and no gate is an absolute-ms total: gates scale with <c>hours_back</c>.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {

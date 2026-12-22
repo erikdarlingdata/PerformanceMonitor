@@ -9,13 +9,11 @@
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Which database engine a definition's query dialect targets, and which engine a monitored server is. A definition runs only
-/// when its <see cref="ICollectorSchemaInfo.TargetEngine"/> equals the target's <see cref="CollectorTargetInfo.Engine"/>
-/// (<see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>). Both sides default to
-/// <see cref="SqlServer"/>.
-/// <para>This is about SQL <em>dialect and catalog surface</em>, not hosting. Azure SQL DB, Managed Instance and RDS for SQL
-/// Server are all <see cref="SqlServer"/>: they run the same T-SQL against the same DMVs, and their differences are flags on
-/// <see cref="CollectorTargetInfo"/>.</para>
+/// The engine a definition's query dialect targets, and the engine a monitored server is. A definition runs only when its
+/// <see cref="ICollectorSchemaInfo.TargetEngine"/> equals the target's <see cref="CollectorTargetInfo.Engine"/>
+/// (<see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>). Both default to <see cref="SqlServer"/>.
+/// <para>This is SQL dialect and catalog surface, not hosting: Azure SQL DB, Managed Instance and RDS are all <see cref="SqlServer"/>,
+/// and their differences are flags on <see cref="CollectorTargetInfo"/>.</para>
 /// </summary>
 public enum CollectorTargetEngine
 {

@@ -548,11 +548,9 @@ public class CollectionBackgroundService : BackgroundService
     ];
 
     /// <summary>
-    /// #5731: starts one <see cref="RunPileupCadenceAsync"/> loop per entry of <paramref name="loops"/>, each ticking at
-    /// <paramref name="interval"/> behind the same gate and running its steps in order. No loop ticks before <paramref name="firstRound"/>
-    /// completes. A step that throws costs that step for that tick (<paramref name="onFault"/>), never the steps after it or the loop.
-    /// Only the stopping token ends a loop. The loops are independent of each other and of the collection loop, so a step that takes minutes
-    /// holds up only its own loop. Static, with the delay passed in, so a test uses a fake delay.
+    /// #5731: one <see cref="RunPileupCadenceAsync"/> loop per entry of <paramref name="loops"/>, independent of each other and of
+    /// the collection loop, none ticking before <paramref name="firstRound"/> completes. A failing step costs that step for that tick
+    /// (<paramref name="onFault"/>), never the later steps or the loop. Only the stopping token ends a loop.
     /// </summary>
     internal static Task[] StartHousekeepingLoops(
         IReadOnlyList<HousekeepingLoop> loops,
@@ -646,16 +644,12 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// #4728: waits for the next slot on the collector grid and returns the logical start of the cycle to run. Normally the wait is one
-    /// interval and <paramref name="cycleStart"/> becomes the slot it waited for. After the computer sleeps and resumes, the delay returns long
-    /// after that slot, and handing the collectors a pre-sleep slot would run every due collector twice. When the delay returns a whole interval
-    /// or more past its slot, the cycle starts at the latest grid slot at or before now (as Darling's ServedSlot): a slot missed during a
-    /// stall is skipped, not replayed (<see cref="CollectorCadence.NextDue"/>).
-    /// #4732: a wall clock that stepped backwards neither pauses the loop nor runs a cycle twice. A stamp more than one interval ahead of the
-    /// clock at the start of the wait is a step between waits: no wait, and the cycle starts at the clock's reading. A stamp up to one interval
-    /// ahead keeps its grid slot and the wait is one interval from now, never longer. A delay returning more than one interval behind its slot
-    /// (<see cref="CollectorCadence.ClampDue"/>) is a step during the wait: that cycle starts at the clock's reading, and the next is a whole
-    /// interval later. Static, with the clock and delay passed in, so a test uses a fake clock and delay.
+    /// #4728: waits for the next slot on the collector grid and returns the cycle's logical start. A delay returning a whole interval
+    /// or more late (sleep and resume) starts at the latest grid slot at or before now: missed slots are skipped, not replayed, or
+    /// every due collector runs twice.
+    /// #4732: a backwards clock step neither pauses the loop nor runs a cycle twice. A stamp over one interval ahead at the start
+    /// means no wait and a start at the clock's reading. Up to one interval ahead it keeps its slot and waits one interval, never
+    /// longer. A delay returning over one interval behind its slot (<see cref="CollectorCadence.ClampDue"/>) starts at the clock.
     /// </summary>
     internal static async Task<DateTime> WaitForNextCycleAsync(
         DateTime cycleStart,
@@ -702,11 +696,9 @@ public class CollectionBackgroundService : BackgroundService
     }
 
     /// <summary>
-    /// #4732: whether a housekeeping job (the Query Store backfill, archival, retention, the two cleanups and analysis) that last ran at
-    /// <paramref name="lastRunUtc"/> is due at <paramref name="nowUtc"/>. Deciding from elapsed time goes negative when the wall clock steps
-    /// backwards and the job waits out the step. A last run ahead of the clock can only be that step, so it counts as due
-    /// (<see cref="CollectorCadence.ClampDue"/>, the rule the collector schedule applies to <c>lastRun + interval</c>). One function for every
-    /// job, with the clock passed in, so a test runs it without waiting.
+    /// #4732: whether a housekeeping job last run at <paramref name="lastRunUtc"/> is due at <paramref name="nowUtc"/>. A last run
+    /// ahead of the clock can only be a backwards clock step, so it counts as due (<see cref="CollectorCadence.ClampDue"/>) instead
+    /// of waiting the step out. One function for every job.
     /// </summary>
     internal static bool HousekeepingIsDue(DateTime lastRunUtc, TimeSpan interval, DateTime nowUtc) =>
         CollectorCadence.IntervalElapsed(lastRunUtc, nowUtc, interval);
@@ -943,12 +935,10 @@ public class CollectionBackgroundService : BackgroundService
         _archiveReadWarmPending || (_archiveReadWarmedGeneration is { } warmed && warmed != (_duckDb?.ArchiveViewGeneration ?? 0));
 
     /// <summary>
-    /// #11388: once per start, on the maintenance loop's first tick, builds the Query Store derived files a format change left out. The archive
-    /// pass is first due an hour after start, and until then the plan-regression cost read uses raw rows. The housekeeping loops wait for the
-    /// first collection round and then one <see cref="HousekeepingInterval"/>, so the pass never runs inside the first collection cycle. A
-    /// derived-file build reads one source on a private connection and takes no store lock, but the hot-day check and each hot-day build take
-    /// one hold of the store's read lock (#12219). The step shares the maintenance loop with archival and retention so it never overlaps them,
-    /// and takes the hourly pass's per-folder gate. The stop token ends it quietly. A failed build is logged and left to the hourly pass.
+    /// #11388: once per start, on the maintenance loop's first tick (never in the first collection cycle), builds the Query Store
+    /// derived files a format change left out, so the plan-regression cost read need not use raw rows until the hourly archive pass.
+    /// The hot-day check and each hot-day build hold the store's read lock (#12219). It shares the maintenance loop so it never
+    /// overlaps archival or retention, and takes the hourly pass's per-folder gate. A failed build is left to the hourly pass.
     /// </summary>
     private async Task RunQueryStoreDerivedStartupOnceAsync(CancellationToken stoppingToken)
     {
@@ -1175,11 +1165,9 @@ public class CollectionBackgroundService : BackgroundService
     internal TimeSpan ObjectUsageWarmBudgetPerServer { get; set; } = ObjectUsageWarmBudget;
 
     /// <summary>
-    /// #9885: parses each enabled server's stored Query Store statement texts into the object usage parse cache, once per server per start,
-    /// after the chain's first pass has ended (so the warm never competes with the first backfill) and only while the MCP server is on.
-    /// It runs on this housekeeping loop so no reader waits for it, ends with the loop's stop token, stops a server's warm at its time budget,
-    /// and writes one Information line per server. A reader that arrives meanwhile is answered (the cache is thread-safe). Never throws apart
-    /// from the stop: a failed server is logged and not retried until the next start.
+    /// #9885: once per server per start, parses stored Query Store statement texts into the object usage parse cache, only while the
+    /// MCP server is on and after the chain's first pass (so it never competes with the first backfill). Each server has a time
+    /// budget. Never throws apart from the stop: a failed server is logged and not retried until the next start.
     /// </summary>
     private async Task RunObjectUsageWarmOnceAsync(CancellationToken stoppingToken)
     {
@@ -1327,16 +1315,11 @@ public class CollectionBackgroundService : BackgroundService
         App.AlertsEnabled && App.AnalysisNotificationsEnabled;
 
     /// <summary>
-    /// #3467: one same-statement-pileup evaluation per enabled server, per collection cycle, Lite's twin of the Darling worker's
-    /// EvaluateSameStatementPileupAsync. Reads the newest active-query snapshot window (v_query_snapshots alone, so the trigger survives
-    /// Query-Store-less deployments, #2296), hands it to the shared detector, and routes a detection through the same finding machinery as the
-    /// scheduled pass (mute-filter, materialize, drill-down, persist, notify-if-delivering), so the finding inherits the mute registry, occurrence
-    /// folding, notify_severity and the incident-keyed cooldown. The single NotifyAsync below sits under the ShouldNotifyAnalysisFindings
-    /// local, carries its own #3465 census entry (Inline), and is pinned in both directions by AlertMasterSwitchSurfaceTests.
-    ///
-    /// <para>Production is gated by App.AnalysisEnabled (D0, findings persist whatever the master switch says), and delivery alone rides
-    /// ShouldNotifyAnalysisFindings (#3464). A fault costs one log line and this cycle's evaluation, never the collection loop: the next cycle
-    /// re-derives a live pileup.</para>
+    /// #3467: one same-statement-pileup evaluation per enabled server per cycle, Lite's twin of Darling's
+    /// EvaluateSameStatementPileupAsync. It reads v_query_snapshots alone, so it needs no Query Store (#2296).
+    /// The single NotifyAsync sits under the ShouldNotifyAnalysisFindings local (#3465 census: Inline,
+    /// AlertMasterSwitchSurfaceTests). App.AnalysisEnabled gates production, that local only delivery (#3464).
+    /// A fault costs this cycle's evaluation, never the collection loop.
     /// </summary>
     private async Task RunPileupSweepAsync(CancellationToken stoppingToken)
     {

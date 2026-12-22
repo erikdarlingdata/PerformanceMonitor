@@ -14,14 +14,13 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The application name each background pass and collector puts on its store connection (#9416), so <c>pg_stat_activity</c>,
-/// lock waits and <c>%a</c> log lines say which step is running. Every name starts with <see cref="ServicePrefix"/>, which keeps the
-/// <c>PerformanceMonitorDarling</c> prefix the remediation guards match.
+/// The application name each background pass and collector puts on its store connection (#9416), so
+/// <c>pg_stat_activity</c>, lock waits and <c>%a</c> log lines name the step. Every name starts with
+/// <see cref="ServicePrefix"/>, keeping the <c>PerformanceMonitorDarling</c> prefix the remediation guards match.
 ///
-/// <para>The name is set per lease, not per pool: Npgsql keys a pool by connection string, so a pool per name would
-/// multiply connections against the store's <c>max_connections</c>. A pooled connection reset (<c>DISCARD ALL</c>) restores
-/// the starting <c>application_name</c>, so no later user inherits a step's name. An idle pooled connection can show its last
-/// step's name until it is leased again.</para>
+/// <para>Set per lease: Npgsql keys pools by connection string, so a pool per name would multiply connections
+/// against <c>max_connections</c>. The reset (<c>DISCARD ALL</c>) restores the starting name. An idle pooled
+/// connection can show its last step's name until leased again.</para>
 /// </summary>
 public static class StoreSessionNames
 {

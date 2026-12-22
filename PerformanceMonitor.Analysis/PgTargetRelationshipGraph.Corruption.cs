@@ -12,14 +12,12 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The corruption chain (#12203): <c>PG_CHECKSUM_FAILURES</c> → <c>PG_CORRUPTION_LOG_EVENTS</c>. A page that fails its checksum on a read also writes an <c>XX001</c> error to the server log,
-/// so one damaged page fires both facts. <c>InferenceEngine.ClusterIntoIncidents</c> groups stories by graph edges only, so without the edge the notifier sent two pages for one event.
-/// <para>The checksum count is the root: the counter needs no log format, while the log fact needs a SQLSTATE-bearing log. If the log fact roots first, the edge still unions the two stories, so the page count is one either way.
-/// Either root pages on its own under the routing exemption in <c>FindingRouting</c>.</para>
-/// <para>Same database only (#12210): each fact names one database (the one with the most failures or events), so the edge follows only when the two match. A fact with no database is server-scoped and links to either side,
-/// the rule <c>InferenceEngine.CanUnionAcrossDatabase</c> applies. The checksum fact has none when the shared catalogs failed most, and the log fact has none when its top group is log lines with no database
-/// (<c>pg_log_events.database_name</c> is null). Damage in database A and an error logged for database B stay two incidents.</para>
-/// <para>No reverse edge (a log line alone does not say a checksum failed, because checksums may be off), and no edge to any other fact. The log lines are not claimed to be the very page the counter counted: XX002 feeds the log fact too.</para>
+/// The corruption chain (#12203): <c>PG_CHECKSUM_FAILURES</c> to <c>PG_CORRUPTION_LOG_EVENTS</c>. A bad page also writes
+/// <c>XX001</c>, and <c>InferenceEngine.ClusterIntoIncidents</c> groups only by edges, so the edge makes one page of one event.
+/// The checksum count is the root (no log format needed). Either root pages alone under <c>FindingRouting</c>'s exemption.
+/// <para>Same database only (#12210). A fact with no database (shared catalogs failed most, or log lines with none) links to
+/// either side, per <c>InferenceEngine.CanUnionAcrossDatabase</c>.</para>
+/// <para>No reverse edge (checksums may be off) and no other edges. Log lines are not claimed to be the counted page (XX002).</para>
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {

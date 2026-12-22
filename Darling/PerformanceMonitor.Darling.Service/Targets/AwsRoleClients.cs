@@ -16,13 +16,12 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
 /// Builds the AWS clients the RDS readers use, for a server with its own AWS role or none (#5452).
-/// <para>A server with no role gets the SDK's default credential chain. A server with a role gets a client bound to the credentials
-/// <see cref="AwsRoleCredentialCache.For"/> hands back, and <c>For</c> checks the allow list and the partition first, so a refused role
-/// throws <see cref="AwsRoleAssumeException"/> before any client is built or AWS call made.</para>
-/// <para>A role is never read with the process credentials. The public constructors still take a plain <c>Func&lt;string, IAmazonRDS&gt;</c>
-/// (and the PI twin), which cannot say which role. Such a factory serves a server with no role and refuses one with a role
-/// (<see cref="InvalidOperationException"/>), because the host's own credentials would read the wrong account. The default factories with
-/// no cache refuse a role the same way.</para>
+/// <para>No role gets the SDK's default chain. A role gets a client bound to <see cref="AwsRoleCredentialCache.For"/>'s credentials, which
+/// checks the allow list and partition first, so a refused role throws <see cref="AwsRoleAssumeException"/> before any client or AWS
+/// call.</para>
+/// <para>A role is never read with the process credentials. A plain factory (the public <c>Func&lt;string, IAmazonRDS&gt;</c> constructors,
+/// the PI twin, or a default with no cache) cannot say which role, so it throws <see cref="InvalidOperationException"/> for a server that
+/// has one, because the host's credentials would read the wrong account.</para>
 /// </summary>
 internal static class AwsRoleClients
 {

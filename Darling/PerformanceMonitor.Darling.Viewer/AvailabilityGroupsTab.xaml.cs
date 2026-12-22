@@ -19,14 +19,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The fleet-level Availability Groups tab (#991) — the desktop twin of the web dashboard's AG page, following
-/// the same self-loading control convention as <see cref="JobHistoryTab"/>: construct, <c>Initialize</c> with the
-/// data service, then <c>RefreshAgAsync</c> from the shell on tab activation and on the refresh timer.
+/// The fleet Availability Groups tab (#991), twin of the web AG page, self-loading like <see cref="JobHistoryTab"/>
+/// (<c>Initialize</c>, then <c>RefreshAgAsync</c> on activation and timer).
 ///
-/// <para>The tab is HIDDEN until the store actually has AG rows — Always On is opt-in and most fleets have none,
-/// so a permanently visible tab that only ever says "nothing here" is noise. The shell owns that reveal (it owns
-/// the TabItem); this control reports whether it found anything via <see cref="HasAvailabilityGroups"/>. Deep
-/// state is never lost by hiding: the tab renders an honest empty state if it is shown with no rows.</para>
+/// <para>Hidden until the store has AG rows. The shell owns the reveal through <see cref="HasAvailabilityGroups"/>, and the tab
+/// renders an empty state if shown with no rows.</para>
 /// </summary>
 public partial class AvailabilityGroupsTab : UserControl
 {

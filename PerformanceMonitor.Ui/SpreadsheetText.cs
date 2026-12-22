@@ -11,13 +11,10 @@ using System;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Keeps exported and copied text from being read as a spreadsheet formula: a text cell that starts with <c>=</c>, <c>+</c>,
-/// <c>-</c> or <c>@</c>, or with a tab or a carriage return, gets a leading apostrophe.
-///
-/// <para>Text only. A typed non-string value is left alone by <see cref="NeutralizeCell"/>, and a string that is a plain
-/// number (<c>-5</c>, <c>-1.5E-05</c>) is left alone by <see cref="Neutralize"/>, so a negative number stays a number.</para>
-///
-/// <para>Every grid copy, grid CSV export and chart CSV export goes through this class. It is idempotent.</para>
+/// Keeps exported and copied text from being read as a spreadsheet formula: a text cell that starts with <c>=</c>, <c>+</c>, <c>-</c>,
+/// <c>@</c>, tab or carriage return gets a leading apostrophe.
+/// <para>Text only: <see cref="NeutralizeCell"/> leaves a non-string alone and <see cref="Neutralize"/> a plain number (<c>-5</c>,
+/// <c>-1.5E-05</c>). Every grid copy, grid CSV export and chart CSV export goes through this class. Idempotent.</para>
 /// </summary>
 public static class SpreadsheetText
 {

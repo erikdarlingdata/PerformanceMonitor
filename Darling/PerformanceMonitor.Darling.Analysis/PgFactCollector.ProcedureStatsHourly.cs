@@ -82,14 +82,10 @@ SELECT COALESCE((SELECT MAX(version) FROM darling_schema_version), 0),
        to_regclass('collect.' || $1) IS NOT NULL";
 
     /// <summary>
-    /// #11356: the middle whole hours of the window that <c>procedure_stats_io_hourly</c> may answer, or null to read raw alone.
-    /// The mid runs from the first whole hour at or after the window's start to the last whole hour at or before its end, and stops at
-    /// the rollup's materialization watermark. It is trusted only when the count guard (<see cref="IntervalRollupCountGuard.SqlForBound"/>,
-    /// the bound form of <see cref="IntervalRollupCountGuard.SqlFor(string, bool, bool, string, bool)"/>, over the io hourly and its
-    /// sample-count child <see cref="IoHourlySampleCounts"/>) proves the rollup holds every raw row the hour ledger counted, hour by hour,
-    /// in the read's snapshot. The plain guard costs more than the raw read, so a store without the child reads raw. A guard that fails,
-    /// covers too little, times out or faults reads raw too (same figures, only slower). A fault is undone to its savepoint so the read
-    /// still runs in the snapshot. The caller owns <paramref name="snapshot"/>.
+    /// #11356: the whole hours <c>procedure_stats_io_hourly</c> may answer (up to its watermark), or null to read raw. Trusted only
+    /// when <see cref="IntervalRollupCountGuard.SqlForBound"/> proves in the read's snapshot that it holds every ledger-counted raw
+    /// row. Without <see cref="IoHourlySampleCounts"/> raw is read (the plain guard costs more). A failing, short, timed-out or faulted
+    /// guard reads raw (a fault rolls back to its savepoint). The caller owns <paramref name="snapshot"/>.
     /// </summary>
     private async Task<(DateTime Start, DateTime End)?> PlanProcedureStatsMidAsync(
         NpgsqlConnection connection, NpgsqlTransaction snapshot, int serverId, DateTime start, DateTime end, AnalysisContext context)

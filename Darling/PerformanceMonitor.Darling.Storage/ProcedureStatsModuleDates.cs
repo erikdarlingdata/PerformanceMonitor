@@ -20,13 +20,11 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store half of the deploy collector (#6009, D16 of #5632 Phase C, option C). <see cref="ReadWatchedAsync"/> says which
-/// modules a pending deploy follow-up waits on, for one server, and <see cref="StampAsync"/> writes the <c>modify_date</c> the
-/// collector read for them onto the rows of the batch just copied, in the COPY's transaction. Every other row keeps a NULL
-/// <c>module_modify_date</c> (the V193 column, no rung).
-///
-/// <para>A follow-up UPDATE, not a payload column, because <c>PayloadColumns</c> is shared with Lite's DuckDB schema, which has
-/// no such column.</para>
+/// The store half of the deploy collector (#6009). <see cref="ReadWatchedAsync"/> says which modules a pending deploy
+/// follow-up waits on for one server, and <see cref="StampAsync"/> writes their <c>modify_date</c> onto the batch just
+/// copied, in the COPY's transaction. Other rows keep a NULL <c>module_modify_date</c> (the V193 column).
+/// <para>A follow-up UPDATE, not a payload column, because <c>PayloadColumns</c> is shared with Lite's DuckDB schema,
+/// which lacks the column.</para>
 /// </summary>
 public static class ProcedureStatsModuleDates
 {

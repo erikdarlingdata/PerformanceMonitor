@@ -13,14 +13,11 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Which servers have a "Server Unreachable" send still running (#4795), so the loop does not send the same retry
-/// twice. The loop never waits on SMTP or a webhook, and the retry's due time moves only when the send's answer is
-/// recorded.
-/// <para><see cref="Begin"/> runs before the hand-off and <see cref="End"/> in a <c>finally</c>. <see cref="RetryDueUtc"/>
-/// is none while a send runs. The tracker is not cleared at dispatch: that would end the failed-send streak, and the
-/// next failure would wait a minute instead of doubling.</para>
-/// <para>Counted, so overlapping sends for one server hold the retry until the last ends. UI thread only, like the
-/// connection dictionaries in <c>MainWindow</c>.</para>
+/// Which servers have a "Server Unreachable" send still running (#4795), so the loop (which never waits on SMTP or a webhook) does not send
+/// the same retry twice.
+/// <para><see cref="Begin"/> runs before the hand-off and <see cref="End"/> in a <c>finally</c>. <see cref="RetryDueUtc"/> is none while a
+/// send runs. The tracker is not cleared at dispatch, which would end the failed-send streak and reset the doubling wait.</para>
+/// <para>Counted, so overlapping sends hold the retry until the last ends. UI thread only.</para>
 /// </summary>
 public sealed class ConnectionAlertSendsInFlight
 {

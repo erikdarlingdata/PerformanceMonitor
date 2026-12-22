@@ -26,15 +26,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The fleet server-tag WRITE tools (#5085): create, update, delete, assign and unassign. Every result names the
-/// custom alert rules the change affects (<c>affected_rules</c>).
+/// The fleet server-tag write tools (#5085). Every result names the affected custom alert rules
+/// (<c>affected_rules</c>).
 ///
-/// <para>Every tool hands off to a <c>...Core</c> over <see cref="IServerTagStore"/>. The <see cref="ServerTagRules"/>
-/// checks run in the core before the write and again in the store under its lock, so a racing writer cannot slip past them.
-/// The returned tag is re-read from the <c>after</c> snapshot, and a refusal returns before any write.</para>
+/// <para><see cref="ServerTagRules"/> checks run in each <c>...Core</c> before the write and again in the store
+/// under its lock, so a racing writer cannot slip past. A refusal returns before any write.</para>
 ///
-/// <para>The admin gate is a grant: the <c>mcp</c> role holds INSERT/UPDATE/DELETE on only <c>config.server_tags</c> and
-/// <c>config.server_tag_map</c> (<see cref="DarlingManagedRoles"/>). Without them the write fails with 42501.</para>
+/// <para>The admin gate is a grant: the <c>mcp</c> role writes only <c>config.server_tags</c> and
+/// <c>config.server_tag_map</c> (<see cref="DarlingManagedRoles"/>), else 42501.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpServerTagTools

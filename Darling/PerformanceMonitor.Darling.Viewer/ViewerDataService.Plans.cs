@@ -107,15 +107,14 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The Query Store plan for ONE plan_id (#2210). The fact rows carry a NULL plan placeholder and the plan lives once in its routed content
-    /// (#11516: <c>collect.plan_content</c> by the stamp's day, or <c>query_plan_dim</c> for a NULL-routed stamp),
-    /// reached through <c>collect.query_store_plan_map</c> on its primary key.
-    /// <para>
-    /// The dimension join is a LEFT join so an empty result has two meanings. NO row means the map has never heard of the plan and the
-    /// caller falls back to the inline column. A row with NULL columns means the plan is absent (a NULL digest, or a digest the dimension GC
-    /// removed) and the inline column is not asked.
+    /// The Query Store plan for ONE plan_id (#2210). The plan lives once in routed content (#11516: <c>collect.plan_content</c> by the
+    /// stamp's day, or <c>query_plan_dim</c> for a NULL-routed stamp), reached through
+    /// <c>collect.query_store_plan_map</c>.
+    /// <para>The LEFT join gives empty two meanings: NO row means the map never heard of the plan and the caller falls back to the inline
+    /// column. A row with NULL columns means the plan is absent (NULL digest or removed by dimension GC) and the inline column is not
+    /// asked.
     /// </para>
-    /// The dimension row carries text, gzip bytes or text only, so both columns come back. $1 server_id, $2 database_name, $3 plan_id.
+    /// $1 server_id, $2 database_name, $3 plan_id.
     /// </summary>
     public static readonly string QueryStorePlanViaMapSql = $"""
         SELECT d.query_plan_xml, d.query_plan_gz
@@ -160,11 +159,11 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The latest captured procedure_stats plan for a Top-Procedures row, keyed by (server, database, schema, object).
-    /// Read from the base <c>procedure_stats</c> table (there is no v_procedure_stats view), so this read resolves the #1767 plan
-    /// dimension itself. Lite always writes NULL here. $1 server_id, $2 database_name, $3 schema_name, $4 object_name, $5 plan_handle (#7175).
-    /// <para>A recompiled procedure has a row per plan_handle and the newest snapshot holds the new plan, so a history row's $5 sorts first.
-    /// With no match the read falls back to the newest plan. NULL $5 is the plain newest-first read.</para>
+    /// The latest captured procedure_stats plan for a Top-Procedures row. Reads the base <c>procedure_stats</c> table (there is no view),
+    /// so it resolves the #1767 plan dimension itself. Lite always writes NULL here. $1 server_id, $2 database_name, $3
+    /// schema_name, $4 object_name, $5 plan_handle (#7175).
+    /// <para>A recompiled procedure has a row per plan_handle, so a history row's $5 sorts first. With no match (or NULL $5) the newest
+    /// plan wins.</para>
     /// </summary>
     public static readonly string ProcedureStatsPlanXmlSql = $"""
         SELECT COALESCE(ps.query_plan_xml, c.query_plan_xml), c.query_plan_gz, ps.plan_handle, ps.collection_time

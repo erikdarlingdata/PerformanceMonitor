@@ -17,14 +17,12 @@ namespace PerformanceMonitor.Notifications;
 public static class AlertFiringLog
 {
     /// <summary>
-    /// The line for an alert that just FIRED. Severity is spelled out rather than left to the log level, so a
-    /// reader filtering on text need not know how each app maps severity to level. A muted alert is still
-    /// logged, flagged: muting suppresses the notification channels, not the operator's ability to find the
-    /// event afterwards.
+    /// The line for an alert that just FIRED. Severity is spelled out so a reader filtering on text need not know each app's level mapping.
+    /// A
+    /// muted alert is still logged and flagged: muting suppresses notification channels, not finding the event later.
     /// </summary>
     /// <param name="shortMessage">
-    /// Optional, because <c>AlertOutcome.ShortMessage</c> is nullable and most conditions never set one. When
-    /// absent the line stops after the server name instead of ending in a dangling colon.
+    /// Optional (<c>AlertOutcome.ShortMessage</c> is nullable). When absent the line stops after the server name, with no dangling colon.
     /// </param>
     public static string Fired(
         string serverName, string metricName, string severity, string? shortMessage, bool muted, bool held = false) =>

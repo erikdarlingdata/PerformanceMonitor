@@ -15,15 +15,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The Availability Group topology read for Lite's AG tab (#991), the DuckDB half only. Banding and the card projection
-/// come from <see cref="AgTopology"/> (PerformanceMonitor.Common), shared with Darling's viewer tab and the web dashboard.
-///
-/// <para>Not <c>GetLatestAgReplicaStatesAsync</c>: that read serves the alert path (#1696), selects five columns, and
-/// drops rows whose <c>ag_name</c> or <c>replica_server_name</c> is NULL because they cannot be keyed. Those NULLs appear
-/// under WSFC quorum loss, when the page matters most, so this read keeps them and they render as a dash.</para>
-///
-/// <para>Lite monitors one server, so each AG gets one card from that server's perspective. On a secondary the DMV
-/// returns only local information, so Lite shows one replica and no primary.</para>
+/// The AG topology read for Lite's AG tab (#991), DuckDB half only: banding and projection are <see cref="AgTopology"/>.
+/// <para>Not <c>GetLatestAgReplicaStatesAsync</c> (alert path, #1696), which drops NULL <c>ag_name</c> or <c>replica_server_name</c>
+/// rows. Those NULLs appear under WSFC quorum loss, when the page matters most, so this read keeps them.</para>
+/// <para>One server per card: a secondary's DMV returns only local information, so Lite shows one replica and no primary.</para>
 /// </summary>
 public partial class LocalDataService
 {

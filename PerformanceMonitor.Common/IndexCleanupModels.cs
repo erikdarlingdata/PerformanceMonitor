@@ -12,13 +12,10 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// One captured per-index row consumed by <see cref="IndexCleanupAnalyzer"/>: the analysis-relevant subset of the
-    /// <c>index_object_stats</c> snapshot. It is a Common-local contract so the analyzer does not depend on the collector
-    /// assembly.
-    ///
-    /// <para><see cref="KeyColumns"/> and <see cref="IncludedColumns"/> arrive in sp_IndexCleanup's delimited <c>QUOTENAME</c>
-    /// form (keys <c>[a], [b] DESC</c> in key-ordinal order, includes in column-name order), so the string-comparison dedupe
-    /// ports byte-for-byte and generated scripts take the strings verbatim.</para>
+    /// One captured per-index row for <see cref="IndexCleanupAnalyzer"/> from <c>index_object_stats</c>. Common-local, so the
+    /// analyzer does not depend on the collector assembly.
+    /// <para><see cref="KeyColumns"/> and <see cref="IncludedColumns"/> are in sp_IndexCleanup's delimited <c>QUOTENAME</c> form,
+    /// (keys in key-ordinal order, includes by name), so the dedupe ports byte-for-byte and scripts take them verbatim.</para>
     /// </summary>
     public sealed record IndexCleanupIndexInput
     {
