@@ -21,7 +21,7 @@ using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
-namespace PerformanceMonitor.Darling.Tests;
+namespace Darling.Tests;
 
 /// <summary>
 /// The alert settings row is read by column position, so two columns of one type read in the wrong order change a
@@ -82,7 +82,7 @@ END $$", ct);
 
                 var view = await provider.LoadViewAsync(new DarlingConfig(), ct);
                 Assert.NotNull(view);
-                foreach (var (name, _) in columns)
+                foreach (var (name, _, _) in columns)
                 {
                     Check(wrong, "service load", name, stored[name],
                         Find(view.Alerts, name)
@@ -93,14 +93,14 @@ END $$", ct);
 
                 var mcp = (await DarlingAlertReader.GetAlertConfigurationAsync(dataSource, ct)).Settings;
                 Assert.NotNull(mcp);
-                foreach (var (name, _) in columns)
+                foreach (var (name, _, _) in columns)
                 {
                     Check(wrong, "get_alert_settings read", name, stored[name], Find(mcp, name));
                 }
 
                 var row = await viewer.GetAlertSettingsAsync(ct);
                 Assert.NotNull(row);
-                foreach (var (name, _) in columns)
+                foreach (var (name, _, _) in columns)
                 {
                     Check(wrong, "viewer read", name, stored[name], Find(row, name));
                 }
