@@ -96,9 +96,7 @@ public static class StoreConnectionSelfTest
             return results;
         }
 
-        var host = builder.Host;
-        var port = builder.Port;
-        if (string.IsNullOrWhiteSpace(host))
+        if (string.IsNullOrWhiteSpace(builder.Host))
         {
             results.Add(new LayerResult(ConfigLayer, LayerOutcome.Failed,
                 "connection string parsed but names no Host", stopwatch.Elapsed));
@@ -123,36 +121,40 @@ public static class StoreConnectionSelfTest
             return results;
         }
 
+        var endpoints = SplitEndpoints(builder.Host, builder.Port);
+        var endpointText = string.Join(", ", endpoints.Select(e => $"{e.Host}:{e.Port.ToString(CultureInfo.InvariantCulture)}"));
         var sslDisabled = builder.SslMode == SslMode.Disable;
         results.Add(new LayerResult(ConfigLayer, LayerOutcome.Passed,
-            $"parsed; endpoint {host}:{port.ToString(CultureInfo.InvariantCulture)}, ssl mode {builder.SslMode}", stopwatch.Elapsed));
+            $"parsed; {(endpoints.Count == 1 ? "endpoint" : "endpoints")} {endpointText}, ssl mode {builder.SslMode}", stopwatch.Elapsed));
 
-        /* ---- dns: IP literals need no lookup; otherwise resolve and name what we got. */
-        IPAddress[] addresses;
+        /* ---- dns: IP literals need no lookup. Every host of a list is looked up, and one that resolves is enough. */
+        var targets = new List<(IPAddress Address, int Port)>();
+        var resolved = new List<string>();
+        var unresolved = new List<string>();
+        var lookups = 0;
         stopwatch.Restart();
-        if (IPAddress.TryParse(host, out var literal))
+        foreach (var (host, port) in endpoints)
         {
-            addresses = new[] { literal };
-            results.Add(new LayerResult(DnsLayer, LayerOutcome.Skipped,
-                "host is an IP literal; no DNS lookup needed", stopwatch.Elapsed));
-        }
-        else
-        {
+            if (IPAddress.TryParse(host, out var literal))
+            {
+                targets.Add((literal, port));
+                continue;
+            }
+
+            lookups++;
             try
             {
                 using var dnsCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 dnsCts.CancelAfter(NetworkProbeTimeout);
-                addresses = await Dns.GetHostAddressesAsync(host, dnsCts.Token);
+                var addresses = await Dns.GetHostAddressesAsync(host, dnsCts.Token);
                 if (addresses.Length == 0)
                 {
-                    results.Add(new LayerResult(DnsLayer, LayerOutcome.Failed,
-                        $"'{host}' resolved to no addresses", stopwatch.Elapsed));
-                    AddNotReached(results, TcpLayer, TlsLayer, AuthLayer, SchemaLayer);
-                    return results;
+                    unresolved.Add($"'{host}' resolved to no addresses");
+                    continue;
                 }
 
-                results.Add(new LayerResult(DnsLayer, LayerOutcome.Passed,
-                    $"'{host}' → {string.Join(", ", addresses.Select(a => a.ToString()))}", stopwatch.Elapsed));
+                targets.AddRange(addresses.Select(a => (a, port)));
+                resolved.Add($"'{host}' → {string.Join(", ", addresses.Select(a => a.ToString()))}");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -160,11 +162,25 @@ public static class StoreConnectionSelfTest
             }
             catch (Exception ex)
             {
-                results.Add(new LayerResult(DnsLayer, LayerOutcome.Failed,
-                    $"could not resolve '{host}': {Trim(ex)}", stopwatch.Elapsed));
-                AddNotReached(results, TcpLayer, TlsLayer, AuthLayer, SchemaLayer);
-                return results;
+                unresolved.Add($"could not resolve '{host}': {Trim(ex)}");
             }
+        }
+
+        if (lookups == 0)
+        {
+            results.Add(new LayerResult(DnsLayer, LayerOutcome.Skipped,
+                "host is an IP literal; no DNS lookup needed", stopwatch.Elapsed));
+        }
+        else if (targets.Count == 0)
+        {
+            results.Add(new LayerResult(DnsLayer, LayerOutcome.Failed, string.Join("; ", unresolved), stopwatch.Elapsed));
+            AddNotReached(results, TcpLayer, TlsLayer, AuthLayer, SchemaLayer);
+            return results;
+        }
+        else
+        {
+            results.Add(new LayerResult(DnsLayer, LayerOutcome.Passed,
+                string.Join("; ", resolved.Concat(unresolved)), stopwatch.Elapsed));
         }
 
         /* ---- tcp: reach the port on any resolved address. DNS passing while TCP fails is the
@@ -172,7 +188,7 @@ public static class StoreConnectionSelfTest
         stopwatch.Restart();
         string? tcpFailure = null;
         var connected = false;
-        foreach (var address in addresses)
+        foreach (var (address, port) in targets)
         {
             try
             {
@@ -308,6 +324,34 @@ public static class StoreConnectionSelfTest
     }
 
     /// <summary>
+    /// Splits a Host value as Npgsql does when it builds a data source: a comma separates hosts, and each may end in ":port"
+    /// (a bare IPv6 address has none, a bracketed one may). The builder's own <c>Host</c> and <c>Port</c> stay unsplit (#12708).
+    /// </summary>
+    private static List<(string Host, int Port)> SplitEndpoints(string hostList, int defaultPort)
+    {
+        var endpoints = new List<(string Host, int Port)>();
+        foreach (var entry in hostList.Split(','))
+        {
+            var host = entry.Trim();
+            var separator = host.LastIndexOf(':');
+            if (separator >= 0)
+            {
+                var otherColon = host.AsSpan(0, separator).LastIndexOf(':');
+                var bracket = host.LastIndexOf(']');
+                if (otherColon < 0 || (separator > bracket && otherColon < bracket))
+                {
+                    endpoints.Add((host[..separator], int.Parse(host.AsSpan(separator + 1), NumberStyles.Integer, CultureInfo.InvariantCulture)));
+                    continue;
+                }
+            }
+
+            endpoints.Add((host, defaultPort));
+        }
+
+        return endpoints;
+    }
+
+    /// <summary>
     /// The schema layer's fallback when <c>darling_schema_version</c> is unreadable: report whether this is a Darling store at all
     /// (via information_schema, readable by every role). A viewer-role connection lands here by design (the version table is
     /// owner-only), so "store detected, exact version unreadable by this role" is Skipped, not Failed.
@@ -360,7 +404,7 @@ public static class StoreConnectionSelfTest
     /// <summary>
     /// Attributes a failed <c>Open</c> to the TLS or the auth layer. Pure, so unit tests pin the table. Auth shapes: SQLSTATEs 28P01
     /// (invalid password), 28000 (invalid authorization) and 3D000 (unknown database), which the server only sends after a successful
-    /// handshake. TLS shapes: <see cref="AuthenticationException"/> anywhere in the chain, or an Npgsql failure whose message names
+    /// handshake, and Npgsql's own refusal when the server asks for a password it does not have (#12708). TLS shapes: <see cref="AuthenticationException"/> anywhere in the chain, or an Npgsql failure whose message names
     /// SSL, TLS or certificate. Anything else defaults to TLS with the raw message, because it happened after TCP and before authentication.
     /// </summary>
     public static (string Layer, string Detail) ClassifyOpenFailure(Exception ex)
@@ -379,12 +423,14 @@ public static class StoreConnectionSelfTest
             };
         }
 
-        for (Exception? walk = ex; walk is not null; walk = walk.InnerException)
+        if (Chain(ex).Any(e => e is NpgsqlException && e.Message.StartsWith("No password has been provided", StringComparison.Ordinal)))
         {
-            if (walk is AuthenticationException)
-            {
-                return (TlsLayer, $"TLS handshake failed: {walk.Message} — wrong/expired certificate, hostname mismatch, or the server does not speak TLS on this port");
-            }
+            return (AuthLayer, "the server asks for a password and the connection string has none");
+        }
+
+        if (Chain(ex).OfType<AuthenticationException>().FirstOrDefault() is { } handshake)
+        {
+            return (TlsLayer, $"TLS handshake failed: {handshake.Message} — wrong/expired certificate, hostname mismatch, or the server does not speak TLS on this port");
         }
 
         var message = Trim(ex);
@@ -491,17 +537,22 @@ public static class StoreConnectionSelfTest
         }
     }
 
-    private static PostgresException? FindPostgres(Exception ex)
+    private static PostgresException? FindPostgres(Exception ex) => Chain(ex).OfType<PostgresException>().FirstOrDefault();
+
+    /// <summary>The exception and everything inside it. A failed list of hosts wraps one exception per host in an aggregate.</summary>
+    private static IEnumerable<Exception> Chain(Exception ex)
     {
-        for (Exception? walk = ex; walk is not null; walk = walk.InnerException)
+        yield return ex;
+        IEnumerable<Exception> inners = ex is AggregateException aggregate ? aggregate.InnerExceptions
+            : ex.InnerException is { } single ? new[] { single }
+            : Array.Empty<Exception>();
+        foreach (var inner in inners)
         {
-            if (walk is PostgresException pg)
+            foreach (var nested in Chain(inner))
             {
-                return pg;
+                yield return nested;
             }
         }
-
-        return null;
     }
 
     /// <summary>Innermost message — the outer Npgsql wrapper usually just repeats "an exception occurred".</summary>
