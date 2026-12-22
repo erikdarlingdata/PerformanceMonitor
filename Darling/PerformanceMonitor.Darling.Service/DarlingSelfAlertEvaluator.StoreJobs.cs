@@ -249,7 +249,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     NoteStateSend(JobCadenceMetric, key, delivery);
                 }
             }
-            else if (SawStateClear(JobCadenceMetric, key) && _activeJobOverCadence.TryRemove(key, out var was) && was)
+            else if (SawStateClear(JobCadenceMetric, key) && await EpisodeEndedAsync(
+                _activeJobOverCadence, key, JobCadenceMetric, StoreKey(JobCadenceKeyPrefix + key), cancellationToken))
             {
                 EndStateAlert(_lastJobOverCadenceAlert, key, JobCadenceMetric, key);
                 await RecordResolutionAsync(new AlertResolution(
@@ -401,7 +402,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private async Task ClearRetentionHoldAsync(
         string key, RetentionHoldReading policy, double warnRatio, CancellationToken cancellationToken)
     {
-        if (!SawStateClear(RetentionHoldMetric, key) || !_activeRetentionHold.TryRemove(key, out var was) || !was)
+        if (!SawStateClear(RetentionHoldMetric, key) || !await EpisodeEndedAsync(
+            _activeRetentionHold, key, RetentionHoldMetric, StoreKey(RetentionHoldKeyPrefix + key), cancellationToken))
         {
             return;
         }
@@ -457,9 +459,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     ///
     /// <para>The text names the outcome: "repair pending" (<c>epoch_stale</c>), "a hole in the range" (<c>hole</c>),
     /// "not covered" (<c>not_covered</c>), "the purge failed" with the SqlState (<c>run_failed</c>).
-    /// A STANDING condition: fire once, re-fire on the cooldown, clear only when a later record says <c>"ran"</c> AND
-    /// the ratio is under the warning tier, because retention drops whole chunks and the first successful run after a
-    /// long hold does not instantly return to under-horizon.</para>
+    /// A STANDING condition: fire once, re-fire on the cooldown, clear only on a reading that proves it (#12628): a
+    /// current record says <c>"ran"</c> AND the ratio was measured and is under the warning tier, because retention drops
+    /// whole chunks and the first successful run after a long hold does not instantly return to under-horizon. An
+    /// unmeasured ratio, a tier still over, or a run that did not succeed leaves the alert as it is.</para>
     /// </summary>
     internal async Task ApplyRawPurgeOverHorizonAsync(
         IReadOnlyList<RawPurgeOverHorizonReading> readings, CancellationToken cancellationToken)
@@ -528,13 +531,15 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     NoteStateSend(RawPurgeOverHorizonMetric, key, delivery);
                 }
             }
-            else if (SawStateClear(RawPurgeOverHorizonMetric, key) && _activeRawPurgeOverHorizon.TryRemove(key, out var was) && was)
+            else if (lastRan && !recordStale && reading.OverHorizonRatio is double measured && measured < warnRatio
+                && SawStateClear(RawPurgeOverHorizonMetric, key) && await EpisodeEndedAsync(
+                    _activeRawPurgeOverHorizon, key, RawPurgeOverHorizonMetric, StoreKey(RawPurgeOverHorizonKeyPrefix + key), cancellationToken))
             {
                 EndStateAlert(_lastRawPurgeOverHorizonAlert, key, RawPurgeOverHorizonMetric, key);
                 await RecordResolutionAsync(new AlertResolution(
                     StoreKey(RawPurgeOverHorizonKeyPrefix + key), _storeLabel, RawPurgeOverHorizonMetric,
                     RawPurgeOverHorizonClearedMetric,
-                    $"{_storeLabel}: {label} purged successfully and is back under {warnRatio:F1}x its {reading.DropAfter} horizon"), cancellationToken);
+                    $"{_storeLabel}: {label} measures {measured:F1}x its {reading.DropAfter} horizon, under {warnRatio:F1}x, and the last recorded purge-trigger pass ran ({reading.LastPurge!.At:yyyy-MM-dd HH:mm} UTC)"), cancellationToken);
             }
         }
     }
@@ -609,7 +614,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 NoteStateSend(ComposeHoursStuckMetric, key, delivery);
             }
         }
-        else if (SawStateClear(ComposeHoursStuckMetric, key) && _activeComposeStuck.TryRemove(key, out var was) && was)
+        else if (SawStateClear(ComposeHoursStuckMetric, key) && await EpisodeEndedAsync(
+            _activeComposeStuck, key, ComposeHoursStuckMetric, StoreKey(ComposeHoursStuckKeyPrefix + key), cancellationToken))
         {
             EndStateAlert(_lastComposeStuckAlert, key, ComposeHoursStuckMetric, key);
             await RecordResolutionAsync(new AlertResolution(
@@ -852,8 +858,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     AfterSelfFire(ToastSlackMetric, _lastToastSlackAlert, key, now, ToastSlackRefire, delivery);
                 }
             }
-            else if (_activeToastSlack.TryRemove(key, out var was) && was)
+            else if (await EpisodeEndedAsync(_activeToastSlack, key, ToastSlackMetric, StoreKey(ToastSlackKeyPrefix + key), cancellationToken))
             {
+                /* #12628: the next occurrence is a new entry, so it is not held back by this one's daily re-fire. */
+                _lastToastSlackAlert.TryRemove(key, out _);
                 var why = file <= ToastSlackFileFloorBytes
                     ? $"TOAST file is {FormatGb(file)}, under the {FormatGb(ToastSlackFileFloorBytes)} floor"
                     : $"TOAST file is back at {pct.ToString("0.0", CultureInfo.InvariantCulture)}% live, over the {ToastSlackUtilisationBarPercent.ToString("0", CultureInfo.InvariantCulture)}% bar";
@@ -874,7 +882,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
     {
         await ApplyPlanContentDefaultRowsAsync(PlanContentLifecycleReadings.DefaultHoldsRows, cancellationToken);
         await ApplyPlanContentExpiryHeldAsync(PlanContentLifecycleReadings.ExpiryHeld, cancellationToken);
-        await ApplyPlanContentDanglingStampsAsync(PlanContentLifecycleReadings.TakeDanglingDeleted(), cancellationToken);
+        /* #12628: the count is used up only once the alert got out, so a send no channel took finds it again. */
+        var dangling = PlanContentLifecycleReadings.DanglingDeleted;
+        if (await ApplyPlanContentDanglingStampsAsync(dangling, cancellationToken) && dangling is int sent)
+        {
+            PlanContentLifecycleReadings.ConsumeDanglingDeleted(sent);
+        }
     }
 
     /// <summary>
@@ -914,8 +927,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 AfterSelfFire(PlanContentDefaultRowsMetric, _lastPlanContentDefaultAlert, PlanContentDefaultKey, now, PlanContentRefire, delivery);
             }
         }
-        else if (_activePlanContent.TryRemove(PlanContentDefaultKey, out var was) && was)
+        else if (await EpisodeEndedAsync(_activePlanContent, PlanContentDefaultKey, PlanContentDefaultRowsMetric, StoreKey(PlanContentDefaultKey), cancellationToken))
         {
+            _lastPlanContentDefaultAlert.TryRemove(PlanContentDefaultKey, out _);
             await RecordResolutionAsync(new AlertResolution(
                 StoreKey(PlanContentDefaultKey), _storeLabel, PlanContentDefaultRowsMetric,
                 PlanContentDefaultRowsClearedMetric,
@@ -960,8 +974,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 AfterSelfFire(PlanContentExpiryHeldMetric, _lastPlanContentExpiryAlert, PlanContentExpiryKey, now, PlanContentRefire, delivery);
             }
         }
-        else if (_activePlanContent.TryRemove(PlanContentExpiryKey, out var was) && was)
+        else if (await EpisodeEndedAsync(_activePlanContent, PlanContentExpiryKey, PlanContentExpiryHeldMetric, StoreKey(PlanContentExpiryKey), cancellationToken))
         {
+            _lastPlanContentExpiryAlert.TryRemove(PlanContentExpiryKey, out _);
             await RecordResolutionAsync(new AlertResolution(
                 StoreKey(PlanContentExpiryKey), _storeLabel, PlanContentExpiryHeldMetric,
                 PlanContentExpiryHeldClearedMetric,
@@ -973,11 +988,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// The daily sweep deleted dangling stamps (Info): <paramref name="deletedStamps"/> above 0. A sweep that finds none resolves it.
     /// Null (no sweep ran since the last read) leaves the standing state alone.
     /// </summary>
-    internal async Task ApplyPlanContentDanglingStampsAsync(int? deletedStamps, CancellationToken cancellationToken)
+    /// <returns>True when the count was announced: a channel took the alert, or none is configured (#12628).</returns>
+    internal async Task<bool> ApplyPlanContentDanglingStampsAsync(int? deletedStamps, CancellationToken cancellationToken)
     {
         if (!_settings.AlertsEnabled || deletedStamps is not int deleted)
         {
-            return;
+            return false;
         }
 
         var now = _utcNow();
@@ -1000,16 +1016,19 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     numericCurrentValue: deleted,
                     numericThresholdValue: 0,
                     cancellationToken);
-                AfterSelfFire(PlanContentDanglingStampsMetric, _lastPlanContentDanglingAlert, PlanContentDanglingKey, now, PlanContentRefire, delivery);
+                return !AfterSelfFire(PlanContentDanglingStampsMetric, _lastPlanContentDanglingAlert, PlanContentDanglingKey, now, PlanContentRefire, delivery);
             }
         }
-        else if (_activePlanContent.TryRemove(PlanContentDanglingKey, out var was) && was)
+        else if (await EpisodeEndedAsync(_activePlanContent, PlanContentDanglingKey, PlanContentDanglingStampsMetric, StoreKey(PlanContentDanglingKey), cancellationToken))
         {
+            _lastPlanContentDanglingAlert.TryRemove(PlanContentDanglingKey, out _);
             await RecordResolutionAsync(new AlertResolution(
                 StoreKey(PlanContentDanglingKey), _storeLabel, PlanContentDanglingStampsMetric,
                 PlanContentDanglingStampsClearedMetric,
                 $"{_storeLabel}: the plan content sweep found no dangling stamp"), cancellationToken);
         }
+
+        return false;
     }
 
     /// <summary>
@@ -1338,6 +1357,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
+        if (!reading.Read)
+        {
+            /* #12628: "could not read" is not "no job is stuck". Every tracked state and open alert stays as it is. */
+            LogPolicyJobSummary(census, rearmed: 0, fired: 0, alertsEnabled: true);
+            return;
+        }
+
         var now = _utcNow();
         var stillStuck = new HashSet<string>(StringComparer.Ordinal);
         var staleRollups = new HashSet<string>(StringComparer.Ordinal);
@@ -1559,8 +1585,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
         }
 
-        await ResolveCaughtUpDailyRollupsAsync(staleRollups, cancellationToken);
-        await CloseEndedStaleRollupEpisodesAsync(reading, staleRollups, cancellationToken);
+        if (reading.StaleRollupsRead)
+        {
+            await ResolveCaughtUpDailyRollupsAsync(staleRollups, cancellationToken);
+            await CloseEndedStaleRollupEpisodesAsync(reading, staleRollups, cancellationToken);
+        }
+
+        /* #12628: a job that was not judged keeps its state and its open row, as a stuck one does. */
+        foreach (var jobId in reading.Unjudged)
+        {
+            stillStuck.Add(jobId.ToString(CultureInfo.InvariantCulture));
+        }
+
         await CloseEndedPolicyJobEpisodesAsync(reading, stillStuck, cancellationToken);
 
         /* Recovery: any job we were tracking that is no longer stuck has recovered — drop its state and write
@@ -1595,10 +1631,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 continue;
             }
 
-            await RecordPolicyJobRecoveredAsync(band, key, cancellationToken);
+            var tracked = reading.Jobs.FirstOrDefault(j => j.JobId.ToString(CultureInfo.InvariantCulture) == key);
+            await RecordPolicyJobRecoveredAsync(band, key, PolicyJobEndedText(tracked), cancellationToken);
         }
 
-        _policyJobFirstPassDone = true;
+        /* #12628: the restart seed stays on until a pass has judged everything, so a job first seen later is still seeded. */
+        _policyJobFirstPassDone |= reading.StaleRollupsRead && reading.Unjudged.Count == 0;
         await ApplyPolicyJobFailuresAsync(reading.Jobs, now, cancellationToken);
         LogPolicyJobSummary(census, rearmed, fired, alertsEnabled: true);
     }
@@ -2092,11 +2130,17 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
     }
 
-    private Task RecordPolicyJobRecoveredAsync(PolicyJobBand band, string key, CancellationToken cancellationToken) =>
+    /// <summary>#12628: what a closing row may say about a job that left the stuck list: a paused or removed one is not running.</summary>
+    private static string PolicyJobEndedText(PolicyJobRunReading? job) =>
+        job is null ? "is no longer in the store's job list"
+        : job.Held ? "is paused, so it is no longer judged as stuck"
+        : "is running on schedule again";
+
+    private Task RecordPolicyJobRecoveredAsync(PolicyJobBand band, string key, string outcome, CancellationToken cancellationToken) =>
         RecordResolutionAsync(new AlertResolution(
             StoreKey(band.KeyPrefix + key), _storeLabel, band.Metric,
             band.RecoveredMetric,
-            $"TimescaleDB {band.Noun} {key} is running on schedule again"), cancellationToken);
+            $"TimescaleDB {band.Noun} {key} {outcome}"), cancellationToken);
 
     /// <summary>
     /// #7076: a job that is healthy but whose last fire row is still open in the alert history ended its episode while
@@ -2148,8 +2192,52 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             if (episodeStillOpen)
             {
-                await RecordPolicyJobRecoveredAsync(band, key, cancellationToken);
+                await RecordPolicyJobRecoveredAsync(band, key, PolicyJobEndedText(job), cancellationToken);
             }
+        }
+    }
+
+    /// <summary>#12628: the state alerts whose end was looked for in the history this process, by <see cref="StateRetryKey"/>.</summary>
+    private readonly ConcurrentDictionary<string, bool> _endedEpisodeChecked = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// #12628: called on a good reading that shows the condition gone. True when a resolution row is owed: this process's
+    /// own standing alert, or, on the first such reading for this key, a fire row still open in the history from before the
+    /// process started (the condition ended across the restart). A failed history read is logged and retried next pass.
+    /// </summary>
+    private async Task<bool> EpisodeEndedAsync(
+        ConcurrentDictionary<string, bool> active, string key, string metric, string historyKey, CancellationToken cancellationToken)
+    {
+        var doneKey = StateRetryKey(metric, key);
+        if (active.TryRemove(key, out var was) && was)
+        {
+            _endedEpisodeChecked[doneKey] = true;
+            return true;
+        }
+
+        if (_endedEpisodeChecked.ContainsKey(doneKey) || !StateAlertResolutionTitles.TryGetValue(metric, out var titles))
+        {
+            return false;
+        }
+
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            var rows = await (KeyedFleetMetrics.Contains(metric)
+                ? _historyStore.GetKeyedStandingAsync(historyKey, metric, titles, null, _serviceStartUtc)
+                : _historyStore.GetStandingAsync(historyKey, metric, titles, null, _serviceStartUtc));
+            _endedEpisodeChecked[doneKey] = true;
+            return rows.OpenFor(_ => true, null) is not null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning("Could not read the open {Metric} incident for {Key} from alert history after {ElapsedMs} ms; an ended incident may stay open until the next pass: {Message}", metric, historyKey, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(null, "standing incident close self-alert", readClock.ElapsedMilliseconds);
+            return false;
         }
     }
 

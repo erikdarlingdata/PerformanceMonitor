@@ -185,7 +185,8 @@ public partial class WebhookAlertService : IReportNoticeSends
 
         blocks.Add(new { type = "context", elements = new object[] { new { type = "mrkdwn", text = $"Sent by {branding.EditionName}" } } });
         var color = content.Verdict == "needs_person" ? "#D13438" : "#0078D4";
-        return JsonSerializer.Serialize(new { attachments = new object[] { new { color, blocks } } }, s_jsonOptions);
+        var fallback = SlackEscape($"{ReportNoticeTitle(content)} on {content.ServerName}");
+        return JsonSerializer.Serialize(new { attachments = new object[] { new { color, fallback, blocks } } }, s_jsonOptions);
     }
 
     /// <summary>
@@ -277,7 +278,8 @@ public partial class WebhookAlertService : IReportNoticeSends
         }
 
         blocks.Add(new { type = "context", elements = new object[] { new { type = "mrkdwn", text = $"Sent by {branding.EditionName}" } } });
-        return JsonSerializer.Serialize(new { attachments = new object[] { new { color = "#F7630C", blocks } } }, s_jsonOptions);
+        var fallback = SlackEscape($"{CorrectionNoticeTitle(content)} on {content.ServerName}");
+        return JsonSerializer.Serialize(new { attachments = new object[] { new { color = "#F7630C", fallback, blocks } } }, s_jsonOptions);
     }
 
     /// <summary>The Teams MessageCard of a report correction notice (#10345), with the link as markdown in the text as the report notice has it.</summary>
@@ -306,15 +308,7 @@ public partial class WebhookAlertService : IReportNoticeSends
             sections.Add(new { text = $"[Open the request]({requestUrl})", markdown = true });
         }
 
-        var card = new
-        {
-            @type = "MessageCard",
-            @context = "http://schema.org/extensions",
-            themeColor = "F7630C",
-            summary = $"[SQL Monitor] {CorrectionNoticeTitle(content)} on {content.ServerName}",
-            sections,
-        };
-        return JsonSerializer.Serialize(card, s_jsonOptions);
+        return SerializeMessageCard("F7630C", $"[SQL Monitor] {CorrectionNoticeTitle(content)} on {content.ServerName}", sections);
     }
 
     /// <summary>A link target inside a mrkdwn <c>&lt;url|label&gt;</c>: escaped, and a pipe percent-encoded so it cannot end the target early.</summary>
@@ -381,14 +375,21 @@ public partial class WebhookAlertService : IReportNoticeSends
             sections.Add(new { text = string.Join(" | ", links), markdown = true });
         }
 
-        var card = new
-        {
-            @type = "MessageCard",
-            @context = "http://schema.org/extensions",
-            themeColor = content.Verdict == "needs_person" ? "D13438" : "0078D4",
-            summary = $"[SQL Monitor] {ReportNoticeTitle(content)} on {content.ServerName}",
-            sections,
-        };
-        return JsonSerializer.Serialize(card, s_jsonOptions);
+        return SerializeMessageCard(
+            content.Verdict == "needs_person" ? "D13438" : "0078D4", $"[SQL Monitor] {ReportNoticeTitle(content)} on {content.ServerName}", sections);
     }
+
+    /// <summary>A Teams MessageCard. A dictionary, because the card's marker keys are <c>@type</c> and <c>@context</c>: on a C#
+    /// member the <c>@</c> is not part of the name, so an anonymous type writes <c>type</c> and <c>context</c> (#12629).</summary>
+    private static string SerializeMessageCard(string themeColor, string summary, List<object> sections) =>
+        JsonSerializer.Serialize(
+            new Dictionary<string, object>
+            {
+                ["@type"] = "MessageCard",
+                ["@context"] = "http://schema.org/extensions",
+                ["themeColor"] = themeColor,
+                ["summary"] = summary,
+                ["sections"] = sections,
+            },
+            s_jsonOptions);
 }

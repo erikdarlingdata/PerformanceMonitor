@@ -1601,16 +1601,25 @@ public sealed record PolicyJobRunReading(
 /// (#3816): the jobs the predicate flagged and every job it looked at.
 ///
 /// <para><see cref="Jobs"/> is the first read's result set even when a confirm read was taken, since the confirm
-/// only ratifies the <c>-infinity</c> arm. A pass that could not read yields <see cref="Empty"/>, so "nothing
-/// flagged" and "nothing read" differ in the summary line.</para>
+/// only ratifies the <c>-infinity</c> arm. A pass that could not read yields <see cref="Unread"/>. "Nothing read" and
+/// "read, and nothing flagged" are two answers (#12628): the second ends alerts, the first leaves them.</para>
 /// </summary>
 public sealed record StorePolicyJobHealth(
     IReadOnlyList<StuckPolicyJob> Stuck,
     IReadOnlyList<PolicyJobRunReading> Jobs)
 {
-    /// <summary>The unreadable pass: nothing flagged, nothing censused.</summary>
-    public static StorePolicyJobHealth Empty { get; } =
-        new(Array.Empty<StuckPolicyJob>(), Array.Empty<PolicyJobRunReading>());
+    /// <summary>The unreadable pass: nothing flagged, nothing censused, and nothing may be concluded from either.</summary>
+    public static StorePolicyJobHealth Unread { get; } =
+        new(Array.Empty<StuckPolicyJob>(), Array.Empty<PolicyJobRunReading>()) { Read = false, StaleRollupsRead = false };
+
+    /// <summary>False when the job statistics could not be read.</summary>
+    public bool Read { get; init; } = true;
+
+    /// <summary>False when the daily rollup watermarks could not be read, so a missing stale row does not mean caught up.</summary>
+    public bool StaleRollupsRead { get; init; } = true;
+
+    /// <summary>Jobs that read <c>-infinity</c> but whose confirm read failed: neither stuck nor clear on this pass.</summary>
+    public IReadOnlyList<long> Unjudged { get; init; } = Array.Empty<long>();
 }
 
 /// <summary>

@@ -49,7 +49,7 @@ import { keepScroll, refreshGridInPlace, replaceNodes } from "../refresh-in-plac
 import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
 import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, clampTileDetails } from "../util.js";
-import { forgetHeaderHeight, getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, isRememberedReason, rememberEngine, rememberHeaderHeight, rememberReason, rememberedHeaderHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
+import { forgetHeaderHeight, forgetNoteHeight, getDatabaseFilter, hasDatabaseFilter, isNoteHeight, isRememberedPostgres, isRememberedReason, rememberEngine, rememberHeaderHeight, rememberNoteHeight, rememberReason, rememberedHeaderHeight, rememberedNoteHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
 import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
@@ -381,8 +381,12 @@ export function renderServer(main, server, tabId, opts) {
 
   /* The bar and the note share one slot because both are decided by the same card. */
   /* #11930: the slot holds the tab bar's height (and the tab note's, for a tab that always has one) while the card that names the tabs is awaited.
-     #12568: a server remembered as PostgreSQL reserves the note its own registry gives the tab. */
-  const tabsSlot = el("div", { class: "subtabs-slot" + (tabAlwaysHasNote(tabId, isRememberedPostgres(server)) ? " with-note" : "") }, [loadingStrip()]);
+     #12568: a server remembered as PostgreSQL reserves the note its own registry gives the tab.
+     #12588: the note's reserve is the height it last drew for the tab and engine, and one line on a first visit. */
+  const rememberedPg = isRememberedPostgres(server);
+  const noteLine = tabAlwaysHasNote(tabId, rememberedPg);
+  const tabsSlot = el("div", { class: "subtabs-slot" + (noteLine ? " with-note" : "") }, [loadingStrip()]);
+  if (noteLine) holdNoteHeight(tabsSlot, rememberedNoteHeight(noteHeightKey(tabId, rememberedPg)));
   /* The notice for a carried-over range this tab reads only part of (reachNoteText), between the tab bar and the panels. */
   reachSlot = el("div", { class: "reach-note-slot" });
   if (!keep && !inPlace) {
@@ -602,6 +606,10 @@ function paintTabs(tabsSlot, server, tabId, card) {
   }
   showTabNote(tabNoteSlot, tab, tabReach());
   mount(tabsSlot, [subtabBar(server, tab, tabs), tabNoteSlot]);
+  tabNotePostgres = isPostgresTarget(card);
+  settleNoteHeight(tabsSlot, tabNoteSlot, tab, tabNotePostgres);
+  /* A card whose registry draws no note for a tab it does not mark as always noted gives up the room the slot held for one before the card arrived. */
+  if (card && !tabNoteSlot.firstChild && !tabAlwaysHasNote(tab.id, tabNotePostgres)) releaseNoteHeight(tabsSlot);
   redrawPanels();
   return tabs;
 }
@@ -611,14 +619,58 @@ let tabNoteSlot = null;
 /* What the note in tabNoteSlot says (its text and the hover text behind its info mark), so the same note is not drawn again. */
 let tabNoteKey = null;
 
-/** Put the tab's note in `slot`, unless the note already there says the same: that node stays where it is (#11981). */
+/** Put the tab's note in `slot`, unless the note already there says the same: that node stays where it is (#11981). True when the note was drawn again. */
 function showTabNote(slot, tab, reach) {
   const note = tabNote(tab, reach);
   const key = note ? note.textContent + "\u0000" + (tab.noteInfo || "") : "";
-  if (key === tabNoteKey) return;
+  if (key === tabNoteKey) return false;
   tabNoteKey = key;
   mount(slot, [note]);
+  return true;
 }
+
+/* The engine of the registry that drew the tab on screen, which keys its note's remembered height. */
+let tabNotePostgres = false;
+
+/** #12588: the key the height of a tab's note is remembered under, by the engine of the registry that draws the tab. */
+export function noteHeightKey(tabId, postgres) {
+  return (postgres ? "postgres/" : "sqlserver/") + tabId;
+}
+
+/** #12588: holds `px` as the height the slot reserves for the tab note. With no height held the slot reserves the one line its CSS names. */
+export function holdNoteHeight(slot, px) {
+  if (!px) return;
+  slot.style.setProperty("--tab-note-height", px + "px");
+  heldNoteSlots.add(slot);
+}
+
+/* The slots holding a note height now: a release touches the style of these only. */
+const heldNoteSlots = new WeakSet();
+
+/** #12588: gives up the slot's reserve for a note, the held height and the `with-note` class, so a tab that draws no note keeps no room for one. */
+function releaseNoteHeight(slot) {
+  dropHeldNoteHeight(slot);
+  slot.className = slot.className.replace(/\s*\bwith-note\b/, "");
+}
+
+/** #12588: drops the height the slot held for the note, so the drawn note's own content sets the slot's height and a resize that rewraps it leaves no gap. */
+function dropHeldNoteHeight(slot) {
+  if (slot && heldNoteSlots.delete(slot)) slot.style.removeProperty("--tab-note-height");
+}
+
+/** #12588: remembers the height the tab's note drew, so the next visit reserves that height before the card arrives and a note that drew differently replaces
+ *  it, and drops the slot's held height. A tab that drew no note forgets its height. A height that is not one (no layout, past the cap) is not remembered. */
+export function settleNoteHeight(tabsSlot, noteSlot, tab, postgres) {
+  dropHeldNoteHeight(tabsSlot);
+  const key = noteHeightKey(tab.id, postgres);
+  if (!noteSlot.firstChild) {
+    forgetNoteHeight(key);
+    return;
+  }
+  const px = Math.round(noteSlot.offsetHeight);
+  if (isNoteHeight(px)) rememberNoteHeight(key, px);
+}
+
 let reachSlot = null;
 
 /** Show the reach the catalog gave the tab on screen: the picker's longest choice, the tab note's number and the carried-over-range
@@ -631,7 +683,7 @@ function applyTabReach() {
     rangePicker.setReach(reach);
     offerReach(rangePicker);
   }
-  if (tabNoteSlot) showTabNote(tabNoteSlot, tab, reach);
+  if (tabNoteSlot && showTabNote(tabNoteSlot, tab, reach)) settleNoteHeight(tabNoteSlot.parentNode, tabNoteSlot, tab, tabNotePostgres);
   if (reachSlot) {
     const note = reachNoteText();
     mount(reachSlot, note ? [noticeStrip(note)] : []);
