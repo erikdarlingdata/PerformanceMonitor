@@ -67,18 +67,23 @@ public static partial class FactRanked
 
     /// <summary>
     /// #6640: adds <c>object_name</c> to a <c>get_analysis_facts</c> entry for the facts <see cref="NamesItsSubjectInPayload"/>
-    /// lists, when the fact has one. Any other fact, or a fact with no name, gets its own payload reference back.
+    /// lists, when the fact has one, and <c>query_id</c> (as text, so a JSON reader cannot round it) to a fact with a
+    /// <see cref="Fact.QueryId"/>. Any other fact gets its own payload reference back.
     /// </summary>
     public static object AttachSubject(object payload, Fact fact, JsonSerializerOptions options)
     {
         ArgumentNullException.ThrowIfNull(payload);
         ArgumentNullException.ThrowIfNull(fact);
-        if (!NamesItsSubjectInPayload(fact.Key) || string.IsNullOrEmpty(fact.ObjectName))
+        var named = NamesItsSubjectInPayload(fact.Key) && !string.IsNullOrEmpty(fact.ObjectName);
+        if (!named && fact.QueryId is null)
             return payload;
 
         var node = JsonSerializer.SerializeToNode(payload, options)?.AsObject()
             ?? throw new InvalidOperationException("the fact payload did not serialize to a JSON object");
-        node["object_name"] = fact.ObjectName;
+        if (named)
+            node["object_name"] = fact.ObjectName;
+        if (fact.QueryId is { } queryId)
+            node["query_id"] = queryId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return node;
     }
 

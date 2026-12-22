@@ -785,13 +785,12 @@ LIMIT 25";
             ServerId = context.ServerId,
             DatabaseName = string.IsNullOrEmpty(databaseName) ? null : databaseName,
             ObjectName = $"{(string.IsNullOrEmpty(applicationName) ? "(no application_name)" : applicationName)} as {(string.IsNullOrEmpty(username) ? "(unknown role)" : username)}",
+            /* 0 is the read's stand-in for a row with no query_id. */
+            QueryId = queryId == 0 ? null : queryId,
             Metadata =
             {
                 [PgTargetScorer.LongRunningQueryMaxMsKey] = maxQueryMs,
                 [PgTargetScorer.LongRunningQueryPidKey] = pid,
-                /* A bigint fingerprint stored in a double: exact to 2^53, which is every real query_id's low bits'
-                   worth of identity for a join by eye against get_pg_session_states; the pid is the exact seam. */
-                [PgTargetScorer.LongRunningQueryIdKey] = queryId,
                 ["runner_captures_seen"] = runnerCaptures,
                 [PgTargetScorer.LongRunningQueryCapturesKey] = recurringCaptures,
                 [PgTargetScorer.LongRunningQueryWaitingKey] = waitingSightings > 0 ? 1 : 0,
