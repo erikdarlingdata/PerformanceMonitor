@@ -118,6 +118,14 @@ public sealed class DarlingMcpPgCronTools
                 var other = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken);
                 if (other is not null) return other;
 
+                if (string.Equals(latest, "ERROR", StringComparison.OrdinalIgnoreCase))
+                {
+                    return McpHelpers.Status("unavailable",
+                        $"No pg_cron job is stored in the {hours_back}-hour window ending {Format(windowEnd)}, and the newest run of the pg_cron_job_runs collector on {resolved.DisplayName} failed. " +
+                        "This is not an all-clear. get_collection_log with collector_name pg_cron_job_runs shows the error.",
+                        notice.AsHints());
+                }
+
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                     McpHelpers.Status("unavailable",
                         $"No pg_cron job is stored in the {hours_back}-hour window ending {Format(windowEnd)}. The pg_cron_job_runs collector runs every 5 minutes, so a target registered a moment ago has none yet.",

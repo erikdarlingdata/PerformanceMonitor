@@ -300,10 +300,12 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
 
     /// <summary>
     /// Builds the days with no equal fingerprint in the catalog, in slices that each hold the read lock (#12495). The days of the last
-    /// <see cref="AskedDays"/> days come first, one server at a time, the server with the most source rows in them first; older days follow,
-    /// newest first across servers (#12565). A pass stays within <paramref name="maxDays"/> and <paramref name="budget"/> (#12496) and no new day or grown rebuild past <see cref="BuildTargetBytes"/> of <paramref name="resetPoint"/> (#12536, #12575).
-    /// Returns the days built. <paramref name="moreDueNow"/> is called when the budget ended the pass with days still due, no size target or
-    /// day cap held a day back and no writer waits, so the next pass can run at once (#12565).
+    /// <see cref="AskedDays"/> days come first: those of the servers asked about (<see cref="NoteAsked"/>), the most recently asked server
+    /// first and newest day first within it, then those of the other servers, newest day first across servers. Older days follow, asked
+    /// servers' first, newest first (#12771). A pass stays within <paramref name="maxDays"/> and <paramref name="budget"/> (#12496) and no new day or grown rebuild past <see cref="BuildTargetBytes"/> of <paramref name="resetPoint"/> (#12536, #12575),
+    /// and past <see cref="UnaskedShare"/> of it for a server nobody asked about.
+    /// Returns the days built. <paramref name="moreDueNow"/> is called when the budget ended the pass with days still due, no day cap held a day back,
+    /// the size target held back no day of a server asked about and no writer waits, so the next pass can run at once (#12565).
     /// <paramref name="afterStep"/> is a test seam called with the step's name after each hold.
     /// </summary>
     internal static async Task<int> BuildAsync(
@@ -317,8 +319,18 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// <summary>The days a pass tries before its budget can end it, so a store with many servers still builds the days a fixed pass built.</summary>
     internal const int BudgetFloorTries = 4;
 
-    /// <summary>The newest days a read is most likely to ask for, which a pass builds before older ones (#12565).</summary>
+    /// <summary>The newest days a read is most likely to ask for, which a pass builds before older ones (#12565). A server asked about stays
+    /// asked for the same number of days (#12771).</summary>
     internal const int AskedDays = 30;
+
+    /// <summary>The share of the build target that servers nobody asked about may fill, so a server asked about later has room (#12771).</summary>
+    internal const double UnaskedShare = 0.5;
+
+    /// <summary>When each server of a store was last asked about. In memory only (#12771).</summary>
+    private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<int, DateTime>> s_asked = new();
+
+    /// <summary>Notes that a read asked about <paramref name="serverId"/>, so the next passes build its days first (#12771).</summary>
+    internal static void NoteAsked(DuckDbInitializer duckDb, int serverId, DateTime nowUtc) => s_asked.GetOrCreateValue(duckDb)[serverId] = nowUtc;
 
     /// <summary>The longest hold of a pass that goes to the log at information level.</summary>
     internal static readonly TimeSpan LongHoldLogThreshold = TimeSpan.FromSeconds(1);
@@ -426,7 +438,8 @@ AND   c.day < CAST($3 AS DATE)";
     /// <summary>What a store's last pass reported about the bound, so a stop and a failed measure are each logged when they start and not on every pass after (#12536).</summary>
     private sealed class BoundState
     {
-        internal bool Stopped;
+        /// <summary>The limit the last logged stop named (null: not stopped).</summary>
+        internal string? StoppedAt;
         internal bool MeasureFailed;
 
         /// <summary>The last measure known to hold every usable day, the source rows of those days, and how many days they are.</summary>
@@ -454,13 +467,15 @@ AND   c.day < CAST($3 AS DATE)";
         private double _taken;
         private bool _unsizedTried;
 
+        private double Limit(bool asked) => asked ? target : target * UnaskedShare;
+
         /// <summary>Whether a new day of <paramref name="rows"/> source rows fits beside what the pass took. With no size to project from, a pass tries one new day
         /// or one grown rebuild (#12655).
         /// <paramref name="capped"/> tells that the day was refused for a cap on days alone (that one try included), which is not a stop at the bound.</summary>
-        internal bool TakeNew(long rows, int newDaysTried, int newCap, out bool capped)
+        internal bool TakeNew(long rows, bool asked, int newDaysTried, int newCap, out bool capped)
         {
             capped = false;
-            if (closed || used > target)
+            if (closed || used > Limit(asked))
             {
                 return false;
             }
@@ -472,12 +487,12 @@ AND   c.day < CAST($3 AS DATE)";
             }
 
             capped = newDaysTried >= newCap;
-            return !capped && Take(bytes * rows);
+            return !capped && Take(bytes * rows, asked);
         }
 
         /// <summary>Whether a rebuild whose source rows grew by <paramref name="growth"/> fits. A rebuild whose rows did not grow replaces its own sums.
         /// With no size to project from, a grown rebuild takes the pass's one try, and <paramref name="capped"/> tells that it was taken already (#12655).</summary>
-        internal bool TakeRebuild(long growth, out bool capped)
+        internal bool TakeRebuild(long growth, bool asked, out bool capped)
         {
             capped = false;
             if (growth <= 0)
@@ -491,7 +506,7 @@ AND   c.day < CAST($3 AS DATE)";
                 return !capped;
             }
 
-            return Take(bytes * growth);
+            return Take(bytes * growth, asked);
         }
 
         private bool TakeUnsized()
@@ -501,9 +516,9 @@ AND   c.day < CAST($3 AS DATE)";
             return free;
         }
 
-        private bool Take(double bytes)
+        private bool Take(double bytes, bool asked)
         {
-            if (used + _taken + bytes > target)
+            if (used + _taken + bytes > Limit(asked))
             {
                 return false;
             }
@@ -633,28 +648,25 @@ AND   c.day < CAST($3 AS DATE)";
                 bound = new GrowthBound(target, 0, null, closed: true);
             }
         }
-        else if (due.Count > 1)
-        {
-            cataloged = holds.Run("catalog", ReadCatalogedDays);
-        }
 
-        /* A server's rank counts its recent days, summed ones included, so it stays put while its days are built. */
-        var askedFrom = today.AddDays(-AskedDays);
-        var rank = due.Concat(cataloged.Select(c => (c.Key.ServerId, c.Key.Day, Rows: c.Value)))
-            .Where(d => d.Day >= askedFrom)
-            .DistinctBy(d => (d.ServerId, d.Day))
-            .GroupBy(d => d.ServerId)
-            .ToDictionary(g => g.Key, g => g.Sum(d => d.Rows));
-        var ordered = due.OrderByDescending(d => d.Day >= askedFrom)
-            .ThenByDescending(d => d.Day >= askedFrom ? rank[d.ServerId] : 0)
-            .ThenBy(d => d.Day >= askedFrom ? d.ServerId : 0)
-            .ThenByDescending(d => d.Day);
+        /* The last 30 days go first, and asked servers go first within them and within the older days. Recent days of asked servers go
+           one server at a time, so a read of the server asked last is served soonest; all other days go newest first (#12771). */
+        var recentDaysFrom = today.AddDays(-AskedDays);
+        var asked = s_asked.GetOrCreateValue(duckDb)
+            .Where(a => nowUtc - a.Value <= TimeSpan.FromDays(AskedDays))
+            .ToDictionary(a => a.Key, a => a.Value);
+        var ordered = due.OrderByDescending(d => d.Day >= recentDaysFrom)
+            .ThenByDescending(d => asked.ContainsKey(d.ServerId))
+            .ThenByDescending(d => d.Day >= recentDaysFrom ? asked.GetValueOrDefault(d.ServerId) : default)
+            .ThenByDescending(d => d.Day)
+            .ThenBy(d => d.ServerId);
 
         var built = 0;
         var attempted = 0;
         var newTried = bounded ? boundState.ChainNewTried : 0;
         var newBuilt = 0;
         var heldBack = false;
+        var askedHeldBack = false;
         var anyCapped = false;
         var budgetSpent = false;
         var settled = new HashSet<(int ServerId, DateTime Day)>();
@@ -684,9 +696,11 @@ AND   c.day < CAST($3 AS DATE)";
                days before a measure corrects it (#12575). With no size to project from, it tries one new day or one grown rebuild.
                A day a cap alone leaves is due at the next pass and is no stop. */
             var capped = false;
-            if (bounded && !(isNew ? bound.TakeNew(dayRows, newTried, newCap, out capped) : bound.TakeRebuild(dayRows - catalogedRows, out capped)))
+            var isAsked = asked.ContainsKey(serverId);
+            if (bounded && !(isNew ? bound.TakeNew(dayRows, isAsked, newTried, newCap, out capped) : bound.TakeRebuild(dayRows - catalogedRows, isAsked, out capped)))
             {
                 heldBack |= !capped;
+                askedHeldBack |= isAsked && !capped;
                 anyCapped |= capped;
                 continue;
             }
@@ -760,19 +774,22 @@ AND   c.day < CAST($3 AS DATE)";
             var state = boundState;
             if (newBuilt > 0)
             {
-                state.Stopped = false;
+                state.StoppedAt = null;
             }
 
             if (heldBack && measureFailure is null)
             {
-                if (!state.Stopped)
+                var unaskedStop = !askedHeldBack && usedAtStart <= target;
+                var limitName = unaskedStop ? "half of the size target, for servers nobody has read" : "the size target";
+                if (state.StoppedAt != limitName)
                 {
                     logger?.LogInformation(
-                        "Object usage day sums: the sums take {SumsMb:F1} MB and a pass builds no new day or grown rebuild past {TargetMb:F1} MB, {ResetMb:F0} MB being the reset point. The days not built are read from their rows",
-                        usedAtStart / (1024.0 * 1024.0), target / (1024.0 * 1024.0), resetMb);
+                        "Object usage day sums: the sums take {SumsMb:F1} MB and a pass builds no new day or grown rebuild past {LimitMb:F1} MB ({Limit}), {ResetMb:F0} MB being the reset point. The days not built are read from their rows",
+                        usedAtStart / (1024.0 * 1024.0), (unaskedStop ? target * UnaskedShare : target) / (1024.0 * 1024.0),
+                        limitName, resetMb);
                 }
 
-                state.Stopped = true;
+                state.StoppedAt = limitName;
             }
 
             if (measureFailure is not null && !state.MeasureFailed)
@@ -801,8 +818,9 @@ AND   c.day < CAST($3 AS DATE)";
         }
 
         /* The size target and the day cap rest on one pass per CHECKPOINT (#12575, #12655), so a pass they held back waits its interval, as
-           does one that built nothing, whose days may always fail. */
-        var followOn = budgetSpent && built > 0 && !heldBack && !anyCapped && sized && (!bounded || newTried < newCap) && !duckDb.WriterIsWaiting;
+           does one that built nothing, whose days may always fail. A day of a server nobody asked about, held at its smaller limit, does not
+           make the days of an asked server wait (#12771). */
+        var followOn = budgetSpent && built > 0 && !askedHeldBack && !anyCapped && sized && (!bounded || newTried < newCap) && !duckDb.WriterIsWaiting;
         boundState.ChainNewTried = followOn ? newTried : 0;
         if (followOn)
         {
