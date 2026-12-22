@@ -28,14 +28,12 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The blocking and deadlock MCP tools get_blocking, get_deadlocks, get_deadlock_detail and get_blocked_process_xml, over Darling's
-/// Postgres store. Each mirrors Lite's <c>McpBlockingTools</c> field for field, with the tool names and parameter contracts the Dashboard
-/// and Lite expose. Reads go through <see cref="DarlingBlockingReader"/>, a stored read with the viewer's XE-preferred, DMV-fallback merge
-/// and the parsed deadlock process summary.
-/// <para>get_blocking returns the store-native blocked and blocking pair rows (Lite's get_blocked_process_reports shape): the Dashboard's
-/// <c>blocking_tree</c>, <c>wait_time_sec</c> and <c>activity</c> come from its SQL Server side store and have no Postgres column.
-/// get_blocking_deadlock_stats is not hosted: Darling has no <c>blocking_deadlock_stats</c> aggregate table, and the delta and
-/// victim-wait columns have no raw source.</para>
+/// The blocking and deadlock MCP tools over Darling's Postgres store. Each mirrors Lite's <c>McpBlockingTools</c> field for
+/// field, with the Dashboard's and Lite's tool names and parameters. Reads go through <see cref="DarlingBlockingReader"/>
+/// (XE preferred, DMV fallback).
+/// <para>get_blocking returns Lite's get_blocked_process_reports row shape. The Dashboard's <c>blocking_tree</c>,
+/// <c>wait_time_sec</c> and <c>activity</c> have no Postgres column. get_blocking_deadlock_stats is not hosted: Darling has
+/// no <c>blocking_deadlock_stats</c> aggregate table, and the delta and victim-wait columns have no raw source.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpBlockingTools
@@ -111,11 +109,11 @@ public sealed class DarlingMcpBlockingTools
         GetBlocking(postgres, server_name, hours_back, limit, dedup_key, full_text, as_of, DatabaseFilter.All, sqlTextPreviewLength, registryState, logger, cancellationToken, responseByteBudget);
 
     /// <summary>
-    /// get_blocking over a set of databases (#5244): <paramref name="databases"/> empty (<see cref="DatabaseFilter.All"/>) is every
-    /// database, otherwise both arms (XE reports and DMV fallback) keep only the named databases' rows, before the fingerprint scan and
-    /// <paramref name="limit"/>. The empty answer and a dedup_key miss say "for the chosen databases" and keep the <c>empty</c> status.
-    /// <paramref name="responseByteBudget"/> is the byte target the page is cut to, rows left off the end whole (the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/>), and null keeps every row, as the web viewer's mirror does.
+    /// get_blocking over a set of databases (#5244): empty <paramref name="databases"/> (<see cref="DatabaseFilter.All"/>) is
+    /// every database, else both arms filter before the fingerprint scan and <paramref name="limit"/>. The empty answer and a
+    /// dedup_key miss say "for the chosen databases" and keep the <c>empty</c> status. <paramref name="responseByteBudget"/>
+    /// is the page's byte target, rows cut whole (the MCP tool passes <see cref="McpResponseBudget.DefaultBytes"/>).
+    /// Null keeps every row, as the web viewer's mirror does.
     /// </summary>
     #pragma warning disable CA1068 // responseByteBudget trails the token on purpose; putting it before would shift every positional caller
     internal static async Task<string> GetBlocking(
@@ -1232,12 +1230,10 @@ public sealed class DarlingMcpBlockingTools
     }
 
     /// <summary>
-    /// The empty answer both per-minute trends give (#2485): <c>trend: []</c> is the same bytes on a server with no blocking and on one that
-    /// collected nothing.
-    /// <para>The status is picked by the denominator. <c>empty</c> means captures ran and none saw the event, an all-clear bounded by the
-    /// sampling interval. <c>unavailable</c> means no capture ran. The existence probe then separates a server that never collected this from
-    /// one with a gap, because "check that collection is running" and "widen the window" are different next moves.</para>
-    /// <para><paramref name="hints"/> carries the per-collector run counts, since three events mean something different in 60 captures than in 4.
+    /// The empty answer both per-minute trends give (#2485): <c>trend: []</c> looks the same with no blocking and no collection.
+    /// <para><c>empty</c> means captures ran and none saw the event, an all-clear bounded by the sampling interval.
+    /// <c>unavailable</c> means no capture ran, and the existence probe separates never collected from a gap.</para>
+    /// <para><paramref name="hints"/> carries the per-collector run counts, since a count means something only against them.
     /// Lite's twin returns the same sentences.</para>
     /// </summary>
     private static async Task<string> EmptyTrend(

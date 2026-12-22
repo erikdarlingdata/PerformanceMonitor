@@ -29,24 +29,22 @@ public static class CollectorFleetLiveness
     public const int MaxMessageChars = 300;
 
     /// <summary>
-    /// One row per server with a run of the collector in the window. $1 collector, $2 window start, $3 window end
-    /// (inclusive), $4 the start of the health window (<see cref="BandWindowStart"/>). <paramref name="logRelation"/> is
-    /// <c>collection_log</c> (Darling) or <c>v_collection_log</c> (Lite, hot plus archive).
+    /// One row per server with a run of the collector in the window. $1 collector, $2 window start, $3 window end (inclusive),
+    /// $4 the health window start (<see cref="BandWindowStart"/>). <paramref name="logRelation"/> is <c>collection_log</c>
+    /// (Darling) or <c>v_collection_log</c> (Lite, hot plus archive).
     ///
-    /// <para>The columns through <c>failure_message</c> are over $2 to $3. The columns from <c>success_runs</c> through
-    /// <c>total_runs</c> (#9202) feed <see cref="CollectorHealthClassifier"/> and are over the seven-day window ($4 to $3),
-    /// so a collector that produced 30 hours ago and has only skipped since cannot read as a setup state on a 24-hour read.
-    /// Only a server whose band could change reads the longer window: one currently skipping, one with no error and an
-    /// EXTENSION_MISSING run, or one with neither an error nor a success (#9213). Every other row's band columns are the
-    /// window's own, so the fleet scan stays on the window it was asked for. <c>total_runs</c> comes from the same window
-    /// as the success and EXTENSION_MISSING counts it is compared with, while <c>runs</c> stays the <c>hours_back</c> count.</para>
+    /// <para>Columns through <c>failure_message</c> cover $2 to $3. <c>success_runs</c> through <c>total_runs</c> (#9202) feed
+    /// <see cref="CollectorHealthClassifier"/> over $4 to $3, so an old success followed by skips is not a setup state.
+    /// Only a server whose band could change reads that longer window (skipping, no error with an EXTENSION_MISSING run,
+    /// or neither error nor success, #9213), so the fleet scan stays on the asked window.
+    /// <c>total_runs</c> shares the window of the counts it is compared with. <c>runs</c> stays the <c>hours_back</c> count.</para>
     ///
-    /// <para>The four <c>streak_*</c> columns (#12147) feed the stopped-producing check: the runs after the newest run that
-    /// was not an empty SUCCESS, the sum of the gaps between them of <see cref="ObservedQuietGaps.GapFloorMinutes"/> minutes
-    /// or less, each longer gap comma separated, and the newest run that stored rows. Runs and gaps come from the window when
-    /// it holds the run that broke the streak, else from the seven days. The newest productive run comes from the seven days
-    /// when the window holds none. The window ($2) starts no earlier than the seven days ($4). No streak is read when
-    /// <paramref name="countEmptySuccessStreak"/> is false (<see cref="CollectorHealthClassifier.CanProduceThenStop"/>).</para>
+    /// <para>The <c>streak_*</c> columns (#12147) feed the stopped-producing check: runs after the newest run that was not an
+    /// empty SUCCESS, the sum of their gaps up to <see cref="ObservedQuietGaps.GapFloorMinutes"/> minutes, each longer gap
+    /// comma separated, and the newest run that stored rows. Runs and gaps come from the window when it holds the run that
+    /// broke the streak, else the seven days, and so does the newest productive run. $2 starts no earlier than $4.
+    /// No streak is read when <paramref name="countEmptySuccessStreak"/> is false
+    /// (<see cref="CollectorHealthClassifier.CanProduceThenStop"/>).</para>
     /// </summary>
     public static string LivenessSql(string logRelation, bool countEmptySuccessStreak = true) => $@"
 WITH w AS (
@@ -220,11 +218,10 @@ ORDER BY a.server_id";
     }
 
     /// <summary>
-    /// The answer: applicable servers (newest success and newest failure, or no run at all) and the servers the collector
-    /// does not apply to. <paramref name="noRunReasons"/> (#8361) names, by server id, why a server with no run in the window
-    /// is not collected on this host (a Query Store collector on a readable secondary). It is listed under
-    /// <c>not_applicable</c> with that reason instead of as a <c>no_run_in_window</c> row. A succeeding row with no failure
-    /// carries only its names and outcome (#12147) unless <paramref name="fullDetail"/> is true.
+    /// The answer: applicable servers (newest success and failure, or no run) and servers the collector does not apply to.
+    /// <paramref name="noRunReasons"/> (#8361) gives by server id why a server with no run is not collected on this host, listed
+    /// under <c>not_applicable</c> instead of <c>no_run_in_window</c>. A succeeding row with no failure carries only names and
+    /// outcome (#12147) unless <paramref name="fullDetail"/> is true.
     /// </summary>
     public static string Build(
         string collectorName, int hoursBack, DateTime windowStartUtc, DateTime windowEndUtc,
