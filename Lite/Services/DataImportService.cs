@@ -222,10 +222,16 @@ SELECT
                 }
 
                 var destPath = Path.Combine(_currentArchivePath, fileName);
-                File.Copy(sourceFile, destPath, overwrite: true);
-                if (queryStore)
+                try
                 {
-                    _duckDb.BumpArchiveViewGeneration();
+                    File.Copy(sourceFile, destPath, overwrite: true);
+                }
+                finally
+                {
+                    if (queryStore)
+                    {
+                        _duckDb.BumpArchiveViewGeneration();
+                    }
                 }
 
                 copied++;

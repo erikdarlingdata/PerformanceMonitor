@@ -1160,6 +1160,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
                 return Task.CompletedTask;
             });
 
+            Assert.Equal(2, fired);
             Assert.Equal(before.Executions, Canon(executions));
             Assert.Equal(before.References, Canon(references));
             var after = await ScannedReplyAsync(service, "Sales", start);

@@ -81,11 +81,12 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
             }
         }
 
+        /* The cutoff falls within an hour after the start of the third day back: the older two days are archived and the newer two stay hot at any hour. */
         var archive = new ArchiveService(_store, _store.ArchivePath)
         {
-            TimestampForTests = DateTime.UtcNow.AddDays(-4).ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture),
+            TimestampForTests = _today.AddDays(-4).ToString("yyyyMMdd_HHmm", CultureInfo.InvariantCulture),
         };
-        await archive.ArchiveOldDataAsync(hotDataHours: 2 * 24);
+        await archive.ArchiveOldDataAsync(hotDataHours: (int)Math.Floor((DateTime.UtcNow - _today.AddDays(-2)).TotalHours));
 
         if (withSums)
         {
@@ -154,6 +155,7 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
         var rawDay = _today.AddDays(-2);
         var service = await OpenAsync(withSums, rawDay);
         var start = _today.AddDays(-6).AddHours(12);
+        Assert.Equal(withSums, (await service.PlanObjectUsageDaysAsync(ServerId, start)).UsesSums);
         var source = StageImportedFile(rawDay.AddHours(12));
         var before = await ScannedReplyAsync(service, start);
         var import = new DataImportService(_store!, _store!.ArchivePath);
