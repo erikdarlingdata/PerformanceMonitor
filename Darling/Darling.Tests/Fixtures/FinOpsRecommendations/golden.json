@@ -34,14 +34,6 @@
         "EstMonthlySavings": null
       },
       {
-        "Category": "Hardware",
-        "Severity": "Medium",
-        "Confidence": "Medium",
-        "Finding": "Memory: reduce from 64GB to 16GB (P95 SQL memory uses 20%)",
-        "Detail": "P95 SQL Server memory from 20 samples over 19 hours is 13,080 MB of 65,536 MB physical RAM (20%). Reducing to 16GB would still leave headroom.",
-        "EstMonthlySavings": 225.0000
-      },
-      {
         "Category": "Licensing",
         "Severity": "Low",
         "Confidence": "High",
@@ -121,14 +113,6 @@
         "Confidence": "High",
         "Finding": "WeeklyRebuildA ran long 5 times in 7 days",
         "Detail": "Average duration: 1h 6m 40s, max: 1h 6m 40s, historical average: 1m 0s. Review whether this job's schedule or operations need tuning.",
-        "EstMonthlySavings": null
-      },
-      {
-        "Category": "Hardware",
-        "Severity": "Medium",
-        "Confidence": "Medium",
-        "Finding": "Memory: reduce from 64GB to 16GB (P95 SQL memory uses 20%)",
-        "Detail": "P95 SQL Server memory from 20 samples over 19 hours is 13,080 MB of 65,536 MB physical RAM (20%). Reducing to 16GB would still leave headroom.",
         "EstMonthlySavings": null
       },
       {

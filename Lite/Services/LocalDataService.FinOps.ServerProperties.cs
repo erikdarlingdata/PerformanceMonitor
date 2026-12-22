@@ -100,7 +100,7 @@ SELECT
     @ag_role;";
 
     /// <summary>
-    /// Hardware facts from sys.dm_os_sys_info: CPU count, physical memory, start time, socket/core topology and uptime. That DMV needs VIEW SERVER
+    /// Hardware facts from sys.dm_os_sys_info: CPU count, physical memory, start time, socket/core topology, host type and uptime. That DMV needs VIEW SERVER
     /// STATE (VIEW DATABASE STATE on Azure SQL DB), so it runs in its OWN best-effort read and a permission gap loses only these fields, never
     /// the inventory row (#1535). The uptime is two tick counts of the same DMV row, so no wall clock (which a daylight saving change shifts by
     /// an hour) enters it (#7176).
@@ -110,7 +110,7 @@ SELECT
     internal static DateTime StartUtcFromUptimeSeconds(double uptimeSeconds, DateTime utcNow) => utcNow.AddSeconds(-uptimeSeconds);
 
     internal const string HardwareQueryText =
-        "SELECT cpu_count, CONVERT(bigint, ROUND(physical_memory_kb / 1024.0, 0)), sqlserver_start_time, socket_count, cores_per_socket, (ms_ticks - sqlserver_start_time_ms_ticks) / 1000 FROM sys.dm_os_sys_info;";
+        "SELECT cpu_count, CONVERT(bigint, ROUND(physical_memory_kb / 1024.0, 0)), sqlserver_start_time, socket_count, cores_per_socket, (ms_ticks - sqlserver_start_time_ms_ticks) / 1000, virtual_machine_type_desc FROM sys.dm_os_sys_info;";
 
     /// <summary>
     /// Queries a SQL Server directly for its properties. Inventory facts come from a permission-free query and hardware facts from a separate
@@ -172,6 +172,7 @@ SELECT
                 result.SqlServerStartTime = hardwareReader.IsDBNull(2) ? null : hardwareReader.GetDateTime(2);
                 result.SocketCount = hardwareReader.IsDBNull(3) ? null : Convert.ToInt32(hardwareReader.GetValue(3));
                 result.CoresPerSocket = hardwareReader.IsDBNull(4) ? null : Convert.ToInt32(hardwareReader.GetValue(4));
+                result.VirtualMachineType = hardwareReader.IsDBNull(6) ? null : hardwareReader.GetString(6);
                 result.SqlServerStartUtc = hardwareReader.IsDBNull(5) ? null : StartUtcFromUptimeSeconds(Convert.ToDouble(hardwareReader.GetValue(5)), DateTime.UtcNow);
             }
         }

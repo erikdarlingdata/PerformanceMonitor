@@ -39,8 +39,9 @@ public sealed class FinOpsRecommendationsCharacterizationTests
         "before considering a downgrade to Standard Edition.";
 
     private const string PreTdeDetail =
-        "No databases use Transparent Data Encryption (TDE), the only feature " +
-        "still restricted to Enterprise Edition since SQL Server 2016 SP1. " +
+        "No databases use Transparent Data Encryption (TDE). Only TDE was checked: other features, " +
+        "such as Resource Governor, online index operations, or more cores or memory than Standard Edition can use, " +
+        "can also need Enterprise Edition on this version. " +
         "Review whether Standard Edition would meet workload requirements for potential license savings.";
 
     private const string AgCaveat =
@@ -105,11 +106,11 @@ public sealed class FinOpsRecommendationsCharacterizationTests
                 "Enterprise Edition may not be required", Modern2019Detail + AgCaveat, forty);
 
             var preStandalone = ViewerDataService.BuildEditionAuditRecommendations(Enterprise, 13, 16, none, monthly, "Standalone", false);
-            AssertRow(Assert.Single(preStandalone), "Licensing", "High", "High",
-                "Enterprise Edition with no Enterprise-only features detected", PreTdeDetail, forty);
+            AssertRow(Assert.Single(preStandalone), "Licensing", "High", "Medium",
+                "Enterprise Edition: no database uses TDE (only TDE was checked)", PreTdeDetail, forty);
 
             var prePrimary = ViewerDataService.BuildEditionAuditRecommendations(Enterprise, 13, 16, none, monthly, "Primary", true);
-            AssertRow(Assert.Single(prePrimary), "Licensing", "High", "Medium",
+            AssertRow(Assert.Single(prePrimary), "Licensing", "High", "Low",
                 "Enterprise Edition: review Availability Group requirements before downgrading", PreTdeDetail + AgCaveat, forty);
 
             var preTde = ViewerDataService.BuildEditionAuditRecommendations(Enterprise, 13, 16, new[] { "app_tde_a", "app_tde_b" }, monthly, "Standalone", false);

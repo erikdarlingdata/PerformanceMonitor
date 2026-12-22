@@ -2907,7 +2907,7 @@ VALUES ($1, $2, $3, $4, $5, true, $6, 120, 100, 130, 200, false, 120.0)";
     ///
     /// Expected recommendations:
     ///   - CPU: reduce from 32 to 8 cores (P95 &lt; 15% → /4)
-    ///   - Memory: reduce from 256GB to 64GB (ratio &lt; 25% → /4)
+    ///   - Memory: one row, ~100GB (twice the P95, which is above a quarter of the RAM)
     /// </summary>
     public async Task SeedVmRightSizingTargetAsync()
     {
@@ -2915,7 +2915,7 @@ VALUES ($1, $2, $3, $4, $5, true, $6, 120, 100, 130, 200, false, 120.0)";
         await SeedTestServerAsync();
 
         // 32 cores, 256GB RAM, but P95 CPU only 12%, buffer pool 50GB of 256GB (19%)
-        // Should recommend: 8 cores (P95 < 15%), 64GB RAM (ratio < 25%)
+        // Should recommend: 8 cores (P95 < 15%), 100GB RAM (twice the P95)
         await SeedFinOpsCpuUtilizationAsync(12, 2);
         await SeedMemoryStatsAsync(totalPhysicalMb: 262_144, bufferPoolMb: 51_200, targetMb: 245_760);
         await SeedServerPropertiesAsync(cpuCount: 32, htRatio: 2, physicalMemMb: 262_144);

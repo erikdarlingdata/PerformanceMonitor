@@ -195,7 +195,8 @@ public sealed class DarlingMcpFinOpsInventoryToolsTests
     [Fact]
     public void Row_StandardEditionOverTheCaps_CarriesTheLicenseWarning()
     {
-        var row = Row(Dto(edition: "Standard Edition (64-bit)", cpus: 32, memoryMb: 262144), default);
+        var row = Row(Dto(edition: "Standard Edition (64-bit)", cpus: 32, memoryMb: 262144)
+            with { ProductVersion = "16.0.4135.4 - CU18", SocketCount = 2, CoresPerSocket = 16, VirtualMachineType = "NONE" }, default);
         Assert.Equal("CPU: 32 cores (Standard limited to 24); RAM: 256GB (Standard limited to 128GB)",
             row.GetProperty("license_warning").GetString());
     }

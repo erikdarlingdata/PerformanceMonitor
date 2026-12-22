@@ -567,7 +567,7 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
     /// self-filter dropped the collector's own statements, so unreturned keys may have changed and been cut by the cap.
     /// Their baselines must not advance as if they had come back idle.
     /// </summary>
-    internal const int CapBoundRowThreshold = MaxCandidateRows - 100;
+    public const int CapBoundRowThreshold = MaxCandidateRows - 100;
 
     /// <summary>#9533: the server's clock, minus this, is the next read's watermark. Covers a statement that completes as the read starts.</summary>
     internal const int WatermarkMarginSeconds = 2;

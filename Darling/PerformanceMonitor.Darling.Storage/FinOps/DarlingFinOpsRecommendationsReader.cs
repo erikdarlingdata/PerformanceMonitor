@@ -391,6 +391,8 @@ ORDER BY lower(database_name), database_name";
 
         FinOpsRecommendation? computeCpuRow = null;
         int? computeCpuTarget = null;
+        FinOpsRecommendation? computeMemoryRow = null;
+        int? computeMemoryTarget = null;
 
         /* #11777: rules 2, 3 and 12 share one utilization read, started by the first rule that asks. Each awaits it inside
            its own try block, so a failed read still reports under all three rule labels. */
@@ -430,7 +432,11 @@ ORDER BY lower(database_name), database_name";
 
                 var memoryRecommendation = FinOpsRecommendationFigures.MemoryRightSizing(util, p95Mb, sampleCount, window, monthlyCost);
                 if (memoryRecommendation != null)
+                {
                     recommendations.Add(memoryRecommendation);
+                    computeMemoryRow = memoryRecommendation;
+                    computeMemoryTarget = FinOpsRecommendationFigures.MemoryRightSizingTargetMb(p95Mb);
+                }
             }
         }
         catch (Exception ex)
@@ -549,8 +555,15 @@ ORDER BY lower(database_name), database_name";
                 if (vmCpuRowWins && computeCpuRow != null)
                     recommendations.Remove(computeCpuRow);
 
+                /* One memory right-sizing row per server, by the same rule. */
+                var vmMemoryRowWins = FinOpsRecommendationFigures.VmMemoryTargetMb(physMb, p95MemMb, memSampleCount) is int vmMemoryTarget
+                    && FinOpsRecommendationFigures.PrescriptiveMemoryRowWins(computeMemoryTarget, vmMemoryTarget);
+                if (vmMemoryRowWins && computeMemoryRow != null)
+                    recommendations.Remove(computeMemoryRow);
+
                 foreach (var vmRecommendation in FinOpsRecommendationFigures.VmRightSizing(
-                    p95Cpu24h, cpuWindow, cpuCount, physMb, p95MemMb, memSampleCount, memWindow, monthlyCost, includeCpuRow: vmCpuRowWins))
+                    p95Cpu24h, cpuWindow, cpuCount, physMb, p95MemMb, memSampleCount, memWindow, monthlyCost, includeCpuRow: vmCpuRowWins,
+                    includeMemoryRow: vmMemoryRowWins))
                     recommendations.Add(vmRecommendation);
             }
         }
