@@ -1741,6 +1741,21 @@ public sealed partial class DarlingWorker
     /// </summary>
     internal const AlertSeverityLevel PgBlockingFireSeverity = AlertSeverityLevel.Warning;
 
+    /// <summary>The PostgreSQL blocking alert's two saved rows, loaded together so both share one failed-read count. Returns the
+    /// count watermark and keeps the long-wait mark.</summary>
+    private async Task<int?> LoadPgBlockingSeedAsync(PgAlertStateStore stateStore, string key, string metricName, Stopwatch readClock)
+    {
+        var count = await stateStore.LoadEdgeTriggerWatermarkAsync(key, metricName);
+        readClock.Restart();
+        var longWait = await stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric);
+        if (longWait.HasValue)
+        {
+            _pagedPgBlockingLongWait[key] = longWait.Value;
+        }
+
+        return count;
+    }
+
     /// <summary>
     /// The rolling-1-hour Postgres Blocking alert (#2711). Counts DISTINCT root blockers from
     /// <see cref="DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync"/> (#2714), which dedupes before its LIMIT
@@ -1778,30 +1793,13 @@ public sealed partial class DarlingWorker
                hold this alert back for good. */
             if (!_pgBlockingWatermarkSeeded.ContainsKey(key))
             {
-                /* One load for both rows, so both share the one failed-read count. */
-                int? seededLongWait = null;
                 var seeded = await _seedLoadCap.LoadOrSeedEmptyAsync(
-                    async () =>
-                    {
-                        readClock.Restart();
-                        var countRow = await stateStore.LoadEdgeTriggerWatermarkAsync(key, metricName);
-                        readClock.Restart();
-                        seededLongWait = await stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric);
-                        return countRow;
-                    },
+                    () => LoadPgBlockingSeedAsync(stateStore, key, metricName, readClock),
                     _logger, nameof(PgAlertStateStore), key, "blocking count watermark", "PostgreSQL blocking watermark seed");
                 readClock.Restart();
-                if (_pgBlockingWatermarkSeeded.TryAdd(key, true))
+                if (_pgBlockingWatermarkSeeded.TryAdd(key, true) && seeded.HasValue)
                 {
-                    if (seeded.HasValue)
-                    {
-                        _lastAlertedPgBlockingCount[key] = seeded.Value;
-                    }
-
-                    if (seededLongWait.HasValue)
-                    {
-                        _pagedPgBlockingLongWait[key] = seededLongWait.Value;
-                    }
+                    _lastAlertedPgBlockingCount[key] = seeded.Value;
                 }
             }
 
