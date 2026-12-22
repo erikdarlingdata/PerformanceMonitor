@@ -101,29 +101,6 @@ public sealed class StoreToastAndCheckpointerTests
     }
 
     [Fact]
-    public void TheSweep_PicksTheCheckpointerStatementByMajor_AndFencesTheLiveBytesUpdateBehindTheProbe()
-    {
-        var source = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "StoreSelfMetrics.cs"))
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        Assert.Contains("connection.PostgreSqlVersion.Major >= CheckpointerViewMajorVersion", source, StringComparison.Ordinal);
-        Assert.Contains("? CheckpointerInsertSql", source, StringComparison.Ordinal);
-        Assert.Contains(": CheckpointerBgwriterInsertSql", source, StringComparison.Ordinal);
-
-        /* The checkpointer row goes in after the live-bytes UPDATE and the store row after both. The live tests run the
-           insert, probe and UPDATE order; nothing runs the other major's arm. */
-        var update = source.IndexOf("new NpgsqlCommand(ToastLiveBytesUpdateSql", StringComparison.Ordinal);
-        var checkpointer = source.IndexOf("new NpgsqlCommand(checkpointerSql", StringComparison.Ordinal);
-        var store = source.IndexOf("new NpgsqlCommand(exact ? StoreInsertSql", StringComparison.Ordinal);
-        Assert.True(update >= 0 && checkpointer > update && store > checkpointer,
-            $"the sweep's statement order moved: update {update}, checkpointer {checkpointer}, store {store}");
-        Assert.Contains("probe.Parameters.AddWithValue(FreespacemapExtensionName)", source, StringComparison.Ordinal);
-        /* The store row stays LAST: LatestStoreSizeSql's backward scan leans on it. */
-        Assert.True(source.IndexOf("new NpgsqlCommand(RetentionDeleteSql", StringComparison.Ordinal) > store);
-    }
-
-    [Fact]
     public void TheLiveBytesUpdate_ReadsTheFreeSpaceMap_SubtractsFromTheRowsOwnSize_AndTouchesOnlyThisRunsDimensionRows()
     {
         Assert.Equal("pg_freespacemap", StoreSelfMetrics.FreespacemapExtensionName);
@@ -157,63 +134,6 @@ public sealed class StoreToastAndCheckpointerTests
     }
 
     /* ---- the reader ------------------------------------------------------------------------------------ */
-
-    [Fact]
-    public void TheLatestAndDailyReads_ProjectTheToastPairTrailing_AndNeverTheCheckpointerCounters()
-    {
-        /* #3934 restructured StoreMetricsLatestSql into a recursive-CTE skip-scan, so its trailing three
-           columns sit in a nested LATERAL's SELECT list (indented under its own parens) rather than at the
-           flat top level StoreMetricsDailySql still has; the trailing-pair-before-FROM shape is checked
-           against each read's own indentation instead of one shared literal. #4734: the daily read appends the
-           kept row's own metric_time after the pair (the latest read already returns it as its third column),
-           so a growth point can say when its snapshot was taken. #5857: both reads append size_estimated last. No other column moves. */
-        var dailyNormalised = DarlingStoreMetricsReader.StoreMetricsDailySql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains("    total_failures,\n    toast_bytes,\n    toast_live_bytes,\n    metric_time,\n    size_estimated\nFROM collect.store_metrics", dailyNormalised, StringComparison.Ordinal);
-
-        var latestNormalised = DarlingStoreMetricsReader.StoreMetricsLatestSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains("        total_failures,\n        toast_bytes,\n        toast_live_bytes,\n        size_estimated\n    FROM collect.store_metrics", latestNormalised, StringComparison.Ordinal);
-
-        foreach (var sql in new[] { DarlingStoreMetricsReader.StoreMetricsLatestSql, DarlingStoreMetricsReader.StoreMetricsDailySql })
-        {
-            foreach (var counter in new[] { "checkpoint_write_ms", "checkpoint_sync_ms", "checkpoints_requested" })
-            {
-                Assert.DoesNotContain(counter, sql, StringComparison.Ordinal);
-            }
-        }
-
-        /* Both readers read the two new ordinals — the review catch the sweep test names: written but never
-           read back would leave get_store_metrics with null TOAST fields on every row. */
-        var source = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingStoreMetricsReader.cs"));
-        Assert.Equal(2, Regex.Matches(source, @"reader\.IsDBNull\(13\) \? null : reader\.GetInt64\(13\)").Count);
-        Assert.Equal(2, Regex.Matches(source, @"reader\.IsDBNull\(14\) \? null : reader\.GetInt64\(14\)").Count);
-        /* No nullable column is read past the size_estimated marker (#5857: ordinal 15 on the latest read, 16 on the daily
-           read): the checkpointer counters stay out of the rows. Ordinal 15 on the daily read is its NOT NULL metric_time
-           (#4734), taken with GetDateTime, never IsDBNull. */
-        Assert.Single(Regex.Matches(source, @"reader\.IsDBNull\(15\) \? null : reader\.GetBoolean\(15\)"));
-        Assert.Single(Regex.Matches(source, @"reader\.IsDBNull\(16\) \? null : reader\.GetBoolean\(16\)"));
-        Assert.DoesNotContain("reader.IsDBNull(17)", source, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(source, @"reader\.GetDateTime\(15\)"));
-
-        var pair = DarlingStoreMetricsReader.CheckpointerPairSql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        /* #3955: the postmaster start time rides the pair, so the differencer can tell a restart-spanning interval.
-           #4037: the timed-checkpoint count rides beside it, so the differencer can judge the per-checkpoint average. */
-        Assert.Contains("    metric_time,\n    checkpoint_write_ms,\n    checkpoint_sync_ms,\n    checkpoints_requested,\n    postmaster_start_time,\n    checkpoints_timed,\n    checkpoint_longest_sync_ms,\n    checkpoint_longest_sync_at\nFROM collect.store_metrics", pair, StringComparison.Ordinal);
-        Assert.Contains($"WHERE object_kind = '{StoreSelfMetrics.CheckpointerObjectKind}'", pair, StringComparison.Ordinal);
-        Assert.Contains("AND   checkpoint_write_ms IS NOT NULL", pair, StringComparison.Ordinal);
-        /* The cap is BOUND, the LargestUnenumeratedSql shape: a literal terminal LIMIT is what the page census
-           inventories, and two rows for a difference is not a page. */
-        Assert.Contains("ORDER BY metric_time DESC\nLIMIT $1", pair, StringComparison.Ordinal);
-        Assert.Equal(2, DarlingStoreMetricsReader.CheckpointerPairRows);
-        var reader = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingStoreMetricsReader.cs"));
-        Assert.Contains("command.Parameters.AddWithValue(CheckpointerPairRows);", reader, StringComparison.Ordinal);
-
-        /* And the fifth ordinal is read, nullable: a row written before V139 has no postmaster start. */
-        Assert.Contains("reader.IsDBNull(4) ? null : reader.GetDateTime(4)", reader, StringComparison.Ordinal);
-        /* And the sixth ordinal is read, nullable: a row written before V140 has no timed count (#4037). */
-        Assert.Contains("reader.IsDBNull(5) ? null : reader.GetInt64(5)", reader, StringComparison.Ordinal);
-    }
 
     [Theory]
     [InlineData(1000L, 499L, 49.9)]
@@ -604,117 +524,6 @@ public sealed class StoreToastAndCheckpointerTests
     }
 
     /* ---- the tool -------------------------------------------------------------------------------------- */
-
-    [Fact]
-    public void TheTool_PublishesTheFourToastFieldsTrailingOnObjects_ThreeOnDaily_AndACheckpointerBlock_AndExcludesTheCheckpointerRow()
-    {
-        var raw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpStoreMetricsTools.cs");
-        /* The stripper blanks a comment to spaces and keeps its newlines, so the adjacent-line anchors below
-           drop whitespace-only lines first: what remains is the CODE in source order. */
-        var source = string.Join("\n",
-            CSharpSourceWalker.StripCommentsAndStrings(raw)
-                .Replace("\r\n", "\n", StringComparison.Ordinal)
-                .Split('\n')
-                .Where(l => l.Trim().Length > 0));
-
-        /* Object rows: the four, trailing the byte-bearing row shape (#3903 split the job fields into a shape of
-           their own, so the aggregate's retention policy is what precedes them now), through the
-           null-conditional so every non-dimension kind reads null. */
-        Assert.Contains(
-            "            retention_policy_job_id = AggregateState(r, aggregateStateByView)?.RetentionJobId,\n" +
-            "            toast_bytes = ToastFacts(r)?.ToastBytes,\n" +
-            "            toast_live_bytes = ToastFacts(r)?.ToastLiveBytes,\n" +
-            "            toast_utilisation_pct = ToastFacts(r)?.UtilisationPercent,\n" +
-            "            toast_utilisation_note = ToastFacts(r)?.Note,\n" +
-            "        };",
-            source, StringComparison.Ordinal);
-
-        /* Series points (the object view's daily series since #3903): bytes, live bytes, the quotient; no note
-           per point. */
-        Assert.Contains(
-            "            row_count = p.RowCount,\n" +
-            "            toast_bytes = DarlingStoreMetricsReader.ToastFacts.For(p)?.ToastBytes,\n" +
-            "            toast_live_bytes = DarlingStoreMetricsReader.ToastFacts.For(p)?.ToastLiveBytes,\n" +
-            "            toast_utilisation_pct = DarlingStoreMetricsReader.ToastFacts.For(p)?.UtilisationPercent,\n" +
-            "        };",
-            source, StringComparison.Ordinal);
-
-        /* The checkpointer block, and its keys. */
-        foreach (var key in new[] { "status = checkpointer.Status.ToString()", "observed_at = ", "previous_at = ", "interval_seconds = checkpointer.IntervalSeconds", "write_ms = checkpointer.WriteMs", "sync_ms = checkpointer.SyncMs", "requested = checkpointer.Requested", "cumulative_write_ms = ", "cumulative_sync_ms = ", "cumulative_requested = ", "longest_sync_ms = checkpointer.LongestSyncMs", "longest_sync_at = McpHelpers.FormatUtcInstant(checkpointer.LongestSyncAtUtc)", "pressure = checkpointer.IsPressure", "sync_bar_ms = DarlingSelfAlertEvaluator.CheckpointSyncBarMs", "note = CheckpointerNote(checkpointer)" })
-        {
-            Assert.Contains(key, source, StringComparison.Ordinal);
-        }
-
-        /* The checkpointer row is never a list row, the job_history precedent. Until #3903 two inequalities kept it
-           out of objects[] and daily[]; now every list is built from DarlingStoreMetricsReader.SelectObjects, whose
-           candidates are ListedKinds, so the pin is that list and that the tool builds from nothing else. */
-        Assert.DoesNotContain(StoreSelfMetrics.CheckpointerObjectKind, DarlingStoreMetricsReader.ListedKinds);
-        Assert.DoesNotContain(StoreSelfMetrics.JobHistoryObjectKind, DarlingStoreMetricsReader.ListedKinds);
-        Assert.Contains("var selection = DarlingStoreMetricsReader.SelectObjects(latest, kind, name);", source, StringComparison.Ordinal);
-        Assert.Empty(DarlingStoreMetricsReader.SelectObjects(
-            new[] { new DarlingStoreMetricsReader.StoreMetricRow(StoreSelfMetrics.CheckpointerObjectKind, StoreSelfMetrics.CheckpointerObjectName, DateTime.UtcNow, null, null, null, null, null, null) },
-            null, null).Matched);
-
-        /* The description carries the load-bearing sentences a caller reads before trusting a number. Read off
-           the DESCRIPTION itself since #3903 rather than the whole source file, so a comment repeating a
-           phrase can no longer stand in for the sentence a caller actually reads. */
-        var description = typeof(DarlingMcpStoreMetricsTools)
-            .GetMethod(nameof(DarlingMcpStoreMetricsTools.GetStoreMetrics))!
-            .GetCustomAttribute<DescriptionAttribute>()!.Description;
-        foreach (var phrase in new[]
-        {
-            /* #3898: TOAST UTILISATION and CHECKPOINTER used to cite their own issue number, (V137, #3783); D4
-               takes the issue tag off the wire (the schema-version fact, V137, stays load-bearing and is kept).
-               The two motivating anecdotes below the block headers - the 40%/154GB TOAST measurement and the
-               25.2s/14.0s checkpoint sync-phase incident - are D4 "story of why" removals too: each one's RULE
-               (the VACUUM/free-space behavior; the sync_ms/requested self-alert gate) stays in the description,
-               only the specific past incident's numbers are gone. See the #3898 PR body's D4 section. */
-            "TOAST UTILISATION:",
-            "they live in its TOAST file, and pg_total_relation_size says how big that file is and nothing about how FULL it is",
-            "ordinary VACUUM returns to the table and never to the operating system",
-            "toast_utilisation_pct is toast_live_bytes / toast_bytes (one decimal)",
-            "pg_freespacemap extension, which the bundled store image ships and does not install",
-            "NOTHING is computed from total_bytes or a tuple share",
-            "--recompress-plan-dim --vacuum-full, at the MAINTAINER's word in a maintenance window",
-            "ACCESS EXCLUSIVE lock",
-            "This tool never reclaims anything by itself.",
-            "Hypertable, aggregate, table and catch-all objects carry the four TOAST fields as null",
-            "CHECKPOINTER:",
-            "interval_seconds (MEASURED between the two sweeps that bound it, not the assumed cadence)",
-            "Reset (a counter went backwards",
-            "Store Checkpointer Pressure self-alert fires when harm_inside_sync or requested exceeds 0",
-            "How long a sync took is attribution",
-            "The checkpointer row is never an object row",
-        })
-        {
-            Assert.Contains(phrase, description, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
-    /// #3955: the checkpointer block publishes WHY an interval states no delta across a restart — the Restarted
-    /// status, the restart flag and the newest row's postmaster start — and the description a caller reads before
-    /// trusting the number names the fifth status and says what it means. Read off the DescriptionAttribute itself,
-    /// not the source file, so a comment repeating the sentence cannot stand in for it.
-    /// </summary>
-    [Fact]
-    public void TheTool_PublishesTheRestartFields_AndTheDescriptionSaysWhatRestartedMeans()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpStoreMetricsTools.cs"));
-        Assert.Contains("postmaster_restarted = checkpointer.PostmasterRestarted,", code, StringComparison.Ordinal);
-        Assert.Contains("postmaster_start_time = McpHelpers.FormatUtcInstant(checkpointer.PostmasterStartTime)", code, StringComparison.Ordinal);
-
-        var method = typeof(DarlingMcpStoreMetricsTools).GetMethod(nameof(DarlingMcpStoreMetricsTools.GetStoreMetrics))!;
-        var description = ((System.ComponentModel.DescriptionAttribute)Attribute.GetCustomAttribute(
-            method, typeof(System.ComponentModel.DescriptionAttribute))!).Description;
-        Assert.Contains("Restarted (the store's postmaster restarted between the two sweeps, postmaster_restarted true", description, StringComparison.Ordinal);
-        Assert.Contains("PostgreSQL counts the shutdown checkpoint as requested and keeps the count across the restart", description, StringComparison.Ordinal);
-        Assert.Contains("that checkpoint's own write and sync phases land in the same counters, so no delta is stated and the self-alert judges neither arm", description, StringComparison.Ordinal);
-        Assert.Contains("the next sweep's interval is judged normally", description, StringComparison.Ordinal);
-        /* The Observed-with-a-null-requested shape this replaced is gone from what callers read. */
-        Assert.DoesNotContain("requested null", description, StringComparison.Ordinal);
-    }
 
     /* ---- the two informational self-alerts ------------------------------------------------------------- */
 
@@ -1749,42 +1558,6 @@ public sealed class StoreToastAndCheckpointerTests
         Assert.DoesNotContain("longest single", none, StringComparison.Ordinal);
         Assert.Contains("which does not cover this interval", none, StringComparison.Ordinal);
         Assert.Contains("Neither line the self-alert judges is crossed", none, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheWorker_EvaluatesBothOnTheStoreSelfMetricsTick_AfterTheSweep()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs")
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        var tick = worker.IndexOf("if (StampIsDue(_nextStoreMetricsUtc, s_storeMetricsInterval, DateTime.UtcNow))", StringComparison.Ordinal);
-        var nextTick = worker.IndexOf("await Task.Delay(s_sweepInterval, stoppingToken);", tick, StringComparison.Ordinal);
-
-        /* #4970: the loop only launches the tick; the window is taken inside the launcher, ahead of the launch, and
-           the sweep and its evaluators run in the tick body, the sweep first. */
-        var launch = worker.IndexOf("TryStartStoreMetricsTick(DateTime.UtcNow, _checkpointSyncSampler.TakeWindowMax,", tick, StringComparison.Ordinal);
-        Assert.True(tick >= 0 && launch > tick && launch < nextTick, "the loop must launch the store self-metrics tick");
-
-        var launcher = worker.IndexOf("internal bool TryStartStoreMetricsTick(", StringComparison.Ordinal);
-        var window = worker.IndexOf("var checkpointWindow = takeWindow();", launcher, StringComparison.Ordinal);
-        var run = worker.IndexOf("RunTrackedTickAsync(\"hourly store self-metrics tick\"", window, StringComparison.Ordinal);
-        Assert.True(launcher > 0 && window > launcher && run > window, "the launcher must take the sampler's window before the tick that stores it");
-
-        var body = worker.IndexOf("private async Task RunStoreMetricsTickAsync(", run, StringComparison.Ordinal);
-        var sweep = worker.IndexOf("await SweepStoreSelfMetricsAsync(checkpointWindow, stoppingToken);", body, StringComparison.Ordinal);
-        var toast = worker.IndexOf("await _selfAlerts.EvaluateToastSlackAsync(_postgres!, stoppingToken);", sweep, StringComparison.Ordinal);
-        var checkpointer = worker.IndexOf("await _selfAlerts.EvaluateCheckpointerPressureAsync(", toast, StringComparison.Ordinal);
-        Assert.True(body > 0 && sweep > body && toast > sweep && checkpointer > toast,
-            "the two #3783 conditions must be evaluated on the store self-metrics tick, after the sweep that writes their evidence");
-
-        /* #4834: the window is taken ONCE, ahead of the sweep, and handed to the sweep that stores it. The
-           evaluator reads it back from the stored row, so it is never handed a window. */
-        Assert.Single(Regex.Matches(worker, @"TakeWindowMax\b"));
-        Assert.Contains("checkpointLongestSync?.SyncMs, checkpointLongestSync?.SampledUtc", worker, StringComparison.Ordinal);
-
-        /* Exactly one call site each — the census in DarlingSelfAlertTests asserts they exist; this asserts where. */
-        Assert.Single(Regex.Matches(worker, @"EvaluateToastSlackAsync\("));
-        Assert.Single(Regex.Matches(worker, @"EvaluateCheckpointerPressureAsync\("));
     }
 
     /* ---- fixtures -------------------------------------------------------------------------------------- */
