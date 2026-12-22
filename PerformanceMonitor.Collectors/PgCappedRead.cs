@@ -35,19 +35,10 @@ public enum PgOrderSemantics
 }
 
 /// <summary>
-/// Whether a capped read shows the rows the reader came for, and if not, whether raising the limit would help
-/// (#3424, #3425, #3435).
-///
-/// <para>An ordering that places one population ahead of another can push the wanted rows past every permitted
-/// limit. "Truncated" cannot tell that from "you saw the top 25 of 726". Measurements are on #3424 and #3425:
-/// <c>get_pg_index_bloat</c> sorts answerless rows first by design (#3278), and <c>get_pg_extensions</c> sorts
-/// non-relevant rows last.</para>
-///
-/// <para>It fails toward the worse label. A response sitting exactly on its limit cannot show whether there was
-/// one more row, so <see cref="PgCappedReach.Complete"/> needs the read to come back short of its limit.</para>
-///
-/// <para>Pure policy with no clock or I/O, so the arm selection is assertable without a store and both tools
-/// share one classifier.</para>
+/// Whether a capped read shows the rows the reader came for, and if not, whether a higher limit would help (#3424,
+/// #3425, #3435). "Truncated" cannot tell a top-N cut from wanted rows pushed past every permitted limit (#3278).
+/// <para>Fails toward the worse label: a response exactly on its limit cannot show a further row, so
+/// <see cref="PgCappedReach.Complete"/> needs it to come back short.</para>
 /// </summary>
 public enum PgCappedReach
 {
@@ -59,22 +50,14 @@ public enum PgCappedReach
 
     /// <summary>
     /// The response starts at the top of the wanted population and is cut at the limit, so everything missing ranks
-    /// below everything present. The page is a smaller answer, not a different one, and the denominator still
-    /// shows it is a top-N.
-    ///
-    /// <para>Reachable only from <see cref="PgOrderSemantics.Ranked"/> (#3435). <see cref="PgCappedReachVerdict.Reach"/>
-    /// is derived from the verdict's figures and declared order, so a grouped verdict cannot name this arm.</para>
+    /// below everything present.
+    /// <para>Only from <see cref="PgOrderSemantics.Ranked"/> (#3435).</para>
     /// </summary>
     RankedTail,
 
     /// <summary>
-    /// Part of the wanted population is outside the response, and a larger permitted limit would reach more of it.
-    ///
-    /// <para>Reachable with zero rows shown: a limit of 25 behind a leading block of 40 shows none of the wanted
-    /// rows while the maximum of 1,000 would show all. Its remedy differs from <see cref="Unreachable"/>.</para>
-    ///
-    /// <para>A grouped read's capped page lands here (#3435). The arm claims only that some rows are missing, not that
-    /// they rank lower. <see cref="PgCappedReachVerdict.Order"/> carries what the order is.</para>
+    /// Part of the wanted population is outside the response and a higher permitted limit would reach more. It can show
+    /// zero wanted rows. A grouped read's capped page lands here (#3435), so it claims only that rows are missing.
     /// </summary>
     Partial,
 
@@ -87,25 +70,17 @@ public enum PgCappedReach
 }
 
 /// <summary>
-/// One <see cref="PgCappedReach"/> with every figure it was decided from and the sentence that says so, so no
-/// surface can print the arm without its figures.
-///
-/// <para>The arm is derived, not stored (#3435): <see cref="Reach"/>, <see cref="Cause"/>,
-/// <see cref="ReachableRows"/> and <see cref="ReachableAtMaxRows"/> are computed from the figures and
-/// <see cref="Order"/>, so no construction, <c>with</c> expression or <c>default</c> yields a contradictory
-/// verdict. <c>default</c> lands on <see cref="PgCappedReach.Unreachable"/>, the pessimistic answer.</para>
+/// A <see cref="PgCappedReach"/> with the figures and sentence. The arm is derived from the figures and
+/// <see cref="Order"/> (#3435), so no construction is contradictory, and <c>default</c> is
+/// <see cref="PgCappedReach.Unreachable"/>.
 /// </summary>
-/// <param name="Order">What this read's ordering means. Declared by the surface, and the gate on
-/// <see cref="PgCappedReach.RankedTail"/>.</param>
-/// <param name="RowsAhead">How many rows the ordering places ahead of the wanted population. Zero when the
-/// response starts at the top of it.</param>
-/// <param name="WantedRows">The wanted population size, measured over the server rather than the page.</param>
-/// <param name="ReturnedRows">How many rows the read returned. Tells a response that stopped short of its limit
-/// from one sitting exactly on it.</param>
-/// <param name="Limit">The caller's row limit, as supplied.</param>
-/// <param name="MaxLimit">The surface's maximum permitted row limit.</param>
-/// <param name="Remedy">The filter, order or aggregate that reaches the data. Appended to <see cref="Cause"/> on
-/// the two arms where the caller has to act.</param>
+/// <param name="Order">What the read's ordering means, gating <see cref="PgCappedReach.RankedTail"/>.</param>
+/// <param name="RowsAhead">Rows ordered ahead of the wanted population.</param>
+/// <param name="WantedRows">The wanted population size over the server, not the page.</param>
+/// <param name="ReturnedRows">Rows returned, to tell short of the limit from exactly on it.</param>
+/// <param name="Limit">The caller's row limit.</param>
+/// <param name="MaxLimit">The surface's maximum row limit.</param>
+/// <param name="Remedy">What reaches the data, appended to <see cref="Cause"/> when the caller must act.</param>
 public readonly record struct PgCappedReachVerdict(
     PgOrderSemantics Order,
     long RowsAhead,
@@ -116,17 +91,9 @@ public readonly record struct PgCappedReachVerdict(
     string Remedy)
 {
     /// <summary>
-    /// The arm, read off the figures and the declared order. Each test is the pessimistic one, in this order:
-    /// <list type="number">
-    /// <item><description>Complete only when the population figures agree and the read came back short of its limit,
-    /// not merely equal to it.</description></item>
-    /// <item><description>Nothing ahead and a ranking: the cut follows the ranking. Checked before the displaced arms
-    /// because <see cref="ReachableRows"/> can equal <see cref="WantedRows"/> while the read still sits on its limit.
-    /// A grouped read fails this test and falls through (#3435).</description></item>
-    /// <item><description><see cref="RowsAhead"/> at least <see cref="MaxLimit"/> means no permitted limit reaches the
-    /// first wanted row. <c>&gt;=</c> because a leading block of exactly <see cref="MaxLimit"/> rows fills the largest
-    /// response.</description></item>
-    /// </list>
+    /// The arm. Complete needs the read to come back short of its limit. RankedTail is checked first, since
+    /// <see cref="ReachableRows"/> can equal <see cref="WantedRows"/> while the read sits on its limit (#3435). A leading
+    /// block of exactly <see cref="MaxLimit"/> fills the largest response, hence <c>&gt;=</c>.
     /// </summary>
     public PgCappedReach Reach =>
         ReachableRows >= WantedRows && ReturnedRows < Limit ? PgCappedReach.Complete
@@ -222,11 +189,8 @@ public readonly record struct PgCappedReachVerdict(
             + $"reachable at the maximum limit of {MaxLimit:N0}: {ReachableAtMaxRows:N0}. {OrderNote}");
 
     /// <summary>
-    /// How many wanted rows a given limit can show: the budget left after the leading block, capped by the
-    /// population and floored at zero.
-    ///
-    /// <para>A floored minimum rather than a clamp, because a clamp throws when its bounds cross, which a negative
-    /// <see cref="WantedRows"/> would do. <see cref="PgCappedRead.Classify"/> clamps figures on the way in.</para>
+    /// How many wanted rows a limit can show. Min then floor, not a clamp, which throws if bounds cross on a negative
+    /// <see cref="WantedRows"/>.
     /// </summary>
     private long ReachableAt(long limit) => Math.Max(0, Math.Min(limit - RowsAhead, WantedRows));
 }
@@ -240,18 +204,13 @@ public static class PgCappedRead
     /// <summary>
     /// The arm, its figures, and what closes the gap.
     /// </summary>
-    /// <param name="rowsAhead">How many rows this read's ordering places ahead of the wanted population, over the
-    /// server. Negative is treated as unknown and therefore large, not as zero.</param>
-    /// <param name="wantedRows">How big the wanted population is, over the server.</param>
-    /// <param name="returnedRows">How many rows the read returned. Tells a response that stopped short of its
-    /// limit from one sitting exactly on it.</param>
+    /// <param name="rowsAhead">Rows ordered ahead of the wanted population. Negative is unknown, so large, not zero.</param>
+    /// <param name="wantedRows">The wanted population size over the server.</param>
+    /// <param name="returnedRows">Rows returned, to tell short of the limit from exactly on it.</param>
     /// <param name="limit">The caller's row limit.</param>
-    /// <param name="maxLimit">The surface's maximum permitted row limit. Pass the shared constant, never a
-    /// literal, so "raise the limit" is judged against the number the surface enforces.</param>
-    /// <param name="order">Whether this read's ordering ranks or groups the wanted population. Pass what the
-    /// read's own ORDER BY does.</param>
-    /// <param name="remedy">The filter, order or aggregate that reaches the data. Appended to the cause on the
-    /// two arms where the caller has to act.</param>
+    /// <param name="maxLimit">The surface's maximum. Pass the shared constant, never a literal.</param>
+    /// <param name="order">Whether the read's ORDER BY ranks or groups the wanted population.</param>
+    /// <param name="remedy">What reaches the data, appended to the cause when the caller must act.</param>
     public static PgCappedReachVerdict Classify(
         long rowsAhead,
         long wantedRows,

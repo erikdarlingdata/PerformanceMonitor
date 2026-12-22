@@ -17,45 +17,27 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads measured b-tree index bloat (<c>pg_index_bloat</c>, #2561): the latest measurement per index within the window, ranked
-/// by reclaimable bytes rather than density.
+/// Reads measured b-tree index bloat (<c>pg_index_bloat</c>, #2561): the latest MEASUREMENT per index in the window,
+/// not the latest row, because the collector rotates which indexes it measures and labels the rest (#3153).
 ///
-/// <para>The latest measurement, not the latest row (#3153). The collector rotates which indexes it measures, so every index has
-/// a row on every cycle and most are labels. Keeping the newest row would discard a real measurement a few cycles back, so an
-/// index measured on Monday would read as unmeasured on Tuesday. <see cref="PgIndexBloatRow.CaptureTime"/> is when the index was
-/// measured, which can predate the last collection by most of a pass.</para>
+/// <para>Ranked by reclaimable bytes, not density. The estimate scales <c>index_bytes</c> by the density shortfall
+/// against 90, a floor near a healthy index, so confirm with a post-rebuild density before acting.</para>
 ///
-/// <para>Density ranking would be wrong: a tiny index at 40% is worth nothing and a large one at 70% is where the space is. The
-/// <c>REINDEX</c> estimate scales <c>index_bytes</c> by the density shortfall against 90, since a healthy index measures near 90,
-/// not 100.</para>
+/// <para>Skipped indexes sort first. An empty index keeps its row (#3121): <c>pgstatindex</c> returns NaN, read as
+/// NULL with 0 reclaimable.</para>
 ///
-/// <para>That 90 is a floor, not a constant: freshly built indexes measured 89.98-91.48 and post-<c>REINDEX</c> 87.07-90.81. The
-/// reclaimable figure is an estimate and is presented beside the raw density. Confirm against the index's own post-rebuild
-/// density before acting.</para>
-///
-/// <para>Skipped indexes sort to the top: an index too large to measure is the likeliest to hold reclaimable space.</para>
-///
-/// <para>An empty index still gets a row (#3121). <c>pgstatindex</c> returns NaN for both float columns with no leaf pages, so the
-/// read normalises NaN to NULL and reports 0 reclaimable. Filtering it out would hide a real index.</para>
-///
-/// <para>The row list cannot carry its own denominator, so a second read supplies it (#3278). The unmeasured-first sort means any
-/// <c>LIMIT</c> below the suppressed population returns only suppressed rows. <see cref="GetCoverageVerdictAsync"/> answers what
-/// share of the server has an answer, with bytes beside every count because the row and byte rankings of the suppression buckets
-/// disagree.</para>
-///
-/// <para>Shared by the WPF tab and the MCP surface (#2530).</para>
+/// <para>A <c>LIMIT</c> can return only skipped rows, so <see cref="GetCoverageVerdictAsync"/> supplies the
+/// denominator (#3278). Shared by the WPF tab and MCP (#2530).</para>
 /// </summary>
 public static class DarlingPgIndexBloatReader
 {
-    /// <param name="AvgLeafDensity">The server's raw figure. NULL when the index was skipped or is empty (<c>pgstatindex</c> divides by
-    /// a zero leaf-page count and returns NaN, which cannot be carried here).</param>
-    /// <param name="LeafFragmentation">As above, and NaN on an empty index for the same reason.</param>
-    /// <param name="EstimatedReclaimableBytes">What a rebuild might return, from the density shortfall against a 90% floor. NULL when
-    /// not measured, and 0 both at or above the floor and for an empty index, which holds nothing to reclaim.</param>
-    /// <param name="SkippedReason">Non-null means this index was not measured, so its bloat is unknown rather than zero (#3153: the
-    /// window holds no measurement of it at all). An empty index leaves this NULL, since it was measured.</param>
-    /// <param name="CaptureTime">When the row this read kept was collected, so on a measured row when the index was last measured.
-    /// Under rotation that can be most of a pass old, and a consumer showing the density owes the reader this timestamp.</param>
+    /// <param name="AvgLeafDensity">The server's figure. NULL when skipped or empty (<c>pgstatindex</c> returns NaN).</param>
+    /// <param name="LeafFragmentation">As above.</param>
+    /// <param name="EstimatedReclaimableBytes">From the density shortfall against 90%. NULL when not measured, 0 at or
+    /// above the floor or for an empty index.</param>
+    /// <param name="SkippedReason">Non-null means not measured, so bloat is unknown, not zero (#3153).</param>
+    /// <param name="CaptureTime">When the kept row was collected. On a measured row it can be most of a rotation pass old,
+    /// so show it beside the density.</param>
     public sealed record PgIndexBloatRow(
         string? DatabaseName,
         string? SchemaName,
@@ -87,13 +69,8 @@ public static class DarlingPgIndexBloatReader
             string.Equals(MeasurementKind, "estimated", StringComparison.Ordinal);
 
         /// <summary>
-        /// When this index was exactly measured, or null when the window holds no exact measurement of it.
-        ///
-        /// <para>Not <see cref="CaptureTime"/> (#3153): on a labelled row that is the label's own timestamp, which would read as the age
-        /// of a measurement that does not exist. Defined here so the grid and the MCP payload agree.</para>
-        ///
-        /// <para>It tests the row's provenance and not merely the absence of a reason (#3234): a row with no
-        /// <see cref="SkippedReason"/> now usually means estimated, and an estimate's timestamp is not a measurement's age.</para>
+        /// When this index was exactly measured, or null. Not <see cref="CaptureTime"/>, which on a labelled row is the
+        /// label's time (#3153). Tests provenance too: an estimate also has no <see cref="SkippedReason"/> (#3234).
         /// </summary>
         public DateTime? MeasuredAt =>
             SkippedReason is null && !IsEstimate ? CaptureTime : null;
@@ -106,14 +83,9 @@ public static class DarlingPgIndexBloatReader
             SkippedReason is null && IsEstimate ? CaptureTime : null;
 
         /// <summary>
-        /// The exact <c>pgstatindex</c> call for this index, prefixed with a <c>CREATE EXTENSION</c> when pgstattuple is not installed on
-        /// the database this row came from.
-        ///
-        /// <para>Defined here so the grid and the MCP payload give the same command. Built from schema and index name, never the collected
-        /// oid, which does not survive a dump and restore.</para>
-        ///
-        /// <para>Offered on every row: the estimate picks which index to act on but does not justify a REINDEX, so the exact figure is the
-        /// next step. On a partial or deduplicated index it is the only route, since no statistics model reaches those.</para>
+        /// The exact <c>pgstatindex</c> call for this index, with <c>CREATE EXTENSION</c> first when pgstattuple is missing.
+        /// Built from schema and index name, since the oid does not survive dump and restore. The only route for partial or
+        /// deduplicated indexes.
         /// </summary>
         public string ExactMeasurementCommand
         {
@@ -287,21 +259,15 @@ public static class DarlingPgIndexBloatReader
         """;
 
     /// <summary>
-    /// One group of the coverage census: whether the collector produced a run at all, and for one combination of stored reason and
-    /// provenance, how many indexes and index bytes it accounts for.
+    /// One group of the coverage counts: whether the collector ran, and the indexes and bytes for one stored reason and
+    /// provenance.
     /// </summary>
-    /// <param name="EvidenceCollectorRan">
-    /// Whether <c>pg_index_bloat</c> recorded a succeeding run for this server in the evidence window, a run and not a row count: a
-    /// run that stored no rows establishes that the server has no btree index, which "the collector has not run here" would not.
-    ///
-    /// <para>Repeated on every group because the probe is a single-row relation the groups hang off, so one statement carries a scalar
-    /// and a variable-length breakdown, and a server with no rows still reports whether its collector ran.</para>
-    /// </param>
-    /// <param name="SkippedReason">The collector's stored prose, or null for a trusted index. <c>skipped_reason IS NULL</c> is the only
-    /// trust predicate: <c>est_tuple_bytes</c> is populated on all suppressed rows and <c>est_bloat_pct</c> on none, so a census keyed
-    /// on an <c>est_</c> column would report complete coverage over a population with none.</param>
-    /// <param name="IsEstimate">This group's provenance (the statistics model, or an older <c>pgstatindex</c> measurement still inside
-    /// retention). Read only alongside <paramref name="SkippedReason"/>.</param>
+    /// <param name="EvidenceCollectorRan">Whether <c>pg_index_bloat</c> recorded a successful run in the evidence window.
+    /// A run, not a row count: zero rows means the server has no btree index. Repeated on every group.</param>
+    /// <param name="SkippedReason">The collector's stored text, or null for a trusted index. The only trust predicate:
+    /// <c>est_tuple_bytes</c> is populated even on suppressed rows.</param>
+    /// <param name="IsEstimate">Statistics model, or a retained <c>pgstatindex</c> measurement. Read only with
+    /// <paramref name="SkippedReason"/>.</param>
     public readonly record struct PgIndexBloatCoverageGroup(
         bool EvidenceCollectorRan,
         string? SkippedReason,
@@ -394,20 +360,13 @@ FROM probe
 LEFT JOIN grouped ON true";
 
     /// <summary>
-    /// The coverage verdict for a <c>get_pg_index_bloat</c> read: what share of this server's btree footprint has an answer, by count
-    /// and by bytes, and the sentence saying so (#3278).
-    ///
-    /// <para>A failed evidence read answers <see cref="PgIndexBloatCoverageArm.Undetermined"/> rather than throwing, as
-    /// <c>DarlingRuntimePrecondition</c> does: this explains a result the caller already has.</para>
-    ///
-    /// <para>There is no window start: the evidence span is <see cref="EvidenceStart"/> to <paramref name="endUtc"/> whatever the
-    /// caller read over, and an ignored <c>startUtc</c> would mislead. <see cref="GetCoverageEvidenceAsync"/> takes both ends and uses
-    /// both.</para>
+    /// The coverage verdict (#3278): what share of this server's btree footprint has an answer, by count and bytes.
+    /// A failed evidence read answers <see cref="PgIndexBloatCoverageArm.Undetermined"/>, not a throw. The evidence
+    /// span starts at <see cref="EvidenceStart"/> whatever window the caller read.
     /// </summary>
-    /// <param name="endUtc">The instant the caller's read ends at, which anchors the evidence window so an <c>as_of</c> read is
-    /// explained by contemporary evidence.</param>
-    /// <param name="returnedRows">How many rows the caller's read returned, reported as its own labelled figure and never divided into
-    /// a population one.</param>
+    /// <param name="endUtc">Where the caller's read ends, anchoring the evidence window (<c>as_of</c>).</param>
+    /// <param name="returnedRows">Rows the caller's read returned, reported separately and never divided into a
+    /// population figure.</param>
     public static async Task<PgIndexBloatCoverageVerdict> GetCoverageVerdictAsync(
         NpgsqlDataSource postgres, int serverId, DateTime endUtc, int returnedRows,
         CancellationToken cancellationToken = default)
@@ -466,18 +425,9 @@ LEFT JOIN grouped ON true";
     }
 
     /// <summary>
-    /// The evidence lookback: a fixed span ending where the caller's read ends, independent of the caller's window.
-    ///
-    /// <para>The read's own window is wrong in both directions. A one-hour panel window straddles none of a daily collector's runs
-    /// and would report "no evidence" for a target measured every day, and the MCP tool's 168-hour default runs on every call over a
-    /// hypertable where a wider span means more chunks.</para>
-    ///
-    /// <para>The question is about current state (what share of the indexes are modellable), as in
-    /// <c>CollectorRuntimePrecondition</c>, which consults the latest run rather than a window.</para>
-    ///
-    /// <para>Anchored on <paramref name="endUtc"/>, so an <c>as_of</c> read gets contemporary evidence. The span lives on
-    /// <see cref="PgIndexBloatCoverage.EvidenceHours"/> so the census label and the query share one figure, and that constant says why
-    /// it is two of the collector's cadences.</para>
+    /// The evidence lookback: a fixed span ending at <paramref name="endUtc"/>, not the caller's window. A short window
+    /// can miss a daily collector's runs, and a long one scans more chunks. The span is
+    /// <see cref="PgIndexBloatCoverage.EvidenceHours"/>.
     /// </summary>
     internal static DateTime EvidenceStart(DateTime endUtc) =>
         endUtc.AddHours(-PgIndexBloatCoverage.EvidenceHours);
@@ -517,14 +467,9 @@ LEFT JOIN grouped ON true";
         return groups;
     }
 
-    /// <param name="answeredOnly">Drop the indexes the window holds no answer for, so the answered population is requested rather than
-    /// paged past (#3424). Defaults to false, which keeps #3278's answerless-first order.
-    ///
-    /// <para>A filter, not a different order: ordering by reclaimable bytes would also put the answers first, so a limit below the
-    /// answered population would hide every answerless row, #3278's defect pointed the other way.</para>
-    ///
-    /// <para><see cref="GetCoverageVerdictAsync"/> is unaffected by this parameter, so a filtered ranking carries the same
-    /// denominator.</para></param>
+    /// <param name="answeredOnly">Drop the indexes the window holds no answer for (#3424). A filter, not a reorder,
+    /// so a limit cannot hide the unanswered rows (#3278). The default keeps unanswered-first order.
+    /// <see cref="GetCoverageVerdictAsync"/> ignores it, so the denominator is the same.</param>
     public static async Task<List<PgIndexBloatRow>> GetPgIndexBloatAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
         bool answeredOnly = false,

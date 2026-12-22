@@ -12,17 +12,11 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The Client Timeouts alert's read (#5640), written once for both stores: PostgreSQL (Darling) and DuckDB (Lite) run the
-/// same text over their own relation names. Every statement binds <c>$1</c> = server_id and <c>$2</c> = the naive-UTC floor,
-/// a full-precision <see cref="System.DateTime"/> because both stores keep microseconds in <c>collection_time</c>.
-///
-/// <para><c>attention_events</c> holds one <c>count</c> row per collector run, written only when the event_counter moved,
-/// with the exact attentions since the prior run in <c>attention_count</c>. Every other row is a <c>sample</c>
-/// (<c>attention_count</c> 0). Samples are detail, never the total, and a quiet run writes no row, so the runs come from
-/// the collection log.</para>
-///
-/// <para>A run is a collection_log row with <c>collector_name = 'attention'</c> and <c>status = 'SUCCESS'</c>. A
-/// <c>SESSION_MISSING</c>, failed or skipped run did not read the counter.</para>
+/// The Client Timeouts alert's read, one text for PostgreSQL (Darling) and DuckDB (Lite) (#5640). <c>$1</c> =
+/// server_id, <c>$2</c> = full-precision naive-UTC floor.
+/// <para><c>attention_events</c> has a <c>count</c> row only when the event_counter moved. Samples are detail, never
+/// the total, and a quiet run writes no row, so runs come from <c>collection_log</c>: only <c>SUCCESS</c> rows of
+/// <c>attention</c> read the counter.</para>
 /// </summary>
 public static class AttentionWindowSql
 {
@@ -157,22 +151,18 @@ public static class AttentionWindowSql
         $"(lower(trim(client_app_name)) = '{SqlQuote(DbatoolsClientApp.ToLowerInvariant())}' AND statement_text ILIKE '%{LikeEscape(SmoParameterMarker)}%' ESCAPE '\\')";
 
     /// <summary>
-    /// True for a sample whose client application is SSMS IntelliSense or a VS Code mssql metadata connection (#6552, #6856),
-    /// the SQL twin of <c>AttentionEvaluator.IsExcludedApp</c>, generated from the same names
-    /// (<see cref="SsmsIntelliSensePrefix"/>, <see cref="SsmsIntelliSenseSuffix"/>, <see cref="VsCodeMetadataApps"/>). Only the
-    /// BASELINE read uses it (<see cref="BaselineMinutes"/>), so the baseline is scaled by the same events the evaluator leaves
-    /// out of the rate, which excludes them in C#. NULL when the application is NULL.
+    /// True for an SSMS IntelliSense or VS Code mssql metadata application (#6552, #6856), the SQL twin of
+    /// <c>AttentionEvaluator.IsExcludedApp</c>. Only the baseline read uses it (<see cref="BaselineMinutes"/>). NULL when
+    /// the application is NULL.
     /// </summary>
     public static readonly string ExcludedAppPredicate =
         $"((client_app_name ILIKE '{LikeEscape(SsmsIntelliSensePrefix)}%' ESCAPE '\\' AND rtrim(client_app_name) ILIKE '%{LikeEscape(SsmsIntelliSenseSuffix)}' ESCAPE '\\')"
         + $" OR lower(trim(client_app_name)) IN ({string.Join(", ", VsCodeMetadataApps.Select(a => $"'{SqlQuote(a.ToLowerInvariant())}'"))}))";
 
     /// <summary>
-    /// The captured calls (#9507): one row per <c>aborted</c> event with what a match needs (session, database, time) and
-    /// whether the call is Azure Data Studio or dbatools metadata work, judged on the call's own statement (the attention row
-    /// carries none). <paramref name="range"/> is the collection_time cut. A call under the capture floor
-    /// (<see cref="CapturedCallMinDurationUs"/>) is not a call here (#9538), and the floor is the one the session captures from.
-    /// A call with no recorded duration is left out.
+    /// The captured calls, one per <c>aborted</c> event, judged on the call's own statement for Azure Data Studio or
+    /// dbatools metadata work (#9507). <paramref name="range"/> is the collection_time cut. A call under the capture floor
+    /// (<see cref="CapturedCallMinDurationUs"/>) or with no duration is left out (#9538).
     /// </summary>
     private static string CallsSelect(string eventsRelation, string range) => $"""
 SELECT
@@ -295,13 +285,9 @@ INNER JOIN calls AS c
 """;
 
     /// <summary>
-    /// The under-floor samples that match a captured call, one row per sample (#9507). A join, never a correlated EXISTS,
-    /// because the baseline reads seven days of samples. Samples at or over the floor are judged anyway. Columns: id, the
-    /// sample's collection_time, database_name and client_app_name, and azdata_metadata and dbatools_metadata (the sample is
-    /// that tool's metadata work, by its own statement or a matched call's).
-    /// <para>The readers never join this back to the samples row by row (#9881): that made the 7-day grouping serial with
-    /// every statement text in an on-disk sort. They count from each row's own columns, then correct the few groups holding a
-    /// matched sample with this CTE's counts.</para>
+    /// Under-floor samples matching a captured call, one row per sample (#9507). A join, not a correlated EXISTS, as the
+    /// baseline reads seven days. Readers never join this back to the samples row by row (that serialized the grouping):
+    /// they count from each row's columns and correct the groups holding a matched sample (#9881).
     /// </summary>
     /* The id is unique in the table, so grouping by the sample's own columns beside it adds no group. The relation is read inside a derived
        table before it takes an alias: the Darling legacy-table read passes a derived table that already ends in "AS attention_events"
@@ -356,12 +342,9 @@ matched AS (
     public static string SpanFloor(bool bounded) => bounded ? "collection_time > $2" : "collection_time >= $2";
 
     /// <summary>
-    /// Successful run times, newest first. Column 0 = collection_time.
-    /// <para>The attention collector runs per database on Azure SQL Database, but both runners write one blended
-    /// <c>collection_log</c> row per run, so the run list is one time per cycle. Per-database rows would differ by the loop's
-    /// seconds, <c>AttentionEvaluator.OldestTaken</c> would collapse the span to those seconds, and the rate would inflate.
-    /// So a per-database loop writes no <c>collection_log</c> row of its own; the finished run is logged once.</para>
-    /// <para>The DISTINCT guards against two rows stamped with the exact same time.</para>
+    /// Successful run times, newest first. An Azure SQL Database per-database loop logs one blended <c>collection_log</c>
+    /// row per run, not one per database: per-database rows would collapse <c>AttentionEvaluator.OldestTaken</c>'s span
+    /// and inflate the rate. DISTINCT guards identical times.
     /// </summary>
     public static string Runs(string logRelation, bool bounded = false) => $"""
 SELECT DISTINCT collection_time
@@ -374,17 +357,13 @@ ORDER BY collection_time DESC
 """;
 
     /// <summary>
-    /// The per-minute buckets the Client Timeouts baseline is made of (#5736): one row per calendar minute in which the
-    /// attention collector had a successful run, with the sum of that minute's <c>count</c> rows (zero when the run counted
-    /// nothing). Columns: minute (timestamp), attentions (bigint), oldest first. <c>$1</c> = server_id, <c>$2</c> = the
-    /// inclusive naive-UTC start, <c>$3</c> = the exclusive end. Same buckets as <c>tools/attention-rate-measure.sql</c>: a
-    /// minute with no successful run is no bucket and the sample rows are never the total. #7061: a minute's exact count is
-    /// scaled by the share of its sampled events that are not left out (under the duration floor, Azure Data Studio metadata
-    /// work, SSMS IntelliSense or VS Code mssql metadata applications). A minute with no samples keeps its full count.
+    /// The Client Timeouts baseline buckets: one row per calendar minute with a successful run, summing its <c>count</c>
+    /// rows (#5736, same buckets as <c>tools/attention-rate-measure.sql</c>). <c>$1</c> server_id, <c>$2</c> inclusive
+    /// start, <c>$3</c> exclusive end. A minute's count is scaled by the share of its samples not left out (under the
+    /// duration floor or metadata work), and a minute with no samples keeps its full count (#7061).
     /// </summary>
-    /// <remarks><paramref name="callsAt"/> is for a caller that read the calls first with <see cref="BaselineCalls"/> (#9881,
-    /// PostgreSQL): the number of the first of the <see cref="CallArrayCount"/> array parameters that hold them. The rows are
-    /// the same either way.</remarks>
+    /// <remarks><paramref name="callsAt"/>: first of the <see cref="CallArrayCount"/> array parameters for a caller that
+    /// read the calls with <see cref="BaselineCalls"/> (#9881, PostgreSQL). Same rows either way.</remarks>
     public static string BaselineMinutes(string logRelation, string eventsRelation, int? callsAt = null) => $"""
 WITH {CallsLead(eventsRelation, BaselineRange, callsAt)}{MatchedCte(eventsRelation, BaselineRange, callsAt)},
 runs AS (
@@ -467,17 +446,12 @@ GROUP BY collection_time
 ORDER BY collection_time DESC
 """;
 
-    /// <summary>The sample rows counted per (run, database, application). Columns: collection_time, database_name,
-    /// client_app_name, samples (bigint), short_samples (bigint: the part under the duration floor,
-    /// <see cref="ShortDurationPredicate"/>, that no captured call explains, #9507), azdata_metadata_samples (bigint: the part
-    /// that is Azure Data Studio metadata work and not already short, <see cref="AzdataMetadataPredicate"/> or the matched
-    /// call's own statement), dbatools_metadata_samples (bigint: the same for dbatools,
-    /// <see cref="DbatoolsSmoMetadataPredicate"/>), matched_samples (bigint, #9507: the part under the floor that matches a
-    /// captured call, <see cref="MatchOn"/>, and is not Azure Data Studio or dbatools metadata work. Such a sample is judged,
-    /// not left out: the attention event timed the cancel, the call is what ran). The parts never overlap.</summary>
-    /// <remarks><paramref name="callsAt"/> is for a caller that read the calls first with <see cref="Calls"/> (#9881,
-    /// PostgreSQL): the number of the first of the <see cref="CallArrayCount"/> array parameters that hold them. The rows are
-    /// the same either way.</remarks>
+    /// <summary>Samples per (run, database, application). Columns: collection_time, database_name, client_app_name,
+    /// samples, short_samples (under <see cref="ShortDurationPredicate"/> and unmatched), azdata_metadata_samples
+    /// (<see cref="AzdataMetadataPredicate"/>, not already short), dbatools_metadata_samples, matched_samples (under the
+    /// floor but matching a call, <see cref="MatchOn"/>, so judged, #9507). The parts never overlap.</summary>
+    /// <remarks><paramref name="callsAt"/>: first of the <see cref="CallArrayCount"/> array parameters for a caller that
+    /// read the calls with <see cref="Calls"/> (#9881, PostgreSQL). Same rows either way.</remarks>
     public static string SampleGroups(string eventsRelation, bool bounded = false, int? callsAt = null) => $"""
 WITH {CallsLead(eventsRelation, "collection_time >= $2" + Ceiling(bounded), callsAt)}{MatchedCte(eventsRelation, "collection_time >= $2" + Ceiling(bounded), callsAt)},
 matched_groups AS (
@@ -578,17 +552,14 @@ LIMIT {TopCount}
 """;
 
     /// <summary>
-    /// The newest kept ring-buffer events, for the read surface only (get_client_timeouts): one row per <c>sample</c>, newest
-    /// first. The metadata flags come from all the calls a sample matches, with <c>bool_or</c>, the rule
-    /// <see cref="MatchedCte"/> uses, so a sample matching a metadata call and an ordinary one is listed as metadata (#9507).
-    /// The aggregate returns one row with NULL flags for a sample that matches nothing, which <c>matched_call</c> tests.
-    /// Always bounded: <c>$2</c> is the EXCLUSIVE span boundary and <c>$3</c> the inclusive row ceiling (see
-    /// <see cref="SpanFloor"/>). Ties break on the table's unique id so a page edge is stable.
-    /// <paramref name="limit"/> is a validated integer, never caller text.
+    /// The newest kept ring-buffer events for get_client_timeouts, one row per <c>sample</c>. Metadata flags are
+    /// <c>bool_or</c> over all matching calls, as <see cref="MatchedCte"/> does (#9507), and NULL means no match
+    /// (<c>matched_call</c>). <c>$2</c> is the EXCLUSIVE span boundary, <c>$3</c> the inclusive ceiling
+    /// (<see cref="SpanFloor"/>). Ties break on the unique id so pages are stable. <paramref name="limit"/> is a validated
+    /// integer, never caller text.
     /// </summary>
-    /// <remarks><paramref name="callsAt"/> is for a caller that read the calls first with <see cref="Calls"/> (#9881,
-    /// PostgreSQL): the number of the first of the <see cref="CallArrayCount"/> array parameters that hold them. The rows are
-    /// the same either way.</remarks>
+    /// <remarks><paramref name="callsAt"/>: first of the <see cref="CallArrayCount"/> array parameters for a caller that
+    /// read the calls with <see cref="Calls"/> (#9881, PostgreSQL).</remarks>
     public static string Samples(string eventsRelation, int limit, int? callsAt = null) => $"""
 WITH {CallsCte(eventsRelation, "collection_time >= $2" + Ceiling(true), callsAt)},
 newest AS (
@@ -641,12 +612,10 @@ ORDER BY n.collection_time DESC, n.event_time DESC NULLS LAST, n.attention_event
 """;
 
     /// <summary>
-    /// The captured calls that match an under-floor sample in the span, for the read surface only (#9507): one row per call,
-    /// newest first. <c>statement_text</c> is the object name, then a colon and the statement for an RPC. A call that is
-    /// Azure Data Studio or dbatools metadata work is left out, as its sample is not judged. Always bounded like
-    /// <see cref="Samples"/>: <c>$2</c> is the EXCLUSIVE span boundary and <c>$3</c> the inclusive ceiling. The
-    /// two-statement form Darling reads (<see cref="MatchedCallIds"/>, <see cref="MatchedCallRows"/>) is built from the same
-    /// pieces.
+    /// Captured calls matching an under-floor sample, one per call, newest first (#9507). <c>statement_text</c> is the
+    /// object name, a colon and the statement for an RPC. Metadata calls are left out. <c>$2</c> EXCLUSIVE, <c>$3</c>
+    /// inclusive, like <see cref="Samples"/>. Darling reads it as <see cref="MatchedCallIds"/> plus
+    /// <see cref="MatchedCallRows"/>.
     /// </summary>
     public static string MatchedCalls(string eventsRelation, int limit) => $"""
 WITH {CallsCte(eventsRelation, "collection_time >= $2" + Ceiling(true))},
@@ -657,11 +626,9 @@ hit AS (
 """;
 
     /// <summary>
-    /// The first half of <see cref="MatchedCalls"/> for a caller that read the calls first with <see cref="Calls"/> (#9881,
-    /// PostgreSQL): the ids of the calls that match an under-floor sample in the span and are not Azure Data Studio or dbatools
-    /// metadata work. Column: id (bigint). <c>$2</c> is the EXCLUSIVE span boundary, <c>$3</c> the inclusive ceiling, and the
-    /// <see cref="CallArrayCount"/> array parameters start at <paramref name="callsAt"/>. Two statements, because joined in
-    /// one the planner must guess how many ids match and can read the window's calls again for each id it finds.
+    /// First half of <see cref="MatchedCalls"/> (#9881, PostgreSQL): ids of the matching non-metadata calls, the
+    /// <see cref="CallArrayCount"/> arrays starting at <paramref name="callsAt"/>. Two statements, because joined in one
+    /// the planner guesses the id count and can re-read the window's calls per id.
     /// </summary>
     public static string MatchedCallIds(string eventsRelation, int callsAt) => MatchedCallIdsBody(eventsRelation, callsAt);
 
