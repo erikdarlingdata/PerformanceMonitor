@@ -172,5 +172,11 @@ public sealed class DarlingMcpDailyReportTools
             ["message"] = e.Message,
         }).ToArray()),
         ["instance_events_total"] = s.InstanceEventTotal,
+        ["capacity"] = new JsonArray(s.Capacity.Select(c => (JsonNode?)new JsonObject
+        {
+            ["what"] = c.What,
+            ["date_utc"] = c.DateUtc.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+            ["days_left"] = c.DaysLeft,
+        }).ToArray()),
     };
 }

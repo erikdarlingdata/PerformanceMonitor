@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -44,6 +45,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.HostDiskLow => ComposeHostDiskLow(factsByKey),
             PgTargetFactKeys.TlsCertificateExpiry => ComposeTlsCertificateExpiry(factsByKey),
             PgTargetFactKeys.HostMountLow => ComposeHostMountLow(factsByKey),
+            PgTargetFactKeys.DiskFullForecast => ComposeDiskFullForecast(factsByKey),
             _ => null,
         };
 
@@ -134,6 +136,38 @@ public static partial class PgTargetAdvice
         return new AdviceBlock(
             Headline: $"Free space on the data directory mount is low: {free} free",
             Investigation: Where + $"The newest reading is {free} free, under {bar}. Both bars are chosen, not measured (threshold_lineage = 0).",
+            Remediation: Fix);
+    }
+
+    /// <summary>The metadata keys for the forecast's date (a <see cref="DateOnly.DayNumber"/>) and growth per day (#12770).</summary>
+    public const string DiskForecastDayKey = "full_day_number";
+
+    /// <summary>See <see cref="DiskForecastDayKey"/>.</summary>
+    public const string DiskForecastGrowthKey = "growth_bytes_per_day";
+
+    private static AdviceBlock ComposeDiskFullForecast(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fact = KnobFact(facts, PgTargetFactKeys.DiskFullForecast);
+        const string Where =
+            "PostgreSQL stops accepting writes when a volume it writes to is full. get_pg_capacity_forecast shows every volume's date and " +
+            "the fastest growing databases, and get_pg_host_stats lists the mounts. ";
+        const string Fix =
+            "Find what is growing before the date: a replication slot that is not consuming WAL, table and index growth or bloat, or " +
+            "temp files. Remove that cause, or add space to the volume while there is still time to plan it.";
+
+        if (fact is null
+            || !fact.Metadata.TryGetValue(DiskForecastDayKey, out var day)
+            || !fact.Metadata.TryGetValue(DiskForecastGrowthKey, out var growth))
+        {
+            return new AdviceBlock(Headline: "A volume is forecast to fill up", Investigation: Where, Remediation: Fix);
+        }
+
+        var date = DateOnly.FromDayNumber((int)day).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var volume = string.IsNullOrEmpty(fact.ObjectName) ? "A volume" : fact.ObjectName;
+        return new AdviceBlock(
+            Headline: $"Volume {volume} is forecast to be full on {date}",
+            Investigation: Where + $"{volume} grows about {KnobBytes(growth)} a day, which fills it on {date}. " +
+                "The 30 day and 7 day bars are chosen, not measured (threshold_lineage = 0).",
             Remediation: Fix);
     }
 

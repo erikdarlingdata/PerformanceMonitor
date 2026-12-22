@@ -11,6 +11,7 @@ attention_events,collected,yes,
 attention_events_legacy_copy,internal,no,progress of the one-time copy of the swapped-out table
 blocked_process_baseline,derived,derived,rollup view
 blocked_process_reports,collected,yes,
+capacity_forecast,internal,no,the daily capacity forecast per server and resource
 collection_health_hourly,derived,derived,rollup view
 collection_log,internal,no,collector run log
 collection_log_daily,derived,derived,per-day run and error counts of collection_log for the Daily Summary
