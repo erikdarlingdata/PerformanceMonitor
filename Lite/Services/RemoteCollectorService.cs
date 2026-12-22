@@ -698,15 +698,11 @@ public partial class RemoteCollectorService
     internal Action? InsideCheckpointHoldForTests { get; set; }
 
     /// <summary>
-    /// Runs CHECKPOINT after a collection round, once all collector connections are closed, under the store's WRITE lock.
-    ///
-    /// <para>#12041: DuckDB 1.5.6 on Windows ends CHECKPOINT with SetFilePointer then SetEndOfFile on a shared file handle, so a read
-    /// on another thread in between cuts the store short (duckdb#29206, fixed by duckdb#29630, unreleased). Only the write lock
-    /// keeps reads out, and a UI read that starts inside the statement waits for it. DuckDB's own CHECKPOINTs (1 GB WAL threshold,
-    /// shutdown) stay exposed.</para>
-    ///
-    /// <para>#5371: the lock wait is bounded by <paramref name="writeLockBudget"/>, because a waiting writer blocks every new reader.
-    /// On timeout, or when DuckDB refuses the CHECKPOINT (logged at Debug), the next round retries.</para>
+    /// CHECKPOINT after a collection round, under the store's WRITE lock.
+    /// <para>#12041: DuckDB 1.5.6 on Windows ends CHECKPOINT with a seek then truncate on a shared handle, so a
+    /// concurrent read can cut the store short (duckdb#29206, fix duckdb#29630 unreleased). DuckDB's own checkpoints
+    /// stay exposed.</para>
+    /// <para>#5371: the lock wait is bounded because a waiting writer blocks every new reader.</para>
     /// </summary>
     /// <returns>True when CHECKPOINT ran; false when it was skipped (lock budget spent) or failed.</returns>
     internal async Task<bool> RunPostCollectionCheckpointAsync(TimeSpan writeLockBudget, CancellationToken cancellationToken)
@@ -1254,13 +1250,12 @@ public partial class RemoteCollectorService
             (int)sqlMs, (int)duckDbMs, fanout, readSource);
 
     /// <summary>
-    /// #5643: records slots the collection loop skipped as one <c>collection_log</c> row per enabled server, through the writer
-    /// every collector row uses. <c>collector_name</c> is <see cref="CollectionCycleSkip.CollectorName"/>, <c>status</c> is
-    /// <see cref="CollectionCycleSkip.Status"/>, <c>fanout_item_count</c> carries the slots skipped and <c>slowest_item</c> the
-    /// slowest step. Both timing splits are NULL. A failed write is the writer's own logged failure, so a late cycle is not
-    /// stopped by the record of it.
+    /// #5643: one <c>collection_log</c> row per enabled server for skipped slots (<see cref="CollectionCycleSkip"/>):
+    /// <c>fanout_item_count</c> is the slots, <c>slowest_item</c> the slowest step. A failed write never stops a late
+    /// cycle.
     /// </summary>
-    /// <param name="cycleStampUtc">The late cycle's own start, when the loop noticed the gap. The row is stamped there so a gap of any length stays inside the 24-hour surfaces for 24 hours after it ends.</param>
+    /// <param name="cycleStampUtc">The late cycle's start. Stamping there keeps a gap of any length inside the 24-hour
+    /// surfaces.</param>
     internal async Task LogSkippedCycleAsync(DateTime cycleStampUtc, CycleSkipReport report, CancellationToken cancellationToken)
     {
         try
@@ -1421,14 +1416,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The databases one Azure SQL DB registration's per-database sweep covers.
-    ///
-    /// <para>A registration that names a database sweeps only that database and never touches <c>master</c> (#2220), since
-    /// <c>server_id</c> hashes <c>host[:database][:RO]</c>. That also covers #857's login with no master access.</para>
-    ///
-    /// <para>Only a registration naming no database, or <c>master</c>, is the logical SERVER and enumerates. HAS_DBACCESS()
-    /// returns false for user databases from master on Azure SQL DB, so that filter is skipped and callers handle inaccessible
-    /// databases by try/catch. The re-probe throttle is deliberately not consulted on that path (see the call site).</para>
+    /// The databases an Azure SQL DB registration sweeps. A named database sweeps only itself and never touches
+    /// <c>master</c> (#2220, #857). Otherwise it enumerates without HAS_DBACCESS(), which is false for user databases
+    /// from master, so callers catch inaccessible ones.
     /// </summary>
     protected Task<List<string>> GetAzureDatabaseListAsync(ServerConnection server, CancellationToken cancellationToken) =>
         GetAzureDatabaseListAsync(server, applyExclusions: true, cancellationToken);
@@ -1925,21 +1915,14 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Gets the most recent value of a timestamp column from DuckDB for incremental collection. Returns null on first run
-    /// or on failure (the caller uses a fallback window).
-    ///
-    /// <para>Deliberately UNBOUNDED, unlike <see cref="GetLastCollectedTimeForDatabaseAsync"/> and Darling's server-scoped read (#2800).
-    /// DuckDB answers an unfiltered <c>MAX</c> from column zonemap metadata, and a <c>collection_time</c> predicate forces real
-    /// evaluation, so the bound loses with one server and saves little with several. The per-database twin's bound is earned:
-    /// <c>database_name</c> is not in <c>idx_query_store_time</c>, so that MAX scans.</para>
-    ///
-    /// <para>#2795's failure (Npgsql's default 30 s CommandTimeout cancelling a long read, read as a first run) cannot occur here:
-    /// <c>DuckDBCommand.CommandTimeout</c> defaults to 0, no limit. Recheck that default before relying on this.</para>
+    /// Latest value of a timestamp column in DuckDB, null on first run or failure.
+    /// <para>Unbounded on purpose: DuckDB answers an unfiltered <c>MAX</c> from zonemaps, and a predicate forces a real
+    /// evaluation (#2800). <c>DuckDBCommand.CommandTimeout</c> defaults to 0, so no timeout reads as a first run
+    /// (#2795).</para>
     /// </summary>
     /// <remarks>
-    /// The live SQL runs every cycle. The archive's maximum (the same statement on <c>v_{table}</c>, cached per archive generation) joins
-    /// it and the GREATER of the two is returned, null counting as absent: a hole fill or a late row can leave the live maximum
-    /// non-NULL but older than what the archive-and-reset moved into Parquet. See <see cref="ReadArchiveViewAsync"/>.
+    /// Returns the greater of live and the archive (<see cref="ReadArchiveViewAsync"/>): a late row can leave the live
+    /// maximum older than what the archive holds.
     /// </remarks>
     protected async Task<DateTime?> GetLastCollectedTimeAsync(
         int serverId, string tableName, string columnName, CancellationToken cancellationToken)
@@ -2003,19 +1986,10 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The watermark read for a definition that declares a UTC twin beside its watermark column (#3778): <c>MAX</c> of both in one round
-    /// trip. Returns the twin's value with <c>FromUtcColumn = true</c> when any row carries it, else the declared column's value with
-    /// false, else <c>(null, false)</c>, the first-run fallback. The runner puts the pair on
-    /// <see cref="PerformanceMonitor.Collectors.CollectorContext.Watermark"/> and
-    /// <see cref="PerformanceMonitor.Collectors.CollectorContext.WatermarkFromUtcColumn"/>, and the definition's dedup compares each row
-    /// in that frame, so the autumn fall-back's repeated local hour lands and is not dropped. Only <c>cpu_utilization</c> declares a
-    /// twin. Darling twin: <c>DarlingCollectorRunner.GetLastCollectedTimeWithFrameAsync</c>.
-    ///
-    /// <para>The twin wins whenever it exists, without comparing the two maxima: it is NULL on every row written before Lite v63 and
-    /// non-null since, and comparing would be the cross-frame comparison this read avoids. Both come from ONE scan.</para>
-    ///
-    /// <para>The pair is also read from <c>v_{table}</c> (cached per archive generation, see <see cref="ReadArchiveViewAsync"/>) and
-    /// combined column by column (the greater of live and archived), then the rule above picks the frame.</para>
+    /// Watermark read for a definition with a UTC twin column (#3778), so the autumn fall-back's repeated local hour is
+    /// not dropped. The twin wins whenever non-null, never compared across frames. Live and archive
+    /// (<see cref="ReadArchiveViewAsync"/>) combine column by column. Darling twin:
+    /// <c>DarlingCollectorRunner.GetLastCollectedTimeWithFrameAsync</c>.
     /// </summary>
     protected async Task<(DateTime? Value, bool FromUtcColumn)> GetLastCollectedTimeWithFrameAsync(
         int serverId, string tableName, string columnName, string utcColumnName, CancellationToken cancellationToken)
@@ -2059,24 +2033,12 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The database-scoped twin of <see cref="GetLastCollectedTimeAsync"/>, for definitions that declare a
-    /// <see cref="PerformanceMonitor.Collectors.ICollectorDefinition{TRow}.PerDatabaseWatermarkColumn"/> (Azure SQL DB per-database XE
-    /// capture): the newest collected value for ONE database. Null on first run for it or on failure.
-    ///
-    /// <para><paramref name="collectedSince"/> bounds the read on <c>collection_time</c> (#2344). Null keeps it unbounded, correct for a
-    /// reader whose watermark is not clamped. Pass <see cref="WatermarkPolicy.ReadFloor"/> only from a caller whose value is clamped (see
-    /// its remarks). The floor is also a semantic bound: a database with no row newer than it reads NULL, so an idle database does not
-    /// return an old value every cycle. The live read keeps the bound.</para>
-    ///
-    /// <para>Archive side (#5377): one grouped read per (table, column, database column) and archive generation, cached as a map, serves
-    /// every database of every server. A database the map lacks reads NULL. With A the map's maximum and C its newest collection time,
-    /// no floor or A above the floor returns the greater of live and A, exact because the row reaching A has collection_time at or
-    /// above A.</para>
-    ///
-    /// <para>With A at or below the floor the floored archive read cannot always be dropped: a row collected just after the floor can
-    /// carry an older value, and the live read returns it for a live row. It is skipped when A is NULL or C is at or below the floor.
-    /// Otherwise the view's rows collected after the floor rounded down to the hour are cached per generation with the hour as the
-    /// variant, and the exact floor is applied in memory.</para>
+    /// Per-database twin of <see cref="GetLastCollectedTimeAsync"/>.
+    /// <para><paramref name="collectedSince"/> bounds <c>collection_time</c> (#2344). Pass
+    /// <see cref="WatermarkPolicy.ReadFloor"/> only when the value is clamped. A database with nothing newer reads
+    /// null.</para>
+    /// <para>Archive side (#5377): a cached grouped map per generation. A row just after the floor can carry an older
+    /// value, so a floored read of the view is still needed when the map cannot answer.</para>
     /// </summary>
     protected async Task<DateTime?> GetLastCollectedTimeForDatabaseAsync(
         int serverId, string tableName, string columnName, string databaseColumnName, string databaseName,
@@ -2210,15 +2172,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The most recent value of a monotonic bigint identity column from DuckDB for incremental collection, the numeric twin of
-    /// <see cref="GetLastCollectedTimeAsync"/> (job_history dedups on <c>instance_id</c>). Null on first run or on failure.
-    ///
-    /// <para>#4487: the newest BATCH's max, not the all-time max. An identity reseed, msdb restore or failover to a lower-identity
-    /// replica leaves an all-time <c>MAX(instance_id)</c> above every id the new epoch produces, so the collector's bounded 24h re-read
-    /// would run every cycle. Scoping to the newest <c>collection_time</c> for this server lets the next run recover.</para>
-    ///
-    /// <para>Both sides report their newest batch's time with its max id: the live table every cycle and <c>v_{table}</c> cached per
-    /// archive generation (see <see cref="ReadArchiveViewAsync"/>). The id comes from the later batch, live winning a tie.</para>
+    /// Latest bigint identity value (job_history <c>instance_id</c>), null on first run or failure.
+    /// <para>#4487: the newest BATCH's max, since a reseed, msdb restore or failover leaves the all-time max above every
+    /// new id. Live and archive (<see cref="ReadArchiveViewAsync"/>) compare by batch time, live winning a tie.</para>
     /// </summary>
     protected async Task<long?> GetLastCollectedInstanceIdAsync(
         int serverId, string tableName, string columnName, CancellationToken cancellationToken)
@@ -2303,24 +2259,11 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Runs a watermark read's SQL against the archive view <c>v_{table}</c> and caches the answer, so the live read combines with what
-    /// the archive-and-reset moved into Parquet (greater maximum, lesser minimum, or live count first). Used by the watermark reads and
-    /// the Query Store backfill's stored-floor read.
-    ///
-    /// <para>The 512 MB archive-and-reset exports every archivable table to Parquet and recreates an empty live database, so a live-only
-    /// read would re-read its fallback window and store archived events again. The view is the live table <c>UNION ALL BY NAME</c> the
-    /// Parquet files. It is exact because the reset exports <c>SELECT *</c> and, within one generation, live rows only grow (any removal
-    /// bumps the generation).</para>
-    ///
-    /// <para>The answer, null included, is cached per archive generation (<see cref="DuckDbInitializer.ArchiveViewGeneration"/>), keyed by
-    /// the read's identity and never by a moving bound. The generation is sampled before the view is queried.</para>
-    ///
-    /// <para>Lock order (#5377): the caller holds NO lock. A miss takes a slot of <see cref="ArchiveReadLimiter"/> FIRST, then the database
-    /// read lock, so a read waiting for a slot never holds the read lock (that would stall the CHECKPOINT writer and every reader behind it).
-    /// Every caller reads live FIRST: the archive-and-reset moves rows and bumps the generation inside ONE write lock, so a move before the
-    /// live read has bumped the generation before the sample, and a move after the sample was seen by the live read. Reading live after this
-    /// call loses that guarantee. Concurrent misses on one key share one read (see <see cref="ArchiveWatermarkCache"/>).
-    /// <paramref name="readRow"/> turns the first row of a multi-column read into the cached value.</para>
+    /// Runs a watermark read against <c>v_{table}</c>, cached per archive generation
+    /// (<see cref="DuckDbInitializer.ArchiveViewGeneration"/>), because archive-and-reset empties the live tables.
+    /// <para>Lock order (#5377): the caller holds NO lock. A miss takes an <see cref="ArchiveReadLimiter"/> slot FIRST,
+    /// then the read lock, or a waiting read would stall the CHECKPOINT writer. Callers read live FIRST, so a move
+    /// between the two reads is never missed. <paramref name="readRow"/> caches a multi-column row.</para>
     /// </summary>
     private Task<object?> ReadArchiveViewAsync(
         string cacheKey, string viewSql, object[] parameters,

@@ -21,17 +21,16 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's control-plane writes to <c>config.config_monitored_servers</c>, the desired-state twin of the observed
-/// <c>collect.servers</c> registry. The running service collects what is added here, stops on removal, and honours the
-/// enable flag.
+/// The viewer's control-plane writes to <c>config.config_monitored_servers</c>, the desired-state twin of
+/// <c>collect.servers</c>. The running service picks up adds, removals and the enable flag.
 ///
-/// <para>SQL is public-const so Darling.Tests pin the dialect and column parity with <c>StoreConfigProvider</c>. Values
-/// bind as <c>$N</c> parameters. Writes go through <see cref="ExecuteWriteAsync"/>, so a read-only <c>viewer</c> seat
-/// gets <see cref="ViewerReadOnlyException"/> (SQLSTATE 42501). Timestamps are naive UTC set server-side.</para>
+/// <para>SQL is public-const so Darling.Tests pin dialect and column parity with <c>StoreConfigProvider</c>. Values bind as
+/// <c>$N</c> parameters. A read-only <c>viewer</c> seat gets <see cref="ViewerReadOnlyException"/> (SQLSTATE 42501).
+/// Timestamps are naive UTC set server-side.</para>
 ///
-/// <para><c>server_id</c> is <c>ServerIdHelper.GetDeterministicHashCode(BuildStorageName(host, database, readOnlyIntent))</c>,
-/// the identity the collectors stamp (<see cref="ComputeServerId"/>). <c>encrypted_password</c> is sealed to the service's
-/// key by <see cref="ViewerPasswordKey"/>, never plaintext. Azure/Entra auth modes are not written
+/// <para><c>server_id</c> is the hash of the storage name, the identity collectors stamp
+/// (<see cref="ComputeServerId"/>). <c>encrypted_password</c> is sealed to the service's key by
+/// <see cref="ViewerPasswordKey"/>, never plaintext. Azure/Entra auth modes are not written
 /// (see <see cref="ServerStoreCredential"/>).</para>
 /// </summary>
 public sealed partial class ViewerDataService
@@ -107,15 +106,13 @@ VALUES (" + MonitoredServerValues + @")
 ON CONFLICT (server_id) DO NOTHING";
 
     /// <summary>
-    /// The lock every write that gives a definition an address takes (#5240): the service's add and edit and this class's
-    /// <see cref="AddMonitoredServerAsync"/> and <see cref="UpsertMonitoredServerAsync"/>. A copy of the service's
-    /// <c>DarlingMcpServerAdminTools.IdentityLockSql</c> (this project cannot reference the service). The two must
-    /// stay one text (<c>ServerIdentityLockLiveTests</c> races the two writers), because a viewer locking on another key would serialise with nothing.
+    /// The lock every write that gives a definition an address takes (#5240). It must stay one text with the service's
+    /// <c>DarlingMcpServerAdminTools.IdentityLockSql</c> (<c>ServerIdentityLockLiveTests</c> races them), or the two writers
+    /// do not serialise.
     ///
-    /// <para>An edit keeps its row's old id and the table has no unique index on the address, so only this lock stops two
-    /// writers from both taking a free address. It is taken first in the write's transaction and released at its end.
-    /// <c>pg_advisory_xact_lock</c> is granted to <c>admin</c>, <c>web</c> and <c>mcp</c> only, so the read-only
-    /// <c>viewer</c> role is refused with SQLSTATE 42501.</para>
+    /// <para>The table has no unique index on the address and an edit keeps its old id, so only this lock stops two writers
+    /// taking a free address. It is taken first in the transaction. The read-only <c>viewer</c> role is refused it (SQLSTATE
+    /// 42501).</para>
     /// </summary>
     public const string MonitoredServerIdentityLockSql = "SELECT pg_advisory_xact_lock(hashtext('config_monitored_servers.identity'))";
 
@@ -163,21 +160,12 @@ FROM config_monitored_servers
 WHERE server_id = $1";
 
     /// <summary>
-    /// One configured server by address (host, database, read-only intent, engine kind, port), the collision check the
-    /// Add/Edit save runs (#2158). It matches the address columns, not the derived id, because an edit preserves a row's
-    /// identity and a hash lookup would miss the row it protects (#2228).
+    /// One configured server by address (host, database, read-only intent, engine kind, port), the Add/Edit collision check
+    /// (#2158). Not by id, because an edit keeps its row's id (#2228). Secret-free, so a read-only seat can run it.
     ///
-    /// <para><c>IS NOT DISTINCT FROM</c> for <c>database</c>: it is nullable, and a plain <c>=</c> would never match the
-    /// server-scoped registrations. Secret-free, so it runs for a read-only seat.</para>
-    ///
-    /// <para>Engine and port are part of the address (#3499, #2218): without them a PostgreSQL target would be refused
-    /// whenever a SQL Server registration shares its host.</para>
-    ///
-    /// <para>Engine is compared as a kind ($4, boolean "is PostgreSQL"), not the raw string. A darling.json seed stores
-    /// raw text ("pg", "aurora-postgresql", "PostgreSQL") while the identity folds every spelling to
-    /// <c>ServerIdHelper.EngineToken</c>. A raw compare would miss a same-identity row, and the upsert's
-    /// <c>ON CONFLICT (server_id)</c> would then overwrite it. The IN list is the TargetEngine parse, and anything else is
-    /// SQL Server. <c>port</c> is a plain <c>=</c>: V70 made both columns NOT NULL with defaults.</para>
+    /// <para><c>IS NOT DISTINCT FROM</c> because <c>database</c> is nullable. Engine and port are part of the address
+    /// (#3499, #2218). Engine compares as a kind ($4, "is PostgreSQL") because seeds store raw spellings that the identity
+    /// folds together, and a raw compare would miss a row that <c>ON CONFLICT (server_id)</c> then overwrites.</para>
     /// </summary>
     public const string MonitoredServerByAddressSql = @"
 SELECT server_id, name, host, database, auth, username, encrypt_mode,
@@ -202,19 +190,14 @@ AND   port = $5";
     public const string ConfigSeededSql = "SELECT EXISTS (SELECT 1 FROM config_service WHERE id = 1)";
 
     /// <summary>
-    /// The managed server set the sidebar shows: the desired-state <c>config_monitored_servers</c> enriched with observed
-    /// <c>collect.servers</c> facts (SQL major version, collected names) by <c>server_id</c>. A viewer-added server appears
-    /// before its first collection and a removed one disappears at once. <c>is_enabled</c> and <c>monthly_cost_usd</c> come
-    /// from config.
+    /// The sidebar's server set: <c>config_monitored_servers</c> enriched with observed <c>collect.servers</c> facts, so a
+    /// viewer-added server appears before its first collection.
     ///
-    /// <para>The engine discriminator (<c>engine_kind</c>, <c>sql_engine_edition</c>) comes from <c>collect.servers</c>
-    /// (#2530), because the configured engine cannot carry Aurora-ness (probed from <c>aurora_version</c> at connect). A
-    /// server not yet connected has no kind and gets the SQL Server tab set.</para>
+    /// <para>The engine discriminator comes from <c>collect.servers</c> (#2530) because Aurora is only known from a connect.
+    /// An unconnected server gets the SQL Server tab set.</para>
     ///
-    /// <para>The sidebar uses this query on any seeded store, not <c>ServersSql</c>, so an observed-side column has to be
-    /// on both. <c>postgres_major_version</c> (V100) was on neither, which rendered "SQL Server v0" at a PostgreSQL
-    /// target (#3145). <c>created_date</c> (#3967) is the first successful connect and is also on both, and a server not
-    /// yet reached has none, which keeps its dot on "Awaiting first collection".</para>
+    /// <para>Observed-side columns must be on both this and <c>ServersSql</c>, or a PostgreSQL target reads as
+    /// "SQL Server v0" (#3145, #3967).</para>
     /// </summary>
     public const string ManagedServersSql = $@"
 SELECT
@@ -544,20 +527,15 @@ GROUP BY s.server_id";
     }
 
     /// <summary>
-    /// Upserts a server definition (the Edit save). An edit keeps its row's <c>server_id</c> even when the address changes
-    /// (#2158). An add goes through <see cref="AddMonitoredServerAsync"/> (#4789), which refuses to overwrite a different
-    /// server that hashes to the same id.
+    /// The Edit save. An edit keeps its <c>server_id</c> when the address changes (#2158). Adds go through
+    /// <see cref="AddMonitoredServerAsync"/> (#4789).
     ///
-    /// <para>One transaction behind the identity lock (#5240). Another writer can claim the address after the dialog's check,
-    /// and <c>ON CONFLICT (server_id)</c> does not help because an edit keeps its old id. The write takes
-    /// <see cref="MonitoredServerIdentityLockSql"/>, reads every other definition's address again, and writes only when it is
-    /// still free. A claimed address throws <see cref="MonitoredServerAddressClaimedException"/> with nothing written.</para>
+    /// <para>One transaction behind the identity lock (#5240): it re-reads the other addresses and throws
+    /// <see cref="MonitoredServerAddressClaimedException"/> when the address was claimed.</para>
     ///
-    /// <para>A move never carries the stored password along (#5240): the upsert rewrites <c>encrypted_password</c> from the
-    /// row it is given, so a row holding the blob it was read with would send the stored password to a new address. Under the
-    /// lock the write reads the stored host, port and blob, and when a SQL or service-principal row's host or port differs it
-    /// requires a newly protected password, else throws <see cref="MonitoredServerPasswordNeededException"/> with nothing
-    /// written. This is the web and MCP edit's rule (<c>DarlingMcpServerAdminTools.PlanEdit</c>).</para>
+    /// <para>A move never carries the stored password along: when a SQL or service-principal row's host or port changes, it
+    /// requires a newly protected password, else throws <see cref="MonitoredServerPasswordNeededException"/>. Otherwise the
+    /// stored password would be sent to a new address. Same rule as <c>DarlingMcpServerAdminTools.PlanEdit</c>.</para>
     /// </summary>
     public async Task UpsertMonitoredServerAsync(MonitoredServerRow row, CancellationToken cancellationToken = default)
     {
@@ -654,12 +632,10 @@ WHERE server_id = $1";
         "Switching to ServicePrincipal authentication needs the client secret as password.";
 
     /// <summary>
-    /// Throws <see cref="MonitoredServerPasswordNeededException"/> for a write that changes how a stored server is reached
-    /// (any setting <see cref="ServerConnectionIdentity.Differ"/> compares) before anything is written. A row holding a
-    /// remediation secret refuses any such change with <see cref="RemediationKeptText"/>. For a SQL or service-principal row,
-    /// a change with no newly entered password (blob missing or the stored one) is refused as well, and an auth-mode switch gets
-    /// the core's switch sentence first. A Windows or managed-identity row stores no secret and is not refused, and a row not
-    /// yet in the store has nothing to reuse. Runs inside the caller's transaction, after the identity lock.
+    /// Throws <see cref="MonitoredServerPasswordNeededException"/> before any write when a change to how a server is reached
+    /// (<see cref="ServerConnectionIdentity.Differ"/>) would reuse a stored password. A row holding a remediation secret
+    /// refuses every such change. Windows and managed-identity rows store no secret. Runs inside the caller's transaction,
+    /// after the identity lock.
     /// </summary>
     private async Task RefuseStoredPasswordOnMovedReachAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, MonitoredServerRow row, CancellationToken cancellationToken)
@@ -736,11 +712,10 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// #6352: null when <paramref name="row"/>'s host may be saved, else the refusal sentence. A SQL Server host SqlClient
-    /// would read as a named pipe or admin connection is refused for a new row (<paramref name="storedHost"/> null) and for
-    /// an edit that changes the host, so a registration saved before the rule stays editable. A PostgreSQL host is exempt (a
-    /// leading slash is a Unix socket directory there). The dialog calls this before it tests or saves and the upsert calls it
-    /// again under its transaction. <see cref="AddMonitoredServerAsync"/> does not, so the import of an older registry works.
+    /// #6352: null when <paramref name="row"/>'s host may be saved, else the refusal. A SQL Server host SqlClient would read
+    /// as a named pipe or admin connection is refused only for a new row or a changed host, so older registrations stay
+    /// editable. PostgreSQL is exempt (a leading slash is a Unix socket). <see cref="AddMonitoredServerAsync"/> does not call
+    /// it, so importing an older registry works.
     /// </summary>
     public static string? HostRefusal(MonitoredServerRow row, string? storedHost, string? storedEngine = null)
     {
@@ -777,11 +752,9 @@ WHERE server_id = $1";
         ServerIdHelper.BuildStorageName(row.Host, row.Database, row.ReadOnlyIntent, row.Engine, row.Port);
 
     /// <summary>
-    /// The first two steps of every identity write (#5240), inside the caller's open transaction: take
-    /// <see cref="MonitoredServerIdentityLockSql"/>, then re-read every definition (secret-free) and return the one that holds
-    /// <paramref name="candidate"/>'s address (storage key, case-insensitive), or null when it is free.
-    /// <paramref name="exceptServerId"/> is the row an edit rewrites, which never claims its own address (an add passes null).
-    /// The caller ends the transaction, which releases the lock.
+    /// First steps of every identity write (#5240), inside the caller's transaction: take the identity lock, re-read every
+    /// definition, and return the one holding <paramref name="candidate"/>'s address, or null when it is free.
+    /// <paramref name="exceptServerId"/> is the row an edit rewrites (null for an add).
     /// </summary>
     private static async Task<MonitoredServerRow?> TakeIdentityLockAndFindClaimantAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, MonitoredServerRow candidate, int? exceptServerId,
@@ -819,11 +792,8 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// Inserts a server definition only when its <c>server_id</c> is absent (the migrate-in). True when a row was written,
-    /// false when the id already existed.
-    /// <para>It gives a definition an address, so it is an identity write like <see cref="AddMonitoredServerAsync"/> (#5240):
-    /// one transaction behind <see cref="MonitoredServerIdentityLockSql"/>, and an address another definition holds under any
-    /// id returns false with nothing written.</para>
+    /// Inserts a definition only when its <c>server_id</c> is absent (the migrate-in). True when written. It is an identity
+    /// write (#5240), so an address held under any id also returns false.
     /// </summary>
     public async Task<bool> InsertMonitoredServerIfAbsentAsync(MonitoredServerRow row, CancellationToken cancellationToken = default)
     {
@@ -845,22 +815,14 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// The Add save (#4789): writes the definition only when its <c>server_id</c> is free, else reports what holds the id.
+    /// The Add save (#4789): writes only when <c>server_id</c> is free, else reports what holds it. Not the upsert: the id is a
+    /// 32-bit hash, so <c>ON CONFLICT DO UPDATE</c> could rewrite a different server's row.
     ///
-    /// <para>Not the upsert: the id is a 32-bit hash, so two different servers can share one, and <c>ON CONFLICT (server_id)
-    /// DO UPDATE</c> would rewrite the holder with the new address. The insert does nothing on a taken id
-    /// (<see cref="InsertMonitoredServerIfAbsentAsync"/>), then the holder is read (secret-free) and
-    /// <see cref="ClassifyAddAgainstOccupant"/> decides whether it is the same server or a collision. An edit keeps its row's
-    /// id (#2158) and goes through <see cref="UpsertMonitoredServerAsync"/>.</para>
+    /// <para>Control characters in name, host, database or login throw <see cref="MonitoredServerFieldRefusedException"/>
+    /// before anything connects (#9787).</para>
     ///
-    /// <para>A display name, host, database or login holding a control character throws
-    /// <see cref="MonitoredServerFieldRefusedException"/> before anything connects (#9787).</para>
-    ///
-    /// <para>One transaction behind the identity lock (#5240): the id check only sees a row holding this id, and an edit
-    /// keeps its old id, so another server moved onto this address would be invisible to it. The add takes
-    /// <see cref="MonitoredServerIdentityLockSql"/>, re-reads every address, and answers
-    /// <see cref="MonitoredServerAddOutcome.Duplicate"/> naming the holder when the address is claimed. Only a free address
-    /// reaches the insert, and the holder of a taken id is read in the same transaction.</para>
+    /// <para>One transaction behind the identity lock (#5240): the id check cannot see an edited row, which keeps its old id,
+    /// so every address is re-read before the insert.</para>
     /// </summary>
     public async Task<MonitoredServerAddResult> AddMonitoredServerAsync(MonitoredServerRow row, CancellationToken cancellationToken = default)
     {
@@ -911,16 +873,11 @@ WHERE server_id = $1";
     }
 
     /// <summary>
-    /// What an Add that did not write means (#4789): <paramref name="occupant"/>, the row holding the candidate's
-    /// <c>server_id</c>, is the same server (<see cref="MonitoredServerAddOutcome.Duplicate"/>), a different server whose
-    /// identity hashes to the same id (<see cref="MonitoredServerAddOutcome.Collides"/>), or absent
-    /// (<see cref="MonitoredServerAddOutcome.NotSaved"/>, a holder removed between insert and read). Never answers
+    /// What an Add that did not write means (#4789): duplicate, hash collision with a different server, or holder gone. Never
     /// <see cref="MonitoredServerAddOutcome.Added"/>. Pure.
     ///
-    /// <para>Same identity is judged as <see cref="MonitoredServerByAddressSql"/> does: host, database, read-only intent,
-    /// engine as a kind (<see cref="MonitoredServerRow.IsPostgres"/>) and port. Host and database compare case-sensitively,
-    /// and a missing database equals only a missing database. Display name and credentials are not identity, so the same
-    /// server re-added under a new name is a duplicate.</para>
+    /// <para>Identity is judged as <see cref="MonitoredServerByAddressSql"/> does, with host and database case-sensitive.
+    /// Display name and credentials are not identity.</para>
     /// </summary>
     public static MonitoredServerAddOutcome ClassifyAddAgainstOccupant(MonitoredServerRow candidate, MonitoredServerRow? occupant)
     {
@@ -1253,11 +1210,8 @@ public enum MonitoredServerAddOutcome
 public sealed record MonitoredServerAddResult(MonitoredServerAddOutcome Outcome, MonitoredServerRow? Occupant);
 
 /// <summary>
-/// <see cref="ViewerDataService.UpsertMonitoredServerAsync"/> refused an edit (#5240): it moves a SQL or
-/// service-principal server's connection settings with no newly entered password, changes how a remediation-login server
-/// is reached, or switches between SQL and service-principal authentication keeping the stored secret. The message is
-/// <see cref="ViewerDataService.EditPasswordNeededText"/>, the switch sentence, or
-/// <see cref="ViewerDataService.RemediationKeptText"/>, and the dialog shows it as it is.
+/// An edit refused by <see cref="ViewerDataService.UpsertMonitoredServerAsync"/> because it would reuse a stored password
+/// or remediation login (#5240). The dialog shows the message as it is.
 /// </summary>
 public sealed class MonitoredServerPasswordNeededException : InvalidOperationException
 {
