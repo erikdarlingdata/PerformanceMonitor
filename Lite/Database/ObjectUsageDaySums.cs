@@ -304,7 +304,7 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// newest first across servers (#12565). A pass stays within <paramref name="maxDays"/> and <paramref name="budget"/> (#12496) and no new day or grown rebuild past <see cref="BuildTargetBytes"/> of <paramref name="resetPoint"/> (#12536, #12575).
     /// Returns the days built. <paramref name="moreDueNow"/> is called when the budget ended the pass with days still due, no size target or
     /// day cap held a day back and no writer waits, so the next pass can run at once (#12565).
-    /// <paramref name="moreDueAfterMeasure"/> is called when the day cap alone left days, the pass built one and no writer waits, so the next pass
+    /// <paramref name="moreDueAfterMeasure"/> is called when the day cap alone left days and the pass built one, so the next pass
     /// can run once <see cref="MeasureMovedAsync"/> is true (#12772).
     /// <paramref name="afterStep"/> is a test seam called with the step's name after each hold.
     /// </summary>
@@ -835,7 +835,10 @@ AND   c.day < CAST($3 AS DATE)";
             moreDueNow?.Invoke();
         }
 
-        if (anyCapped && !heldBack && built > 0 && measureFailure is null && !duckDb.WriterIsWaiting)
+        /* The budget can end the pass on the day that used up the cap. A writer that waits now is no reason to hold back: the measure moves only
+           after a CHECKPOINT, and that took the write lock. */
+        var capUsedUp = anyCapped || (bounded && budgetSpent && newTried >= newCap);
+        if (capUsedUp && !heldBack && built > 0 && measureFailure is null)
         {
             moreDueAfterMeasure?.Invoke();
         }
