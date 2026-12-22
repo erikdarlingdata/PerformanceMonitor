@@ -361,7 +361,7 @@ public sealed class WebRangeKeptHistoryBehaviourTests
     {
         if (!TryRun("customBucketEdge", out var r)) return;
         var found = r.GetProperty("found");
-        foreach (var read in new[] { "get_cpu_utilization", "get_wait_trend", "get_lock_wait_trend", "get_health_parser_system_health", "get_query_heatmap" })
+        foreach (var read in new[] { "get_cpu_utilization", "get_wait_trend", "get_lock_wait_trend", "get_pg_connection_trend", "get_health_parser_system_health", "get_query_heatmap" })
         {
             Assert.True(found.GetProperty(read).GetInt32() == 2, read + " kept " + found.GetProperty(read).GetInt32() + " of 3 buckets; the one that starts at the range's end is outside it");
         }
