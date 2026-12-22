@@ -426,7 +426,7 @@ public sealed class DarkPastRetentionReadsOfflineLivePostgresTests
             var cards = new Dictionary<int, ServerSummaryItem>();
             foreach (var server in managed.Values)
             {
-                var card = await viewer.GetServerSummaryAsync(server.ServerId, server.DisplayName, cancellationToken: ct);
+                var card = await viewer.GetServerSummaryAsync(server.ServerId, server.DisplayName, null, ct);
                 card.RegisteredAt = server.RegisteredAt;
                 card.ApplyFreshness(now);
                 cards[server.ServerId] = card;
