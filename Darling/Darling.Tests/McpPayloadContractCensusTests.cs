@@ -453,16 +453,6 @@ public sealed class McpPayloadContractCensusTests
     /// source string, so the walk is keyed on that instance.</summary>
     private static readonly ConditionalWeakTable<string, Tuple<string, string>> StrippedSources = new();
 
-    private static (string Code, string Text) Stripped(string source)
-    {
-        var entry = StrippedSources.GetValue(source, text =>
-        {
-            var code = CSharpSourceWalker.StripCommentsAndStrings(text);
-            return Tuple.Create(code, StripCommentsPreservingLength(text, code));
-        });
-        return (entry.Item1, entry.Item2);
-    }
-
     /// <summary>Comments blanked, code AND string literals kept, every offset unchanged: the strings-blanked
     /// text from the walker with each literal's bytes written back at the offset the walker reports for it.
     /// Built on the walker's two entry points rather than a regex of its own so a delimiter the walker
@@ -1071,49 +1061,6 @@ public sealed class McpPayloadContractCensusTests
     /// an unclassified key: both were <c>x.Count &gt;= cap</c> inferences, and the fix is <c>cap + 1</c> +
     /// <c>McpHelpers.BoundPage</c> + <c>truncated</c>.</summary>
     public static readonly string[] RetiredCutSpellings = ["limit_reached", "history_capped"];
-
-    /// <summary>The innermost <c>{ … }</c> around <paramref name="at"/> in strings-blanked code: back to the
-    /// first unmatched opener, forward to its match.</summary>
-    private static (int Open, int Close) EnclosingBlock(string code, int at)
-    {
-        var depth = 0;
-        var open = -1;
-        for (var i = at; i >= 0; i--)
-        {
-            if (code[i] == '}')
-            {
-                depth++;
-            }
-            else if (code[i] == '{')
-            {
-                if (depth == 0)
-                {
-                    open = i;
-                    break;
-                }
-
-                depth--;
-            }
-        }
-
-        Assert.True(open >= 0, $"no block encloses offset {at}");
-
-        depth = 0;
-        for (var i = open; i < code.Length; i++)
-        {
-            if (code[i] == '{')
-            {
-                depth++;
-            }
-            else if (code[i] == '}' && --depth == 0)
-            {
-                return (open, i);
-            }
-        }
-
-        Assert.Fail($"the block opened at offset {open} never closes");
-        return default;
-    }
 
     /* ───────────────────────── rule: one vocabulary — severity words ───────────────────────── */
 
