@@ -138,6 +138,60 @@ public class PlanSync12797PlanAnalysisWaitsTests
         Assert.Equal(expected, WaitBenefit(waitType, 4000, 8000, Gather(exchange, 4000)));
     }
 
+    // ---------------------------------------------------------------
+    //  Waits for a memory grant
+    // ---------------------------------------------------------------
+
+    /// <summary>A grant wait is before the run, so elapsed leaves it out: 3,000 ms of wait before a
+    /// 1,000 ms run is 75 percent, in serial and parallel plans alike, and the wait and the grant
+    /// warning say the same. The grant's own figure is used over the 2,999 in the wait stats.</summary>
+    [Theory]
+    [InlineData(1, 1000, 3000, 75.0, PlanWarningSeverity.Warning)]
+    [InlineData(4, 1000, 3000, 75.0, PlanWarningSeverity.Warning)]
+    [InlineData(4, 0, 3000, 100.0, PlanWarningSeverity.Warning)]
+    [InlineData(4, 20_000, 5000, 20.0, PlanWarningSeverity.Critical)]
+    public void GrantWait_IsScoredAsTheGrantWaitWarningIs(
+        int dop, long elapsedMs, long grantWaitMs, double expected, PlanWarningSeverity severity)
+    {
+        var scan = Op(1, "Clustered Index Scan", Workers(1000, 1000, 1000, 1000));
+        var stmt = Analyze("RESOURCE_SEMAPHORE", grantWaitMs - 1, elapsedMs, Gather(scan, elapsedMs), dop: dop,
+            queryPlanExtra: $"<MemoryGrantInfo GrantWaitTime=\"{grantWaitMs}\" />");
+
+        var wait = Assert.Single(stmt.PlanWarnings, w => w.WarningType == "Wait: RESOURCE_SEMAPHORE");
+        var grant = Assert.Single(stmt.PlanWarnings, w => w.WarningType == "Memory Grant Wait");
+        Assert.Equal(expected, wait.MaxBenefitPercent);
+        Assert.Equal(expected, grant.MaxBenefitPercent);
+        Assert.Equal(severity, wait.Severity);
+        Assert.Equal(severity, grant.Severity);
+    }
+
+    /// <summary>With no grant figure the wait stats' own time is scored the same way, and no operator
+    /// takes a share of it.</summary>
+    [Theory]
+    [InlineData("RESOURCE_SEMAPHORE", 1)]
+    [InlineData("RESOURCE_SEMAPHORE", 4)]
+    [InlineData("RESOURCE_SEMAPHORE_QUERY_COMPILE", 4)]
+    public void SemaphoreWait_IsAStatementWait(string waitType, int dop)
+    {
+        // One thread did all the waiting, so a split over the operators would give the whole wait.
+        var scan = Op(1, "Clustered Index Scan", Workers(1000, 0, 0, 0));
+        var stmt = Analyze(waitType, 3000, 1000, Gather(scan, 1000), dop: dop);
+
+        Assert.Equal(75.0, Assert.Single(stmt.WaitBenefits).MaxBenefitPercent);
+    }
+
+    /// <summary>A log write belongs to the operator that modifies data, here the serial insert above
+    /// the gather, and not to the scan that read the rows.</summary>
+    [Fact]
+    public void WriteLogWaitGoesToTheDataModification()
+    {
+        var scan = Op(2, "Clustered Index Scan",
+            Workers(1000, 1000, 1000, 1000, extra: "ActualPhysicalReads=\"1\" ActualReadAheads=\"9\""));
+        var insert = Op(0, "Clustered Index Insert", Thread(0, 1500, 0), Gather(scan, 1000, nodeId: 1));
+
+        Assert.Equal(5.0, WaitBenefit("WRITELOG", 100, 2000, insert));
+    }
+
     /// <summary>A serial plan's figure is the wait over elapsed, and a client wait is too in a parallel
     /// plan: no operator holds it.</summary>
     [Theory]
@@ -150,6 +204,17 @@ public class PlanSync12797PlanAnalysisWaitsTests
 
         Assert.Equal(75.0, Assert.Single(
             Analyze(waitType, 3000, 4000, Gather(scan, 4000), dop: dop).WaitBenefits).MaxBenefitPercent);
+    }
+
+    /// <summary>7,997 ms over 8 waits is 999.6 ms each, which rounds to a second, so it reads in seconds.</summary>
+    [Fact]
+    public void EffectiveLatency_TakesItsUnitFromTheRoundedValue()
+    {
+        var scan = Op(1, "Clustered Index Scan", Workers(1000, 1000, 1000, 1000));
+        var stmt = Analyze("PAGEIOLATCH_SH", 7997, 10_000, Gather(scan, 10_000), dop: 4);
+
+        var warning = Assert.Single(stmt.PlanWarnings, w => w.WarningType == "Wait: PAGEIOLATCH_SH");
+        Assert.Contains("Effective latency: 1.00 s per wait.", warning.Message);
     }
 
     // ---------------------------------------------------------------
@@ -198,8 +263,24 @@ public class PlanSync12797PlanAnalysisWaitsTests
     }
 
     // ---------------------------------------------------------------
-    //  Batch zones
+    //  Nested Loops and batch zones
     // ---------------------------------------------------------------
+
+    /// <summary>The inner side measured 0 ms under a Compute Scalar with no counters. Its estimated
+    /// cost share is not a benefit in an actual plan.</summary>
+    [Fact]
+    public void NestedLoops_InnerMeasuredAtNoTime_HasNoEstimatedBenefit()
+    {
+        var outer = Op(1, "Clustered Index Scan", Thread(0, 500, 500, rows: 200_000), cost: 10);
+        var seek = Op(3, "Index Seek", Thread(0, 0, 0, rows: 200_000, executions: 200_000), cost: 79);
+        var compute = Op(2, "Compute Scalar", "", seek, cost: 80);
+        var join = Op(0, "Nested Loops", Thread(0, 600, 600), outer + compute, logicalOp: "Inner Join", cost: 100);
+        var stmt = Analyze(null, 0, 600, join, dop: 1);
+
+        var warning = Assert.Single(stmt.RootNode!.Children[0].Warnings,
+            w => w.WarningType == "Nested Loops High Executions");
+        Assert.Null(warning.MaxBenefitPercent);
+    }
 
     /// <summary>A row-mode Sort over a batch Hash Match over a row-mode exchange: the exchange's time
     /// is below the Sort as much as the batch zone's is.</summary>

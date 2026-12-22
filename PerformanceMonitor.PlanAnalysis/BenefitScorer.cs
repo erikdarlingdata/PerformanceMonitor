@@ -95,6 +95,11 @@ public static class BenefitScorer
                 _ => PlanWarningSeverity.Info,
             };
 
+            // The grant wait has its own warning, rated by the time waited. One wait, one severity.
+            if (wait.WaitType.Equals("RESOURCE_SEMAPHORE", StringComparison.OrdinalIgnoreCase))
+                severity = stmt.PlanWarnings.FirstOrDefault(w => w.WarningType == "Memory Grant Wait")?.Severity
+                    ?? severity;
+
             stmt.PlanWarnings.Add(new PlanWarning
             {
                 WarningType = "Wait: " + wait.WaitType,
@@ -108,11 +113,24 @@ public static class BenefitScorer
 
     private static string FormatWaitLatency(double ms)
     {
-        if (ms >= 1000) return string.Create(CultureInfo.InvariantCulture, $"{ms / 1000:N2} s");
-        if (ms >= 10) return string.Create(CultureInfo.InvariantCulture, $"{ms:N0} ms");
-        if (ms >= 1) return string.Create(CultureInfo.InvariantCulture, $"{ms:N1} ms");
-        return string.Create(CultureInfo.InvariantCulture, $"{ms * 1000:N0} \u00b5s");
+        // The unit comes from the value as it will print, so 999.6 ms reads in seconds and not "1,000 ms".
+        static double Shown(double value, int decimals) => Math.Round(value, decimals, MidpointRounding.AwayFromZero);
+
+        if (Shown(ms * 1000, 0) < 1000) return string.Create(CultureInfo.InvariantCulture, $"{ms * 1000:N0} \u00b5s");
+        if (Shown(ms, 1) < 10) return string.Create(CultureInfo.InvariantCulture, $"{ms:N1} ms");
+        if (Shown(ms, 0) < 1000) return string.Create(CultureInfo.InvariantCulture, $"{ms:N0} ms");
+        return string.Create(CultureInfo.InvariantCulture, $"{ms / 1000:N2} s");
     }
+
+    /// <summary>A wait the statement had before it could run: RESOURCE_SEMAPHORE and
+    /// RESOURCE_SEMAPHORE_QUERY_COMPILE.</summary>
+    private static bool IsStatementStartWait(string waitType) =>
+        waitType.StartsWith("RESOURCE_SEMAPHORE", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The share of the time the user waited, wait and run together, that a wait before the
+    /// run took (#11673).</summary>
+    private static double WaitedBeforeStartPercent(long waitMs, long elapsedMs) =>
+        (double)waitMs / (elapsedMs + waitMs) * 100;
 
     private static void ScoreStatementWarnings(PlanStatement stmt)
     {
@@ -147,8 +165,7 @@ public static class BenefitScorer
                     // A plan with no QueryTimeStats has no timings to compare against, so it stays unscored.
                     if (stmt.QueryTimeStats != null && stmt.MemoryGrant?.GrantWaitTimeMs > 0)
                     {
-                        var waitMs = (double)stmt.MemoryGrant.GrantWaitTimeMs;
-                        var benefit = waitMs / (elapsedMs + waitMs) * 100;
+                        var benefit = WaitedBeforeStartPercent(stmt.MemoryGrant.GrantWaitTimeMs, elapsedMs);
                         warning.MaxBenefitPercent = Math.Round(Math.Min(100, benefit), 1);
                     }
                     break;
@@ -273,7 +290,10 @@ public static class BenefitScorer
                 var benefit = (double)innerChild.ActualElapsedMs / stmtMs * 100;
                 warning.MaxBenefitPercent = Math.Round(Math.Min(100, benefit), 1);
             }
-            else if (!innerChild.HasActualStats && stmt.StatementSubTreeCost > 0 && !innerChild.CostCapped)
+            /* The estimate stands in only when nothing on the inner side was measured. A Compute Scalar
+               has no counters of its own, and the operators below it can measure 0 ms (#12797). */
+            else if (PlanAnalyzer.FindFirstNodeWithStats(innerChild) == null
+                && stmt.StatementSubTreeCost > 0 && !innerChild.CostCapped)
             {
                 var benefit = innerChild.EstimatedTotalSubtreeCost / stmt.StatementSubTreeCost * 100;
                 warning.MaxBenefitPercent = Math.Round(Math.Min(100, benefit), 1);
@@ -492,7 +512,6 @@ public static class BenefitScorer
     private static void ScoreWaitStats(PlanStatement stmt)
     {
         var elapsedMs = stmt.QueryTimeStats!.ElapsedTimeMs;
-        if (elapsedMs <= 0) return;
 
         var isParallel = stmt.DegreeOfParallelism > 1 && stmt.RootNode != null;
 
@@ -510,7 +529,22 @@ public static class BenefitScorer
             var category = ClassifyWaitType(wait.WaitType);
             double benefitPct;
 
-            if (IsExternalWait(wait.WaitType) && operatorProfiles.Count > 0)
+            if (IsStatementStartWait(wait.WaitType))
+            {
+                /* A wait for a memory grant, or for memory to compile with, holds up the statement and no
+                   operator, and elapsed leaves it out, as under the Memory Grant Wait warning. The grant's
+                   own GrantWaitTime is used when the plan has it, so the two findings give one figure. An
+                   elapsed time of 0 is a real one here (#7882). */
+                var grantWaitMs = stmt.MemoryGrant?.GrantWaitTimeMs ?? 0;
+                var waitMs = wait.WaitType.Equals("RESOURCE_SEMAPHORE", StringComparison.OrdinalIgnoreCase)
+                    && grantWaitMs > 0 ? grantWaitMs : wait.WaitTimeMs;
+                benefitPct = WaitedBeforeStartPercent(waitMs, elapsedMs);
+            }
+            else if (elapsedMs <= 0)
+            {
+                continue;
+            }
+            else if (IsExternalWait(wait.WaitType) && operatorProfiles.Count > 0)
             {
                 // External / preemptive waits (MEMORY_ALLOCATION_*, PREEMPTIVE_*): the worker
                 // is CPU-busy in kernel, so operator elapsed ≈ operator cpu and the wait
@@ -559,6 +593,29 @@ public static class BenefitScorer
             });
         }
     }
+
+    /* Which operators and threads a parallel plan's wait is split over (#12797). CX waits are scored
+       from the parallelism gap and external waits from CPU, both above. For the rest:
+
+       Threads: an operator that ran on worker threads counts those threads only, because thread 0 is
+       the coordinator. An operator on thread 0 alone (a serial zone) counts only its own wait, own
+       elapsed less own CPU, because its counters also cover the parallel branch below it.
+
+       Operators, by category:
+         I/O              read a table from disk (physical, read-ahead, LOB), or spilled for IO_COMPLETION
+         WRITELOG         data modification operators
+         CPU              used CPU
+         Hash, Sort       the hash operators, the sorts
+         Latch            spools and spills
+         Lock and others  every operator
+       An exchange never counts, because its wait is other operators' time. The one exception is an
+       exchange that spilled, for the waits a spill causes (IO_COMPLETION and latches).
+
+       When no operator of the category measured a wait, the split is over every operator that is not
+       an exchange. A client wait (network) or a memory wait belongs to no operator, so it is the wait
+       over elapsed, as is every wait when no operator measured one. The RESOURCE_SEMAPHORE waits are
+       scored above: elapsed leaves them out, so they are the wait over elapsed plus the wait, in serial
+       plans too. */
 
     /// <summary>
     /// Parallel wait benefit = (SUM relevant operator max waits) * (total wait for type) / (SUM relevant operator
@@ -645,15 +702,14 @@ public static class BenefitScorer
         var spillWait = category == "Latch"
             || waitType.Contains("IO_COMPLETION", StringComparison.OrdinalIgnoreCase);
 
-        if (profile.IsExchange && category != "Parallelism")
+        if (profile.IsExchange)
             return spillWait && profile.HasSpill;
 
         return category switch
         {
-            "I/O" when waitType.StartsWith("WRITELOG", StringComparison.OrdinalIgnoreCase) => profile.HasPhysicalReads,
+            "I/O" when waitType.StartsWith("WRITELOG", StringComparison.OrdinalIgnoreCase) => profile.IsDataModification,
             "I/O" => profile.HasDiskReads || (spillWait && profile.HasSpill),
             "CPU" => profile.HasCpuWork,
-            "Parallelism" => profile.IsExchange,
             "Hash" => profile.IsHashOperator,
             "Sort" => profile.IsSortOperator,
             "Latch" => profile.HasTempDbActivity,
@@ -714,7 +770,6 @@ public static class BenefitScorer
                     MaxThreadWaitMs = maxThreadWait,
                     TotalWaitMs = totalWait,
                     MaxThreadCpuMs = maxThreadCpu,
-                    HasPhysicalReads = node.ActualPhysicalReads > 0,
                     // A cold scan reads ahead, and columnstore reads count as LOB. A sort or a hash
                     // reads no table: pages it counts are its spill's (#12797).
                     HasDiskReads = !isHash && !isSort
@@ -722,6 +777,10 @@ public static class BenefitScorer
                             || node.ActualLobPhysicalReads > 0 || node.ActualLobReadAheads > 0),
                     HasCpuWork = node.ActualCPUMs > 0,
                     IsExchange = node.PhysicalOp == "Parallelism",
+                    IsDataModification = node.PhysicalOp.EndsWith(" Insert", StringComparison.OrdinalIgnoreCase)
+                        || node.PhysicalOp.EndsWith(" Update", StringComparison.OrdinalIgnoreCase)
+                        || node.PhysicalOp.EndsWith(" Delete", StringComparison.OrdinalIgnoreCase)
+                        || node.PhysicalOp.EndsWith(" Merge", StringComparison.OrdinalIgnoreCase),
                     IsHashOperator = isHash,
                     IsSortOperator = isSort,
                     HasSpill = hasSpill,
@@ -758,6 +817,7 @@ public static class BenefitScorer
             _ when wt == "ASYNC_NETWORK_IO" => "Network",
             _ when wt.Contains("MEMORY_ALLOCATION", StringComparison.Ordinal) => "Memory",
             _ when wt == "SOS_PHYS_PAGE_CACHE" => "Memory",
+            _ when wt.StartsWith("RESOURCE_SEMAPHORE", StringComparison.Ordinal) => "Memory",
             _ => "Other"
         };
     }
@@ -772,7 +832,7 @@ public static class BenefitScorer
         public long TotalWaitMs { get; init; }
         /// <summary>Max CPU time among this operator's threads (critical-path CPU for external-wait formula).</summary>
         public long MaxThreadCpuMs { get; init; }
-        public bool HasPhysicalReads { get; init; }
+        public bool IsDataModification { get; init; }
         /// <summary>Read pages from disk, one at a time or ahead, in-row or LOB.</summary>
         public bool HasDiskReads { get; init; }
         public bool HasCpuWork { get; init; }
