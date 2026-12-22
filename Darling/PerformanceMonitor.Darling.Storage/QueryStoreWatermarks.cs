@@ -114,8 +114,7 @@ public static class QueryStoreWatermarks
     /// <summary>
     /// The tables and the coverage row, as the V178 rung runs them. Idempotent, and a re-run keeps the first
     /// <c>covered_since</c>. A reader treats everything before it as raw's. The rung embeds this text, so editing it
-    /// edits
-    /// a shipped rung: add a new rung instead.
+    /// edits a shipped rung: add a new rung instead.
     /// </summary>
     public const string CreateSql = """
 CREATE TABLE IF NOT EXISTS collect.query_store_watermarks

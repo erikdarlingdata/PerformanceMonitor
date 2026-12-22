@@ -80,8 +80,8 @@ internal static class ManagedConfFile
     /// <summary>
     /// Every value <see cref="Render"/> needs, gathered by the caller so rendering stays pure.
     /// <para><paramref name="InForceMaxWalSizeMb"/> (#5459) is the file's current <c>max_wal_size</c>, null when
-    /// absent or
-    /// hand edited. It is kept while within drift of the free-space reading so starts do not flip bodies.</para>
+    /// absent or hand edited. It is kept while within drift of the free-space reading so starts do not flip
+    /// bodies.</para>
     /// <para><paramref name="OperatorPinned"/> (#7370) holds the operator's own line above the include per
     /// <see cref="ManagedOnlyKeys"/> key. That key is left out, or the include at the END would override the line.</para>
     /// <para><paramref name="IsWindowsHost"/> (#11520): the autovacuum throttle pair is written only on Windows, where a
@@ -126,9 +126,8 @@ internal static class ManagedConfFile
 
     /// <summary>
     /// The header (#4215): explanation, one comment per input, then the <see cref="BodyHashPrefix"/> line. No
-    /// timestamp, and
-    /// volume figures are rounded to GiB for display (<see cref="RoundToGiB"/>), so unchanged inputs render the same
-    /// text.
+    /// timestamp, and volume figures are rounded to GiB for display (<see cref="RoundToGiB"/>), so unchanged inputs
+    /// render the same text.
     /// </summary>
     internal static string RenderHeader(RenderInputs inputs, string bodyHash)
     {

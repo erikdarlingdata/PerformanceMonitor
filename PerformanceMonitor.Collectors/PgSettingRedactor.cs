@@ -190,8 +190,8 @@ public static class PgSettingRedactor
 
     /// <summary>The password in a URI's user info, <c>scheme://user:secret@host</c> (the user may be empty). The class
     /// excludes only <c>/</c>: libpq reads user info up to the <c>@</c> before the first <c>/</c>, past <c>?</c>,
-    /// <c>#</c>,
-    /// spaces and NBSP. It runs to the LAST <c>@</c>, so a password holding <c>@</c> is masked whole.</summary>
+    /// <c>#</c>, spaces and NBSP. It runs to the LAST <c>@</c>, so a password holding <c>@</c> is masked
+    /// whole.</summary>
     private static readonly TimeBoundPattern UriUserInfoPassword = new(
         @"://(?<user>[^:@/\s\u00A0]*):[^/]*@",
         RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
@@ -231,9 +231,8 @@ public static class PgSettingRedactor
 
     /// <summary>A <c>NAME=value</c> assignment whose name contains PASS, SECRET, TOKEN, CREDENTIAL, PWD or a standalone
     /// KEY segment. The KEY bounds keep libpq's <c>sslkey=/path</c> unmasked. The value takes libpq quoting, double
-    /// quotes
-    /// and any text glued after the closing quote. The leading <c>(?=[\w.-]*=)</c> fails fast, or a long name run with
-    /// no <c>=</c> is quadratic (#4348).</summary>
+    /// quotes and any text glued after the closing quote. The leading <c>(?=[\w.-]*=)</c> fails fast, or a long name
+    /// run with no <c>=</c> is quadratic (#4348).</summary>
     private static readonly TimeBoundPattern AssignmentSecretName = new(
         AssignmentPattern(@"(?<![\w.?&-])", UnquotedValue),
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -303,8 +302,7 @@ public static class PgSettingRedactor
 
     /// <summary><c>sshpass -p secret</c> and <c>-psecret</c>, with earlier options allowed. Scoped to <c>sshpass</c>
     /// because <c>-p</c> is too generic. <c>-p</c> is case-SENSITIVE: sshpass's <c>-P</c> takes a prompt text, and
-    /// folding
-    /// them would mask the prompt instead of the secret.</summary>
+    /// folding them would mask the prompt instead of the secret.</summary>
     private static readonly TimeBoundPattern SshpassOption = new(
         @"(?<prefix>(?:^|(?<=/|\s))sshpass(?:\s+\S+)*?\s+)(?-i:-p)\s*(?:""(?<val>[^""]*)""|'(?<val>[^']*)'|(?<val>\S+))",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);

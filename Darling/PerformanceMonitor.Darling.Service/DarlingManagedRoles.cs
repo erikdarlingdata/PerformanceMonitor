@@ -249,8 +249,8 @@ public static partial class DarlingManagedRoles
     /// </summary>
     /// <returns>
     /// The compose <c>statement_timeout</c> seconds written to the roles. This runs before <c>StoreConfigProvider.SeedIfEmptyAsync</c>, so
-    /// a
-    /// new store gets the default while the seed takes <c>darling.json</c>'s value. Seed the #2918 reload gate from this return.
+    /// a new store gets the default while the seed takes <c>darling.json</c>'s value. Seed the #2918 reload gate from
+    /// this return.
     /// </returns>
     [SupportedOSPlatform("windows")]
     public static Task<int> EnsureProvisionedAsync(

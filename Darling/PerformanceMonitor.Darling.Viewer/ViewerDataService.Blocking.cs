@@ -269,8 +269,7 @@ public sealed partial class ViewerDataService
     /// Where this server's coverage of the Blocked Process Reports grid starts for the window (#4966): the EARLIER of the
     /// XE and DMV coverage, so a DMV-only server does not read as uncovered. The grid windows on event time, which can
     /// reach before the coverage, so the caller takes the earlier of this and its earliest shown report. Null when
-    /// neither
-    /// collector has data in the window. A probe that throws throws here, so the caller's notice hides.
+    /// neither collector has data in the window. A probe that throws throws here, so the caller's notice hides.
     /// </summary>
     public async Task<DateTime?> GetBlockedProcessReportsDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
@@ -407,8 +406,7 @@ public sealed partial class ViewerDataService
     /// The XE collector's first logged run (the window start when one precedes it) and earliest XE report, as two
     /// columns for
     /// <see cref="BlockingThresholdCoverage.Combine"/>. A self-wait report still proves the session was capturing, so
-    /// this
-    /// read leaves out <see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/> (#6705).
+    /// this read leaves out <see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/> (#6705).
     /// $1 server, $2/$3 window, $4 database filter, $5 the collection-time floor.
     /// </summary>
     public const string BlockingChartXeStartSql = """

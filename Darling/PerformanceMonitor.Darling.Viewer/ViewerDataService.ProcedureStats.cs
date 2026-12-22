@@ -1071,10 +1071,9 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// #10111: the hourly-route statement over <paramref name="fromClause"/>. Each row is in at most one part: raw ($2, $6), rollup [$6,
-    /// $7),
-    /// raw [$7, $3] (includes hours past the rollup's ceiling). Raw parts drop zero-interval rows as the rollup does.
-    /// A rollup bucket counts as work when its largest delta is above zero. Columns match <see cref="ProcStatsSlicerSql"/>'s in order.
-    /// $1 server_id, $4 database names, $5 bucket minutes.
+    /// $7), raw [$7, $3] (includes hours past the rollup's ceiling). Raw parts drop zero-interval rows as the rollup
+    /// does. A rollup bucket counts as work when its largest delta is above zero. Columns match
+    /// <see cref="ProcStatsSlicerSql"/>'s in order. $1 server_id, $4 database names, $5 bucket minutes.
     /// </summary>
     internal static string BuildProcStatsSlicerHourlySql(string fromClause) => $"""
         WITH parts AS

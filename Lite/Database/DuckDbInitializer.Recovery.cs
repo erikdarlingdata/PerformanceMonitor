@@ -406,8 +406,7 @@ public partial class DuckDbInitializer
 
     /// <summary>
     /// Called where a database operation failed. A FATAL error, whatever its text, marks the database reopening and
-    /// starts one background
-    /// reopen, or marks it failed after <see cref="MaxReopenCycles"/>. A damaged-store error
+    /// starts one background reopen, or marks it failed after <see cref="MaxReopenCycles"/>. A damaged-store error
     /// (<see cref="IsDamagedStore"/>) queues a length check. Takes no lock, so a read-lock holder may call it.
     /// </summary>
     public void ReportFailure(Exception exception)
@@ -465,11 +464,9 @@ public partial class DuckDbInitializer
     /// <para>No connection to the invalidated database may be open at open time, or DuckDB.NET returns the same
     /// invalidated instance. The write lock alone does not ensure that, because collections take no lock:</para>
     /// <para>1. Collections register with <see cref="CollectionResetGate"/>. An attempt takes the gate, waits for
-    /// them and
-    /// keeps new ones out until it ends. The size-triggered reset takes the same gate.</para>
+    /// them and keeps new ones out until it ends. The size-triggered reset takes the same gate.</para>
     /// <para>2. Every other connection opens under <see cref="s_dbLock"/>, which <see cref="InitializeAsync"/>'s
-    /// write lock
-    /// waits on.</para>
+    /// write lock waits on.</para>
     /// <para>3. While unhealthy, collections, backfill and housekeeping skip, so nothing opens between attempts.</para>
     /// <para>A gate wait is not an attempt. After <see cref="MaxReopenAttempts"/> failures the state is
     /// <see cref="LocalDatabaseState.Failed"/>.</para>

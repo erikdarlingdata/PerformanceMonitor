@@ -48,9 +48,8 @@ public sealed partial class PgTargetDrillDownCollector
     /// window, $5 name cap, $6 cold ceiling (<see cref="ColdUsageCountCeiling"/>). Residency is a level and totals agree
     /// only within one capture, so every row comes from one capture, and totals are window functions, not a second read.
     /// <para><c>buffers_listed</c> covers only the rows the collector kept, so it can be below
-    /// <c>pool_buffers_used</c>. A
-    /// NULL kind (another database or a shared catalog) counts as other, so the fill is not understated. A NULL
-    /// average is
+    /// <c>pool_buffers_used</c>. A NULL kind (another database or a shared catalog) counts as other, so the fill is not
+    /// understated. A NULL average is
     /// not cold.</para>
     /// </summary>
     public const string PgTargetBufferCompositionSql = @"
@@ -149,8 +148,7 @@ AND   e.extension_name = 'pg_buffercache'";
     /// The buffer-composition drill-down (#3691) for a finding whose path carries
     /// <see cref="PgTargetFactKeys.BufferCachePressure"/>: what the latest <c>pg_buffer_usage</c> capture holds.
     /// <para>Pressure figures are reused from <see cref="AnalysisFinding.RootFactMetadata"/>, never recomputed, so
-    /// they are
-    /// null when the composite is not the root.</para>
+    /// they are null when the composite is not the root.</para>
     /// <para>Nothing to show is a sentence, never an empty array: a cadence gap (hourly collector) or a
     /// <c>pg_buffercache</c> extension gap, read from <c>pg_extension_availability</c>, where a missing row reads as
     /// cadence.</para>

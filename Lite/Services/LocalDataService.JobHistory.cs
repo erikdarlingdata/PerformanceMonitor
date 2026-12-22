@@ -23,9 +23,9 @@ public partial class LocalDataService
     /// SQL Agent job-run history for the Job History tab (#1433), windowed on <c>run_datetime</c> (when the job RAN) so a
     /// first-run backfill does not flood a short window.
     /// <para>run_datetime is the monitored server's local wall clock and is shown as stored. The SQL pre-filters
-    /// widened by
-    /// an hour, then each row converts to UTC with the clock at its own date (#4966). With no <paramref name="serverId"/>
-    /// all servers merge, newest first. A server with no collected clock uses its open tab's, then the machine's.</para>
+    /// widened by an hour, then each row converts to UTC with the clock at its own date (#4966). With no
+    /// <paramref name="serverId"/> all servers merge, newest first. A server with no collected clock uses its open
+    /// tab's, then the machine's.</para>
     /// </summary>
     public Task<List<JobHistoryRow>> GetJobHistoryAsync(int hoursBack = 24, int limit = 1000, int? serverId = null) =>
         GetJobHistoryAsync(DateTime.UtcNow.AddHours(-hoursBack), limit, serverId);

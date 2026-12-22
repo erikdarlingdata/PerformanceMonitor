@@ -94,14 +94,13 @@ SELECT edition = @edition, granted = @granted, cached = @cached;";
     internal const string EvictSql = "DBCC FREEPROCCACHE (@plan_handle);";
 
     /// <summary>
-    /// The one kill batch (#5632) for dry run and write (<c>@dry</c>). It stops at the first refusal. The view-permission
-    /// check comes first (#9786): without it the transaction view errors and the session view shows only its own session.
+    /// The one kill batch (#5632) for dry run and write (<c>@dry</c>). It stops at the first refusal. After Azure SQL
+    /// Database, the view-permission check comes first (#9786): without it the transaction view errors and the
+    /// session view shows only its own session.
     /// A Darling session is refused: its program name with the monitoring or remediation login, the remediation login
-    /// with
-    /// any program, or the program alone when no monitoring login is known. A write also refuses when activity or
-    /// database
-    /// differs from what the caller saw (#7109). The check and the <c>KILL</c> are not atomic: a session id can be
-    /// reused.
+    /// with any program, or the program alone when no monitoring login is known. A write also refuses when activity or
+    /// database differs from what the caller saw (#7109). The check and the <c>KILL</c> are not atomic: a session id
+    /// can be reused.
     /// <para>The <c>KILL</c> text is built only from the int parameter's decimal form. The rollback read after it sits in
     /// TRY/CATCH so a failing read never reads as a failed kill. No statement text or input buffer is read. The session's
     /// database is read in the batch so the tool can refuse an excluded one before the kill.</para>
@@ -421,8 +420,7 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
     /// Kills one session only if its id and <paramref name="loginTime"/> (the server's local, zoneless <c>login_time</c>)
     /// still match, so a reused id is refused. Not atomic: the id can be reused between check and <c>KILL</c>. With
     /// <paramref name="expected"/> it refuses (<c>session_changed</c>) unless <c>last_request_end_time</c> still
-    /// equals it,
-    /// NULL equalling only NULL (#7109).
+    /// equals it, NULL equalling only NULL (#7109).
     /// </summary>
     public async Task<RemediationResult> KillSessionAsync(ServerActionPermit permit, int sessionId, DateTime loginTime, bool dryRun, CancellationToken ct,
         KillExpectedActivity? expected = null)

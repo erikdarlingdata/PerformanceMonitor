@@ -32,10 +32,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// build or marks the day after it. The reader leaves a marked day to the interval table.</para>
 /// <para>Retention (#9287): the purge keys on <c>first_execution_time</c>, so the interval table can lose rows of a day
 /// still inside retention. A built day is kept until wholly before the edge, readers take only days wholly inside it,
-/// and the newest removed day
-/// only moves forward. A day the purge may have thinned (<see cref="MayBeThinned"/>) is never built from the interval
-/// table: its mark is cleared and its rollup stays. A server's days are served only while its newest build is within
-/// <see cref="FreshFor"/>.</para>
+/// and the newest removed day only moves forward. A day the purge may have thinned (<see cref="MayBeThinned"/>) is
+/// never built from the interval table: its mark is cleared and its rollup stays. A server's days are served only while
+/// its newest build is within <see cref="FreshFor"/>.</para>
 /// </summary>
 public static class QueryStoreClosedDayRollup
 {
@@ -169,8 +168,7 @@ CREATE TABLE IF NOT EXISTS collect.query_store_closed_day_tick
     /// <summary>
     /// The two closed-day clutter rollups of raw <c>collect.query_store_stats</c> (#9148), placed by
     /// <c>collection_time</c>, so daily collection counts add up to the window's. The reader uses a day only when the
-    /// built
-    /// row's <c>clutter_built_at</c> equals <c>built_at</c>, else it reads raw.
+    /// built row's <c>clutter_built_at</c> equals <c>built_at</c>, else it reads raw.
     /// </summary>
     public const string ClutterCreateSql = @"
 CREATE TABLE IF NOT EXISTS collect.query_store_clutter_plan_daily

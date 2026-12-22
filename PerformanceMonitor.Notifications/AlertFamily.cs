@@ -406,8 +406,7 @@ public static class AlertFamily
     /// A SQL boolean over <paramref name="column"/> that is true exactly when <see cref="Of"/> answers
     /// <paramref name="family"/>, so history filters ahead of its row cap (#6074). It works on PostgreSQL and DuckDB. The
     /// quoted literals are safe because they are compiled in, never caller input. <paramref name="family"/> must come
-    /// from
-    /// <see cref="NormalizeFamily"/>, else the predicate matches nothing.
+    /// from <see cref="NormalizeFamily"/>, else the predicate matches nothing.
     /// </summary>
     public static string SqlFamilyPredicate(string column, string family)
     {

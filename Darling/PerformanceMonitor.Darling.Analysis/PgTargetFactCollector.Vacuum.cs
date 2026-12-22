@@ -23,8 +23,7 @@ public sealed partial class PgTargetFactCollector
     /// Tables whose latest <see cref="PgTargetScorer.BacklogPersistenceSamples"/> ($4) hourly samples are past the
     /// autovacuum trigger line, worst first. <c>autovacuum_count</c> is cumulative, so the caller differences it and a
     /// negative difference is a stats reset. <c>tables_in_backlog</c> is computed before the LIMIT. $1 server, $2/$3
-    /// window,
-    /// $5 row limit. The <c>const</c> concatenation lets reflection read the finished SQL.
+    /// window, $5 row limit. The <c>const</c> concatenation lets reflection read the finished SQL.
     /// </summary>
     public const string PgTargetAutovacuumBacklogSql = BacklogRunsCte + BacklogProjection + @"
 WHERE l.trailing_samples_past_line >= $4
@@ -215,8 +214,7 @@ LIMIT $5";
     /// Partitioned-parent statistics read (#12135): stale when the parent was never analyzed while partitions hold rows,
     /// or their live rows differ from <c>reltuples</c> by more than the line, in each of the newest $4 samples. A stats
     /// reset empties the stamps and zeroes <c>n_live_tup</c>, so neither test is read across one. The newest sample
-    /// must be
-    /// the database's newest pass (#12220), so a dropped parent stops reading. No row for a parent never stored
+    /// must be the database's newest pass (#12220), so a dropped parent stops reading. No row for a parent never stored
     /// (PostgreSQL before 14). $1 server, $2/$3 window, $5 limit.
     /// </summary>
     public const string PgTargetStalePartitionedParentSql = @"
@@ -418,8 +416,8 @@ JOIN run_start AS rs
     /// Wraparound read: the latest reading per database with the window's peak and first. A level, so never averaged
     /// (#2689). <c>database_gone</c> is the replication reads' rule (#4759, #4761). The <c>*_over_line_since</c> columns
     /// (#10136) start the current run over the line, NULL when none. The run is looked for from $5 minutes before $2,
-    /// or a short
-    /// window can never reach the sustained time. Everything else stays window-only. $1 server, $2/$3 window.
+    /// or a short window can never reach the sustained time. Everything else stays window-only. $1 server, $2/$3
+    /// window.
     /// </summary>
     public const string PgTargetWraparoundSql = @"
 WITH span AS (
@@ -494,8 +492,7 @@ ORDER BY database_name, collection_time DESC";
     /// Xmin read: how persistently the horizon was held, and who held it. Persistence counts the winning <c>xmin_age</c>
     /// from any source (#3691), since holders can alternate: the longest run at or above $4
     /// (<see cref="PostgresOutagePredictorThresholds.XminAgeWarningThreshold"/>), ties to the newest. The collector
-    /// writes
-    /// nothing when unheld, so <c>held_fraction</c> is over holder-bearing captures only. The alert divides by
+    /// writes nothing when unheld, so <c>held_fraction</c> is over holder-bearing captures only. The alert divides by
     /// <c>collection_log</c> successes (#3537, #3642), which this read may not name. $1 server, $2/$3 window.
     /// </summary>
     public const string PgTargetXminHoldSql = @"

@@ -163,11 +163,11 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// #8541: <see cref="Message(string, string?, int, int, bool, bool, long?, bool)"/> plus the <c>query_store_hints</c> collector's
-    /// newest
-    /// run. That collector skips secondaries, so a successful run after the capture with no row (<paramref name="ownRunCapturedNothing"/>)
-    /// keeps a frozen capture counting whatever the role: a distributed AG forwarder (such as a cross-region read replica) reports PRIMARY
-    /// while every database's Query Store is a secondary's. A newer <c>query_store</c> run that found databases overrules it, and a run
-    /// that stored a marker row leaves it to the role and that run.
+    /// newest run. That collector skips secondaries, so a successful run after the capture with no row
+    /// (<paramref name="ownRunCapturedNothing"/>) keeps a frozen capture counting whatever the role: a distributed AG
+    /// forwarder (such as a cross-region read replica) reports PRIMARY while every database's Query Store is a
+    /// secondary's. A newer <c>query_store</c> run that found databases overrules it, and a run that stored a marker
+    /// row leaves it to the role and that run.
     /// </summary>
     public static string? Message(
         string serverName, string? agReplicaRole, int healthDatabases, int healthSecondaryDatabases, bool replicaConfigured, bool healthCaptureRefreshes,

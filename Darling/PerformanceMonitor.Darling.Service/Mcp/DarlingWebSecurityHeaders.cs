@@ -27,10 +27,10 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// <item>Pre-sign-in pages with inline blocks get <see cref="PolicyForInlinePage"/>, which adds exactly their hashes.</item>
 /// <item><c>style-src-attr 'unsafe-inline'</c>: built elements set <c>style</c> attributes, which cannot run script.</item>
 /// <item><c>img-src data:</c>: the bell icon in <c>css/app.css</c> and chart image export.</item>
-/// <item><c>frame-ancestors 'none'</c>, with <c>X-Frame-Options: DENY</c> for browsers that read only that.</item>
 /// </list>
 ///
-/// <para><c>blob:</c> downloads are navigations these directives do not govern, so it is not listed.</para>
+/// <para><c>X-Frame-Options: DENY</c> repeats <c>frame-ancestors 'none'</c> for browsers that read only that.
+/// <c>blob:</c> downloads are navigations these directives do not govern, so it is not listed.</para>
 /// </summary>
 internal sealed class DarlingWebSecurityHeaders
 {

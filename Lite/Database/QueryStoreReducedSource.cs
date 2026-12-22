@@ -25,9 +25,9 @@ namespace PerformanceMonitorLite.Database;
 /// so all statements see one snapshot. It reads the hot table and archives itself, so history survives the database reset.
 ///
 /// <para>For a window (S, E) an interval is exact when every row passes the filter (<c>min_let &gt;= S AND newest collection_time &lt;=
-/// E</c>)
-/// or none does (<c>max_let &lt; S OR first_ct &gt; E</c>), else it straddles. A duplicate row is harmless (the aggregate is a max).
-/// A store that is not ready, or an archive file without a current derived file, is read raw: that costs time, never rows.</para>
+/// E</c>) or none does (<c>max_let &lt; S OR first_ct &gt; E</c>), else it straddles. A duplicate row is harmless (the
+/// aggregate is a max). A store that is not ready, or an archive file without a current derived file, is read raw: that
+/// costs time, never rows.</para>
 ///
 /// <para><b>Regressions</b> (<see cref="Kind.Regressions"/>, #11245) keeps the newest snapshot per interval and type inside the window,
 /// so a derived row stands for its file only if it is in the window or no row of the key is. A key whose newest row is after the end,

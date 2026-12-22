@@ -37,13 +37,11 @@ public static class ServerIdHelper
 
     /// <summary>
     /// The canonical storage name of a monitored server, hashed to its server_id. Azure SQL Database adds the
-    /// database name
-    /// and ReadOnlyIntent adds ":RO". Every SKU MUST build names through this.
+    /// database name and ReadOnlyIntent adds ":RO". Every SKU MUST build names through this.
     /// <para>#2218: engine and port are optional and discriminate only when present. Lite derives server_id fresh at
     /// runtime, so changing what this returns for an EXISTING server re-keys it and orphans its history silently.
     /// Darling's registered servers take their id from the store (#2158). Engine is folded to a short token, and SQL
-    /// Server
-    /// appends nothing.</para>
+    /// Server appends nothing.</para>
     /// </summary>
     public static string BuildStorageName(
         string serverName,

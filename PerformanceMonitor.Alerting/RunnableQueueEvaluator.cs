@@ -52,9 +52,8 @@ public sealed record RunnableQueueReading(
 /// <c>cpu_scheduler_stats</c> collections.
 /// <para>The average covers <see cref="WindowMinutes"/> if it holds <see cref="MinimumSamples"/> collections, else
 /// the newest <see cref="MinimumSamples"/> if all fall within <see cref="FallbackWindowMinutes"/>, else there is no
-/// evaluation: the alert
-/// neither fires nor clears. A standing alert with none for <see cref="StaleIncidentMinutes"/> is resolved by the
-/// engine.</para>
+/// evaluation: the alert neither fires nor clears. A standing alert with none for <see cref="StaleIncidentMinutes"/> is
+/// resolved by the engine.</para>
 /// <para>The fallback covers a late collector, and its window scales with the delivered cadence (median gap, #5709),
 /// because some presets collect slowly.</para>
 /// </summary>

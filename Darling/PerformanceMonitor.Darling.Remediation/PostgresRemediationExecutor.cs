@@ -59,8 +59,7 @@ public sealed class PostgresRemediationExecutor
 
     /// <summary>
     /// The target's row and what the login may do to it. A login without <c>pg_read_all_stats</c> or the role sees
-    /// NULL for
-    /// most columns, <c>start_epoch</c> included. <c>pg_has_role(.., 'USAGE')</c> is the server's own test.
+    /// NULL for most columns, <c>start_epoch</c> included. <c>pg_has_role(.., 'USAGE')</c> is the server's own test.
     /// <para>Every relation, function, type and operator is <c>pg_catalog</c>-qualified and search_path is
     /// <c>pg_catalog</c> (<see cref="RemediationConnection.PostgresSearchPathOption"/>), so a same-named object elsewhere
     /// is never used.</para>
