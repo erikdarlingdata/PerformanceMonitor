@@ -72,6 +72,41 @@ public sealed class DeltaIdleBaselineTests
         Assert.Equal(1200, interval);
     }
 
+    private sealed class SeedingCalculator : CollectorDeltaCalculator
+    {
+        public void SeedKey(string key, long value, DateTime at)
+        {
+            Seed(Server, Group, key, value, at);
+            SeedPass(Server, Group, at);
+        }
+    }
+
+    [Fact]
+    public void AfterARestart_AKeyTheFirstReadLeftOut_ReportsItsOwnSpan()
+    {
+        /* Stored by the last pass before the stop, ran while the service was down, idle at the first read after it. */
+        var deltas = new SeedingCalculator();
+        deltas.SeedKey("idle", 10, T0);
+        Passes(deltas, 20, 20);
+
+        deltas.NoteWindowedRead(Server, new[] { Group }, database: null, capped: false, T0.AddMinutes(25));
+        Assert.Equal(6, Delta(deltas, "idle", 16, T0.AddMinutes(25), out var interval));
+        Assert.Equal(1500, interval);
+    }
+
+    [Fact]
+    public void AnUncappedReadPastTheReadWindow_ReportsAnIdleKeysOwnSpan()
+    {
+        /* Twelve minutes between reads leave two that no read covers. */
+        var deltas = new CollectorDeltaCalculator();
+        Delta(deltas, "idle", 10, T0, out _);
+        Passes(deltas, 5, 10);
+        Passes(deltas, 22, 22);
+
+        Assert.Equal(4, Delta(deltas, "idle", 14, T0.AddMinutes(27), out var interval));
+        Assert.Equal(1620, interval);
+    }
+
     [Fact]
     public void APlanCachedAgainWithHigherCounters_IsCreditedFromZero_NotSubtractedFromTheOldPlan()
     {

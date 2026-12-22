@@ -173,9 +173,10 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
             return;
         }
 
-        /* Per database, because an Azure SQL Database pass succeeds when its siblings do while one database is not read. */
+        /* Per database, because an Azure SQL Database pass succeeds when its siblings do while one database is not read.
+           The first read has no earlier one: after a restart, work done while the service was down can be older than its window. */
         var lastRead = PreviousPass(serverId, groups[0] + "|read|" + database, (DateTime?)collectionTime);
-        var hole = lastRead is { } last && (collectionTime - last).TotalSeconds > MaxReadWatermarkGapSeconds;
+        var hole = lastRead is not { } last || (collectionTime - last).TotalSeconds > MaxReadWatermarkGapSeconds;
 
         foreach (var group in groups)
         {
