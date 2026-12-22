@@ -1385,9 +1385,9 @@ export const FINDING_COLUMNS = [
 ];
 
 /** The Analysis Findings grid of the Overview, its rows merged to one per sentence (#7582; the Recommendations tab merges the same way). */
-export function findingsPanel(server, ctx, emptyText) {
-  /* #12569: a busy server's findings fill the scroll area of a ranked grid, so the panel holds that height while it loads (panels.js loadingClass). */
-  return tablePanel("Analysis Findings", "get_analysis_findings", { server, hours: ctx.hours }, "findings", FINDING_COLUMNS, ctx.label, emptyText, 2, null, null, null, null, null, null, false, null, false, { orderRows: mergeBySentence, loadingViz: "grid" });
+export function findingsPanel(server, ctx, emptyText, loadingViz = null) {
+  /* #12569: `loadingViz` "grid" is for the SQL Server Overview, whose findings fill the scroll area of a ranked grid, so it holds that height while it loads. */
+  return tablePanel("Analysis Findings", "get_analysis_findings", { server, hours: ctx.hours }, "findings", FINDING_COLUMNS, ctx.label, emptyText, 2, null, null, null, null, null, null, false, null, false, { orderRows: mergeBySentence, ...(loadingViz ? { loadingViz } : {}) });
 }
 
 /* #2484: the raw log's columns. The duration SPLIT is the reason this table earns its place beside the

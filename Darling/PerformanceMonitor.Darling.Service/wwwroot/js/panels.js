@@ -249,20 +249,22 @@ function mountLoaded(body, content, desc = null, empty = false) {
   return mount(body, content);
 }
 
-/* #12569: a stat panel that is loading draws its tile grid with a blank tile for each tile it will draw, in the same grid columns (balanceTiles), so
-   the tiles keep their positions when the data arrives. A stat whose tile depends on the answer is left out. */
+/* #12569: a loading stat panel draws a blank tile for each tile its answer draws, in the same grid columns (balanceTiles). When the answer decides the
+   tile count (a sentence, a drop-when-empty stat, or hideWhen/showWhen with no `placeholderData` to resolve them against) it keeps the loading strip. */
 const PLACEHOLDER_VALUE = "\u00a0";
 
-/** The stats a loading stat panel draws a tile for: the ones the loaded panel draws before it has seen the answer. */
-export function placeholderStats(stats) {
-  return (Array.isArray(stats) ? stats : []).filter((s) => !s.pageCut && !s.sentence && !s.showWhen && !s.hideWhenEmpty && !s.hideWhenDisplayEmpty);
+/** The stats a loading stat panel draws a tile for, or null when the answer decides the count. `known` is what the page already knows of the answer (the engine edition of its remembered card). */
+export function placeholderStats(stats, known = null) {
+  const list = Array.isArray(stats) ? stats : [];
+  if (list.some((s) => s.sentence || s.hideWhenEmpty || s.hideWhenDisplayEmpty || ((s.hideWhen || s.showWhen) && !known))) return null;
+  return visibleStats(list, known).filter((s) => !s.pageCut);
 }
 
 /** The loading body of a stat panel: its tile grid with a blank tile per stat, or null when the descriptor has no stat list to draw from. */
 function loadingTiles(desc) {
   if (loadingClass(desc) !== LOADING_CLASS.stat) return null;
-  const stats = placeholderStats(desc.stats);
-  if (!stats.length) return null;
+  const stats = placeholderStats(desc.stats, desc.placeholderData);
+  if (!stats || !stats.length) return null;
   const tiles = stats.map((s) => el("div", { class: "stat" }, [
     el("div", { class: "value" + (s.small ? " small" : ""), text: PLACEHOLDER_VALUE }),
     el("div", { class: "label", text: s.label }),
