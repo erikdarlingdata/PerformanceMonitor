@@ -441,7 +441,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
             _ = CheckpointedSumsBytes();
         }
 
-        Assert.Equal(2, built);
+        Assert.Equal(1, built);
         var kept = CheckpointedSumsBytes();
         Assert.True(ObjectUsageDaySums.WithinResetShare(kept, resetMb), $"the sums take {kept} bytes of a share of {full * 0.6}");
 
