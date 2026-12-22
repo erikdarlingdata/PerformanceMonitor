@@ -11,21 +11,16 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The three instruments a PostgreSQL target's wait history can come from, and the one token each read discloses so a caller
-/// knows what GRAIN they are looking at (#3604). Three sources with different grains feed two tables, and a count of 300 is
-/// 3 seconds of waiting under the extension and 5 minutes under the sampler, so a number without its instrument is
-/// uninterpretable.
+/// The instruments a PostgreSQL target's wait history can come from, and the token each read discloses so a caller knows the GRAIN
+/// (#3604): a count of 300 is 3 seconds under the extension and 5 minutes under the sampler.
 ///
-/// <para>One decision at target attach picks the source, in this order: Aurora native &gt; <c>pg_wait_sampling</c> present &gt;
-/// service sampler. <see cref="CollectorTargetInfo.IsAurora"/> routes the first
-/// (<c>aurora_stat_system_waits()</c>, see <see cref="PgWaitStatsCollector"/>). It does not switch the service sampler off.
-/// The sampler runs on every PostgreSQL shape beside Aurora's native <c>pg_wait_stats</c>, because the engine's counters carry
-/// no statement and the sampler is the only by-statement source there (#12055). The two Aurora series answer different
-/// questions and are never added together. <see cref="CollectorTargetInfo.HasPgWaitSamplingExtension"/> picks between the
-/// last two on a stock target. The by-statement table has one arm per target, and the collector records which in its
-/// per-server state so reads disclose it from the store.</para>
+/// <para>Attach picks the source: Aurora native, then <c>pg_wait_sampling</c>, then the service sampler.
+/// <see cref="CollectorTargetInfo.IsAurora"/> routes the first (<see cref="PgWaitStatsCollector"/>) but does not switch the sampler
+/// off: the sampler also runs on Aurora as the only by-statement source there (#12055), and the two series are never added together.
+/// <see cref="CollectorTargetInfo.HasPgWaitSamplingExtension"/> picks between the last two on a stock target. The by-statement table
+/// has one arm per target, recorded in per-server state so reads disclose it from the store.</para>
 ///
-/// <para>Tokens are lower-snake because they travel on the MCP wire as JSON values beside <c>status</c> words.</para>
+/// <para>Tokens are lower-snake because they travel on the MCP wire as JSON values.</para>
 /// </summary>
 public static class PgWaitInstrument
 {

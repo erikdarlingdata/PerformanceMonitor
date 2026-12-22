@@ -19,20 +19,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Holds the daily retention purge's WAL rate to half of what the store's own checkpoint schedule absorbs (#4823). One
-/// instance per purge run.
-///
-/// <para>A purge's WAL burst stretched the checkpoint and dipped collector runs for minutes, and a checkpoint paces its
-/// writes against the WAL written since it started, so the remedy is at the source and not a server setting.</para>
-///
-/// <para>A token bucket counted in bytes. The refill rate is
-/// <c>max_wal_size / (1 + checkpoint_completion_target) / checkpoint_timeout / 2</c> from the store's own <c>pg_settings</c>,
-/// read once at the start and clamped to [<see cref="MinRateBytesPerSecond"/>, <see cref="MaxRateBytesPerSecond"/>]. The
-/// bucket holds <see cref="BurstSeconds"/> of that rate and starts full. After each batch the caller reports the WAL it wrote
-/// (<see cref="AfterBatchAsync"/>), and a batch that overdraws the bucket waits in waits of at most
-/// <see cref="MaxWaitSeconds"/>. The waits are not measured, so the purge always progresses.</para>
-///
-/// <para>Time and sleeping are injected, so no test needs a real sleep.</para>
+/// Holds the daily retention purge's WAL rate to half what the checkpoint schedule absorbs (#4823), one per purge run.
+/// A purge burst stretches the checkpoint and dips collector runs, so the fix is at the source, not a server setting.
+/// <para>A token bucket in bytes, rate <c>max_wal_size / (1 + checkpoint_completion_target) / checkpoint_timeout / 2</c> from
+/// <c>pg_settings</c>, read once and clamped. It holds <see cref="BurstSeconds"/> of rate and starts full.</para>
+/// <para><see cref="AfterBatchAsync"/> sleeps off an overdraft in waits of at most <see cref="MaxWaitSeconds"/>.</para>
+/// <para>Time and sleeping are injected for tests.</para>
 /// </summary>
 internal sealed class RetentionWalPacer
 {

@@ -172,13 +172,11 @@ LIMIT 1";
     internal Action<string?>? ServerMetadataWaitObserver { get; set; }
 
     /// <summary>
-    /// The server metadata of <see cref="DarlingServerMetadataReader"/> for this pass and database name, read once (#11353, Lite's
-    /// #11246). Findings that run at the same time await one read. The read runs on the pass's own token, so a finding the drill-down
-    /// deadline stops does not stop the read the others wait on. A failed read (the reader answers <c>null</c> for both a failure and
-    /// no rows, so its outcome flag tells them apart) or a cancelled one is not kept, and the next finding tries again.
-    ///
-    /// <para>When the drill-down deadline stops every waiter, the read goes on until the pass token or its command timeout
-    /// (<c>StorageCommandDeadlines.McpReadSeconds</c>), holding one pooled store connection.</para>
+    /// <see cref="DarlingServerMetadataReader"/>'s metadata, read once per pass and database name (#11353, Lite's #11246). Runs on the pass
+    /// token, so a finding stopped by the drill-down deadline does not stop the read others await. A failed or cancelled read
+    /// is not kept (the reader answers <c>null</c> for failure and for no rows, so its outcome flag tells them apart).
+    /// <para>If every waiter stops, the read holds one pooled connection until the pass token or
+    /// <c>StorageCommandDeadlines.McpReadSeconds</c>.</para>
     /// </summary>
     private async Task<ServerMetadata?> ServerMetadataOncePerPassAsync(AnalysisContext context, string? databaseName)
     {
@@ -203,12 +201,10 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Re-parses the top collected query plans (the fact collector's top-10-by-cost set) and attaches the specific missing indexes and
-    /// plan warnings to a MISSING_INDEX or PLAN_WARNING finding's drill-down. The fact carries only counts (Fact.Metadata is numeric),
-    /// so the strings are rendered here. Best-effort: a read or parse failure leaves no detail.
-    ///
-    /// <para>#8570: after a fact pass the plans are the ones that pass read (<see cref="AnalysisContext.PlanAdvisoryPlanXmls"/>), so
-    /// the window is read once per pass. Without them this reads the same statement itself.</para>
+    /// Re-parses the top-10-by-cost collected plans and attaches missing indexes and plan warnings to a MISSING_INDEX or
+    /// PLAN_WARNING drill-down, since Fact.Metadata is numeric. Best-effort.
+    /// <para>#8570: uses the fact pass's plans (<see cref="AnalysisContext.PlanAdvisoryPlanXmls"/>) when present, else reads
+    /// the same statement.</para>
     /// </summary>
     private async Task CollectPlanAdvisoryDetail(AnalysisFinding finding, AnalysisContext context, HashSet<string> pathKeys)
     {

@@ -41,20 +41,13 @@ public static class DarlingPgWaitReader
     public sealed record PgWaitStatsPage(List<PgWaitRow> Rows, double WindowTotalWaitTimeMs);
 
     /// <summary>
-    /// Aggregated over the window from the delta columns, not the raw cumulative counters, which would multiply the whole history by the
-    /// snapshot count.
-    /// <para>Unnamed events are surfaced, not filtered: <c>wait_type</c> and <c>wait_event</c> are nullable because their lookups are LEFT
-    /// JOINed, and an event Aurora reports but does not name is the new-wait-type case an operator should see. They get a synthetic label
-    /// built from the numeric ids.</para>
-    /// <para>The generic <c>Extension</c> / <c>Extension</c> event ranks after every other wait (#8916). Background workers (the pg_cron
-    /// launcher, the TimescaleDB scheduler) sleep in it around the clock. This arm has no backend type, so the read cannot tell a worker's
-    /// sleep from a real extension wait and ranks it last instead of dropping it, so a page cap cuts it before a real wait. (<c>Activity</c>,
-    /// <c>Client</c> and <c>Timeout</c> never reach the table: the collector drops them.)</para>
-    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap. The cap is a PARAMETER so a caller asking for more than 50 is not silently
-    /// capped at 50.</para>
-    /// <para><c>window_total_wait_time_ms</c> (#3541 A7) is <c>SUM(SUM(delta_wait_time_us)) OVER ()</c>, a window aggregate over the GROUPED
-    /// result, evaluated after <c>GROUP BY</c> / <c>HAVING</c> and before <c>ORDER BY</c> / <c>LIMIT</c>, so it sums every event that
-    /// accrued time and not just the events the cap admitted.</para>
+    /// Aggregated from the delta columns, since summing the cumulative counters would multiply history by the snapshot count.
+    /// <para>Unnamed events keep a synthetic label from their ids: a new wait type Aurora does not name is one to see.</para>
+    /// <para>The <c>Extension</c>/<c>Extension</c> event ranks after every other wait (#8916): background workers sleep in it all day
+    /// and this arm has no backend type, so the cap cuts it before a real wait.</para>
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap, a parameter so callers can ask for more than 50.</para>
+    /// <para><c>window_total_wait_time_ms</c> (#3541) is a window aggregate over the grouped result, before <c>LIMIT</c>, so it
+    /// sums every event and not only those the cap admits.</para>
     /// </summary>
     public const string PgWaitStatsSql = """
         SELECT

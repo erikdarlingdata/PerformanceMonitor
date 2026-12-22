@@ -32,10 +32,10 @@ public enum QueryTagRuleField
 }
 
 /// <summary>
-/// A tag rule. A pattern ignores case and treats <c>*</c> as the only wildcard, never a regular expression.
+/// A tag rule. A pattern ignores case and <c>*</c> is its only wildcard, never a regular expression.
 /// A <see cref="QueryTagRuleField.TextTag"/> rule carries no <paramref name="TagId"/>.
 /// </summary>
-/// <param name="Id">The rule id, the tie-break between rules of equal priority (lower wins).</param>
+/// <param name="Id">The rule id, the tie-break between equal priorities (lower wins).</param>
 /// <param name="Field">What the rule matches on.</param>
 /// <param name="Pattern">The pattern. Unused by a <see cref="QueryTagRuleField.TextTag"/> rule.</param>
 /// <param name="Priority">Lower runs first.</param>
@@ -52,8 +52,8 @@ public sealed record QueryTagRule(
     int? ServerId = null);
 
 /// <summary>
-/// A tag a user put on one query_hash (<paramref name="Key"/>) or one object (<paramref name="ObjectRef"/>).
-/// A caller key cannot be assigned by hand.
+/// A tag a user put on one query_hash (<paramref name="Key"/>) or object (<paramref name="ObjectRef"/>). Caller keys cannot be assigned by
+/// hand.
 /// </summary>
 /// <param name="TagId">The tag assigned.</param>
 /// <param name="KeyKind">Hash or Object.</param>

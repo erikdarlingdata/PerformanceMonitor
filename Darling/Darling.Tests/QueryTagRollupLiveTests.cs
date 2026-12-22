@@ -76,7 +76,8 @@ public sealed class QueryTagRollupLiveTests
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params object?[] args)
     {
-        await using var command = new NpgsqlCommand(sql, connection);
+        /* Setup copies and clusters 30 servers' rows, which passes the default 30 s on a loaded CI runner. */
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 120 };
         foreach (var arg in args)
         {
             command.Parameters.Add(new NpgsqlParameter { Value = arg ?? DBNull.Value });

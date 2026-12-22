@@ -140,10 +140,9 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold so a writer gets in
-    /// between them (#12566), and a large window in slices of days (#12739). A changed fingerprint of a summed day, a changed raw range start or archive view reruns the split read once,
-    /// then runs the one-transaction read. A plan with no sums reads both with the newest collection_time of a finished Query Store run as their upper bound (#12648),
-    /// and a write to the server's Query Store rows that is under way at the first look, or begins or ends meanwhile, counts as a changed plan (#12715).
+    /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold so a writer gets in between them (#12566),
+    /// and a large window in slices of days (#12739). A changed plan or archive view, or a Query Store write (#12715), reruns the split read once,
+    /// then the one-transaction read runs. A plan with no sums bounds both reads by the newest finished Query Store run (#12648).
     /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/>, <paramref name="betweenBoundReads"/> and <paramref name="beforeSlice"/> are test seams.
     /// </summary>
     internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(

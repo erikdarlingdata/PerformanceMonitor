@@ -31,13 +31,14 @@ internal static class ViewerRefreshFailure
     internal const string GridIsCurrent = "The grid is current.";
 
     /// <summary>Writes the failure's one warning line and answers the status text for it.</summary>
-    /// <param name="tab">The tab or surface that was refreshing, as the slow-load line names it.</param>
-    /// <param name="read">The named read that failed (a <see cref="ViewerLoadTimer"/> phase), or null when the failure is not one read's.</param>
+    /// <param name="tab">The tab or surface that was refreshing.</param>
+    /// <param name="read">The named read that failed (a <see cref="ViewerLoadTimer"/> phase), or null.</param>
     /// <param name="elapsedMs">How long the read ran.</param>
     /// <param name="failure">The exception.</param>
     /// <param name="restNote">What is still current, said after the plain words (null says nothing).</param>
     /// <param name="retried">The read was tried a second time and failed again.</param>
-    /// <param name="hasRange">The tab has a range picker, so a store resource failure can name a shorter range as the remedy (see <see cref="PlainText"/>).</param>
+    /// <param name="hasRange">The tab has a range picker, so a shorter range can be named as the remedy (see
+    /// <see cref="PlainText"/>).</param>
     internal static string Report(string tab, string? read, long elapsedMs, Exception failure, string? restNote = null, bool retried = false, bool hasRange = false)
     {
         ViewerLogger.Warn(LogSource, LogLine(tab, read, elapsedMs, failure, retried));
@@ -85,9 +86,8 @@ internal static class ViewerRefreshFailure
     }
 
     /// <summary>
-    /// #10088: a failed alert action (a dismiss, a mute save, a toast snooze) is reported like a failed refresh: one warning
-    /// line with the exception chain, and plain-words status text instead of the driver's message. A
-    /// <see cref="ViewerReadOnlyException"/> already carries fixed words about getting a write login, so its text is kept.
+    /// #10088: a failed alert action (dismiss, mute save, toast snooze) gets one warning line with the exception chain and
+    /// plain status text, not the driver's message. <see cref="ViewerReadOnlyException"/> text is kept.
     /// </summary>
     /// <param name="source">The log source of the line.</param>
     /// <param name="action">What was being done, for the log line.</param>

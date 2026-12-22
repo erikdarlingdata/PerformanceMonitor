@@ -24,21 +24,19 @@ using static PerformanceMonitor.Common.McpWriteConfirmation;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Asks the user to confirm Darling's destructive write tools before they run (#9562), through the SDK's multi round-trip flow
-/// (2026-07-28 revision, SEP-2322): the call answers "input required" with one yes or no question, and the client sends the call
-/// again with the answer. Nothing is held between the calls. The flow is <see cref="McpWriteConfirmation"/> in
-/// <c>PerformanceMonitor.Common</c>, shared with Lite.
+/// Asks the user to confirm Darling's destructive write tools (#9562) through the SDK's multi round-trip flow (SEP-2322):
+/// "input required", then the client repeats the call with the answer. Nothing is held between calls. The flow is
+/// <see cref="McpWriteConfirmation"/>, shared with Lite.
 ///
-/// <para>One <see cref="Filter"/> covers every tool in <see cref="ToolNames"/>. It sits after the unknown-argument guard and outside
-/// the latency record.</para>
+/// <para>One <see cref="Filter"/> covers every tool in <see cref="ToolNames"/>, after the unknown-argument guard and outside the latency
+/// record.</para>
 ///
-/// <para>It asks only when the tool is served, the client negotiated the flow (<see cref="McpServer.IsMrtrSupported"/>) and declares
-/// elicitation, the call carries no answer yet, and it is not an agent's (<c>agent_action</c>, or the investigations arm's token).
-/// Every other call runs without a question.</para>
+/// <para>It asks only when the tool is served, the client negotiated the flow and declares elicitation, there is no answer yet,
+/// and the call is not an agent's (<c>agent_action</c> or the investigations arm's token). Other calls run without a question.</para>
 ///
-/// <para>Decline, cancel, or an accept with the box cleared answers <c>status: declined</c>, not an error. A yes counts only when
-/// the call echoes the question's <c>requestState</c> for this tool and these arguments, once. For <c>purge_now</c> the state is the
-/// confirm value (#6230) issued for the plan shown, so a changed plan is refused as <c>confirm_mismatch</c>.</para>
+/// <para>Decline, cancel or a cleared box answers <c>status: declined</c>, not an error. A yes counts once, only with the echoed
+/// <c>requestState</c> for this tool and arguments. For <c>purge_now</c> the state is the plan's confirm value (#6230), so a
+/// changed plan is <c>confirm_mismatch</c>.</para>
 /// </summary>
 internal static class DarlingMcpWriteConfirmation
 {

@@ -26,20 +26,19 @@ namespace PerformanceMonitor.Darling.Service;
 public static partial class DarlingManagedRoles
 {
     /// <summary>
-    /// The idempotent, self-healing provisioning DDL with the role secrets injected. Each secret is a SCRAM-SHA-256 verifier
-    /// (<see cref="ScramSha256Verifier"/>, #3910), never a password, so no logged statement holds one. Anything else is refused, and the
-    /// verifier's shape admits no quote, so the <c>PASSWORD '…'</c> literals are escaping-safe. <paramref name="reassert"/> names the roles whose
-    /// <c>ALTER ROLE</c> carries the verifier. The <c>mcp</c> INSERT grants need the tables to exist (<see cref="EnsureProvisionedAsync"/>).
+    /// Idempotent, self-healing provisioning DDL. Each secret is a SCRAM-SHA-256 verifier (<see cref="ScramSha256Verifier"/>,
+    /// #3910), never a password, so no logged statement holds one. Anything else is refused, and a verifier admits no quote, so
+    /// the <c>PASSWORD '…'</c> literals are escaping-safe. <paramref name="reassert"/> names the roles whose <c>ALTER ROLE</c>
+    /// carries it. The <c>mcp</c> INSERT grants need the tables to exist (<see cref="EnsureProvisionedAsync"/>).
     /// </summary>
     /// <param name="composeStatementTimeoutSeconds">
-    /// The per-session <c>statement_timeout</c> for the viewer and mcp roles (#2357). <c>null</c> means the store's value could not be read and
-    /// OMITS the two <c>ALTER ROLE</c> statements, so the roles keep their last horizon (#2931). It is <c>null</c> and not a sentinel because
-    /// every integer in range is a legitimate ceiling.
+    /// The viewer and mcp <c>statement_timeout</c> (#2357). <c>null</c> (value unreadable) OMITS both <c>ALTER ROLE</c>
+    /// statements, so the roles keep their last value (#2931).
     /// </param>
     /// <param name="target">
-    /// Which store the batch is for (#3914): null or <see cref="ProvisioningTarget.Managed"/> is the managed batch.
-    /// <see cref="ProvisioningTarget.ComposeStore"/> names the compose store's owner and database, stamps <see cref="ComposeStoreRoleMarker"/>,
-    /// and leaves the database-level PUBLIC revoke out.
+    /// The store (#3914): null or <see cref="ProvisioningTarget.Managed"/> is the managed batch.
+    /// <see cref="ProvisioningTarget.ComposeStore"/> names its owner and database, stamps <see cref="ComposeStoreRoleMarker"/>
+    /// and omits the database-level PUBLIC revoke.
     /// </param>
     public static string BuildProvisioningSql(
         string adminVerifier, string viewerVerifier, string mcpVerifier,

@@ -9,33 +9,19 @@
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Cap on one row's captured cached-plan XML (query_stats and procedure_stats, via
-/// <c>sys.dm_exec_text_query_plan</c>). A row over the cap ships NULL instead of the XML.
-/// <para>Row count is already bounded by <c>TOP (200)</c>, but one plan document can be several MB, and the client
-/// drain of a few oversized rows dominates the cycle. <c>GetString</c> materializes each value as one managed
-/// string (a large-object-heap allocation), and a Gen2 pause there stalls every collector in the process. The
-/// byte cap bounds that allocation, which <c>CommandBehavior.SequentialAccess</c> alone would not. Streaming the
-/// XML is unbuilt because it changes the store-write contract (<see cref="QueryStatsCollector.PerItemWallClockBudget"/>
-/// is the safety net).</para>
-/// <para>The cap is per row, not a running total like <see cref="QueryStoreCollector.MaxTextBytesPerDatabase"/>,
-/// because the row count is already bounded. The value is NULL, never a placeholder string (#2312), so an
-/// omitted plan cannot read as content. The row's numeric columns are still captured.</para>
-/// <para>The NULL is a content decision: the same plan ships NULL every cycle. The content is fetched later by
-/// <c>collect.oversized_plan_backlog</c> and its one-plan-at-a-time sweep (#3392). <see cref="ExceedsCaptureCap"/>
-/// picks the rows the backlog takes.</para>
-/// <para>512 KB is the knee of the measured size distribution: it takes over half the plan bytes while touching
-/// about 5% of rows, and a 2 MB cap left most of the payload untouched (#3392).</para>
+/// Per-row cap on captured cached-plan XML (query_stats and procedure_stats): large plans cost large-object-heap allocations
+/// and Gen2 pauses that stall every collector. An over-cap row ships NULL, never a placeholder string (#2312), and keeps its
+/// numeric columns. <c>collect.oversized_plan_backlog</c> fetches the plan later (#3392), for the rows
+/// <see cref="ExceedsCaptureCap"/> picks. The cap size is measured in #3392.
 /// </summary>
 public static class QueryPlanXmlCaptureLimits
 {
     public const int MaxCapturedPlanXmlBytes = 512 * 1024;
 
     /// <summary>
-    /// Whether a measured plan-XML size is over the cap, the same comparison the collectors' SQL <c>CASE</c> makes.
-    /// <para>Strictly greater: a plan of exactly <see cref="MaxCapturedPlanXmlBytes"/> is captured.</para>
-    /// <para>Null is false. Plan capture off, or a <c>plan_handle</c> that aged out before the OUTER APPLY
-    /// (NULL <c>DATALENGTH</c>), is no measurement, and reading it as oversized would fill the backlog with rows
-    /// that have no content to fetch.</para>
+    /// Whether a plan-XML size is over the cap, the same comparison as the collectors' SQL <c>CASE</c>: strictly greater.
+    /// <para>Null is false: it is no measurement (capture off, or an aged-out <c>plan_handle</c>), and would fill the backlog
+    /// with rows that have nothing to fetch.</para>
     /// </summary>
     public static bool ExceedsCaptureCap(long? measuredBytes) => measuredBytes > MaxCapturedPlanXmlBytes;
 }

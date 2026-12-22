@@ -34,17 +34,17 @@ public static class SqlLimitsSummaries
     /// multiplier, 1 when its check fails).
     /// <list type="bullet">
     /// <item>Worker threads and cores needed are scaled by the multiplier. A crossing above 1 is ReachedWithGrowth unless
-    /// <paramref name="today"/> (the result at today's queries) also crosses the limit, which makes it ReachedAtToday with today's Used and
-    /// a sentence that gives today's finding first. Without <paramref name="today"/> a crossing above 1 reads as with growth.</item>
+    /// <paramref name="today"/> (the result at today's queries) also crosses, which makes it ReachedAtToday with today's Used and a
+    /// sentence giving today's finding first. Without <paramref name="today"/> it reads as with growth.</item>
     /// <item>Every other limit is judged at today's use: a crossing is ReachedAtToday and HighestMultiplierOffered is 1.</item>
-    /// <item>A finding whose use was not measured in its limit's unit (<see cref="SqlLimitFinding.UseUnknown"/>) is NoData. When its limit
-    /// is withheld too (<see cref="SqlLimitFinding.LimitUnknown"/>, #11008) the engine's cleared limit of 0 is kept and each surface
-    /// shows no limit amount from the flag.</item>
+    /// <item>A finding whose use was not measured in its limit's unit (<see cref="SqlLimitFinding.UseUnknown"/>) is NoData. When its
+    /// limit is withheld too (<see cref="SqlLimitFinding.LimitUnknown"/>, #11008) the cleared limit of 0 is kept and each surface shows
+    /// no limit amount from the flag.</item>
     /// <item>A finding whose limit may not be its own (<see cref="SqlLimitFinding.Unverified"/>) is NoDate with its use as TodayUse.</item>
     /// <item>ReachedAtUtc is the finding's on every state: only an identity column carries a date.</item>
     /// </list>
-    /// Untested is never a state here. The finding's Untested label rides beside it in <see cref="SqlLimitSummary.Untested"/>, and a
-    /// crossing at growth is also labeled untested while <paramref name="growthHolds"/> is false.
+    /// Untested is never a state: the label rides in <see cref="SqlLimitSummary.Untested"/>, and a crossing at growth is also labeled
+    /// untested while <paramref name="growthHolds"/> is false.
     /// </summary>
     public static IReadOnlyList<SqlLimitSummary> Map(
         SqlLimitsResult result, double multiplierApplied, double highestMultiplierOffered, bool growthHolds, SqlLimitsResult? today = null)

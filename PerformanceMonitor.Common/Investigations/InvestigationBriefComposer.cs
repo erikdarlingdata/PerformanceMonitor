@@ -9,19 +9,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Composes a Level 1 investigation brief (#5632): the request, its alerts with their context, the latest analysis findings
-/// (each remediation as a verdict and blockers, never a script), the next tool calls, the operator's notes and environment
-/// profile, earlier reports for the same server and family (labeled <c>unreviewed</c> and <c>self_attributed</c>), and recent
-/// monitoring-side changes.
+/// Composes a Level 1 investigation brief (#5632). Findings carry verdicts and blockers, never a remediation script.
+/// Earlier reports are labeled <c>unreviewed</c> and <c>self_attributed</c>.
 ///
-/// <para><b>Masking.</b> Every field passes <see cref="McpDataDetailMasker"/> at the configured <c>mcp.dataDetail</c> level
-/// through ONE masker per brief (<see cref="McpDataDetailMasker.ForAnswer"/>), so a login or host carries one number across
-/// the brief. Structured fields are masked by key (categories, times, names, verdicts, hashes and counts stay). Only text an
-/// agent or a person wrote, or engine prose that can quote collected text, is masked as free text. Under <c>full</c> nothing changes.</para>
+/// <para><b>Masking.</b> Every field passes <see cref="McpDataDetailMasker"/> at <c>mcp.dataDetail</c> through ONE masker
+/// per brief, so a login or host keeps one number. Structured fields are masked by key. Only text an agent or person
+/// wrote, or engine prose that can quote collected text, is masked as free text. <c>full</c> changes nothing.</para>
 ///
-/// <para><b>Budget.</b> At most <see cref="TotalCharCap"/> characters. Each string is cut at <see cref="FieldCharCap"/>, each
-/// section has its own cap, sections fill in priority order and are cut from the tail. <c>truncated</c> names each cut and the
-/// tool that fetches what was cut.</para>
+/// <para><b>Budget.</b> At most <see cref="TotalCharCap"/> characters, strings cut at <see cref="FieldCharCap"/>,
+/// sections filled in priority order. <c>truncated</c> names each cut and the tool that fetches it.</para>
 /// </summary>
 public sealed class InvestigationBriefComposer
 {
@@ -608,11 +604,9 @@ public sealed class InvestigationBriefComposer
     }
 
     /// <summary>
-    /// #6007: the cross-family hints, from the request's frozen evidence alone. On a High CPU request (a <c>top_statements</c>
-    /// section), a query whose newer plan used at least <see cref="PlanHintFactor"/> times the CPU per execution of an earlier plan
-    /// points at the plan change. On a plan regression request (a <c>regression_targets</c> section), a target whose bad plan used
-    /// that much more than its good plan points at the High CPU side. A section that is not <c>ready</c>, does not parse, or
-    /// predates the <c>plans</c> list gives no hint. The hints hold hashes, names and numbers, never collected text.
+    /// #6007: cross-family hints from the request's frozen evidence alone, on a <see cref="PlanHintFactor"/> times CPU per
+    /// execution gap between plans: High CPU points at the plan change, plan regression at High CPU. A section that is not
+    /// <c>ready</c>, does not parse or lacks <c>plans</c> gives none. Hints hold no collected text.
     /// </summary>
     internal static IReadOnlyList<PlanHint> PlanHints(InvestigationBriefRequest request, IReadOnlyList<InvestigationBriefEvidence>? evidence)
     {
@@ -997,11 +991,9 @@ public sealed class InvestigationBriefComposer
         }, masker, cut, ("text", change.Text));
 
     /// <summary>
-    /// Masks <paramref name="node"/>'s structured fields by key through the field table (#5632), so category, times, names,
-    /// verdicts, hashes and counts stay at every level. Only <paramref name="freeText"/> (text a person or an agent wrote, or
-    /// engine prose that can quote collected text) is masked as free text and set in place of its <c>null</c> placeholder,
-    /// through <see cref="InvestigationFieldMasking.Mask"/>, which <c>get_investigation_reports</c> shares. Then each string
-    /// is cut at <see cref="FieldCharCap"/>. Under <c>full</c> only the cut applies.
+    /// Masks structured fields by key (#5632) and <paramref name="freeText"/> as free text, through
+    /// <see cref="InvestigationFieldMasking.Mask"/>, which <c>get_investigation_reports</c> shares. Then strings are cut at
+    /// <see cref="FieldCharCap"/>. Under <c>full</c> only the cut applies.
     /// </summary>
     private static JsonObject Masked(
         JsonObject node, McpDataDetailMasker masker, CutCounter cut, params (string Key, string? Text)[] freeText)

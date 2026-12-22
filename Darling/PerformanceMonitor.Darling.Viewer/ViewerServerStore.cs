@@ -216,12 +216,10 @@ public sealed class ViewerServerStore
     }
 
     /// <summary>
-    /// Imports server definitions from another viewer's registry file. A server already held (same host, database and
-    /// read-only intent) is skipped, another database on a known host is imported. Each imported entry gets a fresh id,
-    /// since secrets never cross machines. Returns the imported and skipped counts.
-    ///
-    /// <para>A <see cref="FavoriteKey"/> entry is a star, not a server definition (#4768), so it is in neither count. It is
-    /// added when this registry holds none under that key, and an existing one is left alone so a local unpin stands.</para>
+    /// Imports another viewer's registry file and returns the counts. A server already held (same host, database and read-only
+    /// intent) is skipped. Each import gets a fresh id, since secrets never cross machines.
+    /// <para>A <see cref="FavoriteKey"/> entry is a star (#4768), in neither count. It is added only when absent, so a local unpin
+    /// stands.</para>
     /// </summary>
     public (int Imported, int Skipped) ImportServersFromFile(string path)
     {
@@ -321,12 +319,9 @@ public sealed class ViewerServerStore
     private const string FavoriteKeyPrefix = "server-id:";
 
     /// <summary>
-    /// The one key a server's favorite flag is filed under (#4768). The sidebar, the Add/Edit dialog and Manage Servers reach
-    /// the flag through <see cref="IsFavorite(int, string[])"/>, <see cref="SetFavorite(int, bool, string[])"/> and
-    /// <see cref="ToggleFavorite(int, string[])"/>, which take their key from here.
-    ///
-    /// <para>The server's id is the key because all three surfaces hold it and an address edit keeps it (#2158). Filing under
-    /// a host or collected name left a stale entry after a host edit that starred any later server at the old address.</para>
+    /// The one key a server's favorite flag is filed under (#4768), shared by <see cref="IsFavorite(int, string[])"/>,
+    /// <see cref="SetFavorite(int, bool, string[])"/> and <see cref="ToggleFavorite(int, string[])"/>.
+    /// <para>Keyed by id, which survives an address edit (#2158). A host or name key would star a later server at the old address.</para>
     /// </summary>
     public static string FavoriteKey(int serverId) =>
         FavoriteKeyPrefix + serverId.ToString(CultureInfo.InvariantCulture);
@@ -382,11 +377,9 @@ public sealed class ViewerServerStore
         SetFavorite(serverId, !IsFavorite(serverId, legacyNames), legacyNames);
 
     /// <summary>
-    /// Moves a flag filed under one of <paramref name="legacyNames"/> to <paramref name="key"/> and drops the old entry.
-    /// Returns whether the registry changed, for the caller to save.
-    ///
-    /// <para>An old star is consumed either way, but only sets the key when the key has no entry yet: an existing entry
-    /// records what the operator chose since, and a leftover star must not undo an unpin.</para>
+    /// Moves a flag filed under one of <paramref name="legacyNames"/> to <paramref name="key"/>. Returns whether the registry
+    /// changed, for the caller to save.
+    /// <para>An existing key entry wins, so a leftover star cannot undo an unpin.</para>
     /// </summary>
     private bool CarryOverLegacyFavorites(string key, string?[]? legacyNames)
     {
@@ -404,11 +397,8 @@ public sealed class ViewerServerStore
     }
 
     /// <summary>
-    /// Un-stars every entry filed under one of <paramref name="legacyNames"/> and removes those that held only the star.
-    /// Returns whether any entry was starred.
-    ///
-    /// <para>An entry that holds anything else is only un-starred: the database filter (#1319) is filed under the same
-    /// collected name, and a definition saved under it is what the one-time import reads.</para>
+    /// Un-stars every entry under <paramref name="legacyNames"/>, removing those that held only the star. True if any was starred.
+    /// <para>Others stay: the database filter (#1319) and the one-time import's definition are filed under the same name.</para>
     /// </summary>
     private bool ClearLegacyFavorites(string key, string?[]? legacyNames)
     {

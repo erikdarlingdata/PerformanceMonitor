@@ -87,12 +87,10 @@ internal static class InvestigationToolCore
     internal const int MaxActionReasonChars = 2000;
 
     /// <summary>
-    /// Validates a Level 2 tool's <c>agent_action</c> (#5912): <c>{request_id, claim_id, agent_id, reason, evidence}</c>. The
-    /// reason is 1 to <see cref="MaxActionReasonChars"/> characters, the evidence is a report's evidence by
-    /// <see cref="ValidateEvidence"/> and <see cref="CapProblems"/>, the agent id is <see cref="InvestigationRules.IsValidAgentId"/>'s.
-    /// Null or blank answers <see cref="AgentActionCodes.Required"/>, anything else wrong answers
-    /// <see cref="AgentActionCodes.Invalid"/> naming the field. <paramref name="agentAction"/> is the argument's JSON text and
-    /// <c>evidence</c> is a JSON array or a string holding one, as the report takes it.
+    /// Validates a Level 2 tool's <c>agent_action</c> (#5912): <c>{request_id, claim_id, agent_id, reason, evidence}</c>, given as
+    /// JSON text, with <c>evidence</c> a JSON array or a string holding one. Reason is 1 to <see cref="MaxActionReasonChars"/>
+    /// characters, evidence follows <see cref="ValidateEvidence"/> and <see cref="CapProblems"/>. Null or blank answers
+    /// <see cref="AgentActionCodes.Required"/>, other faults <see cref="AgentActionCodes.Invalid"/> naming the field.
     /// </summary>
     internal static AgentActionRefusal? ParseAgentAction(string? agentAction, out AgentAction? action)
     {
@@ -159,11 +157,10 @@ internal static class InvestigationToolCore
         "The report was not stored. Fix every field listed: " + string.Join(" ", problems);
 
     /// <summary>
-    /// Every problem with a report, as <c>field: sentence</c>, in parameter order (an empty list is a valid report), so an agent
-    /// fixes the report in one round. Any action proposal is refused at Level 1.
-    /// <paramref name="requireBasis"/> (#6004) makes each evidence item carry a <c>basis</c> of verified or inferred (Darling's
-    /// and Lite's submit pass true). <paramref name="serverActionTools"/> (#7109, Darling) makes the <c>action_proposals</c>
-    /// refusal name the action tools: a server action is proposed through its own tool, not the report.
+    /// Every problem with a report as <c>field: sentence</c>, in parameter order (empty is valid). Level 1 refuses action proposals.
+    /// <paramref name="requireBasis"/> (#6004, set by Darling's and Lite's submit) requires a verified or inferred <c>basis</c> per
+    /// evidence item. <paramref name="serverActionTools"/> (#7109, Darling) makes the <c>action_proposals</c> refusal name the action
+    /// tools.
     /// </summary>
     internal static List<string> ValidateReport(string? request_id, string? claim_id, string? verdict, string? root_cause,
         string? evidence, string? summary, string? proposed_note, string? action_proposals,
@@ -201,13 +198,10 @@ internal static class InvestigationToolCore
     }
 
     /// <summary>
-    /// Each size cap a report is over (#5632), with its field and cap, in parameter order: <c>root_cause</c> over
-    /// <see cref="MaxRootCauseChars"/> characters, <c>evidence</c> over <see cref="MaxEvidenceItems"/> items, with a string
-    /// over <see cref="MaxEvidenceValueChars"/> characters, or over <see cref="MaxEvidenceBytes"/> bytes as PostgreSQL prints
-    /// it, and <c>queries_run</c> (#6004) over <see cref="InvestigationReportFields.MaxQueriesRun"/> items or with an item over
-    /// <see cref="InvestigationReportFields.MaxQueryChars"/> characters. Evidence that is not a JSON array is left to
-    /// <see cref="ValidateReport"/>. Characters are UTF-16 units, never fewer than PostgreSQL's code points, so a report
-    /// these caps pass also passes V184's checks.
+    /// Each size cap a report is over (#5632), with its field and cap, in parameter order: <c>root_cause</c>, <c>evidence</c>
+    /// (items, value length, bytes as PostgreSQL prints it) and <c>queries_run</c> (#6004). Non-array evidence is left to
+    /// <see cref="ValidateReport"/>. Characters are UTF-16 units, never fewer than PostgreSQL's code points, so a passing report
+    /// also passes V184's checks.
     /// </summary>
     internal static List<(string Field, int Cap, string Problem)> CapProblems(string? root_cause, string? evidence, string? queries_run = null)
     {
@@ -376,11 +370,9 @@ internal static class InvestigationToolCore
     }
 
     /// <summary>
-    /// The <c>ok</c> answer for <paramref name="read"/>, masked at <paramref name="mode"/> with one masker through
-    /// <see cref="InvestigationFieldMasking"/>, the brief composer's rule (#5632): a report's <c>root_cause</c>,
-    /// <c>summary</c> and each evidence item's <c>key_numbers</c>, and a journal row's <c>reason</c>, are free text, the login
-    /// of a person's action is masked as a login, the rest by key. A stored brief composed at a weaker level is re-masked at
-    /// <paramref name="mode"/>. Reports are stored as submitted, so the level that applies is the one the host serves now.
+    /// The <c>ok</c> answer for <paramref name="read"/>, masked at <paramref name="mode"/> with one masker (#5632): free text is
+    /// <c>root_cause</c>, <c>summary</c>, evidence <c>key_numbers</c> and journal <c>reason</c>, a person's action login is masked
+    /// as a login, the rest by key. Reports are stored as submitted and stored briefs are re-masked, so the host's current level applies.
     /// </summary>
     internal static string ReportsAnswer(InvestigationReportsRead read, int? hoursBack, McpDataDetail mode, PseudonymKey? key = null,
         int? responseByteBudget = null)

@@ -18,20 +18,12 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The rolling pre-aggregate of <c>collect.plan_regression_daily</c> (#9225): sums of whole blocks of days at the grain the PLAN_REGRESSION read groups by
-/// (database, query, plan, replica, plan hash), kept by the builder that keeps the daily rows. The read takes a whole block in place of
-/// <see cref="BlockDays"/> sets of daily rows and daily rows only for the window's edge days. The daily rows stay the source and the fallback.
-///
-/// <para><b>Why <see cref="BlockDays"/> is 4.</b> The read's window is up to 15 days and an anchored read's first day moves with its as_of, so blocks,
-/// aligned to a fixed day number (<see cref="BlockStart"/>), cannot line up with it. A window of 15 days always holds at least three whole blocks of 4
-/// (a block of 5 guarantees two, a block of 7 one).</para>
-///
-/// <para><b>Validity.</b> A block is stamped (<c>day_seqs</c>) with each day's <c>built_seq</c> when summed. It is valid only while every day is a whole
-/// build (<c>built_seq = late_seq</c>) that still carries that <c>built_seq</c>. A late row or a rebuild makes it stale until the next pass. This is the
-/// <c>plan_regression_daily_built</c> rule applied to a block, and an open day never counts.</para>
-///
-/// <para><b>Same values.</b> Counts and CPU and duration totals are sums, the last execution is the maximum, the forced flag is a boolean or and the
-/// failure count a maximum. The rows figure is NULL exactly when one of its days' is.</para>
+/// The rolling pre-aggregate of <c>collect.plan_regression_daily</c> (#9225): sums of <see cref="BlockDays"/>-day blocks at the
+/// PLAN_REGRESSION grain. The read uses whole blocks and daily rows for window edges. Daily rows stay the source and fallback.
+/// <para>Size 4 so a 15-day window, which cannot align to fixed blocks (<see cref="BlockStart"/>), holds at least three.</para>
+/// <para>A block is stamped with each day's <c>built_seq</c> and is valid only while every day is a whole build
+/// (<c>built_seq = late_seq</c>) with that seq, so late rows or rebuilds make it stale and an open day never counts.</para>
+/// <para>Counts and totals are sums, last execution the max, forced a boolean or, failures the max. Rows is NULL when any day's is.</para>
 /// </summary>
 public static class PlanRegressionBlock
 {

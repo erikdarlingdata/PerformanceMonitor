@@ -15,20 +15,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Which PostgreSQL extensions this target has, could have, or cannot have (#2545).
-///
-/// <para>Four states: <c>installed</c> (present in this database at the newest offered version), <c>outdated</c> (installed, <c>default_version</c> newer, which
-/// can surface as a 42703 from a missing column, fixed with <c>ALTER EXTENSION ... UPDATE</c>), <c>available</c> (one <c>CREATE EXTENSION</c> away) and
-/// <c>absent</c> (not offered by this server, so an OS-level install or not on a managed menu).</para>
-///
-/// <para>The catalogs differ in scope. <c>pg_available_extensions</c> is cluster-wide, <c>pg_extension</c> is per database, so <c>installed</c> and
-/// <c>outdated</c> are claims about THIS DATABASE ONLY. Reporting "not installed" from the maintenance database about an extension in the application database is wrong.</para>
-///
-/// <para>Preload-only modules (<c>auto_explain</c>, <c>pg_wait_sampling</c>) have no <c>CREATE EXTENSION</c> and never appear in <c>pg_available_extensions</c>,
-/// so they would be marked <c>absent</c> on a server running them (#2564, #2584). <see cref="PgPlanCaptureReadinessCollector"/> detects them through
-/// <c>shared_preload_libraries</c> and their own GUCs.</para>
-///
-/// <para>Both catalogs read for a <c>pg_monitor</c>-only role, so no helper object is needed in the monitored database.</para>
+/// Which PostgreSQL extensions this target has, could have, or cannot have (#2545): <c>installed</c>, <c>outdated</c> (a
+/// newer <c>default_version</c>, can show as 42703, fix with <c>ALTER EXTENSION ... UPDATE</c>), <c>available</c>, <c>absent</c>.
+/// <para><c>pg_available_extensions</c> is cluster-wide but <c>pg_extension</c> is per database, so <c>installed</c> and
+/// <c>outdated</c> are claims about THIS DATABASE ONLY.</para>
+/// <para>Preload-only modules never appear and would read <c>absent</c> (#2564, #2584):
+/// <see cref="PgPlanCaptureReadinessCollector"/> detects them.</para>
+/// <para>Both catalogs read with only <c>pg_monitor</c>.</para>
 /// </summary>
 public sealed class PgExtensionAvailabilityCollector : PostgresCollectorDefinitionBase<PgExtensionAvailabilityCollector.Row>
 {

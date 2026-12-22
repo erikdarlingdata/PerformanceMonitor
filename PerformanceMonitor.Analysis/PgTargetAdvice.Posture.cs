@@ -14,18 +14,14 @@ namespace PerformanceMonitor.Analysis;
 /// <summary>
 /// Advice for the durability posture facts (#3542): what the setting protects against, what is lost while it is off,
 /// and that the choice is the operator's policy. None of the five words <c>PgTargetPostureIsolationTests</c> lists
-/// may appear in this file, comments included, because that test pins the source text. There is no "consider turning
-/// it off" arm, and review rejects a PR that adds one.
+/// may appear in this file, comments included. There is no "consider turning it off" arm, and review rejects one.
 /// </summary>
 /// <remarks>
-/// <see cref="ComposePosture"/> returns <c>null</c> when the fact is absent, which also makes
-/// <see cref="PgTargetAdvice.Static"/> <c>null</c> for these keys. Without the fact the block cannot say what the
-/// setting IS, whether the platform owns it (an Aurora-managed <c>fsync</c> would read as an operator's choice), or
-/// how old the snapshot is.
-/// The change mechanism comes from <c>pg_settings.context</c> on the fact. <c>fsync</c> and <c>full_page_writes</c>
-/// are <c>sighup</c>: <c>ALTER SYSTEM</c> then <c>pg_reload_conf()</c>. <c>synchronous_commit</c> is <c>user</c>, so
-/// the server value is a default any session may override and a reload reaches new sessions only.
-/// <c>requires_restart</c> and <c>pending_restart</c> are read, not assumed.
+/// <see cref="ComposePosture"/> (and so <see cref="PgTargetAdvice.Static"/>) is <c>null</c> without the fact, which alone
+/// says what the setting IS, whether the platform owns it (Aurora <c>fsync</c>) and how old it is.
+/// The change mechanism is <c>pg_settings.context</c>: <c>fsync</c> and <c>full_page_writes</c> are <c>sighup</c>
+/// (<c>ALTER SYSTEM</c>, <c>pg_reload_conf()</c>), <c>synchronous_commit</c> is <c>user</c>, so a session may override it and a
+/// reload reaches new sessions only. <c>requires_restart</c> and <c>pending_restart</c> are read, not assumed.
 /// </remarks>
 public static partial class PgTargetAdvice
 {

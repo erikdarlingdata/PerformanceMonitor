@@ -12,10 +12,7 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The kind of Windows Web Account Manager (WAM) broker failure behind a failed <c>Authentication=ActiveDirectoryInteractive</c>
-/// connection, or <see cref="None"/> when it is not a broker failure.
-///
-/// <para>The three broker arms are kept apart because different people fix them. The reporter of #3196 sent an error whose
-/// text alone settles the arm.</para>
+/// connection, or <see cref="None"/>. The broker arms are separate because different people fix them (#3196).
 /// </summary>
 public enum EntraBrokerFailureKind
 {
@@ -43,21 +40,15 @@ public enum EntraBrokerFailureKind
 }
 
 /// <summary>
-/// Classifies a failed interactive-Entra connection by which stage of the WAM broker handshake it died at, and states in
-/// plain language what that stage means.
+/// Classifies a failed interactive-Entra connection by the WAM broker stage it died at, and says what the stage means.
 ///
-/// <para>It classifies rather than fixes. <c>Microsoft.Data.SqlClient</c> routes <c>ActiveDirectoryInteractive</c> through the
-/// WAM broker and offers no way out for an application using the driver's own Entra application id.
-/// <c>ActiveDirectoryAuthenticationProviderOptions.UseWamBroker</c> is inert: the provider computes
-/// <c>useWamBroker = (applicationClientId == driverOwnId) || options.UseWamBroker</c>. MSAL falls back to a browser only when
-/// the broker is unavailable, not when an invoked broker returns an error, so a refusal has no in-process remedy.</para>
+/// <para>It cannot fix anything: <c>Microsoft.Data.SqlClient</c> forces the broker for the driver's own application id
+/// (<c>UseWamBroker</c> is inert there), and MSAL falls back to a browser only when the broker is unavailable.</para>
 ///
-/// <para>The broker's reason for refusing is unreachable: MSAL un-redacts it only when its logger has PII enabled, and SqlClient
-/// configures no MSAL logger, so it arrives as <c>Context: (pii)</c>. The stage alone separates "the application forgot the
-/// window handle" from "Windows refused".</para>
+/// <para>The refusal reason is unreachable (MSAL redacts it without PII logging, which SqlClient does not configure), so only
+/// the stage separates a missing window handle from a Windows refusal.</para>
 ///
-/// <para>Unverified against a live Entra-MFA tenant. The classification is read off the driver and MSAL sources and a reporter's
-/// error text, and tests pin the string matching and stage boundaries.</para>
+/// <para>Unverified against a live Entra-MFA tenant: read off driver and MSAL sources and a reporter's error text.</para>
 /// </summary>
 public static class EntraBrokerFailure
 {

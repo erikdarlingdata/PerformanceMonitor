@@ -15,22 +15,18 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// PostgreSQL index gaps (#12137): duplicate and overlapping indexes, and foreign keys with no supporting index. Both change only with DDL, so the collector is
-/// daily and per database, with the cadence and store shape of <see cref="PgSequenceCapacityCollector"/>: a plain table, one row per finding per daily run,
-/// and the read takes the newest run.
-///
-/// <para>Three kinds. <c>duplicate_index</c> is two or more indexes on one table with the same access method, key columns, operator classes, collations, sort
-/// options, INCLUDE columns, predicate and expressions, reported against the keeper. <c>overlapping_index</c> is a btree whose key columns are a strict leading
-/// prefix of another btree on the same table, with the same operator classes, collations and options, neither partial nor an expression index, and the shorter
-/// one not unique and without INCLUDE columns. <c>fk_without_index</c> is a foreign key whose referencing columns are not the leading key columns, in any order,
-/// of a valid non-partial btree or hash index on the referencing table: the parent's DELETE and key UPDATE scan the child and hold their locks while they do.</para>
-///
-/// <para>No index is offered for a drop when it enforces something the keeper does not. The keeper of a duplicate group is the index that enforces most (unique,
-/// then NULLS NOT DISTINCT, then immediate), then an attached partition index, then one that backs a constraint, then the replica identity, then the lowest name.
-/// <c>droppable</c> is false for a redundant index that backs a constraint (primary key, unique, exclusion, or the target of a foreign key), is the replica
-/// identity, or is unique while the keeper is not unique, differs in NULLS NOT DISTINCT or is only deferred, so such a pair is reported and never recommended for a drop. A partitioned parent's
-/// foreign key is reported once (the clones on its partitions, <c>conparentid</c>, PostgreSQL 11 and later, are left out). Only valid indexes count.
-/// The scan counts behind a drop come from <c>pg_index_usage_stats</c> at read time.</para>
+/// PostgreSQL index gaps (#12137): duplicate and overlapping indexes, and foreign keys with no supporting index. DDL-driven, so
+/// daily per database, stored like <see cref="PgSequenceCapacityCollector"/> with the read taking the newest run.
+/// <para><c>duplicate_index</c>: same method, keys, opclasses, collations, options, INCLUDE, predicate and expressions.
+/// <c>overlapping_index</c>: a btree that is a strict leading prefix of another, neither partial nor expression, the shorter one
+/// not unique and without INCLUDE. <c>fk_without_index</c>: no valid non-partial btree or hash index leads with its columns,
+/// so parent DELETE and key UPDATE scan the child holding locks.</para>
+/// <para>Never offer a drop of an index enforcing more than the keeper, which is the one that enforces most (unique, NULLS NOT
+/// DISTINCT, immediate), then attached partition index, constraint, replica identity, lowest name. <c>droppable</c> is false
+/// when a redundant index backs a constraint or a foreign key target, is the replica identity, or is unique while the keeper is
+/// not, differs in NULLS NOT DISTINCT or is only deferred.</para>
+/// <para>Partition FK clones (<c>conparentid</c>, PG11+) are left out. Only valid indexes count. Scan counts come from
+/// <c>pg_index_usage_stats</c> at read time.</para>
 /// </summary>
 public sealed class PgIndexGapsCollector : PostgresCollectorDefinitionBase<PgIndexGapsCollector.Row>
 {
