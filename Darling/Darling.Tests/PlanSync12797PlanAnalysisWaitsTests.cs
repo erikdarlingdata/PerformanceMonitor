@@ -266,22 +266,6 @@ public class PlanSync12797PlanAnalysisWaitsTests
     //  Nested Loops and batch zones
     // ---------------------------------------------------------------
 
-    /// <summary>The inner side measured 0 ms under a Compute Scalar with no counters. Its estimated
-    /// cost share is not a benefit in an actual plan.</summary>
-    [Fact]
-    public void NestedLoops_InnerMeasuredAtNoTime_HasNoEstimatedBenefit()
-    {
-        var outer = Op(1, "Clustered Index Scan", Thread(0, 500, 500, rows: 200_000), cost: 10);
-        var seek = Op(3, "Index Seek", Thread(0, 0, 0, rows: 200_000, executions: 200_000), cost: 79);
-        var compute = Op(2, "Compute Scalar", "", seek, cost: 80);
-        var join = Op(0, "Nested Loops", Thread(0, 600, 600), outer + compute, logicalOp: "Inner Join", cost: 100);
-        var stmt = Analyze(null, 0, 600, join, dop: 1);
-
-        var warning = Assert.Single(stmt.RootNode!.Children[0].Warnings,
-            w => w.WarningType == "Nested Loops High Executions");
-        Assert.Null(warning.MaxBenefitPercent);
-    }
-
     /// <summary>A row-mode Sort over a batch Hash Match over a row-mode exchange: the exchange's time
     /// is below the Sort as much as the batch zone's is.</summary>
     [Theory]

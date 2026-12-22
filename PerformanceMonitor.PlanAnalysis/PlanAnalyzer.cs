@@ -2168,7 +2168,7 @@ public static partial class PlanAnalyzer
             FindMemoryConsumersRecursive(child, consumers);
     }
 
-    internal static PlanNode? FindFirstNodeWithStats(PlanNode node)
+    private static PlanNode? FindFirstNodeWithStats(PlanNode node)
     {
         if (node.HasActualStats)
             return node;

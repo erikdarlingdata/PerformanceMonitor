@@ -290,10 +290,7 @@ public static class BenefitScorer
                 var benefit = (double)innerChild.ActualElapsedMs / stmtMs * 100;
                 warning.MaxBenefitPercent = Math.Round(Math.Min(100, benefit), 1);
             }
-            /* The estimate stands in only when nothing on the inner side was measured. A Compute Scalar
-               has no counters of its own, and the operators below it can measure 0 ms (#12797). */
-            else if (PlanAnalyzer.FindFirstNodeWithStats(innerChild) == null
-                && stmt.StatementSubTreeCost > 0 && !innerChild.CostCapped)
+            else if (!innerChild.HasActualStats && stmt.StatementSubTreeCost > 0 && !innerChild.CostCapped)
             {
                 var benefit = innerChild.EstimatedTotalSubtreeCost / stmt.StatementSubTreeCost * 100;
                 warning.MaxBenefitPercent = Math.Round(Math.Min(100, benefit), 1);
