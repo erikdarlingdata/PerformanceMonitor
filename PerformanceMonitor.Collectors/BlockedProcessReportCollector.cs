@@ -752,6 +752,36 @@ BEGIN
 END;
 
 /* Format (plain schema.object) + label; the event object_id is the fallback, then the Unresolved sentinel. */
+/* #12635: the names are read once per object, without waiting behind the DDL that holds it. */
+CREATE TABLE
+    #locked_objects
+(
+    database_id integer NOT NULL,
+    object_id integer NOT NULL,
+    schema_name sysname NULL,
+    object_name sysname NULL
+);
+
+INSERT
+    #locked_objects
+(
+    database_id,
+    object_id
+)
+SELECT
+    b.resource_database_id,
+    b.resource_object_id
+FROM #bpr AS b
+WHERE b.resource_object_id > 0
+AND   b.resource_database_id IS NOT NULL
+UNION
+SELECT
+    b.database_id,
+    b.object_id
+FROM #bpr AS b
+WHERE b.object_id > 0
+AND   b.database_id IS NOT NULL;
+{LockSafeObjectNames.ResolveBatch}
 UPDATE
     b
 SET
@@ -759,24 +789,12 @@ SET
         COALESCE
         (
             CASE
-                WHEN b.resource_object_id > 0
-                AND  OBJECT_NAME(b.resource_object_id, b.resource_database_id) IS NOT NULL
-                THEN CONCAT
-                     (
-                         OBJECT_SCHEMA_NAME(b.resource_object_id, b.resource_database_id),
-                         N'.',
-                         OBJECT_NAME(b.resource_object_id, b.resource_database_id)
-                     )
+                WHEN lr.object_name IS NOT NULL
+                THEN CONCAT(lr.schema_name, N'.', lr.object_name)
             END,
             CASE
-                WHEN b.object_id > 0
-                AND  OBJECT_NAME(b.object_id, b.database_id) IS NOT NULL
-                THEN CONCAT
-                     (
-                         OBJECT_SCHEMA_NAME(b.object_id, b.database_id),
-                         N'.',
-                         OBJECT_NAME(b.object_id, b.database_id)
-                     )
+                WHEN le.object_name IS NOT NULL
+                THEN CONCAT(le.schema_name, N'.', le.object_name)
             END,
             N'Unresolved: ' +
             CASE
@@ -802,6 +820,14 @@ SET
             ISNULL(N' (' + b.unresolved_reason + N')', N'')
         )
 FROM #bpr AS b
+LEFT JOIN #locked_objects AS lr
+  ON  lr.database_id = b.resource_database_id
+  AND lr.object_id = b.resource_object_id
+  AND b.resource_object_id > 0
+LEFT JOIN #locked_objects AS le
+  ON  le.database_id = b.database_id
+  AND le.object_id = b.object_id
+  AND b.object_id > 0
 OPTION(RECOMPILE);
 
 SELECT

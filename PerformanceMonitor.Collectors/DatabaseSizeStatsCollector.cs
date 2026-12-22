@@ -129,11 +129,13 @@ SELECT /* PerformanceMonitorLite */
     CONVERT(decimal(19,2), PerformanceMonitorLite.size * 8.0 / 1024.0)
 FROM sys.database_files AS PerformanceMonitorLite;';
 
+/* #12635: database snapshots are left out here and below. sys.master_files gives their sparse files the source's size. */
 DECLARE db_cursor CURSOR LOCAL FAST_FORWARD FOR
     SELECT
         d.name
     FROM sys.databases AS d
     WHERE d.state_desc = N'ONLINE'
+    AND   d.source_database_id IS NULL
     AND   d.database_id > 0
         /*EXCLUSION_FILTER_CURSOR*/
     ORDER BY
@@ -249,6 +251,7 @@ LEFT JOIN #tempdb_filegroups AS tfg
   ON  tfg.data_space_id = mf.data_space_id
   AND mf.database_id = 2
 WHERE d.state_desc = N'ONLINE'
+AND   d.source_database_id IS NULL
 /*EXCLUSION_FILTER_OUTER*/
 ORDER BY
     d.name,
@@ -339,6 +342,19 @@ BEGIN CATCH
     SET @database_guid = NULL;
 END CATCH;
 
+/* #12635: sys.dm_db_log_info can be refused where the file catalog is not, so it is read the same way as the guid above. */
+DECLARE
+    @vlf_counts TABLE (file_id integer NOT NULL, vlf_count integer NOT NULL);
+
+BEGIN TRY
+    INSERT @vlf_counts (file_id, vlf_count)
+    EXECUTE sys.sp_executesql
+        N'SELECT /* PerformanceMonitorLite */ li.file_id, CONVERT(integer, COUNT_BIG(*)) FROM sys.dm_db_log_info(DB_ID()) AS li GROUP BY li.file_id;';
+END TRY
+BEGIN CATCH
+    /* Refused: vlf_count stays NULL. */
+END CATCH;
+
 INSERT
     @database_sizes
 SELECT /* PerformanceMonitorLite */
@@ -400,7 +416,7 @@ SELECT /* PerformanceMonitorLite */
             ELSE NULL
         END,
     vlf_count =
-        CASE WHEN df.type = 1 /*LOG*/ THEN (SELECT CONVERT(integer, COUNT_BIG(*)) FROM sys.dm_db_log_info(DB_ID()) AS li WHERE li.file_id = df.file_id) ELSE NULL END,
+        CASE WHEN df.type = 1 /*LOG*/ THEN (SELECT v.vlf_count FROM @vlf_counts AS v WHERE v.file_id = df.file_id) ELSE NULL END,
     is_autogrow_all_files =
         CONVERT(bit, NULL),
     /* #10597: this database's own service objective and max size, in the SAME statement as its file rows, so the objective, the max
