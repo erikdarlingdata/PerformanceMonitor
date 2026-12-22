@@ -809,6 +809,149 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         Assert.Equal(scanned.References, Canon(references));
     }
 
+    /// <summary>What a build's first slice does to a day: its catalog row and its sums go.</summary>
+    private void ClearDay(DateTime day)
+    {
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            foreach (var table in new[] { "object_usage_day_catalog", "object_usage_day_statements", "object_usage_day_modules", "object_usage_day_texts" })
+            {
+                Run(c, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A summed day is cleared after the plan and rebuilt between the two reads, with a late snapshot of one of its intervals collected after
+    /// midnight. The re-plan sees the day summed again, with the same raw ranges and a new fingerprint, so only the fingerprint tells the
+    /// executions read took none of its modules.
+    /// </summary>
+    [Fact]
+    public async Task ASummedDayRebuiltBetweenTheReads_RunsTheSplitReadAgain_AndTheReplyKeepsItsExecutions()
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var day = _today.AddDays(-3);
+        var fired = 0;
+        var rebuilt = false;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(
+            ServerId, "Sales", start,
+            afterPlan: () =>
+            {
+                if (fired++ == 0)
+                {
+                    using (_store!.AcquireReadLock())
+                    using (var c = _store.CreateConnection())
+                    {
+                        c.Open();
+                        Snapshot(c, _today.AddHours(1), day.AddHours(3), "Sales", 1, 303, 40, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+                    }
+
+                    ClearDay(day);
+                }
+
+                return Task.CompletedTask;
+            },
+            betweenReads: async () =>
+            {
+                if (!rebuilt)
+                {
+                    rebuilt = true;
+                    await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+                }
+            });
+
+        Assert.Equal(2, fired);
+        var scanned = await ScannedReplyAsync(service, "Sales", start);
+        Assert.Equal(scanned.Executions, Canon(executions));
+        Assert.Equal(scanned.References, Canon(references));
+    }
+
+    /// <summary>
+    /// A collection that lands during the read, with rows past every raw range (a day with no rows before, or a day whose newest row is the
+    /// range's upper bound), is outside both reads' raw predicate, so the read does not run again and the reply is the one before it landed.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACollectionLandingPastTheRawRangesDuringTheRead_DoesNotRunTheReadAgain(bool todayHasRows)
+    {
+        var service = await OpenAsync(c =>
+        {
+            if (todayHasRows)
+            {
+                Snapshot(c, _today.AddHours(1), _today.AddHours(1), "Sales", 61, 6100, 3, "Adhoc", "select 1 from dbo.Today", viaDimension: false);
+            }
+        });
+        var start = _today.AddDays(-6).AddHours(12);
+        var before = await ScannedReplyAsync(service, "Sales", start);
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
+        {
+            fired++;
+            using (_store!.AcquireReadLock())
+            using (var c = _store.CreateConnection())
+            {
+                c.Open();
+                Snapshot(c, _today.AddHours(2), _today.AddHours(2), "Sales", 61, 6100 + fired, 4, "Adhoc", "select 1 from dbo.Today", viaDimension: false);
+            }
+
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(1, fired);
+        Assert.Equal(before.Executions, Canon(executions));
+        Assert.Equal(before.References, Canon(references));
+    }
+
+    /// <summary>
+    /// A budgeted writer queued behind another reader when the executions read starts stays queued through the first yield and takes the
+    /// lock at the yield after that read, so it holds the lock before the references read opens. The writer's wake frees it only then.
+    /// </summary>
+    [Fact]
+    public async Task AWriterQueuedDuringTheExecutionsRead_HoldsTheLockBeforeTheReferencesReadOpens()
+    {
+        var service = await OpenAsync();
+        var store = _store!;
+        store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
+        store.NotesNoMeasuredReadHoldForTests = true;
+        var rig = new PollingWriterRig(store);
+        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > 1, rig.ReleaseOtherReader, rig.Stop);
+        var queued = false;
+        var heldBeforeReferences = false;
+        try
+        {
+            await service.ReadObjectUsageStatementsAsync(
+                ServerId, "Sales", _today.AddDays(-6).AddHours(12),
+                afterPlan: () =>
+                {
+                    if (!queued)
+                    {
+                        rig.StartWriterBehindAnotherReader();
+                        queued = true;
+                    }
+
+                    return Task.CompletedTask;
+                },
+                betweenReads: () =>
+                {
+                    heldBeforeReferences = rig.WriterHoldsTheLock();
+                    return Task.CompletedTask;
+                });
+        }
+        finally
+        {
+            rig.Finish();
+        }
+
+        Assert.Null(rig.WriterFailure);
+        Assert.True(heldBeforeReferences, "the writer did not hold the lock before the references read opened");
+    }
+
     private long CatalogRowsOf(DateTime day)
     {
         using (_store!.AcquireReadLock())

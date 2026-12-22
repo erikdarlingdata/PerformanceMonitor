@@ -31,6 +31,17 @@ public partial class LocalDataService
     /// without sums. With <paramref name="open"/> the plan runs on that connection, inside the caller's transaction.
     /// </summary>
     internal async Task<ObjectUsageDayPlan> PlanObjectUsageDaysAsync(int serverId, DateTime windowStartUtc, LockedConnection? open = null)
+        => (await PlanObjectUsageDaysWithFingerprintsAsync(serverId, windowStartUtc, open)).Plan;
+
+    /// <summary>
+    /// <see cref="ObjectUsageDaySums.PlanSql"/> with each day's row count, newest collection id and execution sum after its other columns,
+    /// so a plan keeps the fingerprints it was built from (#12566).
+    /// </summary>
+    private static readonly string PlanWithFingerprintsSql = ObjectUsageDaySums.PlanSql.Replace(
+        "c.null_starts", "c.null_starts, c.row_count, c.max_collection_id, c.exec_sum", StringComparison.Ordinal);
+
+    /// <summary>The plan of <see cref="PlanObjectUsageDaysAsync"/> and the fingerprint of each day it was built from (none when it read no day).</summary>
+    internal async Task<ObjectUsagePlanRead> PlanObjectUsageDaysWithFingerprintsAsync(int serverId, DateTime windowStartUtc, LockedConnection? open = null)
     {
         var start = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
         using var own = open is null ? await OpenConnectionAsync() : null;
@@ -41,7 +52,7 @@ public partial class LocalDataService
             present.CommandText = ObjectUsageDaySums.TablesPresentSql;
             if (Convert.ToInt64(await present.ExecuteScalarAsync(), CultureInfo.InvariantCulture) != ObjectUsageDaySums.AllTables.Length)
             {
-                return ObjectUsageDayPlan.None;
+                return ObjectUsagePlanRead.NoDays;
             }
         }
 
@@ -51,15 +62,16 @@ public partial class LocalDataService
             usable.Parameters.Add(new DuckDBParameter { Value = serverId });
             if (Convert.ToInt64(await usable.ExecuteScalarAsync(), CultureInfo.InvariantCulture) == 0)
             {
-                return ObjectUsageDayPlan.None;
+                return ObjectUsagePlanRead.NoDays;
             }
         }
 
         var days = new List<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)>();
+        var counts = new List<string>();
         var anyNoStart = false;
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = ObjectUsageDaySums.PlanSql;
+            command.CommandText = PlanWithFingerprintsSql;
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = start });
             using var reader = await command.ExecuteReaderAsync();
@@ -67,6 +79,7 @@ public partial class LocalDataService
             {
                 days.Add((reader.GetDateTime(0), reader.GetDateTime(1), reader.GetDateTime(2), reader.GetBoolean(3)));
                 anyNoStart |= Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture) > 0;
+                counts.Add(string.Join('|', Enumerable.Range(5, 3).Select(i => Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture))));
             }
         }
 
@@ -93,20 +106,43 @@ public partial class LocalDataService
             }
         }
 
-        return ObjectUsageDaySums.BuildPlan(days);
+        var fingerprints = days.Select((d, i) => new ObjectUsageDayFingerprint(d.Day, counts[i], d.MinCt, d.MaxCt, d.Summed)).ToList();
+        return new ObjectUsagePlanRead(ObjectUsageDaySums.BuildPlan(days), fingerprints);
     }
 
     /// <summary>How many times the split read runs before the single-transaction read takes over (#12566).</summary>
     private const int SplitReadTries = 2;
 
-    /// <summary>True when both plans take the same days from the sums and read the same raw ranges (#12566).</summary>
-    internal static bool SamePlan(ObjectUsageDayPlan first, ObjectUsageDayPlan second)
-        => first.SummedDays.SequenceEqual(second.SummedDays) && first.RawRanges.SequenceEqual(second.RawRanges);
+    /// <summary>
+    /// True when two plans of one window leave the reads the same rows (#12566): equal summed days and fingerprints, and each raw range
+    /// starting where it did. Rows past a range's upper bound are outside the raw predicate, so growth there or a later range is no change.
+    /// </summary>
+    internal static bool SameReadDays(ObjectUsagePlanRead first, ObjectUsagePlanRead second)
+    {
+        if (!first.Plan.SummedDays.SequenceEqual(second.Plan.SummedDays))
+        {
+            return false;
+        }
+
+        if (!first.Plan.UsesSums)
+        {
+            return true;
+        }
+
+        if (!first.Days.Where(d => d.Summed).SequenceEqual(second.Days.Where(d => d.Summed)))
+        {
+            return false;
+        }
+
+        var before = first.Plan.RawRanges;
+        var after = second.Plan.RawRanges;
+        return after.Count >= before.Count && before.Select((range, i) => range.From == after[i].From && range.To <= after[i].To).All(same => same);
+    }
 
     /// <summary>
     /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold so a writer gets in
-    /// between them (#12566). A plan or archive view change across the reads reruns the split read once, then runs the one-transaction read.
-    /// <paramref name="afterPlan"/> and <paramref name="betweenReads"/> are test seams that run after the plan and between the reads.
+    /// between them (#12566). A changed fingerprint of a summed day, a changed raw range start or archive view reruns the split read once,
+    /// then runs the one-transaction read. <paramref name="afterPlan"/> and <paramref name="betweenReads"/> are test seams.
     /// </summary>
     internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, QueryTextScanCache? scanCache = null,
@@ -116,7 +152,8 @@ public partial class LocalDataService
         for (var attempt = 0; attempt < SplitReadTries; attempt++)
         {
             var generation = _duckDb.ArchiveViewGeneration;
-            var plan = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
+            var planned = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
+            var plan = planned.Plan;
             if (afterPlan is not null)
             {
                 await afterPlan();
@@ -133,9 +170,9 @@ public partial class LocalDataService
             var references = await GetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan);
             await _duckDb.YieldToPollingWriterAsync(token);
 
-            /* The plan is read again under its own short hold: the reads took the days the first plan named, so an equal plan means no day moved. */
+            /* The plan is read again under its own short hold: the reads took the days the first plan named, so an equal fingerprint means no day moved. */
             var again = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
-            if (SamePlan(plan, again) && generation == _duckDb.ArchiveViewGeneration)
+            if (SameReadDays(planned, again) && generation == _duckDb.ArchiveViewGeneration)
             {
                 return (executions, references);
             }
@@ -144,10 +181,10 @@ public partial class LocalDataService
         return await ReadObjectUsageStatementsInOneTransactionAsync(serverId, databaseName, windowStartUtc, phases, scanCache, afterPlan);
     }
 
-    private Task<ObjectUsageDayPlan> PlanObjectUsageDaysTimedAsync(int serverId, DateTime windowStartUtc, ReadPhaseSplit? phases)
+    private Task<ObjectUsagePlanRead> PlanObjectUsageDaysTimedAsync(int serverId, DateTime windowStartUtc, ReadPhaseSplit? phases)
         => phases is null
-            ? PlanObjectUsageDaysAsync(serverId, windowStartUtc)
-            : phases.TimeAsync("day sums plan", () => PlanObjectUsageDaysAsync(serverId, windowStartUtc));
+            ? PlanObjectUsageDaysWithFingerprintsAsync(serverId, windowStartUtc)
+            : phases.TimeAsync("day sums plan", () => PlanObjectUsageDaysWithFingerprintsAsync(serverId, windowStartUtc));
 
     /// <summary>The plan, executions and references reads on one connection in one transaction (#12402), so a build of a day between
     /// them cannot change what the reads take from the sums. It holds the read lock for all three reads.</summary>
@@ -228,4 +265,14 @@ public partial class LocalDataService
                 + " WHERE m.server_id = $1 AND m.database_name = $2 AND m.day IN (" + plan.DayList + ")) AS deduped",
                 StringComparison.Ordinal);
     }
+}
+
+/// <summary>One day of a window as its plan read it (#12566): the fingerprint counts as text, the <c>collection_time</c> bounds, and whether the plan takes its sums.</summary>
+internal sealed record ObjectUsageDayFingerprint(DateTime Day, string Counts, DateTime MinCt, DateTime MaxCt, bool Summed);
+
+/// <summary>A plan and the fingerprint of each day it was built from (#12566).</summary>
+internal sealed record ObjectUsagePlanRead(ObjectUsageDayPlan Plan, IReadOnlyList<ObjectUsageDayFingerprint> Days)
+{
+    /// <summary>The plan of a store with no usable sums: it read no day.</summary>
+    internal static readonly ObjectUsagePlanRead NoDays = new(ObjectUsageDayPlan.None, []);
 }
