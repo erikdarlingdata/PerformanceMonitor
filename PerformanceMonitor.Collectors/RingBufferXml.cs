@@ -9,14 +9,11 @@
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The T-SQL fragments every ring-buffer collector reads its target through (#5948). SQL Server writes <c>objectname</c> and
-/// <c>indexname</c> of a <c>keylock</c> in an <c>xml_deadlock_report</c> WITHOUT escaping <c>&amp;</c>, so one deadlock on a name
-/// like <c>a&amp;x</c> makes the whole ring buffer unparseable and a plain <c>TRY_CAST(target_data AS xml)</c> gives NULL.
-/// <see cref="ParseSql"/> casts plainly, and on NULL protects the five named entities, escapes every other <c>&amp;</c> and
-/// casts again. A numeric character reference becomes literal text under that pass. A buffer that still fails raises an error.
-/// Usage: emit <see cref="ResolveAddressSql"/> once per batch, <see cref="DeclareSql"/> where the read runs, read
-/// <c>@ring_text</c> and <c>@ring_session</c> through <see cref="TargetFromSql"/>, then <see cref="ParseSql"/>. No fragment
-/// holds a brace, so each is safe in an interpolated string and a <c>string.Format</c> template.
+/// The T-SQL ring-buffer target fragments (#5948). SQL Server leaves <c>&amp;</c> unescaped in a <c>keylock</c>'s
+/// <c>objectname</c> and <c>indexname</c> in <c>xml_deadlock_report</c>, making the buffer unparseable. On a NULL cast,
+/// <see cref="ParseSql"/> escapes bare <c>&amp;</c> (numeric references become literal) and recasts, else raises.
+/// Order: <see cref="ResolveAddressSql"/>, <see cref="DeclareSql"/>, <see cref="TargetFromSql"/>, <see cref="ParseSql"/>.
+/// No braces, so safe in interpolation and <c>string.Format</c>.
 /// </summary>
 internal static class RingBufferXml
 {

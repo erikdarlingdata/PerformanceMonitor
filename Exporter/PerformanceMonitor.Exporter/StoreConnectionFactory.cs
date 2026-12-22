@@ -5,11 +5,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Builds the Npgsql connection that reads a store: always read-only, always bounded by a statement timeout,
-/// and the connection string is never logged (it embeds the password).
-/// When every host is loopback and the caller named no SSL mode, the session uses <see cref="SslMode.Allow"/>.
-/// A server whose pg_hba.conf accepts loopback only on hostssl lines still connects but logs one
-/// "no pg_hba.conf entry" line per connection before the TLS retry: set an explicit SSL mode to avoid it.
+/// The read-only, statement-timeout-bounded Npgsql connection to a store. Its string holds the password: never log it.
+/// All-loopback hosts with no SSL mode use <see cref="SslMode.Allow"/>. A hostssl-only loopback pg_hba.conf then logs a
+/// "no pg_hba.conf entry" line per connection before the TLS retry, unless an SSL mode is named.
 /// </summary>
 public static class StoreConnectionFactory
 {
@@ -148,13 +146,11 @@ public static class StoreConnectionFactory
     }
 
     /// <summary>
-    /// The connect step of <see cref="OpenAsync"/>, with the open call as a seam so a test can fail it without a server.
-    /// Retries once only for an NpgsqlException wrapping a TimeoutException while <paramref name="ct"/> is not cancelled.
-    /// With SslMode.Allow, Npgsql drops the plain attempt's error and retries with Require, so an ssl=off server answers
-    /// "SSL connection requested" in place of the real error. Any other NpgsqlException that is not a PostgresException
-    /// repeats the open once with SslMode.Disable, which succeeds or throws the real error.
-    /// When that Disable open throws SQLSTATE 28000, the first exception is rethrown (a hostssl-only pg_hba line makes the
-    /// failed TLS handshake the real error), but only if the first exception wraps an inner one (the handshake failure).
+    /// The connect step of <see cref="OpenAsync"/>, with open as a test seam. Retries once only for a TimeoutException inside
+    /// NpgsqlException, unless <paramref name="ct"/> is cancelled. Under SslMode.Allow, Npgsql hides the plain attempt's error
+    /// behind the Require retry ("SSL connection requested" on ssl=off), so other non-PostgresException failures reopen once
+    /// with SslMode.Disable to surface the real error. If that throws SQLSTATE 28000 and the first exception has an inner one
+    /// (the failed TLS handshake, as with hostssl-only pg_hba), the first is rethrown.
     /// </summary>
     internal static async Task<NpgsqlConnection> OpenWithConnectRetryAsync(
         NpgsqlConnectionStringBuilder builder,
@@ -214,11 +210,9 @@ public static class StoreConnectionFactory
     }
 
     /// <summary>
-    /// Applies the session-level guards after connecting. Order matters: `work_mem` and `max_parallel_workers_per_gather` first,
-    /// `temp_file_limit` last because it is superuser-only. On SQLSTATE 42501 for `temp_file_limit` it logs one
-    /// warning to stderr and continues: a guard must never fail the connection.
-    /// One combined SHOW (pg_settings, tagged `/* darling-export:session_guard */`) reads the current values first,
-    /// and a guard already at least as strict (role-level defaults) is not re-SET.
+    /// Applies session guards. Order matters: <c>work_mem</c> and <c>max_parallel_workers_per_gather</c> first, superuser-only
+    /// <c>temp_file_limit</c> last: 42501 there warns once and continues, since a guard must never fail the connection.
+    /// A combined SHOW (tagged `/* darling-export:session_guard */`) reads first, and stricter role defaults are not re-SET.
     /// </summary>
     public static async Task ApplySessionGuardsAsync(NpgsqlConnection connection, CancellationToken ct)
     {

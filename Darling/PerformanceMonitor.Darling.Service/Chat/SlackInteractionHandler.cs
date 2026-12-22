@@ -77,14 +77,13 @@ public interface ISlackPressCommands
 }
 
 /// <summary>
-/// #7658: the buttons. A press reaches here after the listener's filters. The press names a message by channel and ts, and the
-/// service acts only on a card it posted and stored, whose kind and record match the button. The presser (<c>user.id</c> in
-/// <c>user.team_id</c>) is mapped to a person through the people directory, and an unmapped or disabled one is refused. Every
-/// press is answered where only the presser sees it, through <c>response_url</c>. A decision edits the card in place and marks
-/// the row decided whether or not the edit succeeded, and a later press on it is refused with who decided and when. A press on
-/// a stored card (a decided one included) writes a journal row. A press refused before its card is found is answered and
-/// leaves no row. A press whose record is no longer pending changes nothing and says so. A command that throws is answered in
-/// fixed words, never with the exception's text, and the log carries the exception.
+/// #7658: the buttons, after the listener's filters. It acts only on a card it posted and stored (by channel and
+/// ts) whose kind and record match the button. The presser (<c>user.id</c> in <c>user.team_id</c>) must map to
+/// an enabled person in the directory, else is refused. Answers go only to the presser (<c>response_url</c>).
+/// A decision edits the card and marks the row decided even if the edit fails, and later presses get who and
+/// when. Presses on stored cards are journaled, presses refused before a card is found leave no row. A record
+/// not still pending changes nothing and says so. A throwing command is answered in fixed words, never the
+/// exception text, which goes to the log.
 /// </summary>
 public sealed class SlackInteractionHandler : ISlackEventHandlers
 {

@@ -21,15 +21,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores the CloudWatch instance signals of an Aurora or RDS PostgreSQL target (#12056): free local storage, serverless
-/// capacity, replica lag and billed volume I/O, into <c>collect.pg_instance_metrics</c> via <see cref="RdsCloudWatchReader"/>.
+/// Stores CloudWatch signals of an Aurora or RDS PostgreSQL target (#12056) into <c>collect.pg_instance_metrics</c> via
+/// <see cref="RdsCloudWatchReader"/>. A datapoint at or before the newest stored one for its metric is dropped: CloudWatch's
+/// newest does not change within a publishing period.
 ///
-/// <para>A datapoint at or before the newest stored one for its metric is dropped, because CloudWatch's newest datapoint
-/// does not change between two collections inside one publishing period.</para>
-///
-/// <para>A refused call raises <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set, and the
-/// worker stores PERMISSIONS naming <c>cloudwatch:GetMetricData</c>. The ownership check uses the RDS client and is
-/// wrapped the same way, naming its own actions.</para>
+/// <para>A refused call raises <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set and the worker
+/// stores PERMISSIONS naming <c>cloudwatch:GetMetricData</c>. The RDS ownership check is wrapped the same way, naming its own
+/// actions.</para>
 /// </summary>
 public sealed class RdsInstanceMetricsIngestor
 {

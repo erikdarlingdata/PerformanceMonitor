@@ -30,15 +30,12 @@ internal static class ManagedConfFileSettings
         "SELECT sourcefile, sourceline, name, setting, applied, error FROM pg_file_settings";
 
     /// <summary>
-    /// Compares the <paramref name="before"/> snapshot (old conf in force) with <paramref name="after"/> (both new
-    /// files written): the migration must never change a value (#4215, #4336). Names compare case-insensitively
-    /// and source file and line are ignored, since lines moving is the point of the migration.
-    /// <para>Only <c>applied</c> rows compare for value. A name applied in one snapshot and absent from the other's
-    /// applied rows is a mismatch.</para>
-    /// <para>An error row in <paramref name="before"/> is fine if the same name still has one in <paramref name="after"/>.
-    /// A new error row in <paramref name="after"/> is always a mismatch.</para>
-    /// <para><paramref name="allowedAdditions"/> names settings the migration adds: a name with no applied row before
-    /// and exactly the given value after is not a mismatch.</para>
+    /// Compares the <paramref name="before"/> snapshot (old conf) with <paramref name="after"/> (new files written): the migration
+    /// must never change a value (#4215, #4336). Names compare case-insensitively, and source file and line are ignored.
+    /// <para>Only <c>applied</c> rows compare for value, and a name applied on one side only is a mismatch.</para>
+    /// <para>An error row in <paramref name="before"/> is fine if the name still has one in <paramref name="after"/>. A new error
+    /// row is always a mismatch.</para>
+    /// <para><paramref name="allowedAdditions"/>: a name with no applied row before and exactly this value after is allowed.</para>
     /// </summary>
     internal static (bool Match, IReadOnlyList<string> Mismatches) Compare(
         IReadOnlyList<FileSettingRow> before,

@@ -19,14 +19,10 @@ using static PerformanceMonitor.Common.McpWriteConfirmation;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// Asks the user to confirm Lite's destructive write tools before they run (#9562): <c>delete_mute_rule</c>, <c>delete_notification_route</c>,
-/// <c>delete_query_tag</c>, <c>delete_query_tag_rule</c>, <c>reset_collector_schedules</c> and <c>remove_server</c>. The flow is the shared
-/// <see cref="McpWriteConfirmation"/> that Darling's tools use: ask only when the client negotiated the multi round-trip flow and declares
-/// elicitation, count a yes once, only on a call that echoes the question's <c>requestState</c> for the same tool and arguments, answer
-/// <c>status: declined</c> on no or a dismissed question, and run unasked for every other client. <c>delete_query_tag</c> keeps its own
-/// <c>confirm_required</c> step for a tag with children, assignments or rules. The write gates still decide whether a tool is served.
-///
-/// <para>Lite has no <c>agent_action</c> calls, and a served write tool is called with the one token the user set, so no call is skipped as an agent's.</para>
+/// Confirms Lite's destructive write tools (#9562) with the shared <see cref="McpWriteConfirmation"/> that Darling uses:
+/// ask only clients with multi round-trip and elicitation, count one yes on a call echoing <c>requestState</c> for the
+/// same tool and arguments, <c>status: declined</c> on no or dismissed, else run unasked. <c>delete_query_tag</c> keeps its own
+/// <c>confirm_required</c>. Lite has no <c>agent_action</c>, so no call is skipped.
 /// </summary>
 internal static class McpWriteConfirmationLite
 {

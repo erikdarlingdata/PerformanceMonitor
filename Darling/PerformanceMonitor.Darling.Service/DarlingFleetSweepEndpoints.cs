@@ -25,14 +25,14 @@ using PerformanceMonitor.Darling.Service.Mcp;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The read-only <c>/api/sweeps</c> routes behind the dashboard's Fleet Sweeps page: sweep timeline, one sweep's
-/// document, and the watch-item worklist (#3466). Dedicated endpoints like <c>/api/fleet</c>, not <c>/api/read/{tool}</c> mirrors,
-/// so <see cref="DarlingWebEndpoints.ExcludedToolNames"/> is untouched.
-/// <para>Every route is a GET, so both seats reach all of them and nothing consults <c>CanEdit</c>. Reads run on the viewer pool.</para>
-/// <para>The timeline takes <c>hours</c> (default 1) and <c>as_of</c>, validated by <see cref="McpHelpers.ValidateWindow"/> like
-/// every windowed MCP read (#2506). An out-of-range span is refused, not clamped, because a clamped answer reads as the asked window.</para>
-/// <para>The cadence knob is only read, from <c>/api/read/get_alert_settings</c>. Writes belong to the Settings window and
-/// <c>update_alert_settings</c>.</para>
+/// The read-only <c>/api/sweeps</c> routes for the Fleet Sweeps page: timeline, one sweep's document, watch-item
+/// worklist (#3466). Dedicated like <c>/api/fleet</c>, so <see cref="DarlingWebEndpoints.ExcludedToolNames"/>
+/// is untouched.
+/// <para>Every route is a GET, so both seats reach all of them without <c>CanEdit</c>. Reads use the viewer pool.</para>
+/// <para>The timeline takes <c>hours</c> (default 1) and <c>as_of</c>, validated by <see cref="McpHelpers.ValidateWindow"/>
+/// (#2506). An out-of-range span is refused, not clamped, so it cannot read as the asked window.</para>
+/// <para>The cadence setting is read from <c>/api/read/get_alert_settings</c>. Writes belong to the Settings window
+/// and <c>update_alert_settings</c>.</para>
 /// </summary>
 internal static class DarlingFleetSweepEndpoints
 {
@@ -105,11 +105,11 @@ internal static class DarlingFleetSweepEndpoints
     }
 
     /// <summary>
-    /// Maps the sweep feed's routes, called once from <see cref="DarlingWebEndpoints.MapAll"/> after the auth middleware.
-    /// Refusals are 400 <c>{"error"}</c>, absence 404, a store fault 500 <c>{"error"}</c>. Nothing swallows a fault into an empty answer
-    /// (#4315), and both routes reach the #4276 backstop with no local catch (#4293).
-    /// <para><paramref name="logger"/> is the host service's logger, never <c>app.Logger</c>: the web host clears the app's logging
-    /// providers, so <c>app.Logger</c> writes nowhere (#3473). Passed by parameter because these routes are mapped directly.</para>
+    /// Maps the sweep routes, once from <see cref="DarlingWebEndpoints.MapAll"/> after the auth middleware.
+    /// Refusals are 400 <c>{"error"}</c>, absence 404, store fault 500. No fault becomes an empty answer (#4315), and
+    /// both routes reach the #4276 backstop with no local catch (#4293).
+    /// <para><paramref name="logger"/> is the host service's, never <c>app.Logger</c>, which writes nowhere because
+    /// the web host clears logging providers (#3473).</para>
     /// </summary>
     internal static void Map(WebApplication app, NpgsqlDataSource postgres, ILogger logger,
         ReadAdmission? readAdmission = null, ReadLatencyRecorder? readLatencyRecorder = null)

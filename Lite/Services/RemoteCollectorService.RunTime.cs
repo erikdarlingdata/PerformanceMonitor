@@ -30,14 +30,10 @@ public partial class RemoteCollectorService
     private readonly ConcurrentDictionary<string, Task<bool>> _runTimeReady = new();
 
     /// <summary>
-    /// Reads, once per server, the last run of every daily collector and the server's clock, and hands both to the
-    /// scheduler, so a restart or tab open does not re-run a daily collector that ran today.
-    ///
-    /// <para>Every status counts as a run, matching <c>DarlingWorker.ReadCollectorWatermarksAsync</c>: a failed attempt
-    /// still reset the cadence clock. Each collector keeps a run only from inside its own interval plus a day
-    /// (<see cref="ScheduleManager.LastRunFloor"/>, the floor get_collection_health applies too).</para>
-    ///
-    /// <para>A store failure leaves the collectors as never run and never stops the sweep.</para>
+    /// Reads once per server each daily collector's last run and the server clock for the scheduler, so a restart or tab open
+    /// does not re-run today's. Every status counts, matching <c>DarlingWorker.ReadCollectorWatermarksAsync</c>. Runs older than
+    /// the collector's interval plus a day are dropped (<see cref="ScheduleManager.LastRunFloor"/>, shared with
+    /// get_collection_health). A store failure leaves them never run and never stops the sweep.
     /// </summary>
     internal async Task EnsureRunTimeReadyAsync(ServerConnection server, CancellationToken cancellationToken = default)
     {

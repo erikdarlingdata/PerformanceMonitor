@@ -23,14 +23,13 @@ internal static class DarlingMcpHeadroomResize
     private const int MinutesPerHour = 60;
 
     /// <summary>
-    /// The <see cref="ResizeRequest"/> for one server. <paramref name="projectionRequest"/> is the request <paramref name="projection"/>
-    /// was run on, and <paramref name="read"/> the resize read over the same window (<see cref="DarlingPerfCastResizeReader.ReadAsync"/>).
-    /// <para>Lookback hours are the projection's CPU hours, each in percent of its own hour's box, with that UTC hour's query CPU seconds,
-    /// executions, collected minutes and covered start. A CPU hour with no query hour, or a query hour with null figures, is not collected,
-    /// never 0. The CPU count readings are the projection request's, so the engine places each hour on a count from the same samples the
-    /// projection scales by, and an hour that holds a change is left out and counted under <see cref="ResizeHoursLeftOut.CpuCountChange"/>.</para>
-    /// <para>The gap is asked at the multiplier the projection applied when the load check passed, else the multiplier asked for: the projection is
-    /// then at 1x, so the engine withholds that multiplier's gap and sizes today's beside it. The load label is the request's.</para>
+    /// The <see cref="ResizeRequest"/> for one server, from <paramref name="projection"/>, its
+    /// <paramref name="projectionRequest"/> and the resize <paramref name="read"/> over the same window.
+    /// <para>Lookback hours are the projection's CPU hours. A CPU hour with no query hour, or null query figures, is not collected,
+    /// never 0. CPU count readings are the projection request's, so hours holding a change are left out
+    /// (<see cref="ResizeHoursLeftOut.CpuCountChange"/>).</para>
+    /// <para>The gap is asked at the applied multiplier when the load check passed, else the requested one: the projection is then
+    /// 1x, so the engine withholds that gap and sizes today's beside it. The load label is the request's.</para>
     /// </summary>
     internal static ResizeRequest BuildRequest(CpuProjectionRequest projectionRequest, CpuProjection projection, PerfCastResizeRead read)
     {

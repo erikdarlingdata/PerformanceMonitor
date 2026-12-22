@@ -194,14 +194,9 @@ public static class ColumnFilterMatcher
     }
 
     /// <summary>
-    /// The number a typed value, or a text cell, means. The grids format every number in en-US whatever the culture and
-    /// a user types or pastes what they see, so the separators in the text decide before the culture does. When both
-    /// "," and "." appear, the last one is the decimal separator and the other groups thousands ("1,234.5" and
-    /// "1.234,5" are both 1234.5). When one kind appears exactly once, not before exactly three digits, it is the
-    /// decimal separator in any culture ("1,5", "12.3456"). Otherwise (one kind repeated, or once before exactly three
-    /// digits) the text is read in the thread culture with its group separator dropped, falling back to invariant, so
-    /// "1.234" under de-DE and "1,234" under en-US are both thousands. The percent sign, dollar sign and white space
-    /// are dropped first.
+    /// Parses a typed or cell number. Grids format en-US and users paste it, so separators decide before culture: with both,
+    /// the last is decimal. A lone one not before exactly three digits is decimal. Otherwise the thread culture (group
+    /// separator dropped), then invariant. Percent, dollar and white space are dropped first.
     /// </summary>
     private static bool TryParseNumeric(string value, out decimal result)
     {

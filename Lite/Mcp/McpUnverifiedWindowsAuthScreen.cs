@@ -4,14 +4,13 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The rule that refuses Windows authentication over a connection whose server identity is not verified (#9640), the twin of Darling's
-/// <c>DarlingUnverifiedWindowsAuthScreen</c>. Windows authentication presents the account Lite runs as to whatever host the caller names,
-/// so <c>add_servers</c> and <c>edit_server</c> refuse <c>trust_server_certificate</c> true or <c>encrypt_mode</c> Optional before any
-/// connection test, unless the operator set <see cref="Setting"/> (<see cref="McpSettings.AllowWindowsAuthOverUnverifiedTls"/>, default off).
+/// Refuses Windows authentication over a connection with unverified server identity (#9640), twin of Darling's
+/// <c>DarlingUnverifiedWindowsAuthScreen</c>. It would present Lite's account to whatever host the caller names, so
+/// <c>add_servers</c> and <c>edit_server</c> refuse <c>trust_server_certificate</c> true or <c>encrypt_mode</c> Optional before
+/// any connection test, unless the operator set <see cref="Setting"/> (default off).
 ///
-/// <para>Windows authentication is the mode that sets integrated security (<see cref="ServerConnection.ApplyAuthentication"/>), in Lite
-/// <see cref="AuthenticationTypes.Windows"/> only. Not verified is <c>TrustServerCertificate</c>, or an <c>EncryptMode</c> of Optional,
-/// the only mode the connector does not map to Mandatory or Strict.</para>
+/// <para>Windows authentication sets integrated security (<see cref="ServerConnection.ApplyAuthentication"/>), in Lite
+/// <see cref="AuthenticationTypes.Windows"/> only. Optional is the only encrypt mode not mapped to Mandatory or Strict.</para>
 /// </summary>
 internal static class McpUnverifiedWindowsAuthScreen
 {

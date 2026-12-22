@@ -13,13 +13,9 @@ using System.Linq;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// Cycle/ring layout for a deadlock graph. An N-process deadlock is almost always a bundle of independent small
-    /// cycles (5 processes: a 3-cycle and a 2-cycle), not one big N-cycle. So it splits the processes into connected
-    /// components, orders each by following waiter -&gt; owner edges, places its nodes on a circle sized so the fixed
-    /// cards never overlap, and tiles the rings in a grid.
-    ///
-    /// Extra edges in a non-simple component and parallel self-edges stay on the ring and are drawn by the control as
-    /// chords or self-loops. Pure, WPF-free, deterministic. Not a bipartite process|resource layout.
+    /// Deadlock graph layout: a deadlock is usually several small cycles, so each connected component gets its own ring
+    /// (ordered waiter -&gt; owner, cards never overlap), tiled in a grid. Extra and self edges draw as chords or loops.
+    /// Pure and deterministic, not a bipartite layout.
     /// </summary>
     public static class DeadlockGraphLayout
     {

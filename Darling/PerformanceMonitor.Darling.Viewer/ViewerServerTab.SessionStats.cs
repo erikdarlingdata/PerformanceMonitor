@@ -16,13 +16,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Session Stats inner tab: a trend chart of the server-wide session-status counts plus a summary strip
-/// (top application, top host, distinct databases) from the latest snapshot.
-/// <para>
-/// Reads <see cref="ViewerDataService.GetSessionStatsAsync"/> over <c>v_session_summary_stats</c>, not the
-/// per-application <c>v_session_stats</c> that FinOps' Application Connections uses. The chart body is the
-/// shared <see cref="SessionStatsChartRenderer"/>. The summary strip is shaped by <see cref="SessionStatsSummary"/>.
-/// </para>
+/// The Session Stats tab: a session-status trend chart and a summary strip from the latest snapshot.
+/// <para>Reads <c>v_session_summary_stats</c> (<see cref="ViewerDataService.GetSessionStatsAsync"/>), not the per-application
+/// <c>v_session_stats</c> of FinOps' Application Connections. Uses the shared <see cref="SessionStatsChartRenderer"/> and
+/// <see cref="SessionStatsSummary"/>.</para>
 /// </summary>
 public partial class ViewerServerTab
 {

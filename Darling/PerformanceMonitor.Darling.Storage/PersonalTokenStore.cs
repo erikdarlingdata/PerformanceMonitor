@@ -143,13 +143,13 @@ WHERE t.token_id = v.token_id";
     public const string OperatorsDisabledReason = "operator_tokens_disabled";
 
     /// <summary>
-    /// Makes a token, unless the owner key already holds <paramref name="maxPerPerson"/> live ones (<see cref="PersonalTokenCreateOutcome.AtCap"/>)
-    /// or a live one with the same name (<see cref="PersonalTokenCreateOutcome.NameTaken"/>), or has created <see cref="RecentCreatesPerSlot"/>
-    /// times <paramref name="maxPerPerson"/> tokens in the last <see cref="RecentWindow"/>, revoked ones included
-    /// (<see cref="PersonalTokenCreateOutcome.TooManyRecent"/>), so a create-and-revoke loop cannot grow the table without bound. A subject
-    /// another owner key's token carries, compared without case against every such row, is <see cref="PersonalTokenCreateOutcome.SubjectTaken"/>,
-    /// checked behind a second advisory lock on the subject. The counts and insert sit in one transaction behind an advisory lock on the owner
-    /// key, so two creates at the last slot cannot both pass. The name of a revoked or expired token is free.
+    /// Makes a token unless the owner key already holds <paramref name="maxPerPerson"/> live ones (AtCap) or a live
+    /// one with the same name (NameTaken), or created <see cref="RecentCreatesPerSlot"/> times
+    /// <paramref name="maxPerPerson"/> in the last <see cref="RecentWindow"/>, revoked included (TooManyRecent), so
+    /// create-and-revoke cannot grow the table without bound. A subject on another owner key's token, compared
+    /// without case, is SubjectTaken, checked behind a second advisory lock on the subject. Counts and insert share
+    /// a transaction behind an advisory lock on the owner key, so two creates cannot both take the last slot. A
+    /// revoked or expired token's name is free.
     /// </summary>
     public static async Task<PersonalTokenCreateOutcome> InsertAsync(NpgsqlDataSource owner, string tokenId, byte[] secretSha256,
         string ownerKey, string subject, string tokenName, string role, DateTimeOffset now, int lifetimeDays,

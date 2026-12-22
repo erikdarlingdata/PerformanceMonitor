@@ -27,14 +27,13 @@ public enum DataGridRowMark
 }
 
 /// <summary>
-/// Session-scoped row marking for every grid at once (#2645), requested for the Index Analysis grid so a user can remember which
-/// indexes they dealt with. Every grid is wrapped by <see cref="DataGridFilterManager{T}"/>, so the marks live in one place.
+/// Session-scoped row marking for every grid at once (#2645). Every grid is wrapped by <see cref="DataGridFilterManager{T}"/>, so the marks
+/// live in one place.
 /// </summary>
 /// <remarks>
-/// Marks are held against the row OBJECT, on purpose. <c>UpdateData</c> replaces row objects on every refresh, so on the
-/// 60-second live tabs a mark lasts until the next refresh, and on run-on-demand grids it lasts until the analysis is run again.
-/// Keying on row CONTENT needs a key function per grid, and a wrong key silently moves a "do not do" onto a different index.
-/// A <see cref="ConditionalWeakTable{TKey,TValue}"/> holds them, so a mark never keeps a discarded result set alive.
+/// Marks are held against the row OBJECT on purpose: <c>UpdateData</c> replaces rows on every refresh, so a mark lasts until then. Keying
+/// on content needs a key per grid, and a wrong key silently moves a "do not do" onto another index. A
+/// <see cref="ConditionalWeakTable{TKey,TValue}"/> keeps a mark from holding a discarded result set alive.
 /// </remarks>
 public static class DataGridRowMarks
 {

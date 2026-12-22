@@ -12,13 +12,9 @@ using System.Globalization;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// The plan-cache single-use bloat verdict (#7445), one rule for the Darling MCP tool and web tile, the Darling Viewer
-    /// badge, and Lite's badge and MCP tool.
-    /// <para>The ratio is over COMPILED plans only (parse trees and extended procedures are not compiled plans), and single-use
-    /// plans that together take under <see cref="SingleUseFloorMb"/> are not bloat whatever the ratio.</para>
-    /// <para>The analysis engine's PLAN_CACHE_BLOAT card uses the same floor and bands (both fact collectors sum compiled plans
-    /// only, and <c>FactScorer</c> reads <see cref="SingleUseFloorMb"/> and <see cref="LevelFor"/>), so the card and the badge
-    /// cannot disagree on one snapshot.</para>
+    /// The plan-cache single-use bloat verdict (#7445), shared by the Darling MCP tool, web tile and Viewer badge and Lite's
+    /// badge and MCP tool. Compiled plans only, and single-use totals under <see cref="SingleUseFloorMb"/> are not bloat.
+    /// The PLAN_CACHE_BLOAT card uses the same floor and bands (<see cref="LevelFor"/>).
     /// </summary>
     public static class PlanCacheBloatRule
     {

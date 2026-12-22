@@ -18,14 +18,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The one entry point every SERVER action will call (#5632), beside <see cref="DarlingAgentActionGate"/>, which answers for Level 2 changes
-/// to the monitoring store. An action runs only when the service's <c>agent_actions_enabled</c>, a Level 3 request, that server's switch for the
-/// action, and that server's remediation login given as an <c>env:</c> or <c>file:</c> reference all hold. A call that lacks one is refused with its own
-/// reason, and the refusal is journaled.
-/// <para>It takes no <c>DarlingMcpWritePolicy</c>: <c>mcp.allowWrites</c> never bypasses it. Every switch in <c>config.config_server_actions</c> reads off
-/// until a person turns it on in the Viewer, or <c>set_server_action</c> does for an operator-class token (it is in NeverAgentTools). Only the configuration
-/// file sets the remediation login: the store's trigger refuses a reference from any role but the owner, and <c>edit_server</c> refuses every
-/// <c>remediation_*</c> key.</para>
+/// The one entry point for every SERVER action (#5632), beside <see cref="DarlingAgentActionGate"/> (Level 2
+/// store changes). An action runs only when <c>agent_actions_enabled</c>, a Level 3 request, that server's
+/// switch for the action, and that server's remediation login as an <c>env:</c> or <c>file:</c> reference all
+/// hold. A missing one is refused with its own reason and journaled.
+/// <para>It takes no <c>DarlingMcpWritePolicy</c>: <c>mcp.allowWrites</c> never bypasses it. Switches in
+/// <c>config.config_server_actions</c> are off until turned on in the Viewer, or by <c>set_server_action</c>
+/// with an operator-class token (in NeverAgentTools). Only the config file sets the remediation login: the
+/// store trigger refuses any role but the owner, and <c>edit_server</c> refuses every <c>remediation_*</c> key.</para>
 /// </summary>
 internal static class ServerActionGate
 {

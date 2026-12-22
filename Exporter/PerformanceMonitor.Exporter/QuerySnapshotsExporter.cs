@@ -7,13 +7,11 @@ using Npgsql;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Exports `collect.query_snapshots`: a streaming read that never selects `live_query_plan`, drops `query_plan` and
-/// `live_query_plan` from the fact row, and dedupes each row's `query_plan` into `plan_shape` (origin `qsnap`, part suffix
-/// `qsnap`) and `plan_features`, like the other plan origins. `example_digest` is
-/// SHA-256(UTF8(query_plan.Replace("\0", string.Empty))), Darling's <c>PayloadDimensions.Digest</c> recipe after
-/// <c>PgCollectorRowWriter.StripEmbeddedNuls</c>, so it compares directly with a `query_plan_dim.digest`. NULL when
-/// `query_plan` is NULL or empty. At most one plan's text is held at a time, and the fact rows and new plan rows stream through
-/// <see cref="ChunkedParquetWriter"/>/<see cref="OptionalTableExporter"/>'s byte-bounded chunking.
+/// Exports <c>collect.query_snapshots</c>: a streaming read that never selects <c>live_query_plan</c>, drops the plan columns from the fact
+/// row and dedupes <c>query_plan</c> into <c>plan_shape</c> (origin and part suffix <c>qsnap</c>) and <c>plan_features</c>.
+/// <c>example_digest</c> is SHA-256(UTF8(plan with NULs removed)), Darling's <c>PayloadDimensions.Digest</c> after
+/// <c>PgCollectorRowWriter.StripEmbeddedNuls</c>, so it compares with <c>query_plan_dim.digest</c>. NULL for a NULL or empty plan. At most
+/// one plan's text is held, and rows stream in byte-bounded chunks.
 /// </summary>
 public static class QuerySnapshotsExporter
 {

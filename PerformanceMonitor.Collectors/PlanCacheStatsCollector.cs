@@ -15,14 +15,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Plan-cache composition snapshot from sys.dm_exec_cached_plans, aggregated by cacheobjtype/objtype into single-use vs
-/// multi-use plan and size bloat (Dashboard-parity port of install/35_collect_plan_cache_stats.sql). A point-in-time
-/// snapshot with no delta groups, one row per (cacheobjtype, objtype). oldest_plan_create_time is one uncorrelated
-/// MIN(creation_time) over sys.dm_exec_query_stats, so every row carries the same value. The proc's collection_log
-/// logging and RAISERROR debug output are the framework's job.
-/// <para>Available on SQL Server, Azure SQL Database and Managed Instance, so <see cref="AppliesTo"/> is unconditionally
-/// true. On Azure SQL Database the cache is scoped to the connected database, a platform property. The Azure-NULLed
-/// memory_object_address / pool_id columns are not read.</para>
+/// Plan-cache composition from sys.dm_exec_cached_plans by cacheobjtype/objtype, single-use against multi-use plan and size bloat (port of
+/// install/35_collect_plan_cache_stats.sql). Point-in-time, no delta groups. oldest_plan_create_time is one uncorrelated MIN over
+/// sys.dm_exec_query_stats, so every row carries the same value.
+/// <para>Runs on SQL Server, Azure SQL Database and Managed Instance. On Azure SQL Database the cache is scoped to the connected database.
+/// The Azure-NULLed memory_object_address / pool_id columns are not read.</para>
 /// </summary>
 public sealed class PlanCacheStatsCollector : CollectorDefinitionBase<PlanCacheStatsCollector.Row>
 {

@@ -13,14 +13,12 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Persistence boundary for alert mute rules. The shared <c>MuteRuleService</c> keeps the in-memory cache and matching, this
-/// store does persistence only. Implemented per-app: Lite on DuckDB <c>config_mute_rules</c>, Dashboard on
-/// <c>alert_mute_rules.json</c>. Insert and Update are separate to preserve Lite's exact SQL: INSERT throws on a duplicate id,
-/// UPDATE is a narrow update.
-///
-/// <para>Every member throws on a store failure, reads included. <see cref="MuteRuleService.LoadAsync"/> replaces its live cache
-/// with whatever it is handed, so a swallowed failed read returning empty would un-mute every rule in force on a store blip.
-/// Throwing makes the reload skip its cache assignment, so the loaded set stays in force.</para>
+/// Persistence boundary for alert mute rules. The shared <c>MuteRuleService</c> keeps the cache and matching. Lite stores
+/// DuckDB <c>config_mute_rules</c>, Dashboard <c>alert_mute_rules.json</c>. Insert and Update are separate to keep
+/// Lite's SQL: INSERT throws on a duplicate id, UPDATE is narrow.
+/// <para>Every member throws on a store failure, reads included. <see cref="MuteRuleService.LoadAsync"/> replaces its
+/// cache with what it is handed, so a failed read returning empty would un-mute every rule. Throwing keeps the loaded
+/// set in force.</para>
 /// </summary>
 public interface IMuteRuleStore
 {

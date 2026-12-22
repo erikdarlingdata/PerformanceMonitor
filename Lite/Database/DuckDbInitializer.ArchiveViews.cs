@@ -18,13 +18,12 @@ namespace PerformanceMonitorLite.Database;
 public partial class DuckDbInitializer
 {
     /// <summary>
-    /// Creates or refreshes views that UNION hot DuckDB tables with archived parquet files. Call at startup and after each
+    /// Creates or refreshes views that UNION hot DuckDB tables with archived parquet. Call at startup and after each
     /// archive cycle.
-    /// <para>Takes the READ lock (#4262): <c>ArchiveService</c> and <c>DataImportService</c> call this with no lock of their
-    /// own, and a connection opened here could outlive a concurrent <see cref="ResetDatabaseAsync"/>, so the reopened sentinel
-    /// would attach to the OLD handle. A caller that already holds the write lock (<see cref="InitializeCoreAsync"/>,
-    /// <c>QueryStoreSliceRepairService.PromoteRewrittenFileAsync</c>) must call <see cref="CreateArchiveViewsCoreAsync"/>,
-    /// because <see cref="s_dbLock"/> is <see cref="LockRecursionPolicy.NoRecursion"/>.</para>
+    /// <para>Takes the READ lock (#4262): callers holding no lock would otherwise let this connection outlive a
+    /// concurrent <see cref="ResetDatabaseAsync"/> and attach the reopened sentinel to the OLD handle. A caller that
+    /// holds the write lock must call <see cref="CreateArchiveViewsCoreAsync"/>, because <see cref="s_dbLock"/> is
+    /// <see cref="LockRecursionPolicy.NoRecursion"/>.</para>
     /// </summary>
     public async Task CreateArchiveViewsAsync()
     {
@@ -269,11 +268,9 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
     internal static string EscapeSqlPath(string path) => path.Replace("'", "''");
 
     /// <summary>
-    /// The globs an archive view reads a table's parquet files through, in DuckDB path form, limited to the ones that match
-    /// a file now: <c>{prefix}_{table}.parquet</c> (per-cycle, monthly and imported files) and
-    /// <c>{month}_{table}_ptNNN.parquet</c> (part files compaction writes when a month is too large for one merge). A glob
-    /// that matches nothing fails <c>read_parquet</c> at bind. Views keep globs rather than a file list so files that arrive
-    /// or leave between refreshes are seen.
+    /// The globs an archive view reads a table's parquet through, limited to those that match a file now, because a
+    /// glob matching nothing fails <c>read_parquet</c> at bind: <c>{prefix}_{table}.parquet</c> and compaction's
+    /// <c>{month}_{table}_ptNNN.parquet</c>. Globs, not file lists, so files added or removed between refreshes show.
     /// </summary>
     internal List<string> ArchiveParquetGlobs(string table)
     {

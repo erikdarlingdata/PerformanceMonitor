@@ -1619,13 +1619,12 @@ public sealed class McpHealthTools
     }
 
     /// <summary>
-    /// #4966: the one window notice of <c>get_blocking_stats</c>, which reads two separate series, blocking (blocked process reports
-    /// and the DMV snapshots) and deadlocks. Inside the blocking series the floor is the earlier of the two
-    /// (<see cref="LocalDataService.EarlierCoverageFloor"/>), since either covering the window covers it. Between the series the notice
-    /// comes from the later floor (<see cref="LocalDataService.LaterCoverageFloor"/>): a series whose collector started inside the
-    /// window has an empty head that reads as "none happened", so the other series being covered must not hide it. A null probe
-    /// answer gives way to the other series' floor. Each probe reads the column its series windows on. A data answer over a window
-    /// of 90 minutes or less starts no probe, an empty answer always probes both.
+    /// #4966: the one window notice of <c>get_blocking_stats</c>, which reads blocking (blocked process reports and DMV snapshots) and
+    /// deadlocks. Within blocking the floor is the earlier of the two (<see cref="LocalDataService.EarlierCoverageFloor"/>), since either
+    /// covering the window covers it. Across the two series it is the later (<see cref="LocalDataService.LaterCoverageFloor"/>): a series
+    /// started inside the window has an empty head that reads as "none happened". A null probe gives way to the other floor. Each probe
+    /// reads its series' window column. A data answer over 90 minutes or less starts no probe, an empty answer always
+    /// probes both.
     /// </summary>
     private static Task<McpQueryTools.McpWindowNotice> BlockingStatsWindowNoticeAsync(
         LocalDataService dataService, int serverId, int hours, DateTime windowEnd, bool emptyAnswer = false)

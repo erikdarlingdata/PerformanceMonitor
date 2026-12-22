@@ -13,15 +13,9 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The store half of the #2511 engine-capability answer: reads this server's probed engine edition and, when the collector serving
-/// a read cannot run on that engine, returns the <c>not_collected</c> envelope. The decision and the words come from
-/// <see cref="CollectorEngineCapability"/>, so this file and Darling's <c>DarlingEngineCapability</c> hold no message text.
-///
-/// <para><c>not_collected</c> and not <c>unavailable</c>: the gap is permanent, and <c>unavailable</c> sends an operator hunting
-/// for a collector to restart (#2511).</para>
-///
-/// <para>Called only on the miss path, never before the read, so a server whose registry row disagrees with its collected rows
-/// still gets its data.</para>
+/// Returns <c>not_collected</c>, not <c>unavailable</c> (the gap is permanent), when a read's collector cannot run on this
+/// server's engine (#2511). Words shared with Darling via <see cref="CollectorEngineCapability"/>. Called only on the miss
+/// path, so a server whose registry row disagrees with its collected rows still gets data.
 /// </summary>
 internal static class McpEngineCapability
 {

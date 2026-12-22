@@ -14,13 +14,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The waiting half of the start-up warm-up (#5478). The warm-up itself lives in <c>AlertStatementFilter.WarmUpAsync</c>
-/// (Alerting), which Common cannot see, so it registers its task here. Every path that judges a large document asks
-/// here whether the warm-up is still running.
-/// <para><b>One deadline.</b> Any caller waits at most until the warm-up's start + 3 s, so a hung warm-up costs the
-/// process 3 s once, not per caller.</para>
-/// <para><b>Size gate.</b> Only a call that will judge at least <see cref="WarmUpWaitGateChars"/> characters waits.
-/// Below that a cold walk fits the base budget, and a UI thread firing a small alert is never held.</para>
+/// The waiting half of the start-up warm-up (#5478). The warm-up is <c>AlertStatementFilter.WarmUpAsync</c> (Alerting), which Common cannot
+/// see, so it registers its task here, and every path that judges a large document asks here whether it still runs.
+/// <para><b>One deadline:</b> callers wait at most until warm-up start + 3 s, so a hung warm-up costs the process 3 s once.</para>
+/// <para><b>Size gate:</b> only a call judging at least <see cref="WarmUpWaitGateChars"/> characters waits, so a UI thread firing a small
+/// alert is never held.</para>
 /// </summary>
 public static partial class SensitiveStatements
 {

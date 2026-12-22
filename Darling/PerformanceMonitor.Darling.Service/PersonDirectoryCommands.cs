@@ -20,15 +20,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The people directory writes an administrator makes (#7107), one command type each, shared by the Viewer through the command plane
-/// (<see cref="DarlingCommandExecutor"/>, journaled as <c>person:&lt;requested_by&gt;</c>, surface <c>viewer</c>) and a signed-in admin web seat
-/// (<see cref="RunForWebSeatAsync"/>, surface <c>web</c>). Both run <see cref="PersonDirectory"/> on the store owner's data source, the only role that
-/// can write the tables. No MCP tool, chat message or agent token reaches this.
-/// <para>Each command's <c>args_json</c>:
-/// <c>add_person {display_name}</c>, <c>rename_person {person_id, display_name}</c>, <c>set_person_enabled {person_id, enabled}</c>,
-/// <c>delete_person {person_id}</c>,
-/// <c>add_person_identity {person_id, kind, external_id}</c>, <c>remove_person_identity {identity_id}</c>,
-/// <c>add_person_grant {person_id, capability, kinds?, scope_server_id?, scope_tag_id?}</c> and <c>remove_person_grant {grant_id}</c>.</para>
+/// The people directory writes (#7107): from the Viewer (command plane) or a signed-in admin web seat
+/// (<see cref="RunForWebSeatAsync"/>). Both run <see cref="PersonDirectory"/> as the store owner, the only role that can
+/// write. No MCP tool, chat message or agent token reaches this.
 /// </summary>
 internal static class PersonDirectoryCommands
 {

@@ -191,13 +191,14 @@ ORDER BY h.hour";
 
     /// <summary>
     /// #11493: <see cref="QueryStoreComparisonTableSql"/> with a window's per-id aggregate read from the hourly rollup for
-    /// <paramref name="currentHourly"/> / <paramref name="baselineHourly"/> hours and from the wide table for the ranges they leave.
-    /// A window with no plan gets <see cref="QueryStoreComparisonTableSql"/>'s own text. Each wide range takes its own start minus the edge margin
-    /// as the first-execution lower bound and the window's <c>hi</c> plus the slack as the upper, so a short edge range reads its own hour of the index.
-    /// Arms two and three (#11531) are untouched, and from <c>top_current AS (</c> on the text is <see cref="QueryStoreComparisonSql"/>'s byte for byte.
-    /// The rollup rows are aliased <c>query_store_stats</c> so the self-statement key test applies.
-    /// Extra parameters from <c>$7</c>, per window with a plan: its hours (<c>timestamp[]</c>), its days (<c>timestamp[]</c>), then its ranges' interior bounds, current window first.
-    /// The returned parameters are those, in order.
+    /// <paramref name="currentHourly"/> / <paramref name="baselineHourly"/> hours and from the wide table for the rest. A window with no
+    /// plan gets <see cref="QueryStoreComparisonTableSql"/>'s text. Each wide range takes its start minus the edge
+    /// margin as the first-execution lower bound and <c>hi</c> plus the slack as upper. Arms two and three (#11531) are
+    /// untouched, and from <c>top_current AS (</c> on the
+    /// text is <see cref="QueryStoreComparisonSql"/>'s byte for byte. Rollup rows are aliased <c>query_store_stats</c> so the
+    /// self-statement key test applies. Extra parameters from <c>$7</c>, per window with a plan: hours and days
+    /// (<c>timestamp[]</c>), then ranges' interior
+    /// bounds, current window first. The returned parameters are those, in order.
     /// </summary>
     internal static (string Sql, List<NpgsqlParameter> Parameters) QueryStoreComparisonHourlySql(
         bool currentWide, TimeSpan currentEdgeMargin, QueryStoreComparisonHourlyEdges.Plan? currentHourly,

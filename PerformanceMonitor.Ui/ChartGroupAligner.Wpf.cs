@@ -18,13 +18,13 @@ using ScottPlot.WPF;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #7385: the WPF half of <see cref="ChartGroupAligner"/>. A group is a <see cref="ChartGridPanel"/> or any element marked
-/// <see cref="ChartGroup.IsAlignedProperty"/>, and its charts are the WpfPlot controls beneath it.
+/// #7385: the WPF half of <see cref="ChartGroupAligner"/>. A group is a <see cref="ChartGridPanel"/> or an element marked
+/// <see cref="ChartGroup.IsAlignedProperty"/>, its charts the WpfPlot controls beneath.
 /// </summary>
 /// <remarks>
-/// Each chart reports a finished render (<see cref="Attach"/>), a debounce collects the burst, and one check reads the frames
-/// the charts already rendered. Only when frames differ, or the group's size changed (a caption that wrapped at one width
-/// keeps its second line), does it measure again with one headless render per chart. A tab switch measures nothing (#7256).
+/// A debounce collects finished renders (<see cref="Attach"/>) and checks their frames. It measures again (a headless render per
+/// chart) only when frames differ or the group's size changed (a wrapped caption keeps its second line). A tab switch measures
+/// nothing (#7256).
 /// </remarks>
 internal static partial class ChartGroupAligner
 {

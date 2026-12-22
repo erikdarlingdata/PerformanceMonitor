@@ -12,15 +12,10 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// One node of a PostgreSQL <c>EXPLAIN (FORMAT JSON)</c> or <c>auto_explain</c> plan (#12275). A separate model from the SQL Server showplan
-/// one: the two engines share no operator names, counters or warnings, so only the severity enum and the finding shape are shared with
-/// <c>PlanAnalyzer</c>.
-///
-/// <para><b>Per-loop numbers.</b> PostgreSQL reports <c>Actual Rows</c>, <c>Actual Total Time</c> and <c>Rows Removed by Filter</c> as the
-/// average over one loop of the node, so a node on the inner side of a Nested Loop is understated by its loop count. The raw per-loop values
-/// are kept as read (<see cref="ActualRows"/>, <see cref="RowsRemovedByFilter"/>, <see cref="ActualTotalTimeMs"/>) and the totals a rule
-/// compares are computed with <see cref="ActualLoops"/> (<see cref="TotalActualRows"/>, <see cref="TotalRowsRemovedByFilter"/>,
-/// <see cref="TotalTimeMs"/>). A field the plan did not carry is null, never 0.</para>
+/// One node of a PostgreSQL <c>EXPLAIN (FORMAT JSON)</c> or <c>auto_explain</c> plan (#12275), separate from the SQL Server
+/// showplan model: only the severity enum and finding shape are shared with <c>PlanAnalyzer</c>.
+/// <para>PostgreSQL reports actual rows, time and rows removed per loop (average), so totals multiply by
+/// <see cref="ActualLoops"/>. A field the plan did not carry is null, never 0.</para>
 /// </summary>
 internal sealed class PgPlanNode
 {

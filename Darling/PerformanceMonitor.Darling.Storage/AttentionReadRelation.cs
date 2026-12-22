@@ -14,14 +14,11 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The relation text every read of <c>collect.attention_events</c> uses (#9024). Until <see cref="AttentionLegacyCopy"/> drops
-/// <c>collect.attention_events_legacy</c>, the older rows exist only there, so a read of the plain table alone sees an empty week and the
-/// Client Timeouts baseline falls to zero.
-/// <para>While the legacy table exists a read uses <see cref="DerivedRelation"/>: every legacy row plus the plain table's rows LATER than the
-/// server's newest legacy row. Rows written after the swap are later than every legacy row of the same server, so each counts once at any copy
-/// progress (a plain <c>UNION ALL</c> would count copied rows twice). The text binds <c>$1</c> = server_id, and the outer server_id and time
-/// predicates reach both branches, so each uses its own <c>(server_id, collection_time)</c> index. A server with no legacy row has no bound.</para>
-/// <para>Writes, the copy, retention and table setup keep the plain table and never use this class.</para>
+/// The relation every read of <c>collect.attention_events</c> uses (#9024). Until <see cref="AttentionLegacyCopy"/> drops
+/// the legacy table, older rows exist only there, so reading the plain table alone zeroes the Client Timeouts baseline.
+/// <para><see cref="DerivedRelation"/> is every legacy row plus plain rows LATER than the server's newest legacy row, so
+/// each counts once at any copy progress (<c>UNION ALL</c> would double count). <c>$1</c> = server_id.</para>
+/// <para>Writes, the copy, retention and table setup use the plain table, never this class.</para>
 /// </summary>
 public static class AttentionReadRelation
 {

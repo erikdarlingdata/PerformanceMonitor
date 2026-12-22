@@ -3,13 +3,9 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Tracks the previous per-key value hash for change-only export, in a small on-disk DuckDB file at
-/// `&lt;StateDir&gt;/change_state.duckdb`. It is separate from `exported_keys.duckdb` (<see cref="StateStore"/>), so losing one
-/// never re-baselines the other. `change_state` is append-only and stamped with its window, so re-running a window is
-/// deterministic: <see cref="DeleteWindow"/> removes that window's rows, then <see cref="Record"/> re-records them (store rows are
-/// immutable once complete, so they are identical). <see cref="LoadPrevAsOf"/> copies rather than ATTACHes: this store holds a
-/// read-write connection to the file for the caller's lifetime, and DuckDB.NET 1.5.5 does not let a second in-memory connection ATTACH
-/// it concurrently without the two stepping on each other's transactions. The copy is one row per tracked key per store/table.
+/// Previous per-key hashes for change-only export, in a DuckDB file apart from <see cref="StateStore"/>'s so losing one
+/// never re-baselines the other. Append-only by window: <see cref="DeleteWindow"/> then <see cref="Record"/> re-runs it.
+/// <see cref="LoadPrevAsOf"/> copies, not ATTACHes: DuckDB.NET 1.5.5 transactions collide with our open connection.
 /// </summary>
 public sealed class ChangeStateStore : IDisposable
 {

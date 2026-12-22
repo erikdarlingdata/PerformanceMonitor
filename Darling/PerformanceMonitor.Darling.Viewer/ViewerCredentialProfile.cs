@@ -13,13 +13,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// A named, reusable credential that many <see cref="ViewerServerEntry"/> definitions reference through
-/// <see cref="ViewerServerEntry.CredentialProfileId"/>, the port of Lite's <c>CredentialProfile</c>. One identity (a shared SQL
-/// login, an Azure service principal or a managed identity) covers many servers, and the service consumes the reference.
-///
-/// <para>SECURITY: this type holds NO secret. The SQL password or SP client secret lives only in Windows Credential Manager
-/// (DPAPI), keyed by <c>profile_{Id}</c> under the <c>PerformanceMonitorDarling_</c> prefix, via <see cref="ViewerProfileStore"/>.
-/// viewer-profiles.json never stores a secret.</para>
+/// A shared credential for many <see cref="ViewerServerEntry"/> rows (the port of Lite's <c>CredentialProfile</c>).
+/// <para>SECURITY: holds NO secret, and viewer-profiles.json never stores one. It lives only in Windows Credential Manager,
+/// keyed <c>PerformanceMonitorDarling_profile_{Id}</c> (<see cref="ViewerProfileStore"/>).</para>
 /// </summary>
 public sealed class ViewerCredentialProfile
 {

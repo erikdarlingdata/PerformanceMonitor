@@ -22,15 +22,9 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The layered store-connection self-test behind the Viewer's connect-failure "Run self-test" (#1954). A failed
-/// <c>NpgsqlConnection.Open</c> collapses five failure layers into one error. This walks them separately (config parse, DNS, TCP,
-/// TLS plus authentication, schema-version gate) and reports which one failed.
-///
-/// <para>TLS and authentication share one network exchange, so one Open probes both and <see cref="ClassifyOpenFailure"/>
-/// attributes the failure by exception shape. Every layer failure is a RESULT, never a throw. Layers after a failure report NotReached.</para>
-///
-/// <para>Read-only: the schema layer runs the migration applier's <c>SELECT COALESCE(MAX(version), 0) FROM darling_schema_version</c>
-/// after the same session-scoped <c>SET search_path</c>, and never creates the version table or takes the migration advisory lock.</para>
+/// The self-test behind "Run self-test" (#1954): config, DNS, TCP, TLS plus authentication (one Open, told apart by
+/// <see cref="ClassifyOpenFailure"/>) and schema version. A failure is a RESULT, never a throw, later layers report
+/// NotReached. Read-only: the schema layer never creates the version table or takes the migration advisory lock.
 /// </summary>
 public static class StoreConnectionSelfTest
 {

@@ -110,15 +110,13 @@ public sealed record AgentUndoResult(bool Undone, string? Code, string Words)
 }
 
 /// <summary>
-/// One-click undo of an agent change, the list over the journal and the switch (#5917). An undo compares the target's current
-/// agent-settable fields with the journal's after image (#5912) and, only when equal, restores the before image in the same transaction as
-/// its <c>action_undone</c> row (actor <c>person:&lt;login&gt;</c>). A difference refuses "changed since": a person's later edit stays.
-/// <para>Images are flat JSON by column name, <c>null</c> = the object did not exist. <c>mute</c>: <c>config_mute_rules</c>, target id = rule id.
-/// <c>custom_rule</c>: <c>custom_alert_rules</c>, target id = <c>Custom:&lt;id&gt;</c> or the number. <c>threshold_override</c>:
-/// <c>config_threshold_overrides</c>, target = server id, database and threshold key. Never <c>updated_at</c>, <c>updated_by</c>,
-/// <c>version</c> or the <c>config_version</c> beacon: they change with every write.</para>
-/// <para>Created (before null) is undone by deleting, changed by restoring the before image, deleted (after null) by re-inserting it
-/// (a rule with <c>OVERRIDING SYSTEM VALUE</c> keeps its <c>Custom:&lt;id&gt;</c>, and a rule with that name since is refused).</para>
+/// One-click undo of an agent change (#5917). It restores the before image only when the current fields equal the journal's
+/// after image (#5912), in one transaction with the <c>action_undone</c> row. Else "changed since": a person's edit stays.
+/// <para>Images are flat JSON (<c>null</c> = no object) without <c>updated_at</c>, <c>updated_by</c>, <c>version</c> or
+/// <c>config_version</c>. Target ids: <c>mute</c> rule id, <c>custom_rule</c> <c>Custom:&lt;id&gt;</c> or number,
+/// <c>threshold_override</c> server id, database and threshold key.</para>
+/// <para>A created object is deleted, a changed one restored, a deleted one re-inserted (<c>OVERRIDING SYSTEM VALUE</c>
+/// keeps a rule's <c>Custom:&lt;id&gt;</c>, refused if that name exists since).</para>
 /// </summary>
 public sealed partial class AgentChangeUndo
 {

@@ -12,14 +12,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The proof that the server-action gate passed for ONE action on ONE target (#5632). Every server write in
-/// <c>PerformanceMonitor.Darling.Remediation</c> takes one as its first argument.
-/// <para>The constructor is <c>internal</c>: outside this assembly a permit comes only from
-/// <see cref="InvestigationRequestStore.AuthorizeServerActionAsync"/>, after <see cref="InvestigationRequestStore.CheckServerActionAsync"/>
-/// returned no refusal. A write refuses a permit issued for another action, server, database or object.</para>
-/// <para><see cref="Id"/> is written one way per action so the gate's caller and the write agree: the <c>plan_id</c> in
-/// decimal for <c>force_plan</c>, the plan handle as <c>0x</c> hex for <c>evict_plan</c>, the session id in decimal for
-/// <c>kill_session</c>.</para>
+/// Proof the server-action gate passed for ONE action on ONE target (#5632), required first by every server write.
+/// <para>The <c>internal</c> constructor means only <see cref="InvestigationRequestStore.AuthorizeServerActionAsync"/>
+/// issues it elsewhere. A write refuses a permit for another action, server, database or object.</para>
+/// <para><see cref="Id"/>: decimal <c>plan_id</c>, <c>0x</c> hex plan handle or decimal session id, by action.</para>
 /// </summary>
 public sealed class ServerActionPermit
 {

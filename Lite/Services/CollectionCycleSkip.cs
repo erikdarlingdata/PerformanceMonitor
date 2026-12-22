@@ -11,13 +11,12 @@ namespace PerformanceMonitorLite.Services;
 internal readonly record struct CycleStep(string Name, long ElapsedMs);
 
 /// <summary>
-/// #5643: the collection loop's report of a cycle that missed collection slots. The same text is the Warning log
-/// line and the <c>error_message</c> of the per-server <c>collection_log</c> row.
+/// #5643: a cycle that missed collection slots. The message is both the Warning line and the <c>collection_log</c> error.
 /// </summary>
-/// <param name="SlotsSkipped">Whole collection intervals that passed with no cycle: the row's <c>fanout_item_count</c>.</param>
-/// <param name="CycleMs">The late cycle's total length: the row's <c>duration_ms</c>.</param>
-/// <param name="SlowestStep">The slowest step, or <c>wait</c> when the wait was longer: the row's <c>slowest_item</c>.</param>
-/// <param name="SlowestStepMs">The slowest step's length: the row's <c>slowest_item_ms</c>.</param>
+/// <param name="SlotsSkipped">Intervals with no cycle (<c>fanout_item_count</c>).</param>
+/// <param name="CycleMs">Late cycle length (<c>duration_ms</c>).</param>
+/// <param name="SlowestStep">Slowest step, or <c>wait</c> (<c>slowest_item</c>).</param>
+/// <param name="SlowestStepMs">Its length (<c>slowest_item_ms</c>).</param>
 /// <param name="Message">The Warning line and the row's <c>error_message</c>.</param>
 internal sealed record CycleSkipReport(int SlotsSkipped, int CycleMs, string SlowestStep, int SlowestStepMs, string Message);
 

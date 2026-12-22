@@ -15,14 +15,11 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// What the service's stop-time store writes left unwritten because the store itself was going down (#9794).
-///
-/// <para>A store restarted with the service (<c>docker compose restart</c>) is already refusing connections at the last writes: the
-/// query-tag sightings flush, the start history's last update and the collector-cost and read-latency flush. The next start makes each good,
-/// so a writer handed a notice adds what it could not write here instead of logging a Warning, and the worker reports the lot as ONE
-/// Information line. Each writer still tries once inside its own budget, with no retry.</para>
-///
-/// <para>Only a failure <see cref="IsStoreUnavailable"/> recognises is taken here. Any other failure keeps the writer's own Warning.</para>
+/// What the service's stop-time store writes left unwritten because the store itself was going down (#9794), as when
+/// <c>docker compose restart</c> takes both: the query-tag sightings flush, the start history's last update and the
+/// collector-cost and read-latency flush. The next start makes each good, so a writer handed a notice adds it here
+/// instead of logging a Warning, and the worker reports ONE Information line. Each writer still tries once, with no
+/// retry. Only a failure <see cref="IsStoreUnavailable"/> recognises is taken. Others keep the writer's Warning.
 /// </summary>
 public sealed class StoreStopNotice : IDisposable
 {

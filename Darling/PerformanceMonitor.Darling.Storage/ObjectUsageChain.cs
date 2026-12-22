@@ -9,14 +9,15 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The persisted object usage chain (V299, #9349): the per-snapshot facts, the per-index contributions and the index presence runs that <c>get_object_usage</c> reads
-/// instead of every index row of every snapshot in its window.
-///
-/// <para>All three tables are derived from <c>collect.index_object_stats</c> and never outlive it. The two per-snapshot tables are hypertables on <c>collection_time</c> where TimescaleDB is present
-/// (<see cref="TimescaleSupport.EnsureObjectUsageHypertablesAsync"/>), compressed like <c>index_object_stats</c>, and plain tables with the time-sliced DELETE otherwise. The retention pass purges them at the horizon
-/// it resolves for <c>index_object_stats</c> (<c>DarlingRetention.PurgeAsync</c>), so a per-collector override applies to all three. <see cref="RunsTable"/> is a plain table purged by the same pass:
-/// a closed run once it is older than both the raw horizon and the oldest raw chunk still stored (<c>drop_chunks</c> keeps a raw chunk until all of it is past the horizon, and the full fold still reads those rows),
-/// and an open run of a pair with no raw row left. The builder only writes runs.</para>
+/// The persisted object usage chain (V299, #9349): per-snapshot facts, per-index contributions and index presence runs
+/// that <c>get_object_usage</c> reads instead of every index row in its window.
+/// <para>All three derive from <c>collect.index_object_stats</c> and never outlive it. The two per-snapshot tables are
+/// hypertables on <c>collection_time</c> with TimescaleDB (<see cref="TimescaleSupport.EnsureObjectUsageHypertablesAsync"/>),
+/// else plain tables with time-sliced DELETE. <c>DarlingRetention.PurgeAsync</c> purges them at
+/// <c>index_object_stats</c>' horizon, per-collector override included.</para>
+/// <para>The same pass purges <see cref="RunsTable"/> (a plain table): a closed run once older than both the raw horizon
+/// and the oldest raw chunk still stored (<c>drop_chunks</c> keeps a chunk until all of it is past, and the full fold
+/// still reads those rows), and an open run of a pair with no raw row left. The builder only writes runs.</para>
 /// </summary>
 public static class ObjectUsageChain
 {

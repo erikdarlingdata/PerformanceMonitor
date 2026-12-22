@@ -17,14 +17,12 @@ using PerformanceMonitorLite.Helpers;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Where one store read spent its time (#5371): lock wait, connection open, statement execute and row read, timed apart.
-/// A lock wait is a writer parked ahead of us, an execute is the engine's work, a row read is the client side.
-///
-/// <para>There is no "prepare" phase: DuckDB.NET's <c>Prepare()</c> parses and binds nothing, so parse, bind and plan cost
-/// (which grows with the archive file count) is in the execute phase.</para>
-///
-/// <para>The total is the sum of the phases. <see cref="Report"/> logs one <c>SLOW METHOD</c> block through the profiler's writer
-/// and threshold. A read a newer request superseded logs one plain line instead.</para>
+/// Where one store read spent its time (#5371): lock wait (a writer ahead of us), open, execute (engine) and row read (client), timed
+/// apart.
+/// <para>There is no "prepare" phase: DuckDB.NET's <c>Prepare()</c> parses and binds nothing, so that cost (which grows with the archive
+/// file count) is in execute.</para>
+/// <para>The total is the sum of the phases. <see cref="Report"/> logs one <c>SLOW METHOD</c> block through the profiler's writer and
+/// threshold. A superseded read logs one plain line instead.</para>
 /// </summary>
 internal sealed class ReadPhaseTimer
 {
@@ -99,11 +97,10 @@ internal sealed class ReadPhaseTimer
     }
 
     /// <summary>
-    /// Logs the read as a slow method when its total passes the profiler's threshold. <paramref name="sink"/> replaces the
-    /// profiler's writer (a test's seam).
-    ///
-    /// <para>A <paramref name="cancelled"/> read (a newer request stopped it on purpose) logs one plain line,
-    /// <c>cancelled after N ms (superseded)</c>, and no <c>SLOW METHOD</c> block. It still has to pass the threshold.</para>
+    /// Logs the read as a slow method when its total passes the profiler's threshold. <paramref name="sink"/> replaces the profiler's
+    /// writer (a test's seam).
+    /// <para>A <paramref name="cancelled"/> read (a newer request stopped it) logs one plain line, <c>cancelled after N ms
+    /// (superseded)</c>, with no <c>SLOW METHOD</c> block. It still has to pass the threshold.</para>
     /// </summary>
     internal void Report(string readName, Action<string, double, string>? sink = null, bool cancelled = false, [CallerFilePath] string filePath = "", [CallerLineNumber] int lineNumber = 0)
     {

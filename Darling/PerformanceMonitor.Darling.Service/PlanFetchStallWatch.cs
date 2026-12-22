@@ -14,14 +14,13 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #9535: the stall probe of a plan fetch phase. A fetch command still running after <see cref="Trigger"/> gets one
-/// out-of-band wait sample (<see cref="StallWaitProbeRunner"/>), so the stored row names the wait the fetch was in. The
-/// trigger is half the fetch's lock timeout: a command waiting on a lock is sampled inside that wait.
-///
-/// <para>One probe per phase run, never retried and never awaited by the fetch: the first command to reach the trigger
-/// fires it. The probe row carries the phase's budget in <c>budget_ms</c> (how a fetch probe is told from a probe of the
-/// collector's read), the phase's elapsed time at the trigger, and the plans answered by then. The fetch has no counted
-/// reader, so the row's byte and last-read figures are -1.</para>
+/// #9535: the stall probe of a plan fetch phase. A fetch command still running after <see cref="Trigger"/> (half the
+/// lock timeout, so a lock wait is sampled inside it) gets one out-of-band wait sample
+/// (<see cref="StallWaitProbeRunner"/>), so the stored row names the wait.
+/// <para>One probe per phase run, never retried or awaited by the fetch: the first command to reach the trigger fires it.
+/// Its <c>budget_ms</c> is the phase's budget, which tells a fetch probe from a probe of the collector's read. It also
+/// carries the elapsed time and plans answered by then. The fetch has no counted reader, so byte and last-read figures
+/// are -1.</para>
 /// </summary>
 internal sealed class PlanFetchStallWatch
 {

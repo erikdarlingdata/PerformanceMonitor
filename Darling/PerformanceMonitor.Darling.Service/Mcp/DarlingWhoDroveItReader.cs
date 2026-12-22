@@ -223,10 +223,8 @@ internal static class DarlingWhoDroveItReader
 
     /// <summary>
     /// The newest raw text of each (database, hash) pair on the page (#11470, #11915). <c>probe</c> adds a NULL-database twin of an
-    /// empty-name pair, because the page keys NULL and empty together and the reader's dictionary keeps the later row (NULL sorts last), so
-    /// the final <c>ORDER BY</c> stays. <c>winners</c> is a backward scan of idx_query_stats_server_hash_time with <c>LIMIT 1</c>, so cost
-    /// follows the pairs and not the executions. The digest test is a correlated primary key probe, because an EXISTS would be hashed over
-    /// the whole dimension.
+    /// empty-name pair because the page keys NULL and empty together and the reader keeps the later row (NULL sorts last), so the final
+    /// <c>ORDER BY</c> stays. The digest test is a correlated primary key probe: an EXISTS would be hashed over the whole dimension.
     /// </summary>
     internal const string StatementTextSql = """
         WITH probe AS (
@@ -286,11 +284,9 @@ internal static class DarlingWhoDroveItReader
     internal sealed record HourlyMid(DateTime From, DateTime To);
 
     /// <summary>
-    /// #11775: where the io hourly rollup <paramref name="view"/> can stand in for the raw rows of the whole hours of a raw window. Null
-    /// unless the rollup has a measured floor and ceiling with at least one whole hour between them. <c>From</c> is the first hour boundary
-    /// after the window's start (raw counts <c>(start, end]</c>) or at the rollup's floor, <c>To</c> the last at or before the window's end
-    /// and the ceiling, so an unbuilt bucket and a raw row at an hour-aligned end stay with raw. The query and procedure rollups are built
-    /// an hour apart, so each has its own ceiling.
+    /// #11775: the whole hours of a raw window the io hourly rollup <paramref name="view"/> can stand in for. Null unless the rollup has a
+    /// measured floor and ceiling with a whole hour between them. Raw counts <c>(start, end]</c>, so unbuilt buckets and a raw row at an
+    /// hour-aligned end stay raw. The query and procedure rollups are built an hour apart, so each has its own ceiling.
     /// </summary>
     internal static HourlyMid? PlanHourlyMid(RollupCoverage coverage, string view, DateTime startUtc, DateTime endUtc)
     {
@@ -465,15 +461,14 @@ internal static class DarlingWhoDroveItReader
     internal sealed record CallerStatement(string QueryHash, long Samples, long Requests, double CpuMs, string? QueryText);
 
     /// <summary>
-    /// The active-query snapshots of the window grouped by (host_name, program_name, login_name), ranked by cpu_ms. A sampled request carries
-    /// cumulative cpu_time_ms and total_elapsed_time_ms at each capture, so each request counts once at its largest figure. A request is a
-    /// session_id plus its start (collection_time minus total_elapsed_time_ms, cut to the second), which jitters by milliseconds, so a start
-    /// near a second boundary can count twice: an overcount, never a loss. <c>elapsed_ms</c> is cut to the window at each capture (#8090),
-    /// the start key uses the uncut figure. A request running several statements adds its figure to each, so statement figures can sum above
-    /// the caller's. The WAITFOR shells get_active_queries drops are dropped here, and so is the sp_server_diagnostics session (#8090),
-    /// matched as the long-running-query alert matches it: by wait type and statement text, because it also does Extended Events work. It
-    /// runs for the life of the instance and would take the whole of <c>total_elapsed_ms</c>. The totals are window functions over every
-    /// group before the cap. Reads query_snapshots by (server_id, collection_time) range.
+    /// The window's active-query snapshots grouped by (host_name, program_name, login_name), ranked by cpu_ms. A request carries cumulative
+    /// times, so each counts once at its largest figure. Its identity is session_id plus start time cut to the second, so millisecond
+    /// jitter near a boundary can count it twice (an overcount, never a loss). <c>elapsed_ms</c> is cut to the window
+    /// at each capture (#8090), the start key is not. A multi-statement request adds its figure to each, so statement
+    /// figures can sum above the caller's. WAITFOR shells are dropped as get_active_queries drops them. So is
+    /// sp_server_diagnostics (#8090), which runs for the life of the instance. It is matched by wait type and statement
+    /// text as the long-running-query alert does, because it also does Extended Events work. Totals are window
+    /// functions over every group before the cap.
     /// </summary>
     internal const string LoadByCallerSql = $"""
         WITH snap AS MATERIALIZED (

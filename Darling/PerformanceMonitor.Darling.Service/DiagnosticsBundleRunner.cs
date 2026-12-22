@@ -669,16 +669,10 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
     }
 
     /// <summary>
-    /// The statement history, read through <c>get_store_query_history</c> (#5097): the tool's ranked mode, the top 25 rows by time
-    /// in the window, becomes the member as the tool wrote it, with each statement's text whole
-    /// (<see cref="DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistoryUncut"/>), because the bundle aliases the text before
-    /// <see cref="CompactStatementTexts"/> cuts it. A refusal or error the tool answers is the member as it is, with its
-    /// <c>status</c>. A store before V163 reads <c>not_present</c> and never reaches the tool.
+    /// <c>get_store_query_history</c>'s ranked mode (#5097) with text uncut, so the bundle aliases it before
+    /// <see cref="CompactStatementTexts"/>. A refusal or error keeps its <c>status</c>. Before V163 it is <c>not_present</c>.
     /// </summary>
-    /// <remarks>
-    /// The window is the bundle's <c>--hours</c>, clamped to the tool's range (1 to <see cref="DarlingMcpStoreQueryHistoryTools.MaxHours"/>).
-    /// When the clamp acts, the member carries <c>hours_back_clamped_from</c> with the value that was asked for.
-    /// </remarks>
+    /// <remarks>Window is <c>--hours</c> clamped to the tool's range, noted in <c>hours_back_clamped_from</c>.</remarks>
     internal static async Task<JsonNode?> StatementHistoryAsync(NpgsqlDataSource postgres, int hours, CancellationToken ct)
     {
         bool present;

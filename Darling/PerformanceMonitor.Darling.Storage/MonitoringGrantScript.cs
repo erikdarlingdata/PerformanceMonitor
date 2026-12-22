@@ -367,14 +367,15 @@ public static class MonitoringGrantScript
     }
 
     /// <summary>
-    /// The script. An Azure SQL Database (<paramref name="azureSqlDatabase"/>) gets the contained user and the database grants. Any other server gets
-    /// the login, the base grants and the msdb grants, plus the FinOps per-database grants when <paramref name="finOps"/>.
-    /// Running it twice is clean: the login and user are created only when missing and a repeated GRANT is a no-op.
-    /// <paramref name="awsRds"/> (#6889) is the RDS for SQL Server form: RDS has no sysadmin and refuses its master user CONNECT ANY DATABASE, ALTER SETTINGS
-    /// and some msdb grants, so those are left out and the login gets a user in each current user database. No effect on an Azure SQL Database script.
-    /// <paramref name="columnStatsDatabases"/> (#8798) adds the database-level SELECT the column_stats collector needs, in exactly those databases.
-    /// No list or an empty one adds nothing. On an Azure SQL Database script a non-empty list adds it for the database the script runs in
-    /// and names the listed databases to run it in.
+    /// The script. An Azure SQL Database (<paramref name="azureSqlDatabase"/>) gets the contained user and database
+    /// grants. Other servers get the login, base and msdb grants, plus FinOps per-database grants when
+    /// <paramref name="finOps"/>. Running it twice is clean.
+    /// <paramref name="awsRds"/> (#6889): RDS has no sysadmin and refuses its master user CONNECT ANY DATABASE,
+    /// ALTER SETTINGS and some msdb grants, so those are left out and the login gets a user in each current user
+    /// database. No effect on an Azure SQL Database script.
+    /// <paramref name="columnStatsDatabases"/> (#8798) adds the database-level SELECT that column_stats needs, in
+    /// exactly those databases (none when null or empty). An Azure script adds it for the database it runs in and
+    /// names the listed databases to run it in.
     /// </summary>
     public static string Build(
         GrantPrincipal principal, bool finOps, bool azureSqlDatabase, string? serverLabel = null, bool awsRds = false,

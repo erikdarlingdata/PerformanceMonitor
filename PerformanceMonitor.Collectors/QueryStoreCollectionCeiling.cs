@@ -12,13 +12,12 @@ using System.Globalization;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The longest a stored Query Store row's <c>collection_time</c> can trail its interval's start (#8570): one interval at
-/// the longest <c>INTERVAL_LENGTH_MINUTES</c> (a day), plus <see cref="WatermarkPolicy.MaxCatchup"/>, plus
+/// The longest a stored Query Store row's <c>collection_time</c> can trail its interval's start (#8570): one interval at the longest
+/// <c>INTERVAL_LENGTH_MINUTES</c> (a day), plus <see cref="WatermarkPolicy.MaxCatchup"/>, plus
 /// <see cref="QueryStoreReplicaRouting.MaxLookBack"/>, rounded up to whole hours.
-/// <para>The live read keeps intervals with <c>end_time &gt; @cutoff_time</c> (<see cref="WatermarkPolicy.ClampCatchup"/>,
-/// or W - L when looking back, <see cref="QueryStoreReplicaRouting.ComputeCutoff"/>). A backfill slice spans at most
-/// <see cref="QueryStoreBackfillState.MaxSliceSpan"/> and stamps its ceiling as <c>collection_time</c>. An outage does not
-/// widen the bound, and clock skew adds nothing because both compared values are stored ones.</para>
+/// <para>The live read keeps <c>end_time &gt; @cutoff_time</c> (<see cref="WatermarkPolicy.ClampCatchup"/>, or W - L when looking back,
+/// <see cref="QueryStoreReplicaRouting.ComputeCutoff"/>). A backfill slice spans at most <see cref="QueryStoreBackfillState.MaxSliceSpan"/>
+/// and stamps its ceiling as <c>collection_time</c>. Outages and clock skew do not widen the bound: both compared values are stored.</para>
 /// </summary>
 public static class QueryStoreCollectionCeiling
 {

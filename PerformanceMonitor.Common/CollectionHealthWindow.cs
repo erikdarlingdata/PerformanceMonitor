@@ -9,13 +9,10 @@
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The trailing window the Collection Health read covers in Lite and the Viewer, for every consumer of it. The read is
-/// anchored on now and does not follow a tab's range picker. Consumers: Lite's Collection Health grid and MCP
-/// <c>get_collection_health</c> tool, the Viewer's grid, the reads that stamp those rows, Lite's denied-since-last-success
-/// badge, the Viewer's Sweep Pressure and fleet reads, and the connection-failure sentence
-/// (<see cref="CollectionConnectionFailures"/>). They take the window from here so none covers different days from the rows
-/// beside it. The Darling service reads the same seven days through constants of its own
-/// (<c>ReadWindowBand.CollectionHealthHours</c>, <c>TimescaleSupport.CollectionHealthConsumerWindow</c>), each held by its tests.
+/// The trailing window of the Collection Health read in Lite and the Viewer, anchored on now (not the tab's range
+/// picker). Every consumer, including <see cref="CollectionConnectionFailures"/>'s sentence, takes it from here so none
+/// covers different days from the rows beside it. The Darling service reads the same days through its own constants
+/// (<c>ReadWindowBand.CollectionHealthHours</c>, <c>TimescaleSupport.CollectionHealthConsumerWindow</c>), held by tests.
 /// </summary>
 public static class CollectionHealthWindow
 {
