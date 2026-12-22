@@ -99,6 +99,8 @@ public static partial class DarlingWebEndpoints
         "/api/read/get_pg_buffer_usage",
         "/api/read/get_pg_extensions",
         "/api/read/get_pg_lock_stats",
+        "/api/read/get_pg_connections",
+        "/api/read/get_pg_connection_trend",
         "/api/read/get_pg_write_stats",
         "/api/read/get_pg_host_stats",
         "/api/read/get_pg_server_config",

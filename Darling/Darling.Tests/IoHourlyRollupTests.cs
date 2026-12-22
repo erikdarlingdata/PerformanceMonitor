@@ -102,25 +102,24 @@ public sealed class IoHourlyRollupRegistrationTests
     }
 
     [Fact]
-    public void TheGrid_GivesTheQueryIoViewTheSecondUnboundedLightPosition_AndTheBandHoldsNoThird()
+    public void TheGrid_RefreshesTheQueryIoViewAfterTheHeaviestRun_AndTheLightBandKeepsNoPositionForIt()
     {
         Assert.True(TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.QueryStatsIoHourlyView));
         Assert.False(TimescaleSupport.IsUnboundedCardinalityRefresh(TimescaleSupport.ProcedureStatsIoHourlyView));
 
-        /* #10226: the freeze takes the query interval hourly off the grid, so the light band has 11 positions (0-10)
-           and the query io view is its second unbounded LIGHT member (the corrected Query Store hourly is unbounded
-           but on the hour's tail, #8053), at 3 + 1 * 4 = 7. */
-        /* #11477: its end offset asks for a refresh minute of :15 or later, so the view is answered by identity at :29, the first minute after
-           the heaviest refresh's recorded run, and its band position :07 is the band's hole. */
+        /* #11477: its end offset asks for a refresh minute of :15 or later, so the view is answered by identity at :28, the first minute after
+           the heaviest refresh's recorded run. The light band's 10 positions (0-9) are all taken by other views (#12769). */
         Assert.Equal(TimescaleSupport.QueryStatsIoHourlyRefreshMinute, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.QueryStatsIoHourlyView));
-        Assert.Equal(new[] { 7 }, TimescaleSupport.LightBandHoleMinutes.ToArray());
-        Assert.DoesNotContain(7, TimescaleSupport.HourlyRefreshPhaseOrder.Select(v => TimescaleSupport.RefreshPhaseMinutesFor(v)));
+        Assert.Equal(28, TimescaleSupport.QueryStatsIoHourlyRefreshMinute);
+        Assert.Equal(
+            Enumerable.Range(0, 10),
+            TimescaleSupport.HourlyRefreshPhaseOrder.Select(v => TimescaleSupport.RefreshPhaseMinutesFor(v)).Where(m => m < TimescaleSupport.HeaviestRefreshStartMinute).OrderBy(m => m));
         Assert.Equal(
             3,
             TimescaleSupport.HourlyRefreshPhaseOrder.Count(v =>
                 v != TimescaleSupport.HeaviestHourlyRefreshView && TimescaleSupport.IsUnboundedCardinalityRefresh(v)));
-        /* The band separates its two unbounded LIGHT members and has no room for a third at position 3 + 2 * 4 = 11
-           of 0-10. */
+        /* The band has room for two separated unbounded members, and none for a third at position 3 + 2 * 4 = 11
+           of 0-9. */
         Assert.True(TimescaleSupport.LightBandHoldsUnboundedRefreshCount(2));
         Assert.False(TimescaleSupport.LightBandHoldsUnboundedRefreshCount(3));
 

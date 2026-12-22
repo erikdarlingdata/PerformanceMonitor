@@ -39,6 +39,7 @@ export const MEAN_ONLY_READS = new Set([
   "get_pg_checkpoint_trend", /* checkpoints and write ms per bucket: counts, drawn as the bucket mean */
   "get_cpu_utilization",
   "get_current_waits_trend", /* per-collection averages: a level, drawn as the bucket mean */
+  "get_pg_connection_trend", /* the capture with the most connections in each bucket: a level */
   "get_pg_cpu_utilization",
   "get_tempdb_trend",
   "get_memory_trend",

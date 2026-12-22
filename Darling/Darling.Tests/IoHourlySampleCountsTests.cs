@@ -49,12 +49,12 @@ public sealed class IoHourlySampleCountsTests
         Assert.DoesNotContain(minute, TimescaleSupport.CompressionPhaseMinutes);
         Assert.DoesNotContain(minute, IntervalChildMinutes);
 
-        /* Nothing between the parent's run end and the child's minute is free, so the child takes the first free minute. The light band's hole (the minute the
-           query io hourly left for #11477) is free on purpose: a child already stored on its minute keeps it, so no stored policy moves for the hole. */
+        /* Nothing between the parent's run end and the child's minute is free, so the child takes the first free minute. The minute right after the light band
+           is free on purpose (#12769): the procedure child stays on the :11 that existing stores already have, because nothing moves a stored child's policy. */
         for (var earlier = parentRunEnd; earlier < minute; earlier++)
         {
             var taken = gridMinutes.Contains(earlier)
-                || TimescaleSupport.LightBandHoleMinutes.Contains(earlier)
+                || earlier == TimescaleSupport.LightHourlyRefreshCount
                 || TimescaleSupport.CompressionPhaseMinutes.Contains(earlier)
                 || IntervalChildMinutes.Contains(earlier);
             Assert.True(taken, $":{earlier} is free and earlier than {child}'s :{minute}");

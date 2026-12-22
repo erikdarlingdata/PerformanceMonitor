@@ -53,6 +53,8 @@ internal static class WebDataStartNote
         ["get_pg_wait_sampling"] = "pg_wait_sampling",
         ["get_pg_kernel_stats"] = "pg_kernel_stats",
         ["get_pg_lock_stats"] = "pg_lock_stats",
+        ["get_pg_connections"] = "pg_connection_stats",
+        ["get_pg_connection_trend"] = "pg_connection_stats",
         ["get_pg_predicate_stats"] = "pg_predicate_stats",
 
         /* The change histories (#4966): each diffs the snapshots a config collector writes, so the rows' own times
@@ -310,6 +312,8 @@ internal static class WebDataStartNote
         ["get_pg_wait_sampling"] = "empty",
         ["get_pg_kernel_stats"] = "empty",
         ["get_pg_lock_stats"] = "empty",
+        ["get_pg_connections"] = "unavailable",
+        ["get_pg_connection_trend"] = "unavailable",
         ["get_pg_predicate_stats"] = "empty",
         ["get_server_config_changes"] = "empty",
         ["get_database_config_changes"] = "empty",

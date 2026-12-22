@@ -114,10 +114,19 @@ public static partial class TimescaleSupport
     public const int LightRefreshStepMinutes = 1;
 
     /// <summary>
-    /// The hourly refresh policies sharing the light band: all but <see cref="HeaviestHourlyRefreshView"/> and the tail
-    /// (<see cref="HierarchicalHourlyRefreshCount"/>, #8053).
+    /// The hourly refresh policies sharing the light band: all but <see cref="HeaviestHourlyRefreshView"/>, the tail
+    /// (<see cref="HierarchicalHourlyRefreshCount"/>, #8053) and <see cref="QueryStatsIoHourlyView"/> (#11477).
     /// </summary>
-    public static int LightHourlyRefreshCount => HourlyRefreshPhaseOrder.Count - 1 - HierarchicalHourlyRefreshCount;
+    public static int LightHourlyRefreshCount => HourlyRefreshPhaseOrder.Count(IsLightBandMember);
+
+    /// <summary>
+    /// Whether <paramref name="view"/> takes a position in the light band. The heaviest refresh, the tail and
+    /// <see cref="QueryStatsIoHourlyView"/> each have a minute of their own, so the band keeps no position for them (#12769).
+    /// </summary>
+    private static bool IsLightBandMember(string view) =>
+        !string.Equals(view, HeaviestHourlyRefreshView, StringComparison.Ordinal)
+        && !string.Equals(view, QueryStatsIoHourlyView, StringComparison.Ordinal)
+        && !HierarchicalHourlyRefreshViews.Contains(view);
 
     /// <summary>
     /// How many minutes the light band spans: the first light refresh's minute to the last one's. The guard sits after it, shared by
@@ -142,18 +151,10 @@ public static partial class TimescaleSupport
 
     /// <summary>
     /// The minute <see cref="QueryStatsIoHourlyView"/>'s refresh starts on (#11477): just past the recorded run of
-    /// <see cref="HeaviestHourlyRefreshView"/>, so two long aggregations never share CPU and disk (#3185). The light band
-    /// keeps a hole where it would sit (<see cref="LightBandHoleMinutes"/>).
+    /// <see cref="HeaviestHourlyRefreshView"/>, so two long aggregations never share CPU and disk (#3185).
     /// </summary>
     public static int QueryStatsIoHourlyRefreshMinute =>
         HeaviestRefreshStartMinute + (int)Math.Ceiling(HeaviestHourlyRefreshObservedCeilingSeconds / 60.0);
-
-    /// <summary>The minute of the light band the io hourly's slot left unused (#11477): where
-    /// <see cref="RefreshPhaseMinutesFor(IReadOnlyList{string}, string)"/> would have put it were it a light member.</summary>
-    public static IReadOnlyList<int> LightBandHoleMinutes =>
-        HourlyRefreshPhaseOrder.Contains(QueryStatsIoHourlyView)
-            ? new[] { LightBandMinuteOf(HourlyRefreshPhaseOrder, QueryStatsIoHourlyView) }
-            : Array.Empty<int>();
 
     /// <summary>
     /// One refresh slot as a percent of the hourly cadence, the default of #2136's Store Job Over Cadence warning. Fixed at
@@ -371,40 +372,19 @@ public static partial class TimescaleSupport
     /// <summary>
     /// The phase map over an explicit order, so tests can check injectivity at every order. Unbounded-cardinality members
     /// are spread <see cref="UnboundedLightRefreshSeparationIndexes"/> apart and bounded ones fill the rest (#3185).
-    /// <para><see cref="QueryStatsIoHourlyView"/> has its own minute (#11477) but is laid out as a light member so the
-    /// others keep theirs.</para>
+    /// <para>The heaviest refresh, the tail and <see cref="QueryStatsIoHourlyView"/> (#11477) are answered by identity.</para>
     /// </summary>
     internal static int RefreshPhaseMinutesFor(IReadOnlyList<string> order, string view)
-    {
-        var layoutMinute = LightBandMinuteOf(order, view);
-
-        return string.Equals(view, QueryStatsIoHourlyView, StringComparison.Ordinal)
-            ? QueryStatsIoHourlyRefreshMinute
-            : layoutMinute;
-    }
-
-    /// <summary>
-    /// The minute <paramref name="view"/> takes in the layout of <paramref name="order"/>: its light-band position,
-    /// the heaviest refresh's start or its tail minute. <see cref="QueryStatsIoHourlyView"/> is laid out as a light
-    /// member here and <see cref="RefreshPhaseMinutesFor(IReadOnlyList{string}, string)"/> moves it.
-    /// </summary>
-    private static int LightBandMinuteOf(IReadOnlyList<string> order, string view)
     {
         if (order is null)
         {
             throw new ArgumentNullException(nameof(order));
         }
 
-        /* #8053: a hierarchical hourly (built from another hourly on the grid) is answered by identity like the
-           heaviest refresh, with a minute on the hour's tail, so it is neither a light member nor one of the
-           unbounded members the band separates. */
-        var lightCount = order.Count(candidate =>
-            !string.Equals(candidate, HeaviestHourlyRefreshView, StringComparison.Ordinal)
-            && !HierarchicalHourlyRefreshViews.Contains(candidate));
+        var lightCount = order.Count(IsLightBandMember);
 
         var unboundedCount = order.Count(candidate =>
-            !string.Equals(candidate, HeaviestHourlyRefreshView, StringComparison.Ordinal)
-            && !HierarchicalHourlyRefreshViews.Contains(candidate)
+            IsLightBandMember(candidate)
             && UnboundedCardinalityRefreshViews.Contains(candidate));
 
         /* When the band cannot hold them separated, every light member takes a consecutive position —
@@ -434,9 +414,9 @@ public static partial class TimescaleSupport
         {
             var heaviest = string.Equals(candidate, HeaviestHourlyRefreshView, StringComparison.Ordinal);
             var hierarchical = !heaviest && HierarchicalHourlyRefreshViews.Contains(candidate);
+            var light = IsLightBandMember(candidate);
             var unbounded = separates
-                && !heaviest
-                && !hierarchical
+                && light
                 && UnboundedCardinalityRefreshViews.Contains(candidate);
 
             if (string.Equals(candidate, view, StringComparison.Ordinal))
@@ -449,6 +429,11 @@ public static partial class TimescaleSupport
                 if (hierarchical)
                 {
                     return HierarchicalRefreshTailStartMinute + hierarchicalOrdinal;
+                }
+
+                if (!light)
+                {
+                    return QueryStatsIoHourlyRefreshMinute;
                 }
 
                 var index = unbounded
@@ -466,7 +451,7 @@ public static partial class TimescaleSupport
             {
                 unboundedOrdinal++;
             }
-            else if (!heaviest)
+            else if (light)
             {
                 boundedOrdinal++;
             }

@@ -103,6 +103,7 @@ public static class CollectorCatalog
         PgWriteStatsCollector.Instance,
         PgExtensionAvailabilityCollector.Instance,
         PgLockStatsCollector.Instance,
+        PgConnectionStatsCollector.Instance,
         PgWaitSamplingCollector.Instance,
         PgKernelStatsCollector.Instance,
         PgPredicateStatsCollector.Instance,
