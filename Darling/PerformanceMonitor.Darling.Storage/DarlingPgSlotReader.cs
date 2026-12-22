@@ -68,7 +68,7 @@ public static class DarlingPgSlotReader
     /// A moved <c>stats_reset</c> or a fallen counter is a new start: the interval takes the new value whole, so no figure is negative.
     /// The first sample of a series is history and adds nothing.
     /// </summary>
-    private static readonly string s_decodingCtes = $"""
+    private static string DecodingCtes() => $"""
         decoding_sampled AS (
             SELECT
                 slot_name,
@@ -99,7 +99,7 @@ public static class DarlingPgSlotReader
 
     /// <summary>The decoding change alone, one row per slot with counters in the window, for the analysis read.</summary>
     public static readonly string PgSlotDecodingSql = $"""
-        WITH {s_decodingCtes}
+        WITH {DecodingCtes()}
         SELECT slot_name, intervals, counter_resets, {string.Join(", ", s_decodingCounters)}, stats_reset
         FROM decoding
         ORDER BY spill_bytes DESC NULLS LAST, slot_name
@@ -145,7 +145,7 @@ public static class DarlingPgSlotReader
             AND   collection_time <= $3
             ORDER BY slot_name, collection_time ASC
         ),
-        {s_decodingCtes}
+        {DecodingCtes()}
         SELECT
             l.slot_name,
             l.collection_time,
