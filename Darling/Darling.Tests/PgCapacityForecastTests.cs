@@ -14,7 +14,7 @@ using PerformanceMonitor.Darling.Storage;
 using Xunit;
 using R = PerformanceMonitor.Darling.Storage.DarlingPgCapacityForecastReader;
 
-namespace PerformanceMonitor.Darling.Tests;
+namespace Darling.Tests;
 
 /// <summary>#12770: the PostgreSQL capacity forecast over planted days.</summary>
 public sealed class PgCapacityForecastTests

@@ -15,7 +15,7 @@ using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
-namespace PerformanceMonitor.Darling.Tests;
+namespace Darling.Tests;
 
 /// <summary>#12770: the forecast's reader over a real store, on rows nobody has analyzed.</summary>
 /* #1776 own-store: the test mints its own scratch database through ScratchPostgres. */
