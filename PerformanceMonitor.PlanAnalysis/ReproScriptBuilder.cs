@@ -234,7 +234,7 @@ public static partial class ReproScriptBuilder
                    with wrong data */
                 var value = string.IsNullOrEmpty(p.CompiledValue) || !IsSafeLiteral(p.CompiledValue)
                     ? "?"
-                    : p.CompiledValue;
+                    : KeepBackslashBreaks(p.CompiledValue);
                 return $"    {p.Name} = {value}";
             });
 
@@ -488,12 +488,30 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Escapes single quotes in SQL strings for use inside N'...' literals.
+    /// Escapes text for use inside an N'...' literal: quotes, and a backslash before a line break,
+    /// which would otherwise join a comment's next line, such as a WHERE, to the comment.
     /// </summary>
     private static string EscapeSqlString(string value)
     {
-        return value.Replace("'", "''");
+        return KeepBackslashBreaks(value.Replace("'", "''"));
     }
+
+    /* A backslash right before a line break. */
+    private static readonly Regex s_backslashBreak = new(@"\\(\r\n|\n|\r)", RegexOptions.CultureInvariant, PlanRegex.DefaultTimeout);
+
+    /// <summary>
+    /// What to write inside a '...' literal so its backslashes and line breaks arrive as they are. To the server a
+    /// backslash right before a line break continues the string: it removes a backslash before CRLF or LF together
+    /// with the break, and one before a lone CR on its own. So such a backslash is written twice, followed by a
+    /// break for the second one to take. Takes contents or a whole literal; quotes are the caller's to double.
+    /// </summary>
+    private static string KeepBackslashBreaks(string literal) =>
+        s_backslashBreak.Replace(literal, match => match.Groups[1].Value switch
+        {
+            /* A lone CR survives a continuation, so the second backslash takes a CRLF before it. */
+            "\r" => "\\\\\r\n\r",
+            var newline => "\\\\" + newline + newline,
+        });
 
     /// <summary>
     /// Makes text safe inside the header's block comment. "*/" would close it and "/*" would open a nested
