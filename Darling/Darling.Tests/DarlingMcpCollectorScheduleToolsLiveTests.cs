@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Collections.Generic;
 using System;
 using System.Globalization;
 using System.Linq;
@@ -108,6 +109,34 @@ public sealed class DarlingMcpCollectorScheduleToolsLiveTests
             "set_collector_run_at" => DarlingMcpCollectorScheduleTools.SetCollectorRunAt(source, collector, (string)args["run_at"]!, server, cancellationToken: ct),
             var other => throw new InvalidOperationException($"unexpected undo tool {other}"),
         };
+    }
+
+    /// <summary>
+    /// #3477: the service's reload reads a stored database scope, and a disable through the command executor's
+    /// upsert changes only <c>enabled</c>, so the scope stays stored.
+    /// </summary>
+    [Fact]
+    public async Task AStoredDatabaseScope_IsReadByTheReload_AndKeptByADisable()
+    {
+        await WithStoreAsync(async (source, owner, ct) =>
+        {
+            await ExecAsync(owner, $"INSERT INTO config.config_collector_schedules (server_id, collector_name, enabled, databases) VALUES (NULL, '{Delta}', TRUE, ARRAY['RefDb']), ({ServerA}, '{Delta}', TRUE, ARRAY['OwnDb'])", ct);
+            Assert.Equal(new[] { "OwnDb" }, (await RunnerScopeAsync(source, ServerA, ct))!);
+
+            Parse(await DarlingMcpCollectorScheduleTools.DisableCollector(source, Delta, null, cancellationToken: ct));
+            Parse(await DarlingMcpCollectorScheduleTools.DisableCollector(source, Delta, "sched-alpha", cancellationToken: ct));
+
+            Assert.False((await RunnerSeesAsync(source, Delta, ServerA, ct)).Enabled);
+            Assert.Equal(new[] { "OwnDb" }, (await RunnerScopeAsync(source, ServerA, ct))!);
+            Assert.Equal(new[] { "RefDb" }, (await RunnerScopeAsync(source, ServerB, ct))!);
+        });
+    }
+
+    private static async Task<IReadOnlyList<string>?> RunnerScopeAsync(NpgsqlDataSource source, int serverId, CancellationToken ct)
+    {
+        var view = await new StoreConfigProvider(source).LoadViewAsync(new DarlingConfig(), ct);
+        Assert.NotNull(view);
+        return StoreConfigProvider.ResolveDatabaseScope(Delta, serverId, view.ScheduleOverrides);
     }
 
     [Fact]

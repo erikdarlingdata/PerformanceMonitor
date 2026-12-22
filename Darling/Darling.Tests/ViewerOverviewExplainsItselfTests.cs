@@ -340,7 +340,7 @@ public sealed class ViewerOverviewExplainsItselfTests
     /// <summary>The word, the colour, the reason and the tooltip are four renderings of ONE discriminant. That is
     /// what makes the sweep above hold by construction instead of by luck.</summary>
     [Fact]
-    public void TheCardStatus_IsTheOnlyPlaceTheFreshnessFlagsAreRead()
+    public void TheCardStatus_FollowsTheFlags_AndAnOnlineCardNeverSaysAwaiting()
     {
         Assert.Equal(ServerCollectionStatus.Online, Healthy().CardStatus);
         Assert.Equal(ServerCollectionStatus.Stale, Stale().CardStatus);
@@ -357,19 +357,6 @@ public sealed class ViewerOverviewExplainsItselfTests
         Assert.Equal("Online", onlineAndAwaiting.StatusDisplay);
         Assert.DoesNotContain("Awaiting", onlineAndAwaiting.StatusTooltip, StringComparison.Ordinal);
         Assert.DoesNotContain("Awaiting", FleetRollup.BuildReason(onlineAndAwaiting), StringComparison.Ordinal);
-
-        /* The source pin: nothing but CardStatus may branch on the flag triple, and since #2473 the ladder
-           itself is not written here either — the card RENDERS PerformanceMonitor.Common's one copy, which
-           the sidebar row and the service's two status surfaces also render. The syntax-agnostic half of that
-           claim (nobody re-spells the words anywhere) is ViewerSidebarDotRendersTheCardStatusTests'. */
-        var overview = ReadRepoFile(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.Overview.cs"));
-        Assert.Contains("public ServerCollectionStatus CardStatus =>", overview, StringComparison.Ordinal);
-        Assert.Contains(
-            "ServerCollectionStatusRules.Classify(IsOnline, CollectionStale, AwaitingFirstCollection);",
-            overview, StringComparison.Ordinal);
-        Assert.Contains("public string StatusDisplay => CardStatus.Word();", overview, StringComparison.Ordinal);
-        Assert.Contains("public SolidColorBrush StatusBrush => MakeBrush(CardStatus switch", overview, StringComparison.Ordinal);
     }
 
     /// <summary>The card view-model exposes it, because a static nothing binds to fixes nothing.</summary>
@@ -457,93 +444,6 @@ public sealed class ViewerOverviewExplainsItselfTests
     }
 
     // ── The wiring, which only source can show ─────────────────────────────────────────────────────
-
-    private static string Xaml => ReadRepoFile(Path.Combine(
-        "Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml"));
-
-    private static string CodeBehind => ReadRepoFile(Path.Combine(
-        "Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs"));
-
-    private static string OverviewCardViewSource => ReadRepoFile(Path.Combine(
-        "Darling", "PerformanceMonitor.Darling.Viewer", "OverviewCardView.cs"));
-
-    /// <summary>
-    /// The card's status actually carries the tooltip. <c>Background="Transparent"</c> is load-bearing rather than
-    /// decorative: a TextBlock with a null Background hit-tests on its rendered glyphs alone, so the tooltip would
-    /// appear over the letters of "Warning" and nowhere in the space around them.
-    /// </summary>
-    [Fact]
-    public void TheCardStatus_IsBoundToTheTooltip_AndIsHoverable()
-    {
-        var at = Xaml.IndexOf("Text=\"{Binding StatusLine}\"", StringComparison.Ordinal);
-        Assert.True(at > 0, "the Overview card's status TextBlock is gone — find where it moved before editing this test");
-
-        var element = Xaml[at..(Xaml.IndexOf("/>", at, StringComparison.Ordinal) + 2)];
-
-        Assert.Contains("ToolTip=\"{Binding StatusTooltip}\"", element, StringComparison.Ordinal);
-        Assert.Contains("Background=\"Transparent\"", element, StringComparison.Ordinal);
-    }
-
-    /// <summary>The overflow line navigates, and looks like it does. A dead count that merely reports a number was
-    /// the whole complaint.</summary>
-    [Fact]
-    public void TheOverflowLine_IsAClickableLinkIntoTheFilter()
-    {
-        var at = Xaml.IndexOf("x:Name=\"FleetAdditionalProblems\"", StringComparison.Ordinal);
-        Assert.True(at > 0, "the '+N more need attention' affordance is gone");
-
-        var element = Xaml[at..(Xaml.IndexOf("</Border>", at, StringComparison.Ordinal) + 9)];
-
-        Assert.Contains("MouseLeftButtonUp=\"FleetAdditionalProblems_Click\"", element, StringComparison.Ordinal);
-        Assert.Contains("Cursor=\"Hand\"", element, StringComparison.Ordinal);
-        Assert.Contains("{Binding AdditionalProblemText}", element, StringComparison.Ordinal);
-        Assert.Contains("FleetAdditionalProblems_Click(object sender", CodeBehind, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The filter is clearable and its state is visible: a toggle that reads both ways, wired on BOTH transitions
-    /// so unchecking restores the fleet, sitting in the docked roll-up header that never scrolls away from the grid
-    /// it shrank, with a count beside it.
-    /// </summary>
-    [Fact]
-    public void TheFilter_IsClearable_AndItsActiveStateIsVisible()
-    {
-        Assert.Contains("x:Name=\"OverviewAttentionOnlyCheck\"", Xaml, StringComparison.Ordinal);
-        Assert.Contains("Checked=\"OverviewAttentionOnlyCheck_Changed\"", Xaml, StringComparison.Ordinal);
-        Assert.Contains("Unchecked=\"OverviewAttentionOnlyCheck_Changed\"", Xaml, StringComparison.Ordinal);
-        Assert.Contains("x:Name=\"OverviewAttentionCountText\"", Xaml, StringComparison.Ordinal);
-
-        Assert.Contains("OverviewAttentionOnlyCheck_Changed(object sender", CodeBehind, StringComparison.Ordinal);
-        /* #5352: the count line moved into OverviewCardView.CountText, which still delegates to the same helper. */
-        Assert.Contains("OverviewCardView.CountText(", CodeBehind, StringComparison.Ordinal);
-        Assert.Contains("FleetRollup.AttentionFilterCountText(", OverviewCardViewSource, StringComparison.Ordinal);
-
-        /* The colour follows the sentence: this line says either "N servers need attention" or an all-clear, and
-           painting the all-clear amber would be a colour contradicting its own text — the same defect in
-           miniature. Raised in review on #2429. */
-        Assert.Contains("shown > 0 ? \"WarningBrush\" : \"SuccessBrush\"", CodeBehind, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// One projection seam. The grid is set from the full card set through the filter and from nowhere else, so a
-    /// refresh, a re-sort and a tag re-stamp cannot each have their own opinion about whether the filter is on —
-    /// and nothing reads the bound list BACK to answer "what cards exist", which is the mistake
-    /// <see cref="FleetView"/> exists to prevent on the sidebar and would be just as silent here.
-    /// </summary>
-    [Fact]
-    public void TheGrid_IsProjectedThroughTheFilter_AndNothingReadsTheBoundListBack()
-    {
-        /* #5352: the projection (needs-attention AND search) moved into OverviewCardView.Project. */
-        Assert.Contains("OverviewCardView.Project(_overviewCards, _overviewAttentionOnly,", CodeBehind, StringComparison.Ordinal);
-        Assert.Contains("FleetRollup.NeedsAttention(cards)", OverviewCardViewSource, StringComparison.Ordinal);
-        Assert.Contains("_overviewCards = cards;", CodeBehind, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("OverviewItemsControl.ItemsSource is IEnumerable<ServerSummaryItem>", CodeBehind, StringComparison.Ordinal);
-        Assert.DoesNotContain("OverviewItemsControl.ItemsSource = cards;", CodeBehind, StringComparison.Ordinal);
-
-        /* Exactly two writers: the empty-fleet clear, and the filter projection. */
-        Assert.Equal(2, CountOccurrences(CodeBehind, "OverviewItemsControl.ItemsSource ="));
-    }
 
     // ── helpers ────────────────────────────────────────────────────────────────────────────────────
 

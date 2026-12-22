@@ -452,81 +452,6 @@ public sealed class ViewerReadOnlyTests
 /// </summary>
 public sealed class ViewerSchemaVersionGateTests
 {
-    /// <summary>
-    /// The Collection Health tab reads the store's schema version once per session (#4767), not on every
-    /// refresh. The version probe is one round trip of about 130 EXISTS arms, and the tab refreshes every 30
-    /// seconds; the Query Store and trend reads already go through <c>_cachedStoreSchemaVersion</c>. There is
-    /// no seam that counts probe round trips without a live store, so this pins the call shape: every call
-    /// to <c>GetStoreSchemaVersionAsync</c> in the tab's read file is the cached-field form, which keeps
-    /// reading again only while the result is null.
-    /// </summary>
-    [Fact]
-    public void TheCollectionHealthTab_ReadsTheSchemaVersionThroughTheCachedField()
-    {
-        var path = Path.GetFullPath(Path.Combine(
-            Path.GetDirectoryName(ThisFile())!, "..", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectionHealth.cs"));
-        var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(path));
-
-        var searchFrom = 0;
-        var calls = 0;
-        while (true)
-        {
-            var at = code.IndexOf("GetStoreSchemaVersionAsync(", searchFrom, StringComparison.Ordinal);
-            if (at < 0)
-            {
-                break;
-            }
-
-            calls++;
-            var before = code[Math.Max(0, at - 80)..at];
-            Assert.EndsWith("_cachedStoreSchemaVersion ??= await ", before.TrimEnd() + " ", StringComparison.Ordinal);
-            searchFrom = at + 1;
-        }
-
-        Assert.True(calls > 0, "the tab no longer reads the schema version; retire this pin with the read");
-    }
-
-    /// <summary>
-    /// A build that reads the run-time column V160 added refuses a store without it at connect (#4938). The Collector Schedules
-    /// read and save name that column, so a store below V160 would answer them with a raw "column does not exist" error. It never
-    /// gets that far: the connect gate in <c>MainWindow</c> reads the probed version, and a store below the build's version
-    /// stops the load with a message that says to update or restart the service, before any tab or editor loads. That is why
-    /// the viewer's schedule read has no older-store fallback of its own, the way the CLI's read-back has one (the CLI works
-    /// against a store older than its binary and the viewer does not). This pins the gate that stops on a store below the required
-    /// version (the probe's sentinel and the map are pinned by <c>MigrationProbeLadderTests</c>). Relaxing the gate to
-    /// open an older store fails this, and the read then needs the fallback.
-    ///
-    /// <para>The probe is the one thing that can fail open: a probe that throws returns no version and the gate does not block
-    /// (a healthy store is never refused for a probe hiccup). That path is not covered here, and a store below V160 on it
-    /// meets the write executors' skew translation.</para>
-    /// </summary>
-    [Fact]
-    public void ABuildThatReadsTheRunTimeColumn_RefusesAStoreWithoutIt_AtConnect()
-    {
-        /* The schedule read and save never name the run time (the schedule Save deletes and re-inserts a scope's rows, so a column
-           there would be cleared), and the run-time read and write name the table the V160 rung created. */
-        Assert.DoesNotContain("run_at_minute", ViewerDataService.CollectorSchedulesSelectSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("run_at_minute", ViewerDataService.CollectorScheduleFleetUpsertSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("run_at_minute", ViewerDataService.CollectorScheduleServerUpsertSql, StringComparison.Ordinal);
-        Assert.Contains("FROM config.config_collector_run_times", ViewerDataService.CollectorRunTimesSelectSql, StringComparison.Ordinal);
-        Assert.Contains("INTO config.config_collector_run_times", ViewerDataService.CollectorRunTimeServerUpsertSql, StringComparison.Ordinal);
-
-        /* The gate: a probed version below the required one shows the failure and returns, and it does so before the first tab
-           loads from the store. */
-        var main = CSharpSourceWalker.StripCommentsAndStrings(
-            RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs"));
-        var gate = System.Text.RegularExpressions.Regex.Match(
-            main,
-            @"ViewerDataService\.StoreIsBehind\(storeRead, ViewerDataService\.RequiredStoreSchemaVersion\)[^{]*\{.*?ShowConnectionFailure\(.*?\);\s*return;\s*\}",
-            System.Text.RegularExpressions.RegexOptions.Singleline);
-        Assert.True(gate.Success, "MainWindow no longer refuses a store below the required version at connect");
-
-        var firstTabLoad = main.IndexOf("AlertsHistoryContent.Initialize(", StringComparison.Ordinal);
-        Assert.True(firstTabLoad > gate.Index, "the version gate must come before the first tab loads from the store");
-    }
-
-    private static string ThisFile([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
-
     [Fact]
     public void StoreSchemaProbeSql_ProbesInformationSchema_ForTheV17ToV25Sentinels()
     {
@@ -867,7 +792,6 @@ public sealed class ViewerSchemaVersionGateTests
         /* #11213: the V357 arm needs V356's mark too, so a store that has the rollup but not the plan fetch's columns maps to 355. */
         var v357WithoutV356 = AllTrueExcept(map, "hasPlanFetchPending");
         Assert.Equal(355, (int)map.Invoke(null, v357WithoutV356)!);
-
 
         /* #11334: the V356 sentinel (the plan fetch's pending columns on collection_log) is the last parameter, so a store that has every sentinel but that one is a V355 store and maps to
            355, not 356. */

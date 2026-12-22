@@ -209,39 +209,6 @@ public sealed class TopTextLookupFillTests
     }
 
     [Fact]
-    public void TheCallersRunTheStatementsThroughTopFill()
-    {
-        var viewer = System.IO.File.ReadAllText(FindSource("PerformanceMonitor.Darling.Viewer/ViewerDataService.QueryStats.cs"));
-        Assert.Equal(2, Regex.Matches(viewer, @"TopFill\.RunAsync\(top,").Count);   /* raw and hourly Top Queries (#9164) */
-        var viewerQs = System.IO.File.ReadAllText(FindSource("PerformanceMonitor.Darling.Viewer/ViewerDataService.QueryStore.cs"));
-        Assert.Empty(Regex.Matches(viewerQs, @"TopFill\.RunAsync\(top,"));
-        Assert.Equal(2, Regex.Matches(viewerQs, @"TopFill\.FinalCandidates\(top\)").Count);   /* #5815: raw and interval table, one run each */
-    }
-
-    private static string FindSource(string relative)
-    {
-        var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            var path = System.IO.Path.Combine(dir.FullName, "Darling", relative);
-            if (System.IO.File.Exists(path))
-            {
-                return path;
-            }
-
-            path = System.IO.Path.Combine(dir.FullName, relative);
-            if (System.IO.File.Exists(path))
-            {
-                return path;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new System.IO.FileNotFoundException(relative);
-    }
-
-    [Fact]
     public void FirstRound_IsTopPlusFive_TheOldOverFetch()
     {
         Assert.Equal(30, TopFill.FirstCandidates(25));

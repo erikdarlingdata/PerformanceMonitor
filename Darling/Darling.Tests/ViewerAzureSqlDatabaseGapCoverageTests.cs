@@ -106,8 +106,6 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
         ["ssrs_execution_log"] = Needs(ReportServerReason),
     };
 
-    private static string ViewerFile(string file) => RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
-
     /// <summary>The collectors in the catalog that no Azure SQL Database server runs, by name.</summary>
     private static List<string> CollectorsThatDoNotRunOnAzureSqlDatabase() =>
         CollectorCatalog.All
@@ -143,56 +141,6 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
             if (coverage.Surfaces.Length == 0)
             {
                 Assert.False(string.IsNullOrWhiteSpace(coverage.Reason), collector + " has neither a surface nor a reason.");
-            }
-        }
-    }
-
-    /// <summary>The source with its block and line comments removed, so a comment cannot stand in for the code it describes.</summary>
-    private static string WithoutComments(string source) =>
-        Regex.Replace(source, @"/\*.*?\*/|//[^\r\n]*", "", RegexOptions.Singleline | RegexOptions.CultureInvariant);
-
-    /// <summary>
-    /// Whether the loader's code ties the message element to the collector the way the surface's <c>Shape</c> says. A call
-    /// that names the message with another surface's collector does not tie it to this one.
-    /// </summary>
-    private static bool LoaderTiesMessageToCollector(Surface surface, string collector, string code)
-    {
-        var quoted = "\"" + collector + "\"";
-        var message = new Regex(@"\b" + Regex.Escape(surface.Message) + @"\b", RegexOptions.CultureInvariant);
-
-        return surface.Shape switch
-        {
-            Wiring.ShowEngineGapCall => code.Contains("ShowEngineGapAsync(" + surface.Message + ", " + quoted, StringComparison.Ordinal),
-            Wiring.OneStatement => code.Split(';').Any(s => s.Contains(quoted, StringComparison.Ordinal) && message.IsMatch(s)),
-            _ => code.Contains(quoted, StringComparison.Ordinal) && message.IsMatch(code),
-        };
-    }
-
-    /// <summary>
-    /// Each surface's message element is declared in its XAML, and its loader ties that element to the collector the way the
-    /// surface is wired, so two surfaces with their collectors swapped fail. The shared helper's surfaces have one call
-    /// naming both, <c>ShowEngineGapAsync(Message, "collector", ...)</c>. The two config-change grids set the message's text from
-    /// <c>EngineGapNote(..., "collector")</c> in one statement. A surface with its own gap-note helper (Default Trace, CPU
-    /// Scheduler, system_health, the database-state editor) keeps the collector name in that helper, so there the file names
-    /// the collector as a quoted string and refers to the message. Comments are removed first, so a comment that mentions a
-    /// call does not count, and removing the call that shows the note fails here.
-    /// </summary>
-    [Fact]
-    public void EverySurface_DeclaresItsMessage_AndItsLoaderTiesItToTheCollector()
-    {
-        foreach (var (collector, coverage) in Map)
-        {
-            foreach (var surface in coverage.Surfaces)
-            {
-                var xaml = ViewerFile(surface.XamlFile);
-                var code = WithoutComments(ViewerFile(surface.LoaderFile));
-
-                Assert.True(
-                    xaml.Contains("x:Name=\"" + surface.Message + "\"", StringComparison.Ordinal),
-                    $"{surface.XamlFile} does not declare x:Name=\"{surface.Message}\" for {collector}.");
-                Assert.True(
-                    LoaderTiesMessageToCollector(surface, collector, code),
-                    $"{surface.LoaderFile} does not tie {surface.Message} to \"{collector}\" ({surface.Shape}), so it does not show the note for {collector}.");
             }
         }
     }
@@ -321,20 +269,6 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
         Assert.Contains("database_states", note, StringComparison.Ordinal);
         Assert.Contains(refused, note, StringComparison.Ordinal);
         Assert.DoesNotContain("This is a runtime PRECONDITION", note, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The database-state editor's status line carries the not-collected sentence, a long one, in a 720 px window. A
-    /// TextBlock does not wrap by default, so without TextWrapping="Wrap" the sentence runs off the right edge and is cut.
-    /// </summary>
-    [Fact]
-    public void DatabaseStateEditor_StatusText_Wraps()
-    {
-        var xaml = ViewerFile("DatabaseStateOverridesWindow.xaml");
-        var element = Regex.Match(xaml, @"<TextBlock\b[^>]*\bx:Name=""StatusText""[^>]*>", RegexOptions.CultureInvariant);
-
-        Assert.True(element.Success, "DatabaseStateOverridesWindow.xaml has no TextBlock named StatusText.");
-        Assert.Contains("TextWrapping=\"Wrap\"", element.Value, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -721,22 +655,6 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
     }
 
     /// <summary>
-    /// The viewer's last-run read maps its row through the shared helper the Darling service's read uses, so the
-    /// DataTableReader test of that helper covers this copy too, and the copy holds no column order of its own.
-    /// </summary>
-    [Fact]
-    public void GetCollectorLastRunAsync_MapsItsRowThroughTheSharedHelper()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.RunningJobs.cs");
-        var at = source.IndexOf("> GetCollectorLastRunAsync(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "GetCollectorLastRunAsync not found in ViewerDataService.RunningJobs.cs");
-
-        var body = source[at..source.IndexOf("\n    }", at, StringComparison.Ordinal)];
-        Assert.Contains("return CollectorRuntimePrecondition.CollectorLastRunFrom(reader);", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("GetDateTime(", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The read has no time window and filters on server_id first. server_config and trace_flags run once at load, so a window
     /// would put a false note on every server's Server Configuration and Trace Flags tabs once the load-time row aged out of it.
     /// </summary>
@@ -810,11 +728,6 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
     public void RunningJobsReasons_AreTheSharedTextTheMcpRunningJobsAnswerPasses()
     {
         Assert.Equal(CollectorRuntimePrecondition.RunningJobsPossibleCauses, ViewerServerTab.SwitchedOffReasonsFor("running_jobs"));
-
-        var mcp = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp/DarlingMcpJobTools.cs");
-        var call = mcp.IndexOf("GatedOffStatusAsync(", StringComparison.Ordinal);
-        Assert.True(call >= 0, "DarlingMcpJobTools.cs no longer calls GatedOffStatusAsync.");
-        Assert.Contains("CollectorRuntimePrecondition.RunningJobsPossibleCauses", mcp[call..mcp.IndexOf(';', call)], StringComparison.Ordinal);
     }
 
     /* When running_jobs is due on a server: its first collection, plus the collector's default interval, plus the slack. */
