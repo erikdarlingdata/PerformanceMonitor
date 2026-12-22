@@ -69,13 +69,10 @@ public class BaselineBucket
     };
 
     /// <summary>
-    /// The effective stddev with a proportional minimum floor plus, for bounded metrics, an absolute floor, so a variance-collapsed baseline
-    /// cannot produce a giant z-score. Returns 0 when both mean and stddev are 0 (zero activity): callers skip scoring or fall back to the absolute bar.
-    /// <para>
-    /// #3859: the absolute floor is NOT consulted on zero activity. The zero-activity arm runs first so <see cref="IsZeroHistory"/> stays reachable
-    /// for bounded metrics (memory 4.0, CPU 5.0): a floor consulted first would hand the gate a dispersion no sample ever showed.
-    /// Pinned in <c>RobustBaselineTests</c>.
-    /// </para>
+    /// The stddev with a proportional floor, plus an absolute floor for bounded metrics, so a collapsed baseline cannot yield a giant
+    /// z-score.
+    /// Zero activity returns 0 before the absolute floor applies, which keeps <see cref="IsZeroHistory"/> reachable (#3859).
+    /// Callers then skip scoring or use the absolute bar.
     /// </summary>
     public double EffectiveStdDev
     {
@@ -87,11 +84,8 @@ public class BaselineBucket
     }
 
     /// <summary>
-    /// The robust twin of <see cref="EffectiveStdDev"/> (#1743): MAD scaled to sigma units through the 0.6745 consistency constant, with the same floor
-    /// semantics (1%-of-center minimum, plus the absolute floor for bounded metrics). Returns 0 for zero-activity buckets, so callers skip scoring.
-    /// <para>
-    /// #3859: like the classical twin, the absolute floor is skipped on zero activity so the zero-history arm (#3849) reads the bucket.
-    /// </para>
+    /// The robust twin of <see cref="EffectiveStdDev"/> (#1743): MAD over the 0.6745 consistency constant gives sigma units, with the same
+    /// floors. The absolute floor is skipped on zero activity (#3859, #3849).
     /// </summary>
     public double EffectiveRobustSigma
     {
@@ -103,13 +97,9 @@ public class BaselineBucket
     }
 
     /// <summary>
-    /// Baseline confidence (#1743) from the tier the selection collapsed to (Flat rests on a coarser claim than Full) and how close the bucket
-    /// is to its tier's trust floors. An untrustworthy bucket scores 0 because its verdicts route to the absolute-fallback path, which ignores confidence.
-    /// <para>
-    /// #3691 lane 41: a ZERO-HISTORY bucket (<see cref="IsZeroHistory"/>) scores the confidence its tier and density earn although it is not trustworthy.
-    /// A month of zeros is the most confident statement a baseline can make about a metric bounded below by zero, and the scorer multiplies this number into
-    /// the extremity's severity, so 0 would zero the finding the zero-history arm exists to raise.
-    /// </para>
+    /// Confidence (#1743) from the selected tier and how close the bucket is to its trust floors. An untrustworthy bucket scores 0, as its
+    /// verdicts take the absolute fallback. A zero-history bucket (<see cref="IsZeroHistory"/>) still earns confidence, because the scorer
+    /// multiplies it into severity and 0 would zero the finding (#3691).
     /// </summary>
     public double Confidence
     {
@@ -151,20 +141,10 @@ public class BaselineBucket
     }
 
     /// <summary>
-    /// #3691 lane 41: a bucket whose tier floors are cleared and whose every statistic is zero, a month of samples in which this metric was never non-zero.
-    /// <para>
-    /// <see cref="EffectiveStdDev"/> returns 0 for such a bucket, so <see cref="IsTrustworthy"/> is false however many samples it holds. Without this flag a
-    /// clean month routed to the absolute fallback and read "first occurrence, no baseline yet", which understated a spike against it. A month of
-    /// zeros is the strongest statement a baseline can make about a metric bounded below by zero.
-    /// </para>
-    /// <para>
-    /// Mutually exclusive with <see cref="IsTrustworthy"/> (trustworthy needs <c>EffectiveStdDev &gt; 0</c>). Too few samples AND all zero is neither,
-    /// a young store that keeps the absolute-fallback path.
-    /// </para>
-    /// <para>
-    /// BOTH frames must be zero (mean/stddev AND median/MAD): a bucket whose classical statistics collapsed while its median/MAD did not is a rollup
-    /// artefact, not a quiet hour. <c>&lt;= 0</c> on the dispersions mirrors <see cref="EffectiveStdDev"/>, since a single-sample variance can be negative.
-    /// </para>
+    /// Tier floors cleared and every statistic zero: the metric was never non-zero (#3691). <see cref="EffectiveStdDev"/> is 0, so
+    /// <see cref="IsTrustworthy"/> is false, and without this flag a clean month reads "first occurrence". Too few samples is neither.
+    /// <para>Both frames must be zero: classical statistics that collapsed while median/MAD did not are a rollup artefact.
+    /// <c>&lt;= 0</c> because a single-sample variance can be negative.</para>
     /// </summary>
     public bool IsZeroHistory =>
         ClearsTierFloors && Mean == 0 && StdDev <= 0 && Median == 0 && Mad <= 0;

@@ -15,30 +15,23 @@ using Microsoft.AspNetCore.Http;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// Who is making this request and what they may do: the seam between the auth middleware (which resolves it once per request) and
-/// everything downstream (#2550). Consumers read it from <see cref="HttpContext.Items"/> via <see cref="FromContext"/>, not from per-endpoint
-/// attributes, so a new endpoint is covered by the middleware's group-level write gate without knowing this type.
-///
-/// <para>Seats: the shared token (<see cref="Subject"/> null, edit); an OIDC admin (named, edit); an OIDC viewer (named, read-only);
-/// a named web token (#7735: <see cref="TokenName"/> set, role from the live set on every request); a scoped reader (<see cref="AllowedTagIds"/>
-/// from the live set on every request, never in the cookie, limiting reads to servers under those tags); and <see cref="ReadsOnly"/>
-/// (<see cref="Subject"/> null, read-only), stored for every request on a <c>web.allowTokenlessLoopback</c> dashboard with no token and for a
-/// shared-token session when the token is under the length floor.</para>
-///
-/// <para>The role must survive the round-trip, and the session cookie is the only thing that carries it (#2583). Its subject slot holds an
-/// encoded seat: <c>o3:a:{ownerKey}:{b64u(displayName)}:{b64u(grantedBy)}:{subject}</c> / <c>o3:v:...</c> (an empty name or grant segment is
-/// null; base64url holds no <c>:</c>, so the subject, last, may). <c>o2:{a|v}:{ownerKey}:{subject}</c> and <c>o1:a:{subject}</c> / <c>o1:v:{subject}</c>
-/// still read, without display name or grant (and for <c>o1</c>, owner key). Display name and grant are display-only. The prefix rides inside the
-/// HMAC-signed region, so a viewer cannot promote themselves. A subject-bearing cookie that decodes to neither shape is refused, because an
-/// un-decodable identity would put an unnamed principal behind the write paths.</para>
-///
-/// <para>A named web token's cookie (<c>t1:{name}</c>) carries the name only: the middleware looks it up in the resolved token set, so a removed
-/// token ends its sessions and a role change applies. <see cref="TryResolveSeat"/> returns it read-only with <see cref="TokenName"/> set.</para>
+/// Who is making a request and what they may do (#2550). The auth middleware resolves it once, and consumers read it with
+/// <see cref="FromContext"/>, so a new endpoint is covered by the group-level write gate without knowing this type.
+/// <para>Seats: shared token (<see cref="Subject"/> null, edit), OIDC admin (edit) and viewer (read-only), named web token (#7735,
+/// <see cref="TokenName"/> set, role from the live set on each request), scoped reader (<see cref="AllowedTagIds"/> from the live set,
+/// never in the cookie) and <see cref="ReadsOnly"/> (<see cref="Subject"/> null, read-only: <c>web.allowTokenlessLoopback</c> with no
+/// token, or a shared token under the length floor).</para>
+/// <para>Only the session cookie carries the role (#2583): <c>o3:a:{ownerKey}:{b64u(displayName)}:{b64u(grantedBy)}:{subject}</c> or
+/// <c>o3:v:...</c> (an empty name or grant is null, and the subject is last so it may hold <c>:</c>).
+/// <c>o2:{a|v}:{ownerKey}:{subject}</c> and <c>o1:{a|v}:{subject}</c> still read. Display name and grant are display-only. The prefix
+/// is inside the HMAC-signed region, so a viewer cannot promote themselves. A subject-bearing cookie matching no shape is refused,
+/// or an unnamed principal would reach the write paths.</para>
+/// <para>A named web token's cookie (<c>t1:{name}</c>) carries only the name, so a removed token ends its sessions and a role change
+/// applies. <see cref="TryResolveSeat"/> returns it read-only with <see cref="TokenName"/> set.</para>
 /// </summary>
-/// <param name="AllowedTagIds">The scoped reader's server tag ids, or null for every other seat. Read on each request, so a tag change
-/// applies without a new sign-in.</param>
-/// <param name="SessionExpiresAt">When the session cookie that carried this request ends (signed expiry, whole seconds), or null for a request
-/// admitted with no cookie.</param>
+/// <param name="AllowedTagIds">The scoped reader's server tag ids, else null. Read on each request, so a tag change needs no new
+/// sign-in.</param>
+/// <param name="SessionExpiresAt">The signed expiry of the request's session cookie, or null for a request admitted with no cookie.</param>
 internal sealed record DarlingWebSeat(string? Subject, bool CanEdit, string? OwnerKey = null, string? TokenName = null, IReadOnlyList<int>? AllowedTagIds = null, Guid? GroupId = null, Guid? GroupGeneration = null, string? DisplayName = null, string? GrantedBy = null, DateTimeOffset? SessionExpiresAt = null)
 {
     /// <summary>The shared-token seat: full edit reach, exactly what the token granted before per-user identity
@@ -359,16 +352,13 @@ internal sealed record DarlingWebSeat(string? Subject, bool CanEdit, string? Own
     }
 
     /// <summary>
-    /// The group-level write gate: may this seat make this request? Pure over (seat, method, path). An edit seat may do anything.
-    /// A read-only seat gets every safe method plus exact-match POST exceptions. <c>POST /api/compose/run</c> is read-only by construction
-    /// (it compiles a panel spec into bound SELECTs on the viewer-role pool, and the SPA runs every custom-view panel through it).
-    /// Everything else non-GET is refused, including write endpoints that do not exist yet, which is why the gate is on the method.
-    /// <para>#7109: a seat with an <see cref="OwnerKey"/> may POST <c>/api/proposals/{id}/first-press</c> and <c>/api/proposals/{id}/confirm</c>
-    /// (<see cref="IsProposalPressPath"/>). The press API, not this gate, checks that person's grant. A seat with no owner key names nobody
-    /// and stays refused.</para>
-    /// <para>#8737: a seat with an <see cref="OwnerKey"/> may POST <c>/api/mcp-tokens</c> and <c>/api/mcp-tokens/{id}/revoke</c>
-    /// (<see cref="IsPersonalTokenWritePath"/>) for its own personal MCP tokens. The route decides the rest: a read-only seat makes
-    /// <c>reader</c> tokens only and revokes only its own, under the per-person cap and the 24-hour create ceiling.</para>
+    /// The group-level write gate, pure over (seat, method, path). An edit seat may do anything. A read-only seat gets safe methods plus
+    /// exact-match POST exceptions, so a new write endpoint is refused by default. <c>POST /api/compose/run</c> is one: it only runs bound
+    /// SELECTs on the viewer-role pool.
+    /// <para>#7109: a seat with an <see cref="OwnerKey"/> may POST the proposal press paths (<see cref="IsProposalPressPath"/>), and the
+    /// press API checks that person's grant. A seat with no owner key names nobody and stays refused.</para>
+    /// <para>#8737: such a seat may also POST its personal MCP token paths (<see cref="IsPersonalTokenWritePath"/>). The route limits a
+    /// read-only seat to <c>reader</c> tokens and revoking its own, under the per-person cap and the 24-hour create ceiling.</para>
     /// </summary>
     internal static bool IsRequestAllowed(DarlingWebSeat seat, string method, string path)
     {

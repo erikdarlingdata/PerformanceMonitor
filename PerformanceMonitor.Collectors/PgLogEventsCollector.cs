@@ -16,28 +16,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Classified PostgreSQL server-log events, read out of the log on the self-hosted route (#3601): errors, connections, lock
-/// waits, temp-file spills with their bytes (#3602), autovacuum runs with their cost (#3603), and the recognised-only
-/// checkpoint family, into <c>collect.pg_log_events</c>.
-///
-/// <para>The query opens with <see cref="PgServerLogTail.TailCteSql"/>, the same file, <c>logging_collector</c> gate, marker
-/// row (#3410) and <c>log_directory</c> resolution as the deadlock and plan readers. The zone check is
-/// <see cref="PgDeadlockLogParser.IsZeroOffsetLogZone"/> through the assembler (#2993).</para>
-///
-/// <para>The BODY crosses the wire: <c>tail.body</c> is returned whole and classified in C#, because a server-side pre-filter
-/// would be a second, hand-synced spelling of every family's recogniser in SQL. A busy target's operator lowers the cadence
-/// per server, as for deadlocks.</para>
-///
-/// <para>Settings each family needs: <c>error</c> needs <c>log_min_messages</c> at WARNING or lower (its LOG-level
-/// <c>could not fork</c> line, #12187, needs LOG or lower), <c>connection</c> needs <c>log_connections</c> or
-/// <c>log_disconnections</c>, <c>lock_wait</c> <c>log_lock_waits</c>, <c>temp_file</c> <c>log_temp_files</c>,
-/// <c>autovacuum</c> <c>log_autovacuum_min_duration</c> (plus <c>log_autoanalyze_min_duration</c> for analyze runs on
-/// PostgreSQL 19 and later), <c>checkpoint</c> <c>log_checkpoints</c>. This collector does not audit them (#3607 does), so an
-/// all-off target reads as quiet and the read's empty branch names the settings.</para>
-///
-/// <para>The SQL PostgreSQL writes into a DETAIL or CONTEXT passes through <see cref="PgLogTextRedactor"/> inside
-/// <see cref="PgLogEvent.From"/>, and the prose around it is stored as written (#3944). The <c>STATEMENT</c> companion is
-/// never stored, only fingerprinted.</para>
+/// Classified PostgreSQL server-log events read from the log on the self-hosted route (#3601), into <c>collect.pg_log_events</c>.
+/// <para>The query opens with <see cref="PgServerLogTail.TailCteSql"/> (#3410), zone-checked (#2993). The body is classified in C#,
+/// as a server-side pre-filter would hand-sync every family's recogniser in SQL.</para>
+/// <para>Needs: <c>error</c> <c>log_min_messages</c> WARNING or lower (LOG for <c>could not fork</c>, #12187), <c>connection</c>
+/// <c>log_connections</c> or <c>log_disconnections</c>, <c>lock_wait</c> <c>log_lock_waits</c>, <c>temp_file</c> <c>log_temp_files</c>,
+/// <c>autovacuum</c> <c>log_autovacuum_min_duration</c> (<c>log_autoanalyze_min_duration</c> too for analyze runs on 19+),
+/// <c>checkpoint</c> <c>log_checkpoints</c>. They are not audited here (#3607), so an all-off target reads as quiet.</para>
+/// <para>DETAIL and CONTEXT SQL passes through <see cref="PgLogTextRedactor"/> (#3944).
+/// <c>STATEMENT</c> is never stored, only fingerprinted.</para>
 /// </summary>
 public sealed class PgLogEventsCollector : PostgresCollectorDefinitionBase<PgLogEvent>
 {
@@ -170,12 +157,9 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     public override string TargetTable => "pg_log_events";
 
     /// <summary>
-    /// Every PostgreSQL target except Azure. Gating on the engine would report the log as a PERMANENT gap on Aurora and RDS,
-    /// which reach the same table through the RDS log API (<c>RdsLogEventIngestor</c>). The route is chosen at dispatch.
-    ///
-    /// <para>Azure Database for PostgreSQL is the exception (#12297): <c>logging_collector</c> is off and <c>pg_read_file</c>
-    /// is owned by Azure, so neither road reaches the log from SQL and no grant changes that. A false here is the
-    /// engine-capability gap the read surfaces report as not_collected, naming Azure.</para>
+    /// Every PostgreSQL target except Azure. Gating on the engine would report a permanent gap on Aurora and RDS, which fill the same table
+    /// through the RDS log API (<c>RdsLogEventIngestor</c>). On Azure, <c>logging_collector</c> is off and <c>pg_read_file</c> is closed
+    /// (#12297), so false is reported as not_collected.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
 
@@ -441,13 +425,9 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     public const string SlowStatementsDroppedMeasurement = "slow_statements_dropped";
 
     /// <summary>
-    /// Filters <paramref name="entries"/> the way <see cref="PgLogEntryAssembler.Assemble(string?, bool, out int)"/> filters
-    /// stderr lines (#4053): under a UTC <c>log_timezone</c> a record in another zone is dropped and counted in
-    /// <paramref name="foreignZoneLines"/>. Otherwise a foreign zone throws <see cref="PgLogTimezoneUnsupportedException"/> and
-    /// abandons the whole batch (#2993).
-    ///
-    /// <para>Public so <c>RdsLogEventIngestor</c>, in the Darling assembly, shares it: the AWS-log transport applies the same
-    /// rule to the same <see cref="PgLogEntry"/> shape, without a <c>CollectorContext</c> to route the measurement through.</para>
+    /// Applies the zone rule of <see cref="PgLogEntryAssembler.Assemble(string?, bool, out int)"/> (#4053): under a UTC <c>log_timezone</c>
+    /// a record in another zone is dropped and counted in <paramref name="foreignZoneLines"/>. Otherwise a foreign zone throws
+    /// <see cref="PgLogTimezoneUnsupportedException"/> and abandons the batch (#2993). Public so <c>RdsLogEventIngestor</c> shares it.
     /// </summary>
     public static List<PgLogEntry> FilterForeignZoneEntries(List<PgLogEntry> entries, bool logTimezoneIsUtc, out int foreignZoneLines)
     {

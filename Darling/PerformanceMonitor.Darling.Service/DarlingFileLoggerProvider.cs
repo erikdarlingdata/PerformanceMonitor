@@ -18,23 +18,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The service's rolling file log, an <see cref="ILoggerProvider"/> so every <c>ILogger</c> call site lands in a greppable
-/// file. It is the service's primary diagnostic surface: the Windows Event Log provider is also wired, but its event source
-/// can only be created by an elevated principal (the recommended <c>NT SERVICE</c> virtual account cannot), so the Event Log
-/// receives nothing until the installer pre-creates the source. A headless service must not depend on that.
-///
-/// <para>Ported from the viewer's <c>ViewerLogger</c>: buffered writes on a 5-second flush timer (a log line never blocks a
-/// collection sweep), one file per day, and never-throw (a full disk or an ACL surprise makes logging a no-op, never a crash).
-/// Files older than <see cref="RetentionDays"/> are swept at startup and on the worker's daily maintenance tick (see
-/// <see cref="SweepOldFiles(string)"/>), so a months-uptime service does not grow an unbounded log directory (#1652).</para>
-///
-/// <para>Directory: <c>%ProgramData%\PerformanceMonitorDarling\logs</c>. File: <c>darling-service_yyyyMMdd.log</c>.</para>
-///
-/// <para>This provider is not the level gate. <c>FileLogger.IsEnabled</c> accepts every level except
-/// <see cref="LogLevel.None"/>, but <c>AddLogging</c> registers a default <c>LoggerFilterOptions.MinLevel</c> of
-/// <see cref="LogLevel.Information"/>, so a <c>Debug</c> call is dropped by the factory before any provider. The permissive
-/// test here is what lets <c>Debug</c> land in the file once configuration raises that minimum. Both halves are asserted in
-/// <c>PerCycleTimingLogLevelTests</c>, and #3102 is the level decision that depends on them.</para>
+/// The service's rolling file log, its primary diagnostic surface: the Event Log source needs an elevated principal to create, which
+/// the recommended <c>NT SERVICE</c> account is not, so nothing arrives there until the installer creates it.
+/// <para>Buffered writes on a flush timer, one file per day in <c>%ProgramData%\PerformanceMonitorDarling\logs</c>, never throws, and
+/// files older than <see cref="RetentionDays"/> are swept (<see cref="SweepOldFiles(string)"/>, #1652).</para>
+/// <para>Not the level gate: <c>FileLogger.IsEnabled</c> accepts all but <see cref="LogLevel.None"/>, so <c>Debug</c> lands once
+/// configuration lowers the factory's <see cref="LogLevel.Information"/> minimum (<c>PerCycleTimingLogLevelTests</c>, #3102).</para>
 /// </summary>
 public sealed class DarlingFileLoggerProvider : ILoggerProvider
 {
@@ -107,12 +96,12 @@ public sealed class DarlingFileLoggerProvider : ILoggerProvider
     internal string? StartupFailure { get; }
 
     /// <summary>
-    /// The folder the log files are written to. A log folder whose parent is a junction or symbolic link counts as the store
-    /// folder when that link is one <see cref="DarlingManagedPostgres.ResolveStoreFolder"/> accepts (a trusted owner, a folder
-    /// above it closed to ordinary users, one hop to a directory with a trusted owner), so an install whose store folder is such a
-    /// link keeps logging. The returned path is then the same name under the real folder, so the checks and writes that follow
-    /// never go through the link. Any other link is left in the path for <see cref="DarlingFileSecurity.LogFolderProblem"/> to
-    /// refuse, as is a log folder that is itself a link.
+    /// The folder the logs are written to. A parent that is a junction or symlink is followed when
+    /// <see cref="DarlingManagedPostgres.ResolveStoreFolder"/> accepts it (trusted owner, a folder above closed to ordinary users, one hop
+    /// to a
+    /// directory with a trusted owner), and the returned path is under the real folder, so writes never go through the link. Any other
+    /// link,
+    /// including the log folder itself, is left for <see cref="DarlingFileSecurity.LogFolderProblem"/> to refuse.
     /// </summary>
     /// <exception cref="InvalidOperationException">The parent is a link that may not be followed, with the reason.</exception>
     internal static string ResolveLogDirectory(string logDirectory)
@@ -137,14 +126,12 @@ public sealed class DarlingFileLoggerProvider : ILoggerProvider
     }
 
     /// <summary>
-    /// Limits the log folder to SYSTEM, Administrators and the service account on Windows, whatever the layout: the logs name
-    /// hosts, logins and error text, and the folder otherwise inherits ordinary users' read from ProgramData. It does not depend
-    /// on where <c>postgres.dataDirectory</c> points. The folder is locked only once it is known to be the service's own: it and
-    /// the folder above it (once <see cref="ResolveLogDirectory"/> has followed an accepted store folder link) must not be a
-    /// junction or symbolic link, and it must be owned by SYSTEM, Administrators, TrustedInstaller or the service account, since
-    /// an owner can give itself access again and a lock by path follows a link. A folder that fails that is not written to, and the
-    /// caller reports the throw once. A folder whose ACL cannot be set is the same, unless it is already closed to everyone else
-    /// (an install whose Log On account changed is still owned by the previous account), and then logging continues.
+    /// Limits the log folder to SYSTEM, Administrators and the service account on Windows: logs name hosts, logins and error text, and
+    /// ProgramData otherwise lets ordinary users read them. It locks only a folder known to be the service's own: neither it nor its parent
+    /// (after <see cref="ResolveLogDirectory"/>) a junction or symlink, and owned by SYSTEM, Administrators, TrustedInstaller or the
+    /// service
+    /// account, since an owner can regain access and a lock by path follows a link. A folder that fails is not written to. The same holds
+    /// when its ACL cannot be set, unless it is already closed to everyone else (a changed Log On account leaves the previous owner).
     /// </summary>
     private static void RestrictLogDirectory(string logDirectory)
     {

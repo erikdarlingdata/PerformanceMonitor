@@ -15,20 +15,10 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Lite's <see cref="IAlertStateStore"/>: the shared engine's restart-surviving watermarks (#1145) over the
-/// <see cref="DuckDbAlertHistoryStore"/> watermark methods (<c>config_edge_trigger_watermarks</c>).
-/// <para>
-/// The engine runs on the WPF dispatcher and DuckDB.NET's I/O is synchronous under its async facade, so every store call
-/// is wrapped in <c>Task.Run</c> like <see cref="LiteAlertReadAdapter"/> (#1202).
-/// </para>
-/// <para>
-/// Loads are per key, served by filtering the store's bulk reads: the table holds a few rows per server and each server
-/// is seeded once per process. The engine loads before first use, so a restart cannot re-alert events still in the
-/// rolling window.
-/// </para>
-/// <para>
-/// <c>serverKey</c> is Lite's storage-name hash as a string, mapped back to the DuckDB <c>server_id</c> int.
-/// </para>
+/// Lite's <see cref="IAlertStateStore"/>: the engine's restart-surviving watermarks (#1145) over <see cref="DuckDbAlertHistoryStore"/>.
+/// <para>DuckDB.NET's I/O is synchronous under its async facade and the engine runs on the WPF dispatcher, so every call goes through
+/// <c>Task.Run</c> (#1202). The engine loads before first use, so a restart cannot re-alert events still in the rolling window.</para>
+/// <para><c>serverKey</c> is Lite's storage-name hash as a string, mapped back to the DuckDB <c>server_id</c> int.</para>
 /// </summary>
 public sealed class LiteAlertStateStore : IAlertStateStore
 {
@@ -87,13 +77,10 @@ public sealed class LiteAlertStateStore : IAlertStateStore
     }
 
     /// <summary>
-    /// #2203: records the state a database was just alerted about, so the next evaluation can tell a new deviation from
-    /// one already reported (the Lite half of #2166).
-    ///
-    /// <para>UPDATE, never upsert (#2166): an INSERT would have to invent <c>expected_state</c> (NOT NULL), and the only
-    /// value available is the state being alerted on. A database first observed SUSPECT would get SUSPECT as its baseline,
-    /// stop deviating and never alert again. A database with no baseline was first seen in an integrity state, which is
-    /// never edge-suppressed, so skipping the no-row case loses nothing.</para>
+    /// #2203: records the state a database was alerted about, so a new deviation is told from a reported one.
+    /// <para>UPDATE, never upsert (#2166): an INSERT would have to fill the NOT NULL <c>expected_state</c> with the alerted state, so a
+    /// database first seen SUSPECT would baseline as SUSPECT and never alert again. A database with no baseline is in an integrity state,
+    /// which is never edge-suppressed.</para>
     /// </summary>
     public Task SaveDatabaseStateAlertedAsync(string serverKey, string databaseName, string effectiveState)
     {
@@ -102,13 +89,10 @@ public sealed class LiteAlertStateStore : IAlertStateStore
     }
 
     /// <summary>
-    /// #2203: forgets what <see cref="SaveDatabaseStateAlertedAsync"/> recorded, on the falling edge. Without it a
-    /// database can only announce once: park it OFFLINE, restore it, park it again, and the stale memory swallows the
-    /// second parking.
-    ///
-    /// <para>This is the immediate path only. It runs off the engine's in-memory active set, which empties on restart,
-    /// so the store-derived clear in <c>LocalDataService.GetDatabaseStateDeviationsAsync</c> owns the invariant across
-    /// restarts.</para>
+    /// #2203: forgets the alerted state on the falling edge, or a database parked, restored and parked again stays silent. This runs off
+    /// the
+    /// engine's in-memory active set, which is empty after a restart, so <c>LocalDataService.GetDatabaseStateDeviationsAsync</c> owns the
+    /// clear across restarts.
     /// </summary>
     public Task ClearDatabaseStateAlertedAsync(string serverKey, string databaseName)
     {

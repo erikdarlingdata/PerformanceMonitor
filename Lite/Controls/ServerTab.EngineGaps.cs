@@ -99,11 +99,10 @@ public partial class ServerTab : UserControl
         $"This data is not collected for {serverName}. The {collectorName} collector has never run for it.";
 
     /// <summary>
-    /// The note an empty surface shows because its collector has no run for this server, or null when it has run or nothing is
-    /// known. running_jobs takes it from its skipped-collector note alone, which already covers a collector that never ran and
-    /// is refreshed with the tab: the collector history is refreshed only with the tabs that read it, so on this tab it can
-    /// say never ran after the collector has run. Every other collector takes the shared "not run yet" sentence inside its
-    /// first-run grace, then <see cref="NeverCollectedNote"/>.
+    /// The note for an empty surface whose collector has no run for this server, or null when it ran or nothing is known. A skipped note
+    /// wins.
+    /// running_jobs takes only that note: the collector history refreshes only with the tabs that read it, so it could say never ran after
+    /// a run.
     /// </summary>
     /// <param name="serverName">The server as the surface names it.</param>
     /// <param name="collectorName">The collector that feeds the surface.</param>
@@ -153,13 +152,12 @@ public partial class ServerTab : UserControl
         EmptyPanelText(_server.DisplayName, _isAzureSqlDatabase, collectorName, rowCount, _awsRdsKind, _sqlMajorVersion, ownText, _engineEdition);
 
     /// <summary>
-    /// Whether an empty surface says its collector does not collect for this server, and with what sentence. The note shows only
-    /// when the surface has no rows and either the engine rules the collector out (the sentence the MCP tools return as
-    /// <c>not_collected</c>) or the collector has no run (<paramref name="neverRanNote"/>, else <see cref="NeverCollectedNote"/>).
+    /// An empty surface's note: shown only with no rows, when the engine rules the collector out (the MCP <c>not_collected</c> sentence)
+    /// or the collector has no run (<paramref name="neverRanNote"/>, else <see cref="NeverCollectedNote"/>).
     /// </summary>
-    /// <param name="collectorNeverRan">True when the store has no run of this collector for this server to show (see <see cref="NoRunNote"/>).</param>
-    /// <param name="neverRanNote">A sentence that replaces the generic never-ran one, or null: the skipped-collector note, or the
-    /// not-yet sentence inside the first-run grace.</param>
+    /// <param name="collectorNeverRan">True when the store has no run of this collector for this server to show (see
+    /// <see cref="NoRunNote"/>).</param>
+    /// <param name="neverRanNote">Replaces the generic never-ran sentence (the skipped or first-run grace note), or null.</param>
     internal static (string Text, Visibility Visibility) EngineGapState(
         string serverName,
         bool isAzureSqlDatabase,
@@ -178,16 +176,16 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Fills the empty-state note of a grid or chart whose collector does not collect for this server, by the rule in
-    /// <see cref="EngineGapStateFromRuns"/>. A change grid passes <paramref name="keepsOwnEmptyText"/>: its message already says
-    /// "no changes" when empty, so the gap sentence replaces that text and the text returns once the gap is gone.
+    /// Fills the empty-state note by <see cref="EngineGapStateFromRuns"/>. With <paramref name="keepsOwnEmptyText"/> (a change grid that
+    /// already
+    /// says "no changes") the gap sentence replaces that text until the gap is gone.
     /// </summary>
     /// <param name="message">The surface's <c>NoDataMessage</c> element, in the same cell as the grid or chart.</param>
     /// <param name="collectorName">The collector that feeds the surface, as the collector catalog names it.</param>
     /// <param name="rowCount">How many rows (or points) the surface is showing.</param>
     /// <param name="keepsOwnEmptyText">Whether the element shows its own text when the surface is empty and no gap applies.</param>
-    /// <param name="engineAxisOnly">True for a panel on a tab that does not read the collector run history (#9099): only the engine and
-    /// version gaps speak, never the skipped-collector or never-ran sentences, which that tab could word from a stale history.</param>
+    /// <param name="engineAxisOnly">For a tab that does not read the collector run history (#9099): only engine and version gaps show,
+    /// since the other sentences could come from stale history.</param>
     private void ShowEngineGap(TextBlock message, string collectorName, int rowCount, bool keepsOwnEmptyText = false, bool engineAxisOnly = false)
     {
         if (message.Tag is not string ownText)
@@ -212,11 +210,11 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// The note a chart shows when its collector's latest run recorded a named skip such as PERMISSIONS, or the collector has no
-    /// run, and the window has no rows (#6861). A named skip uses <see cref="CollectorRuntimePrecondition.CollectionOutcomeReaderMessage"/>,
-    /// the MCP tools' <c>precondition</c> answer worded for a reader (the viewer and web page show it too). A collector with no run
-    /// takes the sentences of <see cref="NoRunNote"/>, only on a server that has collected something. The engine note wins, as in
-    /// <see cref="EngineGapState"/>, and a named skip displaces the no-run sentences because the collector has run.
+    /// A chart's note when its window has no rows and its collector's latest run recorded a named skip such as PERMISSIONS, or it has no
+    /// run
+    /// (#6861). A skip uses <see cref="CollectorRuntimePrecondition.CollectionOutcomeReaderMessage"/>. No run takes
+    /// <see cref="NoRunNote"/>, only
+    /// on a server that has collected something. The engine note wins (<see cref="EngineGapState"/>), and a skip displaces the no-run text.
     /// </summary>
     internal static (string Text, Visibility Visibility) CollectorOutcomeState(
         string serverName, bool isAzureSqlDatabase, string collectorName, int rowCount,
@@ -314,12 +312,11 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #6912: marks the rows of the collectors this server's engine does not run, so Status reads <c>not_collected</c> and Note
-    /// carries the engine's sentence, as <c>get_collection_health</c> lists them
-    /// (<see cref="PerformanceMonitorLite.Mcp.McpEngineCapability.SplitCollectionHealthByEngine"/>, the same
-    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> gate). Runs such a collector logged ahead of the gate (an Amazon
-    /// RDS Web or Express server's SESSION_MISSING runs for <c>attention</c>) stay in the window and band FAILING. An engine not read
-    /// yet makes no claim.
+    /// #6912: marks rows of collectors this server's engine does not run, so Status reads <c>not_collected</c> with the engine's sentence,
+    /// by
+    /// the <c>get_collection_health</c> gate (<see cref="PerformanceMonitorLite.Mcp.McpEngineCapability.SplitCollectionHealthByEngine"/>).
+    /// Runs logged ahead of the gate (SESSION_MISSING for <c>attention</c> on RDS Web or Express) stay in the window and band FAILING.
+    /// An engine not read yet makes no claim.
     /// </summary>
     internal static void ApplyEngineGate(List<CollectorHealthRow> health, string serverName, int engineEdition, AwsRdsKind awsRdsKind, int sqlMajorVersion = 0)
     {

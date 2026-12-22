@@ -20,27 +20,14 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #9439: one row per lock wait on the monitoring store that lasted at least <see cref="ThresholdMilliseconds"/>, with the waiting and
-/// blocking role and application, the relation, the lock mode, how long it waited and how it ended.
-///
-/// <para><b>The source is the store's own log.</b> A once-a-minute <c>pg_locks</c> sample would miss most waits of 5 to 50 seconds. The
-/// managed store runs <c>log_lock_waits</c>, which logs <c>process N still waiting for MODE on OBJECT after X ms</c> with a
-/// <c>DETAIL:  Process holding the lock: M. Wait queue: ...</c> line past <c>deadlock_timeout</c>, and
-/// <c>process N acquired MODE on OBJECT after X ms</c> when it ends. Each slab the store log sweep (<see cref="StoreLogSweep"/>) reads
-/// is handed to <see cref="Parse"/>.</para>
-///
-/// <para><b>Roles.</b> The log names process ids, and the application of any process that wrote a line (the managed prefix carries
-/// <c>%a</c>). A role comes from a rolling map of <c>pg_stat_activity</c> the sweep refreshes each run (<see cref="Pids"/>), kept about
-/// <see cref="PidMapRetention"/>. An id the map does not know reads <see cref="Unresolved"/>. An entry answers for a wait only when its
-/// session had started by the wait's start and was alive when the map was read, the only case where the same process id cannot belong
-/// to another session.</para>
-///
-/// <para><b>Outcome.</b> <c>granted</c> (an <c>acquired</c> line), <c>timed_out</c> (the same process's next ERROR is a lock or statement
-/// timeout), <c>cancelled</c> (any other ERROR or FATAL), <c>deadlock</c> (a <c>detected deadlock</c> line or a deadlock ERROR) or
-/// <c>waiting</c> (the log read ended with the wait still open, finished by a later sweep).</para>
-///
-/// <para><b>Time.</b> The log's stamps are in the store's <c>log_timezone</c> and the store converts them itself (see
-/// <see cref="ConvertStampsSql"/>), so DST and any named zone are the engine's job.</para>
+/// #9439: one row per lock wait on the monitoring store lasting at least <see cref="ThresholdMilliseconds"/>.
+/// <para>The source is the store's log (<c>log_lock_waits</c>), because a once-a-minute <c>pg_locks</c> sample misses short waits.
+/// <see cref="StoreLogSweep"/> hands each slab to <see cref="Parse"/>.</para>
+/// <para>Roles come from a rolling <c>pg_stat_activity</c> map (<see cref="Pids"/>, <see cref="PidMapRetention"/>), and an unknown id reads
+/// <see cref="Unresolved"/>. An entry answers only if its session started by the wait's start and was alive at the map read,
+/// so a reused process id cannot match.</para>
+/// <para>A <c>waiting</c> outcome is a wait still open when the read ended, which a later sweep finishes. The store converts the
+/// <c>log_timezone</c> stamps itself (<see cref="ConvertStampsSql"/>).</para>
 /// </summary>
 public static class StoreLockWaits
 {
@@ -153,11 +140,11 @@ OR    NOT EXISTS (SELECT 1 FROM collect.store_lock_waits AS w
                   WHERE w.waiter_pid = $3 AND w.lock_object = $10 AND w.outcome = 'waiting')";
 
     /// <summary>
-    /// Closes the open waits of one process, for a wait whose opening line an earlier read saw. $1 pid, $2 outcome, $3 duration in ms when
-    /// the log gave it (<c>acquired</c> and <c>detected deadlock</c> do) else null, $4 the end time as naive UTC, $5 the lock the wait was on,
-    /// or null for any. Only a row that opened within <see cref="OpenWaitMaxAge"/> before the end can be closed: after a store crash an open
-    /// row never gets its end line, and a process id reused much later must not close it with a duration of hours.
-    /// Returns each closed row's id and duration so the caller can drop the ones under the threshold.
+    /// Closes one process's open waits, opened in an earlier read. $1 pid, $2 outcome, $3 duration ms or null, $4 end (naive UTC), $5 lock
+    /// or null
+    /// for any. Only a row opened within <see cref="OpenWaitMaxAge"/> before the end closes, so a pid reused after a store crash cannot
+    /// close
+    /// an orphan row. Returns each closed id and duration so the caller can drop those under the threshold.
     /// </summary>
     public const string CloseSql = @"
 UPDATE collect.store_lock_waits AS w
@@ -428,11 +415,9 @@ AND   a.backend_start IS NOT NULL";
     }
 
     /// <summary>
-    /// Reads the lock waits out of one slab of the store's log. English only: the lines are matched by their English text, so a store whose
-    /// <c>lc_messages</c> is not English (<paramref name="detailInEnglish"/> false, the classifier's own rule, #4251) yields nothing. A wait
-    /// opened and ended in the slab is complete, and one opened and not ended is <see cref="Waiting"/>. An end with no opening in the slab
-    /// (<c>acquired</c>, a lock or statement timeout, a deadlock) is a <see cref="ParsedClose"/> for rows an earlier read left
-    /// <see cref="Waiting"/>.
+    /// Reads lock waits from one slab of the store's log, by English text: <paramref name="detailInEnglish"/> false yields nothing (#4251).
+    /// A wait not ended in the slab is <see cref="Waiting"/>. An end with no opening in the slab is a <see cref="ParsedClose"/> for rows
+    /// an earlier read left <see cref="Waiting"/>.
     /// </summary>
     public static ParseResult Parse(string? slab, bool detailInEnglish)
     {
