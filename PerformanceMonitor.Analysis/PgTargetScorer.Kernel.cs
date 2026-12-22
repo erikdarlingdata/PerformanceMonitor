@@ -123,12 +123,25 @@ public static partial class PgTargetScorer
     /// base whenever the collector emitted it (only when both sides are known), with <c>threshold_lineage = 0</c> because the
     /// share line its amplifiers read is unmeasured. Any other <c>pg_kernel</c> key is 0.
     /// </summary>
+    /* #12770: chosen bars, not measured. */
+    public const double DiskForecastWarningDays = 30;
+    public const double DiskForecastCriticalDays = 7;
+
+    private static double ScoreDiskFullForecast(Fact fact)
+    {
+        fact.Metadata["threshold_lineage"] = 0;
+        /* unmeasured: DiskForecastWarningDays / DiskForecastCriticalDays. */
+        if (fact.Value <= DiskForecastCriticalDays) return 1.0;
+        return fact.Value <= DiskForecastWarningDays ? 0.6 : 0.0;
+    }
+
     private static partial double ScoreKernelFact(Fact fact)
     {
         /* #12100: the data-directory mount's free space, graded on the same chosen bars as PG_LOCAL_STORAGE_LOW. */
         /* #12186: the tightest other real mount of the host, graded on the same bars. */
         if (fact.Key is PgTargetFactKeys.HostDiskLow or PgTargetFactKeys.HostMountLow) return ScoreLocalStorageLow(fact);
         if (fact.Key == PgTargetFactKeys.TlsCertificateExpiry) return ScoreTlsCertificateExpiry(fact);
+        if (fact.Key == PgTargetFactKeys.DiskFullForecast) return ScoreDiskFullForecast(fact);
         if (fact.Key != PgTargetFactKeys.CpuDecomposition) return 0.0;
 
         /* unmeasured: CpuDecompositionInformational and the dominant-share line the amplifiers below read (see the
