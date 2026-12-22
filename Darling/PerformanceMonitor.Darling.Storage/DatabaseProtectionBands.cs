@@ -70,12 +70,12 @@ public sealed record DatabaseProtectionOverdue(string Kind, string Database, str
 }
 
 /// <summary>
-/// #6873: the pure banding over one capture's stored facts, so the MCP tool and the Viewer say the same words. First matching rule wins.
-/// A database that is not online is excluded (#8865). A SIMPLE-recovery log reads <c>not_expected</c>, as does a late log backup of master
-/// or model (#9376). The collector's <c>unknown</c> and <c>unavailable</c> pass through. A platform-managed target shows the age under the
-/// platform's word and is never overdue, and a native-only target does the same for its two backup facts (#6902). A fact that never
-/// happened is overdue unless the database is newer than the threshold (<c>new_database</c>). A recorded time is overdue when its age at
-/// the capture is above the threshold. #8865: CHECKDB comes from the replica's own error log when it was read, else the boot page.
+/// #6873: pure banding over one capture's facts, shared by the MCP tool and Viewer. First matching rule wins.
+/// An offline database is excluded (#8865). A SIMPLE log, and a late log backup of master or model, read <c>not_expected</c> (#9376).
+/// The collector's <c>unknown</c> and <c>unavailable</c> pass through. A platform-managed target shows the age under the platform's
+/// word and is never overdue, and a native-only one does so for its two backup facts (#6902). A never-happened fact is overdue
+/// unless the database is newer than the threshold (<c>new_database</c>). A recorded time is overdue when older than the
+/// threshold at capture. CHECKDB comes from the replica's own error log when read, else the boot page (#8865).
 /// </summary>
 public static class DatabaseProtectionBands
 {

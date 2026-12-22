@@ -472,12 +472,11 @@ public sealed partial class DarlingMcpAlertTools
         column == DeliveryCooldownColumn ? "delivery.cooldown_minutes" : column;
 
     /// <summary>
-    /// Parses a partial alert-settings update (the nested JSON shape get_alert_settings returns, carrying only the fields to change) into an
-    /// ordered list of (column, bound parameter) pairs, validating each against the ranges the Viewer's Settings window enforces
-    /// (<c>SettingsWindow.BuildAlertRowFromControls</c>). Returns a non-null <c>Error</c> and writes nothing on the first bad value or unknown
-    /// field. Column names are compile-time constants, so interpolating them into the SET list is injection-safe.
-    /// <para><c>Warnings</c> (#3653) are for a field that is written but inert: today <c>poison_wait.threshold_ms</c>, consulted by nothing
-    /// since #3593. Refusing it would break the round-trip the tool description tells the caller to perform, so it is stored and reported.</para>
+    /// Parses a partial alert-settings update (get_alert_settings' nested shape) into ordered (column, parameter) pairs, checked against
+    /// the Viewer's Settings window ranges. A bad value or unknown field returns <c>Error</c> and writes nothing. Column names are
+    /// compile-time constants, so interpolating them into SET is injection-safe.
+    /// <para><c>Warnings</c> (#3653) flag an inert field, <c>poison_wait.threshold_ms</c> (#3593): it is stored and reported, since
+    /// refusing it would break the round-trip the tool description asks of callers.</para>
     /// </summary>
     private static (List<UpdateTarget> Updates, string? Error, List<string> Warnings) BuildAlertSettingsUpdate(JsonObject body)
     {

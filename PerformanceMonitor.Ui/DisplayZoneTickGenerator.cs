@@ -14,12 +14,10 @@ using System.Linq;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// A ScottPlot bottom-axis tick generator for a chart whose X is the UTC instant (#4766): ticks sit at whole wall-clock
-/// times of the display zone, labelled in that zone, with the date only where it changes (#8086). It replaces
-/// <c>DateTimeAutomatic</c>, which places ticks at whole UTC times and cannot tell a repeated hour from a skipped one.
-/// The zone is a <see cref="Func{TResult}"/> read at every render, so a display-mode switch relabels with no re-plot.
-/// The step is the finest of 1, 5, 15 and 30 minutes, 1, 3, 6 and 12 hours, and 1 day that keeps ticks at least
-/// <see cref="MinPixelsPerTick"/> pixels apart. Repeated-hour ticks share a label (the crosshair adds the offset).
+/// ScottPlot bottom-axis ticks for a UTC-instant X (#4766): whole wall-clock times of the display zone, the date only where it
+/// changes (#8086). <c>DateTimeAutomatic</c> places ticks at whole UTC times and cannot tell a repeated hour from a skipped one.
+/// The zone is a <see cref="Func{TResult}"/> read each render, so a display-mode switch relabels without a re-plot.
+/// The step is the finest that keeps ticks <see cref="MinPixelsPerTick"/> apart. Repeated-hour ticks share a label.
 /// </summary>
 public sealed class DisplayZoneTickGenerator : ScottPlot.TickGenerators.IDateTimeTickGenerator
 {

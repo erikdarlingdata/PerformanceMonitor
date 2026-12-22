@@ -21,12 +21,10 @@ namespace PerformanceMonitor.Common;
 public sealed record InvestigationReportLink(string Kind, string Url, string? Key);
 
 /// <summary>
-/// The link rules of an investigation report (#5914, #5632). A report may carry up to <see cref="MaxLinks"/> links, each
-/// <c>{kind, url, key}</c>. A URL must be an absolute https URL with no user info: http, file and UNC links are refused,
-/// because a UNC or file link opened on Windows sends the user's NTLM credentials to the named host, and user info in a URL
-/// is a credential. The same <see cref="UrlProblem"/> runs at submit and wherever a stored link is rendered, so a link
-/// planted in the store directly still renders as text. Links are stored as <see cref="JournalEvent"/> journal rows, one
-/// per request and URL, and no column holds them.
+/// The link rules of an investigation report (#5914, #5632), up to <see cref="MaxLinks"/> <c>{kind, url, key}</c> links.
+/// A URL must be absolute https with no user info: http, file and UNC links are refused because opening a UNC or file link on
+/// Windows sends NTLM credentials to that host, and user info is a credential. <see cref="UrlProblem"/> runs at submit and at
+/// render, so a link planted in the store renders as text. Links are <see cref="JournalEvent"/> rows, one per request and URL.
 /// </summary>
 public static class InvestigationReportLinks
 {

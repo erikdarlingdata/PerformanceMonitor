@@ -46,10 +46,9 @@ public enum InvestigationPracticeOutcome
 public sealed record InvestigationPracticeResult(InvestigationPracticeOutcome Outcome, Guid? RequestId, string? Message);
 
 /// <summary>
-/// One agent's practice score (#5918). <see cref="Cases"/> are the replayed cases the agent reported on (its newest
-/// report per case), <see cref="Scored"/> those with a known answer, <see cref="Unscored"/> those without one.
-/// <see cref="Possible"/> is the credit the scored cases carry, <see cref="Points"/> what the agent earned,
-/// <see cref="Percent"/> their ratio (null when nothing was scored). <see cref="MissedStepCases"/> counts cases whose
+/// One agent's practice score (#5918). <see cref="Cases"/> are the replayed cases it reported on (newest report per case),
+/// split into <see cref="Scored"/> (known answer) and <see cref="Unscored"/>. <see cref="Points"/> of <see cref="Possible"/>
+/// credit gives <see cref="Percent"/> (null when nothing was scored). <see cref="MissedStepCases"/> counts cases whose
 /// feedback names a missed step. Advisory: nothing reads it to turn a route on or off.
 /// </summary>
 public sealed record InvestigationPracticeScore(
@@ -130,12 +129,12 @@ public static class InvestigationPracticeScoring
 }
 
 /// <summary>
-/// Opens practice requests and reads their runs (#5918, #5632). A practice request replays a reported case that has
-/// feedback: it copies the case's route, server, family, first metric, story path, alert times, alert count and the alert
-/// rows' values, and carries <c>practice_of</c>. It copies no report, verdict, feedback or note. The gate refuses every
-/// action on it with <c>practice</c> whatever its level, and a live alert never joins it nor counts it against a route's limits.
-/// <para>Writes need the desktop Viewer's admin role. A viewer-role login throws <see cref="PostgresException"/> with
-/// SQLSTATE 42501.</para>
+/// Opens practice requests and reads their runs (#5918, #5632). A practice request replays a reported case with feedback:
+/// it copies the case's facts and alert values plus <c>practice_of</c>, never a report, verdict, feedback or note.
+/// The gate refuses every action on it with <c>practice</c> at any level. A live alert never joins it or counts it against a route's
+/// limits.
+/// <para>Writes need the desktop Viewer's admin role. A viewer-role login throws <see cref="PostgresException"/> with SQLSTATE
+/// 42501.</para>
 /// </summary>
 public sealed class InvestigationPracticeStore
 {

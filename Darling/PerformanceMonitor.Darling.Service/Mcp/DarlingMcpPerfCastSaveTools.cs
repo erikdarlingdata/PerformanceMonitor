@@ -26,12 +26,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>save_perfcast_projection</c> (#10531): computes one server's CPU projection as of now through the path
-/// <c>get_headroom_projection</c> uses (<see cref="DarlingMcpHeadroomTools.ComputeProjectionAsync"/>) and saves it with
-/// <see cref="PerfCastSavedProjectionStore.SaveAsync"/>, header and rows in one transaction. A projection at 1x carries the
-/// decision the checks read (<see cref="DecisionOf"/>). It is a write: served only with <c>mcp.allowWrites</c>, on
-/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, and saved_by is the token identity
-/// (<see cref="DarlingMcpServerActionTools.ActorOf"/>), never an argument.
+/// <c>save_perfcast_projection</c> (#10531): computes a CPU projection as of now through <c>get_headroom_projection</c>'s path
+/// (<see cref="DarlingMcpHeadroomTools.ComputeProjectionAsync"/>) and saves it in one transaction. A 1x projection carries the
+/// decision the checks read (<see cref="DecisionOf"/>). A write: needs <c>mcp.allowWrites</c>, is on
+/// <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>, and saved_by is the token identity, never an argument.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPerfCastSaveTools
