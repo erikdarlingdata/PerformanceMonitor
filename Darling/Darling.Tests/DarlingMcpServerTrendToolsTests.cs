@@ -206,14 +206,6 @@ public sealed class DarlingMcpServerTrendToolsTests
     private static string ViewerPlanCacheSql() => PerformanceMonitor.Darling.Viewer.ViewerDataService.PlanCacheTrendSql;
     private static string ViewerMemoryClerksSql(int n) => PerformanceMonitor.Darling.Viewer.ViewerDataService.MemoryClerkTrendsSql(n);
 
-    [Fact]
-    public void TheWebRead_IsHandRegistered_InTheCatalogAndTheDispatch()
-    {
-        var web = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        Assert.Contains("[\"get_server_trend\"] = R(CatTrends,", web, StringComparison.Ordinal);
-        Assert.Contains("[\"get_server_trend\"] = (c, pg, an) => RequireText(c, \"metric\"", web, StringComparison.Ordinal);
-        Assert.Contains("DarlingMcpServerTrendTools.GetServerTrend(pg, serverTrendMetric, Server(c), Hours(c, 24), AsOf(c), bucketMinutes, Str(c, \"clerk_types\"), Str(c, \"names\"), ChartBudget(c), cancellationToken: c.RequestAborted)", web, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>
@@ -227,6 +219,14 @@ public sealed class DarlingMcpServerTrendToolsLiveTests
     private const string ServerName = "server-trend-live";
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static async Task<JsonElement> WebTrendAsync(NpgsqlDataSource postgres, string window, CancellationToken ct)
+    {
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext { RequestAborted = ct };
+        context.Request.QueryString = new Microsoft.AspNetCore.Http.QueryString("?server=" + ServerName + "&metric=total_waits" + window);
+        var json = await PerformanceMonitor.Darling.Service.DarlingWebEndpoints.BuildReadDispatch()["get_server_trend"](context, postgres, null!);
+        return JsonDocument.Parse(json).RootElement;
+    }
 
     private static readonly string[] Tables = ["wait_stats", "cpu_scheduler_stats", "memory_clerks", "plan_cache_stats", "latch_stats", "spinlock_stats", "session_summary_stats", "collection_log", "file_io_stats", "tempdb_stats"];
 
@@ -298,6 +298,15 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
             Assert.Equal(0, waits.GetProperty("discontinuities").GetArrayLength());
             /* #11922: a point's time is a UTC instant, so it ends in Z like effective_start does. */
             Assert.All(wps, wp => Assert.EndsWith("Z", wp.GetProperty("time").GetString(), StringComparison.Ordinal));
+
+            /* The web read forwards the caller's window: hours=1 buckets by the minute (the 24-hour default would not), and an
+               as_of two days back holds no sample (dropped, it would answer with the newest ones). */
+            var web = await WebTrendAsync(postgres, "&hours=1&as_of=" + Uri.EscapeDataString(asOf), ct);
+            Assert.Equal("1 minute", web.GetProperty("bucket").GetString());
+            Assert.Equal(2, web.GetProperty("trend").GetArrayLength());
+            var earlier = end.AddDays(-2).ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+            var before = await WebTrendAsync(postgres, "&hours=1&as_of=" + Uri.EscapeDataString(earlier), ct);
+            Assert.Equal("empty", before.GetProperty("status").GetString());
 
             // cpu_scheduler: runnable 4 then 6, blocked 6, queued 3.
             var cpu = JsonDocument.Parse(await DarlingMcpServerTrendTools.GetServerTrend(postgres, "cpu_scheduler", ServerName, 1, asOf)).RootElement;

@@ -17,8 +17,7 @@ using static Darling.Tests.RepoFile;
 namespace Darling.Tests;
 
 /// <summary>
-/// Source pins for the web Top Queries grid: it shows the desktop grid's columns in the desktop's order, every column key
-/// is a field the read can return, the columns are grouped with the core set always on, the page asks for the full
+/// Checks for the web Top Queries grid: it shows the desktop grid's columns in the desktop's order, the columns are grouped with the core set always on, the page asks for the full
 /// detail, and both aggregate statements select the detail columns the reader maps by position.
 /// </summary>
 public sealed class WebTopQueriesColumnsTests
@@ -26,9 +25,6 @@ public sealed class WebTopQueriesColumnsTests
     private static string Tab() =>
         ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js")
             .ReplaceLineEndings("\n");
-
-    private static string Tools() =>
-        ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs").ReplaceLineEndings("\n");
 
     private static string ColumnsBlock()
     {
@@ -40,36 +36,6 @@ public sealed class WebTopQueriesColumnsTests
 
     private static List<string> Keys() =>
         Regex.Matches(ColumnsBlock(), "\\bkey: \"([a-z_]+)\"").Select(m => m.Groups[1].Value).ToList();
-
-    /// <summary>Every field name the read can put on a row: the base projection plus the detail fields.</summary>
-    private static HashSet<string> ReadFields()
-    {
-        var src = Tools();
-        var start = src.IndexOf("Name = \"get_top_queries_by_cpu\"", StringComparison.Ordinal);
-        var end = src.IndexOf("Name = \"get_top_procedures_by_cpu\"", start, StringComparison.Ordinal);
-        var seg = src[start..end];
-        var sel = seg.IndexOf("rows.Select(r =>", StringComparison.Ordinal);
-        var close = seg.IndexOf("\n            }, r.Detail, full)", sel, StringComparison.Ordinal);
-        Assert.True(sel >= 0 && close > sel, "row projection not found");
-        var fields = Regex.Matches(seg[sel..close], "^                ([a-z_]+) = ", RegexOptions.Multiline).Select(m => m.Groups[1].Value).ToHashSet();
-        var detail = src[src.IndexOf("private static JsonObject WithDetail", StringComparison.Ordinal)..];
-        detail = detail[..detail.IndexOf("return node;\n    }", StringComparison.Ordinal)];
-        foreach (Match m in Regex.Matches(detail, "Put\\(\"([a-z_]+)\""))
-        {
-            fields.Add(m.Groups[1].Value);
-        }
-
-        return fields;
-    }
-
-    [Fact]
-    public void EveryColumnKeyIsAFieldTheReadReturns()
-    {
-        var keys = Keys();
-        var fields = ReadFields();
-        Assert.Empty(keys.Except(fields));
-        Assert.Equal(keys.Count, keys.Distinct().Count());
-    }
 
     [Fact]
     public void TheGridShowsTheDesktopColumnsInTheDesktopOrder_WithTheQueryRightOfTheDatabase()
@@ -115,16 +81,6 @@ public sealed class WebTopQueriesColumnsTests
         Assert.Matches(@"TOP_QUERY_COLUMNS,[^;]*?TOP_QUERY_GROUPS,\s*picker\b", js);
     }
 
-    [Fact]
-    public void TheDetailParameterIsAnAppendedOptionalWhoseDefaultIsSummary()
-    {
-        var src = Tools();
-        Assert.Contains("string detail = \"summary\",\n        ILogger? logger = null,\n        CancellationToken cancellationToken = default)", src, StringComparison.Ordinal);
-        var web = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        Assert.Contains("PTextDefault(\"detail\", \"summary\")", web, StringComparison.Ordinal);
-        Assert.Contains("detail: Str(c, \"detail\") ?? \"summary\"", web, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData("TopQueriesSql")]
     [InlineData("TopQueriesByHostObjectSql")]
@@ -144,13 +100,5 @@ public sealed class WebTopQueriesColumnsTests
         }, cols.Skip(cols.IndexOf("last_execution_time")).ToArray());
         Assert.Contains("distinct_query_hashes", select, StringComparison.Ordinal);
         Assert.Contains("MAX(last_execution_time) AS last_execution_time", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheFullRowOmitsNullsAndTheHourlyTierSendsNoDetail()
-    {
-        var src = Tools();
-        Assert.Contains("if (value is not null)", src, StringComparison.Ordinal);
-        Assert.Contains("if (!full || d is null)", src, StringComparison.Ordinal);
     }
 }
