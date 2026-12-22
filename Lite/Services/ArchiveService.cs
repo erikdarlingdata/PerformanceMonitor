@@ -786,8 +786,8 @@ public class ArchiveService
     }
 
     /// <summary>
-    /// Deletes the <c>.tmp</c> files left by a process killed inside a COPY (periodic or reset export, compaction merge) or between
-    /// writing a journal and renaming it (#4720). A <c>.tmp</c> that a swap journal still names is kept: an undo that could not finish
+    /// Deletes the <c>.tmp</c> files left by a process killed inside a COPY (export, compaction merge) or while writing a journal (#4720),
+    /// and an import's <c>.importing</c> copy (#12743). A <c>.tmp</c> that a swap journal still names is kept: an undo that could not finish
     /// needs it and it may hold rows that exist nowhere else. Runs under the process-wide archive lock, so none of this process's
     /// exports or merges has a <c>.tmp</c> open.
     /// </summary>
@@ -818,12 +818,13 @@ public class ArchiveService
         }
 
         var removed = 0;
-        foreach (var path in Directory.GetFiles(_archivePath, "*.tmp"))
+        foreach (var path in Directory.GetFiles(_archivePath, "*.tmp").Concat(Directory.GetFiles(_archivePath, "*" + DataImportService.StagedCopySuffix)))
         {
             var name = Path.GetFileName(path);
 
-            /* The three-letter pattern also matches longer extensions that start with it on Windows. */
-            if (!name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) || named.Contains(name))
+            /* The three-letter pattern also matches longer extensions that start with it on Windows. A data import's staged copy is kept while it runs (#12743). */
+            var leftover = name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) || name.EndsWith(DataImportService.StagedCopySuffix, StringComparison.OrdinalIgnoreCase);
+            if (!leftover || named.Contains(name) || DataImportService.IsStaging(path))
             {
                 continue;
             }
@@ -841,7 +842,7 @@ public class ArchiveService
 
         if (removed > 0)
         {
-            _logger?.LogInformation("Removed {Count} partial .tmp file(s) that an interrupted run left in the archive folder", removed);
+            _logger?.LogInformation("Removed {Count} partial .tmp or .importing file(s) that an interrupted run left in the archive folder", removed);
         }
     }
 
