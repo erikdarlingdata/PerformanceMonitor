@@ -555,15 +555,14 @@ public class BaselineSupplyTests
            band has 11 positions with its two unbounded members at 3 and 7, so the bounded members take 0, 1, 2, 4 and
            on, the baseline pair takes 2 and 4, the heaviest starts at :14 with a 21-minute window and the watch line
            is 1,050 s. */
-        /* #12342: the two DAG link tables take the hypertable count from 72 to 74, and the compression band is that count over
-           three a minute, so it widens from 24 minutes to 25. The heaviest refresh's window gives that minute up (21 to 20) and
-           the watch line is 1,000 s. The light band, the baseline pair and the heaviest start are not moved by it. */
+        /* #12769: pg_connection_stats takes the hypertable count to 76, and the compression band is that count over three a
+           minute, so it is 26 minutes. The heaviest refresh's window gives the minute up (20 to 19) and the watch line is 950 s. The light band, the baseline pair and the heaviest start are not moved by it. */
         Assert.Equal(13, TimescaleSupport.HourlyRefreshPhaseOrder.Count);
         Assert.Equal(2, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.PerfmonIntervalBaselineView));
         Assert.Equal(4, TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.WaitStatsCadenceBaselineView));
         Assert.Equal(14, TimescaleSupport.HeaviestRefreshStartMinute);
-        Assert.Equal(20, TimescaleSupport.HeaviestRefreshWindowMinutes);
-        Assert.Equal(1000, TimescaleSupport.RefreshSlotWarningSeconds);
+        Assert.Equal(19, TimescaleSupport.HeaviestRefreshWindowMinutes);
+        Assert.Equal(950, TimescaleSupport.RefreshSlotWarningSeconds);
     }
 
     /// <summary>

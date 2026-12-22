@@ -171,8 +171,9 @@ public sealed class PgConnectionStatsLiveTests
         await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
         var start = new DateTime(2031, 6, 10, 12, 0, 0, DateTimeKind.Utc);
-        /* The endpoint moves to a server whose counter is higher between minutes 1 and 2. */
-        foreach (var (minute, counter, startedDaysAgo) in new[] { (0, 1000L, 9), (1, 1030L, 9), (2, 90000L, 30), (3, 90012L, 30) })
+        /* The endpoint moves to a server whose counter is higher between minutes 1 and 2. The start time is sampled 5 seconds after the
+           counter, so the change could also fall just after minute 2, and the interval to minute 3 gets no rate either. */
+        foreach (var (minute, counter, startedDaysAgo) in new[] { (0, 1000L, 9), (1, 1030L, 9), (2, 90000L, 30), (3, 90012L, 30), (4, 90020L, 30) })
         {
             var at = start.AddMinutes(minute);
             await TotalAsync(store, at, 2, counter, ct);
@@ -186,7 +187,7 @@ public sealed class PgConnectionStatsLiveTests
 
         var points = await DarlingPgConnectionStatsReader.GetTrendAsync(store, Server, start.AddHours(-1), start.AddHours(1), 1, ct);
 
-        Assert.Equal(new double?[] { null, 30, null, 12 }, points.Select(p => p.NewSessionsPerMinute).ToArray());
+        Assert.Equal(new double?[] { null, 30, null, null, 8 }, points.Select(p => p.NewSessionsPerMinute).ToArray());
     }
 
     [Fact]

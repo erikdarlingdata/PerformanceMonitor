@@ -61,9 +61,9 @@ public sealed class CompressionPhaseAssignmentTests
             .OrderBy(minute => minute)
             .ToArray();
 
-        /* #12342: the two DAG link tables make the band 25 minutes (:34-:58), so indices 28/29/30 land on slots 3/4/5 -> :37, :38, :39. */
-        Assert.Equal(new[] { 37, 38, 39 }, before);
-        Assert.Equal(new[] { minutes[3], minutes[4], minutes[5] }, before);
+        /* #12769: the band is 26 minutes (:33-:58), so indices 28/29/30 land on slots 2/3/4 -> :35, :36, :37. */
+        Assert.Equal(new[] { 35, 36, 37 }, before);
+        Assert.Equal(new[] { minutes[2], minutes[3], minutes[4] }, before);
         for (var index = 1; index < before.Length; index++)
         {
             Assert.Equal(before[index - 1] + 1, before[index]);
@@ -81,7 +81,7 @@ public sealed class CompressionPhaseAssignmentTests
             .ToArray();
 
         Assert.Equal(new[] { minutes[0], minutes[8], minutes[16] }, after);
-        Assert.Equal(new[] { 34, 42, 50 }, after);
+        Assert.Equal(new[] { 33, 41, 49 }, after);
     }
 
     /// <summary>
@@ -240,10 +240,10 @@ public sealed class CompressionPhaseAssignmentTests
     [Fact]
     public void TheGridDoesNotMove_TheAssignmentIsAPermutationOfTheSameMinutes()
     {
-        /* #12342: 25 minutes, up from 24. The two DAG link tables take the hypertable count from 72 to 74, and the band is that count over the
-           3-per-minute cap, rounded up. The band starts a minute earlier (:34) and the heaviest refresh's window gives that minute up (21 -> 20). */
-        Assert.Equal(25, TimescaleSupport.CompressionPhaseBandMinutes);
-        Assert.Equal(25, TimescaleSupport.CompressionPhaseMinutes.Count);
+        /* #12769: pg_connection_stats takes the hypertable count to 76, and the band is that count over the 3-per-minute cap, rounded up: 26
+           minutes. The band starts at :33 and the heaviest refresh's window gives the minute up (20 -> 19). */
+        Assert.Equal(26, TimescaleSupport.CompressionPhaseBandMinutes);
+        Assert.Equal(26, TimescaleSupport.CompressionPhaseMinutes.Count);
         /* #3653 (LC): back to 21 minutes now that the legacy trio froze off the refresh grid and their
            successors took the three positions instead of staying appended behind it (was 18 during Q12). */
         /* #5329: 19 now that the two io hourlies joined the phase grid as light members (14 light members, the
@@ -252,16 +252,16 @@ public sealed class CompressionPhaseAssignmentTests
         /* #10226: 21 now that the freeze takes the query and procedure interval hourlies off the grid (11 light members, the window
            re-derives 19 -> 21; TimescaleSupportTests pins the derivation). The heaviest refresh starts 2 minutes earlier, so its window
            still ends at :34 and the band, its 24 minutes and the cap are unchanged. */
-        Assert.Equal(20, TimescaleSupport.HeaviestRefreshWindowMinutes);
-        /* #8053: the heaviest refresh starts at :14 (#10226), so the last minute of its window is :34 (:33 since #12342's wider band). */
-        Assert.Equal(33, TimescaleSupport.AggregateCompressionBandMinute);
+        Assert.Equal(19, TimescaleSupport.HeaviestRefreshWindowMinutes);
+        /* #8053: the heaviest refresh starts at :14 (#10226), so the last minute of its 19-minute window is :32. */
+        Assert.Equal(32, TimescaleSupport.AggregateCompressionBandMinute);
         Assert.Equal(3, TimescaleSupport.CompressionPhaseMaxPerMinute);
 
         Assert.Equal(
             TimescaleSupport.CompressionPhaseBandMinutes,
             TimescaleSupport.CompressionPhaseMinutes.Count);
         Assert.Equal(
-            new[] { 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 },
+            new[] { 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 },
             TimescaleSupport.CompressionPhaseMinutes.ToArray());
 
         /* The assignment's IMAGE is the band and nothing but the band, which is the permutation claim stated

@@ -139,7 +139,7 @@ public static class DarlingPgConnectionStatsReader
                        lag(postmaster_start_time) OVER series AS previous_start
                 FROM pg_write_stats
                 WHERE server_id = $1
-                AND   collection_time >= $2 - interval '1 day'
+                AND   collection_time >= $2::timestamp - interval '1 day'
                 AND   collection_time <= $3
                 AND   postmaster_start_time IS NOT NULL
                 WINDOW series AS (ORDER BY collection_time)
