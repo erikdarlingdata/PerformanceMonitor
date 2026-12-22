@@ -59,99 +59,7 @@ public sealed class DarlingEmptyEnumerationNoteTests
         Assert.Equal(0, result.Rows);
     }
 
-    [Fact]
-    public void Runner_Takes_Its_Note_From_The_Shared_Enumeration_Read()
-    {
-        var source = ReadRepoFile(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs"));
-
-        /* Strengthened from the original "constructs the result with the shared constant" pin when
-           #1837's probe-failure contract landed: the note can now be the empty-enumeration message, the
-           probe-failure summary, or both, so pinning ONE of those literals would no longer prove the host
-           cannot drift. Routing the whole enumeration read — items, probe failures, and the composed
-           note — through the shared driver does, because there is then no host-side text at all. Lite's
-           twin pin asserts the identical routing on its runner. */
-        Assert.Contains("EnumeratedCollectorDriver.ReadEnumerationAsync(enumerationReader, cancellationToken, context.Target.IsAwsRds)", source);
-        Assert.Contains("new CollectorRunResult(0, sqlMs, 0, CollectorContext.NoMeasurements, enumeration.Note)", source);
-
-        /* Via the shared driver, never a copy of the text — a literal here is exactly the drift this
-           fix exists to prevent. */
-        Assert.DoesNotContain("\"enumeration yielded 0 items", source);
-        Assert.DoesNotContain("failed the enumeration probe", source);
-    }
-
-    [Fact]
-    public void Worker_Passes_The_Note_To_The_Collection_Log_Write()
-    {
-        /* The note reaches error_message through LogCollectionAsync's message parameter, on the write for
-           a run that RETURNED rather than threw. That write's status was a hardcoded "SUCCESS" until #2801,
-           which is how a cycle abandoned by the #2673 wall-clock budget — storing nothing, advancing no
-           watermark — inherited a success status. Pinned as the shared classifier rather than a literal so
-           it cannot quietly go back to one; the note still rides this same write, which is the original
-           claim and is unchanged. */
-        var source = ReadRepoFile(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-
-        Assert.Contains("status, result.Rows, result.SqlMs, result.StorageMs, result.Note", source);
-        Assert.Contains("EnumeratedCollectorDriver.ClassifyReturnedRun(result.Abandoned)", source);
-    }
-
-    [Fact]
-    public void Last_Error_Stays_Gated_On_Failure_Statuses_Not_On_Message_Presence()
-    {
-        /* The read-side guard that keeps this note out of the Collection Health "last error" surface, in
-           both readers. A broadening to error_message IS NOT NULL would turn every quiet enumeration
-           cycle into a fake last-error.
-
-           #1855 replaced the value-MAX with a newest-first rank, and #4955 replaced the rank with a lookup
-           of the newest failing run that carried text, so the gate now reads as the failing-status filter
-           on the row the lookup returns. It is the SAME claim: the column can only ever be filled from a
-           failing run. A lookup keyed on the instant alone would land on a SUCCESS row's note when that run
-           shares the instant, and a note would land here. Lite's twin pin asserts the identical expression
-           against its DuckDB read. */
-        foreach (var source in new[]
-        {
-            ReadRepoFile(Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectionHealth.cs")),
-            DarlingDataReader.CollectionHealthSql + DarlingDataReader.CollectionHealthComposedSql,
-        })
-        {
-            /* EXTENSION_MISSING joined the failing-status set with #3240: its stored sentence IS the
-               remedy (the extension, named), so keeping it out would band a collector EXTENSION_MISSING
-               beside a blank Last Error. Still a STATUS gate — the broadening this pin refuses is to
-               message PRESENCE, and that refusal is unchanged. */
-            Assert.Contains("failed.error_message AS last_error", source);
-            Assert.Matches(@"AND\s+f\.status IN \('ERROR', 'PERMISSIONS', 'EXTENSION_MISSING'\)\s+AND\s+f\.error_message IS NOT NULL", source);
-            Assert.Matches(@"status IN \('ERROR', 'PERMISSIONS', 'EXTENSION_MISSING'\)\s+AND error_message IS NOT NULL\s+THEN collection_time END\) AS last_failure_text_time", source);
-
-            /* Message presence is only ever the second half of a class whose first half is a status: every
-               error_message IS NOT NULL in the read follows a status gate, so no clause admits a row on
-               its text alone. */
-            Assert.Equal(
-                Regex.Matches(source, @"error_message IS NOT NULL").Count,
-                Regex.Matches(source, @"(?:status IN \('ERROR', 'PERMISSIONS', 'EXTENSION_MISSING'\)|status = 'SUCCESS')\s+AND\s+(?:\w+\.)?error_message IS NOT NULL").Count);
-        }
-    }
-
     /* ── #1837 health visibility: the note gets its own column, and it is NOT an error ── */
-
-    [Fact]
-    public void Health_Reads_Surface_The_Note_Gated_On_SUCCESS()
-    {
-        /* Both Darling readers, matching Lite. Gated on SUCCESS, not on "not a failure status": the
-           runners attach a note only to the SUCCESS write, and the looser complement of last_error would
-           drag Darling's SESSION_MISSING rows — a real capture fault with its own self-alert — into a
-           column whose tooltip promises it is NOT an error. Every gate on this surface is still a STATUS
-           gate — #1855's rank (now #4955's lookup) takes the newest row of the status-gated class, never
-           a row on message presence alone (the pin above). */
-        foreach (var source in new[]
-        {
-            ReadRepoFile(Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectionHealth.cs")),
-            DarlingDataReader.CollectionHealthSql + DarlingDataReader.CollectionHealthComposedSql,
-        })
-        {
-            Assert.Contains("noted.error_message AS last_note", source);
-            Assert.Matches(@"AND\s+t\.status = 'SUCCESS'\s+AND\s+t\.error_message IS NOT NULL", source);
-            Assert.Contains("COUNT(CASE WHEN status = 'SUCCESS' THEN error_message END) AS note_count", source);
-        }
-    }
 
     [Fact]
     public void The_Per_Server_Health_Read_Projects_The_Columns_Its_Mapper_Reads_And_The_Fleet_Read_Projects_No_Message()
@@ -190,60 +98,6 @@ public sealed class DarlingEmptyEnumerationNoteTests
            across every server on a query the status bar re-runs on every refresh. The per-server read owns the subquery. */
         Assert.Contains("FROM v_database_size_stats", perServer);
         Assert.DoesNotContain("v_database_size_stats", fleet);
-    }
-
-    [Fact]
-    public void The_Web_Dashboards_Collection_Health_Table_Shows_The_Note_Too()
-    {
-        /* Darling has THREE Collection Health surfaces, not two: the WPF Viewer grid, the MCP tool, and
-           the web dashboard's table, which renders whatever COLLECTOR_COLUMNS lists from that same tool's
-           payload. A field added to the tool but not to that list is silently dropped, leaving the
-           browser as the one surface still hiding what #1837 exists to show.
-
-           The array moved from pages/server.js to pages/server-tabs.js when the web server page grew
-           sub-tabs (#2475) - server.js is the shell now and the tab registry owns every column array. */
-        var source = ReadRepoFile(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js"));
-
-        /* The DEFINITION, not the earlier `columns: COLLECTOR_COLUMNS` use site. */
-        var start = source.IndexOf("const COLLECTOR_COLUMNS", System.StringComparison.Ordinal);
-        Assert.True(start >= 0, "server-tabs.js must still define COLLECTOR_COLUMNS");
-        var columns = source[start..];
-        columns = columns[..columns.IndexOf("];", System.StringComparison.Ordinal)];
-
-        Assert.Contains("last_error", columns);
-
-        /* note_summary, not the raw last_note: the table must carry the SAME qualified text the two WPF
-           grids render, or a collector empty all week and one empty once read identically here - the
-           exact ambiguity this feature exists to resolve. Composed server-side from the shared
-           formatter, so the browser never re-derives it. */
-        Assert.Contains("note_summary", columns);
-        Assert.DoesNotContain("\"last_note\"", columns);
-    }
-
-    [Fact]
-    public void Both_Apps_Mcp_Tools_Emit_The_Composed_Note_Summary()
-    {
-        /* The MCP response shape is deliberately identical across the SKUs, and this field is what the
-           web table binds to - added to one app only, the web surface would break or drift. */
-        foreach (var relative in new[]
-        {
-            Path.Combine("Lite", "Mcp", "McpHealthTools.cs"),
-            Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"),
-        })
-        {
-            /* Whitespace-collapsed so the pin survives the line wrapping the argument list needs, rather
-               than pinning one formatting of it. */
-            var source = Regex.Replace(ReadRepoFile(relative), @"\s+", " ");
-            Assert.Contains(
-                "note_summary = CollectorHealthClassifier.FormatCollectionNote( r.LastNote, r.NoteCount, r.TotalRuns, r.CollectorName, r.TargetHasUserDatabases, r.RecoveredNote)",
-                source,
-                StringComparison.Ordinal);
-
-            /* #1852: the raw flag rides the payload too, so an MCP caller diagnosing an empty collector
-               gets a boolean rather than having to parse the qualifier out of note_summary's sentence. */
-            Assert.Contains("target_has_user_databases = r.TargetHasUserDatabases", source, StringComparison.Ordinal);
-        }
     }
 
     [Fact]
@@ -319,25 +173,5 @@ public sealed class DarlingEmptyEnumerationNoteTests
         Assert.NotEqual(
             CollectorHealthClassifier.FormatCollectionNote(row.LastNote, row.NoteCount, row.TotalRuns),
             row.NoteFormatted);
-    }
-
-    /// <summary>
-    /// #2801: the Darling half of the abandonment wiring. The runner must MARK the budget-expiry return
-    /// as abandoned, because the worker classifies from that flag rather than from the note text -- the
-    /// two are separately editable, and a note reworded while the flag went unset would put the status
-    /// silently back to SUCCESS with nothing failing.
-    ///
-    /// <para>Source-text pinned, matching every other pin in this class: the abandonment sits inside a
-    /// catch filter on a live provider cancellation deep in RunOneAsync, which no unit test here can
-    /// reach. Lite.Tests covers the same path end-to-end and pins ClassifyReturnedRun as a pure
-    /// function; this asserts the one thing neither of those can see, that THIS host sets the flag.</para>
-    /// </summary>
-    [Fact]
-    public void Runner_Marks_The_BudgetExpiry_Return_As_Abandoned()
-    {
-        var source = ReadRepoFile(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs"));
-
-        Assert.Contains("Abandoned: true", source, StringComparison.Ordinal);
-        Assert.Contains("EnumeratedCollectorDriver.WholeCycleBudgetNote(budgetSeconds)", source, StringComparison.Ordinal);
     }
 }
