@@ -542,6 +542,7 @@ AND   c.day < CAST($3 AS DATE)";
         var target = BuildTargetBytes(resetMb);
         double usedAtStart = 0;
         long? startMeasure = null;
+        var newCap = int.MaxValue;
         Exception? measureFailure = null;
         var boundState = s_bound.GetOrCreateValue(duckDb);
         if (bounded)
@@ -553,19 +554,15 @@ AND   c.day < CAST($3 AS DATE)";
                 var rows = cataloged.Values.Sum();
                 usedAtStart = measure;
                 double? perRow;
-                var closed = false;
                 var checkpointedSinceLastPass = boundState.PassEnded && measure != boundState.EndUsed;
                 if (boundState.Measured && !checkpointedSinceLastPass && rows > boundState.LastRows)
                 {
-                    /* No CHECKPOINT is known to have run since the last pass ended, so the rows the last full measure did not hold count at its bytes per row. */
+                    /* No CHECKPOINT is known to have run since the last pass ended, so the rows the last full measure did not hold count at its bytes per row.
+                       A last full measure of empty sums has no bytes per row, so the pass tries one new day, as from empty sums. */
                     perRow = boundState.LastUsed > 0 && boundState.LastRows > 0 ? (double)boundState.LastUsed / boundState.LastRows : null;
                     if (perRow is { } bytes)
                     {
                         usedAtStart = Math.Max(measure, boundState.LastUsed + bytes * (rows - boundState.LastRows));
-                    }
-                    else
-                    {
-                        closed = true;
                     }
                 }
                 else
@@ -578,7 +575,8 @@ AND   c.day < CAST($3 AS DATE)";
 
                 startMeasure = measure;
                 boundState.PassEnded = false;
-                bound = new GrowthBound(target, usedAtStart, perRow, closed);
+                bound = new GrowthBound(target, usedAtStart, perRow, closed: false);
+                newCap = Math.Max(1, cataloged.Count);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -611,6 +609,14 @@ AND   c.day < CAST($3 AS DATE)";
             /* A day that does not fit the target stays as it is: a new day is read from its rows, a cataloged day keeps its sums, which a read takes
                only while they equal its rows. A rebuild counts only its rows' growth; a day cataloged unusable has no sums, so it is new. */
             var isNew = !cataloged.TryGetValue((serverId, day), out var catalogedRows);
+
+            /* A pass tries no more new days than the catalog holds usable days (one from empty sums), so a low bytes per row cannot build
+               many days before a measure corrects it (#12575). A day the cap leaves is due at the next pass. */
+            if (bounded && isNew && newTried >= newCap)
+            {
+                continue;
+            }
+
             if (bounded && !(isNew ? bound.TakeNew(dayRows, newTried) : bound.TakeRebuild(dayRows - catalogedRows)))
             {
                 heldBack = true;
