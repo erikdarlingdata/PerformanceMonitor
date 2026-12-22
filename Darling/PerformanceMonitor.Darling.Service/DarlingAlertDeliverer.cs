@@ -972,8 +972,9 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
         try
         {
             /* The fire's scope as the viewer reads an alert row (ViewerAlertRow.ToMuteContext): the Database, Wait Type,
-               Job and Query lines of the fire's detail text, parsed against the FIRING metric name, so a rule scoped to a
-               database or a query matches the clear exactly when it matches the fire. */
+               Job and Query lines of the fire's detail text, parsed against the FIRING metric name. That text lists the
+               first incidents only, and a "+N more" line matches no scoped rule, so such a clear is sent. A clear goes only
+               where a delivered fire went, so a muted fire never has one to send (#12626). */
             var context = new AlertMuteContext
             {
                 ServerName = resolution.ServerName,

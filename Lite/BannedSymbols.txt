@@ -1,0 +1,7 @@
+# A timestamp parse names its culture. Darling/BannedSymbols.txt holds the same lines.
+M:System.DateTime.Parse(System.String);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
+M:System.DateTime.TryParse(System.String,System.DateTime@);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
+M:System.DateTime.TryParse(System.ReadOnlySpan{System.Char},System.DateTime@);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
+M:System.DateTimeOffset.Parse(System.String);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
+M:System.DateTimeOffset.TryParse(System.String,System.DateTimeOffset@);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
+M:System.DateTimeOffset.TryParse(System.ReadOnlySpan{System.Char},System.DateTimeOffset@);Pass an IFormatProvider: the host culture reads 01/02 as two different days on two hosts (#12531)
