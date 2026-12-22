@@ -192,6 +192,90 @@ public static class ComposeCompiler
             + $"WHERE collection_time >= {startParam} AND collection_time <= {endParam} AND (collection_time < {edgeStartParam} OR collection_time >= {edgeEndParam}))";
     }
 
+    /// <summary>What a <see cref="ComposeMeasure.SumPerCapture"/> panel needs from its fact relation: the measures it selects (the primary,
+    /// the overlay, a ratio's operands), the grouped dimension columns, and the filter predicates, which apply to the rows before the sum.</summary>
+    private sealed record PerCaptureSum(IReadOnlyList<ComposeMeasure> Measures, IReadOnlyList<string> GroupColumns, IReadOnlyList<string> Filters);
+
+    /// <summary>The <see cref="PerCaptureSum"/> of a plan, or null when neither of its measures is summed per capture.</summary>
+    private static PerCaptureSum? PerCaptureSumFor(ComposePlan plan, IReadOnlyList<string> filterClauses)
+    {
+        if (!plan.Measure.SumPerCapture && plan.Overlay?.Measure.SumPerCapture != true)
+        {
+            return null;
+        }
+
+        var measures = new List<ComposeMeasure>();
+        foreach (var measure in new[] { plan.Measure, plan.Overlay?.Measure })
+        {
+            if (measure?.Kind == MeasureKind.Ratio)
+            {
+                measures.Add(MeasureCatalog.Measure(measure.NumeratorKey)!);
+                measures.Add(MeasureCatalog.Measure(measure.DenominatorKey)!);
+            }
+            else if (measure is not null)
+            {
+                measures.Add(measure);
+            }
+        }
+
+        var groupColumns = plan.GroupBy.Select(d => d.Column)
+            .Where(c => c is not ("server_id" or "server_name"))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        return new PerCaptureSum(measures, groupColumns, filterClauses);
+    }
+
+    /// <summary>
+    /// #8573, #12594: a count or size held one row per database, program, pool or file. A capture's figure is the sum across those rows,
+    /// so the rows are summed within each (server, collection_time, grouped dimension) before the panel's aggregate runs. The filters
+    /// apply to the rows being summed. A capture whose every row is NULL sums to NULL and stays out of the aggregate. An overlay that is
+    /// not summed (volume free space beside a file size) keeps its own rows in a second arm, where the summed columns are NULL, and the
+    /// summed arm leaves its column NULL. Every aggregate skips NULLs, so each measure reads only its own arm.
+    /// </summary>
+    private static string PerCaptureRelation(string sourceTable, string timeColumn, string startParam, string endParam, PerCaptureSum perCapture)
+    {
+        static string ColumnOf(ComposeMeasure m) => m.Archetype == MeasureArchetype.Cumulative ? m.DeltaColumn! : m.Column!;
+
+        var summed = perCapture.Measures.Where(m => m.SumPerCapture).DistinctBy(ColumnOf).ToList();
+        var kept = perCapture.Measures.Where(m => !m.SumPerCapture).Select(ColumnOf).Distinct(StringComparer.Ordinal).ToList();
+        var keys = string.Join(", ", new[] { "server_id", "server_name", timeColumn }.Concat(perCapture.GroupColumns).Select(c => FactAlias + "." + c));
+
+        var from = new StringBuilder()
+            .Append(" FROM ").Append(PgSchemaGenerator.CollectSchema).Append('.').Append(sourceTable).Append(" AS ").Append(FactAlias)
+            .Append(" WHERE ").Append(FactAlias).Append('.').Append(timeColumn).Append(" >= ").Append(startParam)
+            .Append(" AND ").Append(FactAlias).Append('.').Append(timeColumn).Append(" <= ").Append(endParam);
+        if (string.Equals(sourceTable, "memory_grant_stats", StringComparison.Ordinal))
+        {
+            /* #7676: the regular resource semaphore only, as the unsummed relation reads it. */
+            from.Append(" AND COALESCE(").Append(FactAlias).Append(".resource_semaphore_id, 0) = 0");
+        }
+
+        foreach (var clause in perCapture.Filters)
+        {
+            from.Append(" AND ").Append(clause);
+        }
+
+        /* A summed delta leaves out the rows nothing could be differenced for before it adds them (see MeasuredDeltaFilter), and the
+           outer filter then passes the summed row. */
+        var hasInterval = perCapture.Measures.Any(m => MeasuredDeltaFilter(m).Length > 0);
+        var sums = summed.Select(m =>
+            $"SUM({FactAlias}.{ColumnOf(m)}){(MeasuredDeltaFilter(m).Length > 0 ? $" FILTER (WHERE {FactAlias}.{MeasuredDeltaPredicate})" : "")} AS {ColumnOf(m)}");
+        var summedSelect = sums
+            .Concat(kept.Select(c => "NULL AS " + c))
+            .Concat(hasInterval ? new[] { "NULL::integer AS sample_interval_seconds" } : Array.Empty<string>());
+        var sql = $"(SELECT {keys}, {string.Join(", ", summedSelect)}{from} GROUP BY {keys}";
+
+        if (kept.Count > 0)
+        {
+            var rowSelect = summed.Select(m => "NULL AS " + ColumnOf(m))
+                .Concat(kept.Select(c => FactAlias + "." + c))
+                .Concat(hasInterval ? new[] { FactAlias + ".sample_interval_seconds" } : Array.Empty<string>());
+            sql += $" UNION ALL SELECT {keys}, {string.Join(", ", rowSelect)}{from}";
+        }
+
+        return sql + ")";
+    }
+
     /// <summary>
     /// The relation the panel aggregates: the routed CAGG, or the raw source table, except <c>query_store_stats</c> on the RAW route, which is
     /// wrapped in a per-interval dedup (#1841).
@@ -214,7 +298,7 @@ public static class ComposeCompiler
         string sourceTable, ComposeRoute route, string timeColumn, string startParam, string endParam, ComposeRunContext context, string? wideStartParam = null,
         IReadOnlyList<string>? dimensionFilters = null, string? serverScopeSql = null, bool restrictDedupe = false,
         string? edgeStartParam = null, string? edgeEndParam = null, ComposeAggregate aggregate = ComposeAggregate.Sum,
-        StampRelation? stamp = null, string? splitRawParam = null, string? sumPerCaptureColumn = null, string? sharedQueryStoreRelation = null,
+        StampRelation? stamp = null, string? splitRawParam = null, PerCaptureSum? perCapture = null, string? sharedQueryStoreRelation = null,
         bool readMiddleByTime = false)
     {
         if (route.Tier == ComposeSourceTier.HourlyRawEdges)
@@ -266,17 +350,9 @@ public static class ComposeCompiler
                 + ") AS dte_ranked WHERE dte_rn = 1)";
         }
 
-        /* #8573: a SumPerCapture measure (the connected-backend count) is a level held one row per database, so a capture's figure
-           is the sum across its rows, and the panel's aggregate must run over those per-capture sums. Summing within each
-           (server, collection_time) first keeps avg and max from ever adding captures together. The group columns are the ones the
-           outer server scope and window filter on, so both push into this subquery. A capture whose every row is NULL (a row written
-           before the column existed) sums to NULL and stays out of the aggregate. */
-        if (sumPerCaptureColumn is not null)
+        if (perCapture is not null)
         {
-            return $"(SELECT server_id, server_name, {timeColumn}, SUM({sumPerCaptureColumn}) AS {sumPerCaptureColumn} "
-                + $"FROM {PgSchemaGenerator.CollectSchema}.{sourceTable} "
-                + $"WHERE {timeColumn} >= {startParam} AND {timeColumn} <= {endParam} "
-                + $"GROUP BY server_id, server_name, {timeColumn})";
+            return PerCaptureRelation(sourceTable, timeColumn, startParam, endParam, perCapture);
         }
 
         if (!string.Equals(sourceTable, QueryStoreTable, StringComparison.Ordinal))
@@ -924,6 +1000,8 @@ public static class ComposeCompiler
            single-scan RankedTimeSeries calls it once, into the base CTE, and the rank and the series both read that
            CTE: they still aggregate the same fact rows, by construction. `indent` nests the text
            inside the CTE without changing the outer query's byte-for-byte shape. */
+        /* The summed relation filters its own rows, so the outer WHERE does not repeat the filters: it no longer has their columns. */
+        var perCapture = PerCaptureSumFor(plan, filterClauses);
         var factBodyHasWhere = true;
         void AppendFactBody(string indent, bool bucketed = false)
         {
@@ -939,7 +1017,7 @@ public static class ComposeCompiler
                     hasServerScope ? ServerScope("", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam) : null,
                     hasServerScope && unregisteredParam is null ? ServerScope("cv.", serverScopeParam, null, authorizedParam, serverIdsParam) : null,
                     catalogFactClauses, catalogKeyClauses)
-                : BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
+                : BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, perCapture,
                 sharedQsDedupe ? QueryStoreSharedCte : null, readMiddleByTime));
 
             /* #3653 A6: a CAGG route's FROM-clause item (route.CaggFromClause) is already a complete, aliased
@@ -988,7 +1066,7 @@ public static class ComposeCompiler
                 sql.Append(indent).Append("  AND ").Append(FactAlias).Append(".server_id = ANY(").Append(DistinctServerIdsSql(plan.Measure.SourceTable, timeColumn, startParam, endParam)).Append(")\n");
             }
 
-            foreach (var clause in filterClauses)
+            foreach (var clause in perCapture is null ? filterClauses : Enumerable.Empty<string>())
             {
                 sql.Append(indent).Append("  AND ").Append(clause).Append('\n');
             }
@@ -1041,7 +1119,7 @@ public static class ComposeCompiler
             selects.AddRange(modulePartials!.Columns.Select(column => column.Expression + " AS " + column.Name));
             sql.Append(indent).Append("FROM (\n");
             sql.Append(inner).Append("SELECT ").Append(string.Join(", ", selects)).Append('\n');
-            sql.Append(inner).Append("FROM ").Append(BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, plan.Measure.SumPerCapture ? plan.Measure.Column : null,
+            sql.Append(inner).Append("FROM ").Append(BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, perCapture,
                 null, readMiddleByTime)).Append(" AS ").Append(FactAlias).Append('\n');
             sql.Append(inner).Append("WHERE ").Append(FactAlias).Append('.').Append(timeColumn).Append(" >= ").Append(startParam).Append('\n');
             sql.Append(inner).Append("  AND ").Append(FactAlias).Append('.').Append(timeColumn).Append(" <= ").Append(endParam).Append('\n');
@@ -1820,7 +1898,8 @@ public static class ComposeCompiler
 
         /* The aggregated column: the delta for a cumulative counter, the column itself otherwise. */
         var aggColumn = measure.Archetype == MeasureArchetype.Cumulative ? measure.DeltaColumn! : measure.Column!;
-        var qualified = FactAlias + "." + aggColumn;
+        /* #12594: a stored -1 that means not measured is no data. */
+        var qualified = measure.MinusOneIsNoData ? $"NULLIF({FactAlias}.{aggColumn}, -1)" : FactAlias + "." + aggColumn;
         var measured = MeasuredDeltaFilter(measure);
 
         var nativeExpr = aggregate switch
