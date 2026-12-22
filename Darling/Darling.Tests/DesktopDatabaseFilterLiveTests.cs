@@ -425,6 +425,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
     }
 }
 
+/* #1776 own-store: the one test here mints its own database, so it cannot race the shared one. */
 /// <summary>
 /// #5312: the Darling viewer's tabs hand the saved database filter to their reads. Own database
 /// (<see cref="ScratchPostgres"/>), and the theme collection because the tabs are built with the viewer's resources.

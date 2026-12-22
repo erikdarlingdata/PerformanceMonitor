@@ -33,6 +33,7 @@ namespace PerformanceMonitorLite.Tests;
 /// the filter into a read shows another database and fails here.
 /// </summary>
 [Collection("application-theme")]
+[InMemoryCredentials]
 public sealed class DesktopDatabaseFilterReadsTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
     private const int ServerId = 531200;
