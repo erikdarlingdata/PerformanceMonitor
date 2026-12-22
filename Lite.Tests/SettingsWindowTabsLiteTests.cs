@@ -307,6 +307,32 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         });
     }
 
+    /// <summary>#12646: a stored severity with three decimals is still that value after the window is filled and saved.</summary>
+    [Fact]
+    public void ASeverityWithThreeDecimals_SurvivesFillingTheWindowAndSaving()
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = App.AnalysisNotifySeverity;
+            try
+            {
+                App.AnalysisNotifySeverity = 1.125;
+                var window = NewWindow();
+                var root = new JsonObject();
+                var errors = new SettingsValidationErrors();
+                window.ApplyAlertSettings(root, errors);
+
+                Assert.Equal(0, errors.Count);
+                Assert.Equal(1.125, App.AnalysisNotifySeverity);
+                Assert.Equal(1.125, root["analysis_notify_severity"]!.GetValue<double>());
+            }
+            finally
+            {
+                App.AnalysisNotifySeverity = before;
+            }
+        });
+    }
+
     [Fact]
     public void SaveValidation_OpensTheFirstTabHoldingAnInvalidValue_InTabOrder()
     {
