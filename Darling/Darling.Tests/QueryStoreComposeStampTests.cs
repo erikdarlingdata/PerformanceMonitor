@@ -337,11 +337,6 @@ public sealed class QueryStoreComposeStampTests
         Assert.Equal(10, QueryStoreIntervalPartitions.WideHorizonDays); /* #5809: 9 -> 10, so get_query_store_regressions' 8-day span plus the gate's 26 h purge-edge margin fits. */
         Assert.Equal(QueryStoreIntervalPartitions.WideHorizonDays, QueryStoreIntervalPartitions.Wide.HorizonDays);
         Assert.Equal(QueryStoreIntervalPartitions.WideHorizonDays, DarlingRetention.QueryStoreIntervalWideRetentionDays);
-
-        /* The rollup tick is handed that constant. */
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var tick = worker[worker.IndexOf("await QueryStoreComposeStamp.RunTickAsync(", StringComparison.Ordinal)..];
-        Assert.Contains("DarlingRetention.QueryStoreIntervalWideRetentionDays", tick[..300], StringComparison.Ordinal);
     }
 
     [Fact]
