@@ -82,6 +82,9 @@ public sealed class PgSchemaGeneratorTests
         /* 96 since #12136: pg_slru_stats (V383), also a plain table, so the hypertable count is unchanged. */
         /* 97 since #12055: pg_wait_insights (V384), also a plain table, so the hypertable count is unchanged. */
         /* 99 since #12342: dag_link_states and dag_link_db_states (V392), hypertables like the ordinary AG tables, so the hypertable count rises by two. */
+        /* 100 since #12756: pg_progress (V398), a plain table, so the hypertable count is unchanged. */
+        /* 101 since #12757: pg_function_stats (V399), a hypertable, so the hypertable count rises by one. */
+        Assert.Equal(101, CollectorCatalog.All.Count);
         /* 100 since #12769: pg_connection_stats (V400), a hypertable. */
         Assert.Equal(100, CollectorCatalog.All.Count);
 
@@ -742,6 +745,7 @@ public sealed class PgSchemaGeneratorTests
             (383, PgSlruStatsCollector.Instance),
             (384, PgWaitInsightsCollector.Instance),
             (398, PgProgressCollector.Instance),
+            (399, PgFunctionStatsCollector.Instance),
             (400, PgConnectionStatsCollector.Instance),
         };
 

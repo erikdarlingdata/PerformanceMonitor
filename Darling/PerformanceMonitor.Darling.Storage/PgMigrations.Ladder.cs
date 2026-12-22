@@ -1418,6 +1418,8 @@ END $$;";
         new Migration(PgSlotDecodingStats.Version, "pg-slot-decoding-stats", PgSlotDecodingStats.MigrationSql),
         /* V398 (#12756): collect.pg_progress, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgProgressTable.Version, "pg-progress", PgProgressTable.MigrationSql),
+        /* V399 (#12757): collect.pg_function_stats, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it. */
+        new Migration(PgFunctionStatsTable.Version, "pg-function-stats", PgFunctionStatsTable.MigrationSql),
         /* V400 (#12769): collect.pg_connection_stats, one new table and its time index. An older build never names it, so a rollback reads nothing differently. */
         new Migration(PgConnectionStatsTable.Version, "pg-connection-stats", PgConnectionStatsTable.MigrationSql),
     };

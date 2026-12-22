@@ -307,6 +307,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "get_pg_standby_stats 11111 FanOut server_name",
         "get_pg_subscriptions 11111 FanOut server_name",
         "get_pg_table_bloat 11111 FanOut server_name",
+        "get_pg_top_functions 11111 FanOut server_name",
         "get_pg_top_queries 11111 FanOut server_name",
         "get_pg_wait_load_trend 11111 FanOut server_name",
         "get_pg_wait_sampling 11111 FanOut server_name",
