@@ -652,7 +652,7 @@ public partial class App : Application
                 return;
             }
 
-            /* #12563: a headless hand-off exit writes the lines the check buffered (a skipped notice) before the logger exists. */
+            /* #12563: the logger is not initialized yet, so a headless hand-off exit writes the lines the check buffered. */
             _startupPlan.WritesStartLogAfterHandoffExit(startLogDirectory);
             Shutdown();
             return;

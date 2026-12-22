@@ -92,7 +92,7 @@ namespace PerformanceMonitor.Ui
         /// <summary>Info-only: an elevated previous version must be closed from its tray icon.</summary>
         void ShowMustCloseElevatedManually(string oldVersion);
 
-        /// <summary>Info-only: the running version has not opened its upgrade listener yet (#12563), so it is not closed.</summary>
+        /// <summary>Info-only: the running version has no upgrade listener open (#12563), so it is not closed.</summary>
         void ShowStillStarting(string oldVersion);
     }
 

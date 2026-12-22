@@ -92,10 +92,8 @@ public sealed record LiteStartupPlan(bool Headless, bool Stop, bool PrintMcpToke
     }
 
     /// <summary>
-    /// A headless start that ends in the single-instance check without failing (a hand-off that surfaces the running
-    /// instance, or a skipped notice, #12563) runs before <see cref="AppLogger.Initialize"/>, so the lines the check
-    /// buffered would never reach disk. This writes them to <paramref name="logDirectory"/>. A start with a window shows
-    /// its notices and writes nothing.
+    /// A headless start that ends in the single-instance check without failing runs before <see cref="AppLogger.Initialize"/>
+    /// (#12563), so the lines the check buffered go to <paramref name="logDirectory"/>. A start with a window writes nothing.
     /// </summary>
     /// <returns>True when the lines were written.</returns>
     public bool WritesStartLogAfterHandoffExit(string logDirectory) =>
