@@ -556,10 +556,10 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Freshness from a read that only sees collections from <paramref name="searchedFromUtc"/> on (#3935, #3967): with
-        /// none, a server registered earlier is Offline, else never-collected. See the <c>attempted</c> overload (#8464).
+        /// Freshness from a read that only sees collections from <paramref name="searchedFromUtc"/> on (#3935, #3967, #8464):
+        /// with none, a server registered earlier is Offline, else never collected.
         /// </summary>
-        /// <param name="lastCollectionUtc">The newest collection the read found, or null when it found none.</param>
+        /// <param name="lastCollectionUtc">The newest collection the read found, or null.</param>
         /// <param name="registeredAtUtc">When the server was registered for collection, or null when unknown.</param>
         /// <param name="searchedFromUtc">The earliest instant the read could have found a collection at.</param>
         /// <param name="nowUtc">The reference instant the ladder measures age from.</param>
@@ -704,8 +704,8 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// CPU band: &gt;= 95% Critical, &gt;= 80% Warning, no bandable percentage Unknown (#3271). The percentage must be of a
-        /// fixed capacity (#3267): PI's CPU is of allocated capacity, so serverless bands on ACU utilization (#3281).
+        /// CPU band (#3271): 95% Critical, 80% Warning, no bandable percentage Unknown. It must be a percent of a fixed
+        /// capacity (#3267), so serverless bands on ACU utilization (#3281).
         /// </summary>
         /// <param name="cpuPercentForAlert">Total non-idle CPU, from whichever collector has it.</param>
         /// <param name="capacityUtilizationPercent">Percent of the capacity ceiling in use, or null.</param>
@@ -758,14 +758,12 @@ namespace PerformanceMonitor.Common
             RatePerHour(blockingCount, window, ServerHealthThresholds.BlockingRateMinimumWindow);
 
         /// <summary>
-        /// Blocking band (#3539): longest single block, then events per HOUR, then the wait arm's Warning. No source is Unknown
-        /// (#3272). Wait arms are not rate-normalised. An unrateable window (#3368) reads Warning above zero, Unknown at zero.
-        /// The tiers suit <c>blocked_process_reports</c>: DMV snapshot counts are coarser.
+        /// Blocking band (#3539): longest block, then events per HOUR, then the wait arm's Warning. No source is Unknown
+        /// (#3272). Wait arms are not rate-normalised, and an unrateable window (#3368) reads Warning above zero.
         /// </summary>
         /// <param name="blockingCountOrNullWhenUnmeasured">Events in the window, or null with no blocking source.</param>
         /// <param name="maxBlockedSeconds">The longest single block in the window.</param>
-        /// <param name="peakSnapshotWaitSeconds">#7028: largest gated snapshot total in seconds, or null (Lite). The arm needs
-        /// a value and a snapshot tier above 0.</param>
+        /// <param name="peakSnapshotWaitSeconds">#7028: largest gated snapshot total in seconds, or null (Lite).</param>
         /// <param name="window">How long the count covers. Required, so a bare count is never banded.</param>
         public static HealthSeverity BlockingSeverity(
             long? blockingCountOrNullWhenUnmeasured,
@@ -981,8 +979,8 @@ namespace PerformanceMonitor.Common
         /// Deadlock band (#3368): deadlocks per HOUR against <paramref name="thresholds"/>. No source is Unknown (#3272).
         /// An unrateable window reads Warning above zero and Unknown at zero, never Critical.
         /// </summary>
-        /// <param name="deadlockCount">Deadlocks in the window, or null with no source (#3525). PostgreSQL differences
-        /// <c>pg_stat_database.deadlocks</c> (#3539), so it is null below two samples.</param>
+        /// <param name="deadlockCount">Deadlocks in the window, or null with no source (#3525, #3539). PostgreSQL differences
+        /// <c>pg_stat_database.deadlocks</c>, so it is null below two samples.</param>
         /// <param name="window">How long that count covers. Required, so a bare count is never banded.</param>
         /// <param name="thresholds">The store's tiers. Required, so surfaces match <c>get_alert_settings</c>.</param>
         public static HealthSeverity DeadlockSeverity(
@@ -1709,9 +1707,8 @@ namespace PerformanceMonitor.Common
         public const long ProductiveZeroRunStreak = 3;
 
         /// <summary>
-        /// A collector that stored rows and now records SUCCESS with zero rows run after run has regressed (#3885), disjoint
-        /// from <see cref="RegressedFromProductive"/>. Activity-sourced collectors also need
-        /// <see cref="ActivitySourcedQuietBar"/> (#4620). Event and on-load collectors are excluded.
+        /// A collector that stored rows and now records zero-row SUCCESS run after run has regressed (#3885). Activity-sourced
+        /// ones also need <see cref="ActivitySourcedQuietBar"/> (#4620). Event and on-load collectors are excluded.
         /// </summary>
         /// <param name="collectorName">For the two exclusions. Null is neither event nor on-load.</param>
         /// <param name="trailingZeroRowSuccessRuns">Zero-row SUCCESS runs counting back from the newest. Any other outcome
@@ -1891,9 +1888,9 @@ namespace PerformanceMonitor.Common
                 : band;
 
         /// <summary>
-        /// Whether every success stored nothing and every run since the newest is <see cref="ExtensionMissing"/> (#9101).
-        /// Without this the extension-missing arm needs no success and the row bands FAILING after a day. A Performance
-        /// Insights collector past the STALE cutoff qualifies even with rows: PI off is the operator's setting (#11926, #12431).
+        /// Whether every success stored nothing and every run since the newest is <see cref="ExtensionMissing"/> (#9101), so
+        /// the row is not banded FAILING. A Performance Insights collector past the STALE cutoff qualifies even with rows,
+        /// because PI off is the operator's setting (#11926, #12431).
         /// </summary>
         /// <param name="totalRuns">Every run in the window.</param>
         /// <param name="successCount">Runs recorded SUCCESS.</param>
@@ -2085,7 +2082,7 @@ namespace PerformanceMonitor.Common
 
         /// <summary>
         /// The sentence a regressed collector carries (#3819), or null. It names a restart or upgrade because nothing changed
-        /// on the monitored server. A skip stores nothing, so <paramref name="rowsInPriorWindow"/> is all pre-regression.
+        /// on the monitored server.
         /// </summary>
         /// <param name="rowsInPriorWindow">Rows stored over the window (<c>rows_stored</c>).</param>
         /// <param name="lastNonSkipTimeUtc">The newest run that was not a named skip.</param>
@@ -2323,9 +2320,8 @@ namespace PerformanceMonitor.Common
             && (long)failed * 2 >= total;
 
         /// <summary>
-        /// The note a collector's non-failing runs left (#1837), qualified by how much of the window carried it. Empty when
-        /// there is none. Not a band: <see cref="Classify"/> reads only the newest partial-failure note (#4748), since an empty
-        /// target must read HEALTHY.
+        /// The note a collector's non-failing runs left (#1837), qualified by how much of the window carried it, or empty.
+        /// Not a band: <see cref="Classify"/> reads only the newest partial-failure note (#4748).
         /// </summary>
         /// <param name="lastNote">The NEWEST run's note (<c>last_note</c>, #1855). Null or blank renders nothing.</param>
         /// <param name="noteCount">Runs in the window that carried a note (<c>note_count</c>).</param>
