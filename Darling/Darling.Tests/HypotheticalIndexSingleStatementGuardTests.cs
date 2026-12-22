@@ -35,6 +35,7 @@ namespace Darling.Tests;
 /// </para>
 /// </summary>
 [Trait("Stage", "Guard")]
+[Collection("live-postgres")]
 public sealed class HypotheticalIndexSingleStatementGuardTests
 {
     /// <summary>
