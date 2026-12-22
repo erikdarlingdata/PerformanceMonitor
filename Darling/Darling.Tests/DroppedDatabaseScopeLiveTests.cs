@@ -432,6 +432,58 @@ VALUES ($1, $2, $3, 'procedure_stats', $4, 100, 'SUCCESS', NULL, 1, 80, 20)",
         Assert.Equal(new[] { "GoneDb", "LiveDb" }, asOfRows.Select(r => r.DatabaseName).OrderBy(n => n, StringComparer.Ordinal).ToArray());
     }
 
+    /// <summary>#5633: with <c>as_of</c>, the fleet median is read over the same window and anchor as the server's own rows: a database
+    /// dropped after the window still counts, and rows collected after <c>as_of</c> do not.</summary>
+    [Fact]
+    public async Task QueryStoreClutter_WithAsOf_ReadsTheFleetMedianOverTheSameAnchoredWindow()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        const string serverName = "dropped-scope-clutter-fleet";
+        var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
+        await DarlingMcpTestData.RegisterServerAsync(connection, serverId, serverName, ct);
+        var now = DarlingMcpTestData.Naive(DateTime.UtcNow);
+        var windowTime = now.AddHours(-72);
+
+        /* Inside the window: GoneDb, slowest at 90% of its run, with one plan and 3,600 ms of Query Store waits. After as_of: LiveDb,
+           slowest at 10%, and 36,000,000 ms of waits. */
+        foreach (var (at, database, slowestMs, waitMs) in new[] { (windowTime, "GoneDb", 900, 3_600L), (now.AddHours(-1), "LiveDb", 100, 36_000_000L) })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, fanout_item_count, slowest_item, slowest_item_ms)
+                  VALUES ($1,$2,$3,$4,$5,1000,'SUCCESS',100,5,$6,$7)",
+                CollectionIdGenerator.Next(), serverId, serverName, DarlingQueryStoreClutterReader.CollectorName, at, database, slowestMs);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, query_hash, query_plan_hash, query_text, execution_count, avg_duration_us, avg_cpu_time_us, last_execution_time)
+                  VALUES ($1,$2,$3,$4,$5,1,1,'0xQ1','0xP1','SELECT 1',10,1000,800,$2)",
+                CollectionIdGenerator.Next(), at, serverId, serverName, database);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, waiting_tasks_count, wait_time_ms, signal_wait_time_ms, delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms, sample_interval_seconds)
+                  VALUES ($1,$2,$3,$4,'QDS_ASYNC_QUEUE',10,100,0,1,$5,0,60)",
+                CollectionIdGenerator.Next(), at, serverId, serverName, waitMs);
+        }
+
+        await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromHours(73), ct, "GoneDb", "LiveDb");
+        await SnapshotAsync(connection, serverId, serverName, TimeSpan.FromMinutes(5), ct, "LiveDb");
+
+        var asOf = windowTime.AddHours(2).ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        var json = await DarlingMcpQueryStoreClutterTools.GetQueryStoreClutter(dataSource, serverName, 6, 20, true, asOf, null, cancellationToken: ct);
+        using var doc = JsonDocument.Parse(json);
+        var median = doc.RootElement.GetProperty("fleet_median");
+        Assert.True(median.ValueKind == JsonValueKind.Object, json);
+        Assert.Equal(1, median.GetProperty("databases_in_read_cost_median").GetInt32());
+        Assert.Equal(90.0, median.GetProperty("slowest_share_pct").GetDouble());
+        Assert.Equal(1, median.GetProperty("databases_in_churn_median").GetInt32());
+        Assert.InRange(median.GetProperty("qds_wait_ms_per_hour").GetDouble(), 1.0, 1_000_000.0);
+    }
+
     [Fact]
     public void CompressionNamesTheDatabase_AndStaysSchemaQualifiedWhenTheInputHasNone()
     {

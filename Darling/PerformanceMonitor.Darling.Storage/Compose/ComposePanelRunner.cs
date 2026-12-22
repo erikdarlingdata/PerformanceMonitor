@@ -1236,7 +1236,7 @@ internal static class ComposePanelRunner
     /// <summary>#4605: the connection and the open REPEATABLE READ READ ONLY transaction one hourly-edges panel run shares between
     /// its count guard and its panel statement, plus the guard's verdict (null when the guard did not pass). Disposing it ends
     /// the transaction, which only read, and returns the connection.</summary>
-    private sealed class HourlyEdgesSnapshot : IAsyncDisposable
+    internal sealed class HourlyEdgesSnapshot : IAsyncDisposable
     {
         private readonly NpgsqlTransaction _transaction;
         private bool _disposed;
@@ -1297,7 +1297,7 @@ internal static class ComposePanelRunner
     /// <see cref="ComposeStoreOpenException"/>. A fault after the open returns null and the panel reads raw on a fresh connection. A
     /// guard fault undone cleanly returns a snapshot with a null verdict, also raw. A cancellation propagates. When the panel joins
     /// modules and the guard passed, the module map's watermark is read in the same transaction, so both see one snapshot.</summary>
-    private static async Task<HourlyEdgesSnapshot?> BeginHourlyEdgesSnapshotAsync(
+    internal static async Task<HourlyEdgesSnapshot?> BeginHourlyEdgesSnapshotAsync(
         NpgsqlDataSource postgres, ComposeHourlyEdgesCandidate candidate, IReadOnlyList<string>? serverScope, int composedSeconds,
         bool readModuleMapWatermark, System.Threading.CancellationToken cancellationToken, IReadOnlyList<string>? unregisteredServers = null)
     {
