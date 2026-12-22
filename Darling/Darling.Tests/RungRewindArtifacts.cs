@@ -1317,6 +1317,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V396 (#12692): the blocked session's lock wait on the blocking edges, no probe sentinel. The rewind drops the column.
         new(396, null,
             "ALTER TABLE IF EXISTS collect.pg_blocking_edges DROP COLUMN IF EXISTS blocked_wait_ms;"),
+        // V398 (#12756): the live progress table, no probe sentinel. The rewind drops the table, so a re-run of V398 creates it again, empty.
+        new(398, null,
+            "DROP TABLE IF EXISTS collect.pg_progress;"),
     ];
 
     /// <summary>

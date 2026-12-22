@@ -1548,6 +1548,8 @@ namespace PerformanceMonitor.Common
             "pg_replication_stats",
             /* A target with no logical replication subscription has nothing to store (#12144). */
             "pg_subscription_stats",
+            /* #12756: a sample with no index build, ANALYZE, CLUSTER, base backup or COPY running stores no row. */
+            "pg_progress",
         };
 
         /// <summary>True when a zero-row window is the normal answer for this collector's source (<see cref="ZeroIsNormalCollectorNames"/>, #5644).

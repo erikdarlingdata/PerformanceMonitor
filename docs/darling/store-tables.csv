@@ -80,6 +80,7 @@ perfmon_interval_baseline,derived,derived,rollup view
 perfmon_stats,collected,yes,
 pg_autovacuum_stats,collected,yes,
 pg_autovacuum_workers,collected,yes,
+pg_progress,collected,yes,
 pg_blocking_edges,collected,yes,
 pg_buffer_usage,collected,yes,
 pg_column_stats,collected,yes,

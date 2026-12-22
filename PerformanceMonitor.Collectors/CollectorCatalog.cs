@@ -140,6 +140,7 @@ public static class CollectorCatalog
         PgHostStatsCollector.Instance,
         /* #12132: the autovacuum workers running now and their vacuum progress, every minute. A plain table. */
         PgAutovacuumWorkersCollector.Instance,
+        PgProgressCollector.Instance,
     };
 
     /// <summary>Name → definition, for the by-name target-gate lookup. Built once from <see cref="All"/>.</summary>

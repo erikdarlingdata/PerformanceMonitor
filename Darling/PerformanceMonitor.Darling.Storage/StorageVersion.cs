@@ -17,5 +17,5 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class StorageVersion
 {
-    public const int SchemaVersion = PgBlockingEdgeWait.Version;
+    public const int SchemaVersion = PgProgressTable.Version;
 }
