@@ -2000,6 +2000,7 @@ LIMIT 1";
         ["pg_subscription_stats"] = (r, s, ct) => r.RunAsync(PgSubscriptionStatsCollector.Instance, s, ct),
         ["pg_disk_usage"] = (r, s, ct) => r.RunAsync(PgDiskUsageCollector.Instance, s, ct),
         ["pg_autovacuum_workers"] = (r, s, ct) => r.RunAsync(PgAutovacuumWorkersCollector.Instance, s, ct),
+        ["pg_progress"] = (r, s, ct) => r.RunAsync(PgProgressCollector.Instance, s, ct),
         ["pg_wraparound_tables"] = (r, s, ct) => r.RunAsync(PgWraparoundTablesCollector.Instance, s, ct),
         ["pg_host_stats"] = (r, s, ct) => r.RunAsync(PgHostStatsCollector.Instance, s, ct),
         /* ONE TRANSPORT, unconditionally — unlike pg_deadlocks/pg_plan_capture above, there is no

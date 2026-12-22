@@ -122,7 +122,7 @@ export const POSTGRES_TAB_REACH = {
   },
   vacuum: {
     reachReads: [
-      "get_pg_autovacuum_health", "get_pg_autovacuum_workers", "get_pg_session_states", "get_pg_wraparound_risk", "get_pg_wraparound_tables", "get_pg_xmin_horizon"
+      "get_pg_autovacuum_health", "get_pg_autovacuum_workers", "get_pg_progress", "get_pg_session_states", "get_pg_wraparound_risk", "get_pg_wraparound_tables", "get_pg_xmin_horizon"
     ]
   },
   waits: {

@@ -34,6 +34,9 @@ public sealed class WebModuleLoadTests
 {
     private static readonly string[] JsRoot = { "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js" };
 
+    /// <summary>Only stops a hang. A CI runner that runs several test processes at once can take over 30 s for the load itself.</summary>
+    private static readonly TimeSpan HangLimit = TimeSpan.FromSeconds(120);
+
     [Fact]
     public async System.Threading.Tasks.Task EveryWebModuleLoadsUnderNodeWithoutATopLevelReferenceErrorOrAMissingExport()
     {
@@ -57,14 +60,14 @@ public sealed class WebModuleLoadTests
             var errorTask = proc.StandardError.ReadToEndAsync();
             var outputTask = proc.StandardOutput.ReadToEndAsync();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            timeout.CancelAfter(HangLimit);
             try
             {
                 await proc.WaitForExitAsync(timeout.Token);
             }
             catch (OperationCanceledException) when (!TestContext.Current.CancellationToken.IsCancellationRequested)
             {
-                // #10268: on a slow shard the exit notice can arrive after the 30 s bound although Node finished. An exited
+                // #10268: on a slow shard the exit notice can arrive after the bound although Node finished. An exited
                 // process goes on to the normal checks below. A live one is killed, and the failure names what it had
                 // printed (the harness writes one "loaded <module>" line per module) so the next hang points at a module.
                 if (!proc.HasExited)
@@ -84,7 +87,7 @@ public sealed class WebModuleLoadTests
                         .Select(m => m.Groups[1].Value).ToList();
                     var stderrTail = partialError.Trim();
                     if (stderrTail.Length > 400) stderrTail = stderrTail[..400] + "...";
-                    Assert.Fail("the module load script did not finish in 30 s. Last module loaded: "
+                    Assert.Fail("the module load script did not finish in " + HangLimit.TotalSeconds + " s. Last module loaded: "
                         + (loadedLines.Count == 0 ? "(none)" : loadedLines[^1])
                         + ". Loaded " + loadedLines.Count + " of " + AllModules().Length + " modules. stderr: "
                         + (stderrTail.Length == 0 ? "(empty)" : stderrTail));
