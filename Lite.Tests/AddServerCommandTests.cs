@@ -1146,12 +1146,10 @@ public sealed class AddServerCommandTests : IDisposable
     {
         await AddManagedIdentityAsync();
         EditListedEntry(entry => entry["ManagedIdentityClientId"] = ManagedIdentityClientId);
-        const string sent = "00000000-0000-0000-0000-000000000002";
-
-        var run = await RunVerbAsync(["--add-server"], """[{"host":"sql01","auth":"managedidentity","managed_identity_client_id":"""" + sent + """"}]""");
+        var run = await RunVerbAsync(["--add-server"], """[{"host":"sql01","auth":"managedidentity","managed_identity_client_id":"00000000-0000-0000-0000-000000000002"}]""");
 
         Assert.Equal(0, run.Exit);
-        Assert.Equal(sent, Reload().GetAllServers().Single().ManagedIdentityClientId);
+        Assert.Equal("00000000-0000-0000-0000-000000000002", Reload().GetAllServers().Single().ManagedIdentityClientId);
     }
 
     [Fact]
