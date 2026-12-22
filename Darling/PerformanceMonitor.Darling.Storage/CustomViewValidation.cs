@@ -116,6 +116,7 @@ public static partial class CustomViewValidation
         "get_pg_subscriptions",
         "get_pg_disk_usage",
         "get_pg_autovacuum_workers",
+        "get_pg_progress",
         "get_pg_wraparound_tables",
         "get_pg_buffer_usage",
         "get_pg_extensions",

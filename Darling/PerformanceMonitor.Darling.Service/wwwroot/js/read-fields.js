@@ -455,6 +455,30 @@ export const READ_FIELDS = {
       ],
     },
   },
+  get_pg_progress: {
+    table: {
+      rowsKey: "operations",
+      emptyText: "No index build, ANALYZE, CLUSTER, base backup or COPY was seen in this window.",
+      columns: [
+        { key: "operation", label: "Operation" },
+        { key: "command", label: "Command" },
+        { key: "relation", label: "Relation" },
+        { key: "database", label: "Database" },
+        { key: "phase", label: "Phase" },
+        { key: "running", label: "Running", format: "bool" },
+        { key: "percent", label: "Percent of Phase", format: "num1" },
+        { key: "done", label: "Done", format: "int" },
+        { key: "total", label: "Total", format: "int" },
+        { key: "unit", label: "Unit" },
+        { key: "unmoved_seconds", label: "Not Moved For (s)", format: "int" },
+        { key: "waiting_on_pid", label: "Waiting On PID", format: "id" },
+        { key: "pid", label: "PID", format: "id" },
+        { key: "started_seen_at", label: "First Seen", format: "time" },
+        { key: "last_seen_at", label: "Last Seen", format: "time" },
+        { key: "last_moved_at", label: "Last Moved", format: "time" },
+      ],
+    },
+  },
   get_pg_disk_usage: {
     table: {
       rowsKey: "snapshots",

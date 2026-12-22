@@ -13,20 +13,15 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The PostgreSQL-target relationship graph (#3542): causal chains the inference engine walks from a PostgreSQL root
-/// fact, declared against <see cref="PgTargetFactKeys"/> through <see cref="RelationshipGraph.AddEdge"/>. It derives
-/// EMPTY because a PostgreSQL fact never carries a SQL Server key, so a SQL Server edge could never fire.
-/// One partial file per chain. Posture facts have no chain by design: a posture card stands alone.
+/// The PostgreSQL-target relationship graph (#3542), declared against <see cref="PgTargetFactKeys"/> through
+/// <see cref="RelationshipGraph.AddEdge"/>, with no SQL Server edges. Posture facts have no chain by design.
 ///
-/// <para>An edge's PREDICATE reads the fact set, never a bar of its own. Thresholds live in
-/// <see cref="PgTargetScorer"/>.</para>
+/// <para>An edge's PREDICATE reads the fact set, never a bar of its own: thresholds live in <see cref="PgTargetScorer"/>.</para>
 ///
-/// <para>The bad-actor alias: <c>InferenceEngine.Traverse</c> looks the destination up by exact key, but the queries
-/// family's keys are dynamic (<see cref="PgTargetFactKeys.BadActorKey"/>, one per <c>queryid</c>). Edges INTO a bad actor
-/// name <see cref="PgTargetFactKeys.BadActorFamily"/>, and <see cref="GetActiveEdges"/> rewrites that destination per
-/// call to the highest-severity <c>PG_BAD_ACTOR_*</c> fact (ties by ordinal key). With none, the edge is dropped. The
-/// rewrite returns a COPY because the graph is a process-wide singleton, and a mutated destination would leak one
-/// pass's statement into the next.</para>
+/// <para>Bad-actor keys are dynamic but traversal matches exact keys, so edges name
+/// <see cref="PgTargetFactKeys.BadActorFamily"/> and <see cref="GetActiveEdges"/> rewrites it to the highest-severity
+/// <c>PG_BAD_ACTOR_*</c> fact (ties by ordinal key), dropping the edge if none. It returns a COPY: the graph is a
+/// singleton, and mutation would leak one pass's statement into the next.</para>
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph : RelationshipGraph
 {

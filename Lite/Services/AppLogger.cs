@@ -17,13 +17,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// File-based application logger writing to logs/ with daily rotation and buffered writes. Files older than
-/// <see cref="RetentionDays"/> are swept at <see cref="Initialize"/>.
-///
-/// <para><see cref="IsEnabled"/> is the app's one level gate, and <see cref="AppLoggerAdapter{T}"/> defers to it, so a component
-/// logging through <c>ILogger&lt;T&gt;</c> and one calling the static methods get the same answer. Lite has no logger factory
-/// (every <c>ILogger&lt;T&gt;</c> is a directly-constructed <see cref="AppLoggerAdapter{T}"/>), so there is no
-/// <c>LoggerFilterOptions</c> to filter on (#3104).</para>
+/// File-based application logger writing to logs/. Files older than <see cref="RetentionDays"/> are swept at
+/// <see cref="Initialize"/>. <see cref="IsEnabled"/> is the app's one level gate and <see cref="AppLoggerAdapter{T}"/> defers to it,
+/// because Lite has no logger factory and so no <c>LoggerFilterOptions</c> (#3104).
 /// </summary>
 public static class AppLogger
 {
@@ -79,12 +75,9 @@ public static class AppLogger
         level != LogLevel.None && level >= s_minimumLevel;
 
     /// <summary>
-    /// A settings.json token as a level. False, with <paramref name="level"/> left at <see cref="DefaultMinimumLevel"/>,
-    /// for anything that is not one of the seven NAMES, so a caller that ignores the result still gets a usable level.
-    ///
-    /// <para>Names only. <c>Enum.TryParse</c> accepts a NUMBER: an undefined one (<c>"999"</c>) becomes a minimum no real level
-    /// reaches, which drops every line including <see cref="LogLevel.Error"/>, and a defined one (<c>"3"</c>) is undocumented vocabulary.
-    /// The letter check reports both. <c>Enum.IsDefined</c> then holds the invariant whatever the spelling.</para>
+    /// A settings.json token as a level. False, with <paramref name="level"/> left at <see cref="DefaultMinimumLevel"/>, for anything
+    /// that is not one of the seven NAMES. Names only: <c>Enum.TryParse</c> accepts a number, and an undefined one (<c>"999"</c>) would
+    /// drop every line including <see cref="LogLevel.Error"/>.
     /// </summary>
     public static bool TryParseMinimumLevel(string? token, out LogLevel level)
     {
@@ -168,11 +161,8 @@ public static class AppLogger
         Error(LogLevel.Error, source, message, ex);
 
     /// <summary>
-    /// The error sink, gated on the level the CALLER logged at, not on <see cref="LogLevel.Error"/>.
-    ///
-    /// <para><see cref="AppLoggerAdapter{T}"/> routes both <see cref="LogLevel.Error"/> and <see cref="LogLevel.Critical"/> here, so a
-    /// fixed <c>IsEnabled(Error)</c> would drop a Critical line the adapter admitted at a minimum of <c>Critical</c>, making
-    /// <c>Critical</c> silence the log like <c>None</c>. The <c>Trace</c>/<c>Debug</c> pair is safe because its sink is the higher level.</para>
+    /// The error sink, gated on the level the CALLER logged at: <see cref="AppLoggerAdapter{T}"/> routes <see cref="LogLevel.Critical"/>
+    /// here too, so a fixed <c>IsEnabled(Error)</c> would drop a Critical line at a minimum of <c>Critical</c>.
     /// </summary>
     internal static void Error(LogLevel level, string source, string message, Exception? ex)
     {
@@ -329,10 +319,9 @@ public static class AppLogger
         s_logFile.WriteBeforeExit(LogFilePath(logDirectory, day), pause);
 
     /// <summary>
-    /// The write half of <see cref="Flush"/>, taking the directory so a test can drive a real write without
-    /// <see cref="Initialize"/>, which repoints the process's logging and starts the 5s timer (as for <see cref="CleanOldLogs"/>
-    /// and <see cref="DrainBufferedLines"/>, #4281). Never throws. A write that fails keeps the batch, in order, for the next
-    /// call, up to <see cref="MaxHeldLines"/> lines (#12590).
+    /// The write half of <see cref="Flush"/>, taking the directory so a test can drive a real write without <see cref="Initialize"/>
+    /// (#4281). Never throws. A failed write keeps the batch, in order, for the next call, up to <see cref="MaxHeldLines"/> lines
+    /// (#12590).
     /// </summary>
     /// <returns>True when nothing is left to write.</returns>
     internal static bool FlushTo(string logDirectory, DateTime? day = null) =>

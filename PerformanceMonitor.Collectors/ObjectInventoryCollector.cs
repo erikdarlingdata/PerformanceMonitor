@@ -16,21 +16,12 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The list of procedures, functions and views in each database (#8784), once a day: name, type and create and modify dates
-/// from <c>sys.objects</c>. <c>get_object_usage</c> needs it to name the modules that never ran: Query Store only shows a
-/// module that executed.
-///
-/// <para>Databases are <see cref="IndexObjectStatsCollector"/>'s, so the list and the usage counters describe the same
-/// databases. Its enumeration statement is reused, and the host resolves this collector's #3477 scope through
-/// <see cref="DatabaseScopeFilter.ScopeOwner"/>, because the statement alone would be filled from this collector's own
-/// scope row.</para>
-///
-/// <para>Objects are procedures (T-SQL and CLR), scalar and table-valued functions (T-SQL and CLR) and views, user objects
-/// only (<c>is_ms_shipped = 0</c>). Tables are not listed: <c>index_object_stats</c> already holds every table.</para>
-///
-/// <para>One catalog read per database per day, bounded by <see cref="MaxRowsPerDatabase"/>. A plain table on every store
-/// (<see cref="StaysPlainTable"/>). Only the newest capture is read, and the purge keeps a database's newest list however
-/// old.</para>
+/// The procedures, functions and views in each database (#8784), so <c>get_object_usage</c> can name modules that never ran (Query
+/// Store shows only executed ones). Databases are <see cref="IndexObjectStatsCollector"/>'s, so the list and usage counters
+/// describe the same ones. Its enumeration statement is reused, and the host resolves this collector's #3477 scope through
+/// <see cref="DatabaseScopeFilter.ScopeOwner"/>, because the statement alone would be filled from this collector's own scope row.
+/// <para>User objects only, no tables (<c>index_object_stats</c> holds those). Only the newest capture is read, and the purge keeps a
+/// database's newest list however old.</para>
 /// </summary>
 public sealed class ObjectInventoryCollector : CollectorDefinitionBase<ObjectInventoryCollector.Row>
 {
@@ -88,11 +79,10 @@ public sealed class ObjectInventoryCollector : CollectorDefinitionBase<ObjectInv
         IndexObjectStatsCollector.Instance.BuildEnumerationQuery(context);
 
     /// <summary>
-    /// The per-database read, one body for both paths (the on-prem path quote-doubles it into <c>[db].sys.sp_executesql</c>).
-    /// A 5 s lock timeout makes a database yield (error 1222) when a DDL holds a schema modification lock on one module,
-    /// instead of waiting for the DDL to commit (#9526). <paramref name="supportsNativeCompilationColumn"/> gates
-    /// <c>sys.sql_modules.uses_native_compilation</c> (SQL Server 2014+, Azure SQL DB, Managed Instance): below it the flag is a
-    /// typed 0.
+    /// The per-database read, one body for both paths (on-prem quote-doubles it into <c>[db].sys.sp_executesql</c>). The lock timeout
+    /// makes a database yield (error 1222) to a DDL's schema modification lock (#9526).
+    /// <paramref name="supportsNativeCompilationColumn"/> gates <c>sys.sql_modules.uses_native_compilation</c> (SQL Server 2014+, Azure
+    /// SQL DB, Managed Instance): below it the flag is a typed 0.
     /// </summary>
     internal static string BuildPayloadBody(bool supportsNativeCompilationColumn = true)
     {

@@ -741,6 +741,7 @@ public sealed class PgSchemaGeneratorTests
             (380, PgIndexGapsCollector.Instance),
             (383, PgSlruStatsCollector.Instance),
             (384, PgWaitInsightsCollector.Instance),
+            (398, PgProgressCollector.Instance),
             (400, PgConnectionStatsCollector.Instance),
         };
 

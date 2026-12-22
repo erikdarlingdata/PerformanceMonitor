@@ -184,6 +184,32 @@ public static partial class PgTargetScorer
     public const int WalStatusUnreserved = 3;
     public const int WalStatusLost = 4;
 
+    /* ── PG_SLOT_DECODING_SPILL (#12755) ── */
+
+    /// <summary>Spilled bytes in the window below which a slot grades nothing. unmeasured: chosen, not measured.</summary>
+    public const long SlotSpillFloorBytes = 1L << 30;
+    /// <summary>Spilled bytes over decoded bytes below which a slot grades nothing. unmeasured: chosen, not measured.</summary>
+    public const double SlotSpillShareFloor = 0.25;
+
+    public const string SlotSpillBytesKey = "spill_bytes";
+    public const string SlotDecodedBytesKey = "decoded_bytes";
+    public const string SlotStreamedBytesKey = "streamed_bytes";
+    public const string SlotSpillShareKey = "spilled_share";
+    public const string SlotSpillTxnsKey = "spill_txns";
+    public const string SlotTotalTxnsKey = "total_txns";
+    public const string SlotSpillResetsKey = "counter_resets";
+    /// <summary>Metadata key: <c>logical_decoding_work_mem</c> in kB from the newest config snapshot; absent when none was read.</summary>
+    public const string SlotDecodingWorkMemKbKey = "logical_decoding_work_mem_kb";
+
+    /// <summary>Whether a slot's window spill is both a real amount and a clear share of what it decoded.</summary>
+    public static bool IsSlotSpill(double spilledBytes, double share) =>
+        spilledBytes >= SlotSpillFloorBytes && share >= SlotSpillShareFloor;
+
+    private static double ScoreSlotDecodingSpill(Fact fact) =>
+        IsSlotSpill(fact.Metadata.GetValueOrDefault(SlotSpillBytesKey, fact.Value), fact.Metadata.GetValueOrDefault(SlotSpillShareKey))
+            ? 0.5
+            : 0.0;
+
     /* ── PG_SLOT_XMIN ── */
 
     /// <summary>Metadata key: the greater of the slot's <c>xmin_age</c> and <c>catalog_xmin_age</c> at the latest
@@ -211,6 +237,7 @@ public static partial class PgTargetScorer
         PgTargetFactKeys.ReplicationLag => ScoreReplicationLag(fact),
         PgTargetFactKeys.SlotRetention => ScoreSlotRetention(fact),
         PgTargetFactKeys.SlotXmin => ScoreSlotXmin(fact),
+        PgTargetFactKeys.SlotDecodingSpill => ScoreSlotDecodingSpill(fact),
         _ => 0.0,
     };
 

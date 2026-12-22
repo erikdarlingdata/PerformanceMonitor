@@ -1377,7 +1377,29 @@ public partial class ViewerServerTab
                 planCaptureTask.Result.Where(r => r.IsEngineLimit).Select(r => r.Facet).ToHashSet(StringComparer.Ordinal)));
 
         await LoadPgAutovacuumWorkersAsync(startUtc, endUtc, timer);
+        await LoadPgProgressAsync(startUtc, endUtc, timer);
         await LoadPgVacuumAdviceAsync(startUtc, endUtc, timer);
+    }
+
+    /// <summary>The index builds, ANALYZEs, CLUSTERs, base backups and COPYs seen in the window, running ones first (#12756).</summary>
+    private async Task LoadPgProgressAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_progress"))
+        {
+            PgProgressGrid.ItemsSource = null;
+            ShowNote(PgProgressNote, PanelNoteParts("pg_progress", 0, string.Empty, string.Empty));
+            return;
+        }
+
+        var (operations, runs) = await Timed(timer, "PostgreSQL progress read", _dataService.GetPgProgressAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+        var rows = PgDisplay.Progress(operations);
+
+        ClientStep(timer, "PostgreSQL progress grid build", () => PgProgressGrid.ItemsSource = rows);
+
+        var note = PgDisplay.ProgressNote(rows.Count, operations.Count == 0 ? 0 : operations[0].Operations, runs.Runs);
+        ShowNote(PgProgressNote, rows.Count == 0
+            ? PanelNoteParts("pg_progress", 0, note, note)
+            : new PanelNoteText(note, null));
     }
 
     /// <summary>
@@ -1650,11 +1672,14 @@ public partial class ViewerServerTab
 
         var current = rows.Where(r => r.IsCurrent).ToList();
         ClientStep(timer, "PostgreSQL replication slots grid build", () => PgReplicationSlotsGrid.ItemsSource = current.Select(PgDisplay.Slot).ToList());
-        ShowNote(PgReplicationNote, PanelNoteParts("pg_replication_slots", current.Count,
+        var note = PanelNoteParts("pg_replication_slots", current.Count,
             "This server has no replication slots.",
             "This server has no replication slots, so nothing is retaining WAL or pinning an xmin on their "
             + "account. Zero rows is the healthy answer here, not a missing read.",
-            ClearedRows.Slot(rows.Count - current.Count)));
+            ClearedRows.Slot(rows.Count - current.Count));
+        /* #12755: says so when no slot is logical, so the dashes read as nothing to decode. */
+        var noLogical = current.Count > 0 && current.All(r => r.SlotType != "logical") ? DarlingPgSlotReader.NoLogicalSlotNote : "";
+        ShowNote(PgReplicationNote, note, noLogical.Length > 0 ? " " + noLogical : "");
 
         await LoadPgReplicationStatsAsync(startUtc, endUtc, timer);
         await LoadPgSubscriptionsAsync(startUtc, endUtc, timer);

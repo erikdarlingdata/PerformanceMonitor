@@ -59,12 +59,10 @@ public static class DarlingFinOpsInventoryReader
     internal static string CleanHostOsVersion(string? raw) => PerformanceMonitor.Common.HostOsText.Clean(raw);
 
     /// <summary>
-    /// Collected 24h-CPU, storage, idle-database and provisioning metrics for every server in one round trip (#4227).
-    /// $1 cpu cutoff (24h), $2 idle cutoff (7d), $3 the idle-coverage start (first of the last 7 UTC days), $4 the days that must be covered.
-    /// Latest memory and size snapshots use a per-server <c>LATERAL … LIMIT 1</c> descent (the <c>ServerFreshnessSql</c> shape, #3895).
-    /// <para><c>active_dbs</c> here is the raw shape: every database with an execution in <c>[$2, now)</c>. <see cref="ServerMetricsSqlFor"/> routes it
-    /// through the stitched rollup (#3653) for whole hours, plus raw for the partial leading hour and for the trailing range the aggregate has not
-    /// materialized yet (<c>materialized_only = true</c>, #4186, never read it alone).</para>
+    /// Collected CPU, storage, idle-database and provisioning metrics for every server in one round trip (#4227).
+    /// $1 cpu cutoff (24h), $2 idle cutoff (7d), $3 idle-coverage start (first of the last 7 UTC days), $4 days that must be covered.
+    /// <para><c>active_dbs</c> here reads raw. <see cref="ServerMetricsSqlFor"/> routes it through the stitched rollup (#3653) plus
+    /// raw for the edges: the aggregate is <c>materialized_only = true</c> (#4186), so never read it alone.</para>
     /// </summary>
     public const string ServerMetricsSql = FleetHeader + "WITH " + CpuCtes + MemoryLatestCte + GrantsCte + SizeCtes + IdleActiveDbsRawCte + "\n"
         + IdleCoverageComment + IdleCoverageRawCte + "\n" + IdleDbsCte + FleetSelect;
@@ -654,12 +652,9 @@ active_dbs AS (
     }
 
     /// <summary>
-    /// The provisioning verdict for one fleet-read row, or null when the server has no CPU sample in the 24-hour window (its average CPU is NULL).
-    /// <para>Null, not a verdict from zeros: with nothing to average, <c>Evaluate</c> reads 0% CPU and calls the server OVER_PROVISIONED.
-    /// A logical server's master gets the N/A verdict, a secondary gets NOT_JUDGED_SECONDARY (#7705), and fewer than
-    /// <see cref="ProvisioningVerdict.MinSamples"/> samples gives NOT_ENOUGH_DATA, so this grid matches the drill-down (#6139).
-    /// Ordinals match the fleet SELECT: 1 avg CPU, 4 max CPU, 5 p95 CPU, 6 max workers, 7 current workers, 8 grant waiters, 9 grant timeouts, 10 forced grants,
-    /// 11 grant utilization, 12 engine edition, 13 edition, 15 buffer pool, 19 CPU sample count, 20 total server memory, 21 the AG replica role.</para>
+    /// The provisioning verdict for one fleet row, or null with no CPU sample, since <c>Evaluate</c> would read 0% as
+    /// OVER_PROVISIONED. A master gets N/A, a secondary NOT_JUDGED_SECONDARY (#7705), too few samples NOT_ENOUGH_DATA,
+    /// matching the drill-down (#6139). Ordinals follow the fleet SELECT.
     /// </summary>
     public static string? FleetProvisioningStatusFor(System.Data.Common.DbDataReader reader)
     {

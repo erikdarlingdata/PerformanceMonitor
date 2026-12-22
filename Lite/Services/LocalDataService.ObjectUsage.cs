@@ -379,7 +379,8 @@ JOIN wanted AS w
                 modules,
                 daysWithData,
                 captureMode,
-                dayPlan.SummedDays.Count);
+                dayPlan.SummedDays.Count,
+                dayPlan.WindowDays);
         }
         finally
         {

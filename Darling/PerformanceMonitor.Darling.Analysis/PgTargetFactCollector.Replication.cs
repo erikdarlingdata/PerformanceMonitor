@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
@@ -196,7 +197,8 @@ ORDER BY l.retained_wal_bytes DESC NULLS LAST, l.slot_name";
     {
         var lag = await ReadReplicationLagAsync(context);
         if (lag is not null) facts.Add(lag);
-        await ReadReplicationSlotsAsync(context, facts, lag);
+        var slots = await ReadReplicationSlotsAsync(context, facts, lag);
+        await ReadSlotDecodingAsync(context, facts, slots);
     }
 
     private async Task<Fact?> ReadReplicationLagAsync(AnalysisContext context)
@@ -310,8 +312,9 @@ ORDER BY l.retained_wal_bytes DESC NULLS LAST, l.slot_name";
     /// 20 GB one) and <c>PG_SLOT_XMIN</c> for the oldest horizon, and stamps the lag fact with the slot count. Two facts because disk-fill and vacuum-horizon are
     /// independent harms that may come from different slots.
     /// </summary>
-    private async Task ReadReplicationSlotsAsync(AnalysisContext context, List<Fact> facts, Fact? lag)
+    private async Task<Dictionary<string, (string? Database, bool Gone)>> ReadReplicationSlotsAsync(AnalysisContext context, List<Fact> facts, Fact? lag)
     {
+        var seen = new Dictionary<string, (string? Database, bool Gone)>(StringComparer.Ordinal);
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
@@ -360,6 +363,8 @@ ORDER BY l.retained_wal_bytes DESC NULLS LAST, l.slot_name";
                 /* #4761: a slot whose latest row is well before the window's end was dropped (or is no longer reported). */
                 var slotGone = !reader.IsDBNull(18) && reader.GetBoolean(18);
                 var minutesSinceLastSeen = (windowEnd - latestAt).TotalMinutes;
+                if (slotName is not null)
+                    seen[slotName] = (databaseName, slotGone);
 
                 var growth = retained - firstRetained;
                 var (severity, _) = PgTargetScorer.GradeSlotRetention(retained, walStatus, isActive, growth);
@@ -450,7 +455,7 @@ ORDER BY l.retained_wal_bytes DESC NULLS LAST, l.slot_name";
             if (lag is not null)
                 lag.Metadata[PgTargetScorer.LagSlotsObservedKey] = slotsInWindow;
 
-            if (worstRetention is null || worstXmin is null) return;
+            if (worstRetention is null || worstXmin is null) return seen;
 
             worstRetention.Metadata[PgTargetScorer.SlotsInWindowKey] = slotsInWindow;
             worstRetention.Metadata[PgTargetScorer.SlotsGradedKey] = slotsGraded;
@@ -464,7 +469,109 @@ ORDER BY l.retained_wal_bytes DESC NULLS LAST, l.slot_name";
                abandonment is NOT swallowed (#2443). */
             ReportCollectionFailure(ex, context);
         }
+
+        return seen;
     }
+
+    /// <summary>
+    /// #12755: <c>PG_SLOT_DECODING_SPILL</c> for the logical slot that spilled the most in the window, a graded one first. A dropped slot is
+    /// not graded. The setting is read from the newest config snapshot, and a slot that spilled nothing emits no fact.
+    /// </summary>
+    private async Task ReadSlotDecodingAsync(AnalysisContext context, List<Fact> facts, Dictionary<string, (string? Database, bool Gone)> slots)
+    {
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
+
+            Fact? worst = null;
+            var worstRank = (Graded: false, Bytes: 0L);
+            using (var cmd = new NpgsqlCommand(DarlingPgSlotReader.PgSlotDecodingSql, connection) { CommandTimeout = FactCommandTimeoutSeconds })
+            {
+                cmd.Parameters.AddWithValue(context.ServerId);
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+
+                using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+                while (await reader.ReadAsync(context.CancellationToken))
+                {
+                    if (reader.IsDBNull(0)) continue;
+                    var slotName = reader.GetString(0);
+                    var d = DarlingPgSlotReader.ReadDecoding(reader, 1);
+                    var spilled = d.SpillBytes ?? 0;
+                    if (spilled <= 0 || !slots.TryGetValue(slotName, out var slot) || slot.Gone) continue;
+
+                    var share = DarlingPgSlotReader.SpilledShare(spilled, d.TotalBytes) ?? 0;
+                    var rank = (Graded: PgTargetScorer.IsSlotSpill(spilled, share), Bytes: spilled);
+                    if (worst is not null && rank.CompareTo(worstRank) <= 0) continue;
+
+                    worstRank = rank;
+                    worst = new Fact
+                    {
+                        Source = PgTargetSources.ReplicationSource,
+                        Key = PgTargetFactKeys.SlotDecodingSpill,
+                        Value = spilled,
+                        ServerId = context.ServerId,
+                        DatabaseName = slot.Database,
+                        ObjectName = slotName,
+                        Metadata =
+                        {
+                            [PgTargetScorer.SlotSpillBytesKey] = spilled,
+                            [PgTargetScorer.SlotDecodedBytesKey] = d.TotalBytes ?? 0,
+                            [PgTargetScorer.SlotStreamedBytesKey] = d.StreamBytes ?? 0,
+                            [PgTargetScorer.SlotSpillShareKey] = share,
+                            [PgTargetScorer.SlotSpillTxnsKey] = d.SpillTxns ?? 0,
+                            [PgTargetScorer.SlotTotalTxnsKey] = d.TotalTxns ?? 0,
+                            [PgTargetScorer.SlotSpillResetsKey] = d.CounterResets,
+                        },
+                    };
+                }
+            }
+
+            if (worst is null) return;
+
+            foreach (var lowerBound in ConfigSnapshotLowerBounds(context.TimeRangeEnd))
+            {
+                using var cmd = new NpgsqlCommand(PgTargetDecodingWorkMemSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+                cmd.Parameters.AddWithValue(context.ServerId);
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+                cmd.Parameters.AddWithValue(lowerBound);
+                if (await cmd.ExecuteScalarAsync(context.CancellationToken) is string setting
+                    && double.TryParse(setting, NumberStyles.Float, CultureInfo.InvariantCulture, out var kb))
+                {
+                    worst.Metadata[PgTargetScorer.SlotDecodingWorkMemKbKey] = kb;
+                    break;
+                }
+            }
+
+            facts.Add(worst);
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            /* A store before V397 has no counters (42703), classified quiet. */
+            ReportCollectionFailure(ex, context);
+        }
+    }
+
+    /// <summary><c>logical_decoding_work_mem</c> (kB) from the newest server-wide config snapshot at or before <c>$2</c>, bounded below by <c>$3</c>.</summary>
+    public const string PgTargetDecodingWorkMemSql = @"
+WITH snap AS (
+    SELECT MAX(collection_time) AS collection_time
+    FROM pg_server_config
+    WHERE server_id = $1
+    AND   collection_time >= $3
+    AND   collection_time <= $2
+)
+SELECT c.setting
+FROM snap
+JOIN pg_server_config AS c
+  ON  c.server_id = $1
+  AND c.collection_time = snap.collection_time
+  AND c.collection_time >= $3
+  AND coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+  AND c.database_name IS NULL
+  AND c.role_name IS NULL
+  AND c.name = 'logical_decoding_work_mem'
+LIMIT 1";
 
     /// <summary>
     /// <c>inactive_since</c> is PostgreSQL 17+ (NULL on older majors, and on an active slot), so "how long

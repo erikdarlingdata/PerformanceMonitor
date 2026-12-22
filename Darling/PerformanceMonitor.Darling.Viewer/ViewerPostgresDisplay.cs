@@ -633,6 +633,22 @@ internal static class PgDisplay
         /// rather than folded into the invalidation reason.</summary>
         public string Conflicting { get; init; } = "";
 
+        /* #12755: what decoding cost the slot in the window. */
+        public string DecodedBytes { get; init; } = "";
+        public long? DecodedBytesSort { get; init; }
+        public string SpilledBytes { get; init; } = "";
+        public long? SpilledBytesSort { get; init; }
+        public string SpilledShare { get; init; } = "";
+        public double? SpilledShareSort { get; init; }
+        public string StreamedBytes { get; init; } = "";
+        public long? StreamedBytesSort { get; init; }
+        public string SpillTxns { get; init; } = "";
+        public long? SpillTxnsSort { get; init; }
+        public string CounterRestarts { get; init; } = "";
+        public long? CounterRestartsSort { get; init; }
+        /// <summary>Why a logical slot has no decoding figures. Empty otherwise.</summary>
+        public string Decoding { get; init; } = "";
+
         public string MeasuredAt { get; init; } = "";
         /// <summary>The UTC instant <see cref="MeasuredAt"/> is formatted from. The column sorts by it, not by that text.</summary>
         public DateTime? MeasuredAtUtc { get; init; }
@@ -650,39 +666,59 @@ internal static class PgDisplay
         public long? CatalogXminAgeSort { get; init; }
     }
 
-    internal static SlotRow Slot(DarlingPgSlotReader.PgSlotRow row) => new()
+    internal static SlotRow Slot(DarlingPgSlotReader.PgSlotRow row)
     {
-        SlotName = row.SlotName,
-        SlotType = row.SlotType ?? "",
-        ActiveText = row.IsActive ? "active" : "INACTIVE",
-        WalStatus = row.WalStatus ?? "",
-        RetainedWal = Bytes(row.RetainedWalBytes),
-        RetainedWalTrend = ByteDelta(row.FirstRetainedWalBytes, row.RetainedWalBytes),
-        SafeWalSize = Bytes(row.SafeWalSizeBytes),
-        XminAge = Count(row.XminAge),
-        CatalogXminAge = Count(row.CatalogXminAge),
-        InactiveSince = Timestamp(row.InactiveSince),
-        InactiveSinceUtc = row.InactiveSince,
-        DatabaseName = row.DatabaseName ?? "",
-        Plugin = row.Plugin ?? "",
-        InvalidationReason = row.InvalidationReason ?? "",
-        Conflicting = row.Conflicting ? "CONFLICTING" : "",
-        MeasuredAt = SnapshotTime(row.MeasuredAt),
-        MeasuredAtUtc = row.MeasuredAt,
-        /* An invalidated slot has already lost its WAL: the replica behind it needs rebuilding, and that
-           is a different day from an inactive slot that is merely accumulating. A CONFLICTING slot is in
-           the same category — its subscriber cannot continue — so it shares the highlight even though the
-           cause and the fix are different. */
-        IsInvalidated = !string.IsNullOrEmpty(row.InvalidationReason)
-                        || row.Conflicting
-                        || string.Equals(row.WalStatus, "lost", StringComparison.OrdinalIgnoreCase),
-        IsInactive = !row.IsActive,
-        RetainedWalSort = Raw(row.RetainedWalBytes),
-        RetainedWalTrendSort = ByteDeltaRaw(row.FirstRetainedWalBytes, row.RetainedWalBytes),
-        SafeWalSizeSort = Raw(row.SafeWalSizeBytes),
-        XminAgeSort = Raw(row.XminAge),
-        CatalogXminAgeSort = Raw(row.CatalogXminAge),
-    };
+        /* Null figures go to the formatters as the not-applicable sentinel, so a slot with no figures never shows a 0. */
+        var decoding = row.Decoding;
+        var share = DarlingPgSlotReader.SpilledShare(decoding?.SpillBytes, decoding?.TotalBytes) * 100;
+        var restarts = decoding is { CounterResets: > 0 } ? decoding.CounterResets : NotApplicable;
+        return new()
+        {
+            SlotName = row.SlotName,
+            SlotType = row.SlotType ?? "",
+            ActiveText = row.IsActive ? "active" : "INACTIVE",
+            WalStatus = row.WalStatus ?? "",
+            RetainedWal = Bytes(row.RetainedWalBytes),
+            RetainedWalTrend = ByteDelta(row.FirstRetainedWalBytes, row.RetainedWalBytes),
+            SafeWalSize = Bytes(row.SafeWalSizeBytes),
+            XminAge = Count(row.XminAge),
+            CatalogXminAge = Count(row.CatalogXminAge),
+            InactiveSince = Timestamp(row.InactiveSince),
+            InactiveSinceUtc = row.InactiveSince,
+            DatabaseName = row.DatabaseName ?? "",
+            Plugin = row.Plugin ?? "",
+            InvalidationReason = row.InvalidationReason ?? "",
+            Conflicting = row.Conflicting ? "CONFLICTING" : "",
+            MeasuredAt = SnapshotTime(row.MeasuredAt),
+            MeasuredAtUtc = row.MeasuredAt,
+            /* An invalidated slot has already lost its WAL: the replica behind it needs rebuilding, and that
+               is a different day from an inactive slot that is merely accumulating. A CONFLICTING slot is in
+               the same category — its subscriber cannot continue — so it shares the highlight even though the
+               cause and the fix are different. */
+            IsInvalidated = !string.IsNullOrEmpty(row.InvalidationReason)
+                            || row.Conflicting
+                            || string.Equals(row.WalStatus, "lost", StringComparison.OrdinalIgnoreCase),
+            IsInactive = !row.IsActive,
+            RetainedWalSort = Raw(row.RetainedWalBytes),
+            RetainedWalTrendSort = ByteDeltaRaw(row.FirstRetainedWalBytes, row.RetainedWalBytes),
+            SafeWalSizeSort = Raw(row.SafeWalSizeBytes),
+            XminAgeSort = Raw(row.XminAge),
+            CatalogXminAgeSort = Raw(row.CatalogXminAge),
+            DecodedBytes = Bytes(decoding?.TotalBytes ?? NotApplicable),
+            DecodedBytesSort = decoding?.TotalBytes,
+            SpilledBytes = Bytes(decoding?.SpillBytes ?? NotApplicable),
+            SpilledBytesSort = decoding?.SpillBytes,
+            SpilledShare = share is { } pct ? pct.ToString("N1", CultureInfo.CurrentCulture) + "%" : NotApplicableText,
+            SpilledShareSort = share,
+            StreamedBytes = Bytes(decoding?.StreamBytes ?? NotApplicable),
+            StreamedBytesSort = decoding?.StreamBytes,
+            SpillTxns = Count(decoding?.SpillTxns ?? NotApplicable),
+            SpillTxnsSort = decoding?.SpillTxns,
+            CounterRestarts = Count(restarts),
+            CounterRestartsSort = Raw(restarts),
+            Decoding = DarlingPgSlotReader.DecodingNote(row.SlotType, decoding) ?? "",
+        };
+    }
 
     // ── Activity ─────────────────────────────────────────────────────────────────────────────────
 
@@ -2738,6 +2774,91 @@ internal static class PgDisplay
             .OrderByDescending(r => r.RunningSort)
             .ThenBy(r => r.Table, StringComparer.Ordinal)
             .ToList();
+
+    /// <summary>One operation of the Operation Progress grid (#12756). A figure the operation's phase does not have shows the dash.</summary>
+    internal sealed class ProgressRow
+    {
+        public string Operation { get; init; } = "";
+        public string Command { get; init; } = "";
+        public string Relation { get; init; } = "";
+        public string Database { get; init; } = "";
+        public string Phase { get; init; } = "";
+        /// <summary>Running, or Finished once the collector no longer sees it, however it ended.</summary>
+        public string State { get; init; } = "";
+        public string Percent { get; init; } = "";
+        public double? PercentSort { get; init; }
+        public string Done { get; init; } = "";
+        public long? DoneSort { get; init; }
+        public string Total { get; init; } = "";
+        public long? TotalSort { get; init; }
+        public string Unit { get; init; } = "";
+        public string NotMovedFor { get; init; } = "";
+        public double? NotMovedForSort { get; init; }
+        public string WaitingOnPid { get; init; } = "";
+        public int? WaitingOnPidSort { get; init; }
+        public string Pid { get; init; } = "";
+        public int? PidSort { get; init; }
+        public string FirstSeen { get; init; } = "";
+        public DateTime FirstSeenUtc { get; init; }
+        public string LastSeen { get; init; } = "";
+        public DateTime LastSeenUtc { get; init; }
+        public string LastMoved { get; init; } = "";
+        public DateTime LastMovedUtc { get; init; }
+    }
+
+    /// <summary>The rows of the Operation Progress grid, in the reader's order.</summary>
+    internal static List<ProgressRow> Progress(IEnumerable<DarlingPgProgressReader.PgProgressRow> rows) =>
+        rows.Select(r =>
+        {
+            var unmoved = r.Running ? (r.LastSeen - r.LastMoved).TotalSeconds : (double?)null;
+            string Amount(long? value) => value is not { } v ? NotApplicableText : r.Unit == "bytes" ? Bytes(v) : Count(v);
+            string Id(int? value) => value?.ToString(CultureInfo.InvariantCulture) ?? NotApplicableText;
+            return new ProgressRow
+            {
+                Operation = r.Operation ?? "",
+                Command = r.Command ?? "",
+                Relation = r.Relation ?? "",
+                Database = r.Datname ?? "",
+                Phase = r.Phase ?? "",
+                State = r.Running ? "Running" : "Finished",
+                Percent = r.Percent is { } percent ? string.Create(CultureInfo.CurrentCulture, $"{percent:N1}%") : NotApplicableText,
+                PercentSort = r.Percent,
+                Done = Amount(r.Done),
+                DoneSort = r.Done,
+                Total = Amount(r.Total),
+                TotalSort = r.Total,
+                Unit = r.Unit ?? "",
+                NotMovedFor = unmoved is { } seconds ? DurationText(seconds) : NotApplicableText,
+                NotMovedForSort = unmoved,
+                WaitingOnPid = Id(r.WaitingOnPid),
+                WaitingOnPidSort = r.WaitingOnPid,
+                Pid = Id(r.Pid),
+                PidSort = r.Pid,
+                FirstSeen = Timestamp(r.FirstSeen),
+                FirstSeenUtc = r.FirstSeen,
+                LastSeen = Timestamp(r.LastSeen),
+                LastSeenUtc = r.LastSeen,
+                LastMoved = Timestamp(r.LastMoved),
+                LastMovedUtc = r.LastMoved,
+            };
+        })
+        .ToList();
+
+    /// <summary>
+    /// The note over the Operation Progress grid. With no rows it tells a collector that ran and saw nothing from one with no successful run in the window.
+    /// </summary>
+    internal static string ProgressNote(int shown, int operations, int runs)
+    {
+        if (shown == 0)
+        {
+            return runs > 0
+                ? $"No index build, ANALYZE, CLUSTER, base backup or COPY was running in {CountText.Plural(runs, "sample")} in this window. One shorter than a minute can fall between two samples."
+                : "No successful pg_progress run in this window. The collector runs every minute, so a server it has not reached yet has none.";
+        }
+
+        return (operations > shown ? $"{shown} of {operations} operations shown, running ones first. " : $"{CountText.Plural(shown, "operation")}, running ones first. ")
+            + "Percent is of the current phase only. Finished means only that the collector no longer sees the operation: it does not tell a finish from a failure or a cancel.";
+    }
 
     /// <summary>One recommendation of the vacuum advice (#12362 part C), the same item <c>get_pg_autovacuum_health</c> serves under <c>recommendations</c>. <see cref="Sql"/> is blank for advice a managed engine takes through its parameter group.</summary>
     internal sealed class VacuumAdviceRow

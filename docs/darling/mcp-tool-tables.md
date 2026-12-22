@@ -121,6 +121,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_deadlocks` | `collect.pg_deadlocks` |
 | `get_pg_disk_usage` | `collect.pg_disk_usage`<br>`collect.collection_log` |
 | `get_pg_autovacuum_workers` | `collect.pg_autovacuum_workers`<br>`collect.collection_log` |
+| `get_pg_progress` | `collect.pg_progress`<br>`collect.collection_log` |
 | `get_pg_extensions` | `collect.pg_extension_availability` |
 | `get_pg_index_bloat` | `collect.pg_index_bloat`<br>`collect.collection_log` |
 | `get_pg_index_usage` | `collect.pg_index_usage_stats` |
@@ -138,7 +139,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_query_detail` | `collect.pg_statement_stats`<br>`collect.pg_statement_text`<br>`collect.pg_kernel_stats`<br>`collect.pg_plan_capture`<br>`collect.pg_predicate_stats`<br>`collect.pg_wait_sampling`<br>`collect.collection_log` |
 | `get_pg_predicate_stats` | `collect.pg_predicate_stats` |
 | `get_pg_query_duration_trend` | `collect.pg_statement_stats` |
-| `get_pg_replication_slots` | `collect.pg_replication_slot_stats` |
+| `get_pg_replication_slots` | `collect.pg_replication_slot_stats` (with the logical slot decoding counters on PostgreSQL 14 and later) |
 | `get_pg_replication_stats` | `collect.pg_replication_stats` |
 | `get_pg_subscriptions` | `collect.pg_subscription_stats`<br>`collect.collection_log` |
 | `get_pg_index_gaps` | `collect.pg_index_gaps`<br>`collect.pg_index_usage_stats`<br>`collect.collection_log` |

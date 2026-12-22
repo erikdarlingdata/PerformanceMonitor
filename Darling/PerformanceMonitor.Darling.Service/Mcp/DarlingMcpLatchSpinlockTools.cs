@@ -22,20 +22,13 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_latch_stats</c> and <c>get_spinlock_stats</c>, stored reads windowed on <c>hours_back</c> through
-/// <see cref="DarlingLatchSpinlockReader"/>. They mirror the Dashboard's <c>McpLatchSpinlockTools</c> field-for-field. Lite
-/// shares the names but serves the newest snapshot, where Darling aggregates the window.
-/// <para>
-/// The Dashboard's per-class <c>severity</c>, <c>description</c> and <c>recommendation</c> are view-side CASE derivations,
-/// reproduced in <see cref="DarlingLatchSpinlockReader"/>. The per-second rate comes from the latest interval's stored
-/// <c>sample_interval_seconds</c> (V127, #3595), and is null when that interval was unknowable.
-/// </para>
-/// <para>
-/// A restart or first-sample collection stores <c>sample_interval_seconds = 0</c> beside deltas of 0 that were never measured
-/// (#3540). Both SKUs publish that row with the per-second rates and <c>interval_seconds</c> null (a bare null rate cannot
-/// say unknowable from quiet), the latest delta null rather than 0 (#3642), and <c>severity</c> null (#3653).
-/// <c>McpPageContractTests.TheSameToolName_SpellsTheUnknowableRowTheSameWay_OnBothSkus</c> holds the keys.
-/// </para>
+/// <c>get_latch_stats</c> and <c>get_spinlock_stats</c>, windowed on <c>hours_back</c> through
+/// <see cref="DarlingLatchSpinlockReader"/>, mirroring the Dashboard's <c>McpLatchSpinlockTools</c> field-for-field. Lite
+/// shares the names but serves the newest snapshot.
+/// <para>The per-second rate uses the latest interval's <c>sample_interval_seconds</c> (#3595), null if unknowable.</para>
+/// <para>A restart or first sample stores interval 0 beside unmeasured 0 deltas (#3540): both SKUs publish rates,
+/// <c>interval_seconds</c>, latest delta (#3642) and <c>severity</c> (#3653) as null.
+/// <c>McpPageContractTests.TheSameToolName_SpellsTheUnknowableRowTheSameWay_OnBothSkus</c> holds the keys.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpLatchSpinlockTools

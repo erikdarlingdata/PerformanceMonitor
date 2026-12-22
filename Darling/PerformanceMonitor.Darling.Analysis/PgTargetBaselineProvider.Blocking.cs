@@ -12,21 +12,11 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetBaselineProvider
 {
     /// <summary>
-    /// <c>pg_blocked_sessions</c>: blocked sessions per capture, from <c>pg_blocking_edges</c> (<c>COUNT(DISTINCT blocked_pid)</c>). A point series, no differencing.
-    /// A capture with no edge rows is a ZERO sample, not a missing one. The captures are the <c>pg_blocking</c> collector's SUCCESS runs in
-    /// <c>collection_log</c>, the denominator <c>get_pg_blocking</c> reports. The edge table is empty on a healthy instance (V71), so over it alone a
-    /// server that blocks once a week would have a baseline of blocking.
-    ///
-    /// <para>The arm ends in <c>clean(collection_time, v)</c> then the one <see cref="PgBaselineProvider.RobustTierScaffold"/>. <c>pg_blocking</c> is in
-    /// <c>DarlingRetentionHorizons.BaselineServingRawCollectors</c> because BaselineSupplyTests derives that set from the arms' text (#3691).</para>
-    ///
-    /// <para>The log joins the edges by MINUTE, not instant. The runner stamps a capture's rows with its start and writes the log row when the run
-    /// ends, so the timestamps never match. Both are binned with <c>date_bin('1 minute', ..., TIMESTAMP '2000-01-01')</c> and joined FULL OUTER. A run that
-    /// straddles a minute edge costs one extra zero in the next minute rather than a lost sample. Every real offset is a whole number of minutes, so the
-    /// local-clock keying (#3653 item 12) applies unchanged.</para>
-    ///
-    /// <para>Cost: 30 days of <c>collection_log</c> for one server is about a million rows, read once through <c>idx_collection_log_time</c>. A second or
-    /// two on the largest store, once an hour per server (<c>CacheTtl</c>), on the analysis path only. Buckets over the edge rows alone are cheaper and wrong.</para>
+    /// <c>pg_blocked_sessions</c>: distinct blocked pids per capture from <c>pg_blocking_edges</c>. A capture with no edge rows is
+    /// a ZERO sample: captures are the <c>pg_blocking</c> SUCCESS runs in <c>collection_log</c>, or a rarely blocked server
+    /// would have a baseline of blocking. The arm's text puts <c>pg_blocking</c> in
+    /// <c>DarlingRetentionHorizons.BaselineServingRawCollectors</c> (#3691).
+    /// <para>Log and edges join by MINUTE (FULL OUTER), because the log row is stamped at run end and the edges at run start.</para>
     /// </summary>
     private static partial string? BlockedSessionsBaselineQuery() => @"
 WITH looked AS (

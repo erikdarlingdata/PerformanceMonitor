@@ -190,6 +190,7 @@ internal static class WebReadReach
         ["get_pg_blocking"] = List("pg_blocking"),
         ["get_pg_database_stats"] = List("pg_database_stats"),
         ["get_pg_session_states"] = List("pg_session_states"),
+        ["get_pg_progress"] = List("pg_progress"),
 
         /* Latest snapshots: the window is a freshness bound. */
         ["get_active_queries"] = Snapshot("query_snapshots"),

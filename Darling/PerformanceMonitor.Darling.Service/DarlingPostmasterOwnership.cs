@@ -17,21 +17,12 @@ using System.Text.Json;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Who stops the managed PostgreSQL after the service process that started it died without a stop (#12009).
-///
-/// <para>The service stops the postmaster at shutdown only when it started it. After a kill or crash the postmaster keeps
-/// running, and an adopting start would leave it unstoppable, so an upgrade could not replace the folder and an uninstall
-/// could not remove the store. A start now records the postmaster it made, and a later start that finds that same postmaster
-/// running with its starter gone owns its stop.</para>
-///
-/// <para>The record is a small file beside the data directory (never inside it: the store upgrade and folder checks read
-/// its contents). It holds two process identities, each a process id and OS creation time, because Windows reuses ids. The
-/// creation time is used, not <c>postmaster.pid</c>'s start line, which a crash leaves stale and which would still match an
-/// unrelated postgres given the dead postmaster's id.</para>
-///
-/// <para>The owner identity keeps a second service process (a console run beside the service) from stopping a server whose
-/// starter is alive. Any doubt (no or unreadable record, another postmaster, a starter still running or unreadable) means
-/// use the server and never stop it.</para>
+/// Who stops the managed PostgreSQL after the service that started it died without a stop (#12009). A start records its
+/// postmaster, and a later start finding it running with its starter gone owns the stop, so upgrade and uninstall can work.
+/// <para>The record sits beside the data directory, never inside (upgrade and folder checks read it). Identities are process
+/// id plus OS creation time, since Windows reuses ids and <c>postmaster.pid</c> goes stale after a crash.</para>
+/// <para>Any doubt (no or unreadable record, another postmaster, a starter still running or unreadable) means use the
+/// server and never stop it.</para>
 /// </summary>
 internal static class DarlingPostmasterOwnership
 {

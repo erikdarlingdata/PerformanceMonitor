@@ -576,13 +576,13 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
             connection.Open();
             Snapshot(connection, _today.AddDays(-2).AddHours(3), 1, 7, "Adhoc");
             Snapshot(connection, _today.AddDays(-2).AddHours(4), 2, 5, "dbo.OrderProc");
-            Snapshot(connection, _today.AddDays(-3).AddHours(3), 1, 8, "Adhoc", Large);
+            Snapshot(connection, _today.AddDays(-35).AddHours(3), 1, 8, "Adhoc", Large);
         }
 
-        AddFiller(Large, _today.AddDays(-3).AddHours(5), 20000, 900_000_000);
+        AddFiller(Large, _today.AddDays(-35).AddHours(5), 20000, 900_000_000);
         var start = _today.AddDays(-9);
 
-        /* The small server's day sorts first, so it is the day built from empty sums and the one the measure holds. */
+        /* The small server's day is in the last 30 days and the large one's is older (#12565), so it is the day built from empty sums and the one the measure holds. */
         Assert.Equal(1, await PassAsync(Roomy()));
         Assert.Equal(1L, CountOf($"SELECT count(*) FROM object_usage_day_catalog WHERE server_id = {ServerId}"));
         var oneDay = CheckpointedSumsBytes();

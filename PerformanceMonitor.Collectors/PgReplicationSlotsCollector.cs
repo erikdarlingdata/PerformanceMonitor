@@ -49,7 +49,16 @@ public sealed class PgReplicationSlotsCollector : PostgresCollectorDefinitionBas
         long CatalogXminAge,
         DateTime? InactiveSince,
         string? InvalidationReason,
-        bool Conflicting);
+        bool Conflicting,
+        long? SpillTxns,
+        long? SpillCount,
+        long? SpillBytes,
+        long? StreamTxns,
+        long? StreamCount,
+        long? StreamBytes,
+        long? TotalTxns,
+        long? TotalBytes,
+        DateTime? StatsReset);
 
     /* Version-gated because the most useful diagnostics are recent additions:
          PG16+ : conflicting
@@ -96,6 +105,15 @@ public sealed class PgReplicationSlotsCollector : PostgresCollectorDefinitionBas
         var position = PgWalPosition.Sql(isAurora,
             "CASE WHEN pg_is_in_recovery() THEN pg_last_wal_receive_lsn() ELSE pg_current_wal_lsn() END");
 
+        /* #12755: pg_stat_replication_slots is 14+, and a major of 0 (not probed) counts as newest. It lists logical slots
+           only, so a physical slot reads NULL. */
+        var hasDecodingStats = postgresMajorVersion is 0 or >= 14;
+        string Stat(string column) => hasDecodingStats ? "st." + column : "NULL::bigint";
+        var statsReset = hasDecodingStats ? "(st.stats_reset AT TIME ZONE 'UTC')" : "NULL::timestamp";
+        var statsJoin = hasDecodingStats
+            ? "\nLEFT JOIN pg_stat_replication_slots AS st ON st.slot_name = s.slot_name AND s.slot_type = 'logical'"
+            : "";
+
         return $@"
 SELECT
     s.slot_name                                                  AS slot_name,
@@ -117,8 +135,17 @@ SELECT
     coalesce(age(s.catalog_xmin)::bigint, -1)                    AS catalog_xmin_age,
     {inactiveSince}                                              AS inactive_since,
     {invalidationReason}                                         AS invalidation_reason,
-    coalesce({conflicting}, false)                               AS conflicting
-FROM pg_replication_slots AS s
+    coalesce({conflicting}, false)                               AS conflicting,
+    {Stat("spill_txns")}                                         AS spill_txns,
+    {Stat("spill_count")}                                        AS spill_count,
+    {Stat("spill_bytes")}                                        AS spill_bytes,
+    {Stat("stream_txns")}                                        AS stream_txns,
+    {Stat("stream_count")}                                       AS stream_count,
+    {Stat("stream_bytes")}                                       AS stream_bytes,
+    {Stat("total_txns")}                                         AS total_txns,
+    {Stat("total_bytes")}                                        AS total_bytes,
+    {statsReset}                                                 AS stats_reset
+FROM pg_replication_slots AS s{statsJoin}
 ORDER BY s.slot_name";
     }
 
@@ -164,6 +191,16 @@ ORDER BY s.slot_name";
         new CollectorColumn("inactive_since", CollectorColumnType.Timestamp),
         new CollectorColumn("invalidation_reason", CollectorColumnType.Varchar),
         new CollectorColumn("conflicting", CollectorColumnType.Boolean),
+        /* #12755: cumulative since stats_reset. NULL on a physical slot and below PostgreSQL 14. */
+        new CollectorColumn("spill_txns", CollectorColumnType.BigInt),
+        new CollectorColumn("spill_count", CollectorColumnType.BigInt),
+        new CollectorColumn("spill_bytes", CollectorColumnType.BigInt),
+        new CollectorColumn("stream_txns", CollectorColumnType.BigInt),
+        new CollectorColumn("stream_count", CollectorColumnType.BigInt),
+        new CollectorColumn("stream_bytes", CollectorColumnType.BigInt),
+        new CollectorColumn("total_txns", CollectorColumnType.BigInt),
+        new CollectorColumn("total_bytes", CollectorColumnType.BigInt),
+        new CollectorColumn("stats_reset", CollectorColumnType.Timestamp),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -188,7 +225,16 @@ ORDER BY s.slot_name";
                 CatalogXminAge: reader.IsDBNull(12) ? -1 : reader.GetInt64(12),
                 InactiveSince: reader.IsDBNull(13) ? null : reader.GetDateTime(13),
                 InvalidationReason: reader.IsDBNull(14) ? null : reader.GetString(14),
-                Conflicting: !reader.IsDBNull(15) && reader.GetBoolean(15)));
+                Conflicting: !reader.IsDBNull(15) && reader.GetBoolean(15),
+                SpillTxns: reader.IsDBNull(16) ? null : reader.GetInt64(16),
+                SpillCount: reader.IsDBNull(17) ? null : reader.GetInt64(17),
+                SpillBytes: reader.IsDBNull(18) ? null : reader.GetInt64(18),
+                StreamTxns: reader.IsDBNull(19) ? null : reader.GetInt64(19),
+                StreamCount: reader.IsDBNull(20) ? null : reader.GetInt64(20),
+                StreamBytes: reader.IsDBNull(21) ? null : reader.GetInt64(21),
+                TotalTxns: reader.IsDBNull(22) ? null : reader.GetInt64(22),
+                TotalBytes: reader.IsDBNull(23) ? null : reader.GetInt64(23),
+                StatsReset: reader.IsDBNull(24) ? null : reader.GetDateTime(24)));
         }
 
         return rows;
@@ -215,6 +261,15 @@ ORDER BY s.slot_name";
             .Value(row.CatalogXminAge)
             .Value(row.InactiveSince)
             .Value(row.InvalidationReason)
-            .Value(row.Conflicting);
+            .Value(row.Conflicting)
+            .Value(row.SpillTxns)
+            .Value(row.SpillCount)
+            .Value(row.SpillBytes)
+            .Value(row.StreamTxns)
+            .Value(row.StreamCount)
+            .Value(row.StreamBytes)
+            .Value(row.TotalTxns)
+            .Value(row.TotalBytes)
+            .Value(row.StatsReset);
     }
 }

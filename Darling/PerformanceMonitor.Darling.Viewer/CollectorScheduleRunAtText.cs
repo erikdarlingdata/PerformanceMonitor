@@ -31,16 +31,15 @@ public static class CollectorScheduleRunAtText
     /// <param name="collector">The collector's name, for the refusal text.</param>
     /// <param name="runAtText">What the Run at cell holds (see <see cref="CollectorScheduleOverlay.TryParseRunAt"/>).</param>
     /// <param name="frequencyMinutes">The row's own interval, as edited.</param>
-    /// <param name="serverId">The server the row belongs to, or null for the fleet row.</param>
-    /// <param name="fleetRunAtMinute">The fleet row's run time for this collector, which a "Use default" server row falls through to; null for none.</param>
-    /// <param name="clock">The server's clock from its newest <c>server_properties</c> row, or null when it has none yet.</param>
-    /// <param name="azureSqlDatabase">The server is an Azure SQL Database, which always reports UTC.</param>
+    /// <param name="serverId">The row's server, or null for the fleet row.</param>
+    /// <param name="fleetRunAtMinute">The fleet row's run time, which a "Use default" server row falls through to, or null.</param>
+    /// <param name="clock">The server's clock from its newest <c>server_properties</c> row, or null.</param>
+    /// <param name="azureSqlDatabase">An Azure SQL Database, which always reports UTC.</param>
     /// <param name="nowUtc">The current instant, UTC.</param>
-    /// <param name="usesDefaultSchedule">The server is on "Use default schedule", so the cell holds the fleet's time and is read as
-    /// "Use default". Ignored on a fleet row.</param>
-    /// <param name="scheduleRows">Every schedule row the editor read, or null for none. On a server row, a fleet row that sets a
-    /// frequency for this collector makes the server's interval explicit (<see cref="CollectorScheduleOverlay.FleetSetsFrequency"/>,
-    /// #11037). Ignored on a fleet row.</param>
+    /// <param name="usesDefaultSchedule">A server row on "Use default schedule", so the cell holds the fleet's time and is read as
+    /// "Use default".</param>
+    /// <param name="scheduleRows">Every schedule row the editor read, or null. On a server row, a fleet frequency for this
+    /// collector makes the server's interval explicit (<see cref="CollectorScheduleOverlay.FleetSetsFrequency"/>, #11037).</param>
     public static string Describe(
         string collector, string runAtText, int frequencyMinutes, int? serverId, int? fleetRunAtMinute,
         ServerClock? clock, bool azureSqlDatabase, DateTime nowUtc, bool usesDefaultSchedule = false,

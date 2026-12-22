@@ -16,19 +16,15 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The call-tool filter that holds every MCP tool call until the store's migrations are done (#9577). A start after an
-/// upgrade serves MCP while the worker still applies the ladder, and a read naming a column a rung has not added failed
-/// with the store's own error. While the store is not ready the filter answers a refusal shaped like the collector
-/// schedule tools' (<c>status</c> refused, <c>reason</c> store_not_ready) and never calls the tool.
+/// Holds every MCP tool call until the store's migrations are done (#9577): a read naming a column not yet added would
+/// fail. It refuses (<c>status</c> refused, <c>reason</c> store_not_ready) without calling the tool.
 ///
-/// <para>It is registered once, right after the <c>/lean</c> filter, so a <c>call_tool</c> call is already rewritten to
-/// its inner tool and held by the inner name. It sits outside the argument guard, the latency record and the
-/// database-name filter, which reads the store's database lists.</para>
+/// <para>Registered right after the <c>/lean</c> filter, so <c>call_tool</c> is held by its inner name, and outside the
+/// argument guard, latency record and database-name filter (which reads the store).</para>
 ///
-/// <para>The signal is <see cref="StoreHealthWarmGate"/>, set when the worker's migrations finish.
-/// <see cref="StoreReadyFor"/> names the processes that never wait: a front door (no store, it forwards), a host built
-/// without the process services (nothing would mark the gate), and a process whose worker stood down for good
-/// (<see cref="CollectorRuntimeState.CollectorPhase.Stopped"/>, it never migrates, so a call gets the store's own answer).</para>
+/// <para>The signal is <see cref="StoreHealthWarmGate"/>. <see cref="StoreReadyFor"/> names the processes that never wait:
+/// a front door, a host without the process services, and one whose worker stood down
+/// (<see cref="CollectorRuntimeState.CollectorPhase.Stopped"/>).</para>
 ///
 /// <para><c>find_tools</c> and <c>get_tool_guide</c> read no store and answer during an upgrade.</para>
 /// </summary>
