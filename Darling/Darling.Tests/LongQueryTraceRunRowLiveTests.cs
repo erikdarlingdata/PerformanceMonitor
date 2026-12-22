@@ -39,6 +39,7 @@ public sealed class LongQueryTraceRunRowLiveTests
     private const int OtherFaultServerId = -537811;
     private const int DeadlockAzureServerId = -537812;
     private const int DeadlockOnPremServerId = -537813;
+    private const int RefusedEndpointServerId = -537814;
     private const string Collector = "long_query_completions";
     private const string DeadlockCollector = "deadlocks";
 
@@ -267,6 +268,54 @@ public sealed class LongQueryTraceRunRowLiveTests
         return (worker, server);
     }
 
+    /// <summary>A run refused because the host is not the endpoint AWS reports records PERMISSIONS with the refusal's words.</summary>
+    [Fact]
+    public async Task ARefusedRdsEndpoint_WritesAPermissionsRow_WithTheRefusal()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live RDS refusal run-row test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, RefusedEndpointServerId, "run-row-rds", ct);
+            await using var postgres = NpgsqlDataSource.Create(cs!);
+            var config = new MonitoredServer { Name = "run-row-rds", Host = "run-row-rds" };
+            var runtime = new ServerRuntime
+            {
+                Config = config,
+                ConnectionString = "Host=run-row-rds",
+                Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
+                StorageName = "run-row-rds",
+                ServerId = RefusedEndpointServerId,
+            };
+            var worker = SelfAlertFleetPassTests.MakeWorker();
+            worker.StoreForTests = postgres;
+            worker.DispatchOverrideForTests = (_, _, _) => throw new RdsEndpointMismatchException("the host is not the reported endpoint");
+            var server = new DarlingWorker.ServerLoopState { Config = config, Runtime = runtime };
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+
+            var runOne = typeof(DarlingWorker).GetMethod("RunOneAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+            await (Task<int>)runOne.Invoke(worker, [server, runner, "pg_log_events", null, ct, false, null, null, null])!;
+
+            var row = Assert.Single(await ReadRowsAsync(connection, RefusedEndpointServerId, ct, "pg_log_events"));
+            Assert.Equal("PERMISSIONS", row.Status);
+            Assert.Equal("the host is not the reported endpoint", row.Message);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, DeleteRowsAsync);
+        }
+    }
+
     private static async Task<List<(string Status, string? Message)>> ReadRowsAsync(
         NpgsqlConnection connection, int serverId, CancellationToken ct, string collector = Collector)
     {
@@ -286,7 +335,7 @@ public sealed class LongQueryTraceRunRowLiveTests
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        foreach (var id in new[] { PermissionServerId, OtherFaultServerId, DeadlockAzureServerId, DeadlockOnPremServerId })
+        foreach (var id in new[] { PermissionServerId, OtherFaultServerId, DeadlockAzureServerId, DeadlockOnPremServerId, RefusedEndpointServerId })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", id);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", id);

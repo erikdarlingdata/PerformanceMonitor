@@ -73,6 +73,9 @@ public sealed partial class DarlingCollectorRunner
        not once per collector, and ForgetRdsVerdicts clears both when the server's definition changes. */
     private readonly RdsEndpointVerifier _rdsVerifier = new();
 
+    /// <summary>The tests' way to hand the runner a verifier they can seed and count.</summary>
+    internal RdsEndpointVerifier RdsVerifierForTests { init => _rdsVerifier = value; }
+
     /* #9522: one cache of AWS answers for the four RDS readers, handed to each. The readers of one cycle ask AWS the same
        things about the same instance seconds apart, so the first to ask calls AWS and the others read its answer. A reader
        gets another's download only when its own position is the one that download was made from. */

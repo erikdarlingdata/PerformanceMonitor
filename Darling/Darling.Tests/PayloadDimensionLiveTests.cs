@@ -347,6 +347,72 @@ public sealed class PayloadDimensionLiveTests
         await transaction.CommitAsync(cancellationToken);
     }
 
+    /// <summary>The runner flushes the dimensions inside the batch's transaction, so a flush that fails takes the fact rows with
+    /// it: a stored row never carries a digest whose text or plan was not written (#1767). The failure here is a lock another
+    /// session holds on the text dimension past this session's lock timeout.</summary>
+    [Fact]
+    public async Task AFailedDimensionFlush_LeavesNoFactRowsFromTheRunnersBatch()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = await OpenMigratedStoreAsync(connectionString!, ct);
+        var (serverId, serverName) = NewServer();
+
+        var bodySucceeded = false;
+        try
+        {
+            await using var postgres = NpgsqlDataSource.Create(connectionString!);
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+            var config = new MonitoredServer { Name = serverName, Host = serverName };
+            var runtime = new ServerRuntime
+            {
+                Config = config,
+                ConnectionString = "Server=" + serverName,
+                Target = new CollectorTargetInfo(),
+                StorageName = serverName,
+                ServerId = serverId,
+            };
+            var collected = DateTime.UtcNow;
+            var context = new CollectorContext { ServerId = serverId, ServerName = serverName, CollectionTime = collected, Deltas = new CollectorDeltaCalculator() };
+            var rows = new List<QueryStatsCollector.Row> { NewRow("0xF1057", "SELECT /* " + serverName + " */ 1;", null) };
+            var write = typeof(DarlingCollectorRunner)
+                .GetMethod("WriteBatchAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .MakeGenericMethod(typeof(QueryStatsCollector.Row));
+            Task<int> WriteAsync() => (Task<int>)write.Invoke(runner, [connection, QueryStatsCollector.Instance, rows, runtime, collected, context, ct])!;
+
+            await using (var blocker = new NpgsqlConnection(connectionString))
+            {
+                await blocker.OpenAsync(ct);
+                await using var holding = await blocker.BeginTransactionAsync(ct);
+                await using (var hold = new NpgsqlCommand($"LOCK TABLE {PayloadDimensions.QueryTextDimTable} IN EXCLUSIVE MODE", blocker, holding))
+                {
+                    await hold.ExecuteNonQueryAsync(ct);
+                }
+
+                await using (var impatient = new NpgsqlCommand("SET lock_timeout = '500ms'", connection))
+                {
+                    await impatient.ExecuteNonQueryAsync(ct);
+                }
+
+                await Assert.ThrowsAnyAsync<Exception>(WriteAsync);
+                await holding.RollbackAsync(ct);
+            }
+
+            Assert.Equal(0L, await ScalarAsync(connection, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId));
+
+            /* The same batch with nothing in the way is stored, so the failure above was the lock. */
+            await WriteAsync();
+            Assert.Equal(1L, await ScalarAsync(connection, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteServerRowsAsync(cleanup, serverId, cleanupCt));
+        }
+    }
+
     private static QueryStatsCollector.Row NewRow(string queryHash, string? queryText, string? planXml)
         => new()
         {

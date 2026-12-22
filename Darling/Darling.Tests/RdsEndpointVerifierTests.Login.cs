@@ -120,34 +120,34 @@ public partial class RdsEndpointVerifierTests
         Assert.True(Regex.IsMatch(planted, TargetTypedConstruction) || Regex.IsMatch(planted, TestFactoryCall));
     }
 
-    /// <summary>The reload clears a server's verdicts when its definition changed, and the dispatch arm for the refusal records PERMISSIONS.</summary>
+    /// <summary>A reload that changes or removes a server's definition drops its verdict and login, so the next RDS read asks
+    /// AWS and logs in again before a credential goes anywhere. An unchanged server keeps both.</summary>
     [Fact]
-    public void TheWorker_ClearsVerdictsOnAChangedDefinition_AndHasTheRefusalArm()
+    public async Task TheReload_ForgetsTheVerdictsOfAChangedOrRemovedServer()
     {
-        var worker = ServiceFile("DarlingWorker.cs");
+        var verifier = Enforcing();
+        await using var store = UnusedDataSource();
+        var worker = SelfAlertFleetPassTests.MakeWorker();
+        worker.RunnerForTests = new DarlingCollectorRunner(store, new CollectorDeltaCalculator()) { RdsVerifierForTests = verifier };
+        MonitoredServer Definition(string name, string host) => new() { Name = name, Host = host };
+        var servers = new[] { "changed", "removed", "same" }
+            .Select(name => new DarlingWorker.ServerLoopState { Config = Definition(name, InstanceHost) }).ToList();
+        foreach (var server in servers)
+        {
+            await verifier.EnsureAsync(new FakeRds(), Parse(InstanceHost), InstanceHost, server.Config.ServerId, CancellationToken.None, ConnectionString);
+        }
 
-        var changed = worker.IndexOf("if (connectionChanged)", StringComparison.Ordinal);
-        var forget = worker.IndexOf("_runner?.ForgetRdsVerdicts(id);", changed, StringComparison.Ordinal);
+        Assert.Equal(3, verifier.CachedVerdictCount);
+        var same = servers[2].Config;
 
-        Assert.True(changed > 0 && forget > changed, "the changed-definition branch clears the verdicts");
-        Assert.True(forget - changed < 6000, "and it does so inside that branch");
+        /* The id comes from the name, so the new host is the same registration with another definition. */
+        worker.ReconcileServers(servers, new[] { Definition("changed", WriterHost), same });
 
-        var arm = worker.IndexOf("catch (RdsEndpointMismatchException ex)", StringComparison.Ordinal);
-        var general = worker.IndexOf("catch (RdsLogUnavailableException", arm, StringComparison.Ordinal);
-
-        Assert.True(arm > 0 && general > arm);
-        Assert.Contains("\"PERMISSIONS\"", worker[arm..general], StringComparison.Ordinal);
-        Assert.Contains("ex.Message", worker[arm..general], StringComparison.Ordinal);
-
-        /* The removal branch forgets the same state, so a re-added server is checked afresh. */
-        var removed = worker.IndexOf("Removed from the monitored set (disabled/deleted)", StringComparison.Ordinal);
-        var removedForget = worker.IndexOf("_runner?.ForgetRdsVerdicts(id);", removed, StringComparison.Ordinal);
-        var removedEnd = worker.IndexOf("servers.RemoveAt(i);", removed, StringComparison.Ordinal);
-
-        Assert.True(removed > 0 && removedForget > removed && removedForget < removedEnd, "the removal branch clears the verdicts");
-
-        /* The denied-Describe text on the log route names both Describe actions, as the AWS refusal does. */
-        Assert.Contains("the role needs rds:DescribeDBInstances, rds:DescribeDBClusters, \"", worker, StringComparison.Ordinal);
+        Assert.Equal(1, verifier.CachedVerdictCount);
+        Assert.Equal(1, verifier.CachedLoginCount);
+        var rds = new FakeRds();
+        await verifier.EnsureAsync(rds, Parse(InstanceHost), InstanceHost, same.ServerId, CancellationToken.None, ConnectionString);
+        Assert.Equal(0, rds.InstanceDescribes);
     }
 
     /// <summary>A refused login (28000, 28P01) is a connection-level fault, so the runtime is dropped and reconnects.</summary>

@@ -208,6 +208,22 @@ public static partial class DarlingCliCommands
         return true;
     }
 
+    /// <summary>The <c>--harden-files</c> verb over the arguments after it: <c>--tls-key-files-only</c> runs only the TLS key-file
+    /// step (#5700). The two steps are parameters so a test can see which one runs.</summary>
+    [SupportedOSPlatform("windows")]
+    internal static int RunHardenFiles(string[] rest, TextWriter output, TextWriter error,
+        Func<string?, TextWriter, TextWriter, int>? tlsKeyFilesStep = null, Func<string?, TextWriter, TextWriter, int>? fullStep = null)
+    {
+        if (!TryParseHardenFilesArgs(rest, out var configPath, out var tlsKeyFilesOnly, out var usage))
+        {
+            error.WriteLine(usage);
+            return 1;
+        }
+
+        var step = tlsKeyFilesOnly ? tlsKeyFilesStep ?? HardenTlsKeyFilesOnly : fullStep ?? HardenFiles;
+        return step(configPath, output, error);
+    }
+
     /// <summary>The first lines <c>--harden-files</c> prints (#5700): the config file checked and, when no path was passed and <c>DARLING_CONFIG</c> is set, that the path came from it.
     /// The service does not read the variable, so the administrator may be checking a different file from the service's.</summary>
     internal static void WriteConfigSource(TextWriter output, string? passedPath, string resolvedConfig, Func<string, string?> environment)
