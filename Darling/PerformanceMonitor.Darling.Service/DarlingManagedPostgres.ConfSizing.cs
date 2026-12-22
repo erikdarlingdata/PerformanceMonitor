@@ -79,12 +79,10 @@ public sealed partial class DarlingManagedPostgres
         => WithWorkerProcesses(hypertableCount + 2);
 
     /// <summary>
-    /// Derives the v8 worker sizing from host RAM (#5633 item 14) for every caller (<see cref="BuildWorkerSizingConfAppend"/>, #2845):
-    /// <c>workers = clamp(WorkerSlotsPerGb x RAM GB, floor, ceiling)</c>, <c>max_worker_processes = 3 + workers + 8</c>.
-    ///
-    /// <para>RAM bounds it because after downtime every overdue policy job asks for its own background worker at once, and every slot a
-    /// restart fills is a backend. Too few slots fail with "out of background workers" and retry later. Unlike the marker-keyed v2, v8
-    /// re-derives whenever the hypertable count changes.</para>
+    /// The v8 worker sizing from host RAM (#5633 item 14, #2845): <c>workers = clamp(WorkerSlotsPerGb x RAM GB, floor, ceiling)</c>,
+    /// <c>max_worker_processes = 3 + workers + 8</c>.
+    /// <para>RAM bounds it because after downtime every overdue policy job takes a backend at once. Too few slots fail with "out of
+    /// background workers" and retry. v8 re-derives when the hypertable count changes.</para>
     /// </summary>
     /// <param name="quantizedRamBytes">The whole-GB RAM figure the v8 fingerprint records (<see cref="QuantizeRam"/>).</param>
     internal static WorkerSettings DeriveWorkerSettings(int hypertableCount, long quantizedRamBytes)
@@ -199,15 +197,13 @@ public sealed partial class DarlingManagedPostgres
         int WorkMemMb);
 
     /// <summary>
-    /// Derives the four memory settings from total physical RAM, pure through an injected byte count.
+    /// The four memory settings from total physical RAM.
     /// <list type="bullet">
-    /// <item><b>shared_buffers</b> = min(25% RAM, 1 GB). The store is co-located with the service and viewer, so a large pool double-caches
-    ///   against the OS. The cap also mitigates Windows error 487 (#1559): every backend must re-reserve the shared memory region at the
-    ///   postmaster's base address (pgsql-bugs BUG #14050 / #18954). Restart-only.</item>
-    /// <item><b>effective_cache_size</b> = 75% RAM, a planner hint with no allocation.</item>
-    /// <item><b>maintenance_work_mem</b> = min(max(5% RAM, 1.5 GB), 25% RAM, 2 GB) (#1777). TimescaleDB's compression sort runs on it and
-    ///   throughput plateaus past 1.5 GB. It is a per-operation ceiling, not a reservation.</item>
-    /// <item><b>work_mem</b> = clamp(RAM/512, 16 MB, 64 MB). Modest because it applies per sort and per connection.</item>
+    /// <item><b>shared_buffers</b> = min(25% RAM, 1 GB). The store shares the host, so a large pool double-caches, and the cap
+    ///   mitigates Windows error 487 (#1559, pgsql-bugs BUG #14050 / #18954). Restart-only.</item>
+    /// <item><b>effective_cache_size</b> = 75% RAM.</item>
+    /// <item><b>maintenance_work_mem</b> = min(max(5% RAM, 1.5 GB), 25% RAM, 2 GB) (#1777), for TimescaleDB's compression sort.</item>
+    /// <item><b>work_mem</b> = clamp(RAM/512, 16 MB, 64 MB), per sort and connection.</item>
     /// </list>
     /// </summary>
     internal static MemorySettings DeriveMemorySettings(long totalPhysicalMemoryBytes)
@@ -379,11 +375,9 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Makes a PostgreSQL 17 (or earlier) data directory's conf one its server will open (#3909), before anything starts that server: the
-    /// v3/v7/v8 blocks derived 2048 MB on hosts with 40 GB or more, which 17 refuses, and the upgrade's first step starts the old cluster.
-    ///
-    /// <para>The fix has to be in the file: a <c>-c maintenance_work_mem=...</c> on the command line does not help (17.10 still validates
-    /// the file's value), a later assignment does. Never throws: an I/O failure leaves the store failing as before, with a warning.</para>
+    /// Makes a PostgreSQL 17 or earlier conf one its server will open (#3909), before anything starts it: v3/v7/v8 blocks derived
+    /// 2048 MB on large hosts, which 17 refuses. The file itself must change, since a <c>-c</c> override still validates the file
+    /// value while a later assignment wins. Never throws.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal void HealLegacyMaintenanceWorkMem(string dataDirectory)
@@ -405,12 +399,9 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The v8 fingerprint line (#2845): RAM and the hypertable count, which every setting in the block is a function of. Invariant formatting
-    /// makes the comparison an ordinal match under any locale.
-    ///
-    /// <para>A failed RAM read stays stable because <see cref="ShouldAppendHardwareSizing"/> refuses to act without an authoritative reading.
-    /// The <see cref="DeriveMemorySettings"/> fallback cannot do it, since <see cref="GetTotalPhysicalMemoryBytes"/> falls back to a varying
-    /// live GC figure first.</para>
+    /// The v8 fingerprint line (#2845): RAM and hypertable count, which every setting in the block depends on, formatted
+    /// invariantly. <see cref="ShouldAppendHardwareSizing"/> refuses without an authoritative RAM reading, since
+    /// <see cref="GetTotalPhysicalMemoryBytes"/> first falls back to a varying GC figure.
     /// </summary>
     internal static string BuildHardwareFingerprint(long totalPhysicalMemoryBytes, int hypertableCount)
         => FormattableString.Invariant(
@@ -465,15 +456,12 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Whether the v8 block should be appended on this start (#2845, #4207), pure so it can be pinned without a data directory.
-    ///
-    /// <para>The RAM reading must be authoritative, checked first: a flapping Win32 call would otherwise mint a new fingerprint on every blip.
-    /// Given one, a heal is triggered by:</para>
+    /// Whether to append the v8 block on this start (#2845, #4207). The RAM reading must be authoritative first, or a flapping
+    /// Win32 call mints new fingerprints. Then it heals when any of these holds:
     /// <list type="bullet">
-    /// <item>the newest fingerprint not matching today's inputs.</item>
-    /// <item>more than one v8 block (<see cref="FindHardwareSizingBlockSpans"/>), since an existing duplicate has a matching newest fingerprint (#4225).</item>
-    /// <item>the newest block differing from what this build would write (<see cref="NewestHardwareSizingBlockIsCurrent"/>), since the
-    /// fingerprint never holds the formula version (#4207).</item>
+    /// <item>the newest fingerprint does not match today's inputs.</item>
+    /// <item>there is more than one v8 block, since a duplicate still has a matching newest fingerprint (#4225).</item>
+    /// <item>the newest block differs from what this build writes, as the fingerprint holds no formula version (#4207).</item>
     /// </list>
     /// </summary>
     internal static bool ShouldAppendHardwareSizing(
@@ -511,20 +499,10 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The v8 hardware-sizing block (#2845): restates the settings that are a pure function of the host and records the inputs so the next
-    /// start can tell whether they still hold. It emits <c>effective_cache_size</c>, <c>maintenance_work_mem</c>, <c>work_mem</c> and the two
-    /// worker settings (restart-only, applied on that start because the append runs before <c>pg_ctl start</c>).
-    ///
-    /// <para>work_mem is included because the original #2845 test used 512 MB, 8x the 64 MB ceiling, so it never covered the derived value
-    /// (#4207). Hosts reporting 33,788,809,216 bytes round to 31 GB through <see cref="QuantizeRam"/>.</para>
-    ///
-    /// <para>Deliberately not emitted:</para>
-    /// <list type="bullet">
-    /// <item><b>shared_buffers</b>: the 1 GB cap is the Windows error-487 mitigation (#1559), and a resize cannot move it on any host above
-    ///   4 GB. Raising it is a formula change for a version-keyed block.</item>
-    /// <item><b>max_parallel_workers</b>: this class never set it, and each parallel worker gets its own work_mem. That is also why the
-    ///   fingerprint holds RAM and hypertables, not cores.</item>
-    /// </list>
+    /// The v8 hardware-sizing block (#2845): <c>effective_cache_size</c>, <c>maintenance_work_mem</c>, <c>work_mem</c> and the two
+    /// worker settings, plus the inputs. Restart-only ones apply because the append runs before <c>pg_ctl start</c>.
+    /// <para>work_mem is included (#4207). Not emitted: <c>shared_buffers</c> (the 1 GB cap is the Windows 487 mitigation, #1559),
+    /// and <c>max_parallel_workers</c> (never set here, so the fingerprint holds no core count).</para>
     /// </summary>
     internal static string BuildHardwareSizingConfAppend(long totalPhysicalMemoryBytes, int hypertableCount)
     {
@@ -544,12 +522,10 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The [start, end) span of the v8 block whose marker begins at <paramref name="markerStart"/>: from the marker line through the last content
-    /// line before the next blank line, or end of file (#4207). The marker has no end sentinel: every <c>Build*ConfAppend</c> writes one
-    /// leading blank line, then marker and content lines with no blank line between. An operator line spliced directly after the block's
-    /// last setting reads as part of the block.
+    /// The [start, end) span of the v8 block at <paramref name="markerStart"/>: through the last content line before a blank line
+    /// or EOF (#4207). There is no end sentinel, so an operator line spliced directly after the block reads as part of it.
     /// </summary>
-    /// <remarks>Internal (#4214): the host-profile check's managed-block scan reuses this walk for every marker.</remarks>
+    /// <remarks>Internal (#4214): the host-profile check reuses this walk for every marker.</remarks>
     internal static int FindHardwareSizingBlockEnd(string conf, int markerStart)
     {
         var cursor = conf.IndexOf('\n', markerStart);
@@ -613,13 +589,9 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Collapses the v8 blocks in <paramref name="conf"/> into exactly one, at the position of the first (#4207), rewritten with
-    /// <paramref name="newBlockAppend"/> (what <see cref="BuildHardwareSizingConfAppend"/> returns, leading blank line included). With no v8
-    /// block it plain-appends.
-    ///
-    /// <para>Nothing outside a v8 span is touched (the pin
-    /// <c>ReplaceOrAppendHardwareSizingBlock_LinesOutsideBlocks_AreByteIdenticalAfterRewrite</c>), so a removed duplicate can leave a doubled
-    /// blank line. Keeping the first position preserves manual overrides, since postgresql.conf takes the last occurrence.</para>
+    /// Collapses the v8 blocks into one at the first position (#4207), rewritten with <paramref name="newBlockAppend"/>, or appends.
+    /// <para>Nothing outside a v8 span is touched, so a removed duplicate can leave a doubled blank line. The first position keeps
+    /// manual overrides winning, since postgresql.conf takes the last occurrence.</para>
     /// </summary>
     internal static string ReplaceOrAppendHardwareSizingBlock(string conf, string newBlockAppend)
     {
@@ -706,13 +678,10 @@ public sealed partial class DarlingManagedPostgres
     internal readonly record struct WalSettings(int MaxWalSizeMb, int MinWalSizeMb);
 
     /// <summary>
-    /// Derives the WAL sizing from the free space on the data volume, pure through an injected byte count (#3802).
-    ///
-    /// <para><c>max_wal_size</c> = <c>free / 8</c>, clamped to [1 GB, 16 GB], then FLOORED to the power-of-two ladder 1, 2, 4, 8, 16 GB, so a
-    /// check that runs on every start converges (see <see cref="ConfMarkerV12"/>). <c>min_wal_size</c> = <c>max(80 MB, max_wal_size / 4)</c>.</para>
-    ///
-    /// <para>A non-positive reading derives as ZERO free, the floor. The caller never passes one: <see cref="EnsureConfAppended"/> skips
-    /// the v12 check without an authoritative disk reading.</para>
+    /// WAL sizing from free space on the data volume (#3802). <c>max_wal_size</c> = <c>free / 8</c> clamped to [1 GB, 16 GB], then
+    /// floored to a power of two so a per-start check converges (<see cref="ConfMarkerV12"/>). <c>min_wal_size</c> =
+    /// <c>max(80 MB, max_wal_size / 4)</c>. A non-positive reading derives as zero free; <see cref="EnsureConfAppended"/> skips the
+    /// v12 check without an authoritative one.
     /// </summary>
     internal static WalSettings DeriveWalSettings(long freeDiskBytesOnDataVolume)
     {

@@ -16,22 +16,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Retained SQL Agent job-run history: every step row and the job-outcome (step_id 0) row from <c>msdb.dbo.sysjobhistory</c>,
-/// snapshotted incrementally into a retained <c>job_history</c> table (#1433). Shared by Lite (DuckDB) and Darling (Postgres).
-///
-/// <para>Dedups on <c>sysjobhistory.instance_id</c>, a monotonic IDENTITY that survives <c>sp_purge_jobhistory</c>: the host
-/// reads MAX(instance_id) already collected (<see cref="CollectorContext.NumericWatermark"/>) and this filters
-/// <c>jh.instance_id &gt; @last_instance_id</c>. The first run backfills everything in sysjobhistory, as
-/// <see cref="DefaultTraceEventsCollector"/> does.</para>
-///
-/// <para>Lite archival-emptied edge: parquet archival can empty a quiet server's hot <c>job_history</c> table while the parquet tier
-/// holds the rows, so MAX(instance_id) is null. Re-collecting everything would double-count, because <c>v_job_history</c> UNIONs
-/// hot and parquet with no dedup. Declaring <c>run_datetime</c> as <see cref="WatermarkColumn"/> makes the host set
-/// <see cref="CollectorContext.HasCollectedBefore"/>, and the query falls back to the last <see cref="ArchivalEmptyFallbackHours"/>
-/// hours, computed server-side against GETDATE() because run_datetime is the server's local clock. Darling has no parquet tier.</para>
-///
-/// <para>Azure SQL Database (edition 5) has no SQL Agent, so <see cref="AppliesTo"/> is <c>!IsAzureSqlDb</c>, as for
-/// <see cref="RunningJobsCollector"/>. Managed Instance, on-prem and AWS RDS collect normally.</para>
+/// SQL Agent job-run history (step and step_id 0 rows of <c>msdb.dbo.sysjobhistory</c>), kept incrementally (#1433),
+/// shared by Lite and Darling.
+/// <para>Dedups on <c>instance_id</c>, an IDENTITY that survives <c>sp_purge_jobhistory</c>
+/// (<see cref="CollectorContext.NumericWatermark"/>). The first run backfills everything.</para>
+/// <para>Lite archival can empty the hot table while parquet holds the rows, and <c>v_job_history</c> does not dedup.
+/// So <c>run_datetime</c> is <see cref="WatermarkColumn"/>, and the query falls back to the last
+/// <see cref="ArchivalEmptyFallbackHours"/> hours against GETDATE() (run_datetime is server local).</para>
+/// <para>Azure SQL Database has no SQL Agent (<see cref="AppliesTo"/> is <c>!IsAzureSqlDb</c>).</para>
 /// </summary>
 public sealed class JobHistoryCollector : CollectorDefinitionBase<JobHistoryCollector.Row>, INaturalKeyDedupedCollector<JobHistoryCollector.Row>
 {
@@ -235,11 +227,9 @@ AND   DATEADD
     private const string ArchivalEmptyFilterPrefix = "\r\nAND   ";
 
     /// <summary>
-    /// The failback (A to B to A) lookback horizon in days (#4487). After a target flips back to an epoch it already stored rows
-    /// under, <c>instance_id &gt; @last_instance_id</c> alone would re-collect the returning epoch's rows above the lower watermark,
-    /// possibly the whole retained history. The <c>run_datetime</c> bound caps that to this many days. A job step that runs longer
-    /// than this when it completes is missed, because <c>sysjobhistory</c> stamps START time but writes the row at END. Days, not
-    /// hours, because a failback can leave the target on the returning epoch for a while before the next cycle sees it.
+    /// The failback lookback (#4487): after a target returns to an earlier epoch, <c>run_datetime</c> bounds the re-read.
+    /// A job step running longer than this is missed, since the row is written at END but stamped at START. Days, since a
+    /// failback can sit for a while before a cycle sees it.
     /// </summary>
     public const int FailbackLookbackDays = 7;
 
@@ -289,35 +279,19 @@ AND   DATEADD
         "ISNULL((SELECT MAX(h2.instance_id) FROM msdb.dbo.sysjobhistory AS h2), -1)";
 
     /// <summary>
-    /// The steady-state filter, self-guarding against an identity regression in one statement (#3885).
-    ///
-    /// <para><c>instance_id</c> is an IDENTITY that does not survive a reseed, an <c>msdb</c> restore, an AG failover to a replica
-    /// with a lower identity, or a registration re-pointed at another instance. After one, <c>jh.instance_id &gt; @last_instance_id</c>
-    /// matches nothing forever while the run records SUCCESS with zero rows, so no failure arm fires (#3754's shape).</para>
-    ///
-    /// <para>The guard compares the target's own max against the host watermark inside the filter, so the decision is made against
-    /// the instance the connection actually reaches when the rows are read. A host-side probe would add a round trip and a window
-    /// in which a failover could change the answer.</para>
-    ///
-    /// <para>The regressed arm collects the bounded <see cref="ArchivalEmptyFallbackHours"/>-hour window
-    /// (<see cref="ArchivalEmptyWindowPredicate"/>), not everything. On Lite it also keeps the run from re-inserting rows already in
-    /// parquet that <c>v_job_history</c> would double-count.</para>
-    ///
-    /// <para>Self-healing needs the host's watermark read to be the max of the newest collected batch, not an all-time max, which
-    /// would keep returning the old epoch's higher number and keep this arm firing every cycle (#4487). Darling's
-    /// <c>GetLastCollectedInstanceIdAsync</c> and Lite's equivalent do that. Darling's in-memory <c>ServerWatermarkCache</c> entry is
-    /// invalidated by a regressed batch, because the "keep the greater" rule would otherwise pin it at the pre-reseed number.
-    /// <c>JobHistoryIdentityEpochTests</c> pins two consecutive BuildQuery calls.</para>
-    ///
-    /// <para>An epoch that returns (failover and failback, or a reverted restore): the newest-batch watermark sits at the lower
-    /// epoch's max, so the unbounded incremental read would re-read every stored row of the higher epoch. The honest arm therefore
-    /// also requires <c>run_datetime &gt;= @min_run_datetime</c> whenever the host supplies a watermark
-    /// (<see cref="MinRunDateTimeBoundPredicate"/>, the host's newest stored <c>run_datetime</c> minus
-    /// <see cref="FailbackLookbackDays"/> days). The lookback stays wide for steps that finish long after they started and for
-    /// failback clock skew. The re-read is kept from becoming duplicates by <see cref="INaturalKeyDedupedCollector{TRow}"/>: each
-    /// host's write path (Darling's <c>DarlingCollectorRunner.WriteBatchAsync</c>, Lite's
-    /// <c>RemoteCollectorService.DefinitionRunner.WriteBatch</c>) reads the batch's <see cref="NaturalKeyColumns"/> back from the store
-    /// and calls <see cref="DropAlreadyStored"/>. No bound applies when the host has no watermark yet, since there is nothing to fail back from.</para>
+    /// The steady-state filter, guarding against identity regression in one statement (#3885).
+    /// <para>A reseed, <c>msdb</c> restore, AG failover or re-pointed registration lowers <c>instance_id</c>, so
+    /// <c>&gt; @last_instance_id</c> matches nothing forever while runs succeed empty (#3754). The guard compares the
+    /// target's max inside the filter, so no failover can slip between probe and read.</para>
+    /// <para>The regressed arm reads only the <see cref="ArchivalEmptyFallbackHours"/> window
+    /// (<see cref="ArchivalEmptyWindowPredicate"/>), which also avoids re-inserting parquet rows on Lite.</para>
+    /// <para>The host watermark must be the newest batch's max, not an all-time max, or this arm fires every cycle
+    /// (#4487). Darling invalidates its <c>ServerWatermarkCache</c> entry on a regressed batch.
+    /// <c>JobHistoryIdentityEpochTests</c> pins two BuildQuery calls.</para>
+    /// <para>For a returning epoch the normal arm also requires <c>run_datetime &gt;= @min_run_datetime</c>
+    /// (<see cref="MinRunDateTimeBoundPredicate"/>). <see cref="INaturalKeyDedupedCollector{TRow}"/> drops duplicates: the
+    /// write path reads <see cref="NaturalKeyColumns"/> back and calls <see cref="DropAlreadyStored"/>. No bound without a
+    /// watermark.</para>
     /// </summary>
     private static readonly string IdentityGuardedWatermarkFilter = string.Format(
         CultureInfo.InvariantCulture,
@@ -385,11 +359,9 @@ AND   (
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzureSqlDb;
 
     /// <summary>
-    /// Whether this collector runs on a monitored server known only by what the store (or Lite's connection status) holds about it
-    /// (#5703): the Job History tab offers exactly these servers. A disabled server is not collected, a PostgreSQL target fails the
-    /// engine half of the dispatch gate, and an Azure SQL Database fails <see cref="AppliesTo"/>. Amazon RDS and Azure SQL Managed
-    /// Instance stay. An unknown engine edition or kind claims nothing, so a server that has not connected yet is offered. Both hosts
-    /// answer through <see cref="CollectorEngineCapability"/>, so this cannot drift from what the collector does.
+    /// Whether this collector runs on a server known only by stored facts (#5703): the Job History tab offers exactly
+    /// these. Disabled, PostgreSQL and Azure SQL Database are out. An unknown edition or kind is offered. Answered through
+    /// <see cref="CollectorEngineCapability"/>, so it cannot drift from the collector.
     /// </summary>
     public static bool CollectsOn(bool isEnabled, string? engineKind, int engineEdition) =>
         isEnabled
@@ -472,21 +444,13 @@ AND   (
     };
 
     /// <summary>
-    /// Reads the rows and notices an identity regression (#3885): a row whose <c>instance_id</c> is at or below
-    /// <see cref="CollectorContext.NumericWatermark"/> can only come from the guarded filter's bounded-window arm, so the rows
-    /// themselves are the detection, with no projected guard column and no extra bytes on ordinary runs.
-    ///
-    /// <para>Reported once per run: the account is composed on the first low-id row and the flag suppresses the rest. A regressed target
-    /// with nothing in the window returns no rows and says nothing, and the next run that finds a row says it.</para>
-    ///
-    /// <para>The count rides the run's <c>collection_log</c> note (<see cref="IdentityRegressionsMeasurement"/>, #3161) and the sentence
-    /// rides the calculator's discontinuity queue, which both hosts drain and log after the run (#3653 A5). It does not go through
-    /// <see cref="ServerEpoch.ObserveInstance"/>: that epoch is a (start time, server name) pair whose change means every cumulative
-    /// counter restarted and forgets every delta baseline for the server. A job-history reseed says nothing about counters. Carrying a
-    /// numeric epoch in <c>ServerEpoch</c> is the named follow-up on #3885.</para>
-    ///
-    /// <para>No forget call: job_history keeps no delta baselines, and the forget API (<c>ClearGroups</c> / <c>ClearServer</c>) belongs to
-    /// the epoch comparator and the host remove paths alone (measurement-contract rule 3).</para>
+    /// Reads rows and detects identity regression (#3885): a row at or below
+    /// <see cref="CollectorContext.NumericWatermark"/> can only come from the bounded-window arm. Reported once per run.
+    /// An empty window says nothing until a later run finds a row.
+    /// <para>The count goes to the <c>collection_log</c> note (<see cref="IdentityRegressionsMeasurement"/>, #3161), the
+    /// sentence to the discontinuity queue (#3653). Not <see cref="ServerEpoch.ObserveInstance"/>: an epoch change forgets
+    /// every delta baseline, and a reseed says nothing about counters. No forget call: job_history has no baselines
+    /// (measurement-contract rule 3).</para>
     /// </summary>
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
