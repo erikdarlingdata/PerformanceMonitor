@@ -1299,7 +1299,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         string serverName,
         IReadOnlyList<AgReplicaReading> replicas,
         CancellationToken cancellationToken,
-        int? sweepGeneration = null)
+        int? sweepGeneration = null,
+        DateTime? snapshotUtc = null)
     {
         if (!_settings.AlertsEnabled || !_notifyAgHealth())
         {
@@ -1321,7 +1322,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                complete one. The state key drops serverId for the same reason: whoever is authoritative
                reads and writes the SAME edge state, so authority moving cannot re-baseline and lose an
                alert, and cannot double-fire one either. */
-            if (!IsAuthoritativeFor(serverId, replica.AgName, replicas))
+            if (!IsAuthoritativeFor(serverId, replica.AgName, replicas, snapshotUtc ?? _utcNow()))
             {
                 continue;
             }
@@ -1509,7 +1510,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         string serverName,
         IReadOnlyList<AgDatabaseReading> databases,
         CancellationToken cancellationToken,
-        int? sweepGeneration = null)
+        int? sweepGeneration = null,
+        DateTime? snapshotUtc = null)
     {
         if (!_settings.AlertsEnabled || !_notifyAgHealth())
         {
@@ -1519,7 +1521,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
         var now = _utcNow();
         int lagThresholdSeconds = _agLagAlertSeconds();
         long redoThresholdKb = _agRedoQueueAlertKb();
-        var measuredCaughtUp = new HashSet<string>(StringComparer.Ordinal);
+        var measuredCaughtUp = new Dictionary<string, AgDatabaseReading>(StringComparer.Ordinal);
 
         foreach (var database in databases)
         {
@@ -1531,7 +1533,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             /* Same #1696 de-dup as the replica grain: without it a fully-monitored 3-node AG reports the
                same database's lag once per node. */
-            if (!IsAuthoritativeFor(serverId, database.AgName))
+            if (!IsAuthoritativeFor(serverId, database.AgName, snapshotUtc ?? _utcNow()))
             {
                 continue;
             }
@@ -1573,7 +1575,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                             "primary cannot truncate its transaction log, so the primary's log grows until its disk " +
                             "fills. This is a primary-side outage risk, not just a secondary-side one. Fix the " +
                             "underlying cause, then resume it with ALTER DATABASE " +
-                            $"[{database.DatabaseName}] SET HADR RESUME.",
+                            $"[{database.DatabaseName.Replace("]", "]]")}] SET HADR RESUME.",
                         severity: AlertSeverityLevel.Warning,
                         shortMessage: $"Data movement for {database.DatabaseName} in AG {database.AgName} is " +
                             $"suspended ({suspendReason})",
@@ -1600,7 +1602,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             var judgement = AgAlertPolicy.JudgeSync(database, lagThresholdSeconds, redoThresholdKb, out var behindReason);
             if (judgement == AgSyncJudgement.CaughtUp)
             {
-                measuredCaughtUp.Add(key);
+                measuredCaughtUp[key] = database;
             }
             else if (judgement == AgSyncJudgement.Behind)
             {
@@ -1650,8 +1652,18 @@ internal sealed partial class DarlingSelfAlertEvaluator
            the looser rule would announce "has caught up with the primary" in the same sweep that reports it
            suspended. Iterating the measured set also makes cross-server resolution structurally impossible —
            every key in it came from THIS server's snapshot — rather than something a prefix check has to catch. */
-        foreach (var key in measuredCaughtUp)
+        foreach (var (key, database) in measuredCaughtUp)
         {
+            /* #12638: an open row for a database first seen caught up means it recovered while the service was down, so the
+               recovery below is written to close the row. */
+            if (await SeedStandingStateAsync(
+                    _lastAgSyncBehindAlert, key, key, Key(serverId), AgSyncFellBehindMetric, cancellationToken,
+                    ownsRow: context => AgAlertContexts.OwnsSyncFire(context, database.AgName, database.DatabaseName, database.ReplicaServerName),
+                    ownsClear: clear => AgAlertContexts.OwnsSyncClear(clear.DetailText, database.AgName, database.DatabaseName, database.ReplicaServerName)))
+            {
+                _activeAgSyncBehind[key] = true;
+            }
+
             SawStateClear(AgSyncFellBehindMetric, key);
             EndStateAlert(_lastAgSyncBehindAlert, key, AgSyncFellBehindMetric, key);
             if (_activeAgSyncBehind.TryRemove(key, out _))
@@ -1667,7 +1679,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// The link grain of the distributed AG alerts (#12342): "Distributed AG Link Disconnected" and "Distributed AG Link Not
     /// Healthy", each a standing condition per link (DAG + member AG) with a recovery row. Only the authoritative server judges
-    /// a DAG (<see cref="IsDagAuthoritativeFor(int, string, IReadOnlyList{DagLinkReading})"/>), so each link alerts once. A NULL
+    /// a DAG (<see cref="IsDagAuthoritativeFor(int, string, IReadOnlyList{DagLinkReading}, DateTime)"/>), so each link alerts once. A NULL
     /// or unrecognized state neither fires nor clears. The disconnect alert repeats on <c>ag_disconnect_refire_minutes</c>
     /// (0 = once per outage). Gated on the master alerts switch and <c>notify_ag_health</c>.
     /// </summary>
@@ -1676,7 +1688,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         string serverName,
         IReadOnlyList<DagLinkReading> links,
         CancellationToken cancellationToken,
-        int? sweepGeneration = null)
+        int? sweepGeneration = null,
+        DateTime? snapshotUtc = null)
     {
         if (!_settings.AlertsEnabled || !_notifyAgHealth())
         {
@@ -1690,7 +1703,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 return;
             }
 
-            if (!IsDagAuthoritativeFor(serverId, link.DagName, links))
+            if (!IsDagAuthoritativeFor(serverId, link.DagName, links, snapshotUtc ?? _utcNow()))
             {
                 continue;
             }
@@ -1782,7 +1795,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         string serverName,
         IReadOnlyList<DagLagReading> databases,
         CancellationToken cancellationToken,
-        int? sweepGeneration = null)
+        int? sweepGeneration = null,
+        DateTime? snapshotUtc = null)
     {
         if (!_settings.AlertsEnabled || !_notifyAgHealth())
         {
@@ -1799,7 +1813,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
 
             var first = group.First();
-            if (!IsDagAuthoritativeFor(serverId, first.DagName))
+            if (!IsDagAuthoritativeFor(serverId, first.DagName, snapshotUtc ?? _utcNow()))
             {
                 continue;
             }
@@ -1855,23 +1869,39 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     /// <summary>Whether <paramref name="serverId"/> judges <paramref name="dagName"/> right now (#12342): the first server to report it
     /// claims it, a strictly better vantage (the global primary) takes over, and a tie keeps the incumbent, as for an AG.</summary>
-    private bool IsDagAuthoritativeFor(int serverId, string dagName, IReadOnlyList<DagLinkReading> snapshot)
-    {
-        var vantage = DagAlertPolicy.ClassifyVantage(snapshot, dagName);
-        var claimed = _dagAuthority.AddOrUpdate(
-            dagName,
-            _ => (serverId, vantage),
-            (_, current) => current.ServerId == serverId
-                ? (serverId, vantage)
-                : (vantage > current.Vantage ? (serverId, vantage) : current));
-
-        return claimed.ServerId == serverId;
-    }
+    private bool IsDagAuthoritativeFor(int serverId, string dagName, IReadOnlyList<DagLinkReading> snapshot, DateTime seenUtc) =>
+        Claim(_dagAuthority, dagName, serverId, DagAlertPolicy.ClassifyVantage(snapshot, dagName), seenUtc);
 
     /// <summary>The database-grain check: defers to the incumbent the link grain chose, or claims at the weakest vantage.</summary>
-    private bool IsDagAuthoritativeFor(int serverId, string dagName)
+    private bool IsDagAuthoritativeFor(int serverId, string dagName, DateTime seenUtc) =>
+        Claim(_dagAuthority, dagName, serverId, null, seenUtc);
+
+    /// <summary>A claim carries the time of its server's last fresh snapshot, and any reporting server takes over once that is older
+    /// than <see cref="SettingsStaleWindow"/>, so an offline claimant doesn't leave the group unjudged (#12638).
+    /// A null <paramref name="vantage"/> is the database grain.</summary>
+    private bool Claim(
+        ConcurrentDictionary<string, (int ServerId, AgVantage Vantage, DateTime SeenUtc)> claims,
+        string name,
+        int serverId,
+        AgVantage? vantage,
+        DateTime seenUtc)
     {
-        var claimed = _dagAuthority.GetOrAdd(dagName, _ => (serverId, AgVantage.Remote));
+        var now = _utcNow();
+        var claimed = claims.AddOrUpdate(
+            name,
+            _ => (serverId, vantage ?? AgVantage.Remote, seenUtc),
+            (_, current) =>
+            {
+                if (current.ServerId == serverId)
+                {
+                    return (serverId, vantage ?? current.Vantage, seenUtc > current.SeenUtc ? seenUtc : current.SeenUtc);
+                }
+
+                return vantage > current.Vantage || now - current.SeenUtc >= SettingsStaleWindow
+                    ? (serverId, vantage ?? AgVantage.Remote, seenUtc)
+                    : current;
+            });
+
         return claimed.ServerId == serverId;
     }
 
@@ -1942,28 +1972,15 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// Whether <paramref name="serverId"/> judges <paramref name="agName"/>. The first server to report claims it and a
     /// STRICTLY better vantage takes over. Ties keep the incumbent, so authority does not oscillate.
     /// </summary>
-    private bool IsAuthoritativeFor(int serverId, string agName, IReadOnlyList<AgReplicaReading> snapshot)
-    {
-        var vantage = AgAlertPolicy.ClassifyVantage(snapshot, agName);
-        var claimed = _agAuthority.AddOrUpdate(
-            agName,
-            _ => (serverId, vantage),
-            (_, current) => current.ServerId == serverId
-                ? (serverId, vantage)
-                : (vantage > current.Vantage ? (serverId, vantage) : current));
-
-        return claimed.ServerId == serverId;
-    }
+    private bool IsAuthoritativeFor(int serverId, string agName, IReadOnlyList<AgReplicaReading> snapshot, DateTime seenUtc) =>
+        Claim(_agAuthority, agName, serverId, AgAlertPolicy.ClassifyVantage(snapshot, agName), seenUtc);
 
     /// <summary>
     /// The database-grain check: defers to the incumbent the replica grain chose. When nothing has claimed the AG, the caller
     /// claims it at the weakest vantage, because judging once from a poor vantage beats silence.
     /// </summary>
-    private bool IsAuthoritativeFor(int serverId, string agName)
-    {
-        var claimed = _agAuthority.GetOrAdd(agName, _ => (serverId, AgVantage.Remote));
-        return claimed.ServerId == serverId;
-    }
+    private bool IsAuthoritativeFor(int serverId, string agName, DateTime seenUtc) =>
+        Claim(_agAuthority, agName, serverId, null, seenUtc);
 
     /// <summary>Renders a database-grain AG key back into prose for a recovery message. The key is built here
     /// and never escaped, so this is a straight positional split; an unexpected shape degrades to the raw key

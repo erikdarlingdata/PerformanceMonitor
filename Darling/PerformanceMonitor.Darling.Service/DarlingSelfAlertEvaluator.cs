@@ -1010,7 +1010,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, bool> _activeDagLag = new(StringComparer.Ordinal);
 
     /// <summary>Which monitored server judges each distributed availability group (#12342), as <c>_agAuthority</c> does for an AG.</summary>
-    private readonly ConcurrentDictionary<string, (int ServerId, AgVantage Vantage)> _dagAuthority =
+    private readonly ConcurrentDictionary<string, (int ServerId, AgVantage Vantage, DateTime SeenUtc)> _dagAuthority =
         new(StringComparer.Ordinal);
 
     internal const string DagLinkDisconnectedMetric = DagAlertPolicy.LinkDisconnectedMetric;
@@ -1020,7 +1020,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>Which monitored server judges each Availability Group, and how good its view is (#1696). One owner per AG
     /// stops a fully-monitored 3-node AG reporting one failover three times, and a strictly better vantage (a secondary
     /// yielding to the primary) takes over. Fleet-level, so <see cref="Forget"/> deliberately does not drop it.</summary>
-    private readonly ConcurrentDictionary<string, (int ServerId, AgVantage Vantage)> _agAuthority =
+    private readonly ConcurrentDictionary<string, (int ServerId, AgVantage Vantage, DateTime SeenUtc)> _agAuthority =
         new(StringComparer.Ordinal);
 
     /// <summary>How many times each server has been forgotten (#4795), 0 when never. The store-alert sweep captures it
@@ -1511,7 +1511,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 agReadClock.Restart();
                 if (IsFresh(replicaTimeUtc))
                 {
-                    await ApplyAgReplicaHealthAsync(serverId, serverName, replicas, cancellationToken, sweepGeneration: generation);
+                    await ApplyAgReplicaHealthAsync(serverId, serverName, replicas, cancellationToken, sweepGeneration: generation, snapshotUtc: replicaTimeUtc);
                     agReadClock.Restart();
                 }
 
@@ -1530,7 +1530,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 agReadClock.Restart();
                 if (IsFresh(linkTimeUtc))
                 {
-                    await ApplyDagLinkHealthAsync(serverId, serverName, links, cancellationToken, sweepGeneration: generation);
+                    await ApplyDagLinkHealthAsync(serverId, serverName, links, cancellationToken, sweepGeneration: generation, snapshotUtc: linkTimeUtc);
                     agReadClock.Restart();
                 }
 
@@ -1538,7 +1538,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 agReadClock.Restart();
                 if (IsFresh(dagDatabaseTimeUtc))
                 {
-                    await ApplyDagLagAsync(serverId, serverName, dagDatabases, cancellationToken, sweepGeneration: generation);
+                    await ApplyDagLagAsync(serverId, serverName, dagDatabases, cancellationToken, sweepGeneration: generation, snapshotUtc: dagDatabaseTimeUtc);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

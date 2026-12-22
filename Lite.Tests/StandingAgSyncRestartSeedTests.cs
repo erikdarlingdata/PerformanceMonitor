@@ -78,6 +78,20 @@ public sealed class StandingAgSyncRestartSeedTests : IClassFixture<SharedDuckDbF
     private static AgAlertEvaluator Build(FakeHistory history) => new(() => Start, history);
 
     [Fact]
+    public async Task ALagThatEndedWhileLiteWasClosed_WritesItsRecovery()
+    {
+        var history = new FakeHistory { Standing = new AlertHistoryStanding(new[] { Fire("SalesA", Start.AddHours(-5)) }, Array.Empty<AlertHistoryClear>()) };
+        var e = Build(history);
+        var caughtUp = new[] { Reading("SalesA", false) };
+
+        await e.SeedStandingAsync(7, caughtUp, 300, 0);
+        var alert = Assert.Single(e.EvaluateDatabases(7, caughtUp, 300, 0, TimeSpan.Zero));
+
+        Assert.True(alert.IsResolution);
+        Assert.Equal("AG Sync Recovered", alert.MetricName);
+    }
+
+    [Fact]
     public async Task TwoStandingDatabases_AfterARestart_FireNothing_AndTheHistoryIsReadOnce()
     {
         var history = new FakeHistory { Standing = new AlertHistoryStanding(new[] { Fire("SalesB", Start.AddHours(-5)), Fire("SalesA", Start.AddHours(-9)) }, Array.Empty<AlertHistoryClear>()) };

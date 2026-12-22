@@ -47,6 +47,38 @@ public sealed class DagLinkAlertTests
     };
 
     [Fact]
+    public async Task WhenTheJudgingServerStopsReporting_TheOtherServerTakesOver()
+    {
+        var h = new DarlingSelfAlertTests.Harness();
+        var e = h.Build();
+        await e.ApplyDagLinkHealthAsync(PrimaryServerId, "primary-server", PrimaryView(), Ct);
+        await e.ApplyDagLinkHealthAsync(ForwarderServerId, "forwarder-server", ForwarderView("DISCONNECTED"), Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddHours(2);
+        await e.ApplyDagLinkHealthAsync(ForwarderServerId, "forwarder-server", ForwarderView("DISCONNECTED"), Ct);
+
+        Assert.Equal("Distributed AG Link Disconnected", Assert.Single(h.Deliverer.Outcomes).MetricName);
+    }
+
+    [Fact]
+    public async Task ASyncLagThatEndedWhileTheServiceWasDown_WritesItsRecovery()
+    {
+        var h = new DarlingSelfAlertTests.Harness();
+        h.History.StandingFor = (_, metric) => metric == DarlingSelfAlertEvaluator.AgSyncFellBehindMetric
+            ? new AlertHistoryStanding(
+                new[] { new AlertHistoryFire(h.Now.AddHours(-5), 0, AlertContextSerializer.Serialize(AgAlertContexts.ForDatabase("a]b", "AG1", "NODE2"))) },
+                Array.Empty<AlertHistoryClear>())
+            : AlertHistoryStanding.Empty;
+        var e = h.Build();
+
+        await e.ApplyAgDatabaseHealthAsync(PrimaryServerId, "primary-server",
+            new[] { new AgDatabaseReading("AG1", "a]b", "NODE2", SecondaryLagSeconds: 0, RedoQueueSizeKb: 0, IsSuspended: false, SuspendReasonDesc: null) }, Ct);
+
+        Assert.Equal("AG Sync Recovered", Assert.Single(h.History.Records).MetricName);
+    }
+
+    [Fact]
     public async Task Disconnected_FiresOnceForTheLink_AndStaysQuietForAConnectedLink()
     {
         var h = new DarlingSelfAlertTests.Harness();

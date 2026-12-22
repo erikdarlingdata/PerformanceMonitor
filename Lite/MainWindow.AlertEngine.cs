@@ -74,7 +74,7 @@ public partial class MainWindow : Window
     /// Darling service runs); Lite-specific delivery (tray toasts, the #1141/#1236 per-event
     /// split, the one-combined-history-row send) lives behind <see cref="LiteAlertDeliverer"/>,
     /// and this method keeps only what never left the app: the suppression input
-    /// (<see cref="AlertStateService.ShouldShowAlerts"/>) and the #754/#749 server-tab badge
+    /// (<see cref="AlertStateService.IsDeliverySilenced"/>) and the #754/#749 server-tab badge
     /// writes fed by the engine's sweep result.
     /// </summary>
     private async Task CheckPerformanceAlerts(ServerSummaryItem summary)
@@ -99,9 +99,9 @@ public partial class MainWindow : Window
         bool prevBadgeLowDisk = badgeServer != null && _badgeLowDisk.TryGetValue(badgeServer.Id, out var _pBadgeLd) && _pBadgeLd;
         bool prevBadgeFailedJob = badgeServer != null && _badgeFailedJob.TryGetValue(badgeServer.Id, out var _pBadgeFj) && _pBadgeFj;
 
-        /* Skip popup/email alerts if user has acknowledged or silenced this server — suppression
-           is an INPUT to the shared engine (evaluate-but-don't-deliver, gates don't advance). */
-        bool suppressPopups = !_alertStateService.ShouldShowAlerts(key);
+        /* A silenced server is evaluated and nothing is delivered — suppression is an INPUT to the shared engine
+           (evaluate-but-don't-deliver, gates don't advance). */
+        bool suppressPopups = _alertStateService.IsDeliverySilenced(badgeServer);
 
         /* #1696 Availability Group health, evaluated alongside the engine sweep rather than inside it: AG
            conditions are judged off the COLLECTED ag_* snapshots, not the engine's live per-server snapshot
@@ -271,8 +271,7 @@ public partial class MainWindow : Window
     ///
     /// <para>Suppression matches Lite's other alerts: a mute rule flags the row muted and skips the channels
     /// (<see cref="EmailAlertService.TrySendAlertEmailAsync"/>'s own contract — the history row is still
-    /// written), and a silenced server delivers nothing at all, the same "Silence All Alerts covers the
-    /// connection edge too" rule the Dashboard applies. Never throws: the send is fire-and-forget (SMTP/HTTP
+    /// written), and a silenced server sends no email or webhook. Never throws: the send is fire-and-forget (SMTP/HTTP
     /// off a UI-timer tick) and <c>TrySendAlertEmailAsync</c> absorbs its own failures.</para>
     /// </summary>
     private Task<PerformanceMonitor.Notifications.AlertDelivery?> SendConnectionAlert(
@@ -287,10 +286,9 @@ public partial class MainWindow : Window
             var serverId = RemoteCollectorService.GetDeterministicHashCode(
                 RemoteCollectorService.GetServerNameForStorage(server));
 
-            /* A silenced/acknowledged server suppresses the new channels, exactly as it suppresses the sweep's
-               (ShouldShowAlerts is the engine's Suppressed input). The tray balloon in the caller is left
-               alone — it never consulted this, and this change must not regress it. */
-            if (!_alertStateService.ShouldShowAlerts(serverId.ToString()))
+            /* A silenced server suppresses the channels, as it suppresses the sweep's. The tray balloon in the caller is
+               left alone: it never consults the silence. */
+            if (_alertStateService.IsDeliverySilenced(server))
             {
                 return Task.FromResult<PerformanceMonitor.Notifications.AlertDelivery?>(null);
             }
@@ -564,7 +562,8 @@ public partial class MainWindow : Window
                     serverId,
                     links,
                     App.AgDisconnectRefireMinutes > 0 ? TimeSpan.FromMinutes(App.AgDisconnectRefireMinutes) : null,
-                    TimeSpan.FromMinutes(App.ConnectionRefireMinutes)));
+                    TimeSpan.FromMinutes(App.ConnectionRefireMinutes),
+                    linkTimeUtc));
             }
 
             var (dagDatabaseTimeUtc, dagDatabases) = await data.GetLatestDagDatabaseStatesAsync(serverId);
@@ -574,19 +573,37 @@ public partial class MainWindow : Window
                     serverId,
                     dagDatabases,
                     App.AgLagAlertSeconds,
-                    TimeSpan.FromMinutes(App.ConnectionRefireMinutes)));
+                    TimeSpan.FromMinutes(App.ConnectionRefireMinutes),
+                    dagDatabaseTimeUtc));
             }
 
-            if ((alerts.Count == 0 && dagAlerts.Count == 0) || suppressed)
+            if (suppressed)
             {
+                /* #12638: nothing is delivered. A failover and a recovery are past events, so they go to history as muted
+                   rows. A standing condition is put back and announced when the silence ends. */
+                foreach (var alert in alerts)
+                {
+                    if (alert.IsResolution || alert.MetricName == PerformanceMonitor.Common.AgAlertPolicy.FailoverMetric)
+                    {
+                        await SendAgAlert(serverId, serverName, alert, silenced: true);
+                    }
+
+                    _agAlertEvaluator.NoteSuppressed(alert);
+                }
+
+                foreach (var alert in dagAlerts.Where(a => a.IsResolution))
+                {
+                    await SendAgAlert(serverId, serverName, alert, silenced: true);
+                }
+
                 _agSweepFailures.Succeeded(serverId);
                 return;
             }
 
             foreach (var alert in dagAlerts)
             {
-                /* #12342: as for the AG alerts below, NoteSent opens the re-fire window on delivery, so the suppressed return above
-                   leaves a decided link alert to be decided again once the server is no longer acknowledged or silenced. */
+                /* #12342: NoteSent opens the re-fire window on delivery, so a link alert the suppressed branch above skipped
+                   is decided again once the silence ends. */
                 var delivery = await SendAgAlert(serverId, serverName, alert);
                 _dagAlertEvaluator.NoteSent(alert, delivery, TimeSpan.FromMinutes(App.AlertCooldownMinutes));
             }
@@ -595,19 +612,15 @@ public partial class MainWindow : Window
             {
                 var delivery = await SendAgAlert(serverId, serverName, alert);
 
-                /* #2426: the re-fire window opens on DELIVERY, which is what the suppressed return above
-                   makes necessary — an acknowledged or silenced server still evaluates every sweep and
-                   sends nothing, and windows consumed by alerts nobody received would turn the re-fire back
-                   into the silence it exists to end. #4795: an alert whose every channel failed is not a
-                   delivery either: NoteSent leaves its window closed, puts its marker back and holds it until
-                   the failed-send delay is up. */
+                /* #2426: the re-fire window opens on DELIVERY. #4795: an alert whose every channel failed is not a delivery
+                   either: NoteSent leaves its window closed, puts its marker back and holds it until the failed-send delay is up. */
                 _agAlertEvaluator.NoteSent(alert, delivery, TimeSpan.FromMinutes(App.AlertCooldownMinutes));
             }
 
             _agSweepFailures.Succeeded(serverId);
 
             bool IsFresh(DateTime? snapshotUtc) =>
-                snapshotUtc.HasValue && now - snapshotUtc.Value < TimeSpan.FromMinutes(30);
+                snapshotUtc.HasValue && now - snapshotUtc.Value < DagAlertEvaluator.SnapshotFreshness;
         }
         catch (Exception ex)
         {
@@ -632,11 +645,12 @@ public partial class MainWindow : Window
     /// <see cref="PerformanceMonitor.Common.AgAlertPolicy"/> consts, so a webhook keyed on "AG Failover"
     /// matches whether the alert came from Lite or from Darling.
     /// </summary>
-    private Task<PerformanceMonitor.Notifications.AlertDelivery?> SendAgAlert(int serverId, string serverName, AgAlert alert)
+    private Task<PerformanceMonitor.Notifications.AlertDelivery?> SendAgAlert(
+        int serverId, string serverName, AgAlert alert, bool silenced = false)
     {
         try
         {
-            bool isMuted = _muteRuleService.IsAlertMuted(new AlertMuteContext
+            bool isMuted = silenced || _muteRuleService.IsAlertMuted(new AlertMuteContext
             {
                 ServerName = serverName,
                 MetricName = alert.MetricName

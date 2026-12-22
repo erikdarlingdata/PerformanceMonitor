@@ -1,0 +1,105 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace Lite.Tests;
+
+/// <summary>#12638: a silence is stored under the server's own id and stops delivery, an acknowledgement does not, and a standing
+/// availability group condition decided during a silence is announced when the silence ends.</summary>
+public class SilencedServerDeliveryTests
+{
+    private static ServerConnection Server() => new() { ServerName = "sql-" + Guid.NewGuid().ToString("N") };
+
+    private static AgReplicaReading Replica(string role, string connected) => new("AG1", "NODE2", role, connected);
+
+    private static AgDatabaseReading Database(string name, long lag, bool suspended) =>
+        new("AG1", name, "NODE2", SecondaryLagSeconds: lag, RedoQueueSizeKb: 0, IsSuspended: suspended, SuspendReasonDesc: null);
+
+    [Fact]
+    public void ASilence_StopsDelivery_ForTheServerEntry_AndSurvivesATabCloseAndARestart()
+    {
+        var server = Server();
+        var storeId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        Assert.NotEqual(server.Id, storeId.ToString());
+
+        var state = new AlertStateService();
+        state.SilenceServer(server.Id);
+        Assert.True(state.IsDeliverySilenced(server));
+
+        state.RemoveAcknowledgement(server.Id);
+        Assert.True(new AlertStateService().IsDeliverySilenced(server));
+
+        state.RemoveServerState(server.Id);
+        Assert.False(state.IsDeliverySilenced(server));
+    }
+
+    [Fact]
+    public void AnAcknowledgement_HidesTheBadge_AndDoesNotStopDelivery()
+    {
+        var server = Server();
+        var state = new AlertStateService();
+
+        state.AcknowledgeAlert(server.Id);
+
+        Assert.False(state.UpdateAlertCounts(server.Id, 1, 0, hasLowDisk: false, hasFailedJob: false, latestEventTimeUtc: null));
+        Assert.False(state.IsDeliverySilenced(server));
+        state.RemoveServerState(server.Id);
+    }
+
+    [Fact]
+    public void SuspendedAndLagging_DecidedDuringASilence_AreAnnouncedWhenItEnds()
+    {
+        var e = new AgAlertEvaluator();
+        var databases = new[] { Database("SalesA", lag: 900, suspended: true) };
+
+        var silenced = e.EvaluateDatabases(7, databases, 300, 0, TimeSpan.Zero);
+        foreach (var alert in silenced)
+        {
+            e.NoteSuppressed(alert);
+        }
+
+        var after = e.EvaluateDatabases(7, databases, 300, 0, TimeSpan.Zero);
+
+        Assert.Equal(2, silenced.Count);
+        Assert.Equal(silenced.Select(a => a.MetricName), after.Select(a => a.MetricName));
+    }
+
+    [Fact]
+    public void ADisconnectIsAnnouncedAfterTheSilence_AndAFailoverDuringItIsNot()
+    {
+        var e = new AgAlertEvaluator();
+        Assert.Empty(e.EvaluateReplicas(7, new[] { Replica("SECONDARY", "CONNECTED") }));
+        var changed = new[] { Replica("PRIMARY", "DISCONNECTED") };
+
+        var silenced = e.EvaluateReplicas(7, changed);
+        foreach (var alert in silenced)
+        {
+            e.NoteSuppressed(alert);
+        }
+
+        var after = e.EvaluateReplicas(7, changed);
+
+        Assert.Equal(2, silenced.Count);
+        Assert.Equal(AgAlertPolicy.ReplicaDisconnectedMetric, Assert.Single(after).MetricName);
+    }
+
+    [Fact]
+    public void TheResumeStatement_DoublesAClosingBracketInTheDatabaseName()
+    {
+        var alert = Assert.Single(new AgAlertEvaluator().EvaluateDatabases(
+            7, new[] { Database("a]b", lag: 0, suspended: true) }, 300, 0, TimeSpan.Zero));
+
+        Assert.Contains("ALTER DATABASE [a]]b] SET HADR RESUME", alert.DetailText, StringComparison.Ordinal);
+    }
+}

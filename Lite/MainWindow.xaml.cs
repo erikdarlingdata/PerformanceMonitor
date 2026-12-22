@@ -586,6 +586,9 @@ public partial class MainWindow : Window
             var muteReadStore = new PerformanceMonitorLite.Analysis.FindingStore(_databaseInitializer);
             var analysisNotificationService = _analysisNotificationService = new AnalysisNotificationService(
                 _emailAlertService, _alertSettings, f => f.ServerId.ToString(), new AppLoggerAdapter<AnalysisNotificationService>(),
+                /* #12638: a finding carries the store's server id, so the server is looked up before the silence is asked. */
+                isServerSilenced: storeId => _alertStateService.IsDeliverySilenced(_serverManager.GetAllServers().FirstOrDefault(s =>
+                    RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(s)).ToString() == storeId)),
                 isStoryMuted: async (serverId, storyPathHash) =>
                     (await muteReadStore.GetMutedStoryHashesAsync(serverId)).Contains(storyPathHash),
                 /* #7084 part 4: a finding that would page attaches to an engine alert still open on its server. */
@@ -2261,8 +2264,8 @@ public partial class MainWindow : Window
                tab read after the tab is gone. Off the UI thread, and the trim never waits on a busy store (the next tick takes it). */
             _databaseInitializer.OnServerTabClosedInBackground(_serverManager.GetServerById(serverId)?.DisplayName ?? serverId);
 
-            /* Clean up alert state for this server */
-            _alertStateService.RemoveServerState(serverId);
+            /* #12638: the silence outlives the tab, because the server is still monitored. */
+            _alertStateService.RemoveAcknowledgement(serverId);
 
             /* #1128 review fix: drop the per-server badge state so a stale low-disk / failed-job flag
                doesn't flash on reopen, and the dicts don't grow with tab churn. */
@@ -2771,6 +2774,7 @@ public partial class MainWindow : Window
         _agAlertEvaluator.Forget(removedServerId);
         _dagAlertEvaluator.Forget(removedServerId);
         _watchingSince.Forget(server.Id);
+        _alertStateService.RemoveServerState(server.Id);
         /* #4795: the connection alert keeps its own per-server state, keyed by the connection's id rather than the
            storage-name hash. The pending retry goes with the server, and so do the two marks a send still in
            flight would read when its answer arrives: without the previous-state mark, that answer would find the

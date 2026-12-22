@@ -11,11 +11,13 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using PerformanceMonitorLite.Models;
 
 namespace PerformanceMonitorLite.Services
 {
     /// <summary>
-    /// Alert suppression and acknowledgement state for server tab badges, persisted to a JSON file.
+    /// Per-server silences (stop delivery and hide the badge) and acknowledgements (hide the badge only), persisted to a JSON file.
+    /// Both are keyed by <see cref="ServerConnection.Id"/>, never by the store's server id.
     /// Thread-safe: all operations hold _lock.
     /// </summary>
     public class AlertStateService
@@ -25,8 +27,7 @@ namespace PerformanceMonitorLite.Services
 
         private readonly HashSet<string> _silencedServers;
 
-        /* Acknowledged alerts: serverId → UTC time of acknowledgement.
-           Alerts older than the ack time stay suppressed; new events clear it. */
+        /* Acknowledged alerts: serverId → UTC time of acknowledgement. The badge stays hidden until a newer event. */
         private readonly Dictionary<string, DateTime> _acknowledgedAlerts;
 
         public event EventHandler? SuppressionStateChanged;
@@ -40,21 +41,10 @@ namespace PerformanceMonitorLite.Services
         }
 
         /// <summary>
-        /// Determines if alerts should be shown for a specific server.
+        /// Whether this server's alerts must not be delivered. Only a silence does that: an acknowledgement has no time limit
+        /// and would swallow later CPU and availability group alerts (#12638). Takes the server so the store id can't be passed.
         /// </summary>
-        public bool ShouldShowAlerts(string serverId)
-        {
-            lock (_lock)
-            {
-                if (_silencedServers.Contains(serverId))
-                    return false;
-
-                if (_acknowledgedAlerts.ContainsKey(serverId))
-                    return false;
-
-                return true;
-            }
-        }
+        public bool IsDeliverySilenced(ServerConnection? server) => server != null && IsServerSilenced(server.Id);
 
         /// <summary>
         /// Updates alert counts and returns whether the badge should be shown. Clears the acknowledgement only when latestEventTime is
@@ -81,7 +71,7 @@ namespace PerformanceMonitorLite.Services
 
         /// <summary>
         /// Acknowledges alerts for a specific server. Persisted across restarts.
-        /// Alerts stay suppressed until new events arrive (counts increase).
+        /// The badge stays hidden until new events arrive. Alerts are still delivered.
         /// </summary>
         public void AcknowledgeAlert(string serverId)
         {
@@ -98,7 +88,10 @@ namespace PerformanceMonitorLite.Services
         /// timestamp, so the clear in <see cref="UpdateAlertCounts"/> never fires for them. The caller detects the false-&gt;true
         /// transition and calls this so the badge re-lights, matching the Dashboard (#1128).
         /// </summary>
-        public void ClearAcknowledgementForNewCondition(string serverId)
+        public void ClearAcknowledgementForNewCondition(string serverId) => RemoveAcknowledgement(serverId);
+
+        /// <summary>Drops the acknowledgement and keeps any silence: a closed tab's server is still monitored.</summary>
+        public void RemoveAcknowledgement(string serverId)
         {
             bool changed;
             lock (_lock)
@@ -110,7 +103,7 @@ namespace PerformanceMonitorLite.Services
         }
 
         /// <summary>
-        /// Silences a server entirely (no badges until unsilenced). Persisted across restarts.
+        /// Silences a server entirely (no badges and no delivery until unsilenced). Persisted across restarts.
         /// </summary>
         public void SilenceServer(string serverId)
         {
@@ -147,7 +140,7 @@ namespace PerformanceMonitorLite.Services
         }
 
         /// <summary>
-        /// Removes all state for a server (call when server tab is closed).
+        /// Removes all state for a server (call when it is removed from monitoring).
         /// </summary>
         public void RemoveServerState(string serverId)
         {
