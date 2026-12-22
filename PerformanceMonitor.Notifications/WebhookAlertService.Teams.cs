@@ -395,7 +395,8 @@ public partial class WebhookAlertService
     /// <para>#3297: <paramref name="detailText"/> is the alert's flat prose detail, its own <c>Details</c> section
     /// ahead of the per-incident ones, because a multi-paragraph remedy in a fact renders as an unreadable column.</para>
     /// <para>#3612: no Slack-style block budget. An Adaptive Card has no element-count limit, and the one ceiling is
-    /// <see cref="TeamsPayloadMaxBytes"/>, which <c>SlackDetailsSizeTests</c> pins for the analysis page.</para>
+    /// bytes: a card over <see cref="TeamsPayloadFitBytes"/> drops whole detail items from the end and says how many
+    /// (#12629).</para>
     /// <para>#7202: a flat detail can run to hundreds of kilobytes, so the Details prose is cut by
     /// <see cref="CapTeamsProse"/> to <see cref="TeamsProseMaxBytes"/>.</para>
     /// </summary>
@@ -412,6 +413,58 @@ public partial class WebhookAlertService
         string? displayName = null,
         DateTime? nowUtc = null)
     {
+        /* One instant for every build below, so a card rebuilt to fit carries the same stamps. */
+        var utcNow = nowUtc ?? DateTime.UtcNow;
+        var detailCount = context?.Details?.Count ?? 0;
+        string Build(int shown) => BuildTeamsCard(
+            metricName, serverName, currentValue, thresholdValue, branding, isTest, context, triageUrl, detailText, displayName, utcNow, shown);
+
+        var whole = Build(detailCount);
+        if (detailCount == 0 || Encoding.UTF8.GetByteCount(whole) <= TeamsPayloadFitBytes)
+        {
+            return whole;
+        }
+
+        /* #12629: the most detail items, from the first, that fit. Each one adds bytes, so a binary search finds it. */
+        var (low, high) = (0, detailCount - 1);
+        var fitted = Build(0);
+        while (low < high)
+        {
+            var middle = (low + high + 1) / 2;
+            var card = Build(middle);
+            if (Encoding.UTF8.GetByteCount(card) <= TeamsPayloadFitBytes)
+            {
+                (low, fitted) = (middle, card);
+            }
+            else
+            {
+                high = middle - 1;
+            }
+        }
+
+        return fitted;
+    }
+
+    /// <summary>The bytes a card is fitted to: <see cref="TeamsPayloadMaxBytes"/> less a margin for what Teams adds or counts
+    /// differently.</summary>
+    internal const int TeamsPayloadFitBytes = TeamsPayloadMaxBytes - 1024;
+
+    /// <summary>The card with the first <paramref name="shownDetails"/> items of the context's details, and a line that says
+    /// how many were left out when that is not all of them.</summary>
+    private static string BuildTeamsCard(
+        string metricName,
+        string serverName,
+        string currentValue,
+        string thresholdValue,
+        AlertBranding branding,
+        bool isTest,
+        AlertContext? context,
+        string? triageUrl,
+        string? detailText,
+        string? displayName,
+        DateTime utcNow,
+        int shownDetails)
+    {
         var (hexColor, badgeText, emoji) = AlertSeverity.ForMetric(metricName, context?.SeverityOverride);
         var prose = AlertDetailText.ProseForDelivery(detailText, context);
         /* The title shows the human name when present; ForMetric above stays on the immutable metric
@@ -421,7 +474,6 @@ public partial class WebhookAlertService
            land either side of a second, which would have the card's own "Time (UTC)" and "Time (Local)"
            facts naming two different seconds of one alert. SpecifyKind because an injected clock may hand
            back an Unspecified DateTime, which ToLocalTime would otherwise treat as already local. */
-        var utcNow = nowUtc ?? DateTime.UtcNow;
         var localNow = DateTime.SpecifyKind(utcNow, DateTimeKind.Utc).ToLocalTime();
 
         var facts = new List<object>();
@@ -429,7 +481,7 @@ public partial class WebhookAlertService
         if (isTest)
         {
             facts.Add(new { title = "Status", value = "Webhook configuration is working correctly" });
-            facts.Add(new { title = "Sent at", value = localNow.ToString("yyyy-MM-dd HH:mm:ss") });
+            facts.Add(new { title = "Sent at", value = localNow.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) });
         }
         else
         {
@@ -444,8 +496,8 @@ public partial class WebhookAlertService
             /* #5825: an alert resolution has no threshold, and an empty fact says nothing. */
             if (!string.IsNullOrEmpty(thresholdValue))
                 facts.Add(new { title = "Threshold", value = TeamsEscape(thresholdValue) });
-            facts.Add(new { title = "Time (UTC)", value = utcNow.ToString("yyyy-MM-dd HH:mm:ss") });
-            facts.Add(new { title = "Time (Local)", value = localNow.ToString("yyyy-MM-dd HH:mm:ss") });
+            facts.Add(new { title = "Time (UTC)", value = utcNow.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) });
+            facts.Add(new { title = "Time (Local)", value = localNow.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) });
         }
 
         /* #2108: each Fields-carrying detail item becomes its OWN section further down, so a
@@ -468,7 +520,7 @@ public partial class WebhookAlertService
 
         if (context?.Details != null)
         {
-            foreach (var detail in context.Details)
+            foreach (var detail in context.Details.Take(shownDetails))
             {
                 if (detail.IsCodeBlock)
                 {
@@ -546,6 +598,14 @@ public partial class WebhookAlertService
                 FlushFacts();
                 itemSections.Add(TeamsSection(items));
             }
+        }
+
+        var leftOut = (context?.Details?.Count ?? 0) - shownDetails;
+        if (leftOut > 0)
+        {
+            var notice = string.Create(CultureInfo.InvariantCulture,
+                $"_{leftOut} more detail{(leftOut == 1 ? " is" : "s are")} left out to fit the Teams size limit._");
+            itemSections.Add(TeamsSection([TeamsTextBlock(notice)]));
         }
 
         /* #5642: the newest-sample age, once, after the details: the fire-time age persisted with the alert. */

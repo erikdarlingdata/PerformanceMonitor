@@ -65,6 +65,9 @@ public static class AlertHistoryServerIdentity
             "Custom Alert Rules Unhealthy",
             "External Alerts Undelivered",
             "Collection Falling Behind",
+            "Store Plan Content Default Rows",
+            "Store Plan Content Expiry Held",
+            "Store Plan Content Dangling Stamps",
         };
 
     /// <summary>The <c>server_id</c> a standing-incident read (<c>GetStandingAsync</c>) may use: <see cref="SeedScope"/>, or 0 for
