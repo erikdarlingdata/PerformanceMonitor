@@ -14,10 +14,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class ViewerServerTab
 {
     /// <summary>
-    /// Awaits a load's main read, started beside its data-start probe, and watches the probe if that read throws (#5022). A
-    /// read that throws unwinds past the banner step that awaits the probe, so a probe that fails later would reach
-    /// <c>App.OnUnobservedTaskException</c> and log an Error. The probe only drives the "Showing since" note, so its failure is
-    /// a warning (<see cref="DataStartAnswerAsync"/>) and the read's own exception goes on to the shell's handler.
+    /// Awaits a load's main read, started beside its data-start probe, and watches the probe if the read throws (#5022), or a
+    /// later probe failure reaches <c>App.OnUnobservedTaskException</c> as an Error. The probe only drives the "Showing
+    /// since" note, so its failure is a warning (<see cref="DataStartAnswerAsync"/>) and the read's exception goes on.
     /// </summary>
     /// <param name="read">The load's main read: one read, or the join of several.</param>
     /// <param name="probe">The data-start probe the tab started beside the read.</param>

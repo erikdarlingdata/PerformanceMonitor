@@ -25,15 +25,14 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class PayloadDimensionWriter
 {
     /// <summary>
-    /// Upserts every distinct payload the batch accumulated, one statement per dimension table with the batch as two parallel arrays.
-    /// Callers pass the batch's collection time as the last-seen watermark so a replayed batch cannot stamp content fresher than its rows.
-    ///
-    /// <para><paramref name="commandTimeoutSeconds"/> defaults to null (Npgsql's default). Only the Query Store plan-fetch caller sets it,
-    /// because a 12 MB flush plus map upsert was cancelled at 30s (#2776).</para>
-    ///
-    /// <para>Digests the batch references without content (<see cref="PayloadDimensionBatch.AddTouch"/>) get
-    /// <see cref="PayloadDimensions.TouchSql"/> under the same <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/> guard. The result is
-    /// the touched digests with no dim row, as upper-case hex, so callers compare case-insensitively. Empty when nothing is touched.</para>
+    /// Upserts every distinct payload the batch accumulated, one statement per dimension table with two parallel arrays.
+    /// Callers pass the batch's collection time as the last-seen watermark so a replayed batch cannot stamp content fresher
+    /// than its rows.
+    /// <para><paramref name="commandTimeoutSeconds"/> defaults to null (Npgsql's default). Only the Query Store plan-fetch
+    /// caller sets it, because its large flush was cancelled at the default (#2776).</para>
+    /// <para>Digests referenced without content (<see cref="PayloadDimensionBatch.AddTouch"/>) get
+    /// <see cref="PayloadDimensions.TouchSql"/> under the <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/> guard.
+    /// Returns the touched digests with no dim row as upper-case hex, so callers compare case-insensitively.</para>
     /// </summary>
     public static async Task<IReadOnlyList<string>> FlushAsync(
         NpgsqlConnection connection,

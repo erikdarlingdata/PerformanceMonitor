@@ -18,15 +18,13 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Typed CRUD over <c>config.custom_views</c> (#1563), the web dashboard's user-authored view and notebook definitions. Built from the
-/// web host's least-privilege VIEWER-role pool like <c>DarlingAnalysisService</c> (<c>new CustomViewStore(postgres, readSeconds)</c>, the
-/// caller states its own deadline). The viewer role carries the narrow <c>INSERT/UPDATE/DELETE ON config.custom_views</c> grant
-/// (<c>DarlingManagedRoles</c>). Public-const SQL, bound <c>$N</c> parameters, <c>definition</c> bound as <c>jsonb</c>, bare table name
-/// (the pool's <c>search_path</c> resolves it, as for <c>config_command</c> in ViewerDataService.Commands).
-/// <para><see cref="UpdateAsync"/> carries <c>WHERE id = $1 AND version = $6</c> and bumps <c>version</c>. A 0-rowcount is disambiguated
-/// by a probe into <see cref="CustomViewResult.NotFound"/> or <see cref="CustomViewResult.Conflict"/> (stale version), and a duplicate
-/// <c>name</c> (23505) is also a Conflict. CustomViewValidation.ValidateDefinition owns definition structure. This store adds only light
-/// argument guards (<see cref="CustomViewResult.Invalid"/>).</para>
+/// Typed CRUD over <c>config.custom_views</c> (#1563), the web dashboard's views and notebooks. Built from the web host's
+/// VIEWER-role pool, which has only <c>INSERT/UPDATE/DELETE ON config.custom_views</c> (<c>DarlingManagedRoles</c>); the
+/// caller states its own deadline. SQL uses the bare table name (the pool's <c>search_path</c> resolves it).
+/// <para><see cref="UpdateAsync"/> carries <c>WHERE id = $1 AND version = $6</c> and bumps <c>version</c>. A 0-rowcount
+/// is probed into <see cref="CustomViewResult.NotFound"/> or <see cref="CustomViewResult.Conflict"/> (stale version), and
+/// a duplicate <c>name</c> (23505) is also a Conflict. CustomViewValidation.ValidateDefinition owns definition structure.
+/// </para>
 /// </summary>
 public sealed class CustomViewStore
 {
@@ -127,11 +125,10 @@ RETURNING id, name, definition, description, version, created_at, updated_at, up
     public const string ReservedFolderName = "My views";
 
     /// <summary>
-    /// Normalizes a folder name the way every writer stores it: every Unicode whitespace character becomes a plain space, runs collapse
-    /// to one, the ends are trimmed, and an empty or blank name becomes null (the top level). Sets <paramref name="error"/> instead when the
-    /// name is longer than <see cref="MaxFolderLength"/>, holds a control, format or default-ignorable character (such as U+202E, U+200B,
-    /// U+FE0F or U+3164, which make two names look alike), or is "My views" in any letter case. The reserved-name check runs on the
-    /// normalized text, so "My&#160;views" cannot slip past it.
+    /// Normalizes a folder name as every writer stores it: Unicode whitespace becomes a space, runs collapse, ends trim,
+    /// blank becomes null (top level). Sets <paramref name="error"/> when longer than <see cref="MaxFolderLength"/>, holding
+    /// a control, format or default-ignorable character (U+202E, U+200B, U+FE0F, U+3164 make names look alike), or "My views"
+    /// in any case. The reserved-name check runs on the normalized text, so "My&#160;views" cannot slip past it.
     /// </summary>
     public static string? NormalizeFolder(string? folder, out string? error)
     {

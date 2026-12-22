@@ -187,13 +187,12 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// #11691: called when <c>pg_ctl start -w</c> ended without a ready server. When the postmaster is still alive and starting (crash
-    /// recovery outlasts the pg_ctl wait), the caller takes ownership (<paramref name="setOwned"/>(true), before the first wait, so a cancelled
-    /// wait keeps it) and this waits with no fixed cap while it lives, logging elapsed time and the newest log line every
+    /// #11691: called when <c>pg_ctl start -w</c> ended without a ready server. When the postmaster is alive and still
+    /// starting (crash recovery outlasts the pg_ctl wait), ownership is taken (<paramref name="setOwned"/>(true) before the
+    /// first wait, so a cancelled wait keeps it) and this waits with no cap while it lives, logging every
     /// <paramref name="logInterval"/>.
-    ///
-    /// <para>A postmaster already ready at the first look finished recovering after pg_ctl's last poll, so it is taken, not failed. True when
-    /// ready. False when there was no live postmaster or it exited while waited on (<paramref name="setOwned"/>(false) then). A cancelled
+    /// <para>A postmaster already ready at the first look finished after pg_ctl's last poll, so it is taken. True when
+    /// ready. False when there was no live postmaster or it exited (<paramref name="setOwned"/>(false) then). A cancelled
     /// wait throws with ownership kept, so the caller's stop path stops it.</para>
     /// </summary>
     [SupportedOSPlatform("windows")]
@@ -480,11 +479,10 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// Attempts for the first store interaction after a server start, and the pause between them.
-    ///
-    /// <para><c>pg_ctl -w</c> returns when the postmaster accepts connections, but on Windows every backend must re-reserve the shared-memory
-    /// region at the postmaster's base address (the error-487 surface behind the 1 GB <c>shared_buffers</c> cap, #1559). Losing that race
-    /// reaches Npgsql as a connection that authenticates and then dies on its first query (<c>Exception while writing to stream</c>).</para>
+    /// Attempts and pause for the first store interaction after a server start.
+    /// <para><c>pg_ctl -w</c> returns once connections are accepted, but on Windows each backend must re-reserve the
+    /// shared-memory region at the postmaster's address (error 487, #1559). Losing that race gives Npgsql a connection that
+    /// authenticates and then dies on its first query.</para>
     /// </summary>
     internal const int FirstConnectionAttempts = 6;
 

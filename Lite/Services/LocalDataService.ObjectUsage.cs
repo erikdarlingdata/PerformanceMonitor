@@ -25,15 +25,14 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The window's module executions for one database. Query Store rows are cumulative per interval and the collector re-reads the
-    /// open interval every cycle, so only the newest snapshot of each interval is kept before summing (#1841, with the #1907
-    /// execution_count tie-break). The window is on the interval start, with the collection_time floor as the archive-pruning bound.
+    /// The window's module executions for one database. Query Store rows are cumulative per interval and re-read each cycle,
+    /// so only the newest snapshot per interval is summed (#1841, #1907 execution_count tie-break). The window is on the
+    /// interval start, with the collection_time floor as the archive-pruning bound.
     /// $1 server_id, $2 database_name, $3 the window start (naive UTC).
-    /// <para>The newest snapshot is a hash aggregate, not a window function (#11909), as in <see cref="ObjectUsageStatementsSql"/>:
-    /// <c>deduped</c> groups on seven columns (NULLs share a group, as PARTITION BY does) and takes the newest row's values with one
-    /// <c>arg_max</c> of a struct, so count, last execution time and module name come from the same row. Order is collection_time,
-    /// then execution_count, with a NULL count lowest (COALESCE in the key only). The module filters stay on the outer query, after
-    /// the pick: a NULL or Adhoc newest row drops its interval.</para>
+    /// <para>The pick is a hash aggregate (#11909), as in <see cref="ObjectUsageStatementsSql"/>: NULLs share a group (as
+    /// PARTITION BY does) and one <c>arg_max</c> of a struct keeps count, last execution time and module name from one row.
+    /// Order is collection_time, then execution_count with NULL lowest (COALESCE in the key only). Module filters stay on
+    /// the outer query, after the pick: a NULL or Adhoc newest row drops its interval.</para>
     /// </summary>
     internal const string ObjectUsageExecutionsSql = @"
 WITH deduped AS
@@ -102,18 +101,16 @@ ORDER BY
 LIMIT 1";
 
     /// <summary>
-    /// The window's statements for the view usage read (#8784 part 2): each Query Store statement's executions summed over the window
-    /// (the same dedup as <see cref="ObjectUsageExecutionsSql"/>) with its text. It takes the database's own statements and those of
-    /// any other database whose text mentions the database's name, since a view can be read by a three-part name. $1 server_id,
-    /// $2 database_name, $3 the window start (naive UTC). The mention test is a literal, case-insensitive match, which avoids
+    /// The view usage read's statements (#8784 part 2): each Query Store statement's executions summed over the window (same
+    /// dedup as <see cref="ObjectUsageExecutionsSql"/>) with its text. Takes the database's own statements, plus those of
+    /// any other database whose text mentions its name, since a view can be read by a three-part name. $1 server_id,
+    /// $2 database_name, $3 the window start (naive UTC). The mention test is a literal case-insensitive match, which avoids
     /// lowering a copy of every text (#11909).
-    /// <para>The same text repeats in every snapshot, so <c>texts</c> reads each statement's distinct texts once (grouped on the
-    /// statement key and the text's hash), <c>wanted</c> tests the name against each distinct text, and the snapshots are read without
-    /// their text and joined to the statements wanted. A statement is wanted when any of its texts mentions the name, and all its
-    /// snapshots in the window count, even those with a NULL text. The text is joined back once per statement (#11909).</para>
-    /// <para>The newest snapshot of each interval is a hash aggregate, not a window function (#11909), with the same grouping and
-    /// <c>arg_max</c> of a struct as <see cref="ObjectUsageExecutionsSql"/>, because the long-lived process paid about twice a fresh
-    /// one's CPU for the window sort.</para>
+    /// <para>Texts repeat in every snapshot, so <c>texts</c> reads each statement's distinct texts once and <c>wanted</c>
+    /// tests each. Snapshots are read without their text. A statement is wanted when any of its texts mentions the name, and
+    /// all its snapshots in the window count, even those with a NULL text (#11909).</para>
+    /// <para>The newest snapshot per interval is a hash aggregate, not a window function (window sorts cost more CPU in a
+    /// long-lived process, #11909), grouped as in <see cref="ObjectUsageExecutionsSql"/>.</para>
     /// </summary>
     internal const string ObjectUsageStatementsSql = @"
 WITH texts AS
@@ -197,10 +194,10 @@ JOIN wanted AS w
 
     /// <summary>
     /// Reads the names the window's Query Store statements referenced that can be objects of <paramref name="databaseName"/>
-    /// (#8784 part 2), parsing the stored text at read time. A statement that does not parse is counted and not searched. The covered
-    /// days are <paramref name="executions"/>'. With <paramref name="phases"/> the time is split into statement open, execute, fetch
-    /// and parse (#9885, #11909), the parse being the time inside <see cref="ObjectReferenceAggregator.Add"/>. A test passes its own
-    /// <paramref name="scanCache"/> to count the parses. With <paramref name="throughUtc"/> it takes only raw rows collected at or before it (#12648, #12758).
+    /// (#8784 part 2), parsing stored text at read time. A statement that does not parse is counted and not searched. The
+    /// covered days are <paramref name="executions"/>'. <paramref name="phases"/> splits the time (#9885, #11909).
+    /// A test passes <paramref name="scanCache"/> to count parses. <paramref name="throughUtc"/> takes only raw rows
+    /// collected at or before it (#12648, #12758).
     /// </summary>
     internal async Task<ObjectReferenceWindow> GetObjectReferencesAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ObjectExecutionWindow executions, ReadPhaseSplit? phases = null,

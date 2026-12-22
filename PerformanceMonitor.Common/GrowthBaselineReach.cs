@@ -12,14 +12,11 @@ using System.Globalization;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// How far a nominal growth window's baseline snapshot may sit from the span its name promises. get_table_index_sizes reads
-/// each baseline as the index snapshot nearest the window's cutoff within <see cref="Tolerance"/> either side, the rule
-/// get_storage_growth applies to database baselines, so a daily collector that missed its run at the mark resolves to the
-/// snapshot a day inside it. A store with a gap wider than the tolerance on both sides of a cutoff has no baseline there.
-/// A figure then stands only when the span from the baseline to the latest snapshot, rounded to the nearest whole day, is within
-/// the tolerance of the window (6 to 8 days for 7, 29 to 31 for 30). The rounding keeps early or late run drift from flipping
-/// the guard at the edges, and the guard refuses a stale latest snapshot whose "7-day" baseline is only a day or two before it.
-/// Both products judge their baselines here.
+/// How far a growth window's baseline snapshot may sit from the span its name promises. get_table_index_sizes takes each
+/// baseline as the index snapshot nearest the cutoff within <see cref="Tolerance"/> either side, the get_storage_growth
+/// rule, so a daily collector that missed a run resolves a day inside. A wider gap on both sides means no baseline.
+/// A figure stands only when baseline-to-latest, rounded to whole days (so run drift cannot flip it), is within the
+/// tolerance of the window, which refuses a stale latest snapshot. Both products judge baselines here.
 /// </summary>
 public static class GrowthBaselineReach
 {

@@ -17,13 +17,13 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// Where the Overview's blocking chart says its data starts (#4966). Both series are event counts, so an empty stretch before
-/// a series starts reads as "nothing happened". Each series starts at the EARLIER of its coverage floor and its earliest bar
-/// (a zero bucket is not a bar). The one note names the LATER of the two starts, and none shows when neither series has one.
-/// The Darling viewer's twin is <c>ViewerBlockingLaneDataStart</c>.
-/// <para>A failed probe gives its series no start whatever its bars, since a failure is not evidence of a late start. A probe that
-/// answered null with bars drawn names the first bar, as the viewer does (<c>ViewerEventDataStart.Of</c>). Lite's own Blocking tab
-/// keeps the null there (<c>EarlierOfFloorAndRowShown</c>).</para>
+/// Where the Overview's blocking chart says its data starts (#4966). Both series are event counts, so an empty stretch
+/// before a series starts reads as "nothing happened". Each series starts at the EARLIER of its coverage floor and its
+/// earliest non-zero bar. The one note names the LATER of the two starts, none when neither has one. The Darling
+/// viewer's twin is <c>ViewerBlockingLaneDataStart</c>.
+/// <para>A failed probe gives its series no start whatever its bars. A probe that answered null with bars drawn names
+/// the first bar, as <c>ViewerEventDataStart.Of</c> does. Lite's own Blocking tab keeps the null there
+/// (<c>EarlierOfFloorAndRowShown</c>).</para>
 /// </summary>
 internal static class LiteBlockingLaneDataStart
 {
