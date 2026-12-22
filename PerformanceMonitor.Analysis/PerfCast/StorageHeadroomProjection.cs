@@ -653,7 +653,7 @@ public static class StorageHeadroomProjection
     /// <summary>A file's status at data multiplier <paramref name="m"/>, with <paramref name="headroom"/> the room left
     /// at that multiplier: its date when it fills inside the lookahead, and its sentence.</summary>
     private static (StorageProjectionStatus status, DateTime? fullBy, string summary) Judge(
-        decimal headroom, Line? shortLine, Line? longLine, double m, double latestDay, DateTime asOfUtc, int lookaheadDays,
+        decimal headroom, TrendLine? shortLine, TrendLine? longLine, double m, double latestDay, DateTime asOfUtc, int lookaheadDays,
         string limitName)
     {
         if (headroom <= 0m)
@@ -679,8 +679,7 @@ public static class StorageHeadroomProjection
 
         var daysToLimit = latestDay + (double)headroom / (m * shortLine.Slope);
         var checkDay = Math.Min(Math.Max(daysToLimit, 0), lookaheadDays);
-        var gap = m * Math.Abs(shortLine.ValueAt(checkDay) - longLine.ValueAt(checkDay));
-        var tolerance = Math.Max(m * shortLine.HalfWidth(checkDay, Confidence95), AgreementFloorShareOfRoom * (double)headroom);
+        var (gap, tolerance) = TrendLine.Agreement(shortLine, longLine, checkDay, m, (double)headroom, AgreementFloorShareOfRoom);
         if (gap > tolerance)
         {
             return (StorageProjectionStatus.GrowthUneven, null, $"Growth uneven, no date: the {ShortLineDays}-day and {LongLineDays}-day lines differ by {Mb((decimal)gap)}. {Mb(headroom)} left to the {limitName}.");
@@ -796,49 +795,13 @@ public static class StorageHeadroomProjection
 
     /// <summary>A least-squares line of used MB on days from the as-of instant (negative into the past), over the
     /// samples inside the window. Null when the window holds too few samples or too short a span.</summary>
-    private static Line? Fit(List<StorageFileSample> samples, DateTime asOfUtc, int windowDays, double minSpanDays)
+    private static TrendLine? Fit(List<StorageFileSample> samples, DateTime asOfUtc, int windowDays, double minSpanDays)
     {
         var start = asOfUtc.AddDays(-windowDays);
         var points = samples
             .Where(s => s.CollectionTimeUtc > start)
             .Select(s => ((s.CollectionTimeUtc - asOfUtc).TotalDays, (double)s.UsedSizeMb!.Value))
             .ToList();
-        if (points.Count < MinSamplesPerLine)
-        {
-            return null;
-        }
-        var span = points[^1].Item1 - points[0].Item1;
-        if (span < minSpanDays)
-        {
-            return null;
-        }
-
-        var meanX = points.Average(p => p.Item1);
-        var meanY = points.Average(p => p.Item2);
-        var sxx = points.Sum(p => (p.Item1 - meanX) * (p.Item1 - meanX));
-        var sxy = points.Sum(p => (p.Item1 - meanX) * (p.Item2 - meanY));
-        var slope = sxy / sxx;
-        var intercept = meanY - slope * meanX;
-        var sse = points.Sum(p =>
-        {
-            var r = p.Item2 - (intercept + slope * p.Item1);
-            return r * r;
-        });
-        var residualSe = points.Count > 2 ? Math.Sqrt(sse / (points.Count - 2)) : 0;
-        return new Line(slope, intercept, residualSe, points.Count, meanX, sxx);
-    }
-
-    private sealed record Line(double Slope, double Intercept, double ResidualSe, int Count, double MeanX, double Sxx)
-    {
-        public double ValueAt(double day) => Intercept + Slope * day;
-
-        /// <summary>Half the prediction band's width at <paramref name="day"/>, at <paramref name="confidence"/>, with
-        /// the t quantile at the residuals' n - 2 degrees of freedom. A line through exactly its points has no residual
-        /// spread and a band of 0.</summary>
-        public double HalfWidth(double day, double confidence) =>
-            ResidualSe == 0
-                ? 0
-                : StudentT.TwoSidedQuantile(confidence, Count - 2) * ResidualSe
-                    * Math.Sqrt(1 + 1.0 / Count + (day - MeanX) * (day - MeanX) / Sxx);
+        return TrendLine.Fit(points, MinSamplesPerLine, minSpanDays);
     }
 }
