@@ -78,7 +78,8 @@ public static class DarlingPgExtensionAvailabilityReader
        ordering is right for reading and it is the reason a truncated response drops precisely the rows an
        install census needs, so this read owes the reader InstallCensusSql beside the rows rather than a
        differently-wrong sort. */
-    public const string PgExtensionAvailabilitySql = """
+    public const string PgExtensionAvailabilitySql = $"""
+        WITH {PgCurrentCapture.ExtensionsCte}
         SELECT database_name, extension_name, state, installed_version, default_version,
                is_monitoring_relevant, comment, collection_time
         FROM (
@@ -97,6 +98,7 @@ public static class DarlingPgExtensionAvailabilityReader
 
                NULL means every database, which is what every existing caller passes. */
             AND   ($5::text IS NULL OR database_name = $5::text)
+            AND   collection_time > {PgCurrentCapture.CutSql}
             ORDER BY database_name, extension_name, collection_time DESC
         ) AS latest
         ORDER BY is_monitoring_relevant DESC,
@@ -169,8 +171,9 @@ public static class DarlingPgExtensionAvailabilityReader
 
        Every output column is aliased with AS — an unaliased count(*) comes back named `count`, and there are
        four of them here. $1 server_id, $2 window start, $3 window end, $4 database or NULL. */
-    public const string InstallCensusSql = """
-        WITH latest AS (
+    public const string InstallCensusSql = $"""
+        WITH {PgCurrentCapture.ExtensionsCte},
+        latest AS (
             SELECT DISTINCT ON (database_name, extension_name)
                    database_name, extension_name, state
             FROM pg_extension_availability
@@ -182,6 +185,7 @@ public static class DarlingPgExtensionAvailabilityReader
                1,632 next to a complete 102-row answer and reports it unreachable - a filtered caller told
                they cannot see what they are holding. Found in review of this change, not in theory. */
             AND   ($4::text IS NULL OR database_name = $4::text)
+            AND   collection_time > {PgCurrentCapture.CutSql}
             ORDER BY database_name, extension_name, collection_time DESC
         ),
         totals AS (

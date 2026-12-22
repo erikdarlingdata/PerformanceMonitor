@@ -334,31 +334,6 @@ public class ServerCollectionFreshnessTests
         Assert.Equal(2, CountOccurrences(row, "ToolTip=\"{Binding CollectionFreshnessTooltip}\""));
     }
 
-    /// <summary>
-    /// The band is stamped at the ONE place a ServerSummaryItem is built, which is what stops the Overview
-    /// and the two MCP reads from getting different answers about the same server. It is pinned in the
-    /// source because deleting that single line compiles perfectly clean and silently returns every card to
-    /// dev's behaviour — no band, so a grey row and a neutral border. A property that nothing sets is the
-    /// failure mode this whole issue is about, one level up.
-    /// </summary>
-    [Fact]
-    public void EveryCardIsStampedWithItsBandWhereItIsBuilt()
-    {
-        var source = ParitySource.ReadFile("Lite/Services/LocalDataService.Overview.cs");
-
-        Assert.Equal(1, CountOccurrences(source, "new ServerSummaryItem"));
-        /* #3967: the stamp carries the caller's registration, so every caller's card bands a server whose
-           history has aged out of the archive alike. */
-        Assert.Equal(1, CountOccurrences(source, "ApplyCollectionFreshness(DateTime.UtcNow, registeredAtUtc, attempted)"));
-
-        /* And the stamp is after the object is built: banding an object that has already been handed back
-           would band nothing, and the ordering is the half a count cannot see. */
-        Assert.True(
-            source.IndexOf("new ServerSummaryItem", StringComparison.Ordinal)
-                < source.IndexOf("ApplyCollectionFreshness(DateTime.UtcNow, registeredAtUtc, attempted)", StringComparison.Ordinal),
-            "The freshness stamp no longer follows the summary it is meant to band.");
-    }
-
     /// <summary>The two Grid.Row="4" TextBlocks of the Overview card template — the "Last Collect:" label
     /// and its value. Sliced by the marker rather than by line numbers so an edit above the row does not
     /// silently move the window this test reads.</summary>

@@ -97,7 +97,8 @@ LIMIT $4";
     /// how many share the name so the advice can say the size is the largest candidate's, not "the" relation's.</para>
     /// </summary>
     public const string PgTargetSeqScanWitnessSql = @"
-WITH candidates AS (
+WITH " + PgCurrentCapture.TableBloatLookbackCte + @",
+candidates AS (
     SELECT DISTINCT query_id, table_name
     FROM (SELECT unnest($5::bigint[]) AS query_id, unnest($6::text[]) AS table_name) AS pairs
 ),
@@ -157,6 +158,8 @@ heaps AS (
     AND   b.collection_time <= $3
     AND   b.collection_time >= $2 - make_interval(days => $4)
     AND   b.heap_bytes IS NOT NULL
+    /* A dropped table must not lend its size to a same-named one (#12636). */
+    AND   b.collection_time > " + PgCurrentCapture.CutSql + @"
     ORDER BY b.database_name, b.schema_name, b.table_name, b.collection_time DESC
 ),
 sizes AS (

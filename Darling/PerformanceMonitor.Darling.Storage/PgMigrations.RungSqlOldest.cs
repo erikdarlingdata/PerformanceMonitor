@@ -1279,7 +1279,8 @@ CREATE TABLE IF NOT EXISTS collect.pg_index_usage_stats (
     column_count integer,
     index_definition text,
     last_scan timestamp,
-    stats_reset timestamp
+    stats_reset timestamp,
+    is_attached boolean
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_index_usage_stats_time

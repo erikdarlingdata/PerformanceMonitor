@@ -119,6 +119,8 @@ public static partial class PgTargetScorer
     public const string AutovacuumVacuumBaseKey = "autovacuum_vacuum_threshold_setting";
     public const string AutovacuumAnalyzeBaseKey = "autovacuum_analyze_threshold_setting";
     public const string AutovacuumInsertBaseKey = "autovacuum_vacuum_insert_threshold_setting";
+    /// <summary>The server's <c>autovacuum_vacuum_max_threshold</c>, carried only from PostgreSQL 18, where the setting exists.</summary>
+    public const string AutovacuumVacuumMaxKey = "autovacuum_vacuum_max_threshold_setting";
     /// <summary>Metadata key: modifications past the trigger line, floored at 0. The rank the read orders by.</summary>
     public const string StaleStatsExcessKey = "mods_past_threshold";
     /// <summary>Metadata key: 1 when the table holds rows and has no <c>last_analyze</c> and no <c>last_autoanalyze</c>.</summary>

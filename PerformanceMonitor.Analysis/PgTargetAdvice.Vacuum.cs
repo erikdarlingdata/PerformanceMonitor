@@ -112,6 +112,8 @@ public static partial class PgTargetAdvice
         var insertThreshold = m.GetValueOrDefault(PgTargetScorer.BacklogInsertThresholdKey);
         var disabled = m.GetValueOrDefault(PgTargetScorer.BacklogTableAutovacuumDisabledKey) >= 1;
         var others = Math.Max(0, m.GetValueOrDefault(PgTargetScorer.BacklogTablesKey) - 1);
+        var version18 = m.TryGetValue(PgTargetScorer.AutovacuumVacuumMaxKey, out var cap);
+        var capped = !insertArm && LineIsTheCap(threshold, m);
         var slopeComputable = m.GetValueOrDefault(PgTargetScorer.BacklogSlopeComputableKey) >= 1;
         var slope = m.GetValueOrDefault(PgTargetScorer.BacklogSlopePerHourKey);
         var runsComputable = m.GetValueOrDefault(PgTargetScorer.BacklogRunsComputableKey) >= 1;
@@ -126,12 +128,12 @@ public static partial class PgTargetAdvice
         var inv = new StringBuilder();
         if (insertArm)
         {
-            inv.Append($"The append-only arm: {Fmt(inserts)} rows inserted since the last vacuum against a per-table insert threshold of {Fmt(insertThreshold)} (autovacuum_vacuum_insert_threshold + autovacuum_vacuum_insert_scale_factor × {Fmt(live)} live tuples). ");
+            inv.Append($"The append-only arm: {Fmt(inserts)} rows inserted since the last vacuum against a per-table insert threshold of {Fmt(insertThreshold)} ({InsertLineFormula(version18, live)}). ");
             inv.Append("An append-only table has no dead tuples for the dead-tuple rule to see, and a table that is never vacuumed is never frozen: this is the classic wraparound route, which is why the insert arm exists. ");
         }
         else
         {
-            inv.Append($"{Fmt(dead)} dead tuples against this table's own trigger line of {Fmt(threshold)} (autovacuum_vacuum_threshold + autovacuum_vacuum_scale_factor × {Fmt(live)} live tuples, reloptions honoured)");
+            inv.Append($"{Fmt(dead)} dead tuples against this table's own trigger line of {Fmt(threshold)} ({DeadLineFormula(capped, live)}, reloptions honoured)");
             if (live > 0 && threshold > 0)
                 inv.Append($": the line sits at {PercentText.Of(threshold / live, 1)} of the table");
             inv.Append(". ");
@@ -218,7 +220,9 @@ public static partial class PgTargetAdvice
         else if (runsComputable && runs > 0)
         {
             rem.Append($"autovacuum is reaching this table and losing, so let it work unthrottled HERE rather than server-wide: ALTER TABLE {table} SET (autovacuum_vacuum_cost_delay = 0);, 0 is the engine's own 'no throttling' value (the server default is a 2 ms delay per 200 cost units); a per-table reloption applies at the next run without a restart. Counter-objective: more read and write I/O from autovacuum while it runs on this table. ");
-            if (!insertArm && SuggestScaleFactor(threshold, live, BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase)) is { } lower)
+            if (capped)
+                rem.Append($"If the line itself is the problem, {Fmt(threshold)} dead rows before a run starts, lower this table's own cap on it: ALTER TABLE {table} SET (autovacuum_vacuum_max_threshold = {Math.Floor(cap / 2):0});, that halves the line. Counter-objective: more frequent, smaller vacuums. ");
+            else if (!insertArm && SuggestScaleFactor(threshold, live, BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase)) is { } lower)
                 rem.Append($"If the line itself is the problem, {Fmt(threshold)} dead rows before a run starts, lower this table's own scale factor so runs start earlier and each does less: ALTER TABLE {table} SET (autovacuum_vacuum_scale_factor = {lower.Suggested:#,##0.###});, that halves the scale factor from about {PercentText.Of(lower.Current, 1)} of the table{BaseNote(BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase), "autovacuum_vacuum_threshold")}. Counter-objective: more frequent, smaller vacuums. ");
         }
         else
@@ -226,11 +230,26 @@ public static partial class PgTargetAdvice
             rem.Append($"autovacuum is not reaching this table. With {others + 1:0} table{(others == 0 ? string.Empty : "s")} persistently past their line, the worker pool is the likelier limit: autovacuum_max_workers (default 3, restart to change) or the biggest tables' scale factor (ALTER TABLE … SET (autovacuum_vacuum_scale_factor = …)) so long-running vacuums on them do not monopolise the workers. Counter-objective: more concurrent autovacuum I/O. Confirm nothing is blocking a worker (pg_stat_progress_vacuum, pg_locks). ");
         }
 
-        if (insertArm && SuggestScaleFactor(insertThreshold, live, BaseOf(m, PgTargetScorer.AutovacuumInsertBaseKey, DefaultInsertBase)) is { } lowerInsert)
+        if (insertArm && version18 && insertThreshold > 0)
+            rem.Append($"For an append-only table the point is freezing: its insert line is {Fmt(insertThreshold)} rows. From PostgreSQL 18 the insert scale factor counts only the part of the table that is not frozen, so it cannot be worked out from the line. Set a fixed line at half of it: ALTER TABLE {table} SET (autovacuum_vacuum_insert_scale_factor = 0, autovacuum_vacuum_insert_threshold = {Math.Floor(insertThreshold / 2):0}); so autovacuum visits after fewer inserts and freezes the new pages in smaller batches. Counter-objective: more frequent vacuum passes, and this table's line no longer grows with it. ");
+        else if (insertArm && SuggestScaleFactor(insertThreshold, live, BaseOf(m, PgTargetScorer.AutovacuumInsertBaseKey, DefaultInsertBase)) is { } lowerInsert)
             rem.Append($"For an append-only table the point is freezing: its insert line is {Fmt(insertThreshold)} rows, a scale factor of about {PercentText.Of(lowerInsert.Current, 1)} of the table{BaseNote(BaseOf(m, PgTargetScorer.AutovacuumInsertBaseKey, DefaultInsertBase), "autovacuum_vacuum_insert_threshold")}; ALTER TABLE {table} SET (autovacuum_vacuum_insert_scale_factor = {lowerInsert.Suggested:#,##0.###}); halves it so autovacuum visits after fewer inserts and freezes the new pages in smaller batches. Counter-objective: a vacuum pass on the table twice as often. ");
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());
     }
+
+    /* PostgreSQL 18 added autovacuum_vacuum_max_threshold, so its value on a fact (-1 included) says the version 18 rules apply. */
+
+    private static bool LineIsTheCap(double threshold, Dictionary<string, double> m) =>
+        m.TryGetValue(PgTargetScorer.AutovacuumVacuumMaxKey, out var cap) && cap > 0 && Math.Abs(threshold - cap) < 0.5;
+
+    private static string DeadLineFormula(bool capped, double live) => capped
+        ? "autovacuum_vacuum_max_threshold, which caps the line"
+        : $"autovacuum_vacuum_threshold + autovacuum_vacuum_scale_factor × {Fmt(live)} live tuples";
+
+    private static string InsertLineFormula(bool version18, double live) =>
+        "autovacuum_vacuum_insert_threshold + autovacuum_vacuum_insert_scale_factor × "
+        + (version18 ? $"the part of {Fmt(live)} live tuples that is not frozen" : $"{Fmt(live)} live tuples");
 
     /// <summary>The engine defaults of the three fixed bases a trigger line starts from
     /// (<c>autovacuum_vacuum_threshold</c>, <c>autovacuum_analyze_threshold</c>, <c>autovacuum_vacuum_insert_threshold</c>).
@@ -650,6 +669,8 @@ public static partial class PgTargetAdvice
         var insertThreshold = m.GetValueOrDefault(PgTargetScorer.BacklogInsertThresholdKey);
         var totalBytes = m.GetValueOrDefault(PgTargetScorer.BacklogTotalBytesKey);
         var others = Math.Max(0, m.GetValueOrDefault(PgTargetScorer.AutovacuumDisabledTablesKey) - 1);
+        var version18 = m.TryGetValue(PgTargetScorer.AutovacuumVacuumMaxKey, out var cap);
+        var capped = !insertArm && LineIsTheCap(threshold, m);
         var serverOff = m.GetValueOrDefault(PgTargetScorer.AutovacuumDisabledServerOffKey) >= 1
             || (facts.TryGetValue(PgTargetFactKeys.ConfigAutovacuumOff, out var off) && off.BaseSeverity > 0);
         var hasLastAutovacuum = m.TryGetValue(PgTargetScorer.BacklogHoursSinceLastAutovacuumKey, out var sinceLast);
@@ -667,8 +688,8 @@ public static partial class PgTargetAdvice
 
         var inv = new StringBuilder();
         inv.Append(insertArm
-            ? $"The reloption is off on {table}, and the table has taken {Fmt(inserts)} inserts since its last vacuum against its own insert line of {Fmt(insertThreshold)} (autovacuum_vacuum_insert_threshold + autovacuum_vacuum_insert_scale_factor × {Fmt(live)} live tuples): {ratio:#,##0.#}× the line, for {trailing:0} consecutive samples spanning {FmtHours(hours)}{rest}. "
-            : $"The reloption is off on {table}, and the table carries {Fmt(dead)} dead tuples against its own trigger line of {Fmt(threshold)} (autovacuum_vacuum_threshold + autovacuum_vacuum_scale_factor × {Fmt(live)} live tuples, reloptions honoured): {ratio:#,##0.#}× the line, for {trailing:0} consecutive samples spanning {FmtHours(hours)}{rest}. ");
+            ? $"The reloption is off on {table}, and the table has taken {Fmt(inserts)} inserts since its last vacuum against its own insert line of {Fmt(insertThreshold)} ({InsertLineFormula(version18, live)}): {ratio:#,##0.#}× the line, for {trailing:0} consecutive samples spanning {FmtHours(hours)}{rest}. "
+            : $"The reloption is off on {table}, and the table carries {Fmt(dead)} dead tuples against its own trigger line of {Fmt(threshold)} ({DeadLineFormula(capped, live)}, reloptions honoured): {ratio:#,##0.#}× the line, for {trailing:0} consecutive samples spanning {FmtHours(hours)}{rest}. ");
         inv.Append("The engine computed that line and would have fired; the reloption is the only reason it did not. ");
         if (hasLastAutovacuum)
             inv.Append($"autovacuum last ran on this table {FmtHours(sinceLast)} before the window end. ");
@@ -694,7 +715,9 @@ public static partial class PgTargetAdvice
         rem.Append($"On a Windows server a delay below the timer tick (about 16 ms) sleeps one whole tick, 12 to 16 ms, so a 2 ms delay throttles harder there than it says. On a Windows server use ALTER TABLE {table} SET ({WindowsVacuumTick.CostDelaySetting} = {WindowsVacuumTick.CostDelayMsText}, {WindowsVacuumTick.CostLimitSetting} = {WindowsVacuumTick.CostLimitValue}); for the same nominal rate as the default. ");
         rem.Append($"(2) Keep it off and schedule the vacuum yourself: VACUUM (ANALYZE) {table}; off-peak, then on a cadence that beats the {(insertArm ? "insert" : "dead-tuple")} rate. Counter-objective: a manual VACUUM reads every page of the table{(totalBytes > 0 ? $" ({FmtBytes(totalBytes)})" : string.Empty)} and holds SHARE UPDATE EXCLUSIVE while it runs (reads and writes continue, DDL and other vacuums wait), and a schedule that slips becomes this finding again. ");
         rem.Append("Never VACUUM FULL as the first lever: it takes ACCESS EXCLUSIVE, rewrites the whole table and blocks every reader and writer for the duration; it is for reclaiming space AFTER the backlog is under control, if ever. ");
-        if (!insertArm && SuggestScaleFactor(threshold, live, BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase)) is { } lower)
+        if (capped)
+            rem.Append($"If the table was disabled because its runs were too big, re-enable it with a lower cap so each run is smaller: ALTER TABLE {table} SET (autovacuum_vacuum_max_threshold = {Math.Floor(cap / 2):0}); halves the line. Counter-objective: more frequent, smaller vacuums. ");
+        else if (!insertArm && SuggestScaleFactor(threshold, live, BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase)) is { } lower)
             rem.Append($"If the table was disabled because its runs were too big, re-enable it with a lower line so each run is smaller: ALTER TABLE {table} SET (autovacuum_vacuum_scale_factor = {lower.Suggested:#,##0.###}); halves the scale factor from about {PercentText.Of(lower.Current, 1)} of the table{BaseNote(BaseOf(m, PgTargetScorer.AutovacuumVacuumBaseKey, DefaultVacuumBase), "autovacuum_vacuum_threshold")}. Counter-objective: more frequent, smaller vacuums. ");
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());

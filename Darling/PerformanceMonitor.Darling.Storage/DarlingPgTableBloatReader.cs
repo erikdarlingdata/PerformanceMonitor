@@ -67,7 +67,8 @@ public static class DarlingPgTableBloatReader
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row limit.</para>
     /// </summary>
     public const string PgTableBloatSql = $"""
-        WITH latest AS (
+        WITH {PgCurrentCapture.TableBloatCte},
+        latest AS (
             SELECT DISTINCT ON (database_name, schema_name, table_name)
                 database_name, schema_name, table_name, collection_time,
                 heap_bytes, heap_pages, toast_bytes, index_bytes,
@@ -79,6 +80,8 @@ public static class DarlingPgTableBloatReader
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
+            /* Only tables the newest run still found (#12636). One dropped, or now under the 1 MB floor, leaves the list. */
+            AND   collection_time > {PgCurrentCapture.CutSql}
             ORDER BY database_name, schema_name, table_name, collection_time DESC
         ),
         earliest AS (
@@ -162,7 +165,8 @@ public static class DarlingPgTableBloatReader
     /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
     public const string PgTableBloatTotalsSql = $"""
-        WITH latest AS (
+        WITH {PgCurrentCapture.TableBloatCte},
+        latest AS (
             SELECT DISTINCT ON (database_name, schema_name, table_name)
                 database_name, schema_name, table_name,
                 bloat_bytes_estimate, estimate_unavailable, live_tuples, last_analyzed, mods_since_analyze, pgstattuple_available
@@ -170,6 +174,7 @@ public static class DarlingPgTableBloatReader
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
+            AND   collection_time > {PgCurrentCapture.CutSql}
             ORDER BY database_name, schema_name, table_name, collection_time DESC
         )
         SELECT
