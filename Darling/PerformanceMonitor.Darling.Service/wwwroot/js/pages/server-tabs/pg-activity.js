@@ -332,6 +332,8 @@ export function pgCapacityRows(data) {
     used: s.used ?? null, limit: s.limit ?? null, growth_per_day: s.growth_per_day ?? null, says: s.sentence ?? null,
   });
   const disk = data.disk;
+  /* An answer with no sections has no rows, so the panel says it is empty. */
+  if (!disk) return rows;
   if (disk.volumes.length) disk.volumes.forEach((v) => add("Disk", "bytes", v.name, v));
   else add("Disk", "bytes", null, disk);
   if (disk.volumes_left_out) rows.push(leftOut("Disk", disk.volumes_left_out, "volume"));
@@ -362,6 +364,7 @@ const PG_GROWTH_WORDS = {
 
 export function pgDatabaseGrowthRows(data) {
   const section = data.databases;
+  if (!section) return [];
   const rows = section.databases.map((d) => ({
     database: d.database, size: d.size_bytes, growth_per_day: d.growth_bytes_per_day ?? null,
     size_in_90_days: d.size_in_90_days_bytes ?? null, says: PG_GROWTH_WORDS[d.reason] || d.reason,
