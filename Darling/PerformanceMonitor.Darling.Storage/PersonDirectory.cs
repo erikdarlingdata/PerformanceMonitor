@@ -104,7 +104,7 @@ public sealed record PersonRow(long PersonId, string DisplayName, bool Enabled, 
 
 /// <summary>
 /// The one writer of <c>config.person</c>, <c>person_identity</c> and <c>person_grant</c> (#7107), always with the store owner's data
-/// source (no other role can write them), so no MCP tool, chat message or agent token reaches it. Each write checks input, changes
+/// source (no other role can write them). No MCP tool, chat message or agent token reaches it. Each write checks input, changes
 /// the row and journals (<see cref="PersonEvents"/>) in one transaction. A refusal changes nothing and never throws.
 /// <para>Only an <c>approve</c> grant is read (#7109): it decides who can approve an agent-proposed action.</para>
 /// </summary>

@@ -20,7 +20,7 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>kill_session</c> as a prepare step then a write step (#7108, #6980). Prepare runs every check and the dry run from
+/// <c>kill_session</c> as a prepare step then a write step (#7108, #6980). Prepare runs every check after the gate, and the dry run, from
 /// stored facts, never <c>agent_action</c>. The executor refuses a call without the permit.
 /// <para>The write checks the binding (#7109): session id, login time and <c>last_request_end_time</c> on SQL Server and Azure,
 /// pid, start second, <c>xact_start</c> and <c>state_change</c> on PostgreSQL. A session that ran something new since the
