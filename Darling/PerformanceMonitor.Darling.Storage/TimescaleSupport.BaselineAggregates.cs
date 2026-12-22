@@ -109,10 +109,9 @@ public static partial class TimescaleSupport
     public const string JobHistoryOldestDailyView = "job_history_oldest_daily";
 
     /// <summary>
-    /// The superseded perfmon and wait-stats baseline supplies (#1757 shape, replaced by #3653). Not in
-    /// <see cref="BaselineAggregates"/>, so the ensure sweep, phase grid and retention list ignore them. They hold up to
-    /// <see cref="BaselineRetentionInterval"/> of history their successors lack, so <see cref="SupersededBaselineRelations"/> retires
-    /// them by a coverage condition and <c>PgBaselineProvider</c> reads them for the part of its window the successor does not reach.
+    /// The superseded perfmon and wait-stats baseline supplies (#1757, #3653). Outside <see cref="BaselineAggregates"/>, but
+    /// they hold history their successors lack, so <see cref="SupersededBaselineRelations"/> retires them by coverage and
+    /// <c>PgBaselineProvider</c> reads them for the part the successor does not reach.
     /// </summary>
     public const string LegacyPerfmonBaselineView = "perfmon_baseline";
     public const string LegacyWaitStatsBaselineView = "wait_stats_baseline";
@@ -127,14 +126,10 @@ public static partial class TimescaleSupport
     public const string DmvBlockingBaselineView = "dmv_blocking_baseline";
     public const string MemoryBaselineView = "memory_baseline";
 
-    /// <summary>BatchRequests baseline supply (#3653 A6/A10). The counter_name and non-negative filters bake in, and so does the
-    /// collector's knowability verdict: <c>sample_interval_seconds IS DISTINCT FROM 0</c> drops rows whose delta was never knowable
-    /// (first sighting, counter reset, a gap past the policy), stored as 0 (<c>CollectorDeltaCalculator</c>). NULL means never recorded
-    /// (kept, the provider's magnitude heuristic guards it), n means measured.
-    /// <para>The interval is <c>max(sample_interval_seconds)</c> over the collection, so the provider divides by the measured interval
-    /// instead of <c>LAG(collection_time)</c> as over <see cref="LegacyCreatePerfmonBaselineSql"/>.</para>
-    /// <para>One row per collection is a property of the DMV (Batch Requests/sec is a single instance), and sum() over a one-row group
-    /// is exact either way.</para></summary>
+    /// <summary>BatchRequests baseline supply (#3653). <c>sample_interval_seconds IS DISTINCT FROM 0</c> drops rows whose delta
+    /// was never knowable (<c>CollectorDeltaCalculator</c> stores 0). NULL means never recorded and is kept.
+    /// <para>The interval is <c>max(sample_interval_seconds)</c>, so the provider divides by the measured interval, not
+    /// <c>LAG(collection_time)</c> as over <see cref="LegacyCreatePerfmonBaselineSql"/>.</para></summary>
     public const string CreatePerfmonIntervalBaselineSql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.perfmon_interval_baseline
 WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
 SELECT
@@ -150,14 +145,10 @@ AND   sample_interval_seconds IS DISTINCT FROM 0
 GROUP BY server_id, bucket, collection_time
 WITH NO DATA";
 
-    /// <summary>The superseded (#8106) WaitStats and WaitMsPerSec baseline supply (#3653 A6/A10), as stores that ran a build between
-    /// #3698 and #8106 carry it. Retained, not registered, like <see cref="LegacyCreateWaitStatsBaselineSql"/>: the live retirement test
-    /// builds its fixture from this text and <c>PgBaselineProvider</c>'s legacy wait arms are written against it. Both families share this
-    /// source and row-level filter (delta_wait_time_ms >= 0 AND sample_interval_seconds IS DISTINCT FROM 0), which Darling.Tests pins.
-    /// <para>The interval filter is the collector's knowability verdict (see <see cref="CreatePerfmonIntervalBaselineSql"/>): a restart
-    /// collection, whose every row is (0, 0), yields no row instead of a <c>total_wait_ms = 0</c> sample that skews the mean and stddev
-    /// (#3653 A6). The interval is <c>max</c> over the collection's rows, falling back to <c>LAG(collection_time)</c> only for
-    /// pre-column collections.</para></summary>
+    /// <summary>The superseded WaitStats and WaitMsPerSec baseline supply (#3653, #8106), retained for the retirement test and
+    /// <c>PgBaselineProvider</c>'s legacy arms. Same source and row filter as the successor family, pinned by Darling.Tests.
+    /// <para>The interval filter drops a restart collection, whose (0, 0) rows would skew the stats. The interval falls back
+    /// to <c>LAG(collection_time)</c> only for pre-column collections.</para></summary>
     public const string CreateWaitStatsIntervalBaselineSql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.wait_stats_interval_baseline
 WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
 SELECT
@@ -375,12 +366,9 @@ AND   delta_elapsed_time >= 0
 GROUP BY server_id, bucket, collection_time
 WITH NO DATA";
 
-    /// <summary>Blocking and BlockingPerMinute baseline supply: both families share this source and row-level filter. Both are compared
-    /// with series that leave a parallel query's self-waits out (<see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/>,
-    /// #6663, #6705), so the baseline leaves them out too (#6690), or it reads high and under-flags real blocking. Event counts per
-    /// collection re-aggregate to either shape.
-    /// <see cref="DropStaleContinuousAggregatesAsync(NpgsqlConnection, ILogger?, CancellationToken)"/> rebuilds an aggregate built
-    /// without the filter (#6690).</summary>
+    /// <summary>Blocking and BlockingPerMinute baseline supply. It leaves parallel self-waits out
+    /// (<see cref="PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql"/>, #6663, #6705) as the compared series do (#6690),
+    /// else it reads high and under-flags.</summary>
     public const string CreateBlockedProcessBaselineSql = @"CREATE MATERIALIZED VIEW IF NOT EXISTS collect.blocked_process_baseline
 WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
 SELECT
@@ -438,11 +426,9 @@ GROUP BY server_id, bucket, collection_time
 WITH NO DATA";
 
     /// <summary>
-    /// One-time backfill of the baseline aggregates (#1757). They are created WITH NO DATA and the refresh policy re-materializes only
-    /// <see cref="HourlyRefreshStartOffset"/>, so without this they hold about a day.
-    /// <para>Coverage-gated: it compares the oldest bucket with the oldest raw row and refreshes only the gap, a no-op on later starts.</para>
-    /// <para>Runs outside a transaction because refresh_continuous_aggregate cannot run inside one, and is failure-isolated per
-    /// aggregate (logged). Must run after <see cref="EnsureContinuousAggregatesAsync"/>.</para>
+    /// One-time, coverage-gated backfill of the baseline aggregates (#1757), created WITH NO DATA with a policy that only
+    /// reaches <see cref="HourlyRefreshStartOffset"/>. Runs outside a transaction, as the refresh requires, after
+    /// <see cref="EnsureContinuousAggregatesAsync"/>.
     /// </summary>
     public static async Task<int> BackfillBaselineAggregatesAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -578,10 +564,8 @@ SELECT
         => DailyBackfillProbeSql(JobHistoryOldestDailyView, "job_history", materialization);
 
     /// <summary>
-    /// Backfills <see cref="WaitStatsDailyView"/> from raw over the days it does not cover yet (#8549), once, on the start that finds it
-    /// empty or short. A no-op on the plain view, when raw holds nothing, and once coverage reaches the need. The window ends at
-    /// today's UTC midnight: an open-ended refresh would write the open day's partial sums. A failure is logged and the Daily Summary
-    /// reads those days from raw.
+    /// Backfills <see cref="WaitStatsDailyView"/> from raw over the uncovered days (#8549). The window ends at today's UTC
+    /// midnight, else the open day gets partial sums. A failure is logged and the Daily Summary reads raw.
     /// </summary>
     /// <returns>True when it ran a refresh.</returns>
     public static Task<bool> BackfillWaitStatsDailyAsync(
@@ -597,10 +581,9 @@ SELECT
             lockRetryDelay, lockRetryBound, cancellationToken);
 
     /// <summary>
-    /// Backfills <see cref="JobHistoryOldestDailyView"/> from raw (#8549) as <see cref="BackfillWaitStatsDailyAsync"/> does, over all
-    /// of raw. It refreshes in <see cref="JobHistoryBackfillSliceDays"/>-day slices from the newest end back, so no refresh decompresses
-    /// the whole table and a failure leaves contiguous coverage from today back, which the reader needs because it reads raw for every
-    /// day the rollup lacks.
+    /// Backfills <see cref="JobHistoryOldestDailyView"/> over all of raw (#8549), in
+    /// <see cref="JobHistoryBackfillSliceDays"/>-day slices newest first, so no refresh decompresses everything and a failure
+    /// leaves contiguous coverage, which the reader needs.
     /// </summary>
     /// <returns>True when it ran a refresh.</returns>
     public static Task<bool> BackfillJobHistoryOldestDailyAsync(
@@ -725,11 +708,8 @@ SELECT
     }
 
     /// <summary>
-    /// The backfill's refresh statement. The bounds are explicitly cast parameters: <c>window_start</c> and <c>window_end</c> are
-    /// declared <c>"any"</c>, so an untyped literal leaves PostgreSQL no type to resolve.
-    /// <para><paramref name="force"/> is the 4th argument of the 2.28.1 signature. <c>buckets_per_batch</c> and
-    /// <c>refresh_newest_first</c> live inside <c>options</c>, and only the policy takes them by name. The defaults suffice: a manual
-    /// refresh batches internally.</para>
+    /// The backfill's refresh statement. The bounds are cast parameters because <c>window_start</c> and <c>window_end</c> are
+    /// declared <c>"any"</c>. <paramref name="force"/> is the 4th argument of the 2.28.1 signature.
     /// </summary>
     public static string RefreshContinuousAggregateSql(string view, bool force = false)
         => force
@@ -766,11 +746,8 @@ SELECT
     private const string BaselineBodyMarker = "timescaledb.materialized_only = false) AS";
 
     /// <summary>
-    /// The plain-PostgreSQL fallback for a baseline aggregate: the same select, as an ordinary view. Without it a store without
-    /// TimescaleDB has no baseline relations, <c>ComputeBaselinesAsync</c> logs "Failed to compute baselines for {metric}" (#1757) and
-    /// every family returns an empty baseline. The worker falls back to plain mode whenever the TimescaleDB block fails.
-    /// <para><c>time_bucket</c> is the one TimescaleDB-only construct, and for a 1-hour bucket <c>date_trunc('hour', ...)</c> is the
-    /// same value, so both shapes keep identical columns.</para>
+    /// The plain-view fallback of a baseline aggregate, else a store without TimescaleDB has no baseline relations (#1757).
+    /// <c>date_trunc('hour', ...)</c> equals the 1-hour <c>time_bucket</c>, so both shapes keep the same columns.
     /// </summary>
     public static string CreateBaselineFallbackViewSql(string view, string createSql)
     {
@@ -796,13 +773,10 @@ SELECT
     }
 
     /// <summary>
-    /// Guarantees every baseline relation exists, filling any gap with an ordinary view over the same select. Returns how many gaps it
-    /// filled.
-    /// <para>Per view and ungated: a store with the extension can still end up with one gap, because
-    /// <see cref="EnsureContinuousAggregatesAsync"/> is failure-isolated per aggregate, and the provider reads these relations by name.</para>
-    /// <para>The existence probe makes it safe everywhere: a continuous aggregate is itself a <c>relkind='v'</c> view, so an
-    /// unconditional <c>CREATE OR REPLACE VIEW</c> would destroy a materialization. Must run after
-    /// <see cref="EnsureContinuousAggregatesAsync"/> so a real aggregate wins the name.</para>
+    /// Fills any missing baseline relation with a plain view over the same select, returning how many. Per view, because
+    /// <see cref="EnsureContinuousAggregatesAsync"/> is failure-isolated and the provider reads by name. The existence probe
+    /// matters: a continuous aggregate is a <c>relkind='v'</c> view that <c>CREATE OR REPLACE VIEW</c> would destroy. Must run
+    /// after that sweep.
     /// </summary>
     public static async Task<int> EnsureBaselineFallbackViewsAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -884,10 +858,9 @@ SELECT
     }
 
     /// <summary>
-    /// #6705 (the #3590 trap): the prefix of the view comment that records where the Blocking baseline's event supply begins.
-    /// <see cref="PgBaselineProvider"/> counts a <c>collection_log</c> run with no event as a measured zero, so a day the rebuilt view
-    /// cannot back would read as quiet, not missing. The comment holds the instant the rebuild's raw supply begins
-    /// (<see cref="RecordBlockedBaselineSupplyFloorAsync"/>), and a rebuild clears it with the view.
+    /// Prefix of the view comment recording where the Blocking baseline's supply begins (#6705):
+    /// <see cref="PgBaselineProvider"/> counts a run with no event as zero, so a day the rebuilt view cannot back would read
+    /// as quiet.
     /// </summary>
     public const string BlockedBaselineSupplyFloorPrefix = "supply_floor_utc=";
 
@@ -925,10 +898,9 @@ SELECT
     }
 
     /// <summary>
-    /// Records the floor on the pass that backfills a rebuilt <c>blocked_process_baseline</c>: <paramref name="utcNow"/> minus the
-    /// current <c>blocked_process_report</c> retention (<see cref="DarlingRetentionHorizons.FleetRetentionDaysSql"/>). Raw drops chunks
-    /// at that horizon, and <c>drop_chunks</c> records no invalidation, so the aggregate begins there. Written once, so a store whose
-    /// aggregate stays empty does not move its floor forward on every start.
+    /// Records that floor on a rebuilt baseline's backfill: <paramref name="utcNow"/> minus raw retention
+    /// (<see cref="DarlingRetentionHorizons.FleetRetentionDaysSql"/>), since <c>drop_chunks</c> records no invalidation.
+    /// Written once, so an empty aggregate's floor does not move forward.
     /// </summary>
     private static async Task RecordBlockedBaselineSupplyFloorAsync(NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken)
     {
@@ -984,16 +956,12 @@ SELECT
         => $"SELECT to_regclass('collect.{view}') IS NOT NULL";
 
     /// <summary>
-    /// The backfill's coverage gate: how far back the source reaches, how far back the aggregate covers, and how far back it is needed.
-    /// The caller backfills when the source has rows and coverage is empty or starts later than <c>need_from</c>.
-    /// <para><c>GREATEST</c> clamps the need to the tier's retention. Clamping coverage with <c>LEAST</c> inverts the gate: it is
-    /// always true where raw retention is shorter than the window. BaselineSupplyTests pins this.</para>
-    /// <para>The predicate shape matches <c>MeasureRetentionCoverageAsync</c>.</para>
-    /// <para>The horizon is bound as <c>$1</c> (<see cref="BaselineRetentionSpan"/> off the service clock): <c>now()::timestamp</c>
-    /// renders in the session TimeZone while <c>min(collection_time)</c> is naive UTC, and PostgreSQL compares them silently (#1757).</para>
-    /// <para>Coverage is read off the materialization, not the view (#3653): an aggregate created <c>WITH NO DATA</c> has its watermark
-    /// at the minimum timestamp, so through the view <c>min(bucket)</c> is raw's oldest bucket and the gate would skip the backfill.
-    /// The two-argument form is for the plain-view shape.</para>
+    /// The backfill's coverage gate: how far back the source reaches, the aggregate covers, and it is needed.
+    /// <para><c>GREATEST</c> clamps the need to retention. <c>LEAST</c> on coverage would invert the gate.</para>
+    /// <para>The horizon is bound as <c>$1</c>: <c>now()::timestamp</c> renders in the session TimeZone while
+    /// <c>collection_time</c> is naive UTC (#1757).</para>
+    /// <para>Coverage is read off the materialization: a <c>WITH NO DATA</c> aggregate's view reports raw's oldest bucket
+    /// and would skip the backfill (#3653).</para>
     /// </summary>
     public static string BaselineBackfillProbeSql(string view, string source)
         => BaselineBackfillProbeSql(view, source, materialization: null);
@@ -1131,12 +1099,11 @@ $do$";
         => DropRetiredBaselineAggregatesAsync(connection, logger, utcNow, AggregateJobQuiesceOptions.Default, cancellationToken);
 
     /// <summary>
-    /// The same sweep with the wait for a running job worker (#5551) set by the caller. Before each aggregate drop it stops the
-    /// aggregate's jobs and waits for a running worker (<see cref="QuiesceContinuousAggregateJobsAsync"/>). A worker that outlasts the
-    /// cap skips the aggregate this pass.
+    /// The same sweep with a caller-set wait for running job workers (#5551). A worker that outlasts the cap skips the
+    /// aggregate this pass (<see cref="QuiesceContinuousAggregateJobsAsync"/>).
     /// </summary>
     /// <summary>
-    /// The relation a superseded legacy is judged against: its named successor while that stands on the store, else the chain followed
+    /// The relation a superseded legacy is judged against: its named successor while that stands, else the chain followed
     /// forward to the newest registered successor.
     /// </summary>
     internal static async Task<string> SuccessorToJudgeAgainstAsync(NpgsqlConnection connection, string successor, CancellationToken cancellationToken)
@@ -1304,21 +1271,16 @@ $do$";
     }
 
     /// <summary>
-    /// #5551: how long a drop of a continuous aggregate waits for the aggregate's job workers to exit, and how often it looks. See
-    /// <see cref="Default"/>.
+    /// How long an aggregate drop waits for its job workers to exit (#5551). See <see cref="Default"/>.
     /// </summary>
-    /// <param name="Cap">The longest the drop waits for a running worker. At the cap with a worker still listed, the jobs are
-    /// scheduled again and the drop is skipped this pass. A zero cap is one look.</param>
+    /// <param name="Cap">The longest wait. With a worker still listed the jobs are resumed and the drop skipped. Zero is one
+    /// look.</param>
     /// <param name="PollInterval">The gap between two looks at <c>pg_stat_activity</c>.</param>
     public sealed record AggregateJobQuiesceOptions(TimeSpan Cap, TimeSpan PollInterval)
     {
         /// <summary>
-        /// The production values.
-        /// <para>Both sweeps run on the start path and on the hourly maintenance pass, whose budget is 5 minutes per step
-        /// (<c>DarlingWorker</c>'s <c>s_storeObjectConvergenceBudget</c>). The scheduler ends a stopped job's worker within about 8 s
-        /// (measured on 2.30.1), so all eight relations stuck still fits the budget. A slower refresh is skipped, not dropped under a
-        /// worker.</para>
-        /// <para>The poll gap separates the two empty looks that end the wait: a worker started just before the stop may not be listed yet.</para>
+        /// The production values. Eight stuck relations still fit the maintenance pass's per-step budget (<c>DarlingWorker</c>).
+        /// The poll gap separates the two empty looks, since a worker started just before the stop may not be listed yet.
         /// </summary>
         public static readonly AggregateJobQuiesceOptions Default = new(TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(250));
     }
@@ -1340,11 +1302,9 @@ $do$";
         "SELECT to_regclass('timescaledb_information.continuous_aggregates') IS NOT NULL AND to_regclass('timescaledb_information.jobs') IS NOT NULL";
 
     /// <summary>
-    /// #5551: every job of one continuous aggregate in <c>collect</c> and of every aggregate built on it (a hierarchical daily tier),
-    /// because <c>DROP MATERIALIZED VIEW ... CASCADE</c> drops those too. <c>$1</c> the view name. The join matches either identity a
-    /// job can report (user view or materialization hypertable, as <see cref="ContinuousAggregateRefreshStateSql"/> does), and a
-    /// dependent reports the parent's materialization hypertable as its source, which is how the recursive part finds it. Returns the
-    /// job id and whether it is scheduled now, no row for a plain view or absent relation.
+    /// Every job of one <c>collect</c> aggregate and of the aggregates built on it, which <c>CASCADE</c> drops too (#5551).
+    /// <c>$1</c> is the view. The join matches the user view or the materialization hypertable, and a dependent names the
+    /// parent's materialization as its source.
     /// </summary>
     public const string ContinuousAggregateJobsSql = @"
 WITH RECURSIVE aggregates AS (
@@ -1394,19 +1354,14 @@ WHERE a.datname = current_database()
 AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIKE '% [' || id::text || ']')";
 
     /// <summary>
-    /// #5551: makes the drop of one continuous aggregate safe from its own jobs. A refresh, compression or retention worker running
-    /// when <c>DROP MATERIALIZED VIEW ... CASCADE</c> lands fails the drop with <c>XX000: tuple concurrently deleted</c> (#5416) and is
-    /// the inferred cause of a CI backend crash (#5549).
-    /// Order: find the jobs (<see cref="ContinuousAggregateJobsSql"/>), stop the scheduled ones (<see cref="UnscheduleJobsSql"/>), then
-    /// wait until two looks in a row (<see cref="AggregateJobWorkerCountSql"/>) show no worker of any of them, for at most
-    /// <see cref="AggregateJobQuiesceOptions.Cap"/>. At the cap with a worker listed, the stopped jobs are scheduled again, a warning is
-    /// logged and <see cref="AggregateJobHold.Skip"/> is returned.
-    /// <para>Stopping a job makes TimescaleDB's scheduler end its running worker at its next wake. The refresh rolls back, harmless to
-    /// the data, but the server log records "job N threw an error" and the job statistics count one failed run (the #3816 alert can
-    /// report it once).</para>
-    /// A plain-PostgreSQL store, a plain view and an absent relation return <see cref="AggregateJobHold.None"/>. If the stop or anything
-    /// after it throws, the stopped jobs are scheduled again on a grace of their own before it propagates. The caller owns the jobs once
-    /// it gets a hold back and resumes them when the drop fails (<see cref="ResumeContinuousAggregateJobsAsync"/>).
+    /// Makes dropping one continuous aggregate safe from its own jobs (#5551): a worker running when
+    /// <c>DROP MATERIALIZED VIEW ... CASCADE</c> lands fails it with <c>XX000: tuple concurrently deleted</c> (#5416, #5549).
+    /// Stops the jobs, then waits for two looks in a row with no worker, up to <see cref="AggregateJobQuiesceOptions.Cap"/>.
+    /// At the cap the jobs are resumed and <see cref="AggregateJobHold.Skip"/> returned.
+    /// <para>Stopping a job ends its running worker, so the server log and job statistics count one failed run (#3816).</para>
+    /// A plain store, plain view or absent relation returns <see cref="AggregateJobHold.None"/>. A throw after the stop
+    /// resumes the jobs. Once a hold is returned the caller resumes them if the drop fails
+    /// (<see cref="ResumeContinuousAggregateJobsAsync"/>).
     /// </summary>
     internal static async Task<AggregateJobHold> QuiesceContinuousAggregateJobsAsync(
         NpgsqlConnection connection,
@@ -1511,10 +1466,8 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         => $"Job(s) {string.Join(", ", jobIds)} of continuous aggregate {view} are still stopped; schedule each again with SELECT alter_job(<job id>, scheduled => true). A later pass reads a stopped job as one stopped by hand and leaves it alone.";
 
     /// <summary>
-    /// #5551: schedules again the jobs a drop attempt stopped. Best effort and logged, never throws: a second failure must not hide
-    /// the first. Runs on a grace token of its own (<see cref="s_resumeGrace"/>) so a cancelled caller cannot swallow it, and reopens
-    /// the connection first if the failed statement broke it (<see cref="ReopenBrokenConnectionAsync"/>, #5416). Only jobs the caller
-    /// stopped are passed in, so one stopped by hand stays stopped.
+    /// Resumes the jobs a drop attempt stopped (#5551). Best effort, never throws, on its own grace token
+    /// (<see cref="s_resumeGrace"/>), reopening a broken connection first (#5416). A job stopped by hand stays stopped.
     /// </summary>
     internal static async Task ResumeContinuousAggregateJobsAsync(
         NpgsqlConnection connection,
@@ -1554,11 +1507,9 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
-    /// #5551: what each sweep's per-relation catch does after a failed drop while it holds stopped jobs: reopen the connection if the
-    /// failure broke it, then schedule the jobs again. Returns false when the connection could not be reopened (the sweep ends). The
-    /// reopen runs on the resume grace, so an <see cref="OperationCanceledException"/> out of it is the grace running out, never the
-    /// caller's cancellation: it is logged with the job ids and the view and the sweep ends. <paramref name="resumeGrace"/> is the
-    /// seam for a test.
+    /// After a failed drop with stopped jobs: reopens the connection if broken, then resumes the jobs (#5551). False ends the
+    /// sweep. The reopen runs on the resume grace, so its cancellation is the grace running out, not the caller's.
+    /// <paramref name="resumeGrace"/> is a test seam.
     /// </summary>
     internal static async Task<bool> ReopenAndResumeAfterFailedDropAsync(
         NpgsqlConnection connection,
@@ -1600,14 +1551,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
-    /// #5416: after a failed attempt, hands the sweep (and every convergence step sharing its connection) an open connection again. A
-    /// refresh job running at the sweep's <c>DROP MATERIALIZED VIEW ... CASCADE</c> fails the drop with <c>XX000: tuple concurrently
-    /// deleted</c>, and Npgsql 10 closes the connection on an ERROR in SQLSTATE classes XX, 58 and 53 (measured on 10.0.3). The
-    /// per-relation catch swallows the error, so without a reopen every later step fails with "Connection is not open" until the next
-    /// hourly pass. Reopens the same <see cref="NpgsqlConnection"/> object (the #3971 capture). A connection still Open is left alone.
-    /// Returns false when the reopen failed, which ends the sweep.
-    /// <para>#5444: shared, so <c>DarlingWorker.RunStoreObjectConvergenceStepAsync</c> reopens the connection after any step breaks it.
-    /// The caller words the reopen-failed warning (<paramref name="reopenFailedTemplate"/>, one <c>{Message}</c> placeholder).</para>
+    /// Reopens the connection after a failed attempt (#5416): Npgsql 10 closes it on an ERROR in SQLSTATE classes XX, 58 and
+    /// 53, and a refresh job racing a <c>DROP ... CASCADE</c> raises XX000. The per-relation catch swallows the error, so later
+    /// steps would fail until the next pass. Reopens the same object (#3971). Returns false when the reopen failed, ending the
+    /// sweep. <paramref name="reopenFailedTemplate"/> takes one <c>{Message}</c> (#5444).
     /// </summary>
     public static async Task<bool> ReopenBrokenConnectionAsync(
         NpgsqlConnection connection,
@@ -1685,13 +1632,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         DateTime Horizon);
 
     /// <summary>
-    /// The retirement condition (#3653, #4289), a pure predicate so tests walk it across time. A legacy continuous aggregate with no
-    /// rows (<paramref name="legacyHoldsRows"/> false) drops on sight. One with rows drops once its successor's oldest bucket is at or
-    /// before the tier horizon (<paramref name="utcNow"/> minus <see cref="BaselineRetentionSpan"/>). An empty successor (<c>null</c>
-    /// oldest) never releases it. A legacy plain view drops as soon as a successor exists, ignoring both other arguments.
-    /// <para>The tier horizon, not the provider's 30-day window: "covers the tier" is the claim that dropping loses nothing. The
-    /// successor's retention drops chunks whose end is older than the horizon, so <c>min(bucket)</c> sits at or before it once a full
-    /// tier is held, and stays so. <c>&lt;=</c> so a bucket exactly on the horizon counts.</para>
+    /// The retirement condition (#3653, #4289). A legacy aggregate with no rows drops at once. One with rows drops once the
+    /// successor's oldest bucket is at or before <paramref name="utcNow"/> minus <see cref="BaselineRetentionSpan"/>, the tier
+    /// horizon rather than the provider's window, so dropping loses nothing. An empty successor never releases it. A legacy
+    /// plain view drops as soon as a successor exists.
     /// </summary>
     public static bool SupersededBaselineRelationDropsAt(bool legacyIsContinuousAggregate, bool legacyHoldsRows, DateTime? successorOldest, DateTime utcNow)
     {
@@ -1709,10 +1653,8 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
-    /// Reads the four facts <see cref="SupersededBaselineRelationDropsAt"/> needs and returns the verdict. The successor's
-    /// <c>min(bucket)</c> is read only when the legacy's <c>EXISTS</c> probe (<see cref="BaselineRelationHasRowsSql"/>, #4289) found rows.
-    /// <para>The continuous-aggregate question takes two statements: <c>timescaledb_information</c> does not exist without the
-    /// extension and a reference fails at parse time, so <c>pg_extension</c> is probed first (as <see cref="DetectAsync"/> does).</para>
+    /// The verdict for <see cref="SupersededBaselineRelationDropsAt"/>. <c>pg_extension</c> is probed first, because a
+    /// reference to <c>timescaledb_information</c> fails at parse time without the extension (#4289).
     /// </summary>
     public static async Task<SupersededBaselineVerdict> JudgeSupersededBaselineRelationAsync(
         NpgsqlConnection connection, string legacy, string successor, DateTime utcNow, CancellationToken cancellationToken = default)
@@ -1778,12 +1720,8 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     public static string BaselineRelationIsContinuousAggregateSql(string view)
         => $"SELECT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates WHERE view_schema = 'collect' AND view_name = '{view}')";
 
-    /// <summary>How far back a baseline relation reaches: its oldest hourly bucket, or NULL when it holds nothing. On a real-time
-    /// aggregate it is the materialized floor when the materialization is non-empty.
-    /// <para>#11494: with <paramref name="batchMetadata"/> (<see cref="BatchMetadataCatalogSql"/>) the value comes from
-    /// <see cref="OldestRowSql"/>'s walk, which avoids aggregating the raw tail or decompressing a chunk whose compression order does
-    /// not lead with <c>bucket</c>. An empty materialization falls back to the plain <c>min</c> through the view, as does
-    /// <paramref name="batchMetadata"/> false.</para></summary>
+    /// <summary>A baseline relation's oldest hourly bucket, or NULL. With <paramref name="batchMetadata"/> it uses
+    /// <see cref="OldestRowSql"/>'s walk, which avoids decompressing chunks (#11494), else the plain <c>min</c>.</summary>
     public static string BaselineCoverageOldestSql(string view, bool batchMetadata)
         => batchMetadata
             ? $"SELECT {OldestRowSql(view, "bucket", string.Empty, batchMetadata: true)}"
@@ -1866,14 +1804,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     private static string RequireSuccessorOf(string legacyHourly)
         => SuccessorOf(legacyHourly) ?? throw new InvalidOperationException($"{legacyHourly} has no successor in {nameof(SupersededHourlyRollups)}.");
 
-    /// <summary>The frozen hourly that <paramref name="successor"/> supersedes, or <c>null</c> when it is neither a successor in
-    /// <see cref="SupersededHourlyRollups"/> nor an io hourly in <see cref="IoSupersededHourlyRollups"/>.
-    /// <see cref="RetentionArmSafetySql"/> uses it to build stitched coverage SQL for frozen-legacy and successor pairs (#3653), and
-    /// the repair walk to fill a successor down to raw's floor.
-    /// <para>#10226: an io hourly stands for its frozen interval hourly. On an upgraded store whose io hourly starts after raw's oldest
-    /// row, a plain <c>min(bucket)</c> on the io hourly alone would hold raw there with nothing to release it, so raw is covered where
-    /// either holds it, with the seam probed. Once the frozen hourly's retention drops its chunks its floor and ceiling read NULL and
-    /// the slot is the io hourly's own floor.</para></summary>
+    /// <summary>The frozen hourly that <paramref name="successor"/> supersedes, or <c>null</c>.
+    /// <see cref="RetentionArmSafetySql"/> builds stitched coverage from it (#3653) and the repair walk fills to raw's floor.
+    /// <para>An io hourly stands for its frozen interval hourly, else an upgraded store would hold raw with nothing to release
+    /// it (#10226).</para></summary>
     private static string? LegacyOf(string successor)
     {
         foreach (var (legacy, s, _) in SupersededHourlyRollups)
@@ -1975,14 +1909,10 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
     }
 
     /// <summary>
-    /// The supply rule (#3653), pure and shared by <c>PgBaselineProvider</c> (per metric, against one server's reach) and
-    /// <see cref="RollupCoverage.HourlyRelationNameFor"/> (against store floors). Read the successor when the legacy is absent, or when the
-    /// successor reaches at least as far back as the legacy does. <paramref name="windowStart"/> bounds "as far back".
-    /// <para>Compared against the legacy's own reach, not the window alone: a relation that began three days ago has three days in both
-    /// supplies, and "successor covers the window" would send that read to the contaminated legacy for no gain. The test is
-    /// <c>successorOldest &lt;= GREATEST(legacyOldest, windowStart)</c>.</para>
-    /// <para>An empty successor (<c>null</c> oldest) never wins while a legacy with rows exists, an empty legacy always loses, and with
-    /// both empty the successor wins because it will fill.</para>
+    /// The supply rule (#3653), shared with <c>PgBaselineProvider</c> and <see cref="RollupCoverage.HourlyRelationNameFor"/>:
+    /// read the successor when the legacy is absent or when <c>successorOldest &lt;= GREATEST(legacyOldest, windowStart)</c>,
+    /// against the legacy's own reach so a young store does not read the contaminated legacy for nothing.
+    /// <para>An empty successor never beats a legacy with rows, an empty legacy loses, both empty the successor wins.</para>
     /// </summary>
     public static bool PrefersSuccessor(bool legacyExists, DateTime? legacyOldest, DateTime? successorOldest, DateTime windowStart)
     {
@@ -2010,12 +1940,9 @@ AND   EXISTS (SELECT 1 FROM unnest($1::integer[]) AS id WHERE a.backend_type LIK
         => successorOldest is DateTime oldest && oldest <= utcNow - HourlyRetentionSpan;
 
     /// <summary>
-    /// One Information line per superseded hourly rollup on every start (#3653, Q12): where the successor's materialized floor stands
-    /// against the legacy's and the tier horizon, so an operator can watch the hand-over.
-    /// <para>An instrument, not a mechanism. The oldest-bucket reads (<see cref="ReadBaselineCoverageOldestAsync"/>) match
-    /// <see cref="RollupColdFloorSql"/>. Failure-isolated per pair (a store without the extension logs the miss at Debug). Runs after
-    /// <see cref="EnsureContinuousAggregatesAsync"/> so both relations exist. <paramref name="utcNow"/> is the service clock, never
-    /// <c>now()</c> in store SQL.</para>
+    /// One Information line per superseded hourly rollup on every start (#3653), showing the successor's floor against the
+    /// legacy's and the tier horizon. Reads only, failure-isolated per pair, after
+    /// <see cref="EnsureContinuousAggregatesAsync"/>.
     /// </summary>
     public static async Task LogSupersededHourlyRollupCoverageAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken = default)

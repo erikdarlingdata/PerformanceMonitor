@@ -22,22 +22,15 @@ namespace PerformanceMonitor.Darling.Storage;
 public static partial class TimescaleSupport
 {
     /// <summary>
-    /// The first instant a refresh of <paramref name="view"/> may start from, or null when the range needs no clamp: the view is not one of
-    /// the four below, or <paramref name="fromUtc"/> is already at or above the floor.
-    /// <para>The interval daily keeps 12 days over the interval hourly's 7, and the day-grain daily keeps every day over the interval daily's 12.
-    /// A refresh over a range its source holds no row in deletes the rows the aggregate holds there, so a forced repair starting below the source's
-    /// oldest row empties days nothing can put back. The floor is the first midnight at or after the source's oldest bucket. The day of a
-    /// non-midnight bucket is held in part, and a refresh would replace the aggregate's whole day with the sums of the hours held, so that day is
-    /// skipped, but only when the aggregate holds a row for it: with none (a rebuilt aggregate) nothing whole can be overwritten, so the floor is that
-    /// day's midnight. A source with no row gives <see cref="DateTime.MaxValue"/> when the aggregate holds rows, so nothing runs.</para>
-    /// <para>#10720: the corrected hourly (90 days) and corrected daily (no retention) read the same 7-day interval hourly, so the same floor applies.
-    /// The corrected hourly's buckets are the interval hourly's, so its floor is the oldest bucket itself. The corrected daily is clamped here only
-    /// without a copy marker, since with one <see cref="ReadQueryStoreDailyRefreshFloorAsync"/> sets its floor.</para>
-    /// <para>#10720 item 6: the source's retention job can drop a chunk under a forced repair that runs for hours, and the repair would recompute
-    /// the aggregate's days over it from nothing. The floor also moves past every source chunk retention could drop within a day
-    /// (<see cref="RaiseFloorPastDroppableSourceChunksAsync"/>), only when the aggregate holds a row in the part of those days that
-    /// [<paramref name="fromUtc"/>, <paramref name="toUtc"/>) covers. The result is the higher of the source's oldest day and the droppable chunk's
-    /// end. The spans are <see cref="IntervalRetentionSpan"/> and <see cref="IntervalDailyRetentionSpan"/>.</para>
+    /// The first instant a refresh of <paramref name="view"/> may start from, or null when no clamp is needed.
+    /// <para>A refresh over a range its source holds no row in deletes the aggregate's rows there, so the floor is the first
+    /// midnight at or after the source's oldest bucket. A partly held day is skipped only when the aggregate holds a row for
+    /// it. An empty source gives <see cref="DateTime.MaxValue"/> when the aggregate holds rows.</para>
+    /// <para>The corrected hourly and daily read the same interval hourly. The corrected daily is clamped here only without a
+    /// copy marker (<see cref="ReadQueryStoreDailyRefreshFloorAsync"/>) (#10720).</para>
+    /// <para>Source chunks retention could drop during a long repair also raise the floor
+    /// (<see cref="RaiseFloorPastDroppableSourceChunksAsync"/>), over [<paramref name="fromUtc"/>, <paramref name="toUtc"/>).
+    /// </para>
     /// </summary>
     public static async Task<DateTime?> ReadIntervalDailyRefreshFloorAsync(
         NpgsqlConnection connection, string view, DateTime fromUtc, CancellationToken cancellationToken,
@@ -112,13 +105,10 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// #10720, #10775: the days the day-grain daily's refresh must leave alone, oldest first. The interval hourly's non-midnight oldest bucket holds
-    /// its day D in part. With no interval daily row for D the interval daily's repair builds D from that part, and a forced day-grain refresh over D
-    /// would read it as whole and replace the totals the day-grain daily holds. Once retention moves on, D is not found at the oldest bucket, so
-    /// every partial day is also read from the record <see cref="RecordIntervalDailyPartialDayAsync"/> keeps (#10775). A day is skipped only when the
-    /// day-grain daily holds a row for it, since with none nothing whole can be overwritten. Only the day-grain daily is asked: the interval daily's
-    /// own D is handled by <see cref="ReadIntervalDailyRefreshFloorAsync"/>. A D the interval daily holds whole is skipped too, because its row
-    /// cannot be told from a partial one, and a skipped day keeps its retained totals.
+    /// The days the day-grain daily's refresh must leave alone, oldest first (#10720, #10775). A day the interval daily built
+    /// from part of the interval hourly's data would replace the day-grain totals. That day is found at the oldest bucket, or
+    /// once retention moves on in the <see cref="RecordIntervalDailyPartialDayAsync"/> record. Skipped only when the day-grain
+    /// daily holds a row. A whole day is skipped too when it cannot be told apart.
     /// </summary>
     public static async Task<IReadOnlyList<DateTime>> ReadDayGrainDailyPartialDaysAsync(
         NpgsqlConnection connection, string view, CancellationToken cancellationToken, DateTime? utcNow = null)
