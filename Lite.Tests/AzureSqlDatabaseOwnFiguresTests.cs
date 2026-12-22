@@ -481,8 +481,8 @@ public sealed class AzureSqlDatabaseOwnFiguresTabTests
             typeof(FinOpsTab).GetMethod("UpdateUtilizationSummary", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .Invoke(tab, new object[] { row });
 
-            Assert.Equal(unit, ((TextBlock)tab.FindName("CpuCountUnitText")).Text);
-            Assert.Equal(workers, ((TextBlock)tab.FindName("WorkerThreadsText")).Text);
+            Assert.Equal(unit, ((System.Windows.Documents.Run)tab.FindName("CpuCountUnitText")).Text);
+            Assert.Equal(workers, ((System.Windows.Documents.Run)tab.FindName("WorkerThreadsText")).Text);
             Assert.Equal(scoreTooltip, ((Border)tab.FindName("HealthScoreBorder")).ToolTip);
         }
         finally
