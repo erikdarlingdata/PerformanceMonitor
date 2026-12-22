@@ -527,14 +527,13 @@ AND   j.hypertable_name = '{relation}'";
 
     /// <summary>
     /// Whether arming <paramref name="relation"/>'s retention is safe (#3812): the source's oldest row, then a
-    /// <c>min(bucket)</c> per coverage relation. The caller ANDs them, since SQL <c>GREATEST</c> skips the NULL of an empty
-    /// rollup (#1849).
-    /// <para>A superseded hourly stitches its successor's floor (#3653, #4186), and a hole reads NULL, as Short (#4301).
-    /// No bound on the successor's <c>min(bucket)</c>: an interior repair lowers it, hiding the seam.</para>
+    /// <c>min(bucket)</c> per coverage relation. The caller ANDs them, since SQL <c>GREATEST</c> skips NULLs (#1849).
+    /// <para>A superseded hourly stitches its successor's floor (#3653, #4186), a hole reads NULL, as Short (#4301),
+    /// and no bound goes on the successor's <c>min(bucket)</c>, since an interior repair lowers it and hides the seam.</para>
     /// <para>Gaps below the raw floor cannot be detected, and PostgreSQL runs overdue jobs at start, so the raw jobs stay
     /// unscheduled and only the hourly pass purges, after a repair (#4299, #4300). A DBA's <c>run_job</c> is not gated.</para>
-    /// <para>Each slot has its own filtered floor, else it could pin to a row its rollup never materializes (#4423). The
-    /// horizon parameter keeps the verdict independent of the session time zone (#4981).
+    /// <para>Each slot has its own filtered floor, else it pins to a row its rollup never materializes (#4423). The horizon
+    /// parameter keeps the verdict independent of the session time zone (#4981).
     /// <paramref name="batchMetadata"/> uses <see cref="OldestRowSql"/>'s walk (#10567, #11141).</para>
     /// </summary>
     public static string RetentionArmSafetySql(
@@ -852,9 +851,8 @@ AND   j.hypertable_name = '{relation}'";
     /// <summary>
     /// How far <paramref name="relation"/>'s consumers reach (#1680, #1849, #6081): all of
     /// <paramref name="coverageRelations"/> must reach the source's oldest row, and a failed probe is <c>Unknown</c>.
-    /// <para>A consumer with scheduled retention is judged only back to what it keeps (#7114, #7961), and only when its
-    /// own gate is Covered, since a held one may be needed for a backfill. "now" is bound, never SQL <c>now()</c>
-    /// (#4981).</para>
+    /// A consumer with scheduled retention is judged only back to what it keeps (#7114, #7961), and only when its own gate
+    /// is Covered, since a held one may be needed for a backfill. "now" is bound, never SQL <c>now()</c> (#4981).
     /// </summary>
     private static async Task<(RetentionCoverage Verdict, IReadOnlyList<string> ShortConsumers)> MeasureRetentionCoverageAsync(
         NpgsqlConnection connection, string relation, string sourceTimeColumn, IReadOnlyList<string> coverageRelations, CancellationToken cancellationToken)
@@ -1218,9 +1216,8 @@ AND   j.scheduled";
     /// <summary>
     /// Attaches the tiered retention policies. Safety is by horizon, not run order: each tier drops past the next tier's
     /// refresh <c>start_offset</c>. MUST run AFTER <see cref="EnsureContinuousAggregatesAsync"/>.
-    /// <para>Raw policies are created PAUSED on a store the rollups do not cover, and arm after a backfill (#1759,
-    /// #3812). Only a positive measurement re-holds an armed policy (#1877).</para>
-    /// <para>This overload is the <see cref="RetentionSweepPass.Startup"/> shape.</para>
+    /// <para>Raw policies are created PAUSED on a store the rollups do not cover and arm after a backfill (#1759, #3812).
+    /// Only a positive measurement re-holds an armed policy (#1877). This overload is <see cref="RetentionSweepPass.Startup"/>.</para>
     /// </summary>
     public static Task<RetentionPolicySweepSummary> EnsureRetentionPoliciesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
         => EnsureRetentionPoliciesAsync(connection, logger, RetentionSweepPass.Startup, cancellationToken);
@@ -1245,11 +1242,10 @@ AND   j.scheduled";
     }
 
     /// <summary>
-    /// What one retention sweep did (#3812). Every policy lands in exactly one of <see cref="Held"/>, <see cref="Armed"/>,
-    /// <see cref="Unchanged"/> or <see cref="Failed"/>. <see cref="InPlace"/> overlaps <see cref="Failed"/>.
-    /// <see cref="Held"/> is a state, while <see cref="Armed"/> and <see cref="ReHeld"/> are transitions, the latter a subset
-    /// of <see cref="Held"/> (#1877). <see cref="Indeterminate"/> is in <see cref="Unchanged"/>.
-    /// <see cref="Converged"/> is independent (#1937).
+    /// One retention sweep's outcome (#3812). Each policy is in exactly one of <see cref="Held"/>, <see cref="Armed"/>,
+    /// <see cref="Unchanged"/> or <see cref="Failed"/>, and <see cref="InPlace"/> overlaps <see cref="Failed"/>.
+    /// <see cref="ReHeld"/> is a subset of <see cref="Held"/> (#1877), <see cref="Indeterminate"/> is in
+    /// <see cref="Unchanged"/>, and <see cref="Converged"/> is independent (#1937).
     /// </summary>
     public sealed record RetentionPolicySweepSummary(
         int InPlace, int Held, int Armed, int Unchanged, int ReHeld, int Indeterminate, int Converged, int Failed)

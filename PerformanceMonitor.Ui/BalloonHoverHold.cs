@@ -14,16 +14,10 @@ using System.Windows.Threading;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// Keeps a tray card open while a reader is on it. The balloon's own close timer runs on under the
-    /// pointer, so a long scrolling message could close part-way through. <see cref="Attach"/> handles the
-    /// card's pointer and keyboard-focus events: pointer entry or focus inside runs <c>holdOpen</c> (the
-    /// tray's <c>ResetBalloonCloseTimer</c>, which stops its timer for good) and drops any pending close.
-    /// When the pointer leaves and focus is outside, a <c>closeAfter</c> timer runs <c>close</c> (<c>CloseBalloon</c>).
-    /// <para>
-    /// The hold ends with the card. Once the card unloads (Dismiss, timeout or the next toast), the pending
-    /// close is dropped and the handlers come off, so a late event WPF delivers, such as the <c>MouseLeave</c>
-    /// after the popup closes, arms nothing and never stops or closes the next toast.
-    /// </para>
+    /// Keeps a tray card open while a reader is on it, because the balloon's close timer runs on under the pointer.
+    /// <see cref="Attach"/> holds it on pointer entry or focus inside, and closes it <c>closeAfter</c> once both leave.
+    /// <para>Once the card unloads, the pending close and handlers come off, so a late WPF event (the <c>MouseLeave</c>
+    /// after the popup closes) never stops or closes the next toast.</para>
     /// </summary>
     public static class BalloonHoverHold
     {

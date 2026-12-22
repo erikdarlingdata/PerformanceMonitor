@@ -19,17 +19,12 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores the cluster shape and the pending maintenance of an Aurora or RDS PostgreSQL target (#12056): the member
-/// instances, each one's role and parameter group status, and the maintenance actions AWS has queued. The members come
-/// from the ownership check's describe answer (<see cref="RdsEndpointVerifier.ShapeOf"/>), so they cost no new AWS call.
-///
-/// <para>Every row of a run shares the run's collection time (<see cref="RdsCopyWriter"/>) and the read takes the newest,
-/// so a member that left or a status that changed disappears. Each member row carries <c>observed_time</c>, because the
-/// shape is as old as the cached verdict (up to an hour).</para>
-///
-/// <para>Pending maintenance is the one new call (<see cref="RdsPendingMaintenanceReader"/>), stored as <c>maintenance</c>
-/// rows. A refusal of its IAM action is raised after the members are stored. A refused describe call in the ownership check
-/// is a <see cref="RdsControlPlaneUnavailableException"/> naming the describe actions, stored as PERMISSIONS.</para>
+/// Stores an Aurora or RDS PostgreSQL target's cluster shape and pending maintenance (#12056). Members come from the
+/// ownership check's describe answer (<see cref="RdsEndpointVerifier.ShapeOf"/>), at no new AWS call.
+/// <para>A run's rows share one collection time (<see cref="RdsCopyWriter"/>) and the read takes the newest, so departed
+/// members disappear. <c>observed_time</c> shows the cached verdict's age.</para>
+/// <para>A refused <see cref="RdsPendingMaintenanceReader"/> call is raised after the members are stored. A refused
+/// describe is a <see cref="RdsControlPlaneUnavailableException"/>, stored as PERMISSIONS.</para>
 /// </summary>
 public sealed class RdsInstanceClusterIngestor
 {

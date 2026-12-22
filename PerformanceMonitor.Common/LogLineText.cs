@@ -23,15 +23,10 @@ public static class LogLineText
     public const string ContinuationIndent = "    ";
 
     /// <summary>
-    /// #4281, #4286: exception.Message, or any text a call site pastes into the message, can repeat text a server or a request
-    /// supplied (a SqlException joins every error with a line feed, a PostgreSQL cast error echoes the bad value). A CR or LF
-    /// in it could forge a second entry, so the WHOLE assembled line is cleaned at the one sink every log call funnels through.
-    ///
-    /// <para>Control characters (<see cref="char.IsControl(char)"/>, plus U+2028 and U+2029) map to '.', with no length cap.
-    /// Line feed and tab are kept: a message may embed '\n' on purpose for a readable multi-line block. A CR immediately before
-    /// a kept LF counts as the SAME line feed, and a bare CR is a plain control character. Every kept line feed is followed by
-    /// <see cref="ContinuationIndent"/>, so a continuation line never starts in column 0, where a reader looks for the next
-    /// entry's timestamp.</para>
+    /// #4281, #4286: messages can repeat server or request text, and a CR or LF could forge a log entry, so the WHOLE line
+    /// is cleaned at the one sink every log call funnels through.
+    /// <para>Control characters (and U+2028, U+2029) map to '.'. LF and tab are kept, with CRLF as one LF, and each kept
+    /// line feed gets <see cref="ContinuationIndent"/> so a continuation never looks like a new entry.</para>
     /// </summary>
     public static string Clean(string line)
     {

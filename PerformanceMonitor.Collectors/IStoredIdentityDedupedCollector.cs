@@ -12,15 +12,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Opt-in contract for a collector definition whose batch can return a row the store already holds under the same
-/// exact identity, where the row has no numeric watermark or natural key to prevent it. The deadlocks collector is the
-/// case: on an Azure SQL Database registered at master, a database's own ring-buffer item and the server's telemetry
-/// read can both return one deadlock. The host reads the batch's identities back from the store once, before the
-/// write, and calls <see cref="DropAlreadyStored"/>.
-///
-/// <para>An identity is the event time (whole microseconds) plus the full graph text, compared ordinally with no hash,
-/// so a collision cannot drop a row. A row with no time or no graph has no identity and is never dropped. If two reads
-/// serialize one deadlock differently, both rows are kept.</para>
+/// Opt-in for a collector whose batch can repeat a row the store already holds with no watermark or key to prevent it:
+/// on Azure SQL Database registered at master, one deadlock can come from both the ring buffer and server telemetry.
+/// The host reads stored identities once before the write and calls <see cref="DropAlreadyStored"/>.
+/// <para>Identity is event time (microseconds) plus the full graph, compared ordinally with no hash so no collision drops
+/// a row. No time or graph means no identity, never dropped. Differently serialized copies are both kept.</para>
 /// </summary>
 public interface IStoredIdentityDedupedCollector<TRow>
 {

@@ -18,15 +18,12 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The simple least-recently-used (SLRU) caches of a PostgreSQL server (#12136): <c>pg_stat_slru</c>, PostgreSQL 13+, one
-/// row per cache. A high read share on <c>Subtrans</c> signals a transaction that overflowed its 64 subtransaction slots.
-///
-/// <para>Stored on change (#12302): a row is stored when a counter, <c>stats_reset</c> or <c>postmaster_start_time</c>
-/// differs from the last stored row, on the first sample of a service run, when the cache has no stored row, and when the
-/// last stored row is <see cref="RefreshHours"/> old (state in <see cref="LastStoredStateKey"/>).</para>
-///
-/// <para>Counters are stored cumulative since the row's own <c>stats_reset</c> and differenced when read. The read skips the
-/// interval a reset, restart or move to another instance falls in, so a reset never reads as a negative delta.</para>
+/// PostgreSQL 13+ SLRU cache counters from <c>pg_stat_slru</c> (#12136). A high read share on <c>Subtrans</c> signals a
+/// transaction past its 64 subtransaction slots.
+/// <para>Stored on change (#12302): a counter, <c>stats_reset</c> or <c>postmaster_start_time</c> differs, first sample
+/// of a service run, no stored row, or <see cref="RefreshHours"/> old (<see cref="LastStoredStateKey"/>).</para>
+/// <para>Counters are cumulative since the row's <c>stats_reset</c> and differenced on read, which skips reset, restart
+/// and instance-move intervals.</para>
 /// </summary>
 public sealed class PgSlruStatsCollector : PostgresCollectorDefinitionBase<PgSlruStatsCollector.Row>
 {

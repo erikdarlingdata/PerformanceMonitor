@@ -37,16 +37,11 @@ public sealed class ChangeOnlyExportResult
 }
 
 /// <summary>
-/// Exports one change-only ("&#916;") optional table for one window in two passes, so memory is bounded by bytes, not rows (as in
-/// <see cref="OptionalTableExporter"/>). A single pass that hashed and windowed the full wide rows in DuckDB pinned gigabytes,
-/// because DuckDB processes 2,048-row vectors and `plan_correction` rows carry ~2 MB of text each, and exhausted the 4 GB `memory_limit`.
-/// Pass 1 streams the reader once, computes `key_hash`/`value_hash` in C# (<see cref="ComputeCanonicalHash"/>), appends the full wide
-/// row plus `_ord`/`_key_hash`/`_value_hash` to byte-bounded chunk databases (<see cref="OptionalTableExporter.BuildColumns"/>,
-/// <see cref="OptionalTableExporter.AppendColumnValue"/>, <see cref="ChunkedParquetWriter"/>'s chunk bounds), and appends a narrow
-/// `(_ord, _time, key_hash, value_hash)` row to one small `narrow` table. The `lag`/`row_number`/baseline/EmitOnce SQL then runs over
-/// `narrow` only and produces `emit(_ord, change_kind)`. Pass 2 reopens one chunk at a time, joins it to that chunk's slice of `emit`
-/// and writes one sorted Parquet part per chunk that has an emitted row. The state write, `tracked_set_hash`, baseline forcing,
-/// `--ignore-state` and `Prune` follow `emit`.
+/// Exports one change-only ("&#916;") optional table for one window in two passes, bounding memory by bytes: hashing and
+/// windowing wide rows in DuckDB exhausts <c>memory_limit</c> (2,048-row vectors of large `plan_correction` text).
+/// Pass 1 hashes in C# (<see cref="ComputeCanonicalHash"/>) into byte-bounded chunk databases and a narrow table, over
+/// which the change SQL runs. Pass 2 joins each chunk to its emitted rows and writes one sorted Parquet part. The state
+/// write, <c>tracked_set_hash</c>, baseline forcing, <c>--ignore-state</c> and <c>Prune</c> follow the emitted rows.
 /// </summary>
 public static class ChangeOnlyExporter
 {

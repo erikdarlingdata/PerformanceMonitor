@@ -26,17 +26,13 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The collection-state tools (#6230): pause, resume, disable and enable a server, the excluded and Extended Events session databases,
-/// <c>reload_config</c>, and <c>get_collection_state</c>. Served under <c>mcp.allowWrites</c>, never offered to an investigation agent
+/// The collection-state tools (#6230), served under <c>mcp.allowWrites</c> and never offered to an investigation agent
 /// (<see cref="DarlingMcpWritePolicy.NeverAgentTools"/>).
-///
-/// <para>Pause and resume queue the Viewer's command through <c>config.request_mcp_command</c> (<see cref="DarlingMcpCommandQueue"/>).
-/// Enable, disable and reload run the plan <see cref="DarlingCommandExecutor.ResolvePlan"/> returns through
-/// <see cref="DarlingCommandExecutor.ExecuteStoreWriteAsync(NpgsqlDataSource, CommandPlan, CancellationToken)"/>. The excluded-databases write is
-/// <see cref="MonitoredServerExclusions"/>. This class owns no write SQL. A name matching several servers is answered with the candidates.
-/// Each server write logs at Warning with the tool, the server and the caller (<see cref="ReadCaller.WriteIdentity"/>).</para>
-///
-/// <para>Every answer says what changed, what it was, and the call that puts it back. The service re-reads the state on its next config poll.</para>
+/// <para>Pause and resume queue the Viewer's command (<see cref="DarlingMcpCommandQueue"/>). Enable, disable and reload
+/// run <see cref="DarlingCommandExecutor.ResolvePlan"/>'s plan. Exclusions are written by
+/// <see cref="MonitoredServerExclusions"/>, and this class owns no write SQL. An ambiguous name is answered with the
+/// candidates. Each server write logs at Warning with the caller (<see cref="ReadCaller.WriteIdentity"/>).</para>
+/// <para>Every answer says what changed and the call that puts it back.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpCollectionStateTools
