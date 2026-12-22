@@ -19,44 +19,15 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The service's refill of a rollup the ensure sweep rebuilt WITH NO DATA while its raw table still held rows (#10320).
-///
-/// <para>The ensure sweep creates a missing rollup WITH NO DATA, and its refresh policy reaches only its own start offset back, so
-/// every older day raw holds would stay empty in it and in every aggregate built on it until an operator ran
-/// <c>--backfill-rollups</c>. The raw coverage gate keeps the raw purge held meanwhile.</para>
-///
-/// <para><b>The marker.</b> The sweep writes one <c>collect.collector_state</c> row (server 0, <see cref="RebuiltRollupRefillOwner"/>,
-/// the view as the key) for each rollup on <see cref="RollupBackfill.Targets"/> it creates while that rollup's raw table holds rows.
-/// The value is the refill's slice width in the rollup's own buckets, so the refill resumes at the width it had reached. A store whose
-/// raw table holds no rows writes none.</para>
-///
-/// <para><b>The refill.</b> <see cref="RefillRebuiltRollupsAsync"/> runs inside a housekeeping pass's budget and works the marked
-/// rollups in <see cref="RollupBackfill.Targets"/> order (depth from raw): a marked rollup waits while any rollup in its source chain
-/// is still marked. It refreshes the legacy Query Store hourly only while the freeze reads <see cref="LegacyQueryStoreFreeze.NotReached"/>
-/// (#10227): on <see cref="LegacyQueryStoreFreeze.Frozen"/> its marker is deleted as stale, and on
-/// <see cref="LegacyQueryStoreFreeze.Unknown"/> it is left for a pass that reads the freeze. A marker on a view that is no target
-/// (one of <see cref="FrozenRollupAggregates"/>, or a retired view) is deleted as stale. Each rollup is planned like the operator verb
-/// (<see cref="RollupBackfill.Plan"/>), passes its disk preflight (<see cref="RollupBackfill.HasRoom"/>) before its first slice of the
-/// pass, and is refreshed by <see cref="RollupBackfill.RunSliceAsync"/> newest first, at most <c>maxSlices</c> slices per pass in
-/// all.</para>
-///
-/// <para><b>The slice width.</b> A slice is a whole number of the rollup's buckets, from one up to one
-/// <see cref="RollupBackfill.SliceWidth"/>, starting at <see cref="RebuiltRollupRefillInitialWidthBuckets"/>. One raw hourly bucket can
-/// cost seconds on a large store, so a wide slice can outrun the pass's child budget, and a slice cut before any of it commits leaves
-/// the floor where it was. The width halves after a pass cut mid-slice with the floor unmoved (down to one bucket) and doubles after a
-/// slice that took under a quarter of the budget (up to one day). A cut at one bucket with the floor unmoved is a WARNING once per UTC
-/// day. Only a cut slice that ran a quarter of the budget itself counts, with its 55P03 attempts and their waits taken out, so a
-/// rollup reached with seconds left keeps the width. A shutdown after a quarter of the slice's own run halves the width the same way.
-/// The slice runner's 55P03 wait stops while a quarter of the budget and one wait are left, and a collision with the rollup's own
-/// refresh policy defers the rollup to the next pass.</para>
-///
-/// <para><b>What a slice refreshes.</b> Every slice lies below the rollup's measured floor, so it holds no materialized bucket. A plain
-/// refresh materializes only the part of its window the invalidation log still covers, so a slice runs plain only when the log covers
-/// all of it, and forced otherwise. A refresh cut after the engine consumed part of the entries cannot leave a hole the next pass
-/// skips: the next pass reads the log again and forces that slice.</para>
-///
-/// <para><b>Beside the operator verb.</b> The verb and the refill plan from the same measured floor, and TimescaleDB serializes
-/// refreshes of one aggregate (55P03). Once the verb is done, the refill's next plan is complete and it deletes the marker.</para>
+/// The service's refill of a rollup the ensure sweep rebuilt WITH NO DATA while raw still held rows (#10320). Its refresh
+/// policy reaches only its start offset back, so older days would stay empty, and the raw purge held.
+/// <para>Each rollup is marked in <c>collect.collector_state</c> (<see cref="RebuiltRollupRefillOwner"/>) with its slice
+/// width, so the refill resumes it. The legacy Query Store hourly is refreshed only while the freeze reads
+/// <see cref="LegacyQueryStoreFreeze.NotReached"/> (#10227).</para>
+/// <para>Rollups go in <see cref="RollupBackfill.Targets"/> order, each waiting on its marked sources, newest first. The
+/// width halves after a pass cut mid-slice and doubles after a fast slice, since one bucket can be slow.</para>
+/// <para>A plain refresh materializes only what the invalidation log still covers, so a slice the log does not fully
+/// cover is forced.</para>
 /// </summary>
 public static partial class TimescaleSupport
 {
@@ -288,11 +259,9 @@ WHERE c.view_schema = 'collect' AND c.view_name = $1";
         return await floor.ExecuteScalarAsync(cancellationToken) is DateTime oldest ? oldest : null;
     }
 
-    /// <summary>The refill's probe of one rollup (#10320): the source's oldest row, the oldest and newest bucket the rollup has
-    /// materialized, and its materialized bytes and approximate row count. <paramref name="materialization"/> is the rollup's
-    /// materialization hypertable, and <c>$1</c> names it as text. The min and max read that hypertable, never the view: a real-time
-    /// view (<c>materialized_only = false</c>) answers them from its source above the watermark too, so an empty rebuilt rollup would
-    /// read as holding its whole source. The newest bucket is the end <see cref="RebuiltRollupRefillSampleSql"/> measures back from.</summary>
+    /// <summary>The refill's probe of one rollup (#10320), <c>$1</c> naming <paramref name="materialization"/> as text. The
+    /// min and max read that hypertable, never the view: a real-time view (<c>materialized_only = false</c>) answers from
+    /// its source above the watermark, so an empty rebuilt rollup would look full.</summary>
     public static string RebuiltRollupRefillProbeSql(string materialization, string source, string sourceTimeColumn, string sourceFilter = "") => $@"
 SELECT
     (SELECT min({sourceTimeColumn}) FROM collect.{source}{sourceFilter}) AS source_oldest,
@@ -301,12 +270,9 @@ SELECT
     approximate_row_count($1::text::regclass) AS materialized_rows,
     hypertable_size($1::text::regclass) AS materialized_bytes";
 
-    /// <summary>The probe's calibration sample (#10320): the distinct buckets and rows the materialization hypertable
-    /// (<paramref name="materialization"/>) holds over <see cref="RebuiltRollupRefillSampleWindow"/> back from its newest bucket. The
-    /// verb's <see cref="RollupBackfill.ProbeSql"/> counts every distinct bucket, a scan that grows with every slice the refill adds.
-    /// <see cref="RebuiltRollupRefillCalibrate"/> turns the sample into bytes per real bucket, so holes are not counted. <c>$1</c> is the
-    /// window's start, bound as a value so the planner excludes every chunk below it. A start computed inside the statement excludes
-    /// none, and a chunk wider than the window is then read whole.</summary>
+    /// <summary>The probe's calibration sample (#10320): distinct buckets and rows of <paramref name="materialization"/> over
+    /// <see cref="RebuiltRollupRefillSampleWindow"/> back from its newest bucket. <c>$1</c> is the window start, bound as a
+    /// value so the planner excludes chunks below it.</summary>
     public static string RebuiltRollupRefillSampleSql(string materialization) => $@"
 SELECT count(DISTINCT bucket) AS sample_buckets, count(*) AS sample_rows
 FROM {materialization}
@@ -330,12 +296,10 @@ SELECT EXISTS (
           JOIN pg_namespace AS n ON n.oid = c.relnamespace
           WHERE n.nspname = i.chunk_schema AND c.relname = i.chunk_name))";
 
-    /// <summary>The calibration the refill hands <see cref="RollupBackfill.Plan"/> (#10320): bytes per bucket the rollup really holds.
-    /// The divisor is the sample's distinct buckets, never the span between the oldest and newest bucket, which counts the holes and so
-    /// under-estimates, the one direction the preflight must not err. The bytes are the sample's share of the materialized bytes by
-    /// rows. With no usable row statistics every byte is charged to the sample, which over-estimates. When the whole span, from
-    /// <paramref name="coverageOldestUtc"/> to <paramref name="newestBucketUtc"/> at <paramref name="bucketWidth"/>, holds more bytes
-    /// per bucket than the sample, the span's density is taken, so a store whose fleet shrank is not under-estimated.</summary>
+    /// <summary>Bytes per bucket the rollup really holds, for <see cref="RollupBackfill.Plan"/> (#10320). Divides by distinct
+    /// buckets, not the span, since holes would under-estimate, which the preflight must not. No row statistics charges all
+    /// bytes to the sample. A denser whole span (<paramref name="coverageOldestUtc"/> to
+    /// <paramref name="newestBucketUtc"/> at <paramref name="bucketWidth"/>) wins, for a store whose fleet shrank.</summary>
     public static RollupBackfillProbe RebuiltRollupRefillCalibrate(
         DateTime? sourceOldestUtc, DateTime? coverageOldestUtc, long sampleBuckets, long sampleRows, long materializedRows, long materializedBytes,
         DateTime? newestBucketUtc = null, TimeSpan bucketWidth = default)
@@ -360,17 +324,10 @@ SELECT EXISTS (
         return new RollupBackfillProbe(sourceOldestUtc, coverageOldestUtc, sampleBuckets, bytes);
     }
 
-    /// <summary>Runs the refill's probe of <paramref name="target"/> (#10320) in one short transaction: the rollup's materialization
-    /// hypertable from the catalog (a rollup that is not a continuous aggregate throws, failing that rollup's pass),
-    /// <see cref="RebuiltRollupRefillProbeSql"/> at the session's planner settings, then <see cref="RebuiltRollupRefillSampleSql"/> with
-    /// the window's start bound. When no chunk the window reaches is compressed, the sample runs under
-    /// <c>SET LOCAL enable_seqscan = off</c>, so a plain chunk wider than the window is read by its bucket index from the start, never
-    /// whole. When a compressed chunk is in the window the setting stays off the sample, since it would push the compressed chunk's table
-    /// to an index scan that reads more than its sequential scan. A chunk compressed or decompressed by hand can leave a plain chunk
-    /// across the window's start, read whole: about one chunk more, same answer. The check and the sample are two statements of a READ
-    /// COMMITTED transaction, so a chunk the policy compresses between them is read under the setting on that pass: a few more buffers,
-    /// same answer. An empty rollup binds no start, and the sample counts nothing. <paramref name="beforeRead"/> is called with each of
-    /// the two read statements just before it runs.</summary>
+    /// <summary>The refill's probe of <paramref name="target"/> (#10320), in one short transaction. With no compressed chunk in
+    /// the window the sample runs under <c>SET LOCAL enable_seqscan = off</c> so a wide plain chunk is read by its bucket
+    /// index. With one, the setting stays off, since an index scan of a compressed chunk reads more. A chunk compressed
+    /// between the statements costs only buffers. <paramref name="beforeRead"/> runs before each read.</summary>
     public static async Task<RollupBackfillProbe> RebuiltRollupRefillProbeAsync(
         NpgsqlConnection connection, RollupBackfillTarget target, CancellationToken cancellationToken,
         Func<NpgsqlCommand, CancellationToken, Task>? beforeRead = null)
@@ -485,15 +442,12 @@ SELECT EXISTS (
     }
 
     /// <summary>
-    /// Works the refill markers the ensure sweep wrote (#10320); see the type's remarks above. Refreshes at most
-    /// <paramref name="maxSlices"/> slices in all. <paramref name="freeSpace"/> answers the disk preflight (the free bytes on the store
-    /// volume, or why they are unknown). <paramref name="budget"/> is the pass's time budget: it sets the width rule and bounds the
-    /// 55P03 wait, and <paramref name="cancellationToken"/> enforces it. <paramref name="warnings"/> keeps each kind of WARNING to once
-    /// per UTC day per rollup and counts a rollup's lock deferrals since a pass last ran one of its slices. With it null, every kind
-    /// warns every time and the lock deferral warning never fires. <paramref name="beforeSlice"/> and <paramref name="afterSlice"/> are
-    /// called around each slice with the view and the slice's bounds. <paramref name="clock"/> answers the time since the pass began
-    /// (a stopwatch unless given). <paramref name="utcNow"/> is the instant the freeze read judges the store at. A throw other than
-    /// cancellation logs, counts, and the next rollup goes on. Cancellation propagates, and the markers stay for the next pass.
+    /// Works the refill markers (#10320), at most <paramref name="maxSlices"/> slices. <paramref name="freeSpace"/> answers
+    /// the disk preflight and <paramref name="budget"/> sets the width rule and bounds the 55P03 wait.
+    /// <paramref name="warnings"/> limits each WARNING to once a UTC day per rollup (null warns every time and drops the
+    /// lock deferral warning). <paramref name="beforeSlice"/> and <paramref name="afterSlice"/> bracket each slice.
+    /// <paramref name="clock"/> and <paramref name="utcNow"/> are seams. A failure moves on to the next rollup,
+    /// cancellation keeps the markers.
     /// </summary>
     public static async Task<RebuiltRollupRefillSummary> RefillRebuiltRollupsAsync(
         NpgsqlConnection connection, ILogger? logger, int maxSlices,

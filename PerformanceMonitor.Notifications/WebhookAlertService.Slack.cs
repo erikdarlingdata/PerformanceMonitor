@@ -80,12 +80,8 @@ public partial class WebhookAlertService
     private const int SlackSectionFieldLimit = 10;
 
     /// <summary>
-    /// Appends <paramref name="fields"/> as many <c>section</c> blocks as it takes to keep each inside
-    /// <see cref="SlackSectionFieldLimit"/>. Consecutive sections carry no divider, so a split reads as one block.
-    /// <para>The field count per item is not bounded upstream (an incident item emits its forensic detail, dedup metadata,
-    /// occurrence counts, an incident start, and #3442's per-party deadlock facts), so splitting here spares each producer
-    /// from knowing what the others contributed.</para>
-    /// <para>An empty list appends nothing: a section with neither <c>text</c> nor non-empty <c>fields</c> is invalid.</para>
+    /// Appends <paramref name="fields"/> as sections of at most <see cref="SlackSectionFieldLimit"/> fields, no divider
+    /// between. An empty list appends nothing, since a section needs text or fields.
     /// </summary>
     private static void AddSlackFieldSections(List<object> blocks, List<object> fields)
     {
@@ -104,15 +100,9 @@ public partial class WebhookAlertService
     internal const int SlackTextObjectLimit = 3000;
 
     /// <summary>
-    /// Slack's documented ceiling on blocks per message. A fifty-first block fails the delivery with the same error string
-    /// as an oversized text object, which is how #3612 hid behind #3493. Both splitters spend only what the payload's other
-    /// blocks leave: the prose splitter (<see cref="AddSlackProseSections"/>) and the structured details
-    /// (<see cref="AddSlackDetailBlocks"/>).
-    /// <para>#3612: analysis pages with 19 to 21 detail items died with <c>invalid_attachments</c> while every text object
-    /// was under its cap and a page with 18 items delivered. At about two blocks per item plus the fixed head and tail,
-    /// that is the fifty-block line. The fixture in <c>SlackDetailsSizeTests</c> reproduces the shape from source: ten
-    /// drill-down items (33 blocks) plus one two-block incident item per distinct query hash, so seven or more incidents
-    /// cross the limit.</para>
+    /// Slack's ceiling on blocks per message: a 51st block fails the delivery with the same error as an oversized text
+    /// object (#3612, #3493). Both <see cref="AddSlackProseSections"/> and <see cref="AddSlackDetailBlocks"/> spend only
+    /// what other blocks leave.
     /// </summary>
     internal const int SlackMessageBlockLimit = 50;
 
@@ -135,12 +125,8 @@ public partial class WebhookAlertService
     internal const int SlackHeaderTextLimit = 150;
 
     /// <summary>
-    /// The most one record of a record-shaped detail (<see cref="AlertDetailItem.Records"/>, #3644) may occupy in a
-    /// section's text: its bold summary line plus its code-blocked text(s), markup included. Sized so a record always fits a
-    /// section beside the detail's heading (bounded at <see cref="SlackDetailHeadingLimit"/> and wrapped in <c>*…*\n</c>,
-    /// four more units), which lets <see cref="AddSlackRecordSections"/> pack records greedily with no record cut between
-    /// sections. A text that would push a record past it is cut with the count stated, through
-    /// <see cref="SlackBoundedText"/>.
+    /// The most one record (<see cref="AlertDetailItem.Records"/>, #3644) takes in a section's text. It always fits
+    /// beside the heading (<see cref="SlackDetailHeadingLimit"/> plus markup), so no record splits across sections.
     /// </summary>
     private const int SlackRecordLimit = SlackTextObjectLimit - SlackDetailHeadingLimit - 4;
 
@@ -190,27 +176,9 @@ public partial class WebhookAlertService
     private const int SlackOmissionReserve = 256;
 
     /// <summary>
-    /// Appends <paramref name="prose"/> as many mrkdwn <c>section</c> blocks as it takes to keep every text object inside
-    /// <see cref="SlackTextObjectLimit"/>, the <see cref="AddSlackFieldSections"/> precedent one level up (#3493). The split
-    /// lands on line boundaries, because the long-prose producers are line-oriented (the Collector Cost Digest is one mover
-    /// per line) and a line cut mid-thought misstates a figure. Only the first section leads with
-    /// <paramref name="header"/>: a repeated header would read as several detail sections.
-    /// <para><b>One splitter, two callers (#3612).</b> The alert's flat prose (<see cref="SlackProseHeader"/>) and a
-    /// structured detail's <see cref="AlertDetailItem.Body"/> (<c>*Heading*</c>) are one mrkdwn section under one ceiling to
-    /// Slack, so <see cref="AddSlackDetailBlocks"/> routes every body through this one and the omission wording,
-    /// continuation marker and packing arithmetic are shared.</para>
-    /// <para><b>The block budget.</b> <paramref name="blockBudget"/> is what the payload's other blocks leave under
-    /// <see cref="SlackMessageBlockLimit"/>, and the prose degrades when it cannot fit, never the structured details. The
-    /// producers with long prose (the digest, the self-alerts) carry no structured context, and alerts with heavy
-    /// per-incident details carry short prose or prose suppressed as redundant
-    /// (<see cref="AlertDetailText.ProseForDelivery"/>). The details reserve one block for prose when there is one, so every
-    /// caller passes at least one, and the packer floors it at one so the repack loop's termination does not depend on three
-    /// call sites' subtraction (review note on #3618).</para>
-    /// <para><b>Degrading is stated.</b> A prose the budget cannot hold keeps as many whole lines as fit and ends with one
-    /// omission line naming how many lines were dropped and quoting the first of them. The producers rank lines
-    /// most-significant-first, so the first dropped line is the headline of what the reader is missing. The omission line
-    /// points to the full text (<see cref="SlackOmissionPointer"/>). A budget of one costs what the single section did, so a
-    /// payload whose other blocks crowd the limit is no worse off.</para>
+    /// Appends <paramref name="prose"/> as mrkdwn sections within <see cref="SlackTextObjectLimit"/>, split on lines
+    /// (#3493, #3612), the first led by <paramref name="header"/>. <paramref name="blockBudget"/> is what other blocks
+    /// leave under <see cref="SlackMessageBlockLimit"/>: prose degrades, never details, ending with an omission line.
     /// </summary>
     private static void AddSlackProseSections(List<object> blocks, string header, string prose, int blockBudget)
     {
@@ -366,28 +334,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Appends <paramref name="details"/> as divider-led block runs inside <paramref name="blockBudget"/>, dropping whole
-    /// details from the end and stating what is omitted when they cannot all fit. The detail-side half of the #3493
-    /// discipline (#3612).
-    /// <para><b>The budget is on blocks, not on facts or details.</b> An analysis page carries its whole finding as
-    /// details: a Diagnosis item, advice, the remediation T-SQL pointer, one item per drill-down the story's fact keys
-    /// attach (three of seven are 30 to 40 fields wide, so four or five blocks each), and one incident item per distinct
-    /// query hash (up to fifteen). For a five-fact plan-regression story that is two head blocks, 33 for the ten fixed
-    /// items, two per incident and two footer blocks (37 + 2 x incidents), so the seventh incident is the fifty-first
-    /// block. The same 18 items can land either side of the line depending on their field counts, so the budget is computed
-    /// from the rendered runs.</para>
-    /// <para><b>What drops first.</b> Producers order details most-essential-first (analysis: Diagnosis, Advice, the T-SQL
-    /// pointer, drill-downs, incident fingerprints), so keeping the longest prefix that fits keeps the finding and drops
-    /// the drill-down tail. A body detail that reaches the boundary takes the remaining blocks and states its own line
-    /// omission, because a shortened advice beats a missing one. No detail is skipped to make room for a smaller one behind
-    /// it. The omission item's two blocks are held back only while something can still be dropped: the last detail is
-    /// offered the whole remainder, so a page whose only degradation is a shortened body carries no omission item.</para>
-    /// <para><b>The omission names the items.</b> The final run is a divider and one section naming how many details were
-    /// dropped, listing their headings (the identity of a detail, such as "Incident 7 of 11"), and pointing at the surfaces
-    /// that carry the whole document (<see cref="SlackOmissionPointer"/>). Its cost (<see cref="SlackDetailOmissionCost"/>)
-    /// is charged against the budget before any detail is kept.</para>
-    /// <para>When every run fits the budget the runs are appended unchanged. The text-object caps the runs apply
-    /// (<see cref="RenderSlackDetail"/>) only change a payload Slack would reject.</para>
+    /// Appends <paramref name="details"/> inside <paramref name="blockBudget"/> (#3493, #3612). Details are most essential
+    /// first, so the longest fitting prefix is kept and none is skipped for a later one. Dropped ones are named in a final
+    /// section (<see cref="SlackOmissionPointer"/>) whose cost is charged first.
     /// </summary>
     private static void AddSlackDetailBlocks(List<object> blocks, List<AlertDetailItem> details, int blockBudget)
     {
@@ -494,11 +443,8 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// One detail's block run: its leading divider, then a fixed pointer for remediation T-SQL (never inlined on a chat
-    /// surface), a <c>*Heading*</c>-led mrkdwn section for a body, record sections for a record-shaped detail (#3644), or
-    /// field sections (heading first, then <c>*label:*</c> fields) for everything else. #3612 bounds each text object: the
-    /// body goes through the prose splitter (<see cref="AddSlackProseSections"/>) with the heading as its header and
-    /// <paramref name="bodyBlockBudget"/> as its block budget, and every field through <see cref="SlackFieldText"/>.
+    /// One detail's block run: divider, then a fixed pointer for remediation T-SQL (never inlined on chat), a body,
+    /// records (#3644) or fields. Every text object is bounded (#3612), the body by <paramref name="bodyBlockBudget"/>.
     /// </summary>
     private static List<object> RenderSlackDetail(AlertDetailItem detail, int bodyBlockBudget)
     {
@@ -542,41 +488,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// A record-shaped detail (#3644) as mrkdwn sections: <c>*Heading*</c> leads the first, and each record
-    /// is one visual unit under it — a bold line <c>*#N · Database: … · Total Cpu Ms: 3,088,689 · …*</c>
-    /// over its text in a triple-backtick code block — stacked top to bottom. Read live on a production High
-    /// CPU page: the same rows as seven <c>fields</c> per query put query #1's text beside query #2's hash and
-    /// #3's database beside #2's SQL, because Slack fills a section's <c>fields</c> two across in submission
-    /// order; a section's <c>text</c> has one column, so a record cannot be pulled apart by its neighbour,
-    /// and a long text dislocates nothing but itself. The code block also takes the SQL OUT of mrkdwn
-    /// interpretation, which a field never did (<c>&gt;</c> at a line start is a quote, <c>*</c> pairs
-    /// bold).
-    ///
-    /// <para><b>Block cost: the divider plus as many sections as the records pack into under the
-    /// text-object ceiling — ONE for every drill-down the producer emits.</b> #3644 sketched one section per
-    /// record (three records, three sections); that costs MORE than the fields did for a narrow record —
-    /// three three-attribute rows are ten fields, one section, two blocks, and would become four — and the
-    /// #3612 budget is measured in blocks, so a layout fix that widened the card would push incidents off
-    /// the page to buy readability. Packing does not: records are appended to the current section while
-    /// the section stays inside <see cref="SlackTextObjectLimit"/>, and a record that would cross it opens
-    /// the next section (no heading on a continuation — a repeated heading would read as a second detail),
-    /// so the cost is <c>1 + ceil(records ÷ what fits)</c>, at most one section per record and never more
-    /// than the fields cost. Each record is bounded by <see cref="SlackRecordLimit"/>, which is what
-    /// guarantees any record fits a section with the heading; the fixture's six record-shaped drill-downs
-    /// (3 rows each, texts at the collector's 500) measure 474 to 2,614 characters and one section apiece,
-    /// so the five-fact page's fixed items fall from 33 blocks to 20 and the message from 37 + 2×incidents
-    /// to 24 + 2×incidents — thirteen incidents fit where six did, and the three production pages #3612
-    /// could deliver only by dropping incidents now deliver whole (<c>SlackDetailsSizeTests</c>). Visually
-    /// one section holding three records and three sections holding one each are the same stack; Slack
-    /// puts no rule between consecutive sections.</para>
-    ///
-    /// <para><b>Inside a record.</b> The summary is bounded at <see cref="SlackRecordSummaryLimit"/> with a
-    /// trailing ellipsis (it never fires; see the constant), then the texts share what is left of the
-    /// record's room equally, each through <see cref="SlackBoundedText"/> so a cut states its count in
-    /// characters the reader can count, on a whole character (#3622). One text carries no label — the
-    /// heading says what the drill-down is and the summary says whose row this is; "Query Text" would add
-    /// nothing — and two or more (a blocking chain's blocked and blocking SQL) are each led by their label
-    /// in italics so the reader can tell them apart.</para>
+    /// A record-shaped detail (#3644) as sections, one text block per record, because a section's <c>fields</c> fill two
+    /// across and separate its parts. Records pack up to <see cref="SlackTextObjectLimit"/> to save blocks (#3612), and
+    /// long texts share the room through <see cref="SlackBoundedText"/> (#3622).
     /// </summary>
     private static void AddSlackRecordSections(List<object> run, string heading, List<AlertDetailRecord> records)
     {
@@ -704,30 +618,16 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// One detail field's text object, <c>*label:*</c> over its value, inside
-    /// <see cref="SlackFieldTextLimit"/>. A value too long for the field keeps its leading stretch and
-    /// states the cut inline — how many characters were omitted and where the whole value lives — the
-    /// same posture as the prose and detail omissions, in the field's own text because a field has no
-    /// room for a closing line. Two passes size the kept stretch: the first against the longest count
-    /// the note could carry, the second against the count it actually carries, so the result never
-    /// exceeds the limit. Every field inside the limit renders the pre-#3612 bytes.
-    ///
-    /// <para>#3622: the kept stretch ends on a whole character (<see cref="SlackCutLength"/>), and the
-    /// omitted count is stated in the characters a reader would count — text elements, so one emoji is
-    /// one, a letter with its combining accent is one — not in UTF-16 units. Kept plus omitted is the
-    /// value's own character count, which is the only arithmetic a reader can check. The count can
-    /// only be at or below the UTF-16 count the first sizing pass allowed for, so the note can only be
-    /// narrower than the room held for it, and the field stays inside its limit.</para>
+    /// One detail field's text object inside <see cref="SlackFieldTextLimit"/>. A long value keeps its leading stretch,
+    /// on a whole character (<see cref="SlackCutLength"/>, #3622), and states how many characters were omitted and
+    /// where the whole value is. The count is in text elements, not UTF-16 units.
     /// </summary>
     private static string SlackFieldText(string label, string value) =>
         SlackBoundedText($"*{SlackEscape(label)}:*\n", value, SlackFieldTextLimit);
 
     /// <summary>
-    /// <paramref name="prefix"/> over <paramref name="value"/> inside <paramref name="limit"/>, the cut
-    /// stated inline when there is one — the mechanics of <see cref="SlackFieldText"/>, which is this at
-    /// <see cref="SlackFieldTextLimit"/> with a <c>*label:*</c> prefix, lifted out (#3644) so a record's
-    /// code-blocked text (<see cref="SlackRecordText"/>, empty prefix, the record's share) states its cut in
-    /// exactly the words and the characters a cut field does. One note, one arithmetic, two sites.
+    /// <paramref name="prefix"/> over <paramref name="value"/> within <paramref name="limit"/>, stating any cut, shared
+    /// by field and record text (#3644).
     /// </summary>
     private static string SlackBoundedText(string prefix, string rawValue, int limit)
     {
@@ -760,37 +660,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// The length of the longest leading stretch of <paramref name="text"/> that fits inside
-    /// <paramref name="limit"/> UTF-16 units without cutting through a character (#3622). Every Slack text
-    /// cut in this builder passes through here — the prose hard split and the omission line's quoted
-    /// fragment (#3493); the detail heading, the field label, the field value and the omitted-headings
-    /// list (#3612) — because each of them sized its cut in UTF-16 units, and a cut landing between the
-    /// two halves of a surrogate pair (any emoji, any supplementary-plane character, in a query text, a
-    /// database name or an advice string) left an unpaired surrogate at the boundary. <c>JsonSerializer</c>
-    /// does not emit that as a lone escape and Slack does not reject it — measured here, System.Text.Json
-    /// substitutes U+FFFD, the same relaxation <see cref="EscapeForJson"/> already relies on — so the
-    /// payload delivered, and what it delivered was wrong: the reader saw a replacement glyph (\uFFFD) that
-    /// was never in the value, the "leading stretch" a cut field claims to show was no longer a prefix of
-    /// the value, the hard split lost the character outright (each half became its own glyph, one per
-    /// section), and the field's stated "N more characters" counted UTF-16 units the reader cannot see.
-    /// #3622 expected the invalid-payload door; the door it actually opened is a payload that lies.
-    ///
-    /// <para><b>Grapheme, not code point, at every site.</b> The cut lands on a text-element boundary — an
-    /// extended grapheme cluster, the unit a reader counts as one character: an emoji with its skin-tone
-    /// modifier, a base letter with its combining accent, a CR LF pair — so no site can leave half a
-    /// visible character behind, and the one omission that is stated in characters
-    /// (<see cref="SlackFieldText"/>) cuts and counts in the same unit. The recommendation on #3622 was a
-    /// code-point cut at the two long-prose sites on cost grounds, and that trade does not exist: the walk
-    /// is bounded by <paramref name="limit"/>, not by the text — it stops at the first element that would
-    /// cross the limit, and the window it hands the segmenter ends two units past the limit rather than at
-    /// the end of the text (see the loop) — so it costs the same at a 120-character fragment as at a
-    /// 3,000-character section, and one rule at six sites is cheaper to keep true than two. The one input a whole-element cut cannot
-    /// serve is a single element wider than the whole limit — a run of combining marks with no base, the
-    /// "Zalgo text" a query comment can carry — where keeping whole elements would keep nothing and the
-    /// hard-split loop would never advance; there the cut falls back to the code-point boundary (one unit
-    /// before a surrogate pair, else the limit itself), because a valid payload showing a broken glyph
-    /// beats a delivery that hangs. Callers pass limits in the hundreds and thousands, so the fallback
-    /// always keeps at least one unit.</para>
+    /// Longest leading stretch of <paramref name="text"/> within <paramref name="limit"/> UTF-16 units that splits no
+    /// grapheme cluster (#3622): System.Text.Json turns a lone surrogate into U+FFFD. A single element wider than the limit
+    /// falls back to a code-point cut, so the split loop advances.
     /// </summary>
     internal static int SlackCutLength(ReadOnlySpan<char> text, int limit)
     {
@@ -866,22 +738,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Builds a Slack incoming webhook payload with a colored attachment sidebar.
-    /// Uses Slack Block Kit for rich formatting.
-    /// <para>#2710: a non-null <paramref name="triageUrl"/> adds a context block holding a mrkdwn link to the
-    /// computed triage page, placed above the "Sent by" context footer. #6965: a link, not a url button, because
-    /// a url button still sends Slack interaction payloads that a webhook-only app cannot answer. Null renders
-    /// the pre-#2710 payload.</para>
-    /// <para>#3297: <paramref name="detailText"/> is the alert's flat prose detail, rendered as mrkdwn
-    /// <c>section</c> blocks directly under the field block — Block Kit's home for prose, and above
-    /// the per-incident dividers so the remedy reads before the drill-down. #3493: as many section blocks
-    /// as its size needs rather than one, each inside Slack's per-text-object ceiling and all of them
-    /// inside the message's block budget — see <see cref="AddSlackProseSections"/>.</para>
-    /// <para>#3612: the structured details are under the same discipline — every body through the same
-    /// splitter, every field inside the field cap, and the whole run inside the block budget the head and
-    /// footer leave, dropping whole details from the end with the omission stated — see
-    /// <see cref="AddSlackDetailBlocks"/>. The message never exceeds <see cref="SlackMessageBlockLimit"/>
-    /// blocks by construction, whichever half is heavy.</para>
+    /// Builds a Slack webhook Block Kit payload with a colored sidebar. <paramref name="triageUrl"/> (#2710) is a mrkdwn
+    /// link, not a url button, as a webhook-only app cannot answer the interaction (#6965).
+    /// <paramref name="detailText"/> (#3297) renders under the fields, degrading to fit the block limit (#3493, #3612).
     /// </summary>
     internal static string BuildSlackPayload(
         string metricName,
