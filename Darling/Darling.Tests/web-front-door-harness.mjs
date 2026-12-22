@@ -112,11 +112,9 @@ const measureBodyHeights = () => Object.defineProperty(FakeNode.prototype, "offs
   get() { return this.className === "fleet-store-body" ? 1000 + 100 * all(this, (n) => String(n.className).startsWith("server-card")).length : undefined; },
 });
 
-/* #12567: the page measures a probe (a roll-up, the all-healthy line, a one-card grid and the Updated line) to size a loading section. No layout
-   engine runs here, so these stubs lay the probe out: each piece has a height, a node sits below the pieces before it in its parent, and a card is
-   as tall as the chip rows its band draws, three chips to a row as .metric-bands lays them out. A chip row is as tall as its tallest chip, and a
-   chip is as tall as the lines of its detail: a pending chip draws a span a line, a detail that wraps takes a line for each wrapChars characters
-   and any other detail takes one line. Mode "none" measures nothing (a page with no layout) and "zero" measures a card of no height. */
+/* #12567: no layout engine runs here, so these stubs lay out the probe the page measures to size a loading section: a card is as tall as its chip
+   rows, three chips to a row as .metric-bands lays them out, and a row as tall as its chip with the most detail lines. Mode "none" measures nothing
+   (a page with no layout) and "zero" measures a card of no height. */
 const PROBE = { rollup: 100, healthy: 60, updated: 20, cardBase: 90, chipRow: 60, chipLine: 12, chipsPerRow: 3, wrapChars: 35 };
 let probeMode = "layout";
 const chipLines = (chip) => {
