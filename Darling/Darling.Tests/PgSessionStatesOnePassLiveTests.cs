@@ -12,6 +12,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -19,7 +20,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #11776: <c>get_pg_session_states</c> reads the window in one pass with no join. The first test holds the rows a small seed must
-/// produce: several rows per capture id, a backend seen in several captures, a pid reused by a second backend, rows with no backend id
+/// produce: several rows per capture time (each with its own collection id), a backend seen in several captures, a pid reused by a second backend, rows with no backend id
 /// and a limit that cuts the list. The second bounds the work: a join on <c>IS NOT DISTINCT FROM</c> is a nested loop that removes about
 /// the square of the group count by join filter, one pass removes none.
 /// </summary>
@@ -44,7 +45,7 @@ INSERT INTO collect.pg_session_states
      xact_duration_ms, state_duration_ms, horizon_age, is_idle_in_transaction, is_horizon_holder, state_is_redacted,
      total_sessions, active_sessions, idle_in_transaction_sessions, reportable_sessions)
 VALUES ($1, $2, $3, $4, $5, $6, 'Sales', 'app', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)", connection);
-        command.Parameters.AddWithValue(captureId);
+        command.Parameters.AddWithValue(CollectionIdGenerator.Next());
         command.Parameters.AddWithValue(time);
         command.Parameters.AddWithValue(ServerId);
         command.Parameters.AddWithValue(ServerName);

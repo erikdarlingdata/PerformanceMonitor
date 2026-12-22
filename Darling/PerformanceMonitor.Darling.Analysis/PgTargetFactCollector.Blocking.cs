@@ -456,8 +456,8 @@ LIMIT 25";
         bool QueryTextTruncated);
 
     /// <summary>One head blocker in one capture: a blocker that is not itself blocked in that capture, with the
-    /// sessions behind it (every waiter reachable through the blocked → blocking edges), the depth of the longest
-    /// path, and the head's own state as the edge rows carried it.</summary>
+    /// sessions behind it (every waiter reachable through the blocked → blocking edges), the longest of their shortest
+    /// distances from it, and the head's own state as the edge rows carried it.</summary>
     internal sealed record PgBlockingHead(
         int Pid,
         string ApplicationName,
@@ -481,8 +481,8 @@ LIMIT 25";
     /// The <c>BlockingChainReconstructor</c> idea, ported and not its code: the SQL Server reconstructor's
     /// (spid, ecid, monitor_loop) triples, 1900-01-01 sentinel and report dedupe do not exist here. A PostgreSQL capture is
     /// one moment's edge list. A head is a <c>blocking_pid</c> that is not any row's <c>blocked_pid</c> in the capture,
-    /// the sessions behind it are the waiters reachable by "who is blocked by X" edges, and depth is the longest such
-    /// path. A waiter blocked by two pids (parallel workers, multiple lock holders) is counted behind each head. A visited
+    /// the sessions behind it are the waiters reachable by "who is blocked by X" edges, and depth is the largest
+    /// shortest distance from the head to one of them. A waiter blocked by two pids (parallel workers, multiple lock holders) is counted behind each head. A visited
     /// set on every walk tolerates cycles, and a blocked pid no head reaches is a cycle in flight, reported on the capture.
     /// </summary>
     internal static PgBlockingCapture ReconstructBlockingCapture(DateTime capturedAt, IReadOnlyList<PgBlockingEdgeSample> edges)
