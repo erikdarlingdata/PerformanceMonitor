@@ -1855,6 +1855,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         using var reading = new ManualResetEventSlim();
         Thread? reader = null;
         Thread? writer = null;
+        TimeSpan? writerTimeout = writerHasATimeout ? TimeSpan.FromSeconds(30) : null;
 
         /* After the pass's last hold, a writer waits behind another thread's read lock. */
         var result = await SlowPassAsync(afterStep: step =>
@@ -1872,7 +1873,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             });
             reader.Start();
             reading.Wait();
-            writer = new Thread(() => { using var held = writerHasATimeout ? _store!.AcquireWriteLock(TimeSpan.FromSeconds(30)) : _store!.AcquireWriteLock(); });
+            writer = new Thread(() => { using var held = _store!.AcquireWriteLock(writerTimeout); });
             writer.Start();
             SpinWait.SpinUntil(() => _store!.WriterIsWaiting, TimeSpan.FromSeconds(10));
         });
