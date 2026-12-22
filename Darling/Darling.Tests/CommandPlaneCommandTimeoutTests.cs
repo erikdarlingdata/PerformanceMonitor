@@ -238,13 +238,6 @@ public sealed class CommandPlaneCommandTimeoutTests
     }
 
 
-    /// <summary>
-    /// Seconds of a <c>TimeSpan</c> field declared in one of this project's sources, read from the source
-    /// because the field is private. Fails the test rather than returning a default when the field is gone.
-    /// </summary>
-    internal static int SecondsOfPrivateTimeSpan(string file, string field) =>
-        SecondsOfTimeSpanFile(SourcePath(file), field);
-
     /// <summary>Seconds of a <c>TimeSpan</c> field in a named source file, failing loudly on a miss.</summary>
     private static int SecondsOfTimeSpanFile(string path, string field)
     {
@@ -348,8 +341,6 @@ public sealed class CommandPlaneCommandTimeoutTests
         return -1;
     }
 
-
-    private static string SourcePath(string relative) => ProjectPath("PerformanceMonitor.Darling.Service", relative);
 
     private static string ProjectPath(string project, string relative)
     {

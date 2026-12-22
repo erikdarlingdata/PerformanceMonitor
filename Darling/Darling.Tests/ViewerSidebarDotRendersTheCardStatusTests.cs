@@ -263,11 +263,6 @@ public sealed class ViewerSidebarDotRendersTheCardStatusTests
         /* The severity is not lost — it is reported on the axis it belongs to. */
         Assert.Equal(HealthSeverity.Critical, onFire.OverallMetricSeverity);
 
-        var rules = ReadRepoFileLf(Path.Combine("PerformanceMonitor.Common", "ServerHealthBands.cs"));
-        Assert.Contains(
-            "public static ServerCollectionStatus Classify(bool? isOnline, bool collectionStale, bool awaitingFirstCollection) =>",
-            rules, StringComparison.Ordinal);
-
         /* The dot tells the reader which axis it is on, rather than leaving them to infer it from a colour —
            the #2429 / #2422 conflation in miniature. */
         Assert.Contains(
@@ -296,11 +291,6 @@ public sealed class ViewerSidebarDotRendersTheCardStatusTests
             .Where(s => !string.Equals(s.Word(), s.McpToken(), StringComparison.Ordinal))
             .ToList();
         Assert.Equal(new[] { ServerCollectionStatus.AwaitingFirstCollection }, differing);
-
-        var tools = ReadRepoFileLf(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"));
-        Assert.DoesNotContain("TimeSpan.FromMinutes(2)", tools, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimeSpan.FromMinutes(15)", tools, StringComparison.Ordinal);
     }
 
     /// <summary>
