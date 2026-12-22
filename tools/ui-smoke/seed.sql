@@ -378,7 +378,7 @@ FROM ui_minutes m
 CROSS JOIN (VALUES
     (1, 'active', 'appdb', 'app_rw', 'orders-api', '10.0.0.11', 12, 0, 3),
     (2, 'idle', 'appdb', 'app_rw', 'orders-api', '10.0.0.11', 20, 0, 90),
-    (3, 'idle in transaction', 'analytics', 'reporter', 'nightly-revenue-reconciliation-and-ledger-export-worker-for-finance-team-01', '10.0.0.12', 4, 2, 1900),
+    (3, 'idle in transaction', 'analytics', 'reporter', 'nightly-revenue-reconciliation-and-ledger-export-worker-for-the-finance-reporting-team', '10.0.0.12', 4, 2, 1900),
     (4, 'active', 'analytics', 'etl', NULL, NULL, 6, 0, NULL)) AS g(n, state, db, usr, app, addr, conns, idle, secs);
 
 -- pg_server_config: an older capture and a newer one an hour back, where work_mem went from 4MB to 16MB.
