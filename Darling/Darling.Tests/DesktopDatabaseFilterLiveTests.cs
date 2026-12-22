@@ -24,6 +24,7 @@ using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using ScottPlot.WPF;
 using Xunit;
+using static Darling.Tests.DesktopDatabaseFilterLiveTests;
 
 namespace Darling.Tests;
 
@@ -43,13 +44,13 @@ namespace Darling.Tests;
 public sealed class DesktopDatabaseFilterLiveTests
 {
     /* #1776 own-store: this class owns the rows of its one deterministic server, seeds them itself and removes them. */
-    private const string ServerName = "darling-desktop-dbfilter-e2e";
-    private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
-    private const string DbA = "DeskDbA";
-    private const string DbB = "DeskDbB";
+    internal const string ServerName = "darling-desktop-dbfilter-e2e";
+    internal static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
+    internal const string DbA = "DeskDbA";
+    internal const string DbB = "DeskDbB";
     private const string DbC = "DeskDbC";
-    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-    private const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the live desktop database-filter test.";
+    internal static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+    internal const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the live desktop database-filter test.";
 
     private static readonly string[] AB = { DbA, DbB };
 
@@ -371,6 +372,66 @@ public sealed class DesktopDatabaseFilterLiveTests
         }
     }
 
+    internal static DateTime Naive(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
+
+    internal static async Task<NpgsqlConnection> SeedAsync(string cs, CancellationToken ct)
+    {
+        var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        return connection;
+    }
+
+    internal static Task InsertIndexRowAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string? db, string table, long rowLockWaitMs) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, row_lock_wait_count, row_lock_wait_in_ms, page_lock_wait_count, page_lock_wait_in_ms, index_lock_promotion_count, page_latch_wait_in_ms, page_io_latch_wait_in_ms)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)",
+            CollectionIdGenerator.Next(), t, ServerId, ServerName, db, "dbo", 100, table, 1,
+            "PK_" + table, "CLUSTERED", 90m, 85m, 500_000L, 80L, rowLockWaitMs, 5L, 60L, 2L, 30L, 10L);
+
+    internal static Task InsertConfigAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string? db, bool optimizedLocking) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO database_config (config_id, capture_time, server_id, server_name, database_name, is_optimized_locking_on) VALUES ($1,$2,$3,$4,$5,$6)",
+            CollectionIdGenerator.Next(), Naive(t), ServerId, ServerName, db, optimizedLocking);
+
+    internal static Task InsertFileIoAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string db, string file, long reads) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO file_io_stats (collection_id, collection_time, server_id, server_name, database_name, file_name, file_type, physical_name, size_mb, delta_reads, delta_writes, delta_read_bytes, delta_write_bytes, delta_stall_read_ms, delta_stall_write_ms, sample_interval_seconds)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
+            CollectionIdGenerator.Next(), Naive(t), ServerId, ServerName, db, file, "ROWS", "D:\\data\\" + file, 1000m, reads, 5L, reads * 8192, 40960L, reads * 2, 10L, 60);
+
+    internal static Task InsertSizeAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string db, decimal sizeMb) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, file_id, file_type_desc, file_name, physical_name, total_size_mb, used_size_mb)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+            CollectionIdGenerator.Next(), Naive(t), ServerId, ServerName, db, 5, 1, "ROWS", db + "_data", "C:\\data\\" + db + ".mdf", sizeMb, sizeMb / 2);
+
+    internal static Task InsertPvsAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string db, decimal pvsMb) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO pvs_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, is_accelerated_database_recovery_on, persistent_version_store_size_mb, database_data_size_mb)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            CollectionIdGenerator.Next(), Naive(t), ServerId, ServerName, db, 7, true, pvsMb, 1000m);
+
+    private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        using var cleanup = new NpgsqlCommand(
+            $"DELETE FROM index_object_stats WHERE server_id = {ServerId}; DELETE FROM file_io_stats WHERE server_id = {ServerId}; "
+            + $"DELETE FROM database_size_stats WHERE server_id = {ServerId}; DELETE FROM pvs_stats WHERE server_id = {ServerId}; DELETE FROM database_config WHERE server_id = {ServerId}; "
+            + $"DELETE FROM servers WHERE server_id = {ServerId};",
+            connection);
+        await cleanup.ExecuteNonQueryAsync(ct);
+    }
+}
+
+/// <summary>
+/// #5312: the Darling viewer's tabs hand the saved database filter to their reads. Own database
+/// (<see cref="ScratchPostgres"/>), and the theme collection because the tabs are built with the viewer's resources.
+/// </summary>
+[Collection("application-theme")]
+public sealed class DesktopDatabaseFilterTabLiveTests
+{
     /// <summary>
     /// The tabs' own loads, run unshown against the store: the File I/O sub-tabs and the FinOps reads (sizes, size chart,
     /// PVS grid and trend, storage growth, locking) show the saved filter's database alone. The health score's free-space
@@ -379,16 +440,16 @@ public sealed class DesktopDatabaseFilterLiveTests
     [Fact]
     public async Task TheViewersTabs_ReadOnlyTheSavedFilterDatabases_AndTheHealthScoreStaysServerWide()
     {
-        var cs = ConnectionString;
-        Assert.SkipWhen(string.IsNullOrEmpty(cs), SkipReason);
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
-        await using var viewer = new ViewerDataService(cs!);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
         var storeDir = Path.Combine(Path.GetTempPath(), "FilterTabs_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(storeDir);
-        var bodySucceeded = false;
         try
         {
-            using var connection = await SeedAsync(cs!, ct);
+            using var connection = await SeedAsync(scratch.ConnectionString, ct);
             var now = DateTime.UtcNow;
             foreach (var (db, size, on) in new[] { (DbA, 100m, false), (DbB, 1000m, true) })
             {
@@ -405,6 +466,11 @@ public sealed class DesktopDatabaseFilterLiveTests
                 "UPDATE database_size_stats SET used_size_mb = CASE WHEN database_name = $2 THEN total_size_mb ELSE 0 END WHERE server_id = $1", ServerId, DbA);
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization) VALUES ($1, $2, $3, $4, $2, 40, 1)",
+                CollectionIdGenerator.Next(), Naive(now.AddMinutes(-5)), ServerId, ServerName);
+
+            /* The utilization read returns no row without a memory sample. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, available_physical_memory_mb, target_server_memory_mb, total_server_memory_mb, buffer_pool_mb) VALUES ($1, $2, $3, $4, 16000, 8000, 12000, 12000, 8000)",
                 CollectionIdGenerator.Next(), Naive(now.AddMinutes(-5)), ServerId, ServerName);
 
             var server = new DarlingServer(ServerId, ServerName, ServerName, isEnabled: true, sqlMajorVersion: 16);
@@ -492,13 +558,10 @@ public sealed class DesktopDatabaseFilterLiveTests
                     }
                 }
             });
-
-            bodySucceeded = true;
         }
         finally
         {
             try { Directory.Delete(storeDir, recursive: true); } catch { /* best-effort cleanup */ }
-            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
         }
     }
 
@@ -512,56 +575,4 @@ public sealed class DesktopDatabaseFilterLiveTests
     private static List<string> Legends(FrameworkElement tab, string chart) =>
         Named<WpfPlot>(tab, chart).Plot.PlottableList.SelectMany(p => p.LegendItems).Select(i => i.LabelText)
             .Where(t => t.StartsWith("Desk", StringComparison.Ordinal)).ToList();
-
-    private static DateTime Naive(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
-
-    private static async Task<NpgsqlConnection> SeedAsync(string cs, CancellationToken ct)
-    {
-        var connection = new NpgsqlConnection(cs);
-        await connection.OpenAsync(ct);
-        await PgMigrations.MigrateAsync(connection, ct);
-        await DeleteRowsAsync(connection, ct);
-        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-        return connection;
-    }
-
-    private static Task InsertIndexRowAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string? db, string table, long rowLockWaitMs) =>
-        DarlingMcpTestData.ExecAsync(connection, ct,
-            @"INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, row_lock_wait_count, row_lock_wait_in_ms, page_lock_wait_count, page_lock_wait_in_ms, index_lock_promotion_count, page_latch_wait_in_ms, page_io_latch_wait_in_ms)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)",
-            CollectionIdGenerator.Next(), t, ServerId, ServerName, db, "dbo", 100, table, 1,
-            "PK_" + table, "CLUSTERED", 90m, 85m, 500_000L, 80L, rowLockWaitMs, 5L, 60L, 2L, 30L, 10L);
-
-    private static Task InsertConfigAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string? db, bool optimizedLocking) =>
-        DarlingMcpTestData.ExecAsync(connection, ct,
-            "INSERT INTO database_config (config_id, capture_time, server_id, server_name, database_name, is_optimized_locking_on) VALUES ($1,$2,$3,$4,$5,$6)",
-            CollectionIdGenerator.Next(), Naive(t), ServerId, ServerName, db, optimizedLocking);
-
-    private static Task InsertFileIoAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string db, string file, long reads) =>
-        DarlingMcpTestData.ExecAsync(connection, ct,
-            @"INSERT INTO file_io_stats (collection_id, collection_time, server_id, server_name, database_name, file_name, file_type, physical_name, size_mb, delta_reads, delta_writes, delta_read_bytes, delta_write_bytes, delta_stall_read_ms, delta_stall_write_ms, sample_interval_seconds)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
-            CollectionIdGenerator.Next(), Naive(t), ServerId, ServerName, db, file, "ROWS", "D:\\data\\" + file, 1000m, reads, 5L, reads * 8192, 40960L, reads * 2, 10L, 60);
-
-    private static Task InsertSizeAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string db, decimal sizeMb) =>
-        DarlingMcpTestData.ExecAsync(connection, ct,
-            @"INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, file_id, file_type_desc, file_name, physical_name, total_size_mb, used_size_mb)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
-            CollectionIdGenerator.Next(), Naive(t), ServerId, ServerName, db, 5, 1, "ROWS", db + "_data", "C:\\data\\" + db + ".mdf", sizeMb, sizeMb / 2);
-
-    private static Task InsertPvsAsync(NpgsqlConnection connection, CancellationToken ct, DateTime t, string db, decimal pvsMb) =>
-        DarlingMcpTestData.ExecAsync(connection, ct,
-            @"INSERT INTO pvs_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, is_accelerated_database_recovery_on, persistent_version_store_size_mb, database_data_size_mb)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-            CollectionIdGenerator.Next(), Naive(t), ServerId, ServerName, db, 7, true, pvsMb, 1000m);
-
-    private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
-    {
-        using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM index_object_stats WHERE server_id = {ServerId}; DELETE FROM file_io_stats WHERE server_id = {ServerId}; "
-            + $"DELETE FROM database_size_stats WHERE server_id = {ServerId}; DELETE FROM pvs_stats WHERE server_id = {ServerId}; DELETE FROM database_config WHERE server_id = {ServerId}; DELETE FROM cpu_utilization_stats WHERE server_id = {ServerId}; "
-            + $"DELETE FROM servers WHERE server_id = {ServerId};",
-            connection);
-        await cleanup.ExecuteNonQueryAsync(ct);
-    }
 }

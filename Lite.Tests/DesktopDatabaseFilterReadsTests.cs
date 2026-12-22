@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
@@ -450,9 +451,15 @@ WITH file_totals AS (
             (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
             VALUES ($1, $2, $3, 'Srv', $2, 40, 0)",
             _nextId++, Minute(5), ServerId);
+        /* The utilization read returns no row without a memory sample. */
+        await ExecAsync(@"INSERT INTO memory_stats
+            (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, available_physical_memory_mb,
+             target_server_memory_mb, total_server_memory_mb, buffer_pool_mb)
+            VALUES ($1, $2, $3, 'Srv', 16000, 8000, 12000, 12000, 8000)",
+            _nextId++, Minute(5), ServerId);
 
         var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(TabServer()));
-        foreach (var table in new[] { "file_io_stats", "database_size_stats", "pvs_stats", "index_object_stats", "database_config", "cpu_utilization_stats" })
+        foreach (var table in new[] { "file_io_stats", "database_size_stats", "pvs_stats", "index_object_stats", "database_config", "cpu_utilization_stats", "memory_stats" })
         {
             await ExecAsync($"UPDATE {table} SET server_id = $1 WHERE server_id = $2", serverId, ServerId);
         }
