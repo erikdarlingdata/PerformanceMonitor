@@ -2319,9 +2319,11 @@ export function serverTabsFor(card) {
 }
 
 /** #11930: whether every tab with this id, in the SQL Server and the PostgreSQL registries, carries a note. The server page reserves the note's line under
- *  the tab bar from this, before the card says which registry applies. An id no registry has, or one that is noteless in either, reserves nothing. */
-export function tabAlwaysHasNote(id) {
-  const found = [SERVER_TABS, POSTGRES_TABS].map((registry) => registry.find((t) => t.id === id)).filter(Boolean);
+ *  the tab bar from this, before the card says which registry applies. An id no registry has, or one that is noteless in either, reserves nothing.
+ *  #12568: `postgres` is true for a server this browser has seen as PostgreSQL, whose card will choose that registry, so it alone decides. */
+export function tabAlwaysHasNote(id, postgres = false) {
+  const registries = postgres ? [POSTGRES_TABS] : [SERVER_TABS, POSTGRES_TABS];
+  const found = registries.map((registry) => registry.find((t) => t.id === id)).filter(Boolean);
   return found.length > 0 && found.every((t) => !!t.note);
 }
 

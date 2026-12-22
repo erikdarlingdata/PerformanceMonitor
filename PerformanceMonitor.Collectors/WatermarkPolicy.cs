@@ -28,8 +28,8 @@ public static class WatermarkPolicy
 {
     /// <summary>
     /// The maximum catch-up horizon, matched to <see cref="QueryStoreBackfillState.MaxSliceSpan"/> so no path windows
-    /// wider than steady state (#2102). The number is written only here
-    /// (<c>TheCatchUpHorizon_IsWrittenDownInExactlyOnePlace</c>), so comments name the concept and leave the value.
+    /// wider than steady state (#2102). The number is written only here,
+    /// so comments name the concept and leave the value.
     /// </summary>
     public static readonly TimeSpan MaxCatchup = TimeSpan.FromHours(1);
 

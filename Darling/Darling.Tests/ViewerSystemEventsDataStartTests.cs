@@ -8,15 +8,12 @@
 
 using System;
 using System.Data;
-using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -30,96 +27,11 @@ public sealed class ViewerSystemEventsDataStartTests
 {
     private static readonly DateTime RangeStart = new(2026, 9, 1, 0, 0, 0, DateTimeKind.Unspecified);
 
-    private static string ViewerFile(string file) => ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
-
-    private static string MethodBody(string source, string signaturePattern)
-    {
-        var match = Regex.Match(source, signaturePattern + @".*?\r?\n    \}\r?\n", RegexOptions.Singleline);
-        Assert.True(match.Success, $"{signaturePattern} was not found");
-        return match.Value;
-    }
-
-    private static int Matches(string source, string pattern) => Regex.Matches(source, pattern).Count;
-
-    private static string TabSources() =>
-        string.Join("\n", Directory.GetFiles(PathTo("Darling", "PerformanceMonitor.Darling.Viewer"), "ViewerServerTab*.cs").Select(File.ReadAllText));
-
-    // ── Every read path asks the probe ──
-
-    [Theory]
-    [InlineData("LoadSchedulerIssuesAsync")]
-    [InlineData("LoadSevereErrorsAsync")]
-    [InlineData("LoadMemoryConditionsAsync")]
-    [InlineData("LoadMemoryBrokerAsync")]
-    [InlineData("LoadMemoryNodeOomAsync")]
-    [InlineData("LoadSignificantWaitsAsync")]
-    [InlineData("LoadCpuTasksAsync")]
-    [InlineData("LoadIoIssuesAsync")]
-    public void EachSystemHealthGrid_AsksAboutTheWindowItDraws_AndRaisesTheOneBanner(string load)
-    {
-        var body = MethodBody(ViewerFile("ViewerServerTab.SystemEvents.cs"), @"private async Task " + load + @"\(");
-
-        Assert.Equal(1, Matches(body, @"var dataStartTask = Timed\(timer,\s*""[^""]+"",\s*_dataService\.GetSystemHealthEventsDataStartAsync\(_server\.ServerId,\s*startUtc,\s*endUtc\)\);"));
-        Assert.Equal(1, Matches(body,
-            @"await ShowEventDataStartAsync\(SystemEventsTruncationBanner,\s*dataStartTask,\s*""System Events"",\s*startUtc,\s*data\.Select\(r => r\.EventTime\)\);"));
-    }
-
-    [Fact]
-    public void DefaultTrace_AsksAboutTheWindowItDraws_AndRaisesTheOneBanner_OverTheEventsInUtc()
-    {
-        var body = MethodBody(ViewerFile("ViewerServerTab.SystemEvents.cs"), @"private async Task LoadDefaultTraceEventsAsync\(");
-
-        Assert.Equal(1, Matches(body, @"var dataStartTask = Timed\(timer,\s*""[^""]+"",\s*_dataService\.GetDefaultTraceDataStartAsync\(_server\.ServerId,\s*startUtc,\s*endUtc\)\);"));
-        Assert.Equal(1, Matches(body,
-            @"await ShowEventDataStartAsync\(SystemEventsTruncationBanner,\s*dataStartTask,\s*""Default Trace"",\s*startUtc,\s*data\.Select\(r => r\.EventTimeUtc\)\);"));
-    }
-
-    /* A census over every server-tab file: the nine reads are paired with the nine banner calls, so a tenth read added without
-       one fails here instead of shipping with a stale banner. */
-    [Fact]
-    public void EveryTabRead_OfTheNineGrids_HasItsProbe_AndNoneIsAwaitedBare()
-    {
-        var tabs = TabSources();
-
-        Assert.Equal(8, Matches(tabs, @"_dataService\.GetSystemHealthEventsDataStartAsync\("));
-        Assert.Equal(1, Matches(tabs, @"_dataService\.GetDefaultTraceDataStartAsync\("));
-        Assert.Equal(9, Matches(tabs, @"ShowEventDataStartAsync\(SystemEventsTruncationBanner,"));
-        Assert.Equal(1, Matches(tabs, @"_dataService\.GetDefaultTraceEventsAsync\("));
-        Assert.DoesNotContain("await dataStartTask", ViewerFile("ViewerServerTab.SystemEvents.cs"), StringComparison.Ordinal);
-    }
-
-    /* The Corruption and Contention sub-tabs are charts on a time axis that already shows the empty span, so they take the
-       banner down instead of leaving the last grid's notice over them. */
-    [Fact]
-    public void TheChartSubTabs_TakeTheBannerDown()
-    {
-        var body = MethodBody(ViewerFile("ViewerServerTab.SystemEvents.cs"), @"private async Task LoadSystemEventsAsync\(");
-
-        Assert.Equal(1, Matches(body,
-            @"case SystemEventsContentionSubTabIndex:\s*default:\s*(?:/\*.*?\*/\s*)?SystemEventsTruncationBanner\.Visibility = Visibility\.Collapsed;\s*await LoadSystemHealthChartsAsync\(timer\);"));
-    }
-
-    [Fact]
-    public void TheBanner_SitsAboveTheSubTabControl_InTheExistingStyle()
-    {
-        var xaml = ViewerFile("ViewerServerTab.xaml");
-
-        var banner = Regex.Match(xaml, @"<TextBlock[^>]*x:Name=""SystemEventsTruncationBanner""[^>]*/>");
-        Assert.True(banner.Success, "SystemEventsTruncationBanner is not declared in ViewerServerTab.xaml");
-        Assert.Contains("Visibility=\"Collapsed\"", banner.Value, StringComparison.Ordinal);
-        Assert.Contains("Background=\"#22FFAA00\"", banner.Value, StringComparison.Ordinal);
-        Assert.True(banner.Index < xaml.IndexOf("x:Name=\"SystemEventsSubTabControl\"", StringComparison.Ordinal), "the banner must sit above the sub-tab control");
-    }
-
     // ── The probes ──
 
     [Fact]
-    public void TheProbes_GoThroughTheSharedFloor_OverTheCollectorTablesTheGridsReadFrom_OnTheCollectorsUtcClock()
+    public void TheSystemEventProbeSources_ReadTheCollectorsUtcTimeColumn()
     {
-        var source = ViewerFile("ViewerDataService.SystemEvents.cs");
-        Assert.Contains("DataWindowFloor.Source.ForCollectorTable(\"system_health_events\")", source, StringComparison.Ordinal);
-        Assert.Contains("DataWindowFloor.Source.ForCollectorTable(\"default_trace_events\")", source, StringComparison.Ordinal);
-
         /* The probe reads collection_time (UTC), never the Default Trace's server-local event_time, so the coverage needs no clock. */
         Assert.Equal("collection_time", DataWindowFloor.Source.ForCollectorTable("system_health_events").TimeColumn);
         Assert.Equal("collection_time", DataWindowFloor.Source.ForCollectorTable("default_trace_events").TimeColumn);

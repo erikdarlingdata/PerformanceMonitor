@@ -109,8 +109,8 @@ ON CONFLICT (server_id) DO NOTHING";
     /// <summary>
     /// The lock every write that gives a definition an address takes (#5240): the service's add and edit and this class's
     /// <see cref="AddMonitoredServerAsync"/> and <see cref="UpsertMonitoredServerAsync"/>. A copy of the service's
-    /// <c>DarlingMcpServerAdminTools.IdentityLockSql</c> (this project cannot reference the service), pinned by
-    /// <c>ServerIdentityLockSourcePinTests</c>, because a viewer locking on another key would serialise with nothing.
+    /// <c>DarlingMcpServerAdminTools.IdentityLockSql</c> (this project cannot reference the service). The two must
+    /// stay one text (<c>ServerIdentityLockLiveTests</c> races the two writers), because a viewer locking on another key would serialise with nothing.
     ///
     /// <para>An edit keeps its row's old id and the table has no unique index on the address, so only this lock stops two
     /// writers from both taking a free address. It is taken first in the write's transaction and released at its end.
