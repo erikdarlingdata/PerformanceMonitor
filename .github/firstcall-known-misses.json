@@ -4,20 +4,14 @@
   {
    "job": "darling-first-call-budget",
    "tool": "get_query_store_aborts",
-   "issue": 11220,
-   "note": "Over the 6 s fail line at 7 days on the seeded store (6.7 s, 5.7 s of it in the nonreg statement over the interval table), under 4 s on a real store. The same Query Store read as the regressions read this issue tracks"
+   "accepted": "2026-12-22 (#11220): under 4 s on a real store",
+   "note": "At or over the 6 s fail line at 7 days on some nightlies on the seeded store (3.6 to 6.0 s on nightlies 961 to 968)"
   },
   {
    "job": "darling-first-call-budget",
    "tool": "get_query_store_regressions",
-   "issue": 11220,
-   "note": "Query Store read over the 6 s fail line on the seeded 7-day store, the same read as the web Queries tab"
-  },
-  {
-   "job": "lite-first-call-budget",
-   "tool": "compare_analysis",
-   "issue": 9994,
-   "note": "each of its two windows runs the whole plan regression cost read"
+   "accepted": "2026-12-22 (#11220): on real stores the regressions read is under 5 s once the store has settled. The first read of a server soon after a restart can still take 6 to 10 s, and that is accepted",
+   "note": "Over the 6 s fail line on most nightlies on the seeded 7-day store (5.6 to 8.4 s as the web Queries tab sends it, nightlies 961 to 968)"
   },
   {
    "job": "lite-first-call-budget",
@@ -28,8 +22,8 @@
   {
    "job": "darling-first-call-budget-viewer",
    "label": "Viewer Queries: GetQueryStoreComparisonAsync (compared to Yesterday)",
-   "issue": 11220,
-   "note": "Over the 6 s fail line at 24 hours on the seeded store, under it on a real store. A Query Store read from disk on a cold store, as the regressions read this issue tracks. The daily table of #11493 serves whole UTC days, and a 24 hour window holds none"
+   "accepted": "2026-12-22 (#11220): under the 6 s fail line on a real store",
+   "note": "Near the 6 s fail line at 24 hours on the seeded store (4.4 and 5.6 s on nightlies 968 and 965). A Query Store read from disk on a cold store. The daily table of #11493 serves whole UTC days, and a 24 hour window holds none"
   }
  ]
 }
