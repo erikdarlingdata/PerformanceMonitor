@@ -151,6 +151,19 @@ internal static class WebDataStartNote
            because it has been watched briefly. Both panels of its fanout (the totals and the per-index grid) show window figures, so
            the page draws the web's own note and the tool's UTC keys are stripped. */
         ["get_pg_index_usage"] = "pg_index_usage_stats",
+
+        /* The other PostgreSQL reads whose answers count or compare over the window (#11400). The tool's own note names answer
+           fields and tables, so the page draws this one. Cron, progress and subscriptions are sparse (CollectorRunsByRead). */
+        ["get_pg_autovacuum_workers"] = "pg_autovacuum_workers",
+        ["get_pg_cron_jobs"] = "pg_cron_job_runs",
+        ["get_pg_disk_usage"] = "pg_disk_usage",
+        ["get_pg_host_stats"] = "pg_host_stats",
+        ["get_pg_progress"] = "pg_progress",
+        ["get_pg_sequence_capacity"] = "pg_sequence_capacity",
+        ["get_pg_standby_stats"] = "pg_standby_stats",
+        ["get_pg_subscriptions"] = "pg_subscription_stats",
+        ["get_pg_table_bloat"] = "pg_table_bloat_stats",
+        ["get_pg_top_functions"] = "pg_function_stats",
     };
 
     /// <summary>
@@ -187,6 +200,11 @@ internal static class WebDataStartNote
         ["get_pg_xmin_horizon"] = "pg_xmin_horizon",
         ["get_pg_autovacuum_health"] = "pg_autovacuum_stats",
         ["get_pg_replication_slots"] = "pg_replication_slots",
+
+        /* A row only while there is a finished run, an operation or a subscription. */
+        ["get_pg_cron_jobs"] = "pg_cron_job_runs",
+        ["get_pg_progress"] = "pg_progress",
+        ["get_pg_subscriptions"] = "pg_subscription_stats",
     };
 
     /// <summary>
@@ -286,7 +304,7 @@ internal static class WebDataStartNote
         "config_changes",
         "blocking_sampled", "cycles_only", "database_activity", "session_states", "io_activity",
         "database_trend", "query_duration_trend", "wait_trend", "io_trend",
-        "holder_present", "tables_with_pending_maintenance", "slots_present", "index_usage",
+        "holder_present", "tables_with_pending_maintenance", "slots_present", "index_usage", "table_bloat",
     };
 
     /// <summary>
@@ -378,6 +396,14 @@ internal static class WebDataStartNote
         /* Index usage (#4966): empty means collection ran and every index is under the size floor, a looked-and-found-nothing answer.
            Its unavailable (one snapshot, or none in the window) says nothing was read, and is not admitted. */
         ["get_pg_index_usage"] = "empty",
+
+        ["get_pg_autovacuum_workers"] = "empty",
+        ["get_pg_cron_jobs"] = "empty",
+        ["get_pg_progress"] = "empty",
+        ["get_pg_sequence_capacity"] = "empty",
+        ["get_pg_subscriptions"] = "empty",
+        ["get_pg_table_bloat"] = "empty",
+        ["get_pg_top_functions"] = "empty",
     };
 
     /// <summary>
@@ -420,6 +446,12 @@ internal static class WebDataStartNote
     internal static readonly IReadOnlySet<string> StripOnlyReads = new HashSet<string>(StringComparer.Ordinal)
     {
         "get_pg_cpu_utilization",
+
+        /* Panels that show only the newest capture in the window (#11400). */
+        "get_pg_extensions",
+        "get_pg_index_candidates",
+        "get_pg_index_gaps",
+        "get_pg_wraparound_tables",
     };
 
     /// <summary>

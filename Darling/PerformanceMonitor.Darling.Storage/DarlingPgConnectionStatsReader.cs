@@ -181,70 +181,52 @@ public static class DarlingPgConnectionStatsReader
     /* The counter is rated per interval: a fallen value (a reset or a dropped database), a gap over the limit, or a null (before
        PostgreSQL 14) gives that interval no rate. Neither does an interval over a changed server start time: after a failover the
        counter is another server's and can be higher. The start time comes from pg_write_stats, and the server changed at some point
-       between the two samples of a server_changes row. The extra day finds the sample before the window. */
+       between the two samples of a server_changes row. The extra day finds the sample before the window.
+       The state counts are those of the bucket's peak capture. They are summed in the one pass that reads the totals: joining the
+       peaks back to the table ran for over 90 s on a store with no statistics yet. */
     public static readonly string TrendSql = $"""
         WITH {ServerChangesCte},
-        captures AS (
+        per_capture AS (
             SELECT
                 collection_time,
-                total_connections,
-                sessions_established - lag(sessions_established) OVER (ORDER BY collection_time) AS gained,
-                lag(collection_time) OVER (ORDER BY collection_time) AS previous_capture
+                max(total_connections) FILTER (WHERE is_total) AS total_connections,
+                max(sessions_established) FILTER (WHERE is_total) AS sessions_established,
+                sum(connections) FILTER (WHERE NOT is_total AND state = 'active') AS active,
+                sum(connections) FILTER (WHERE NOT is_total AND state = 'idle') AS idle,
+                sum(connections) FILTER (WHERE NOT is_total AND state LIKE 'idle in transaction%') AS idle_in_transaction,
+                sum(connections) FILTER (WHERE NOT is_total AND state = '(hidden)') AS hidden
             FROM pg_connection_stats
             WHERE {Window}
-            AND   is_total
+            GROUP BY collection_time
+            HAVING bool_or(is_total)
+        ),
+        captures AS (
+            SELECT
+                *,
+                sessions_established - lag(sessions_established) OVER (ORDER BY collection_time) AS gained,
+                lag(collection_time) OVER (ORDER BY collection_time) AS previous_capture
+            FROM per_capture
         ),
         totals AS (
             SELECT
-                collection_time,
-                total_connections,
-                gained,
+                *,
                 extract(epoch FROM (collection_time - previous_capture))::double precision AS seconds,
                 EXISTS (SELECT 1 FROM server_changes AS c WHERE captures.collection_time > c.previous_sample AND captures.previous_capture < c.changed_by) AS server_changed,
                 GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start
             FROM captures
-        ),
-        rates AS (
-            SELECT
-                bucket_start,
-                sum(gained) FILTER (WHERE {RatedInterval}) * 60.0
-                    / sum(seconds) FILTER (WHERE {RatedInterval}) AS per_minute
-            FROM totals
-            GROUP BY bucket_start
-        ),
-        peaks AS (
-            SELECT DISTINCT ON (bucket_start) bucket_start, collection_time, total_connections
-            FROM totals
-            ORDER BY bucket_start, total_connections DESC, collection_time DESC
-        ),
-        states AS (
-            SELECT
-                p.bucket_start,
-                sum(s.connections) FILTER (WHERE s.state = 'active') AS active,
-                sum(s.connections) FILTER (WHERE s.state = 'idle') AS idle,
-                sum(s.connections) FILTER (WHERE s.state LIKE 'idle in transaction%') AS idle_in_transaction,
-                sum(s.connections) FILTER (WHERE s.state = '(hidden)') AS hidden
-            FROM peaks AS p
-            JOIN pg_connection_stats AS s
-              ON  s.server_id = $1
-              AND s.collection_time = p.collection_time
-              AND s.collection_time > $2
-              AND s.collection_time <= $3
-              AND NOT s.is_total
-            GROUP BY p.bucket_start
         )
         SELECT
-            p.bucket_start,
-            p.total_connections,
-            coalesce(s.active, 0)::bigint,
-            coalesce(s.idle, 0)::bigint,
-            coalesce(s.idle_in_transaction, 0)::bigint,
-            coalesce(s.hidden, 0)::bigint,
-            r.per_minute::double precision
-        FROM peaks AS p
-        LEFT JOIN states AS s ON s.bucket_start = p.bucket_start
-        JOIN rates AS r ON r.bucket_start = p.bucket_start
-        ORDER BY p.bucket_start
+            bucket_start,
+            max(total_connections),
+            coalesce((array_agg(active ORDER BY total_connections DESC, collection_time DESC))[1], 0)::bigint,
+            coalesce((array_agg(idle ORDER BY total_connections DESC, collection_time DESC))[1], 0)::bigint,
+            coalesce((array_agg(idle_in_transaction ORDER BY total_connections DESC, collection_time DESC))[1], 0)::bigint,
+            coalesce((array_agg(hidden ORDER BY total_connections DESC, collection_time DESC))[1], 0)::bigint,
+            (sum(gained) FILTER (WHERE {RatedInterval}) * 60.0
+                / sum(seconds) FILTER (WHERE {RatedInterval}))::double precision
+        FROM totals
+        GROUP BY bucket_start
+        ORDER BY bucket_start
         """;
 
     /* The newest snapshot from $2 up to the window's end, $3. Per-database and per-role overrides are not the server's setting. */

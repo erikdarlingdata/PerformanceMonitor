@@ -459,9 +459,9 @@ public partial class PlanViewerControl
 
         if (child.EstimatedRowSize > 0)
         {
-            AddRow("Estimated Row Size", FormatBytes(child.EstimatedRowSize));
+            AddRow("Estimated Row Size", PlanDisplayText.FormatBytes(child.EstimatedRowSize));
             var dataSize = estimatedRowsAllExec * child.EstimatedRowSize;
-            AddRow("Estimated Data Size", FormatBytes(dataSize));
+            AddRow("Estimated Data Size", PlanDisplayText.FormatBytes(dataSize));
         }
 
         return new Border
@@ -473,14 +473,6 @@ public partial class PlanViewerControl
             CornerRadius = new CornerRadius(4),
             Child = grid
         };
-    }
-
-    private static string FormatBytes(double bytes)
-    {
-        if (bytes < 1024) return $"{bytes:N0} B";
-        if (bytes < 1024 * 1024) return $"{bytes / 1024:N0} KB";
-        if (bytes < 1024L * 1024 * 1024) return $"{bytes / (1024 * 1024):N0} MB";
-        return $"{bytes / (1024L * 1024 * 1024):N1} GB";
     }
 
     /// <summary>

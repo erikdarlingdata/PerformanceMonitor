@@ -234,7 +234,7 @@ public static partial class ReproScriptBuilder
                    with wrong data */
                 var value = string.IsNullOrEmpty(p.CompiledValue) || !IsSafeLiteral(p.CompiledValue)
                     ? "?"
-                    : p.CompiledValue;
+                    : KeepBackslashBreaks(p.CompiledValue);
                 return $"    {p.Name} = {value}";
             });
 
@@ -488,11 +488,40 @@ public static partial class ReproScriptBuilder
     }
 
     /// <summary>
-    /// Escapes single quotes in SQL strings for use inside N'...' literals.
+    /// Escapes text for use inside an N'...' literal: quotes, and a backslash before a line break,
+    /// which would otherwise join a comment's next line, such as a WHERE, to the comment.
     /// </summary>
     private static string EscapeSqlString(string value)
     {
-        return value.Replace("'", "''");
+        return KeepBackslashBreaks(value.Replace("'", "''"));
+    }
+
+    /// <summary>
+    /// What to write inside a '...' literal so its backslashes and line breaks arrive as they are. To the server a
+    /// backslash right before a line break continues the string: it removes a backslash before CRLF or LF together
+    /// with the break, and one before a lone CR on its own. So such a backslash is written twice, followed by a
+    /// break for the second one to take. Takes contents or a whole literal; quotes are the caller's to double.
+    /// </summary>
+    private static string KeepBackslashBreaks(string literal)
+    {
+        var written = new StringBuilder(literal.Length);
+        for (var i = 0; i < literal.Length; i++)
+        {
+            written.Append(literal[i]);
+            if (literal[i] != '\\' || i + 1 == literal.Length) continue;
+
+            if (literal[i + 1] == '\n')
+            {
+                written.Append("\\\n");
+            }
+            else if (literal[i + 1] == '\r')
+            {
+                /* A lone CR survives a continuation, so the second backslash takes a CRLF before it. */
+                written.Append("\\\r\n");
+            }
+        }
+
+        return written.ToString();
     }
 
     /// <summary>

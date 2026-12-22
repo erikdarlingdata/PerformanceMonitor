@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 
@@ -23,16 +24,169 @@ public static class VariableReferenceScanner
     public static List<string> Scan(string? text)
     {
         var names = new List<string>();
+        foreach (var token in Tokenize(text))
+        {
+            if (token.Kind == TokenKind.Variable)
+                names.Add(token.Text);
+        }
+
+        return names;
+    }
+
+    /// <summary>
+    /// <see cref="Scan"/> without the names the statement only puts a value into (the target of a SELECT, SET or
+    /// UPDATE SET <c>=</c>, a DECLAREd name, a FETCH INTO name, an EXECUTE argument's name or return code) and without
+    /// <c>@@</c> functions. A name that is also read is listed for the places that read it, and a compound assignment
+    /// such as <c>+=</c> reads its target.
+    /// </summary>
+    public static List<string> ScanReads(string? text)
+    {
+        var names = new List<string>();
+        var tokens = Tokenize(text);
+        var outer = new Stack<(ListKind List, bool Expect)>();
+        var list = ListKind.None;
+        var expect = false; // the next name starts an item of the list
+        var previous = "";
+        var inExec = StartsWithProcedureName(tokens);
+
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var token = tokens[i];
+            var word = token.Kind == TokenKind.Variable ? "" : token.Text.ToUpperInvariant();
+
+            if (token.Kind == TokenKind.Variable)
+            {
+                var assigned = i + 1 < tokens.Count && tokens[i + 1].Text == "=";
+                var isTarget = (inExec && assigned)
+                    || (expect && (list is ListKind.Declare or ListKind.FetchInto || assigned));
+                var isFunction = token.Start > 0 && text![token.Start - 1] == '@';
+                if (!isTarget && !isFunction)
+                    names.Add(token.Text);
+                expect = false;
+            }
+            else if (word == "(")
+            {
+                // The group in "TOP (n)" stands between SELECT and the first item.
+                outer.Push((list, expect && previous == "TOP"));
+                list = ListKind.None;
+                expect = false;
+            }
+            else if (word == ")")
+            {
+                if (outer.Count > 0)
+                    (list, expect) = outer.Pop();
+            }
+            else if (word is "SELECT" or "SET" or "DECLARE")
+            {
+                list = word == "SELECT" ? ListKind.Select : word == "SET" ? ListKind.Set : ListKind.Declare;
+                expect = true;
+            }
+            else if (word == "FETCH")
+            {
+                list = ListKind.Fetch;
+                expect = false;
+            }
+            else if (word == "INTO" && list == ListKind.Fetch)
+            {
+                list = ListKind.FetchInto;
+                expect = true;
+            }
+            else if (word == ",")
+            {
+                expect = list is ListKind.Select or ListKind.Set or ListKind.Declare or ListKind.FetchInto;
+            }
+            else if (word is ";" or "WHERE" or "ORDER" or "GROUP" or "HAVING" or "OPTION" or "UNION" or "EXCEPT" or "INTERSECT"
+                     || (word == "FROM" && list != ListKind.Fetch))
+            {
+                list = ListKind.None;
+                expect = false;
+            }
+            else if (word is not ("DISTINCT" or "ALL" or "TOP" or "PERCENT" or "WITH" or "TIES")
+                     && !(previous == "TOP" && char.IsDigit(word[0])))
+            {
+                expect = false;
+            }
+
+            if (word is "EXEC" or "EXECUTE")
+                inExec = true;
+            else if (EndsStatement(word))
+                inExec = false;
+
+            previous = word;
+        }
+
+        return names;
+    }
+
+    /// <summary>A batch can call a procedure without the word EXEC: <c>dbo.p @a = 1</c>.</summary>
+    private static bool StartsWithProcedureName(List<Token> tokens)
+    {
+        if (tokens.Count < 2 || tokens[0].Kind == TokenKind.Variable || tokens[0].Text == "(")
+            return false;
+
+        return (tokens[1].Text == "." || tokens[1].Kind == TokenKind.Variable)
+            && !EndsStatement(tokens[0].Text.ToUpperInvariant());
+    }
+
+    /// <summary>A statement needs no semicolon, so the words that can start the next one end it too.</summary>
+    private static bool EndsStatement(string word) =>
+        word is ";" or "DECLARE" or "SELECT" or "INSERT" or "UPDATE" or "DELETE" or "MERGE" or "WITH" or "SET" or "IF"
+            or "ELSE" or "WHILE" or "BEGIN" or "END" or "PRINT" or "RAISERROR" or "RETURN" or "CREATE";
+
+    /// <summary>
+    /// The variables an <c>OPTIMIZE FOR (...)</c> list gives <c>UNKNOWN</c>, in the order they are named.
+    /// <c>OPTIMIZE FOR UNKNOWN</c> has no list and names none.
+    /// </summary>
+    public static List<string> OptimizeForUnknownNames(string? text)
+    {
+        var names = new List<string>();
+        var tokens = Tokenize(text);
+        for (var i = 0; i + 2 < tokens.Count; i++)
+        {
+            if (!Is(tokens[i], "OPTIMIZE") || !Is(tokens[i + 1], "FOR") || !Is(tokens[i + 2], "("))
+                continue;
+
+            var depth = 1;
+            for (var t = i + 3; t < tokens.Count && depth > 0; t++)
+            {
+                if (Is(tokens[t], "("))
+                    depth++;
+                else if (Is(tokens[t], ")"))
+                    depth--;
+                else if (tokens[t].Kind == TokenKind.Variable && t + 1 < tokens.Count && Is(tokens[t + 1], "UNKNOWN")
+                         && !names.Exists(n => n.Equals(tokens[t].Text, StringComparison.OrdinalIgnoreCase)))
+                    names.Add(tokens[t].Text);
+            }
+        }
+
+        return names;
+    }
+
+    private static bool Is(Token token, string text) => token.Text.Equals(text, StringComparison.OrdinalIgnoreCase);
+
+    private enum TokenKind { Variable, Word, Other }
+
+    private enum ListKind { None, Select, Set, Declare, Fetch, FetchInto }
+
+    private readonly record struct Token(int Start, string Text, TokenKind Kind);
+
+    /// <summary>The code of <paramref name="text"/> as names, words and single characters. Comments give no token, and a
+    /// literal or delimited name gives one.</summary>
+    private static List<Token> Tokenize(string? text)
+    {
+        var tokens = new List<Token>();
         if (string.IsNullOrEmpty(text))
-            return names;
+            return tokens;
 
         var i = 0;
         while (i < text.Length)
         {
             var c = text[i];
+            var start = i;
             if (c == '\'' || c == '"' || c == '[')
             {
                 i = SkipDelimited(text, i, c == '[' ? ']' : c);
+                tokens.Add(new Token(start, text[start..i], TokenKind.Other));
             }
             else if (c == '-' && i + 1 < text.Length && text[i + 1] == '-')
             {
@@ -45,19 +199,26 @@ public static class VariableReferenceScanner
             }
             else if (c == '@' && i + 1 < text.Length && IsWordCharacter(text[i + 1]))
             {
-                var start = i;
                 i += 2;
                 while (i < text.Length && IsWordCharacter(text[i]))
                     i++;
-                names.Add(text[start..i]);
+                tokens.Add(new Token(start, text[start..i], TokenKind.Variable));
+            }
+            else if (IsWordCharacter(c))
+            {
+                while (i < text.Length && IsWordCharacter(text[i]))
+                    i++;
+                tokens.Add(new Token(start, text[start..i], TokenKind.Word));
             }
             else
             {
                 i++;
+                if (!char.IsWhiteSpace(c))
+                    tokens.Add(new Token(start, text[start..i], TokenKind.Other));
             }
         }
 
-        return names;
+        return tokens;
     }
 
     /// <summary>

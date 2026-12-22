@@ -45,14 +45,14 @@ public sealed class PgFunctionStatsLiveTests
     }
 
     private static Task InsertAsync(
-        NpgsqlConnection connection, DateTime at, long oid, string name, string arguments, long calls, double totalMs, double selfMs,
+        NpgsqlConnection connection, DateTime at, long oid, string name, string? arguments, long calls, double totalMs, double selfMs,
         DateTime? statsReset, CancellationToken ct) =>
         DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_function_stats
     (collection_id, collection_time, server_id, server_name, database_name, function_oid, schema_name, function_name, identity_arguments,
      language_name, calls, total_time_ms, self_time_ms, stats_reset)
 VALUES ($1, $2, 912757, 'fn-srv', 'appdb', $3, 'public', $4, $5, 'plpgsql', $6, $7, $8, $9)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), oid, name, arguments, calls, totalMs, selfMs,
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), oid, name, (object?)arguments ?? DBNull.Value, calls, totalMs, selfMs,
             statsReset is { } reset ? DarlingMcpTestData.Naive(reset) : DBNull.Value);
 
     private static JsonElement[] Functions(JsonDocument doc) => doc.RootElement.GetProperty("functions").EnumerateArray().ToArray();
@@ -147,6 +147,27 @@ CREATE FUNCTION public.fn_work(label text) RETURNS void LANGUAGE plpgsql AS $$ B
         /* 700 + 300 + 5 ms ran. The leader's share does not depend on how many rows were asked for. */
         using var one = JsonDocument.Parse(await DarlingMcpPgFunctionTools.GetPgTopFunctions(dataSource, ServerName, top: 1, cancellationToken: ct));
         Assert.Equal(69.7, Assert.Single(Functions(one)).GetProperty("self_share_pct").GetDouble());
+    }
+
+    /// <summary>pg_get_function_identity_arguments is NULL for a function dropped while the collector reads it.</summary>
+    [Fact]
+    public async Task AFunctionWithNoStoredArgumentList_IsStillListed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await StoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await InsertAsync(connection, now.AddMinutes(-10), 1, "dropped", null, 10, 100, 100, null, ct);
+        await InsertAsync(connection, now.AddMinutes(-5), 1, "dropped", null, 30, 300, 300, null, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var doc = JsonDocument.Parse(await DarlingMcpPgFunctionTools.GetPgTopFunctions(dataSource, ServerName, cancellationToken: ct));
+
+        var row = Assert.Single(Functions(doc));
+        Assert.Equal("dropped", row.GetProperty("function").GetString());
+        Assert.Equal(20, row.GetProperty("calls").GetInt64());
     }
 
     [Fact]

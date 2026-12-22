@@ -138,7 +138,7 @@ public static class DarlingPgFunctionStatsReader
             active = reader.GetInt32(12);
             activeSelf = reader.GetDouble(13);
             rows.Add(new PgFunctionRow(
-                reader.GetString(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5),
+                reader.GetString(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.IsDBNull(4) ? "" : reader.GetString(4), reader.GetString(5),
                 reader.GetInt64(6), reader.GetDouble(7), reader.GetDouble(8), reader.GetBoolean(9),
                 DateTime.SpecifyKind(reader.GetDateTime(10), DateTimeKind.Utc),
                 reader.IsDBNull(11) ? null : DateTime.SpecifyKind(reader.GetDateTime(11), DateTimeKind.Utc)));

@@ -70,8 +70,10 @@ public static class MetricFormatter
         if (ms < 1000)
             return ms.ToString("N0", provider) + "ms";
 
-        if (ms < 60_000)
+        // From 59,950ms one decimal of a second rounds to "60.0", so those are a minute already.
+        if (ms < 59_950)
             return (ms / 1000.0).ToString("F1", provider) + "s";
+        ms = Math.Max(ms, 60_000);
 
         var minutes = (ms / 60_000).ToString("N0", provider);
         var seconds = (ms % 60_000 / 1000).ToString("N0", provider);

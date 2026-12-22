@@ -30,6 +30,9 @@ internal static partial class ReplyTextScan
     {
         "query_text", "sql_text", "statement_text", "blocked_sql_text", "blocking_sql_text", "query_plan", "plan_xml",
         "blocked_process_report_xml", "deadlock_graph", "deadlock_xml", "plan_text", "text", "input_buf", "event_xml",
+        /* PostgreSQL's own values, sent as text: setting values, an error code, a WAL file name, the ids in a deadlock report, and 64-bit sequence values. */
+        "setting", "default_value", "old_value", "new_value", "sqlstate", "last_archived_wal", "last_failed_wal", "resources", "graph",
+        "last_value", "max_value", "values_remaining",
     };
 
     [GeneratedRegex(@"#\d+")]
