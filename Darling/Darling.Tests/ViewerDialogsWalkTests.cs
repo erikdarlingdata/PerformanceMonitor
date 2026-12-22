@@ -109,7 +109,7 @@ public sealed class ViewerDialogsWalkTests
     public void TheAnalysisNote_PointsAtTheDeliveryTab()
     {
         var note = WithSettings(window =>
-            TextBlocks(SelectTab(window, "AnalysisReportsTab")).Single(t => t.Text.StartsWith("Requires SMTP", StringComparison.Ordinal)).Text);
+            TextBlocks(SelectTab(window, "AnalysisReportsTab")).Single(t => t.Text.StartsWith("Notifications need SMTP", StringComparison.Ordinal)).Text);
 
         Assert.Contains("Delivery tab", note, StringComparison.Ordinal);
         Assert.DoesNotContain("below", note, StringComparison.Ordinal);

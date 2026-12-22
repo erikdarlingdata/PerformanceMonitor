@@ -156,7 +156,7 @@
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="0,6,0,0"
                        Text="Sign in within about three minutes."/>
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="0,6,0,0"
-                       Text="Expect one code window per app run. The online check skips these servers."/>
+                       Text="Expect one code window per run of the app. The online check skips these servers, but data collection does not."/>
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="0,6,0,0"
                        Text="Not yet tested against a live Entra tenant. Please report what happens."/>
         </StackPanel>

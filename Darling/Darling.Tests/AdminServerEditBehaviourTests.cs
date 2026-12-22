@@ -891,7 +891,7 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal("pgmon", form.GetProperty("values").GetProperty("username").GetString());
         var notes = Strings(form.GetProperty("muted"));
         Assert.Contains("blank = 5432, the default", notes);
-        Assert.Contains(notes, n => n.StartsWith("Uses a username and password.", StringComparison.Ordinal));
+        Assert.Contains(notes, n => n.StartsWith("PostgreSQL targets connect with username and password authentication.", StringComparison.Ordinal));
         Assert.DoesNotContain(notes, n => n.Contains('—') || n.Contains('→'));
     }
 
