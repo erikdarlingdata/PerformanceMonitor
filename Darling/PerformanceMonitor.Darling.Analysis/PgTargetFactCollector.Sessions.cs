@@ -226,7 +226,7 @@ LIMIT 25";
             return;
 
         /* On its own, ahead of the returns below: it needs neither a capture nor a ceiling (#12769). */
-        await CollectDroppedSessionsFactAsync(context, facts);
+        await ReadDroppedSessionsAsync(context, facts);
 
         try
         {
@@ -508,7 +508,7 @@ UNION ALL
     /// <c>PG_SESSIONS_DROPPED</c> (#12769): abandoned, fatal and killed sessions in the window against the sessions established in it,
     /// differenced by <see cref="DarlingPgTrendReader.GetDatabaseTrendAsync"/>, so a counter reset reads the same as on the trend.
     /// </summary>
-    private async Task CollectDroppedSessionsFactAsync(AnalysisContext context, List<Fact> facts)
+    private async Task ReadDroppedSessionsAsync(AnalysisContext context, List<Fact> facts)
     {
         try
         {

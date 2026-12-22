@@ -21,6 +21,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>The connection analysis (#12769) against a real store: the session spike's source, the storm, the dropped sessions and the holders.</summary>
+[Collection("live-postgres")]
 public sealed class PgTargetConnectionAnalysisTests
 {
     private const string SkipReason = "Set DARLING_TEST_PG to a Postgres connection string to run the connection analysis tests.";
