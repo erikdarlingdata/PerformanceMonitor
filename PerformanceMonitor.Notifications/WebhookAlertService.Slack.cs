@@ -176,13 +176,9 @@ public partial class WebhookAlertService
     private const int SlackOmissionReserve = 256;
 
     /// <summary>
-    /// Appends <paramref name="prose"/> as many mrkdwn <c>section</c> blocks as <see cref="SlackTextObjectLimit"/>
-    /// needs (#3493), split on line boundaries. Only the first section leads with <paramref name="header"/>.
-    /// Detail bodies go through here too (#3612).
-    /// <para><paramref name="blockBudget"/> is what other blocks leave under <see cref="SlackMessageBlockLimit"/>. The
-    /// prose degrades, never the structured details, and the packer floors the budget at one so the repack loop ends.
-    /// Prose that does not fit keeps whole lines and ends with an omission line pointing at
-    /// <see cref="SlackOmissionPointer"/>.</para>
+    /// Appends <paramref name="prose"/> as mrkdwn sections within <see cref="SlackTextObjectLimit"/>, split on lines
+    /// (#3493, #3612), the first led by <paramref name="header"/>. <paramref name="blockBudget"/> is what other blocks
+    /// leave under <see cref="SlackMessageBlockLimit"/>: prose degrades, never details, ending with an omission line.
     /// </summary>
     private static void AddSlackProseSections(List<object> blocks, string header, string prose, int blockBudget)
     {
@@ -338,12 +334,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Appends <paramref name="details"/> as divider-led block runs inside <paramref name="blockBudget"/> (#3493,
-    /// #3612). Producers order details most essential first, so the longest prefix that fits is kept and no detail is
-    /// skipped to fit a later one. A body detail at the boundary takes the remaining blocks and states its own line
-    /// omission. The last detail is offered the whole remainder.
-    /// <para>Dropped details are counted and named by heading in a final section pointing at
-    /// <see cref="SlackOmissionPointer"/>. Its cost (<see cref="SlackDetailOmissionCost"/>) is charged first.</para>
+    /// Appends <paramref name="details"/> inside <paramref name="blockBudget"/> (#3493, #3612). Details are most essential
+    /// first, so the longest fitting prefix is kept and none is skipped for a later one. Dropped ones are named in a final
+    /// section (<see cref="SlackOmissionPointer"/>) whose cost is charged first.
     /// </summary>
     private static void AddSlackDetailBlocks(List<object> blocks, List<AlertDetailItem> details, int blockBudget)
     {
@@ -495,14 +488,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// A record-shaped detail (#3644) as mrkdwn sections, one block of text per record with its long values in code
-    /// blocks. Slack fills a section's <c>fields</c> two across, which separates a record's parts.
-    ///
-    /// <para>Records pack into sections up to <see cref="SlackTextObjectLimit"/> to save blocks (#3612). Only the first
-    /// section carries the heading. <see cref="SlackRecordLimit"/> guarantees any one record fits.</para>
-    ///
-    /// <para>Summaries are bounded by <see cref="SlackRecordSummaryLimit"/>. Texts share the remaining room through
-    /// <see cref="SlackBoundedText"/> (#3622). A single text has no label; several are each labeled in italics.</para>
+    /// A record-shaped detail (#3644) as sections, one text block per record, because a section's <c>fields</c> fill two
+    /// across and separate its parts. Records pack up to <see cref="SlackTextObjectLimit"/> to save blocks (#3612), and
+    /// long texts share the room through <see cref="SlackBoundedText"/> (#3622).
     /// </summary>
     private static void AddSlackRecordSections(List<object> run, string heading, List<AlertDetailRecord> records)
     {
@@ -672,12 +660,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Length of the longest leading stretch of <paramref name="text"/> within <paramref name="limit"/> UTF-16 units
-    /// that does not split a grapheme cluster (#3622). System.Text.Json turns a lone surrogate into U+FFFD, so a split
-    /// delivers a wrong payload. Every Slack cut in this builder goes through here (#3493, #3612).
-    ///
-    /// <para>A single element wider than the limit (combining-mark runs) falls back to a code-point cut, so the
-    /// hard-split loop always advances.</para>
+    /// Longest leading stretch of <paramref name="text"/> within <paramref name="limit"/> UTF-16 units that splits no
+    /// grapheme cluster (#3622): System.Text.Json turns a lone surrogate into U+FFFD. A single element wider than the limit
+    /// falls back to a code-point cut, so the split loop advances.
     /// </summary>
     internal static int SlackCutLength(ReadOnlySpan<char> text, int limit)
     {
@@ -753,12 +738,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Builds a Slack incoming webhook Block Kit payload with a colored attachment sidebar.
-    /// <para>A non-null <paramref name="triageUrl"/> (#2710) adds a mrkdwn link, not a url button (#6965): a
-    /// webhook-only app cannot answer the button's interaction payload.</para>
-    /// <para><paramref name="detailText"/> (#3297) renders as section blocks under the fields, split as needed (#3493,
-    /// <see cref="AddSlackProseSections"/>). Details degrade to stay within <see cref="SlackMessageBlockLimit"/>
-    /// (#3612, <see cref="AddSlackDetailBlocks"/>).</para>
+    /// Builds a Slack webhook Block Kit payload with a colored sidebar. <paramref name="triageUrl"/> (#2710) is a mrkdwn
+    /// link, not a url button, as a webhook-only app cannot answer the interaction (#6965).
+    /// <paramref name="detailText"/> (#3297) renders under the fields, degrading to fit the block limit (#3493, #3612).
     /// </summary>
     internal static string BuildSlackPayload(
         string metricName,
