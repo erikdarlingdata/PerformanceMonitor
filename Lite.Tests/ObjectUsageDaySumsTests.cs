@@ -825,6 +825,105 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         Assert.Equal(scanned.References, Canon(references));
     }
 
+    /// <summary>A collection newer than every stored row of the server: a module run, and a statement that names a table no other row names.</summary>
+    private void LandCollection(int serverId)
+    {
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Snapshot(c, _today.AddTicks(10), _today.AddTicks(10), "Sales", 62, 6200, 3, "dbo.LandedProc", "select 1 from dbo.Landed", viaDimension: false, serverId: serverId);
+        }
+    }
+
+    /// <summary>With the sums catalog gone the plan takes no day, so both reads scan every row (#12648).</summary>
+    private void DropTheSumsCatalog()
+    {
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Run(c, "DROP TABLE object_usage_day_catalog");
+        }
+    }
+
+    /// <summary>
+    /// A read that takes no sums bounds both reads by the newest collection_time, so a collection that lands between them is in neither and
+    /// the reply is the one before it landed (#12648).
+    /// </summary>
+    [Fact]
+    public async Task ACollectionLandingBetweenTheReads_OfAReadWithNoSums_IsInNeitherRead()
+    {
+        var service = await OpenAsync();
+        DropTheSumsCatalog();
+        var start = _today.AddDays(-6).AddHours(12);
+        Assert.False((await service.PlanObjectUsageDaysAsync(ServerId, start)).UsesSums);
+        var before = await ScannedReplyAsync(service, "Sales", start);
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, betweenReads: () =>
+        {
+            fired++;
+            LandCollection(ServerId);
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(1, fired);
+        Assert.Equal(before.Executions, Canon(executions));
+        Assert.Equal(before.References, Canon(references));
+        var after = await ScannedReplyAsync(service, "Sales", start);
+        Assert.NotEqual(before.Executions, after.Executions);
+        Assert.NotEqual(before.References, after.References);
+    }
+
+    /// <summary>A server with no row in the window has no newest collection_time, and a collection landing between its reads is still in neither (#12648).</summary>
+    [Fact]
+    public async Task ACollectionLandingBetweenTheReads_OfAServerWithNoRows_IsInNeitherRead()
+    {
+        var service = await OpenAsync();
+        const int emptyServer = ServerId + 1;
+        var start = _today.AddDays(-6).AddHours(12);
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(emptyServer, "Sales", start, betweenReads: () =>
+        {
+            LandCollection(emptyServer);
+            return Task.CompletedTask;
+        });
+
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Assert.Equal(1L, CountOf(c, "SELECT COUNT(*) FROM query_store_stats WHERE server_id = $1", emptyServer));
+        }
+
+        Assert.Empty(executions.Modules);
+        Assert.Null(executions.CoveredToUtc);
+        Assert.Empty(references.References);
+        Assert.Equal(0L, references.Statements);
+    }
+
+    /// <summary>A collection that lands after the plan and before the executions read is in both reads of a read with no sums, so the bound is read after the plan (#12648).</summary>
+    [Fact]
+    public async Task ACollectionLandingAfterThePlan_OfAReadWithNoSums_IsInBothReads()
+    {
+        var service = await OpenAsync();
+        DropTheSumsCatalog();
+        var start = _today.AddDays(-6).AddHours(12);
+        var before = await ScannedReplyAsync(service, "Sales", start);
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
+        {
+            LandCollection(ServerId);
+            return Task.CompletedTask;
+        });
+
+        var after = await ScannedReplyAsync(service, "Sales", start);
+        Assert.NotEqual(before.References, after.References);
+        Assert.Equal(after.Executions, Canon(executions));
+        Assert.Equal(after.References, Canon(references));
+    }
+
     /// <summary>What a build's first slice does to a day: its catalog row and its sums go.</summary>
     private void ClearDay(DateTime day)
     {
