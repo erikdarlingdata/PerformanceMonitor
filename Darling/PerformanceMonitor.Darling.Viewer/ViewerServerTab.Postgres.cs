@@ -1650,11 +1650,14 @@ public partial class ViewerServerTab
 
         var current = rows.Where(r => r.IsCurrent).ToList();
         ClientStep(timer, "PostgreSQL replication slots grid build", () => PgReplicationSlotsGrid.ItemsSource = current.Select(PgDisplay.Slot).ToList());
-        ShowNote(PgReplicationNote, PanelNoteParts("pg_replication_slots", current.Count,
+        var note = PanelNoteParts("pg_replication_slots", current.Count,
             "This server has no replication slots.",
             "This server has no replication slots, so nothing is retaining WAL or pinning an xmin on their "
             + "account. Zero rows is the healthy answer here, not a missing read.",
-            ClearedRows.Slot(rows.Count - current.Count)));
+            ClearedRows.Slot(rows.Count - current.Count));
+        /* #12755: says so when no slot is logical, so the dashes read as nothing to decode. */
+        var noLogical = current.Count > 0 && current.All(r => r.SlotType != "logical") ? DarlingPgSlotReader.NoLogicalSlotNote : "";
+        ShowNote(PgReplicationNote, note, noLogical.Length > 0 ? " " + noLogical : "");
 
         await LoadPgReplicationStatsAsync(startUtc, endUtc, timer);
         await LoadPgSubscriptionsAsync(startUtc, endUtc, timer);
