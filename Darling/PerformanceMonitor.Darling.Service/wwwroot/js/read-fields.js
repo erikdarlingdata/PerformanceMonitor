@@ -271,6 +271,23 @@ export const READ_FIELDS = {
       ],
     },
   },
+  get_pg_wait_trend: {
+    table: {
+      rowsKey: "points",
+      emptyText: "No samples of this wait in this window.",
+      columns: [
+        { key: "collection_time", label: "Time", format: "time" },
+        { key: "estimated_wait_ms_per_second", label: "Wait ms/s", format: "num1" },
+      ],
+    },
+    line: {
+      rowsKey: "points",
+      xKey: "collection_time",
+      format: "num1",
+      emptyText: "No samples of this wait in this window.",
+      series: [{ key: "estimated_wait_ms_per_second", label: "Wait ms/s" }],
+    },
+  },
   get_wait_trend: {
     table: {
       rowsKey: "trend",
