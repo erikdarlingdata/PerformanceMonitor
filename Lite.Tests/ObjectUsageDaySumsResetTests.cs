@@ -736,6 +736,89 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
     }
 
     [Fact]
+    public async Task WithNoSizeToProjectFrom_APassTriesOneNewDayOrOneGrownRebuild_AndTheDayLeftIsReadFromItsRows()
+    {
+        var start = await SeedSixDaysAsync();
+
+        /* Two days are built with no CHECKPOINT, so no measure holds a byte of them. */
+        Assert.Equal(1, await PassAsync(Roomy()));
+        Assert.Equal(1, await PassAsync(Roomy()));
+        Assert.Equal(0L, SumsBytesAsTheyStand());
+
+        /* Both built days grow: the newer one takes the pass's one try, and the older one and the days not built wait. */
+        AddSnapshot(_today.AddDays(-2).AddHours(5), 3, 4, "dbo.ReportProc");
+        AddSnapshot(_today.AddDays(-3).AddHours(5), 3, 4, "dbo.ReportProc");
+        Assert.Equal(1, await PassAsync(Roomy()));
+        Assert.Equal(1L, CountOf("SELECT count(*) FROM object_usage_day_statements WHERE query_id = 3"));
+        Assert.Equal(2L, CountOf("SELECT count(*) FROM object_usage_day_catalog WHERE usable"));
+
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(new[] { DateOnly.FromDateTime(_today.AddDays(-2)) }, plan.SummedDays);
+        await AssertReadEqualsScanAsync(service, start, plan);
+
+        /* A newer new day takes the try from the grown day. A built day that changed without growing is still rebuilt. */
+        AddSnapshot(_today.AddDays(-1).AddHours(3), 1, 20, "Adhoc");
+        Run($"UPDATE query_store_stats SET execution_count = execution_count + 4 WHERE server_id = {ServerId} AND query_id = 3");
+        Assert.Equal(0L, SumsBytesAsTheyStand());
+        Assert.Equal(2, await PassAsync(Roomy()));
+        Assert.Equal(1L, CountOf("SELECT count(*) FROM object_usage_day_statements WHERE query_id = 3"));
+
+        var next = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(new[] { DateOnly.FromDateTime(_today.AddDays(-1)), DateOnly.FromDateTime(_today.AddDays(-2)) }, next.SummedDays.OrderByDescending(d => d));
+        await AssertReadEqualsScanAsync(service, start, next);
+    }
+
+    [Fact]
+    public async Task AFailedMeasure_RebuildsOneGrownDay_AndTheOtherIsReadFromItsRows()
+    {
+        var start = await SeedSixDaysAsync();
+        Assert.Equal(1, await PassAsync(Roomy()));
+        Assert.True(CheckpointedSumsBytes() > 0);
+        Assert.Equal(1, await PassAsync(Roomy()));
+        Assert.True(CheckpointedSumsBytes() > 0);
+
+        AddSnapshot(_today.AddDays(-2).AddHours(5), 3, 4, "dbo.ReportProc");
+        AddSnapshot(_today.AddDays(-3).AddHours(5), 3, 4, "dbo.ReportProc");
+
+        Assert.Equal(1, await PassAsync(Roomy(), afterStep: step =>
+        {
+            if (step == "bound")
+            {
+                throw new InvalidOperationException("the measure failed");
+            }
+        }));
+        Assert.Equal(1L, CountOf("SELECT count(*) FROM object_usage_day_statements WHERE query_id = 3"));
+
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(new[] { DateOnly.FromDateTime(_today.AddDays(-2)) }, plan.SummedDays);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task APassProjectingFromAnOlderMeasure_CapsNewDaysAtTheDaysThatMeasureHeld()
+    {
+        var start = await SeedSixDaysAsync();
+        Assert.Equal(1, await PassAsync(Roomy()));
+        Assert.True(CheckpointedSumsBytes() > 0);
+        Assert.Equal(1, await PassAsync(Roomy()));
+
+        /* No CHECKPOINT has written the second day, so the measure still holds one day while the catalog holds two, then three. */
+        Assert.Equal(1, await PassAsync(Roomy()));
+        Assert.Equal(1, await PassAsync(Roomy()));
+
+        /* A measure after a CHECKPOINT holds the four days, so the next pass builds the other two. */
+        Assert.True(CheckpointedSumsBytes() > 0);
+        Assert.Equal(2, await PassAsync(Roomy()));
+
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(6, plan.SummedDays.Count);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
     public async Task TheStopIsLoggedOnceWhileThePassesStayAtTheBound_AndAgainWhenItIsReachedAfterAPassBuiltANewDay()
     {
         await SeedSixDaysAsync();
