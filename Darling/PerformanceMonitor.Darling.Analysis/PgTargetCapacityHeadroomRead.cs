@@ -69,7 +69,8 @@ public static class PgCapacityHeadroomFinding
     /// The lock table limit (#12134): <c>max_locks_per_transaction</c> x (MaxBackends + <c>max_prepared_transactions</c>), as
     /// PostgreSQL's <c>InitLocks</c> sizes it. MaxBackends is more than <c>max_connections</c> (autovacuum, special and worker
     /// processes, WAL senders). A missing MaxBackends term falls back to <c>max_connections</c> and flags <c>LowerBound</c>.
-    /// Null when a setting the formula needs is missing: "limit not read", never a small limit.
+    /// Null when <c>max_locks_per_transaction</c>, <c>max_connections</c> or <c>max_prepared_transactions</c> is missing:
+    /// "limit not read", never a small limit.
     /// </summary>
     public static (long Limit, bool PendingRestart, long LocksPerTransaction, bool LowerBound)? LockTableLimit(IReadOnlyDictionary<string, (long Limit, bool PendingRestart)> limits, int? serverMajor = null)
     {
