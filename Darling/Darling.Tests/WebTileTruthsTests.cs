@@ -288,6 +288,13 @@ public sealed class WebTileTruthsTests
         Assert.Equal("27px", x.GetProperty("widerNext").GetProperty("held").GetString());
         Assert.Equal(JsonValueKind.Null, x.GetProperty("bareRevisit").GetProperty("held").ValueKind);
 
+        // The head is narrower by a classic vertical scrollbar when the card lands than at the first frame of a reload, while the viewport's width is the same: the revisit holds
+        // the height, and holds it too when the page already scrolls at the first frame.
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("scrollFirst").GetProperty("held").ValueKind);
+        Assert.Equal("58px", x.GetProperty("scrollRevisit").GetProperty("held").GetString());
+        Assert.Equal("", x.GetProperty("scrollRevisit").GetProperty("after").GetString());
+        Assert.Equal("58px", x.GetProperty("scrollAlreadyScrolling").GetProperty("held").GetString());
+
         // The stored pair keeps its width through the browser store: read again, it gives the height at that width and nothing at another.
         Assert.Equal(58, x.GetProperty("reloadedPair").GetProperty("sameWidth").GetInt32());
         Assert.Equal(JsonValueKind.Null, x.GetProperty("reloadedPair").GetProperty("otherWidth").ValueKind);

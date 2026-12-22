@@ -411,8 +411,8 @@ export function renderServer(main, server, tabId, opts) {
   }
   shellNodes = [head, whySlot, tabsSlot, reachSlot];
   /* #12734: the badges and the database button land with the card and can wrap the range control onto a second line, so the head holds the height it last drew
-     at this page width (a width it never drew at holds nothing). The width is read once the head is mounted. */
-  if (!lastCard.has(server)) holdHeaderHeight(head, rememberedHeaderHeightAt(headHeightKey(server), head.clientWidth));
+     at this viewport width (a width it never drew at holds nothing). Unlike the head's own width, it does not change when the page gains a vertical scrollbar. */
+  if (!lastCard.has(server)) holdHeaderHeight(head, rememberedHeaderHeightAt(headHeightKey(server), pageWidth()));
 
   /* Seen this server before? Then its engine is already known and the page paints now — no loading strip, and
      the tab's panels start fetching in this tick, which is what keeps the 60s poll and a sub-tab click feeling
@@ -522,7 +522,7 @@ export function renderServer(main, server, tabId, opts) {
       fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason);
       if (card) rememberBandHeight(whySlot, server);
       fillDatabaseFilter(dbSlot, server, card);
-      if (card && !isDatabaseFilterOpen()) rememberHeaderHeightAt(headHeightKey(server), head.offsetHeight, head.clientWidth);
+      if (card && !isDatabaseFilterOpen()) rememberHeaderHeightAt(headHeightKey(server), head.offsetHeight, pageWidth());
 
       /* Repaint only when there is nothing painted yet, when the fresh card chooses a DIFFERENT registry —
          the two registries are module constants, so that comparison is exact — or when it flips the server's online
@@ -1021,4 +1021,9 @@ export function rememberBandHeight(slot, server) {
 /** #12734: the name the page head's height is remembered under, kept apart from the band's height of the same server. */
 export function headHeightKey(server) {
   return "page-head|" + server;
+}
+
+/** #12734: the viewport width in whole pixels (0 with no window), the width the page head's remembered height is keyed on. */
+function pageWidth() {
+  return typeof window !== "undefined" ? window.innerWidth : 0;
 }
