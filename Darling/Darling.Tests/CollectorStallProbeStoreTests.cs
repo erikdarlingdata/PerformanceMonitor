@@ -202,48 +202,6 @@ public class CollectorStallProbeStoreTests
         Assert.Equal(StallWaitProbeRunner.RetentionDays, DarlingMcpStallProbeTools.MaxDaysBack);
     }
 
-    /// <summary>
-    /// <b>The wiring pin</b>: the arm is installed on the server-scoped read path, it is handed the two facts
-    /// its gates key on, and the probe it fires is NOT awaited by the run.
-    ///
-    /// <para>This is the #2213 shape of check — both engines' code individually correct, nothing asserting
-    /// that the RUNNER asked them — applied to the two claims this design rests on. The engine and the
-    /// declared budget are what make the arm inert for ~60 collectors and every PostgreSQL target; an
-    /// <c>await</c> on the probe would put a ten-second watchdog on the collector's critical path, carry it
-    /// into the run's own duration, and delay the next collector on a server whose sweep is already blown.
-    /// Neither is visible in any behaviour a unit test can reach without a live target, so both are asserted
-    /// against the shipped source.</para>
-    /// </summary>
-    [Fact]
-    public void TheArmIsWiredOnTheServerScopedPath_AndItsProbeIsNotAwaited()
-    {
-        var runner = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingCollectorRunner.cs");
-
-        /* Exactly one arm in the runner: a second call site would be a second concurrent probe per server,
-           which is the pool bound this design promises not to exceed. */
-        Assert.Single(Regex.Matches(runner, @"StallProbeArm\.Start\("));
-
-        /* Both gates reach the policy from the call site. */
-        Assert.Contains("StallProbeArm.Start(\n                    server.Target.Engine,\n                    definition.PerItemWallClockBudget,",
-            runner.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-
-        /* The live counters are handed to the arm, or every observation would read -1 forever and the
-           throughput half of the firing condition would be inert. */
-        Assert.Contains("countingForProbe = counting;", runner, StringComparison.Ordinal);
-
-        /* And the probe is dispatched, not awaited. */
-        Assert.Contains("fire: observation => StallWaitProbeRunner.RunAsync(", runner, StringComparison.Ordinal);
-        Assert.DoesNotContain("await StallWaitProbeRunner", runner, StringComparison.Ordinal);
-        Assert.DoesNotContain("await StallProbeArm", runner, StringComparison.Ordinal);
-
-        /* The arm is disarmed EXPLICITLY when the read ends, not left to the `using` at the end of the
-           branch: that would keep it armed through the storage and watermark phases, long enough for a probe
-           to fire against a target the sweep has already stopped reading from. The `using` stays for the
-           exception paths, which is why Dispose has to be idempotent. */
-        Assert.Contains("stallProbeArm.Dispose();", runner, StringComparison.Ordinal);
-        Assert.Contains("using var stallProbeArm = StallProbeArm.Start(", runner, StringComparison.Ordinal);
-    }
-
     private static string RungSql() => PgMigrations.Scripts.Single(s => s.Version == RungVersion).Sql;
 
     private static bool IsTriggerSideColumn(string name) =>

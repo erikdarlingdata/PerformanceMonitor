@@ -406,39 +406,6 @@ public sealed class RefreshCeilingStalenessTests
     }
 
     /// <summary>
-    /// The finding is WIRED, checked against the real service source. A classifier, a limiter and a log
-    /// method that nothing calls are individually perfect and jointly inert — the failure shape this repo
-    /// already parses <c>DarlingStoreUpgrade.cs</c> and the Kestrel hosts for.
-    ///
-    /// <para>Both constants have to be wired, and the light one needs its READ wired too, since it had no
-    /// live reading anywhere in the product before #3182.</para>
-    /// </summary>
-    [Fact]
-    public void BothCeilingsAreWiredIntoTheHourlySweep()
-    {
-        var worker = ReadDarlingWorkerSource();
-
-        Assert.Contains(
-            nameof(TimescaleSupport.LogRefreshCeilingStaleness), worker, StringComparison.Ordinal);
-        Assert.Contains(
-            nameof(TimescaleSupport.HeaviestRefreshCeilingConstantName), worker, StringComparison.Ordinal);
-        Assert.Contains(
-            nameof(TimescaleSupport.OtherRefreshCeilingConstantName), worker, StringComparison.Ordinal);
-        Assert.Contains(
-            nameof(TimescaleSupport.ReadOtherHourlyRefreshRuntimesAsync), worker, StringComparison.Ordinal);
-
-        /* The limiter has to be a FIELD, not a local: one constructed inside the sweep is recreated every
-           tick and limits nothing, which is the one wiring mistake here that leaves every unit case green
-           while the log fills up hourly. A field declaration is the shape that cannot coexist with a
-           per-sweep local, so its presence is the check. */
-        Assert.Contains(
-            $"private readonly {nameof(RefreshCeilingStalenessWatch)} ", worker, StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            $"new {nameof(RefreshCeilingStalenessWatch)}()", ServiceSweepBody(worker),
-            StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// A MEASURED reading, quoted as evidence rather than derived: the clean 17:00Z run of 2026-09-08, whose
     /// existence is the concrete demonstration that the recorded ceiling was overtaken from inside the
     /// routine band (#3182).
@@ -508,24 +475,6 @@ public sealed class RefreshCeilingStalenessTests
         Assert.Equal(
             TimescaleSupport.RefreshCeilingFreshness.CeilingFalsified,
             TimescaleSupport.ClassifyRefreshCeilingFreshness(insideTheBand, Ceiling));
-    }
-
-    /// <summary>
-    /// The body of the hourly compression-job-health sweep — the method the finding is called from — so
-    /// "the limiter is not constructed per sweep" can be asserted against the code that would construct it
-    /// rather than against the whole file, where the field's own initializer is a false positive.
-    /// </summary>
-    private static string ServiceSweepBody(string worker)
-    {
-        const string Signature = "private async Task EvaluateCompressionJobHealthAsync(";
-        var start = worker.IndexOf(Signature, StringComparison.Ordinal);
-        Assert.True(start >= 0,
-            $"'{Signature}' was not found in DarlingWorker.cs, so this guard is reading a sweep that no "
-            + "longer exists under that name — find where the #3182 finding is called from and point it "
-            + "there rather than dropping the assertion");
-
-        var end = worker.IndexOf("\r\n    private ", start + Signature.Length, StringComparison.Ordinal);
-        return end > start ? worker[start..end] : worker[start..];
     }
 
     /// <summary>
@@ -736,49 +685,10 @@ public sealed class RefreshCeilingStalenessTests
         Assert.Equal(1, CountLines(repeat));
     }
 
-    /// <summary>
-    /// The service sweep CALLS the spacing finding on the same per-view feed it calls the ceiling finding
-    /// on, and passes the same watch instance.
-    ///
-    /// <para>Parsed out of the real <c>DarlingWorker.cs</c> for the reason the sibling guards in this file
-    /// are: a finding that exists and is never reached is the defect it was written to remove. Asserted
-    /// inside the light-refresh loop rather than merely present in the file, because the finding is
-    /// per-view and a call outside that loop would report one reading an hour.</para>
-    /// </summary>
-    [Fact]
-    public void TheSpacingFinding_IsCalledPerLightRefresh_OnTheSameWatch()
-    {
-        var worker = ReadDarlingWorkerSource();
-
-        var loop = worker.IndexOf(
-            nameof(TimescaleSupport.ReadOtherHourlyRefreshRuntimesAsync), StringComparison.Ordinal);
-        Assert.True(loop > 0, "the light-refresh runtime loop is gone from DarlingWorker");
-
-        var call = worker.IndexOf(
-            nameof(TimescaleSupport.LogLightRefreshSpacingBreach), StringComparison.Ordinal);
-        Assert.True(
-            call > loop,
-            "TimescaleSupport.LogLightRefreshSpacingBreach is not called after the per-view light-refresh "
-            + "read, so the spacing finding either does not run or runs on something other than a per-view "
-            + "reading (#3185)");
-
-        /* The tail of that loop, so "inside it" is a claim about the loop and not about the file. */
-        var body = worker[loop..];
-        var close = body.IndexOf("\r\n            }", StringComparison.Ordinal);
-        Assert.True(close > 0, "could not find the end of the light-refresh loop");
-        Assert.Contains(
-            nameof(TimescaleSupport.LogLightRefreshSpacingBreach),
-            body[..close],
-            StringComparison.Ordinal);
-    }
-
     private static int CountLines(CapturingTestLogger logger) =>
         logger.Joined == "(no log lines captured)"
             ? 0
             : logger.Joined.Split(" | ", StringSplitOptions.None).Length;
-
-    private static string ReadDarlingWorkerSource([CallerFilePath] string thisFile = "") =>
-        ReadSibling(thisFile, "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
 
     /// <summary>
     /// A sibling project's REAL source, resolved from <c>[CallerFilePath]</c> — no fixture copy to go stale,

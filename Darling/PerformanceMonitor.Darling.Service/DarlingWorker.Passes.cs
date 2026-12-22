@@ -1193,8 +1193,7 @@ public sealed partial class DarlingWorker
                same #3575 reason the retention pass is third: the compression read must sample the job
                catalog at :30 past the minute, and this pass — the heaviest of the four on a store
                that is NOT converged — must not be ahead of it pushing that sample toward the :MM:00
-               instant the policies fire on. The ordering is pinned in RetentionReevaluationTests and
-               TimescaleAvailabilityReprobeTests, both of which now name four tenants.
+               instant the policies fire on. The ordering is pinned in RetentionReevaluationTests.
 
                Its first pass fires within seconds of the start-path pass (the tick's stamp seeds at
                MinValue), and that is deliberate for the reason #3812 gives about its own: the
