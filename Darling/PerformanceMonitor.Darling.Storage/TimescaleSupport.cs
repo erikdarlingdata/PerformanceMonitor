@@ -2323,7 +2323,7 @@ public sealed class RollupCoverage
     /// first, including from <see cref="Unknown"/>, which carries <see cref="RollupAvailability.None"/> and
     /// answers the legacy.</para>
     /// </summary>
-    public string HourlyRelationFor(string legacyHourly, DateTime windowStartUtc)
+    private string HourlyRelationFor(string legacyHourly, DateTime windowStartUtc)
     {
         if (legacyHourly is null)
         {
