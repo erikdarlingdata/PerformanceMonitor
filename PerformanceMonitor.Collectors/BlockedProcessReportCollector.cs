@@ -1080,7 +1080,7 @@ OUTER APPLY
             rows.Add(parsed);
         }
 
-        LastReadState.Stage(context, context.CollectionTime);
+        var thresholdOff = false;
 
         /* #4200: the gate's own trailing result set (rows, THEN this, THEN the probe-failure set the
            host reads separately) -- always one row, whichever branch BuildQuery's IF took, so
@@ -1099,6 +1099,7 @@ OUTER APPLY
                 && Convert.ToInt32(reader.GetValue(ThresholdOrdinal), CultureInfo.InvariantCulture) == 0)
             {
                 context.Measure(ThresholdOffMeasurement, 1);
+                thresholdOff = true;
             }
             else
             {
@@ -1117,6 +1118,12 @@ OUTER APPLY
                 var truncated = reader.FieldCount > 2 && !reader.IsDBNull(2) && reader.GetBoolean(2);
                 RingBufferLossAccounting.Apply(context, RingBufferObservation.Read(reader, 5), truncated);
             }
+        }
+
+        /* A run at threshold 0 read nothing of the session, so it is not a read. */
+        if (!thresholdOff)
+        {
+            LastReadState.Stage(context, context.CollectionTime);
         }
 
         /* Measure() ACCUMULATES a repeated label, which is what makes this correct on the per-database
