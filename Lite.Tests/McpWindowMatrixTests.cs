@@ -171,6 +171,66 @@ public sealed class McpWindowMatrixTests : IClassFixture<SharedDuckDbFixture>, I
         Assert.True(stale.Length == 0, "exempt tools that now pass -- remove their ExemptTools row:" + Environment.NewLine + string.Join(Environment.NewLine, stale));
     }
 
+    /// <summary>The reads with no ceiling on <c>hours_back</c>, so only the values with no meaning are refused.</summary>
+    private static readonly HashSet<string> UncappedHoursReads = new(StringComparer.Ordinal)
+    {
+        "get_blocking_stats", "get_collection_log", "get_current_waits_trend",
+    };
+
+    /// <summary>The values a tool's bounded parameter cannot honor: a negative one, one past any ceiling, and an anchor that is no time.</summary>
+    private static IEnumerable<object> UnhonorableValues(string tool, string parameter) => parameter switch
+    {
+        "as_of" => ["last tuesday"],
+        "hours_back" when UncappedHoursReads.Contains(tool) => [-24],
+        "hours_back" or "days_back" or "minutes_back" or "limit" or "top" => [-24, int.MaxValue],
+        _ => [],
+    };
+
+    /// <summary>
+    /// Every tool that takes a window or a cap refuses, naming the parameter, a value it cannot honor. A tool that clamps it,
+    /// reads it as its absolute value or skips the check reads the store and answers a different question than the caller
+    /// asked. The list is the compiled tools, so a tool added later is called too.
+    /// </summary>
+    [Fact]
+    public async Task EveryTool_RefusesABoundedArgumentItCannotHonor_AndNamesIt()
+    {
+        var analysisService = new AnalysisService(_duckDb) { MinimumDataHours = 0 };
+        var catalog = new McpToolGuideCatalog();
+
+        var violations = new List<string>();
+        var calls = 0;
+
+        foreach (var (name, method) in McpReadToolBudgetTests.AllToolMethods())
+        {
+            foreach (var parameter in method.GetParameters())
+            {
+                foreach (var value in UnhonorableValues(name, parameter.Name!))
+                {
+                    calls++;
+                    string answer;
+                    try
+                    {
+                        var args = McpReadToolBudgetTests.BindArgs(method, _dataService, _serverManager, analysisService, catalog,
+                            new List<string>(), name, new Dictionary<string, object?> { [parameter.Name!] = value });
+                        answer = await McpReadToolBudgetTests.InvokeAsync(method, args);
+                    }
+                    catch (Exception ex)
+                    {
+                        answer = "threw " + ((ex as TargetInvocationException)?.InnerException ?? ex).GetType().Name;
+                    }
+
+                    if (!McpHelpers.IsRefusalEnvelope(answer) || !answer.Contains($"\"parameter\":\"{parameter.Name}\"", StringComparison.Ordinal))
+                    {
+                        violations.Add($"{name} {parameter.Name}={value}: {answer[..Math.Min(answer.Length, 160)]}");
+                    }
+                }
+            }
+        }
+
+        Assert.True(calls > 100, $"only {calls} calls were made; reflection likely under-enumerated the tools");
+        Assert.True(violations.Count == 0, $"{violations.Count} of {calls} calls were not refused by parameter name:" + Environment.NewLine + string.Join(Environment.NewLine, violations));
+    }
+
     /// <summary>The contract for one answer, null when it holds. <paramref name="requestedStart"/> is null for a tool
     /// with no hours_back (its default window is the tool's own), so only the bounds that need no start are checked.</summary>
     private static string? CheckContract(string json, DateTime? requestedStart, DateTime? lowerBound, DateTime windowEnd, TimeSpan floorBack)

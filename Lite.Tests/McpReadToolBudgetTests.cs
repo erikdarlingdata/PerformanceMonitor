@@ -787,7 +787,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
 
     /// <summary>Every <c>[McpServerTool]</c> method on every <c>[McpServerToolType]</c> class in the Lite
     /// service assembly -- read AND write, so <see cref="WriteToolRoster"/> can be sanity-checked against it.</summary>
-    private static (string Name, MethodInfo Method)[] AllToolMethods()
+    internal static (string Name, MethodInfo Method)[] AllToolMethods()
     {
         Type[] types;
         try

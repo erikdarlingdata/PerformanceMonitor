@@ -640,6 +640,75 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
         return null;
     }
 
+    /* ═══════════════════════════ a bounded argument no tool can honor ═══════════════════════════ */
+
+    /// <summary>The reads with no ceiling on <c>hours_back</c> (their premise is looking further back than the rest), so only
+    /// the values with no meaning are refused.</summary>
+    private static readonly HashSet<string> UncappedHoursReads = new(StringComparer.Ordinal)
+    {
+        "get_blocking_stats", "get_collection_log", "get_current_waits_trend",
+    };
+
+    /// <summary>The values a tool's bounded parameter cannot honor: a negative one, one past any ceiling, and an anchor that is no time.</summary>
+    private static IEnumerable<object> UnhonorableValues(string tool, string parameter) => parameter switch
+    {
+        "as_of" => ["last tuesday"],
+        "hours_back" when UncappedHoursReads.Contains(tool) => [-24],
+        "hours_back" or "days_back" or "minutes_back" or "limit" or "top" => [-24, int.MaxValue],
+        _ => [],
+    };
+
+    /// <summary>
+    /// Every tool that takes a window or a cap refuses, naming the parameter, a value it cannot honor. A tool that clamps it,
+    /// reads it as its absolute value or skips the check reads the store and answers a different question than the caller
+    /// asked. The list is the compiled tools, so a tool added later is called too.
+    /// </summary>
+    [Fact]
+    public async Task EveryTool_RefusesABoundedArgumentItCannotHonor_AndNamesIt()
+    {
+        Assert.SkipWhen(_store.DataSource is null, "Set DARLING_TEST_PG to a Postgres connection string to run the live bounded-argument check.");
+        var postgres = _store.DataSource!;
+        var analysisService = new DarlingAnalysisService(postgres);
+        var catalog = new McpToolGuideCatalog();
+
+        var violations = new List<string>();
+        var calls = 0;
+
+        foreach (var (name, method) in McpReadToolBudgetLiveTests.AllToolMethods())
+        {
+            foreach (var parameter in method.GetParameters())
+            {
+                foreach (var value in UnhonorableValues(name, parameter.Name!))
+                {
+                    var overrides = new Dictionary<string, object?>();
+                    foreach (var (argName, argValue) in ToolArguments(name, postgres)) overrides[argName] = argValue;
+                    if (name.StartsWith("get_pg_", StringComparison.Ordinal)) overrides["server_name"] = McpWindowMatrixStore.PgServerFor(name);
+                    overrides[parameter.Name!] = value;
+                    calls++;
+
+                    string answer;
+                    try
+                    {
+                        var args = McpReadToolBudgetLiveTests.BindArgs(method, postgres, analysisService, catalog, new List<string>(), name, overrides);
+                        answer = await McpReadToolBudgetLiveTests.InvokeAsync(method, args);
+                    }
+                    catch (Exception ex)
+                    {
+                        answer = "threw " + ((ex as TargetInvocationException)?.InnerException ?? ex).GetType().Name;
+                    }
+
+                    if (!McpHelpers.IsRefusalEnvelope(answer) || !answer.Contains($"\"parameter\":\"{parameter.Name}\"", StringComparison.Ordinal))
+                    {
+                        violations.Add($"{name} {parameter.Name}={value}: {answer[..Math.Min(answer.Length, 160)]}");
+                    }
+                }
+            }
+        }
+
+        Assert.True(calls > 300, $"only {calls} calls were made; reflection likely under-enumerated the tools");
+        Assert.True(violations.Count == 0, $"{violations.Count} of {calls} calls were not refused by parameter name:" + Environment.NewLine + string.Join(Environment.NewLine, violations));
+    }
+
     /* ═══════════════════════════ get_query_store_regressions: 2 x 3 ═══════════════════════════ */
 
     /// <summary>What the seed says each window of the regressions read is: a regression listed, a recent side with no baseline, or a
