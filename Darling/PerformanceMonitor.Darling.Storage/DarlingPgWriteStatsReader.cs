@@ -550,7 +550,7 @@ public static class DarlingPgWriteStatsReader
     /// The crashes the lifecycle lines hold that moved no <c>postmaster_start_time</c> (#12707), oldest first. A "was terminated by signal" line
     /// counts when a ready or "not properly shut down" line is the next of the lines that can follow it: a child the postmaster replaces on its
     /// own leaves neither, a shutdown request means the ready line is a restart's, and a later signal line takes the crash. A line inside a
-    /// listed restart's gap is that restart's cause. Matched on English text, so a server whose <c>lc_messages</c> is not English lists none.
+    /// listed restart's gap is that restart's own, so it neither is a crash nor confirms one. Matched on English text, so a server whose <c>lc_messages</c> is not English lists none.
     /// </summary>
     public static List<PgCrashRow> SurvivedCrashes(
         IReadOnlyList<(DateTime OccurredAtUtc, string Message)> lines, IReadOnlyList<PgRestartRow> restarts)
@@ -564,19 +564,21 @@ public static class DarlingPgWriteStatsReader
                                       || m.StartsWith("database system is ready to accept read-only connections", StringComparison.Ordinal);
         static bool IsShutdown(string m) => m.StartsWith("received ", StringComparison.Ordinal) && m.EndsWith(" shutdown request", StringComparison.Ordinal);
 
+        bool InRestartGap(DateTime t) => restarts.Any(r => t >= r.PreviousSampleUtc && t <= r.TimeUtc);
+
         var ordered = lines.OrderBy(l => l.OccurredAtUtc).ToList();
         var crashes = new List<PgCrashRow>();
         for (var i = 0; i < ordered.Count; i++)
         {
             var (at, message) = ordered[i];
-            if (!IsSignal(message) || restarts.Any(r => at >= r.PreviousSampleUtc && at <= r.TimeUtc))
+            if (!IsSignal(message) || InRestartGap(at))
             {
                 continue;
             }
 
             var rest = ordered.Skip(i + 1);
-            var next = rest.Select(l => l.Message).FirstOrDefault(m => IsSignal(m) || IsShutdown(m) || IsNotShutDown(m) || IsReady(m));
-            if (next is null || !(IsNotShutDown(next) || IsReady(next)))
+            var next = rest.FirstOrDefault(l => IsSignal(l.Message) || IsShutdown(l.Message) || IsNotShutDown(l.Message) || IsReady(l.Message));
+            if (next.Message is null || !(IsNotShutDown(next.Message) || IsReady(next.Message)) || InRestartGap(next.OccurredAtUtc))
             {
                 continue;
             }

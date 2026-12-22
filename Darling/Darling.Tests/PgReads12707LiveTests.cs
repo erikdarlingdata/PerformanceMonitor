@@ -82,7 +82,9 @@ VALUES ($1,$2,$3,$4,$5,0,$5,$6)",
                 (20, "server process (PID 8) was terminated by signal 11: Segmentation fault"),
                 (25, "received fast shutdown request"),
                 (26, "database system is ready to accept connections"),
-                /* Inside the listed restart's gap (35 to 40). */
+                /* A child replaced on its own: the next line that could confirm it belongs to the listed restart (gap 35 to 40). */
+                (30, "archiver process (PID 6) was terminated by signal 15: Terminated"),
+                (35.5, "database system was not properly shut down; automatic recovery in progress"),
                 (36, "server process (PID 9) was terminated by signal 9: Killed"),
                 (38, "database system is ready to accept connections"),
                 /* No ready line yet. */
