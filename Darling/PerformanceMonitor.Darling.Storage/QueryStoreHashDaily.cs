@@ -58,10 +58,9 @@ WHERE h.hour >= $1 AND h.hour < $1 + interval '1 day';";
     /// <summary>
     /// Builds one day ($1 day start, $2 built_at) in ONE statement, so fingerprint and hourly rows share a snapshot. <c>fp</c> holds only
     /// servers whose pairs ALL have <c>hash_built_seq = late_seq</c>. A <c>chg</c> server (no ledger row or another fingerprint) has its
-    /// day
-    /// rows replaced and ledger row upserted. A <c>gone</c> server (ledger row, not in <c>fp</c>) loses both. The sets are disjoint, so no
-    /// CTE touches a ledger key twice. Other servers are left alone. Sums stay exact (<c>numeric</c>). Returns day and ledger rows written
-    /// and removed, and servers left alone.
+    /// day rows replaced and ledger row upserted. A <c>gone</c> server (ledger row, not in <c>fp</c>) loses both. The
+    /// sets are disjoint, so no CTE touches a ledger key twice. Other servers are left alone. Sums stay exact
+    /// (<c>numeric</c>). Returns day and ledger rows written and removed, and servers left alone.
     /// </summary>
     public const string BuildDaySql = @"
 WITH fp AS
@@ -124,9 +123,9 @@ SELECT (SELECT count(*) FROM rows_in), (SELECT count(*) FROM led), (SELECT count
 
     /// <summary>
     /// Days to build: $1 cap, $2 test store clock (NULL in the service), $3 the statement-timeout SQLSTATE. A day is due when all 24 hours
-    /// are
-    /// in the hours table and some all-valid server has no ledger row or a differing fingerprint. Newest first. A failed day waits for
-    /// <c>retry_at</c>. Columns: day, consecutive failures, whether the last failure was a statement timeout.
+    /// are in the hours table and some all-valid server has no ledger row or a differing fingerprint. Newest first. A
+    /// failed day waits for <c>retry_at</c>. Columns: day, consecutive failures, whether the last failure was a
+    /// statement timeout.
     /// </summary>
     public const string PlanSql = @"
 WITH clock AS

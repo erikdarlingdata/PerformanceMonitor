@@ -37,9 +37,9 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The wait-type picker's list, heaviest total delta wait first (the checked-to-top order and "Top Waits" fill rely on it). Older
-    /// stores
-    /// hold a trailing-space spelling (#4884), so it sums per stored spelling, then merges on <c>rtrim(wait_type)</c> once per group.
-    /// <see cref="WaitTrendsSql"/> matches both. $1 server_id, $2 window start, $3 window end (all naive UTC).
+    /// stores hold a trailing-space spelling (#4884), so it sums per stored spelling, then merges on
+    /// <c>rtrim(wait_type)</c> once per group. <see cref="WaitTrendsSql"/> matches both. $1 server_id, $2 window start,
+    /// $3 window end (all naive UTC).
     /// </summary>
     public const string DistinctWaitTypesSql = """
         SELECT
@@ -67,8 +67,7 @@ public sealed partial class ViewerDataService
     /// <c>avg_ms_per_wait</c> is guarded because Postgres raises <c>division_by_zero</c> when a bucket logged zero waiting tasks. Twin:
     /// <c>DarlingDataReader.WaitTrendBucketedSql</c> (#3960).</para>
     /// <para>Both stored spellings of a wait are one series (#4884). <c>first_collection_time</c> and <c>collection_count</c> let the
-    /// caller
-    /// tell a singleton bucket from a merged one.</para>
+    /// caller tell a singleton bucket from a merged one.</para>
     /// $1 server_id, $2/$3 window (naive UTC), $4.. wait types, last $ the bucket width in minutes.
     /// </summary>
     public static string WaitTrendsSql(int waitTypeCount)

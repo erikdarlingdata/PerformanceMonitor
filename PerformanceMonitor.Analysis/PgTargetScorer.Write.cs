@@ -139,10 +139,9 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// The write chain's Layer-2 amplifiers. <c>PG_CHECKPOINT_PRESSURE</c> must be firing (<c>BaseSeverity &gt; 0</c>, not merely present)
-    /// to
-    /// lift <c>CONFIG_PG_MAX_WAL_SIZE</c>, since a quiet server's 0 %-requested fact must not arm the knob. It is corroborated by the knob
-    /// at
-    /// its default and by <c>ANOMALY_PG_WAL_VOLUME</c>. Never on Aurora (base 0). <c>PG_WAL_VOLUME_SHIFT</c> has no amplifier.
+    /// to lift <c>CONFIG_PG_MAX_WAL_SIZE</c>, since a quiet server's 0 %-requested fact must not arm the knob. It is
+    /// corroborated by the knob at its default and by <c>ANOMALY_PG_WAL_VOLUME</c>. Never on Aurora (base 0).
+    /// <c>PG_WAL_VOLUME_SHIFT</c> has no amplifier.
     /// </summary>
     private static partial List<AmplifierDefinition> WriteAmplifiers(string key)
     {

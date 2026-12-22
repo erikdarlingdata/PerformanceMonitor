@@ -131,8 +131,8 @@ internal static class QueryStoreDerivedFiles
     /// Makes the derived files match the archive: builds each missing one and deletes every file no source names (stale, or a crash's
     /// temp).
     /// Each writer of the archive calls it. A failed build is logged and counted, never thrown. <paramref name="beforeMoveForTests"/>
-    /// (tests
-    /// only) gets the temp path before the move: a <see cref="ArchiveService.SimulatedKillException"/> leaves the temp as a crash would.
+    /// (tests only) gets the temp path before the move: a <see cref="ArchiveService.SimulatedKillException"/> leaves
+    /// the temp as a crash would.
     /// </summary>
     internal static async Task<ReconcileResult> ReconcileAsync(
         string archivePath, ILogger? logger, CancellationToken cancellationToken, ArchiveReadLimiter? limiter = null,

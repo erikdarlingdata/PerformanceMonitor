@@ -32,11 +32,11 @@ public sealed class DatabaseSizeStatsCollector : CollectorDefinitionBase<Databas
 
     /// <summary>
     /// <c>DatabaseId</c>, <c>FileId</c> and <c>PhysicalName</c> are nullable: stored Azure rows from <c>sys.resource_stats</c> (#2643,
-    /// #5498)
-    /// carry only a name and total size (#3262). <c>TotalSizeMb</c> is NULL for an Azure Hyperscale LOG file, see
-    /// <see cref="PerformanceMonitor.Common.HyperscaleLogSize"/>. <c>IsAutogrowAllFiles</c> (#8882) is set on tempdb data files only, from
-    /// SQL Server 2016. <c>ServiceObjective</c> and <c>MaxSizeBytes</c> (#10597) are Azure SQL Database only and are not payload columns,
-    /// because <see cref="PayloadColumns"/> is shared with Lite's DuckDB schema: Darling stamps them after its COPY.
+    /// #5498) carry only a name and total size (#3262). <c>TotalSizeMb</c> is NULL for an Azure Hyperscale LOG file,
+    /// see <see cref="PerformanceMonitor.Common.HyperscaleLogSize"/>. <c>IsAutogrowAllFiles</c> (#8882) is set on
+    /// tempdb data files only, from SQL Server 2016. <c>ServiceObjective</c> and <c>MaxSizeBytes</c> (#10597) are Azure
+    /// SQL Database only and are not payload columns, because <see cref="PayloadColumns"/> is shared with Lite's DuckDB
+    /// schema: Darling stamps them after its COPY.
     /// </summary>
     public readonly record struct Row(
         string DatabaseName,

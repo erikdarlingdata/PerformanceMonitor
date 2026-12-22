@@ -14,8 +14,7 @@ namespace PerformanceMonitor.Collectors;
 /// Every <c>collector_state</c> key a PostgreSQL collector keys by database name (#3153), pruned against the host's own database list.
 ///
 /// <para>Not in <see cref="QueryStorePerDatabaseState"/>: its prune anti-joins <c>collect.database_states</c>, which has no PostgreSQL
-/// rows,
-/// so it would delete nothing.</para>
+/// rows, so it would delete nothing.</para>
 ///
 /// <para>Prune only when the <c>pg_database</c> list is non-empty: a login that cannot read it gets an empty list, and pruning against that
 /// would delete every cursor.</para>

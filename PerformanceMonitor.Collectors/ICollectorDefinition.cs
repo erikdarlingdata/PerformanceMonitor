@@ -68,9 +68,8 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
     /// <summary>
     /// UTC column beside <see cref="WatermarkColumn"/>, preferred as the watermark where non-null (#3778) and signalled through
     /// <see cref="CollectorContext.WatermarkFromUtcColumn"/>. The local column repeats an hour at autumn fall-back, and the UTC column
-    /// alone
-    /// would be NULL on a store with only older rows and re-collect them, hence both. Server-scoped watermark read only: never declare it
-    /// with <see cref="PerDatabaseWatermarkColumn"/>.
+    /// alone would be NULL on a store with only older rows and re-collect them, hence both. Server-scoped watermark
+    /// read only: never declare it with <see cref="PerDatabaseWatermarkColumn"/>.
     /// </summary>
     string? UtcWatermarkColumn { get; }
 
@@ -99,9 +98,8 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
 
     /// <summary>
     /// Column that scopes <see cref="WatermarkColumn"/> per database for per-database or enumerating collectors, so one database's newer
-    /// event
-    /// cannot watermark past another's older one still in its ring buffer. Only query_store's per-item value is clamped to the catch-up
-    /// horizon. Null keeps one server-wide watermark.
+    /// event cannot watermark past another's older one still in its ring buffer. Only query_store's per-item value is
+    /// clamped to the catch-up horizon. Null keeps one server-wide watermark.
     /// </summary>
     string? PerDatabaseWatermarkColumn { get; }
 
@@ -114,9 +112,8 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
 
     /// <summary>
     /// Cumulative per-database text byte budget (#1556), the primary memory bound since a row cap does not bound bytes. Enforced
-    /// client-side in
-    /// <see cref="ReadItemAsync"/>, or <see cref="ReadAsync"/> on the Azure per-database path (#1836), and signalled by
-    /// <see cref="CollectorContext.PerItemTextBudgetExceeded"/>. Null = no budget.
+    /// client-side in <see cref="ReadItemAsync"/>, or <see cref="ReadAsync"/> on the Azure per-database path (#1836),
+    /// and signalled by <see cref="CollectorContext.PerItemTextBudgetExceeded"/>. Null = no budget.
     /// </summary>
     int? PerItemTextByteBudget { get; }
 

@@ -18,10 +18,9 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// Typed CRUD over <c>config.custom_alert_rules</c> (#3285): public-const SQL, bound <c>$N</c> parameters, <c>definition</c> as
-/// <c>jsonb</c>,
-/// bare table name (the pool's <c>search_path</c> resolves it). CRUD callers use the viewer/mcp pool, which has the narrow write grant
-/// (<c>DarlingManagedRoles</c>). <c>CustomAlertEvaluator</c> lists enabled rules on the worker's owner pool. The route/tool layer
-/// validates definition structure, not this store.
+/// <c>jsonb</c>, bare table name (the pool's <c>search_path</c> resolves it). CRUD callers use the viewer/mcp pool,
+/// which has the narrow write grant (<c>DarlingManagedRoles</c>). <c>CustomAlertEvaluator</c> lists enabled rules on
+/// the worker's owner pool. The route/tool layer validates definition structure, not this store.
 /// </summary>
 public sealed class CustomAlertRuleStore
 {

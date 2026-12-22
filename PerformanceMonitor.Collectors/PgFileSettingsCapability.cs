@@ -34,12 +34,11 @@ public static class PgFileSettingsCapability
     /// role.
     ///
     /// <para><c>to_regclass</c>/<c>to_regprocedure</c> and <c>coalesce(..., false)</c> make a target without them read "not readable"
-    /// rather
-    /// than raise 42P01/42883 every cycle.</para>
+    /// rather than raise 42P01/42883 every cycle.</para>
     ///
     /// <para>Also returns, after <c>:</c>, whether <c>version()</c> matches <see cref="WindowsVacuumTick.WindowsVersionPattern"/>. The
-    /// stale
-    /// <c>pending_restart</c> happens only on Windows, so callers gate on this and on <see cref="IsReadableAsync"/>.</para>
+    /// stale <c>pending_restart</c> happens only on Windows, so callers gate on this and on
+    /// <see cref="IsReadableAsync"/>.</para>
     /// </summary>
     public const string ProbeSql =
         "SELECT coalesce(pg_catalog.has_table_privilege(current_user, "

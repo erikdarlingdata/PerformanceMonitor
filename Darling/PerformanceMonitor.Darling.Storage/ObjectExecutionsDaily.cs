@@ -153,8 +153,7 @@ LIMIT $2;";
     ///
     /// <para>Filtering happens before the insert, because a <c>WHERE</c> on <c>DO UPDATE</c> still locks and logs each skipped conflict. A
     /// row passes when it has no stored row or the merged values differ (<c>LATERAL ... OFFSET 0</c> probe by primary key). The conflict
-    /// arm
-    /// covers an insert between probe and write.</para>
+    /// arm covers an insert between probe and write.</para>
     /// </summary>
     internal const string CopyDaySql = @"
 INSERT INTO collect.object_executions_daily (server_id, database_name, module_name, day, execution_count, last_execution_time)

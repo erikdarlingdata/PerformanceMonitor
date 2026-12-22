@@ -114,9 +114,8 @@ public sealed class QueryTagSightingBuffer
     /// <summary>
     /// Writes what is buffered and empties the buffer. Opens no connection when empty. Entries are taken out under the lock, so two flushes
     /// never write one twice, and upserted in the seven-part identity order, so overlapping flushes lock rows in one order and never wait
-    /// on
-    /// each other. A store failure drops the entries and logs, without throwing. A cancellation throws, after the unwritten entries go back
-    /// (counts summed, first sample kept).
+    /// on each other. A store failure drops the entries and logs, without throwing. A cancellation throws, after the
+    /// unwritten entries go back (counts summed, first sample kept).
     /// </summary>
     /// <param name="cancellationToken">Cancels the flush.</param>
     /// <param name="stopNotice">Passed only by the shutdown flush (#9794): entries a stopping store refused are added to it instead of

@@ -481,8 +481,7 @@ SELECT
 
     /// <summary>
     /// The actions Azure SQL DB rejects in a database-scoped session (#3753), the only ones the Azure DDL strips. One rejected action fails
-    /// the
-    /// whole CREATE with error 25744. MS Learn publishes no per-action table
+    /// the whole CREATE with error 25744. MS Learn publishes no per-action table
     /// (https://learn.microsoft.com/azure/azure-sql/database/xevent-db-diff-from-svr), so this follows Azure Data Studio's
     /// <c>Standard_Azure</c> template, which substitutes <see cref="AzureSqlDbUsernameAction"/>
     /// (https://github.com/microsoft/azuredatastudio/blob/main/src/sql/workbench/contrib/profiler/browser/profiler.contribution.ts).
