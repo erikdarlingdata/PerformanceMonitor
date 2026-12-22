@@ -49,8 +49,11 @@ public static class DarlingPgConnectionStatsReader
         DateTime CollectionTimeUtc, long Total, long Active, long Idle, long IdleInTransaction, long Hidden, long Other,
         double? NewSessionsPerMinute);
 
-    /// <summary>The settings the usable ceiling comes from. <c>Reserved</c> is null before PostgreSQL 16.</summary>
-    public sealed record PgConnectionCeiling(long MaxConnections, long SuperuserReserved, long? Reserved)
+    /// <summary>A settings snapshot older than this at the window's end gives no ceiling: the limit may have changed since.</summary>
+    public const int CeilingFreshDays = 3;
+
+    /// <summary>The settings the usable ceiling comes from, and when they were collected. <c>Reserved</c> is null before PostgreSQL 16.</summary>
+    public sealed record PgConnectionCeiling(long MaxConnections, long SuperuserReserved, long? Reserved, DateTime CollectedUtc)
     {
         public long Usable => MaxConnections - SuperuserReserved - (Reserved ?? 0);
     }
@@ -120,25 +123,54 @@ public static class DarlingPgConnectionStatsReader
     public static readonly string ByClientSql = BreakdownSql(
         "CASE WHEN is_other THEN '(others)' WHEN client_addr IS NOT NULL THEN client_addr WHEN state = '(hidden)' THEN '(hidden)' ELSE '(local socket)' END");
 
+    private static readonly string RatedInterval =
+        $"gained >= 0 AND seconds > 0 AND seconds <= {MaxRatedGapSeconds.ToString(CultureInfo.InvariantCulture)} AND NOT server_changed";
+
     /* The counter is rated per interval: a fallen value (a reset or a dropped database), a gap over the limit, or a null (before
-       PostgreSQL 14) gives that interval no rate. */
+       PostgreSQL 14) gives that interval no rate. Neither does an interval over a changed server start time: after a failover the
+       counter is another server's and can be higher. The start time comes from pg_write_stats, and the server changed at some point
+       between the two samples of a server_changes row. The extra day finds the sample before the window. */
     public static readonly string TrendSql = $"""
-        WITH totals AS (
+        WITH server_changes AS MATERIALIZED (
+            SELECT previous_sample, collection_time AS changed_by
+            FROM (
+                SELECT collection_time, postmaster_start_time,
+                       lag(collection_time) OVER series AS previous_sample,
+                       lag(postmaster_start_time) OVER series AS previous_start
+                FROM pg_write_stats
+                WHERE server_id = $1
+                AND   collection_time >= $2 - interval '1 day'
+                AND   collection_time <= $3
+                AND   postmaster_start_time IS NOT NULL
+                WINDOW series AS (ORDER BY collection_time)
+            ) AS samples
+            WHERE postmaster_start_time <> previous_start
+        ),
+        captures AS (
             SELECT
                 collection_time,
                 total_connections,
                 sessions_established - lag(sessions_established) OVER (ORDER BY collection_time) AS gained,
-                extract(epoch FROM (collection_time - lag(collection_time) OVER (ORDER BY collection_time)))::double precision AS seconds,
-                GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start
+                lag(collection_time) OVER (ORDER BY collection_time) AS previous_capture
             FROM pg_connection_stats
             WHERE {Window}
             AND   is_total
         ),
+        totals AS (
+            SELECT
+                collection_time,
+                total_connections,
+                gained,
+                extract(epoch FROM (collection_time - previous_capture))::double precision AS seconds,
+                EXISTS (SELECT 1 FROM server_changes AS c WHERE captures.collection_time > c.previous_sample AND captures.previous_capture < c.changed_by) AS server_changed,
+                GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start
+            FROM captures
+        ),
         rates AS (
             SELECT
                 bucket_start,
-                sum(gained) FILTER (WHERE gained >= 0 AND seconds > 0 AND seconds <= {MaxRatedGapSeconds.ToString(CultureInfo.InvariantCulture)}) * 60.0
-                    / sum(seconds) FILTER (WHERE gained >= 0 AND seconds > 0 AND seconds <= {MaxRatedGapSeconds.ToString(CultureInfo.InvariantCulture)}) AS per_minute
+                sum(gained) FILTER (WHERE {RatedInterval}) * 60.0
+                    / sum(seconds) FILTER (WHERE {RatedInterval}) AS per_minute
             FROM totals
             GROUP BY bucket_start
         ),
@@ -177,12 +209,13 @@ public static class DarlingPgConnectionStatsReader
         ORDER BY p.bucket_start
         """;
 
-    /* $2 bounds the snapshot read, the newest snapshot inside it. Per-database and per-role overrides are not the server's setting. */
+    /* The newest snapshot from $2 up to the window's end, $3. Per-database and per-role overrides are not the server's setting. */
     public const string CeilingSql = """
         SELECT
             max(c.setting) FILTER (WHERE c.name = 'max_connections'),
             max(c.setting) FILTER (WHERE c.name = 'superuser_reserved_connections'),
-            max(c.setting) FILTER (WHERE c.name = 'reserved_connections')
+            max(c.setting) FILTER (WHERE c.name = 'reserved_connections'),
+            max(c.collection_time)
         FROM pg_server_config AS c
         WHERE c.server_id = $1
         AND   c.collection_time =
@@ -191,7 +224,10 @@ public static class DarlingPgConnectionStatsReader
             FROM pg_server_config AS x
             WHERE x.server_id = $1
             AND   x.collection_time >= $2
+            AND   x.collection_time <= $3
         )
+        AND   c.collection_time >= $2
+        AND   c.collection_time <= $3
         AND   c.database_name IS NULL
         AND   c.role_name IS NULL
         AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
@@ -265,18 +301,15 @@ public static class DarlingPgConnectionStatsReader
         return points;
     }
 
-    /// <summary>The newest collected connection settings. Null when the server's config is not collected.</summary>
+    /// <summary>The newest connection settings collected by <paramref name="endUtc"/>. Null when none were.</summary>
     public static async Task<PgConnectionCeiling?> GetCeilingAsync(
-        NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, DateTime endUtc, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
-        foreach (var lowerBound in DarlingPgServerConfigReader.ConfigSnapshotLowerBounds(DateTime.UtcNow))
+        foreach (var lowerBound in DarlingPgServerConfigReader.ConfigSnapshotLowerBounds(endUtc))
         {
-            await using var command = postgres.CreateCommand(CeilingSql);
-            command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(lowerBound, DateTimeKind.Unspecified));
+            await using var command = Command(postgres, CeilingSql, serverId, lowerBound, endUtc);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken)
                 && !reader.IsDBNull(0) && !reader.IsDBNull(1)
@@ -287,7 +320,7 @@ public static class DarlingPgConnectionStatsReader
                     && long.TryParse(reader.GetString(2), NumberStyles.Integer, CultureInfo.InvariantCulture, out var slots)
                         ? slots
                         : null;
-                return new PgConnectionCeiling(max, superuser, reserved);
+                return new PgConnectionCeiling(max, superuser, reserved, Utc(reader.GetDateTime(3)));
             }
         }
 

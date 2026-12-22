@@ -84,9 +84,8 @@ public sealed class PgSchemaGeneratorTests
         /* 99 since #12342: dag_link_states and dag_link_db_states (V392), hypertables like the ordinary AG tables, so the hypertable count rises by two. */
         /* 100 since #12756: pg_progress (V398), a plain table, so the hypertable count is unchanged. */
         /* 101 since #12757: pg_function_stats (V399), a hypertable, so the hypertable count rises by one. */
-        Assert.Equal(101, CollectorCatalog.All.Count);
-        /* 100 since #12769: pg_connection_stats (V400), a hypertable. */
-        Assert.Equal(100, CollectorCatalog.All.Count);
+        /* 102 since #12769: pg_connection_stats (V400), a hypertable, so the hypertable count rises by one. */
+        Assert.Equal(102, CollectorCatalog.All.Count);
 
         /* Uniqueness is asserted AGAINST THE COUNT rather than against a second literal. The literals here
            had drifted to 45 while the real figure tracked the count, so the test that exists to catch a

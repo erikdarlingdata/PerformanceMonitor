@@ -10,10 +10,12 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -137,7 +139,7 @@ public sealed class PgConnectionStatsLiveTests
         Assert.Equal(
             new[] { ("(others)", 4L, 4L), ("(hidden)", 3L, 3L), ("(local socket)", 2L, 7L), ("10.0.0.1", 1L, 1L) },
             clients.Select(c => (c.Name, c.Connections, c.PeakConnections)).ToArray());
-        Assert.Null(await DarlingPgConnectionStatsReader.GetCeilingAsync(store, Server, ct));
+        Assert.Null(await DarlingPgConnectionStatsReader.GetCeilingAsync(store, Server, second, ct));
     }
 
     [Fact]
@@ -159,6 +161,97 @@ public sealed class PgConnectionStatsLiveTests
 
         Assert.Equal(new double?[] { null, 30, null, 12, null }, points.Select(p => p.NewSessionsPerMinute).ToArray());
         Assert.All(points, p => Assert.Equal((2L, 2L), (p.Total, p.Active)));
+    }
+
+    [Fact]
+    public async Task AnIntervalOverAServerChange_GetsNoRate_ThoughTheCounterRose()
+    {
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(ConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var start = new DateTime(2031, 6, 10, 12, 0, 0, DateTimeKind.Utc);
+        /* The endpoint moves to a server whose counter is higher between minutes 1 and 2. */
+        foreach (var (minute, counter, startedDaysAgo) in new[] { (0, 1000L, 9), (1, 1030L, 9), (2, 90000L, 30), (3, 90012L, 30) })
+        {
+            var at = start.AddMinutes(minute);
+            await TotalAsync(store, at, 2, counter, ct);
+            await using var command = store.CreateCommand(
+                "INSERT INTO pg_write_stats (collection_id, collection_time, server_id, server_name, postmaster_start_time) VALUES (1, $1, $2, 'pm12769', $3)");
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(at.AddSeconds(5), DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(Server);
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(start.AddDays(-startedDaysAgo), DateTimeKind.Unspecified));
+            await command.ExecuteNonQueryAsync(ct);
+        }
+
+        var points = await DarlingPgConnectionStatsReader.GetTrendAsync(store, Server, start.AddHours(-1), start.AddHours(1), 1, ct);
+
+        Assert.Equal(new double?[] { null, 30, null, 12 }, points.Select(p => p.NewSessionsPerMinute).ToArray());
+    }
+
+    [Fact]
+    public async Task TheTools_UseTheCeilingOfTheirWindow_AndGiveNoneFromAnOldSnapshot()
+    {
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(ConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await OpenAsync(scratch.ConnectionString, "pm12769_register", ct))
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, Server, "pm12769", ct);
+        }
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        var past = now.AddDays(-10);
+        await GroupAsync(store, past.AddMinutes(-5), "idle", null, 40, ct);
+        await TotalAsync(store, past.AddMinutes(-5), 40, null, ct);
+        await GroupAsync(store, now.AddMinutes(-5), "idle", null, 40, ct);
+        await TotalAsync(store, now.AddMinutes(-5), 40, null, ct);
+        await SettingsAsync(store, past.AddHours(-1), 103, ct);
+        await SettingsAsync(store, now.AddDays(-5), 203, ct);
+
+        async Task<JsonElement> ReadAsync(DateTime? asOf, bool trend)
+        {
+            var end = asOf?.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            var json = trend
+                ? await DarlingMcpPgConnectionTools.GetPgConnectionTrend(store, "pm12769", 24, end, cancellationToken: ct)
+                : await DarlingMcpPgConnectionTools.GetPgConnections(store, "pm12769", as_of: end, cancellationToken: ct);
+            using var doc = JsonDocument.Parse(json);
+            Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
+            return doc.RootElement.Clone();
+        }
+
+        static long? Number(JsonElement answer, string name) =>
+            answer.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number ? value.GetInt64() : null;
+
+        var then = await ReadAsync(past, trend: false);
+        Assert.Equal(100, Number(then, "usable_ceiling"));
+        Assert.Equal(40, Number(then, "percent_of_ceiling"));
+        Assert.Equal(100, Number(await ReadAsync(past, trend: true), "usable_ceiling"));
+
+        var current = await ReadAsync(null, trend: false);
+        Assert.Null(Number(current, "usable_ceiling"));
+        Assert.Null(Number(current, "percent_of_ceiling"));
+        Assert.Contains("older than the end of the window", current.GetProperty("ceiling_note").GetString(), StringComparison.Ordinal);
+        Assert.Null(Number(await ReadAsync(null, trend: true), "usable_ceiling"));
+
+        using var refused = JsonDocument.Parse(await DarlingMcpPgConnectionTools.GetPgConnections(store, "pm12769", group_by: "host", cancellationToken: ct));
+        Assert.Equal("invalid", refused.RootElement.GetProperty("status").GetString());
+        Assert.Equal("group_by", refused.RootElement.GetProperty("hints").GetProperty("parameter").GetString());
+    }
+
+    private static async Task SettingsAsync(NpgsqlDataSource store, DateTime at, int maxConnections, CancellationToken ct)
+    {
+        foreach (var (name, value) in new[] { ("max_connections", maxConnections), ("superuser_reserved_connections", 3) })
+        {
+            await using var command = store.CreateCommand(
+                "INSERT INTO pg_server_config (collection_id, collection_time, server_id, server_name, name, setting) VALUES (1, $1, $2, 'pm12769', $3, $4)");
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(at, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(Server);
+            command.Parameters.AddWithValue(name);
+            command.Parameters.AddWithValue(value.ToString(CultureInfo.InvariantCulture));
+            await command.ExecuteNonQueryAsync(ct);
+        }
     }
 
     private static Task GroupAsync(

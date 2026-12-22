@@ -27,7 +27,7 @@ public sealed class DarlingMcpPgConnectionTools
     private const string Collector = "pg_connection_stats";
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_connections"), Description("Gets who holds a PostgreSQL server's connections, from a once-a-minute sample of pg_stat_activity: counts by state, database, user, application or client (group_by), in the newest capture and at each group's peak, with the usable ceiling. status ok, unavailable (collector did not run in the window) or not_collected (the engine has no source). <<GUIDE>> Gets the connections of every client session, the monitoring service's own included because they use slots. group_by is state (default), database, user, application or client. Each row has connections, new_connections, long_idle_connections and max_state_seconds from the newest capture in the window, and peak_connections with peak_time. new_connections counts sessions started in the 60 seconds before the capture, so it misses connections that opened and closed between two captures: get_pg_connection_trend's new_sessions_per_minute counts those. long_idle_connections are idle, or idle in a transaction, for 10 minutes or more. A capture keeps the 50 largest state, database, user, application and client groups by name. The rest are one '(others)' row per state, so state totals are exact and another group_by shows them as '(others)'. A client of '(local socket)' has no address. '(hidden)' is a state or client the monitoring login may not see: without pg_read_all_stats (state_is_redacted true) other logins' sessions read that way and are not counted as new or long idle, while database, user and application stay. usable_ceiling is max_connections less superuser_reserved_connections less reserved_connections (PostgreSQL 16 and later), from the collected server config. It is null when the config is not collected." + McpHelpers.UtcCollectionTimeDescription)]
+    [McpServerTool(Name = "get_pg_connections"), Description("Gets who holds a PostgreSQL server's connections, from a once-a-minute sample of pg_stat_activity: counts by state, database, user, application or client (group_by), in the newest capture and at each group's peak, with the usable ceiling. status ok, unavailable (collector did not run in the window) or not_collected (the engine has no source). <<GUIDE>> Gets the connections of every client session, the monitoring service's own included because they use slots. group_by is state (default), database, user, application or client. Each row has connections, new_connections, long_idle_connections and max_state_seconds from the newest capture in the window, and peak_connections with peak_time. new_connections counts sessions started in the 60 seconds before the capture, so it misses connections that opened and closed between two captures: get_pg_connection_trend's new_sessions_per_minute counts those. long_idle_connections are idle, or idle in a transaction, for 10 minutes or more. A capture keeps the 50 largest state, database, user, application and client groups by name. The rest are one '(others)' row per state, so state totals are exact and another group_by shows them as '(others)'. A client of '(local socket)' has no address. '(hidden)' is a state or client the monitoring login may not see: without pg_read_all_stats (state_is_redacted true) other logins' sessions read that way and are not counted as new or long idle, while database, user and application stay. usable_ceiling is max_connections less superuser_reserved_connections less reserved_connections (PostgreSQL 16 and later), from the server config collected by the end of the window (ceiling_collected). It is null when none was, or when it is over 3 days older than the window's end." + McpHelpers.UtcCollectionTimeDescription)]
     public static async Task<string> GetPgConnections(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -49,7 +49,8 @@ public sealed class DarlingMcpPgConnectionTools
         var word = string.IsNullOrWhiteSpace(group_by) ? "state" : group_by.Trim().ToLowerInvariant();
         if (!DarlingPgConnectionStatsReader.GroupByWords.Contains(word))
         {
-            return McpHelpers.Status("error", $"group_by must be one of {string.Join(", ", DarlingPgConnectionStatsReader.GroupByWords)}.");
+            return McpHelpers.Refusal("group_by",
+                $"Invalid group_by value '{group_by}'. Must be one of {string.Join(", ", DarlingPgConnectionStatsReader.GroupByWords)}.");
         }
 
         try
@@ -64,7 +65,7 @@ public sealed class DarlingMcpPgConnectionTools
             var fetched = await DarlingPgConnectionStatsReader.GetBreakdownAsync(
                 postgres, resolved.ServerId, start, windowEnd, word, limit + 1, cancellationToken);
             var truncated = fetched.Count > limit;
-            var ceiling = await DarlingPgConnectionStatsReader.GetCeilingAsync(postgres, resolved.ServerId, cancellationToken);
+            var ceiling = await DarlingPgConnectionStatsReader.GetCeilingAsync(postgres, resolved.ServerId, windowEnd, cancellationToken);
             var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
                 postgres, "get_pg_connections", resolved.ServerName, start, windowEnd, emptyAnswer: false, logger, cancellationToken);
 
@@ -81,9 +82,10 @@ public sealed class DarlingMcpPgConnectionTools
                 total_connections = totals.LatestTotal,
                 peak_total_connections = totals.PeakTotal,
                 peak_total_time = McpHelpers.FormatUtcInstant(totals.PeakTimeUtc),
-                usable_ceiling = Usable(ceiling),
-                ceiling_note = CeilingNote(ceiling),
-                percent_of_ceiling = Usable(ceiling) is { } usable ? Math.Round(totals.LatestTotal * 100.0 / usable, 1) : (double?)null,
+                usable_ceiling = Usable(ceiling, windowEnd),
+                ceiling_collected = McpHelpers.FormatUtcInstant(ceiling?.CollectedUtc),
+                ceiling_note = CeilingNote(ceiling, windowEnd),
+                percent_of_ceiling = Usable(ceiling, windowEnd) is { } usable ? Math.Round(totals.LatestTotal * 100.0 / usable, 1) : (double?)null,
                 captures = totals.Captures,
                 groups_total = totals.LatestGroups,
                 state_is_redacted = totals.StateIsRedacted,
@@ -108,7 +110,7 @@ public sealed class DarlingMcpPgConnectionTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_connection_trend"), Description("Gets a time series of a PostgreSQL server's connections by state, with the usable ceiling and new sessions per minute, in time buckets. status ok, unavailable (collector did not run in the window) or not_collected (the engine has no source). <<GUIDE>> Each point is the capture in its bucket with the most connections: total_connections split into active, idle, idle_in_transaction, hidden (the monitoring login may not see them) and other. new_sessions_per_minute comes from pg_stat_database.sessions (PostgreSQL 14 and later), so it counts short connections that no capture saw. It is null when the bucket has no usable interval: before PostgreSQL 14, after a statistics reset or a dropped database, or across a gap of more than 5 minutes. usable_ceiling is max_connections less superuser_reserved_connections less reserved_connections, from the newest collected server config, null when the config is not collected. hours_back reaches 720 (30 days). bucket_minutes and as_of cut buckets on the same edges as get_pg_server_trend. For who holds the connections use get_pg_connections." + McpHelpers.UtcCollectionTimeDescription)]
+    [McpServerTool(Name = "get_pg_connection_trend"), Description("Gets a time series of a PostgreSQL server's connections by state, with the usable ceiling and new sessions per minute, in time buckets. status ok, unavailable (collector did not run in the window) or not_collected (the engine has no source). <<GUIDE>> Each point is the capture in its bucket with the most connections: total_connections split into active, idle, idle_in_transaction, hidden (the monitoring login may not see them) and other. new_sessions_per_minute comes from pg_stat_database.sessions (PostgreSQL 14 and later), so it counts short connections that no capture saw. It is null when the bucket has no usable interval: before PostgreSQL 14, after a statistics reset, a dropped database, a restart or a failover, or across a gap of more than 5 minutes. usable_ceiling is max_connections less superuser_reserved_connections less reserved_connections, from the server config collected by the end of the window (ceiling_collected), null when none was or it is over 3 days older than the window's end. hours_back reaches 720 (30 days). bucket_minutes and as_of cut buckets on the same edges as get_pg_server_trend. For who holds the connections use get_pg_connections." + McpHelpers.UtcCollectionTimeDescription)]
     public static Task<string> GetPgConnectionTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -144,7 +146,7 @@ public sealed class DarlingMcpPgConnectionTools
                 return await NoCaptureAsync(postgres, "get_pg_connection_trend", resolved, hours_back, start, windowEnd, logger, cancellationToken);
             }
 
-            var ceiling = await DarlingPgConnectionStatsReader.GetCeilingAsync(postgres, resolved.ServerId, cancellationToken);
+            var ceiling = await DarlingPgConnectionStatsReader.GetCeilingAsync(postgres, resolved.ServerId, windowEnd, cancellationToken);
             var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
                 postgres, "get_pg_connection_trend", resolved.ServerName, start, windowEnd, emptyAnswer: false, logger, cancellationToken);
 
@@ -156,8 +158,9 @@ public sealed class DarlingMcpPgConnectionTools
                 bucket_minutes = bucketMinutes,
                 aggregate_note = TrendBuckets.AggregateNote(bucketMinutes, bucket_minutes is not null, budget.AutoPoints),
                 status = "ok",
-                usable_ceiling = Usable(ceiling),
-                ceiling_note = CeilingNote(ceiling),
+                usable_ceiling = Usable(ceiling, windowEnd),
+                ceiling_collected = McpHelpers.FormatUtcInstant(ceiling?.CollectedUtc),
+                ceiling_note = CeilingNote(ceiling, windowEnd),
                 point_count = points.Count,
                 points = points.Select(p => new
                 {
@@ -178,12 +181,18 @@ public sealed class DarlingMcpPgConnectionTools
         }
     }
 
-    private static long? Usable(DarlingPgConnectionStatsReader.PgConnectionCeiling? ceiling) =>
-        ceiling is { Usable: > 0 } ? ceiling.Usable : null;
+    private static bool IsStale(DarlingPgConnectionStatsReader.PgConnectionCeiling ceiling, DateTime windowEnd) =>
+        windowEnd - ceiling.CollectedUtc > TimeSpan.FromDays(DarlingPgConnectionStatsReader.CeilingFreshDays);
 
-    private static string CeilingNote(DarlingPgConnectionStatsReader.PgConnectionCeiling? ceiling) => ceiling switch
+    private static long? Usable(DarlingPgConnectionStatsReader.PgConnectionCeiling? ceiling, DateTime windowEnd) =>
+        ceiling is { Usable: > 0 } && !IsStale(ceiling, windowEnd) ? ceiling.Usable : null;
+
+    private static string CeilingNote(DarlingPgConnectionStatsReader.PgConnectionCeiling? ceiling, DateTime windowEnd) => ceiling switch
     {
-        null => "The server's configuration is not collected, so there is no ceiling to compare against.",
+        null => "No server configuration was collected by the end of the window, so there is no ceiling to compare against.",
+        _ when IsStale(ceiling, windowEnd) =>
+            $"The newest server configuration is more than {CountText.Plural(DarlingPgConnectionStatsReader.CeilingFreshDays, "day")} older than the end of the window, so no ceiling is given. "
+            + "Check the pg_server_config collector with get_collection_health.",
         { Usable: <= 0 } => "The collected settings leave no slot for an ordinary login, so no ceiling is given.",
         { Reserved: null } => "max_connections less superuser_reserved_connections (this server reports no reserved_connections setting).",
         _ => "max_connections less superuser_reserved_connections less reserved_connections.",
