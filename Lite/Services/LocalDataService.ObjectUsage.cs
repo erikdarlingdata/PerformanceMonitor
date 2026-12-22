@@ -137,12 +137,11 @@ wanted AS
         database_name,
         query_id,
         MAX(query_text) AS query_text
-    FROM texts
-    WHERE database_name = $2
-    OR    regexp_matches(query_text, $2, 'il')
+    FROM /*WANTED_FROM*/texts
+    /*WANTED_FILTER*/WHERE " + ObjectUsageMention + @"
     GROUP BY
         database_name,
-        query_id
+        query_id/*WANTED_HAVING*/
 ),
 deduped AS
 (
@@ -186,11 +185,14 @@ SELECT
     g.database_name,
     g.executions,
     g.last_execution_time,
-    w.query_text
+    w.query_text/*SLICE_COLUMNS*/
 FROM grouped AS g
 JOIN wanted AS w
   ON  w.database_name = g.database_name
   AND w.query_id IS NOT DISTINCT FROM g.query_id";
+
+    /// <summary>The test that makes a statement wanted: its own database, or a text that mentions the database's name. $2 the database name.</summary>
+    private const string ObjectUsageMention = "database_name = $2 OR regexp_matches(query_text, $2, 'il')";
 
     /// <summary>The parsed statements, shared across reads for the life of the app. A statement text is parsed once whichever window asks for it (#9885).</summary>
     internal static readonly QueryTextScanCache ObjectUsageScanCache = new();
@@ -375,7 +377,7 @@ JOIN wanted AS w
             return new ObjectExecutionWindow(
                 from,
                 to,
-                "Lite's stored Query Store rows, the newest snapshot of each interval summed.",
+                ObjectExecutionSourceNote,
                 modules,
                 daysWithData,
                 captureMode,
