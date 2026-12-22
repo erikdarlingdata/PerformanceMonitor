@@ -15,24 +15,16 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The hourly store self-metrics sweep (#2068) into <c>collect.store_metrics</c>. All rows of a run share one
-/// <paramref name="metric_time"/>. Raw chunks age out, so chunk catalogs cannot rebuild it.
-/// <list type="bullet">
-/// <item><c>hypertable</c> and <c>continuous_aggregate</c> (#3582) rows need TimescaleDB (<see cref="TimescaleSupport"/>).
-/// <c>timescaledb_information.hypertables</c> leaves aggregates' materialization hypertables out.</item>
-/// <item><c>dimension</c> (<see cref="PayloadDimensions"/>), <c>table</c>, <c>other</c> and <c>system</c> rows cover the
-/// rest of <c>pg_database_size</c> (#3582). <c>checkpointer</c> (#3783), <c>wal</c> (#9419) and <c>store</c> too.</item>
-/// <item><c>job_history</c> (#3574) holds the owner's reading: the <c>mcp</c> role sees nothing in the view.</item>
-/// </list>
-///
-/// <para>Unused columns are NULL. On <c>other</c>/<c>system</c>, <c>chunk_count</c> is the relation count. On
-/// <c>job_history</c>: <c>object_name</c> is the counting role, <c>row_count</c> the history rows in the window (NULL if
-/// the role cannot see every job), <c>total_runs</c> the jobs whose newest start is inside the window,
-/// <c>schedule_interval_ms</c> the window width, <c>last_run_duration_ms</c> the newest history row's age.
-/// <c>checkpointer</c> counters are cumulative, not deltas (#3783, #3955, #4834).</para>
-///
-/// <para><c>collect.store_metrics</c> must stay a plain table, out of the collector catalog, so TimescaleDB setup and
-/// DarlingRetention never touch it (pinned by test). Retention is one DELETE (<see cref="RetentionDays"/>).</para>
+/// The hourly store self-metrics sweep (#2068) into <c>collect.store_metrics</c>. Every row of a run shares one
+/// <paramref name="metric_time"/>. Chunks age out, so it cannot be rebuilt from the chunk catalogs. <c>hypertable</c> and
+/// <c>continuous_aggregate</c> rows need TimescaleDB (#3582). <c>job_history</c> (#3574) holds the owner's reading, since the
+/// <c>mcp</c> role sees nothing in the view.
+/// <para>Unused columns are NULL. <c>other</c>/<c>system</c> use <c>chunk_count</c> as the relation count. <c>job_history</c> reuses
+/// <c>object_name</c>, <c>row_count</c>, <c>total_runs</c>, <c>schedule_interval_ms</c> and <c>last_run_duration_ms</c> (role, history
+/// rows, jobs started in the window, window width, newest row age). <c>checkpointer</c> counters are cumulative (#3783, #3955,
+/// #4834).</para>
+/// <para><c>collect.store_metrics</c> must stay a plain table outside the collector catalog, so TimescaleDB setup and retention never
+/// touch it (pinned by test). Retention is one DELETE (<see cref="RetentionDays"/>).</para>
 /// </summary>
 public static class StoreSelfMetrics
 {
@@ -65,12 +57,10 @@ public static class StoreSelfMetrics
     public const string BackgroundJobObjectKind = "background_job";
 
     /// <summary>
-    /// The sizing CTEs shared by the hypertable and aggregate size statements (#5857). The caller supplies a
-    /// <c>targets(hypertable_schema, hypertable_name)</c> CTE. One catalog pass, as <c>hypertable_detailed_size</c> per
-    /// hypertable is far slower. Sizing each <c>compress_relid</c> works across the 2.29.0 chunk catalog rebuild (#3918).
-    ///
-    /// <para>Totals equal <c>hypertable_detailed_size</c> byte for byte (StoreSelfMetricsTests). Compression sums are NULL
-    /// with compression off. The hourly sweep uses <see cref="HypertableEstimateSizingCtesSql"/>, this form once a day.</para>
+    /// Sizing CTEs shared by the hypertable and aggregate size statements (#5857), over a caller-supplied
+    /// <c>targets(hypertable_schema, hypertable_name)</c> CTE. One catalog pass, since <c>hypertable_detailed_size</c> per hypertable is
+    /// far
+    /// slower. Sizing each <c>compress_relid</c> survives the 2.29.0 chunk catalog rebuild (#3918). Totals match it byte for byte.
     /// </summary>
     public const string HypertableSizingCtesSql = @"all_chunks AS MATERIALIZED (
     SELECT hypertable_schema, hypertable_name, chunk_schema, chunk_name
@@ -118,13 +108,9 @@ compression AS (
 )";
 
     /// <summary>
-    /// The ESTIMATE twin of <see cref="HypertableSizingCtesSql"/> (#5857), same contract, with no file call per chunk.
-    /// <list type="bullet">
-    /// <item>Roots and uncompressed chunks sum <c>pg_class.relpages</c> with TOAST and indexes (#6971): a little low under
-    /// inserts, without the free-space and visibility forks.</item>
-    /// <item>Compressed chunks use <c>after_compression_total_bytes</c>, which skips their truncated relations.</item>
-    /// </list>
-    /// The hourly sweep writes this with <c>size_estimated = true</c> (<see cref="ExactSizeIntervalHours"/>).
+    /// The ESTIMATE twin of <see cref="HypertableSizingCtesSql"/> (#5857), with no file call per chunk. Roots and uncompressed chunks sum
+    /// <c>relpages</c> (#6971), a little low without the free-space and visibility forks. Compressed chunks use
+    /// <c>after_compression_total_bytes</c>. Written with <c>size_estimated = true</c> (<see cref="ExactSizeIntervalHours"/>).
     /// </summary>
     public const string HypertableEstimateSizingCtesSql = @"all_chunks AS MATERIALIZED (
     SELECT hypertable_schema, hypertable_name, chunk_schema, chunk_name
@@ -367,12 +353,9 @@ FROM timescaledb_information.job_stats AS js
 JOIN timescaledb_information.jobs AS j USING (job_id)";
 
     /// <summary>
-    /// The payload dimension rows. Table names are <see cref="PayloadDimensions"/> constants, so interpolation is safe.
-    /// <c>row_count</c> is the <c>reltuples</c> estimate (#5520): <c>-1</c> (never analyzed) is NULL and no reader computes
-    /// from it. $1 metric_time.
-    ///
-    /// <para><c>toast_bytes</c> (#3783) is the TOAST main fork without its index. <c>toast_live_bytes</c> is a typed NULL
-    /// because extension-free estimates are wrong. <see cref="ToastLiveBytesUpdateSql"/> fills it.</para>
+    /// The payload dimension rows. Table names are <see cref="PayloadDimensions"/> constants, so interpolation is safe. <c>row_count</c> is
+    /// the <c>reltuples</c> estimate, with -1 (never analyzed) as NULL (#5520). $1 metric_time. <c>toast_bytes</c> is the TOAST main fork
+    /// without its index, and <c>toast_live_bytes</c> is filled by <see cref="ToastLiveBytesUpdateSql"/> (#3783).
     /// </summary>
     public const string DimensionInsertSql = $@"
 INSERT INTO collect.store_metrics
@@ -435,11 +418,9 @@ FROM pg_extension
 WHERE extname = $1";
 
     /// <summary>
-    /// Fills <c>toast_live_bytes</c> (#3783) on the rows just written, only if <see cref="FreespacemapExtensionName"/> is
-    /// installed. $1 metric_time.
-    ///
-    /// <para>Floored at 0 for a concurrent VACUUM truncate. <c>reltoastrelid &lt;&gt; 0</c> guards the call because
-    /// <c>pg_freespace(0)</c> raises. <c>coalesce</c> covers a zero-page TOAST file.</para>
+    /// Fills <c>toast_live_bytes</c> (#3783) on the rows just written, only if <see cref="FreespacemapExtensionName"/> is installed.
+    /// $1 metric_time. Floored at 0 for a concurrent VACUUM truncate. <c>reltoastrelid &lt;&gt; 0</c> because <c>pg_freespace(0)</c>
+    /// raises.
     /// </summary>
     public const string ToastLiveBytesUpdateSql = $@"
 UPDATE collect.store_metrics AS m
@@ -476,11 +457,9 @@ AND   m.toast_bytes IS NOT NULL";
     public const int CheckpointerViewMajorVersion = 17;
 
     /// <summary>
-    /// The checkpointer row (#3783, PostgreSQL 17+): CUMULATIVE write and sync ms and REQUESTED checkpoint count, so never
-    /// <c>SUM()</c> them. A counter going backwards makes every delta NULL (#3705). A restart adds one requested
-    /// checkpoint, so <see cref="PostmasterRestart"/> drops that interval (#3955). <c>num_timed</c> NULL is unmeasured
-    /// (#4037). The longest-sync casts (#4834) stop a SELECT-list parameter being inferred as text.
-    ///
+    /// The checkpointer row (#3783, PostgreSQL 17+). Values are CUMULATIVE, so never <c>SUM()</c> them. A counter going backwards makes
+    /// every delta NULL (#3705). A restart adds one requested checkpoint, so <see cref="PostmasterRestart"/> drops that interval (#3955).
+    /// NULL <c>num_timed</c> is unmeasured (#4037). The longest-sync casts (#4834) stop a parameter being inferred as text.
     /// <para>$1 metric_time, $2 longest sync in ms (or NULL), $3 the sample's time, naive UTC (or NULL).</para>
     /// </summary>
     public const string CheckpointerInsertSql = $@"
@@ -948,11 +927,9 @@ SELECT
     '{StoreObjectKind}',";
 
     /// <summary>
-    /// The newest recorded whole-store size, so the disk-pressure check need not run <c>pg_database_size</c>, which stats
-    /// every file, on the serial collection thread (#3199, #2317). Not age-bounded: it only decorates alert text.
-    ///
-    /// <para>The backward scan of <c>idx_store_metrics_time</c> is cheap only because <see cref="StoreInsertSql"/> runs
-    /// LAST in <see cref="SweepAsync"/>. No parameters.</para>
+    /// The newest recorded whole-store size, so disk-pressure checks skip <c>pg_database_size</c>, which stats every file on the serial
+    /// collection thread (#3199, #2317). Not age-bounded: it only decorates alert text. The backward index scan is cheap only because
+    /// <see cref="StoreInsertSql"/> runs LAST in <see cref="SweepAsync"/>.
     /// </summary>
     public const string LatestStoreSizeSql = "SELECT total_bytes" + LatestStoreSizeTail;
 
@@ -985,11 +962,9 @@ DELETE FROM collect.store_metrics
 WHERE metric_time < $1";
 
     /// <summary>
-    /// One self-metrics run stamped <paramref name="utcNow"/>, then the retention DELETE. Returns rows written, not
-    /// counting the live-bytes UPDATE. The checkpoint sync figures (#4834) are null when the sampler took no difference.
-    ///
-    /// <para>Order matters: sizing runs before <see cref="StoreInsertSql"/>'s <c>pg_database_size</c> to keep the reader's
-    /// residual small, and the catch-alls go last so their population matches.</para>
+    /// One self-metrics run stamped <paramref name="utcNow"/>, then the retention DELETE. Returns rows written. Checkpoint sync figures
+    /// (#4834) are null when no difference was taken. Sizing runs before <see cref="StoreInsertSql"/> to keep the reader's residual small,
+    /// and the catch-alls go last so their population matches.
     /// </summary>
     public static async Task<int> SweepAsync(
         NpgsqlConnection connection,
