@@ -173,24 +173,6 @@ public class DarlingPgBlockingReaderTests
     }
 
     /// <summary>
-    /// Both queries scope to one server and one window. A read that forgot either would silently mix
-    /// servers' pids together, and a pid is only unique within one instance.
-    /// </summary>
-    [Fact]
-    public void BothQueriesScopeToOneServerAndWindow()
-    {
-        foreach (var sql in new[]
-        {
-            ChainsSql, DarlingPgBlockingReader.PgBlockingCyclePairsSql, DarlingPgBlockingReader.PgBlockingCycleCaptureEdgesSql,
-        })
-        {
-            Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-            Assert.Matches(@"collection_time >=? \$2", sql);
-            Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
     /// The two columns the collector computes per EDGE must be aggregated over all of the root's edges, never
     /// taken from the one edge <c>DISTINCT ON</c> happens to pick. <c>database_name</c> is
     /// <c>coalesce(blocked.datname, blocker.datname)</c> and <c>query_text_may_be_truncated</c> is an OR
@@ -617,11 +599,62 @@ public sealed class PgBlockingQueueLivePostgresTests
         });
     }
 
+    /// <summary>A pid means something only within one server, and the window is after its start, up to and including its end.</summary>
+    [Fact]
+    public async Task TheChainReads_StayInTheServerAndTheWindow()
+    {
+        await ReadAsync([], async (postgres, _, _, ct) =>
+        {
+            var start = await WriteAroundTheWindowAsync(postgres, ct);
+
+            foreach (var end in new[] { start.AddSeconds(1), start.AddSeconds(2) })
+            {
+                var chain = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingChainsAsync(postgres, ServerId, start, end, 20, ct));
+                var root = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync(postgres, ServerId, start, end, 20, ct));
+                Assert.All(new[] { chain, root }, row => Assert.Equal((1, 1, (long?)1), (row.RootPid, row.TotalVictims, row.SamplesAsRoot)));
+            }
+        });
+    }
+
+    [Fact]
+    public async Task TheCycleRead_StaysInTheServerAndTheWindow()
+    {
+        await ReadAsync([], async (postgres, _, _, ct) =>
+        {
+            var start = await WriteAroundTheWindowAsync(postgres, ct);
+
+            /* At a limit of one, a newer cycle that is out of scope would take the only place. */
+            foreach (var (end, limit) in new[] { (start.AddSeconds(1), 20), (start.AddSeconds(2), 20), (start.AddSeconds(2), 1) })
+            {
+                var cycle = Assert.Single(await DarlingPgBlockingReader.GetPgBlockingCyclesAsync(postgres, ServerId, start, end, limit, ct));
+                Assert.Equal(new[] { 10, 11 }, cycle.Pids);
+                Assert.Equal(new[] { 12 }, cycle.BlockedBehindPids);
+            }
+        });
+    }
+
+    /// <summary>One capture inside the window (one second after the returned start). The rest is on the start, after the end, or another server's.</summary>
+    private static async Task<DateTime> WriteAroundTheWindowAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    {
+        const int otherServer = ServerId + 1;
+        var now = DateTime.UtcNow.AddMinutes(-10);
+        var start = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Unspecified);
+        (int, int)[] inside = [(2, 1), (10, 11), (11, 10), (12, 11)];
+
+        await WriteAsync(postgres, start, inside, ct);
+        await WriteAsync(postgres, start.AddSeconds(1), inside, ct);
+        await WriteAsync(postgres, start.AddSeconds(3), inside, ct);
+        await WriteAsync(postgres, start.AddSeconds(1), [(3, 1), (1, 4), (10, 13), (13, 10), (14, 11)], ct, otherServer);
+        await WriteAsync(postgres, start.AddSeconds(2), inside, ct, otherServer);
+        return start;
+    }
+
     /// <summary>The collector's own payload through the store's binary writer, with a new collection id on every row.</summary>
-    private static async Task WriteAsync(NpgsqlDataSource postgres, DateTime capturedAt, (int Blocked, int Blocking)[] edges, CancellationToken ct)
+    private static async Task WriteAsync(
+        NpgsqlDataSource postgres, DateTime capturedAt, (int Blocked, int Blocking)[] edges, CancellationToken ct, int serverId = ServerId)
     {
         var definition = PgBlockingCollector.Instance;
-        var context = new CollectorContext { ServerId = ServerId, ServerName = "queue", CollectionTime = capturedAt, Deltas = null! };
+        var context = new CollectorContext { ServerId = serverId, ServerName = "queue", CollectionTime = capturedAt, Deltas = null! };
 
         await using var connection = await postgres.OpenConnectionAsync(ct);
         var writer = new PgCollectorRowWriter();
@@ -632,7 +665,7 @@ public sealed class PgBlockingQueueLivePostgresTests
         {
             await importer.StartRowAsync(ct);
             writer.Value(CollectionIdGenerator.Next());
-            writer.Value(capturedAt).Value(ServerId).Value("queue");
+            writer.Value(capturedAt).Value(serverId).Value("queue");
             writer.BeginPayload();
             definition.WritePayload(
                 new PgBlockingCollector.Row(

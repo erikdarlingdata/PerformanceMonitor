@@ -38,7 +38,7 @@ namespace Darling.Tests;
 /// <para><b>Every sentinel is distinguishable</b>, which is the whole method: same-typed neighbours get
 /// different values, so a transposition changes an assertion rather than moving an identical value into an
 /// identical slot. Testing this at all required a seam — the read methods take an
-/// <c>NpgsqlDataSource</c> and build their own command — hence <c>MapChainRow</c>/<c>MapCycleRow</c>.</para>
+/// <c>NpgsqlDataSource</c> and build their own command — hence <c>MapChainRow</c>.</para>
 /// </summary>
 public sealed class DarlingPgBlockingReaderOrdinalTests
 {
