@@ -27,7 +27,7 @@ namespace Lite.Tests;
 ///    MainWindow.xaml -- compiles clean, the handler just stops firing;
 ///  - the thin per-app entry methods (Open / Close) dropped from the code-behind.
 ///
-/// MECHANISM = RATCHET (mirrors <see cref="ServerTabCapabilityPinTests"/>): a fixed probe table is matched
+/// MECHANISM = RATCHET: a fixed probe table is matched
 /// against the COMBINED plan-viewer surface (this app's MainWindow.xaml + MainWindow.PlanViewer.cs + the shared
 /// controller), and the committed BASELINE of matched probe names must remain a SUBSET of what currently
 /// matches. A capability may never disappear; adding new probes that match is free. Intentionally removing a
