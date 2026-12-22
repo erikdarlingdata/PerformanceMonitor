@@ -22,44 +22,25 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Time-bucketed baselines (hour-of-day x day-of-week) from 30-day rolling history in Darling's Postgres store, ported from Lite's
-/// BaselineProvider over the V4 passthrough views. Sparse buckets collapse Full (hour+dow), Hour-only, Flat. Cached 1 hour, plus a
-/// process-wide tier (<see cref="BaselineCache"/>, #3941) that is safe to share because the window ends on the analysis hour.
+/// Hour-of-week baselines over 30 days of Darling's PostgreSQL store (the Lite BaselineProvider port). Sparse buckets
+/// collapse to hour-only, then flat.
 ///
-/// <para>
-/// Window bounds are naive-UTC Kind-Unspecified parameters ($1 server_id, $2 start, $3 end), never a bare <c>now()</c>, which is
-/// timestamptz and compares in the PG server's time zone.
-/// </para>
+/// <para>Window bounds are naive-UTC Kind-Unspecified parameters ($1 server_id, $2 start, $3 end), never <c>now()</c>,
+/// which is timestamptz and compares in the server's time zone.</para>
 ///
-/// <para>
-/// The bucket key is the TARGET's local hour-of-week, not UTC, so a DST change does not pool two local hours (#3653 item 12).
-/// <c>$4</c> is the offset transition in the window (the end when none), <c>$5</c>/<c>$6</c> the offset minutes before/after, from
-/// <see cref="BaselineLocalClock"/> (0/0 when absent). Every arm must extract from <see cref="BaselineLocalClock.LocalCollectionTimeSql"/>:
-/// nothing rejects a statement that ignores <c>$4..$6</c>, so a bypassing arm would key on UTC silently. See <see cref="ReadServerClockAsync"/> (#3691).
-/// </para>
+/// <para>The bucket key is the TARGET's local hour-of-week (#3653, #3691). Every arm must extract from
+/// <see cref="BaselineLocalClock.LocalCollectionTimeSql"/> with <c>$4..$6</c>: nothing rejects a statement that ignores
+/// them, so it would key on UTC silently. See <see cref="ReadServerClockAsync"/>.</para>
 ///
-/// <para>
-/// Keyed series (#3691): the five-argument <see cref="GetBaselineAsync(int, string, string?, DateTime, CancellationToken)"/> scopes a
-/// bucket map to one member (a <c>queryid</c> as text) through <see cref="ResolveKeyedBaselineQuery"/>, bound as <c>$7</c>.
-/// <see cref="GetBaselinesAsync"/> (#3901) takes a set as <c>text[]</c>.
-/// </para>
+/// <para>Keyed series bind <c>$7</c> (#3691, #3901). Postgres has no QUALIFY, so the window-function predicate is repeated
+/// in an outer WHERE.</para>
 ///
-/// <para>
-/// Postgres has no QUALIFY, so <see cref="GetBaselineQuery"/> uses a window function in a CTE plus the same predicate in an outer WHERE.
-/// </para>
+/// <para>Perfmon and wait stats have two supplies (#3653): the successor aggregates are backfilled and can hold less
+/// history than the legacy ones, so <see cref="ChooseSupplyAsync"/> picks.</para>
 ///
-/// <para>
-/// Two supplies for perfmon and wait stats (#3653): the interval-honest successors (<c>perfmon_interval_baseline</c>,
-/// <c>wait_stats_interval_baseline</c>) are created <c>WITH NO DATA</c> and backfilled, so they can hold less history than the
-/// legacy aggregate. <see cref="ChooseSupplyAsync"/> picks the successor when it reaches as far back as the legacy (or the legacy is gone).
-/// </para>
-///
-/// <para>
-/// Three-state interval rule in the successor arms (#3540): 0 is no knowable delta (first sighting, reset, gap) and is dropped. NULL is a
-/// pre-column collection, kept, guarded only by the <c>LAG &gt; N</c> heuristic, which stays gated on <c>sample_interval_seconds IS NULL</c>
-/// because a bring-your-own store may carry NULL rows. n is a measured interval, so a 0 over it is a real idle sample.
-/// <c>PlanCacheAnomalyDetector.IsRealDeltaRow</c> applies the same predicate in memory.
-/// </para>
+/// <para>Interval rule in the successor arms (#3540): 0 is no knowable delta and is dropped. NULL is a pre-column row,
+/// kept and guarded by the <c>LAG</c> heuristic only while <c>sample_interval_seconds IS NULL</c>.
+/// <c>PlanCacheAnomalyDetector.IsRealDeltaRow</c> applies the same predicate in memory.</para>
 /// </summary>
 public class PgBaselineProvider
 {
@@ -128,16 +109,10 @@ public class PgBaselineProvider
         => GetBaselineAsync(serverId, metricName, key: null, analysisTime, cancellationToken);
 
     /// <summary>
-    /// The KEYED series (#3691): one bucket map per (server, metric, <paramref name="key"/>), scoped to ONE member of a population
-    /// (a statement's <c>queryid</c> as text), so a statement is graded against its OWN baseline.
-    ///
-    /// <para>The key is a third segment of the cache key (<see cref="CacheKeyFor"/>) and the SQL resolves through
-    /// <see cref="ResolveKeyedBaselineQuery"/>, so a keyed call for a metric with no keyed shape is "no baseline", never a server-wide
-    /// bucket. Nothing complains about an unreferenced bound parameter (#3749), so the census in <c>LocalClockBucketKeyTests</c> is
-    /// two-armed: an unkeyed statement references exactly <c>$1..$6</c>, a keyed one <c>$1..$7</c>.</para>
-    ///
-    /// <para>One cache entry per (server, metric, key). The CONSUMER bounds the population (top-N members). Entries above
-    /// <see cref="KeyedBaselineCacheWarnCount"/> log once per cache period (<see cref="ShouldWarnKeyedCardinality"/>).</para>
+    /// The KEYED series (#3691): one bucket map per (server, metric, <paramref name="key"/>), so a member such as a
+    /// <c>queryid</c> is graded against its own baseline. A metric with no keyed shape is "no baseline", never a server-wide
+    /// bucket. An unkeyed statement references exactly <c>$1..$6</c> and a keyed one <c>$1..$7</c>.
+    /// The consumer bounds the population, and <see cref="ShouldWarnKeyedCardinality"/> warns on a large one.
     /// </summary>
     public async Task<BaselineBucket> GetBaselineAsync(
         int serverId, string metricName, string? key, DateTime analysisTime, CancellationToken cancellationToken = default)
@@ -152,11 +127,9 @@ public class PgBaselineProvider
     }
 
     /// <summary>
-    /// #3653 A8: the per-hour bucket map for a tiled window <c>[<paramref name="windowStart"/>, <paramref name="windowEnd"/>]</c>, with
-    /// the clock re-resolved over that window, because a DST step inside a short window can fall outside the cached 30-day window.
-    /// It uses <paramref name="windowStart"/> as the analysis time, so it shares the cache key with
-    /// <see cref="GetBaselineAsync(int, string, string?, DateTime, CancellationToken)"/> for the same pass.
-    /// A failed compute returns <see cref="BaselineBucketMap.Empty"/>, so the tile gate skips every tile and the caller falls back to <c>EvaluateZScore</c>.
+    /// #3653: the per-hour bucket map for a tiled window. The clock is resolved over that window, because a DST step in it
+    /// can fall outside the cached 30 days. A failed compute returns <see cref="BaselineBucketMap.Empty"/>, so every tile
+    /// is skipped and the caller falls back to <c>EvaluateZScore</c>.
     /// </summary>
     public async Task<BaselineBucketMap> GetBucketMapAsync(
         int serverId, string metricName, DateTime windowStart, DateTime windowEnd, CancellationToken cancellationToken = default)
@@ -172,11 +145,9 @@ public class PgBaselineProvider
     }
 
     /// <summary>
-    /// The KEYED series of a member SET in one read (#3901): for each key in <paramref name="keys"/>, the bucket the five-argument
-    /// <see cref="GetBaselineAsync(int, string, string?, DateTime, CancellationToken)"/> returns, keyed ordinally. Cached keys are
-    /// hits and all misses compute in ONE statement (<c>$7</c> as <c>text[]</c>), because the only index is (server_id, collection_time)
-    /// and per-member computes each scanned the whole 30-day <c>pg_statement_stats</c> slice. More misses than
-    /// <see cref="KeyedSetWidth"/> compute in chunks. A failed compute caches "no baseline" for every miss in it for the pass.
+    /// The keyed series of a member set in one read (#3901), keyed ordinally. All cache misses compute in one statement,
+    /// chunked at <see cref="KeyedSetWidth"/>, because a per-member compute scans the whole 30-day slice.
+    /// A failed compute caches "no baseline" for its misses for the pass.
     /// </summary>
     public async Task<IReadOnlyDictionary<string, BaselineBucket>> GetBaselinesAsync(
         int serverId, string metricName, IReadOnlyCollection<string> keys, DateTime analysisTime, CancellationToken cancellationToken = default)
@@ -273,12 +244,9 @@ public class PgBaselineProvider
     internal void KeepComputesForThisFlow(bool keep) => _keepsComputesForThisFlow.Value = keep;
 
     /// <summary>
-    /// #9972: the cache half of an unkeyed read on a pass with a detector deadline. A fresh entry (faulted included) is returned.
-    /// Otherwise the caller joins the compute running for the key, or starts it on a token the caller cannot cancel, for at most
-    /// <paramref name="timeout"/>. The caller's own cancellation throws from the wait and leaves the compute running.
-    /// A caller still waiting files the answer in its own cache, a faulted one for <see cref="FaultedEntryTtl"/>. At most
-    /// <see cref="KeptBaselineComputes.MaxInFlight"/> run at once, each holding a pooled connection. One past that runs on the caller's
-    /// token through <see cref="GetOrComputeUnsharedAsync"/> and stores nothing.
+    /// #9972: unkeyed cache read on a pass with a detector deadline. A miss joins or starts a compute on a token the caller
+    /// cannot cancel, so cancellation leaves it running. Past <see cref="KeptBaselineComputes.MaxInFlight"/> (each holds a
+    /// pooled connection) it runs on the caller's token and stores nothing.
     /// </summary>
     internal async Task<CachedBaseline> GetOrComputeKeptAsync(
         int serverId, string cacheKey, DateTime roundedKey,
@@ -974,11 +942,9 @@ LIMIT 1";
     protected virtual string? ResolveKeyedBaselineQuery(string metricName) => null;
 
     /// <summary>
-    /// Is this failure "the statement ran out of time" rather than "the connection broke"? Npgsql enforces its command timeout by
-    /// CANCELLING the statement, so the client reports a torn stream that reads as a network failure. Structural, not message
-    /// matching: <c>57014</c> is <c>query_canceled</c> and a <see cref="TimeoutException"/> anywhere in the chain is Npgsql's own deadline.
-    /// PostgreSQL also raises <c>57014</c> for <c>statement_timeout</c> and <c>pg_cancel_backend()</c>, so only the message tells WHOSE
-    /// clock ran out, which <c>CollectorFaultCancelOrigin</c> reads (#3118).
+    /// Whether the statement ran out of time, not a broken connection: Npgsql's timeout cancels the statement and looks like
+    /// a network failure. <c>57014</c> also covers <c>statement_timeout</c> and <c>pg_cancel_backend()</c>, so only the
+    /// message says whose clock ran out (#3118).
     /// </summary>
     internal static bool IsCommandTimeout(Exception ex) =>
         ex is PostgresException { SqlState: "57014" }
@@ -1011,11 +977,9 @@ LIMIT 1";
         => $"SELECT min(bucket) FROM {relation} WHERE server_id = $1";
 
     /// <summary>
-    /// Picks the SQL for this compute: <paramref name="query"/> unchanged for a metric without a superseded supply, else the
-    /// successor or legacy text by <see cref="PrefersSuccessor"/>. Only swaps when <paramref name="query"/> IS this class's own
-    /// successor text, so a derived provider's SQL (<see cref="ResolveBaselineQuery"/>) is kept.
-    /// Two sequential probes, because the legacy relation can be absent and a statement naming a missing relation fails at parse
-    /// time, so existence is asked before <c>min(bucket)</c>. The successor exists once the ensure sweep has run.
+    /// Picks the successor or legacy text for a metric with two supplies, and only when <paramref name="query"/> is this
+    /// class's own, so a derived provider's SQL is kept. Existence is probed before <c>min(bucket)</c>, because a statement
+    /// naming a missing relation fails at parse time.
     /// </summary>
     private async Task<string> ChooseSupplyAsync(
         NpgsqlConnection connection, int serverId, string metricName, string query, DateTime windowStart, CancellationToken cancellationToken)
@@ -1366,11 +1330,9 @@ JOIN tier_mads AS m
  AND m.day_of_week = t.day_of_week";
 
     /// <summary>
-    /// #8570: <see cref="RobustTierScaffold"/> for the two arms that read a raw hypertable at per-file-row grain over 30 days
-    /// (<see cref="MetricNames.IoLatency"/> and <see cref="MetricNames.IoWriteLatency"/>), about a million rows on a busy server. Same
-    /// eight columns for the same rows with less sorting and spilling: the MAD pass joins each tier's median once and stacks the results,
-    /// the local clock is written once and read with <c>date_part</c> (not <c>EXTRACT</c>, which builds a <c>numeric</c>), and hour and day
-    /// of week are <c>SMALLINT</c>. An arm ends in the same <c>clean(collection_time, v)</c> CTE and binds <c>$4</c> to <c>$6</c>.
+    /// #8570: <see cref="RobustTierScaffold"/> for the two IO latency arms, which read a raw hypertable at per-file grain.
+    /// Same output with less sorting and spilling: <c>date_part</c> not <c>EXTRACT</c> (which builds a <c>numeric</c>) and
+    /// <c>SMALLINT</c> hour and day. An arm ends in the same <c>clean(collection_time, v)</c> CTE and binds <c>$4..$6</c>.
     /// </summary>
     internal const string RobustTierScaffoldWide = @"
 local_clock AS (
@@ -1428,12 +1390,8 @@ JOIN tier_mads AS m
  AND m.day_of_week = t.day_of_week";
 
     /// <summary>
-    /// The tail of every KEYED arm (#3901): <see cref="RobustTierScaffold"/>, verbatim, run once per MEMBER of the set bound as
-    /// <c>$7</c>. The arm's CTEs end with <c>members(member, ...)</c> (the keys unnested <c>WITH ORDINALITY</c>).
-    /// <paramref name="clean"/> is one member's <c>clean(collection_time, v)</c> body, naming its member as <c>mem</c>.
-    /// The statement returns the scaffold's eight columns plus <c>member</c>.
-    /// A LATERAL join, not a member column through the scaffold: the buckets must come from the same text as the per-member arm, and a
-    /// member-column scaffold made the planner merge-join its tiers on the member alone and spill the MAD sort to disk.
+    /// The tail of every keyed arm (#3901): <see cref="RobustTierScaffold"/> run once per member of the set bound as
+    /// <c>$7</c>. It is a LATERAL join, because a member column through the scaffold spilled the MAD sort to disk.
     /// </summary>
     internal static string PerMemberScaffold(string clean) => PerMemberScaffoldHead + clean + @"
 )," + RobustTierScaffold + PerMemberScaffoldClose;
@@ -1452,25 +1410,16 @@ WITH clean AS (";
 ) AS per_member";
 
     /// <summary>
-    /// The blocking and deadlock baselines (#4731): events per COVERED hour, by the target's local hour and day of week. The caller
-    /// supplies the collector name, log and event sources and event-count expression so the two arms cannot drift. Lite's
-    /// <c>BaselineProvider.EventBaselineSql</c> is the twin (<c>DarlingEventBaselineCoveredDaysTests</c> holds the bodies identical).
+    /// Blocking and deadlock baselines (#4731): events per COVERED hour, by the target's local hour and day of week. Lite's
+    /// <c>BaselineProvider.EventBaselineSql</c> is the twin, and the bodies must stay identical.
     ///
-    /// <para>A slot is one local (date, hour), covered when the event's OWN collector (<paramref name="collector"/>) logged a
-    /// <c>status = 'SUCCESS'</c> run in it, or when it holds events. A covered quiet hour is a row with mean 0
-    /// (<see cref="BaselineBucket.IsZeroHistory"/> reads it as a measured zero). A slot the collector never logged, or logged only failures
-    /// in, with no events is NOT covered: silence from a collector that was not running is not a zero. A successful run does not prove its
-    /// source could see events (a blocked process threshold of 0), so covered quiet slots count only on a server whose source holds at
-    /// least one event in the window. Otherwise the arm returns no rows.</para>
+    /// <para>A local (date, hour) slot is covered when the event's OWN collector logged a <c>SUCCESS</c> run in it or it holds
+    /// events. A covered quiet slot is a measured zero, and counts only when the source holds an event in the window.
+    /// The budget-abandoned run stored nothing but can carry <c>SUCCESS</c>, so
+    /// <see cref="EnumeratedCollectorDriver.AbandonedByNotePredicateSql"/> drops it.</para>
     ///
-    /// <para>A run the whole-cycle budget abandoned stored nothing, so <c>AND NOT</c>
-    /// <see cref="EnumeratedCollectorDriver.AbandonedByNotePredicateSql"/> drops rows a <c>SUCCESS</c> status can still carry beside that
-    /// note. Lite's twin carries the same text, where it never matches.</para>
-    ///
-    /// <para>Each source has its own CTE so the unqualified <c>collection_time</c> inside <see cref="LocalCollectionTime"/> is
-    /// unambiguous, and each extracts hour, dow and date by hand (the census in <c>LocalClockBucketKeyTests</c> forbids a bare
-    /// <c>collection_time</c>). Six columns, no tiers: <c>stddev_val</c> stays 0 and the tier is picked in C#. The log outlives the
-    /// window (<c>DarlingRetentionHorizons.CollectionLogRetentionDays</c> is twice the base), so it needs no floor.</para>
+    /// <para>Each source has its own CTE so the unqualified <c>collection_time</c> is unambiguous. No tiers: the tier is
+    /// picked in C#. The log outlives the window, so it needs no floor.</para>
     /// </summary>
     /// <param name="collector">The event's collector name in <c>collection_log</c>.</param>
     /// <param name="logSource">The collection log relation.</param>
@@ -1880,14 +1829,11 @@ clean AS (
     }
 
     /// <summary>
-    /// The LEGACY supply text of each superseded arm, run by <see cref="ChooseSupplyAsync"/> only while a legacy relation
-    /// (<c>perfmon_baseline</c>, <c>wait_stats_baseline</c>) reaches further back into a server's window than its successor. For
-    /// WaitStats and WaitMsPerSec (#8106) the legacy supply is <c>wait_stats_interval_baseline</c>. <c>null</c> for every other metric.
+    /// The LEGACY supply text of each superseded arm, run while a legacy relation reaches further back than its successor
+    /// (#8106: WaitStats and WaitMsPerSec fall back to <c>wait_stats_interval_baseline</c>). <c>null</c> for other metrics.
     ///
-    /// <para>This text has no interval to read, so it derives one from <c>LAG(collection_time)</c>, skips the window's first collection,
-    /// and applies the <c>LAG &gt; N</c> heuristic to EVERY collection, because a supply that summed the restart's zeros had no other
-    /// restart guard. The WaitMsPerSec <c>ms_per_sec</c> CASE ends at <c>END</c> (no <c>ELSE 0</c>) and <c>with_rate</c> carries
-    /// <c>interval_sec &gt; 0</c> beside <c>IS NOT NULL</c> (#3540 rule 1: unknowable is NULL), so a same-second pair is not a 0 sample.</para>
+    /// <para>No interval column, so it derives one from <c>LAG(collection_time)</c>, skips the first collection and applies
+    /// the <c>LAG</c> heuristic to every row. An unknowable rate stays NULL, not 0 (#3540).</para>
     /// </summary>
     internal static string? GetLegacyBaselineQuery(string metricName)
     {

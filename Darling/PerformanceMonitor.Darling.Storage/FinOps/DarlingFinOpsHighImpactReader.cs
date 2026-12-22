@@ -53,23 +53,15 @@ public sealed class HighImpactQuery
 public static class DarlingFinOpsHighImpactReader
 {
     /// <summary>
-    /// High-impact queries: 80/20 analysis across CPU/duration/reads/writes/memory/executions. Aggregates to query_hash level in SQL,
-    /// keeps the hashes the scorer can keep (the top $3 on each of its six measures), then scores in C# via
-    /// <see cref="HighImpactScorer"/>. The aggregate carries no text or plan: those are looked up for the kept rows only
-    /// (<see cref="HighImpactSampleLookupSql"/>), because a correlated lookup per hash ran for every hash in the window (#6803).
-    /// $1 server_id, $2 cutoff, $3 the scorer's per-measure keep count, $4 where the grant pass starts (the later of the cutoff and
-    /// <see cref="GrantSpanHours"/> hours before now).
+    /// High-impact queries, aggregated to query_hash in SQL, keeping the top $3 hashes on each of six measures, scored by
+    /// <see cref="HighImpactScorer"/>. Text and plan are looked up only for kept rows (#6803). $1 server_id, $2 cutoff,
+    /// $3 keep count, $4 grant pass start (the later of the cutoff and <see cref="GrantSpanHours"/> hours ago).
     ///
-    /// <para>The grant (#11262): the memory rank reads each hash's newest row in the same pass that sums the window, from the raw rows
-    /// of the window's newest <see cref="GrantSpanHours"/> hours, as the hourly route does (<see cref="HighImpactQueriesSqlFor"/>). A
-    /// per-hash probe ran one ordered chunk walk per hash, and the planner counts a few dozen hashes where a busy server holds tens of
-    /// thousands. For a window of <see cref="GrantSpanHours"/> hours or less the span is the whole window. For a longer one a hash with
-    /// no row in the span ranks on memory as 0, and only a kept hash with no row in the span probes its own last hour for the grant it
-    /// shows, which is NULL when that hour holds no grant row. Among rows equal on collection time, plan creation time and CPU delta
-    /// the grant is the largest.</para>
+    /// <para>The grant (#11262) is each hash's newest raw row in that span, read in one pass, because a per-hash probe walks
+    /// the chunks per hash. A hash with no row there ranks as 0 on memory, and a kept one probes its own last hour, NULL
+    /// when that hour has no grant row. On ties the largest grant wins.</para>
     ///
-    /// <para>Nine columns, not the hourly statement's tenth (the hash's last hour): the sample lookup reads a hash with no text or plan
-    /// in the grant span from the whole window.</para>
+    /// <para>Nine columns: the sample lookup reads a hash with no text or plan in the span from the whole window.</para>
     /// </summary>
     public const string HighImpactQueriesSql = $@"
 WITH per_database AS
@@ -174,16 +166,12 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
     public const int GrantSpanHours = 24;
 
     /// <summary>
-    /// #11213: the ceiling the hourly statement's grant pass reads <c>collect.query_stats_grant_hourly</c> up to, or null when the pass
-    /// must read raw for the whole span (<see cref="HighImpactQueriesSqlFor"/> answers). It is the smaller of the rollup's own
-    /// materialized ceiling and <paramref name="route"/>'s (the io hourly's), in whole hours, because the rollup has its own refresh job
-    /// that can lag the io hourly's. It is null until that ceiling reaches the hour that holds <paramref name="spanStartUtc"/>, which
-    /// covers a store that has not built the rollup yet and a store without it (no TimescaleDB, or <c>query_stats</c> not a hypertable).
-    /// The view is read for its watermark only where it is a registered continuous aggregate.
+    /// #11213: how far the hourly statement's grant pass reads <c>collect.query_stats_grant_hourly</c>, or null to read raw:
+    /// the smaller of the rollup's own materialized ceiling and <paramref name="route"/>'s, since its refresh job can lag.
+    /// Null until it reaches the hour holding <paramref name="spanStartUtc"/>, or without the rollup.
     ///
-    /// <para>No hole check like <see cref="FinOpsIoHourlyRoute.HasNoHoleAsync"/> is needed: the refresh policy re-materializes the whole
-    /// last day every hour and the span is at most <see cref="GrantSpanHours"/> hours, so each hour read from it was refreshed after it
-    /// closed. An hour the policy has not reached is above the ceiling, where the raw pass starts.</para>
+    /// <para>No hole check like <see cref="FinOpsIoHourlyRoute.HasNoHoleAsync"/> is needed: the refresh re-materializes the
+    /// last day every hour and the span is at most <see cref="GrantSpanHours"/> hours.</para>
     /// </summary>
     public static async Task<DateTime?> ResolveGrantRollupCeilingAsync(
         NpgsqlDataSource dataSource, FinOpsIoHourlyRoute.Route route, DateTime spanStartUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -219,39 +207,22 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
     }
 
     /// <summary>
-    /// <see cref="HighImpactQueriesSql"/> over the hourly rollup (#10095): the same nine columns, ranks and order, plus a tenth column,
-    /// the hash's last hour with an execution in the window (<see cref="HighImpactQuery.LastHourUtc"/>). $1 server_id, $2 cutoff,
-    /// $3 the scorer's per-measure keep count, $4 the first hour read from the rollup, $5 the rollup's ceiling, $6 where the grant pass
-    /// starts (the later of the cutoff and <see cref="GrantSpanHours"/> hours before now).
+    /// <see cref="HighImpactQueriesSql"/> over the hourly rollup (#10095): the same columns, ranks and order, plus the hash's
+    /// last hour. $1 server_id, $2 cutoff, $3 keep count, $4 first hour read from the rollup, $5 the rollup's ceiling,
+    /// $6 grant pass start. Sums are three disjoint parts: rollup buckets in <c>[$4, $5)</c>, raw in <c>[$2, $4)</c> and raw
+    /// from <c>$5</c> on.
     ///
-    /// <para>Sums: three parts that never overlap: rollup buckets in <c>[$4, $5)</c>, raw rows in <c>[$2, $4)</c> (the partial first
-    /// hour, or hours before a rollup younger than the window), and raw rows from <c>$5</c> on. The raw parts keep the raw statement's
-    /// row rule. A rollup bucket is kept when it holds a sample that ran (<c>execution_count_max</c> above zero), which is the bucket of
-    /// every row the raw statement keeps.</para>
-    ///
-    /// <para>What differs from the raw statement: (1) a kept bucket sums every sample in it that has an interval, so a sample with no
-    /// execution delta that shares its hour, database, hash and sql_handle with one that ran adds its own CPU, duration, reads and
-    /// writes (and a negative execution delta, if stored), which the raw statement leaves out. (2) The window reaches as far back as the
-    /// rollup, where the raw statement stops at the oldest raw row. (3) The memory rank reads each hash's newest row from the raw rows of
-    /// the newest <see cref="GrantSpanHours"/> hours in one grouped pass, and a hash with no row there ranks as 0. For a window of that
-    /// length or less that is every hash, so the rank is the raw statement's. (4) A kept hash with no row in the span reads its grant from
-    /// the raw rows of its last hour, the newest row the raw statement picks. When raw does not hold that hour the grant is NULL,
-    /// because nothing read it and a zero is a measurement. (5) Among rows equal on collection time, plan creation time and CPU delta
-    /// the grant is the largest, where the raw statement takes whichever sorts first.</para>
-    ///
-    /// <para>The same: a picked row with no grant reads NULL on both and ranks as 0. The kept set is the union of the top $3 hashes on
-    /// each of the six measures, taken as six top-$3 sorts over one materialized set.</para>
+    /// <para>It differs from the raw statement: a kept bucket also sums samples with no execution delta, the window reaches
+    /// as far back as the rollup, and a kept hash whose last hour raw does not hold reads a NULL grant, not 0. Among tied
+    /// rows the grant is the largest.</para>
     /// </summary>
     public static string HighImpactQueriesSqlFor(FinOpsIoHourlyRoute.Route route) => BuildHourlySql(route, grantRollup: false);
 
     /// <summary>
     /// <see cref="HighImpactQueriesSqlFor"/> with the grant span's whole hours below the grant rollup's ceiling read from
-    /// <c>collect.query_stats_grant_hourly</c> (#11213, <see cref="GrantHourlyRollup"/>) instead of raw rows, except the hour that holds
-    /// $6, which is read from raw because a refresh skips a bucket its window covers only in part. One more parameter, $7, the ceiling
-    /// the grant pass reads the rollup up to: whole hours, at or below $5, at or after the hour that holds $6. The raw pass reads from
-    /// $7 on, so each hour is read once. Rows match <see cref="HighImpactQueriesSqlFor"/>'s: an hour's rollup pick is the newest of its
-    /// rows under the raw pick's order, and collection time leads it, so the pick reaches $6 exactly when one of the hour's rows does.
-    /// The caller gates the statement on <see cref="ResolveGrantRollupCeilingAsync"/>.
+    /// <c>collect.query_stats_grant_hourly</c> (#11213), except the hour holding $6, read raw because a refresh skips a
+    /// bucket its window covers only in part. $7 is that ceiling (whole hours, at or below $5) and raw reads from it, so
+    /// each hour is read once. Rows match the non-rollup statement. Gate on <see cref="ResolveGrantRollupCeilingAsync"/>.
     /// </summary>
     public static string HighImpactQueriesSqlForGrantRollup(FinOpsIoHourlyRoute.Route route) => BuildHourlySql(route, grantRollup: true);
 
@@ -470,23 +441,16 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
     }
 
     /// <summary>
-    /// The sample text and stored plan for the kept query hashes. $1 server_id, $2 cutoff, $3 the kept query hashes (text[]), $4 where
-    /// the sample span starts (the later of the cutoff and <see cref="GrantSpanHours"/> hours before now), $5 each kept hash's last hour
-    /// with an execution in the window (timestamp[], in $3's order, NULL as a whole or per hash when the candidate statement did not
-    /// measure it). One row per hash, NULL in a column with no text or plan. The plan comes back as text or gzip bytes, whichever its
-    /// row's dimension holds (#2069: post-V54 plans are gzip bytes with the text NULL).
+    /// Sample text and stored plan for the kept query hashes. $1 server_id, $2 cutoff, $3 hashes (text[]), $4 sample span
+    /// start, $5 each hash's last hour (timestamp[] in $3's order, NULL when unmeasured). The plan is text or gzip bytes,
+    /// as its dimension holds it (#2069).
     ///
-    /// <para>The rule (#10095): the text is the one of the hash's busiest row in the sample span that has a text, and the plan the one
-    /// of its busiest row there that has a plan. The span is the window's newest <see cref="GrantSpanHours"/> hours. A hash with no such
-    /// row takes its newest row that has one: in its last hour of the window when $5 names it (one hour of one chunk), else anywhere
-    /// before the span. A pick over the whole window reads every raw row of every kept hash, which on compressed chunks is every
-    /// segment.</para>
+    /// <para>(#10095) Text and plan come from the hash's busiest row in the span that has one, else its newest such row in
+    /// its last hour ($5) or before the span, because a whole-window pick decompresses every segment.</para>
     ///
-    /// <para>Ties (#11213): the text pick is ordered by execution count, collection time, plan creation time, inline text before a
-    /// dimension digest, the smallest digest, and the text. The plan pick is ordered by execution count, collection time, inline plan
-    /// before a dimension digest, the largest digest, and the plan, so a repeat read cannot return a different plan. The pick rollup's
-    /// keys (<see cref="PickHourlyRollup"/>) are these orders, so <see cref="HighImpactSampleLookupSqlForPickRollup"/> answers the row
-    /// this statement answers.</para>
+    /// <para>(#11213) Ties: text by execution count, collection time, plan creation time, inline before digest, smallest
+    /// digest, text. Plan by execution count, collection time, inline before digest, LARGEST digest, plan. The pick
+    /// rollup's keys (<see cref="PickHourlyRollup"/>) are these orders.</para>
     /// </summary>
     public static readonly string HighImpactSampleLookupSql = @"
 SELECT
@@ -547,21 +511,13 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// <see cref="HighImpactSampleLookupSql"/> with the span's whole hours below the pick rollup's ceiling read from
-    /// <c>collect.query_stats_pick_hourly</c> (#11213, <see cref="PickHourlyRollup"/>) instead of every raw row of every kept hash. One
-    /// more parameter, $6, the ceiling: whole hours, after the hour that holds $4. Raw rows are read only for the span's first partial
-    /// hour and the hours at or past $6, as the same sortable keys the rollup holds. A hash's pick is the largest key over the edges and
-    /// the rollup's buckets, a key leading with execution count, collection time and the tie keys of
-    /// <see cref="HighImpactSampleLookupSql"/>, so it names that statement's row. The key is decoded to find the picked raw row or the
-    /// dimension row its digest names. A hash with no pick falls back to its last hour as <see cref="HighImpactSampleLookupSql"/> does.
-    /// The caller gates the statement on <see cref="ResolvePickRollupCeilingAsync"/>.
+    /// <c>collect.query_stats_pick_hourly</c> (#11213). $6 is that ceiling: whole hours, after the hour holding $4. A hash's
+    /// pick is the largest sortable key over the raw edges and rollup buckets, decoded to the raw row or digest it names, so
+    /// it matches that statement's row. Gate on <see cref="ResolvePickRollupCeilingAsync"/>.
     ///
-    /// <para>The digests are <c>bytea</c> (SHA-256), written into the key as <c>encode(.., 'hex')</c>, lowercase and 64 characters
-    /// wide, so the key needs no padding. The text key mirrors each hex digit so that the largest key is the smallest digest.</para>
-    ///
-    /// <para>The decode names one row (#11213): an inline pick is found by every field the key holds (collection time, execution count,
-    /// the text's plan creation time, the raw statement's eligibility test and the digest), so a row at the same instant with another
-    /// count, or an empty inline row without a digest, is not the pick. Every <c>MAX</c> over a key is <c>COLLATE "C"</c>, because the
-    /// key is a byte-ordered string (see <see cref="PickHourlyRollup.TextPickKeySql"/>).</para>
+    /// <para>Digests are <c>bytea</c> written into the key as lowercase hex, fixed width. The text key mirrors each digit so
+    /// the largest key is the smallest digest. An inline pick is matched on every field the key holds. Every <c>MAX</c> over
+    /// a key is <c>COLLATE "C"</c> because the key sorts by bytes (<see cref="PickHourlyRollup.TextPickKeySql"/>).</para>
     /// </summary>
     public static readonly string HighImpactSampleLookupSqlForPickRollup = $@"
 WITH h AS
@@ -678,12 +634,10 @@ LEFT JOIN LATERAL (SELECT COALESCE(d.plan_digest, pf.query_plan_digest) AS diges
 ORDER BY d.position";
 
     /// <summary>
-    /// #11213: the ceiling <see cref="HighImpactSampleLookupSqlForPickRollup"/> reads <c>collect.query_stats_pick_hourly</c> up to, or
-    /// null when the lookup must run <see cref="HighImpactSampleLookupSql"/>. It is the smaller of the rollup's own watermark (in whole
-    /// hours) and <paramref name="route"/>'s when a route exists, and null until it reaches the hour after the one that holds
-    /// <paramref name="spanStartUtc"/>, below which the rollup holds none of the span's whole hours. A store without the rollup (no
-    /// TimescaleDB, <c>query_stats</c> not a hypertable, rung not applied) has no watermark and gets null. A missing hour never drops a
-    /// pick: every hour at or past the ceiling is read from raw.
+    /// #11213: how far <see cref="HighImpactSampleLookupSqlForPickRollup"/> reads the pick rollup, or null to run
+    /// <see cref="HighImpactSampleLookupSql"/>: the smaller of its watermark (whole hours) and <paramref name="route"/>'s,
+    /// null until past the hour holding <paramref name="spanStartUtc"/> or without the rollup. A missing hour never drops a
+    /// pick, since hours at or past the ceiling are read raw.
     /// </summary>
     public static async Task<DateTime?> ResolvePickRollupCeilingAsync(
         NpgsqlDataSource dataSource, FinOpsIoHourlyRoute.Route? route, DateTime spanStartUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -809,15 +763,12 @@ ORDER BY d.position";
     }
 
     /// <summary>
-    /// The window's query_hash aggregates the scorer can keep (#8084): the top <paramref name="topN"/> hashes on each of its six
-    /// measures, unscored, in CPU order. At most six times <paramref name="topN"/> rows. <see cref="HighImpactScorer.Score"/> over
-    /// these rows gives the same result as over every hash: a hash outside every measure's top <paramref name="topN"/> is never kept,
-    /// and the shares and percent ranks are computed over the kept set alone.
+    /// The window's query_hash aggregates the scorer can keep (#8084): the top <paramref name="topN"/> on each of six
+    /// measures, unscored, in CPU order. <see cref="HighImpactScorer.Score"/> over them matches scoring every hash.
     ///
-    /// <para>Read over <paramref name="route"/>: the hourly statement (<see cref="HighImpactQueriesSqlFor"/>) when given, the raw
-    /// statement when null. <paramref name="nowUtc"/> places the grant span of either statement (#11262): its newest
-    /// <see cref="GrantSpanHours"/> hours, never earlier than the cutoff. No overload takes the real clock: a test that seeds at a fixed
-    /// instant passes its own (#11322).</para>
+    /// <para>The hourly statement when <paramref name="route"/> is given, else the raw one. <paramref name="nowUtc"/> places
+    /// the grant span (#11262). No overload takes the real clock, so a test seeding at a fixed instant passes its own
+    /// (#11322).</para>
     /// </summary>
     public static async Task<List<HighImpactQuery>> ReadRoutedCandidatesAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, int topN, int commandTimeoutSeconds, FinOpsIoHourlyRoute.Route? route, DateTime nowUtc,
