@@ -634,8 +634,8 @@ More than 40 collectors run on independent, configurable schedules (the long-run
 | dmv_blocking_snapshot | 1 min | `sys.dm_os_waiting_tasks` + `sys.dm_exec_*` (always-on blocking fallback when the blocked-process-report XE is unavailable) |
 | ag_replica_states | 1 min | `sys.dm_hadr_availability_replica_states` + `sys.availability_replicas` (Availability Group replica health; zero rows without AGs, not Azure SQL DB) |
 | ag_database_replica_states | 1 min | `sys.dm_hadr_database_replica_states` (per-database send/redo queues, rates, secondary lag; zero rows without AGs, not Azure SQL DB) |
-| dag_link_states | 1 min | `sys.dm_hadr_availability_replica_states` (distributed availability group link state and last connection error; zero rows without a distributed AG, not Azure SQL DB) |
-| dag_link_db_states | 1 min | `sys.dm_hadr_database_replica_states` (per-database link health, send/redo queues and rates, secondary lag; zero rows without a distributed AG, not Azure SQL DB) |
+| dag_link_states | 1 min | `sys.dm_hadr_availability_replica_states` (distributed availability group link state and last connection error. Zero rows without a distributed AG, not Azure SQL DB) |
+| dag_link_db_states | 1 min | `sys.dm_hadr_database_replica_states` (per-database link health, send/redo queues and rates, secondary lag. Zero rows without a distributed AG, not Azure SQL DB) |
 | session_stats | 5 min | `sys.dm_exec_sessions` active session tracking |
 | session_summary_stats | 5 min | `sys.dm_exec_sessions` top app/host/database summary |
 | memory_clerks | 5 min | `sys.dm_os_memory_clerks` |
