@@ -19,27 +19,18 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgFactCollector
 {
     /// <summary>
-    /// The PLAN_REGRESSION candidate rows a current pass read, kept per store and server so the next current passes reuse
-    /// them while fresh (#5812). A reuse skips only the read: the input check (#5630, #5631), the cut to the worst 20 and the fact still run.
-    ///
-    /// <para><b>When a pass reuses.</b> Only a current MCP or viewer call (<see cref="AnalysisContext.ReusePlanRegressionCandidates"/>,
-    /// no <c>as_of</c>), within <see cref="RefreshAfter"/> of the read that filled the entry, and for the same read shape
-    /// (<see cref="ShapeOf"/>): same SQL after the secondary-replica scope, day-aligned window start, built days and watermarks, scope
-    /// values, and for exact-bound reads the same exact window start. Any other shape reads live. The read has no upper time bound, so
-    /// a pass for a past <c>as_of</c> never reads or fills it. The scheduled pass never reuses
-    /// (<see cref="AnalysisContext.RefreshPlanRegressionCandidates"/>): it always reads and refills. Each decision is logged at Debug
-    /// (<see cref="ReuseDecision"/>).</para>
-    ///
-    /// <para><b>What the cache holds.</b> One entry per store and server. A failed read stores nothing, so the older entry serves until
-    /// <see cref="RefreshAfter"/> from its own read. Every <see cref="Store"/> evicts entries older than that and those of servers no
-    /// longer monitored (<see cref="RetainServers"/>).</para>
-    ///
-    /// <para><b>What an operator sees.</b> An <c>analyze_server</c> or <c>get_analysis_facts</c> call with no <c>as_of</c> within
-    /// <see cref="RefreshAfter"/> of the last read answers PLAN_REGRESSION from that read, so it can miss a new regression or show a
-    /// finished one for up to one cadence (30 minutes by default), plus up to seven minutes while the scheduled pass is deferred (#8539).
-    /// <c>analyze_server</c> with no <c>as_of</c> also saves its findings (<see cref="AnalysisContext.PersistFindings"/>), so a saved
-    /// on-demand pass may hold PLAN_REGRESSION findings from a read up to <see cref="RefreshAfter"/> old, the same band as the scheduled
-    /// pass's own. No alert threshold, severity or policy changes.</para>
+    /// The PLAN_REGRESSION candidate rows of a current pass, kept per store and server for reuse while fresh (#5812). A
+    /// reuse skips only the read: the input check (#5630, #5631), the worst-N cut and the fact still run.
+    /// <para><b>Reuse</b> is only for a current MCP or viewer call
+    /// (<see cref="AnalysisContext.ReusePlanRegressionCandidates"/>, no <c>as_of</c>) within <see cref="RefreshAfter"/> and
+    /// with the same <see cref="ShapeOf"/>. The read has no upper time bound, so a past <c>as_of</c> never reads or fills
+    /// it. The scheduled pass never reuses (<see cref="AnalysisContext.RefreshPlanRegressionCandidates"/>): it always
+    /// reads and refills.</para>
+    /// <para><b>Holds</b> one entry per store and server. A failed read stores nothing, so the older entry serves until it
+    /// expires. <see cref="Store"/> evicts expired entries and unmonitored servers (<see cref="RetainServers"/>).</para>
+    /// <para><b>Operator effect:</b> a reused answer can miss a new regression or show a finished one for up to one
+    /// cadence, plus the deferral of a late scheduled pass (#8539). <c>analyze_server</c> with no <c>as_of</c> also saves
+    /// findings (<see cref="AnalysisContext.PersistFindings"/>), so those can be as old as <see cref="RefreshAfter"/>.</para>
     /// </summary>
     internal sealed class PlanRegressionCandidateCache
     {
@@ -197,11 +188,10 @@ public sealed partial class PgFactCollector
         internal void RetainServers(IEnumerable<int> serverIds) => _servers = new HashSet<int>(serverIds);
 
         /// <summary>
-        /// The read's shape: everything its result depends on apart from the clock. The SQL text after the scope marker is
-        /// applied, the day-aligned window start, the built days, the exact window start of an exact-bound read
-        /// (<paramref name="exactWindowStart"/>: its 14-day edge moves with the pass's window), and the value of every parameter past the
-        /// <paramref name="timeParameters"/> leading ones (the scope's). The daily read's watermarks (<paramref name="watermarkParameter"/>)
-        /// go last, after their own separator, so <see cref="Decide"/> can report a moved watermark as such.
+        /// Everything the read's result depends on apart from the clock: the SQL after the scope marker, the window start, the
+        /// built days, the exact window start of an exact-bound read (<paramref name="exactWindowStart"/>) and the parameters
+        /// past the <paramref name="timeParameters"/> leading ones. Watermarks (<paramref name="watermarkParameter"/>) go last
+        /// so <see cref="Decide"/> can report a moved one.
         /// </summary>
         internal static string ShapeOf(
             NpgsqlCommand cmd, int timeParameters, DateTime windowFloor, IReadOnlyList<DateOnly> builtDays,

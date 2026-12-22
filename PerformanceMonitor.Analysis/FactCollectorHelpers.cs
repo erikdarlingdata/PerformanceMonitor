@@ -20,16 +20,13 @@ namespace PerformanceMonitor.Analysis;
 public static class FactCollectorHelpers
 {
     /// <summary>
-    /// Builds the SERVER_HARDWARE fact from the newest <c>server_properties</c> row, or null when there is no CPU count.
-    /// Readers take the fact by key and treat an absent fact as not collected.
-    ///
-    /// <para>On an Azure SQL Database (<paramref name="hardwareIsTheHosts"/>) the stored <c>hyperthread_ratio</c>,
-    /// <c>physical_memory_mb</c>, <c>socket_count</c> and <c>cores_per_socket</c> describe the host, not the database,
-    /// so the fact carries none of them. It carries vCores instead: <paramref name="cpuCount"/> is the
-    /// <c>vcore_count</c> parsed from the service objective, not the stored <c>cpu_count</c> (schedulers the database can
-    /// see, which can be higher). It is 0 for an objective that names none (DTU model, elastic pool), which leaves no
-    /// fact. The vCores ride as <c>cpu_count</c> and as <c>vcore_count</c>, the figure the recommended MAXDOP uses when
-    /// there is no <c>cores_per_socket</c> (see <c>FactRemediation.MaxdopBasisFrom</c>).</para>
+    /// The SERVER_HARDWARE fact from the newest <c>server_properties</c> row, or null with no CPU count. Readers treat an
+    /// absent fact as not collected.
+    /// <para>On Azure SQL DB (<paramref name="hardwareIsTheHosts"/>) the stored ratio, memory, socket and core columns
+    /// describe the host, so none are carried. <paramref name="cpuCount"/> is the service objective's
+    /// <c>vcore_count</c>, not stored <c>cpu_count</c> (visible schedulers, can be higher). It is 0, so no fact, for DTU
+    /// and elastic pool objectives. It rides as <c>cpu_count</c> and <c>vcore_count</c>, which MAXDOP advice uses with no
+    /// <c>cores_per_socket</c> (<c>FactRemediation.MaxdopBasisFrom</c>).</para>
     /// </summary>
     public static Fact? BuildServerHardwareFact(
         AnalysisContext context, bool hardwareIsTheHosts, int cpuCount, int hyperthreadRatio, long physicalMemoryMb,
@@ -129,13 +126,10 @@ public static class FactCollectorHelpers
     }
 
     /// <summary>
-    /// Groups general lock waits (X, U, IX, SIX, BU, IU, UIX, etc.) into one "LCK" fact. Individual facts stay for
-    /// LCK_M_S and LCK_M_IS (RCSI signal), LCK_M_RS_*, LCK_M_RIn_*, LCK_M_RX_* (serializable signal), and LCK_M_SCH_M,
-    /// keyed SCH_M by <see cref="WaitFactKey"/> before this runs (#7178). Constituent wait times stay in metadata as
-    /// "{type}_ms" keys.
-    ///
-    /// <para>The grouped Value is the sum of the constituents' Values (#3538). Every wait fact in a pass is a fraction
-    /// of the same denominator, so the sum is the grouped fraction whichever denominator the collector chose.</para>
+    /// Groups general lock waits (X, U, IX, SIX, BU, IU, UIX and so on) into one "LCK" fact, keeping LCK_M_S and LCK_M_IS
+    /// (RCSI signal), LCK_M_RS_*, RIn_* and RX_* (serializable) and SCH_M (keyed by <see cref="WaitFactKey"/>, #7178)
+    /// separate. Constituent times stay in metadata as "{type}_ms". The grouped Value is the sum (#3538): all wait facts
+    /// of a pass share one denominator.
     /// </summary>
     public static void GroupGeneralLockWaits(List<Fact> facts, AnalysisContext context)
     {
@@ -248,11 +242,9 @@ public static class FactCollectorHelpers
         Math.Max(1.0, Math.Min(spanHours, context.ObservedDurationMs / 3_600_000.0));
 
     /// <summary>
-    /// #7895: the busiest blocking bucket by rate, from the two shapes a window-start origin produces: full buckets of
-    /// <see cref="PeakBucketHours"/> (only the biggest count can win) and one clipped tail bucket of
-    /// <paramref name="tailBucketHours"/>. Each count divides by the <see cref="CoveredHours"/> of its span. The higher
-    /// rate wins, the bigger count breaks a tie. A count of 0 means no such bucket. Returns the rate, the winning
-    /// bucket's count and the hours it divided by.
+    /// #7895: the busiest blocking bucket by rate, between the largest full <see cref="PeakBucketHours"/> bucket and the
+    /// clipped tail of <paramref name="tailBucketHours"/>, each divided by its <see cref="CoveredHours"/>. Higher rate
+    /// wins, bigger count breaks a tie, a count of 0 means no bucket. Returns rate, that count and its hours.
     /// </summary>
     public static (double EventsPerHour, long EventCount, double CoveredHours) PeakBucketRate(
         long peakFullBucketCount, long tailBucketCount, double tailBucketHours, AnalysisContext context)
@@ -267,11 +259,9 @@ public static class FactCollectorHelpers
     }
 
     /// <summary>
-    /// Maps a raw wait type to the family key its fact is grouped under, mirroring <see cref="GroupParallelismWaits"/>
-    /// (CX* to CXPACKET), <see cref="GroupGeneralLockWaits"/> and <see cref="IsGeneralLockWait"/> (general lock modes to
-    /// LCK) and <see cref="WaitFactKey"/> (LCK_M_SCH_M to SCH_M, #7178). Other wait types map to themselves.
-    /// <see cref="AnomalyIncidentReconciler"/> uses it to fold an ANOMALY_WAIT_PROFILE into the wait finding of its
-    /// dominant driver's family.
+    /// Maps a wait type to its fact family key, mirroring <see cref="GroupParallelismWaits"/>,
+    /// <see cref="GroupGeneralLockWaits"/>, <see cref="IsGeneralLockWait"/> and <see cref="WaitFactKey"/> (#7178). Others
+    /// map to themselves. <see cref="AnomalyIncidentReconciler"/> folds ANOMALY_WAIT_PROFILE into its driver's family.
     /// </summary>
     public static string WaitFamilyKey(string waitType)
     {
