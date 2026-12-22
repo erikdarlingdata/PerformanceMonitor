@@ -5369,6 +5369,41 @@
                         </Grid>
                         </ScrollViewer>
                     </TabItem>
+                    <!-- #12757: its own sub-tab, so the grid does not squeeze the statement grid under Query Shapes. -->
+                    <TabItem Header="Functions">
+                        <Grid Margin="0,8,0,0">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <StackPanel Grid.Row="0">
+                                <TextBlock Text="Ordered by self time. Self time excludes time spent in the functions that a function calls." FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <TextBlock x:Name="PgFunctionStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <TextBlock x:Name="PgFunctionStatsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
+                                           Padding="8,4" FontWeight="Bold"
+                                           Foreground="{DynamicResource ForegroundBrush}"
+                                           Background="#22FFAA00"/>
+                            </StackPanel>
+                            <DataGrid Grid.Row="1" x:Name="PgFunctionStatsGrid" Style="{StaticResource DarkGrid}"
+                                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Function" Binding="{Binding Function}" SortMemberPath="Function" Width="320"/>
+                                    <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" SortMemberPath="DatabaseName" Width="140"/>
+                                    <DataGridTextColumn Header="Language" Binding="{Binding Language}" SortMemberPath="Language" Width="90"/>
+                                    <DataGridTextColumn Header="Calls" Binding="{Binding Calls}" SortMemberPath="CallsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="Self Time (ms)" Binding="{Binding SelfTimeMs}" SortMemberPath="SelfTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                    <DataGridTextColumn Header="Self Share" Binding="{Binding SelfSharePct}" SortMemberPath="SelfSharePctSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                    <DataGridTextColumn Header="Total Time (ms)" Binding="{Binding TotalTimeMs}" SortMemberPath="TotalTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                    <DataGridTextColumn Header="Avg Self (ms)" Binding="{Binding AvgSelfMs}" SortMemberPath="AvgSelfMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTextColumn Header="Avg Total (ms)" Binding="{Binding AvgTotalMs}" SortMemberPath="AvgTotalMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTextColumn Header="Last Seen" Binding="{Binding LastSeen}" SortMemberPath="LastSeenUtc" Width="140"/>
+                                    <DataGridTextColumn Header="Caveats" Binding="{Binding Caveats}" Width="*"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </Grid>
+                    </TabItem>
                     <!-- #6385: the web's Database Trend and Query Duration Trend, as charts. Built in code
                          (ViewerServerTab.PgTrends.cs) into the two hosts below; the notes name the subject followed. -->
                     <TabItem Header="Trends">

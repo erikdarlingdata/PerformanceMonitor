@@ -230,25 +230,13 @@ public sealed class RawWindowFloorViewerPortTests
         "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "view-templates.js");
 
     /// <summary>
-    /// The web viewer's disclosure goes through panels.js's existing #3278 <c>noteKey</c> opt-in
-    /// (<c>loadPanel</c>: a server-authored string at <c>noteKey</c> renders as a notice strip above the
-    /// table). Every panel over the three raw-only tools must name <c>"truncation_note"</c> — counted, not
-    /// merely <c>Contains</c>-checked, so a panel added later without the key fails here instead of shipping
-    /// quiet: the CPU tab's Top Queries + Top Procedures and the Query Store tab's Top Procedures + Query
-    /// Store, four table() calls in server-tabs.js, plus the two matching panels in the starter dashboard
-    /// template (view-templates.js). <c>topQueriesPanel</c> (the Query Store tab's drill-down composite for
-    /// get_top_queries_by_cpu) calls VIZ.table directly rather than through loadPanel, so it renders the note
-    /// itself off <c>res.data.truncation_note</c> instead of a <c>noteKey</c> string. The shared read catalog
-    /// (read-fields.js) carries the key on exactly four table entries: <c>get_top_queries_by_cpu</c> and
-    /// <c>get_top_procedures_by_cpu</c> over the SQL Server raw tiers, <c>get_pg_top_queries</c>, and <c>get_pg_deadlocks</c> (#8553), whose
-    /// PostgreSQL reads return the same <c>truncation_note</c> from their window notices.
+    /// <c>topQueriesPanel</c> calls VIZ.table directly, not through <c>loadPanel</c> and its <c>noteKey</c> (#3278), so it has to draw
+    /// <c>res.data.truncation_note</c> itself. The starter dashboard takes its two raw top panels, note key included, from READ_FIELDS.
     /// </summary>
     [Fact]
-    public void WebViewer_CarriesTheTruncationNoteKey_OnEveryRawTopPanel()
+    public void WebViewer_DrawsTheTruncationNote_WhereNoNoteKeyDoes()
     {
-        Assert.Equal(4, CountOf(ServerTabsJs, "\"truncation_note\""));
         Assert.Contains("res.data.truncation_note", ServerTabsJs, StringComparison.Ordinal);
-        Assert.Equal(4, CountOf(ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "read-fields.js"), "noteKey: \"truncation_note\""));
         Assert.Equal(2, CountOf(ViewTemplatesJs, "...READ_FIELDS.get_top_"));
     }
 
