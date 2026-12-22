@@ -19,14 +19,9 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// Lite's Availability Groups tab (#991) — the same surface as the Darling viewer's, over local DuckDB instead of
-/// the central store, and drawn from the same shared <see cref="AgTopology"/> projection so the two apps cannot
-/// disagree about an AG.
-///
-/// <para>Hidden until the store actually has AG rows: Always On is opt-in, and a permanently empty tab is noise.
-/// The shell owns the reveal (it owns the TabItem); this control reports what it found via
-/// <see cref="HasAvailabilityGroups"/>. Shown with no rows, it renders an honest empty state rather than a blank
-/// panel.</para>
+/// Lite's Availability Groups tab (#991), the Darling viewer's surface over local DuckDB, using the shared
+/// <see cref="AgTopology"/> projection so the two apps cannot disagree. Hidden until AG rows exist (opt-in). The shell owns the
+/// TabItem and reads <see cref="HasAvailabilityGroups"/>.
 /// </summary>
 public partial class AvailabilityGroupsTab : UserControl
 {

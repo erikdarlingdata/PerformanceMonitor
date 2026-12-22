@@ -48,34 +48,29 @@ public sealed class CollectorScheduleEditItem
     public int RetentionDays { get; set; }
 
     /// <summary>
-    /// The V125 per-collector database scope (#3477) as the grid edits it: comma-separated names,
-    /// the same entry format the Settings window's excluded-databases box uses, so the two
-    /// instruments agree on how a name is typed as well as how it is matched. Blank = no scope =
-    /// every database the server enumerates. <see cref="CollectorScheduleOverlay"/> owns the
-    /// parse/format round trip; presets never touch it (they change frequencies only).
+    /// The per-collector database scope (#3477): comma-separated names, in the Settings window's excluded-databases
+    /// format. Blank means every database the server enumerates. Presets never touch it.
+    /// <see cref="CollectorScheduleOverlay"/> owns parse and format.
     /// </summary>
     public string DatabasesText { get; set; } = "";
 
     /// <summary>
-    /// The #4938 run time as the grid edits it: a 24-hour <c>HH:MM</c> time on the monitored server's own clock,
-    /// <see cref="CollectorScheduleOverlay.UseDefaultRunAtText"/> (no value at this level: it falls through to the
-    /// fleet row, or to no fixed time), or on a server row <see cref="CollectorScheduleOverlay.NoRunAtText"/> (no
-    /// fixed time on this server, which stops a fleet-wide time). <see cref="CollectorScheduleOverlay"/> owns the
-    /// parse/format round trip; presets never touch it (they change frequencies only).
+    /// The #4938 run time: <c>HH:MM</c> (24-hour) on the monitored server's clock,
+    /// <see cref="CollectorScheduleOverlay.UseDefaultRunAtText"/> (falls through to the fleet row, else no fixed time),
+    /// or on a server row <see cref="CollectorScheduleOverlay.NoRunAtText"/> (stops a fleet-wide time here).
+    /// Presets never touch it. <see cref="CollectorScheduleOverlay"/> owns parse and format.
     /// </summary>
     public string RunAtText { get; set; } = CollectorScheduleOverlay.UseDefaultRunAtText;
 }
 
 /// <summary>
-/// The viewer's port of Lite's collection-cadence presets (<c>ScheduleManager.s_presets</c> +
-/// <c>DetectPreset</c>/<c>ApplyPreset</c>) — the SINGLE source of preset logic for the Darling schedule
-/// editor. The three tables (Aggressive / Balanced / Low-Impact) are duplicated byte-for-byte from Lite's
-/// (the projects don't share a schedule library); a Darling.Tests pin asserts they cannot drift from Lite's
-/// intervals. A named preset changes FREQUENCIES, and turns the collectors that are on by default back on only when
-/// every row in scope is off (so a collector someone turned off on purpose stays off, and an opt-in collector stays
-/// off); retention is untouched. <see cref="Off"/> clears Enabled on every row, pins it at that scope (clears
-/// <see cref="CollectorScheduleEditItem.EnabledInherited"/>), and leaves frequencies, run times and retention as they are (#9569). Off is
-/// not in <see cref="Presets"/> (it has no frequency table), and Lite's <c>ScheduleManager</c> follows the same rules.
+/// The viewer's port of Lite's collection-cadence presets, the one source of preset logic for the Darling editor.
+/// The tables duplicate Lite's (no shared library), and a Darling.Tests pin holds the intervals to Lite's.
+/// A named preset changes frequencies, and re-enables default-on collectors only when every row in scope is off
+/// (opt-in ones and ones turned off among running ones stay off). Retention is untouched.
+/// <see cref="Off"/> clears Enabled on every row, clears
+/// <see cref="CollectorScheduleEditItem.EnabledInherited"/>, and leaves frequencies, run times and retention (#9569).
+/// Off is not in <see cref="Presets"/>. Lite's <c>ScheduleManager</c> follows the same rules.
 /// </summary>
 public static class CollectorSchedulePresets
 {
@@ -217,13 +212,11 @@ public static class CollectorSchedulePresets
         return schedules.Count > 0 && schedules.All(s => !s.Enabled);
     }
 
-    /// <summary>Applies a preset to a schedule list IN PLACE; an unknown name is a no-op (mirrors Lite's
-    /// <c>ScheduleManager.ApplyPreset</c>). <see cref="Off"/> clears Enabled on every row, pins it (EnabledInherited false, so a Save writes
-    /// an explicit false and a later fleet-wide enable cannot turn the collector on here), and touches nothing
-    /// else. A named preset sets frequencies, and when every row was off also returns each row to its collector's
-    /// shipped default (<see cref="CollectorScheduleDefaults.Entry.DefaultEnabled"/>), so an opt-in collector stays off
-    /// and a collector turned off on purpose among running ones stays off. A row with no shipped default is left as it is.
-    /// Retention is never changed (#9569).</summary>
+    /// <summary>Applies a preset in place. An unknown name is a no-op, as in Lite's <c>ScheduleManager.ApplyPreset</c>.
+    /// <see cref="Off"/> clears Enabled and EnabledInherited, so a Save writes an explicit false that a later
+    /// fleet-wide enable cannot override, and touches nothing else. A named preset sets frequencies, and when every
+    /// row was off returns each to <see cref="CollectorScheduleDefaults.Entry.DefaultEnabled"/>. A row with no
+    /// shipped default is left as it is. Retention never changes (#9569).</summary>
     public static void ApplyPreset(IReadOnlyList<CollectorScheduleEditItem> schedules, string presetName)
     {
         ArgumentNullException.ThrowIfNull(schedules);

@@ -9,13 +9,10 @@
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// #7417: the I/O volume a SQL Server target's latency card needs behind it before it may fire, since an average of
-/// stall over a handful of I/Os is noise. Darling (<c>PgFactCollector</c>, <c>PgAnomalyDetector</c>) and Lite
-/// (<c>DuckDbFactCollector</c>, <c>AnomalyDetector</c>) both call these members.
-/// <para>The figure counts I/O OPERATIONS (<c>delta_reads</c>, <c>delta_writes</c> over the latency window), not
-/// file-stats samples: one sample row can hold one I/O or ten thousand.</para>
-/// <para>250 is the PostgreSQL path's floor (<see cref="PgTargetScorer.IoBaselineBucketMinimumReads"/>). It is not
-/// scaled: no SQL Server fleet measurement of window I/O counts exists to size another number from.</para>
+/// #7417: the I/O volume a SQL Server latency card needs before it fires, since an average over a few I/Os is noise. Shared by
+/// Darling (<c>PgFactCollector</c>, <c>PgAnomalyDetector</c>) and Lite (<c>DuckDbFactCollector</c>, <c>AnomalyDetector</c>).
+/// <para>Counts I/O operations (<c>delta_reads</c>, <c>delta_writes</c>), not samples. The floor is the PostgreSQL path's
+/// (<see cref="PgTargetScorer.IoBaselineBucketMinimumReads"/>), unscaled for lack of a SQL Server fleet measurement.</para>
 /// </summary>
 public static class IoVolumeFloor
 {

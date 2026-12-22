@@ -64,13 +64,10 @@ public enum ClientTimeoutsKind
 public readonly record struct ClientTimeoutsFit(int SampledEvents, int MatchedCalls, int? MatchedCallTextLength = null);
 
 /// <summary>
-/// The <c>get_client_timeouts</c> read (#5640), shared by Lite and Darling: the same freshness and span rule as the alert
-/// (<see cref="AttentionEvaluator.ReadSpan"/>), the same SQL (<see cref="AttentionWindowSql"/>) and one payload shape.
-/// Each SKU keeps only the resolver, the engine and precondition envelopes, and the serializer.
-///
-/// <para><b>The count is exact. Samples are not the total.</b> <c>count</c> and <c>rate_per_minute</c> come from the collector's
-/// event_counter rows. The top lists and sampled events come from a ring buffer that keeps at most 1,000 events and can miss
-/// some.</para>
+/// The <c>get_client_timeouts</c> read (#5640), shared by Lite and Darling: the alert's freshness and span rule
+/// (<see cref="AttentionEvaluator.ReadSpan"/>), SQL (<see cref="AttentionWindowSql"/>) and one payload shape.
+/// <para><c>count</c> and <c>rate_per_minute</c> are exact (event_counter). The top lists and sampled events come from a ring
+/// buffer that is capped and can miss some, so they are not the total.</para>
 /// </summary>
 public static class ClientTimeoutsRead
 {
@@ -94,11 +91,9 @@ public static class ClientTimeoutsRead
     }
 
     /// <summary>
-    /// The exclusive floor and inclusive ceiling the top lists and sampled events are read with (#5640): the same cut
-    /// <see cref="AttentionEvaluator.RowSpan"/> makes of the counts, so <c>top_*</c> and <c>sampled_events</c> cover exactly the
-    /// rows <c>sampled_events_in_range</c> counts. Null when there is no span (fewer than two runs), and the answer is then
-    /// <see cref="ClientTimeoutsKind.NotObserved"/>. The boundary is rounded DOWN to a microsecond: both stores keep
-    /// microseconds, so <c>collection_time &gt; floor</c> agrees with the evaluator's tick comparison for every stored row.
+    /// The exclusive floor and inclusive ceiling for the top lists and sampled events (#5640): the cut
+    /// <see cref="AttentionEvaluator.RowSpan"/> makes of the counts. Null with fewer than two runs
+    /// (<see cref="ClientTimeoutsKind.NotObserved"/>). The floor is rounded DOWN to a microsecond, the stores' precision.
     /// </summary>
     public static (DateTime Floor, DateTime Ceiling)? DetailSpan(IEnumerable<DateTime> runTimes)
     {
@@ -152,10 +147,8 @@ public static class ClientTimeoutsRead
     public static int MatchedCallsReturned(AttentionWindow window, int limit) => Math.Min(window.MatchedCalls.Count, limit);
 
     /// <summary>
-    /// #9593, #9884: the reply that fits <see cref="McpResponseBudget.DefaultBytes"/>, for both SKUs. <paramref name="reply"/>
-    /// is the SKU's whole answer carrying what <see cref="ClientTimeoutsFit"/> keeps, so the envelope counts against the budget.
-    /// Sampled events go first, oldest off the end. When still over budget with none of them, the oldest matched calls go whole,
-    /// down to one. When that one alone is over, its statement is cut to the longest head that fits (at most
+    /// #9593, #9884: the reply that fits <see cref="McpResponseBudget.DefaultBytes"/>, shared by Lite and Darling. Sampled events go first,
+    /// oldest off the end, then whole oldest matched calls down to one, then that one's statement is cut (at most
     /// <paramref name="statementTextLength"/> characters). <c>count</c>, the rates and the top lists are never cut.
     /// </summary>
     public static string FitToBudget(

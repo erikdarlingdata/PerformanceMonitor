@@ -13,13 +13,13 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The rows of a delta collector, carrying a snapshot of the baselines its run advances (the #7419 shape, shared). A host that ends
-/// the run before the rows are stored calls <see cref="RollBackBaselines"/>, so the next run's delta covers both intervals. Keys
-/// are captured before their first delta call: all at once at the end of the read for a family whose <c>WritePayload</c> advances
-/// them (<see cref="DeltaBaselineRollbackRows.Capture{TRow}"/>), or one by one through <see cref="CaptureKey"/> for a family that
-/// differences each row as the reader yields it. The snapshot restores only what the run wrote: a row the failed write never reached
-/// has not advanced, and a baseline anyone else replaced or cleared since is left alone. A key with no baseline before the run keeps
-/// the one the run gave it, unless the family asks <see cref="CaptureKey"/> to drop it.
+/// A delta collector's rows with a snapshot of the baselines its run advances (#7419). A host that ends the run
+/// before the rows are stored calls <see cref="RollBackBaselines"/>, so the next delta covers both intervals.
+/// Keys are captured before their first delta call: at once at the end of the read
+/// (<see cref="DeltaBaselineRollbackRows.Capture{TRow}"/>) when <c>WritePayload</c> advances them, else one by
+/// one via <see cref="CaptureKey"/> as the reader yields. Restore undoes only what the run wrote, leaving
+/// baselines a failed write never reached or anyone else replaced or cleared since. A key with no prior baseline
+/// keeps the run's, unless <see cref="CaptureKey"/> was asked to drop it.
 /// </summary>
 public sealed class DeltaBaselineRollbackRows<TRow> : List<TRow>, IBaselineRollback
 {

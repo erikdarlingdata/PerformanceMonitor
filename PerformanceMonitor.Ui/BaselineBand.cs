@@ -14,12 +14,8 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>The shaded normal range (mean plus or minus two standard deviations) the Overview lanes draw behind a series.</summary>
 /// <remarks>
-/// #7433: ScottPlot 5's <c>HorizontalSpan</c> takes an X range, so the Y-valued band sat near 1899 and never
-/// drew. A <c>VerticalSpan</c> is the Y range. One helper serves the six lane call sites.
-/// <para>
-/// Added BEFORE the lane's series so it paints behind them. It does not move the Y axis: every lane sets its
-/// Y limits explicitly and drops pan, zoom and autoscale input, so a band far above the series is clipped.
-/// </para>
+/// #7433: ScottPlot 5's <c>HorizontalSpan</c> takes an X range, so a Y-valued band needs a <c>VerticalSpan</c>.
+/// <para>Add it BEFORE the series so it paints behind. It cannot move the Y axis: lanes set limits and drop autoscale.</para>
 /// </remarks>
 public static class BaselineBand
 {
@@ -79,11 +75,8 @@ public static class BaselineBand
         => new(fromX, toX, mean, Math.Max(0, mean - 2 * effectiveStdDev), mean + 2 * effectiveStdDev);
 
     /// <summary>
-    /// Draws the band as one translucent fill, not a rectangle per hour (#8162). Each hour is flat across its
-    /// width with a vertical edge at the boundary, so the drawn step is the one every point is judged against and
-    /// a mark always means "outside the band you see". Hours with no step split the band: each run of neighbouring
-    /// steps is one fill with no seams or outline, and a gap stays empty. The dashed mean is stepped the same
-    /// way. Added first so it paints behind the lane's series.
+    /// Draws the band as one translucent fill, not a rectangle per hour (#8162). Each hour is flat with a vertical edge at the
+    /// boundary, so a mark outside the band is really outside. A gap in the steps stays empty. Add first to paint behind.
     /// </summary>
     public static void AddBand(ScottPlot.Plot plot, IReadOnlyList<HourStep> steps, string hexColor, byte fillAlpha = FillAlpha)
     {

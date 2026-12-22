@@ -18,13 +18,11 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The per-server alert badge surface, the viewer's port of Lite's alert badge and Acknowledge. A count badge on each server
-/// tab header and sidebar row is driven by the <c>config_alert_log</c> poll that feeds the tray toasts, and an
-/// "ack-until-worse" gesture quiets it.
+/// The per-server alert badge, port of Lite's badge and Acknowledge: a count on each tab header and sidebar row
+/// from the <c>config_alert_log</c> poll that feeds toasts, quieted until it gets worse.
 ///
-/// <para>State comes from <see cref="ServerAttentionDeriver"/> gated through <see cref="ViewerAlertStateService"/>. A
-/// silenced server's alerts come back <c>muted</c> and the deriver drops them, so the badge follows the store-side
-/// "Silence This Server" mute rule.</para>
+/// <para>State comes from <see cref="ServerAttentionDeriver"/> via <see cref="ViewerAlertStateService"/>. Muted
+/// alerts are dropped, so the badge follows the store-side "Silence This Server" rule.</para>
 /// </summary>
 public partial class MainWindow
 {

@@ -20,11 +20,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores classified log events fetched from the RDS log API into <c>collect.pg_log_events</c> (#3601), the sibling of
-/// <see cref="RdsDeadlockIngestor"/>. It owns its <see cref="RdsLogSource"/> for the same reason (a shared resume marker
-/// would starve the ingestor that runs second). Assembly, classification, redaction and hashing are
-/// <see cref="PgLogEventClassifier"/>'s, keyed with the same store key as <see cref="PgLogEventsCollector"/> (#4004), and the
-/// write goes through <c>PgCollectorRowWriter</c>. The marker moves after the write and nowhere else (#3008).
+/// Stores classified RDS log API events into <c>collect.pg_log_events</c> (#3601), sibling of
+/// <see cref="RdsDeadlockIngestor"/>. Each owns its <see cref="RdsLogSource"/>, because a shared resume marker
+/// would starve the one that runs second. Classification, redaction and hashing are
+/// <see cref="PgLogEventClassifier"/>'s, with the same store key as <see cref="PgLogEventsCollector"/> (#4004).
+/// The marker moves after the write and nowhere else (#3008).
 /// </summary>
 public sealed class RdsLogEventIngestor
 {
@@ -77,14 +77,12 @@ public sealed class RdsLogEventIngestor
     }
 
     /// <param name="host">The target's connection host. A non-RDS host means this transport does not apply
-    /// (the <c>pg_read_file</c> route is used) and the outcome says so rather than reporting an empty log (#3017).</param>
-    /// <exception cref="PgLogTimezoneUnsupportedException">The log is stamped in a non-UTC zone (#2993).
-    /// Propagated so the runner names the setting. The marker is not committed, so the window comes back
-    /// once the setting is fixed.</exception>
-    /// <param name="pgLogUsesCsvlog">#4053 part c1: whether the target's <c>log_destination</c> includes <c>csvlog</c>,
-    /// read by the caller through <see cref="PgLogFormatCapability"/> because this ingestor has no SQL connection.
-    /// True reads the newest <c>.csv</c> file through <see cref="PgServerLogCsvParser"/> instead of the stderr file.</param>
-    /// <param name="logErrorVerbosity">#12075: the target's server-wide <c>log_error_verbosity</c>, read by the caller through
+    /// (the <c>pg_read_file</c> route is used), and the outcome says so, not an empty log (#3017).</param>
+    /// <exception cref="PgLogTimezoneUnsupportedException">The log is stamped in a non-UTC zone (#2993). The marker
+    /// is not committed, so the window comes back once the setting is fixed.</exception>
+    /// <param name="pgLogUsesCsvlog">#4053: whether <c>log_destination</c> includes <c>csvlog</c>, read by the caller
+    /// (no SQL connection here). True reads the newest <c>.csv</c> file through <see cref="PgServerLogCsvParser"/>.</param>
+    /// <param name="logErrorVerbosity">#12075: the server-wide <c>log_error_verbosity</c>, read by the caller through
     /// <see cref="PgLogFormatCapability.ErrorVerbosityAsync"/>. The stderr route reads a message's SQLSTATE front by it.
     /// Unknown (the default) keeps the reader's own rule.</param>
     public async Task<RdsIngestOutcome> IngestAsync(

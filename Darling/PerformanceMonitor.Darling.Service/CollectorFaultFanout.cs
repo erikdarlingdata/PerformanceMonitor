@@ -13,13 +13,9 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// Carries a per-database run's fan-out cost on the exception the runner rethrows when every database failed, so the
-/// worker's ERROR row can write <c>fanout_item_count</c>, <c>slowest_item</c> and <c>slowest_item_ms</c> (#5813).
-///
-/// <para>Without it a Query Store read that times out on every database leaves <c>slowest_item</c> NULL and
-/// <c>get_collection_health</c> cannot name the database. The fan-out holds only what
-/// <see cref="QueryStoreReadBudget.ObserveTimeout"/> put there.</para>
-///
-/// <para>It rides on <see cref="Exception.Data"/> for the reason <see cref="CollectorFaultDatabase"/> gives.</para>
+/// worker's ERROR row can write <c>fanout_item_count</c>, <c>slowest_item</c> and <c>slowest_item_ms</c> (#5813), and
+/// <c>get_collection_health</c> can name the database. Holds only what <see cref="QueryStoreReadBudget.ObserveTimeout"/>
+/// put there. Rides on <see cref="Exception.Data"/> for the reason <see cref="CollectorFaultDatabase"/> gives.
 /// </summary>
 internal static class CollectorFaultFanout
 {

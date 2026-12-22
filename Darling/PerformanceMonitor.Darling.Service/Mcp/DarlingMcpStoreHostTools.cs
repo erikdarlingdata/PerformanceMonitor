@@ -20,15 +20,11 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_store_host</c> (#4214): the store host profile, the same model <c>--check-settings</c> prints (#4271), through
-/// <see cref="DarlingStoreHostProfile.GatherAsync"/>. It carries host facts, store facts, and a verdict per sizing-relevant setting:
-/// <c>matches</c>, <c>stale-after-hardware-change</c>, <c>operator-override</c> or <c>not-managed</c>.
-///
-/// <para>Not a block on <c>get_store_metrics</c>, which is already sized to <see cref="McpResponseBudget.DefaultBytes"/>. Lite has no
-/// managed PostgreSQL store, so there is no Lite twin.</para>
-///
-/// <para>The settings' FILE attribution is read off local disk by the service (<see cref="DarlingStoreHostProfile.AttributeManagedSetting"/>)
-/// and needs no PostgreSQL privilege. Only the live <c>pg_settings</c> values and store facts use the <c>mcp</c> role.</para>
+/// <c>get_store_host</c> (#4214): the store host profile <c>--check-settings</c> prints (#4271), via
+/// <see cref="DarlingStoreHostProfile.GatherAsync"/>. Not on <c>get_store_metrics</c>, which already fills
+/// <see cref="McpResponseBudget.DefaultBytes"/>. Lite has no managed PostgreSQL store, so there is no Lite twin.
+/// <para>Setting file attribution reads local disk (<see cref="DarlingStoreHostProfile.AttributeManagedSetting"/>) and needs
+/// no PostgreSQL privilege. Only live <c>pg_settings</c> values and store facts use the <c>mcp</c> role.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreHostTools
@@ -369,11 +365,9 @@ public sealed class DarlingMcpStoreHostTools
     }
 
     /// <summary>
-    /// The days until the data volume's free space falls to the floor at the 7-day growth rate (#9429). Pure.
-    ///
-    /// <para>The rate is the mean net daily byte delta of the <see cref="ForecastWindowDays"/> full days before today. Fewer such days
-    /// give no rate, and the answer says how many days it has. A volume already at or below the floor answers 0 days. A store that did
-    /// not grow has no days figure.</para>
+    /// Days until the data volume's free space falls to the floor at the growth rate (#9429). Pure. The rate is the mean net
+    /// daily delta of the <see cref="ForecastWindowDays"/> full days before today: fewer give no rate, and the answer says how many.
+    /// At or below the floor answers 0 days. A store that did not grow has no days figure.
     /// </summary>
     internal static StoreGrowthForecast ForecastDaysUntilFloor(
         System.Collections.Generic.IReadOnlyList<DarlingStoreMetricsReader.DailyGrowthPoint> growth,

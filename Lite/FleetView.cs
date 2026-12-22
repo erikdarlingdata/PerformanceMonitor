@@ -16,15 +16,10 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite;
 
 /// <summary>
-/// Owns the fleet projection: the rows the sidebar renders (<see cref="Visible"/>), a mix of group headers and servers.
-///
-/// <para>The authoritative fleet stays <c>ServerManager.GetAllServers()</c>. Only the sidebar binds <see cref="Visible"/>,
-/// so the double-click handler and context menu cannot assume the selected item is a server.</para>
-///
-/// <para>Tags are opt-in: with none defined, <see cref="Visible"/> is the flat ordered server list, and the grouped tree
-/// (Favorites, tags, Untagged) appears once the first tag exists.</para>
-///
-/// <para>No WPF dependency (it projects over the <see cref="FleetServer"/> POCO), so the rules are unit-testable without a window.</para>
+/// The fleet projection: the sidebar rows (<see cref="Visible"/>), a mix of group headers and servers, so the
+/// double-click and context menu cannot assume the selection is a server. The authoritative fleet stays
+/// <c>ServerManager.GetAllServers()</c>. Tags are opt-in: with none defined, <see cref="Visible"/> is the flat
+/// list. No WPF dependency, so the rules are unit-testable.
 /// </summary>
 internal sealed class FleetView
 {

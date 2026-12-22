@@ -15,13 +15,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's typed wrapper over the <c>fetch_active_queries</c> command: the LIVE "what is running now" snapshot the
-/// store-only viewer cannot read itself. The viewer enqueues a <c>fetch_active_queries</c> row on the same command channel as
-/// <c>test_connect</c> / <c>snapshot_now</c> / <c>fetch_plan</c>, the service runs the shared Active Queries collector's DMV query
-/// on the target, and the viewer polls for the rows in <c>result_json</c>.
-///
+/// The viewer's live "what is running now" read via the <c>fetch_active_queries</c> command: the service runs the shared
+/// collector's DMV query and the viewer polls <c>result_json</c>.
 /// <para>Enqueue is a config write, so a read-only <c>viewer</c> seat throws <see cref="ViewerReadOnlyException"/>. The command
-/// row is DELETED after its terminal result is read, because the rows (with inline plan XML) can be large.</para>
+/// row is DELETED after its terminal result is read, since rows with inline plan XML can be large.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {

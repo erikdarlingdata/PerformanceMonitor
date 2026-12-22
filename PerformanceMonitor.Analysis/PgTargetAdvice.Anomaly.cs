@@ -16,16 +16,16 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the <c>ANOMALY_PG_*</c> facts: "X reached V this window, Nσ above its M baseline for this hour-of-week
-/// (over K baseline samples)", then a hedge that this is a deviation from the server's own normal, not a proven problem.
+/// Advice for the <c>ANOMALY_PG_*</c> facts: the observed value against this hour-of-week baseline, hedged as a
+/// deviation from the server's own normal, not a proven problem.
 /// </summary>
 /// <remarks>
 /// A <c>baseline_low_quality</c> z-fact and an <c>is_new</c> ratio-fact print no sigma or multiple (#3691).
-/// A <c>baseline_zero_history</c> z-fact is the opposite case: the baseline is a month of measured zeros, and no sigma
-/// is printed because the stored one is the display cap. The ratio facts read that stamp BEFORE <c>is_new</c> (#4731).
+/// A <c>baseline_zero_history</c> z-fact (a month of measured zeros) prints no sigma because the stored one is the
+/// display cap. The ratio facts read that stamp BEFORE <c>is_new</c> (#4731).
 /// CPU is percent of the configured ceiling (#3281). The wait-profile anomaly says "the engine measured", never
 /// "estimated from sampling" and never "spent".
-/// An empty fact set is the read-time fallback and says what the family concludes without a figure.
+/// An empty fact set is the read-time fallback and gives the family's conclusion without a figure.
 /// </remarks>
 public static partial class PgTargetAdvice
 {
@@ -191,11 +191,10 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// The z-family composer: observed value, sigmas above the hour-of-week baseline, the baseline and the sample count.
-    /// A <c>baseline_low_quality</c> fact gets the first-occurrence rendering with no sigma. A
-    /// <c>baseline_zero_history</c> fact (#3691) says this hour saw none of it in the baseline month and names the
-    /// samples and distinct days behind that. It prints no sigma because the stored one is the display cap (zero
-    /// dispersion makes the true deviation unbounded).
+    /// The z-family composer: observed value, sigmas above the hour-of-week baseline, baseline and sample count.
+    /// <c>baseline_low_quality</c> renders as a first occurrence with no sigma. <c>baseline_zero_history</c> (#3691)
+    /// names the samples and days behind the zero baseline and prints no sigma, because the stored one is the display
+    /// cap (zero dispersion makes the true deviation unbounded).
     /// </summary>
     private static AdviceBlock ComposeDeviation(Fact fact, AdviceBlock fallback, string noun, string observedKey, Func<double, string> fmt)
     {
