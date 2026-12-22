@@ -168,6 +168,7 @@ WITH settings AS (
 probe AS (
     SELECT
         s.preload,
+        s.session_preload,
         s.threshold,
         s.log_format,
         s.line_prefix,

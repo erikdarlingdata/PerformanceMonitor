@@ -320,9 +320,9 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
        QueryText: pg_read_binary_file in place of pg_read_file, sent only once
        PgReadBinaryFileCapability.IsGrantedAsync finds the grant. tail.body is bytea here, so the marker
        arms are cast through convert_to, the same reason PgLogEventsCollector's own binary-route csv pair
-       gives. */
+       gives. UNION types columns two arms at a time, so the first arm casts the bytea column: two untyped NULLs make it text. */
     private const string CsvBinaryQueryText = PgServerLogTail.TailCsvCteBinarySql + SeenBinarySql + @"
-SELECT pg_catalog.convert_to(" + PgServerLogTail.ResumeRowSql + @", pg_catalog.current_setting('server_encoding')), NULL, NULL
+SELECT pg_catalog.convert_to(" + PgServerLogTail.ResumeRowSql + @", pg_catalog.current_setting('server_encoding')), NULL, NULL::bytea
 FROM resume AS r
 UNION ALL
 SELECT pg_catalog.convert_to(x.state, pg_catalog.current_setting('server_encoding')), NULL, NULL
