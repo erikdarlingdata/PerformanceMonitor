@@ -17,26 +17,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Stored PostgreSQL rows, projected into what a grid may show (#2530). Pure and WPF-free, so every rule
-/// below is unit-testable without a window — which matters, because the rules ARE the content: each one
-/// exists to stop the grid printing a number that would be read as a measurement when it is not one.
-///
-/// <list type="bullet">
-/// <item><b><c>-1</c> is not a value.</b> It is the store's not-applicable sentinel for a duration, a WAL
-/// size or a threshold. 0 was rejected for these deliberately — it reads as "started this instant",
-/// "retains nothing", "already past its threshold" — so rendering <c>-1</c> raw would be the same mistake
-/// one step later.</item>
-/// <item><b>Absent is not zero.</b> <c>pg_stat_io</c>'s write side is NULL across the board on Aurora,
-/// because backends there do not write data files. A blank cell says that; a <c>0</c> claims a measurement
-/// that was never taken.</item>
-/// <item><b>NULL recurrence is "cannot tell", not "once".</b> The blocking read returns NULL when the
-/// root's own backend id did not resolve, and those are different claims.</item>
-/// <item><b>Every timestamp is naive UTC in the store</b> and goes through
-/// <see cref="ViewerTimeHelper.ForDisplay"/>, exactly like every other timestamp the viewer renders.</item>
-/// <item><b>Blocks are not bytes.</b> <c>temp_blks_written</c> counts blocks, and the block size is a
-/// compile-time setting of the server, not a constant. It is labelled in blocks rather than multiplied by
-/// an assumed 8kB.</item>
-/// </list>
+/// Stored PostgreSQL rows projected for the grids (#2530). Pure and WPF-free, so it is testable without a window.
+/// <c>-1</c> is the store's not-applicable sentinel and never renders as a number. Absent is not zero, and NULL
+/// recurrence is "cannot tell", not "once". Timestamps are naive UTC (<see cref="ViewerTimeHelper.ForDisplay"/>).
+/// <c>temp_blks_written</c> stays in blocks: the block size is a server build setting.
 /// </summary>
 internal static class PgDisplay
 {
@@ -1189,13 +1173,8 @@ internal static class PgDisplay
     }
 
     /// <summary>
-    /// Projects one bloat row for the grid.
-    ///
-    /// <para>The suppression decision comes from <see cref="DarlingPgTableBloatReader.EstimateIsUnpublishable"/>
-    /// - the SAME call the MCP read makes - rather than from a second copy of the rule here. Two matching
-    /// literals in two projects is exactly how the two surfaces would come to disagree about whether a
-    /// number is publishable, silently and in the direction that shows a figure the other surface had
-    /// already withheld.</para>
+    /// Projects one bloat row. Suppression is <see cref="DarlingPgTableBloatReader.EstimateIsUnpublishable"/>, the MCP
+    /// read's call, so the two surfaces cannot disagree.
     /// </summary>
     internal static TableBloatRow TableBloat(DarlingPgTableBloatReader.PgTableBloatRow row)
     {
@@ -1249,13 +1228,8 @@ internal static class PgDisplay
         public string TableName { get; init; } = "";
 
         /// <summary>
-        /// <c>schema.table</c> for the grid's Table column (#3576, the Postgres sibling of the FinOps Locking
-        /// grid's defect). The store's reader carried <c>SchemaName</c> from the start, but this display row
-        /// never took it and the grid showed the bare table name, so <c>public.events</c> and
-        /// <c>archive.events</c> read as one table. The other Postgres grids on this tab show Schema as its own
-        /// column; this one names the table qualified instead, the same shape as the FinOps Locking grid's
-        /// <c>IndexLockingRow.FullName</c> and <c>ProcedureStatsRow.FullName</c>, so it sorts as one string.
-        /// Falls back to the bare name when the schema is empty.
+        /// <c>schema.table</c> for the Table column, so same-named tables in two schemas stay apart (#3576). Bare name when
+        /// the schema is empty.
         /// </summary>
         public string FullName => string.IsNullOrEmpty(SchemaName) ? TableName : $"{SchemaName}.{TableName}";
 
@@ -1355,12 +1329,8 @@ internal static class PgDisplay
     // ── Session states ───────────────────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// How long a session must have sat idle in transaction, while pinning NOTHING, before the grid says
-    /// anything about it. Five minutes, the copy of
-    /// <c>DarlingMcpPgSessionStatesTools.IdleWithoutHorizonAttentionMs</c>. The viewer does not reference the
-    /// service project, so it is a copy, and a test keeps the two equal.
-    /// <para>It costs vacuum nothing, so the amber is not the vacuum argument: at five minutes it is holding
-    /// a connection and whatever locks the transaction already took, which is a forgotten commit.</para>
+    /// How long a session idle in transaction and pinning nothing sits before amber: it holds a connection and locks.
+    /// Copy of <c>DarlingMcpPgSessionStatesTools.IdleWithoutHorizonAttentionMs</c>, kept equal by a test.
     /// </summary>
     internal const long IdleWithoutHorizonAttentionMs = 5 * 60 * 1000;
 
@@ -1481,18 +1451,9 @@ internal static class PgDisplay
     }
 
     /// <summary>
-    /// Projects one session-state row for the grid.
-    ///
-    /// <para><b><c>PeakHorizonAge</c> of <c>-1</c> renders as words, not as the dash.</b> Everywhere else in
-    /// this class the <c>-1</c> sentinel means "not measured" and the em dash says so. Here it means the
-    /// opposite of missing: the session held neither a snapshot nor a transaction id in any sample, which
-    /// was MEASURED, and it is the finding that separates a session starving vacuum from one costing it
-    /// nothing. Rendering it as a dash — or worse, as a number — is how a monitoring tool talks somebody
-    /// into killing a harmless backend.</para>
-    ///
-    /// <para><b>The three flags are re-derived here rather than read off a severity string</b>, because the
-    /// XAML row triggers bind to booleans and the MCP's band is a word. They are pinned against that band in
-    /// the tests so the two surfaces cannot drift apart.</para>
+    /// Projects one session-state row. <c>PeakHorizonAge</c> of <c>-1</c> here was MEASURED (the session pinned
+    /// nothing), so it renders as words, not the dash. The three flags are re-derived for the XAML triggers and tests
+    /// pin them to the MCP band.
     /// </summary>
     internal static SessionStateRow SessionState(DarlingPgSessionStatesReader.PgSessionStateRow r)
     {
@@ -1614,11 +1575,8 @@ internal static class PgDisplay
     }
 
     /// <summary>
-    /// The write stats panel's caption when nothing was reset (#12169). A stock PostgreSQL server reads requested against timed checkpoints
-    /// as the max_wal_size signal. An Aurora server's checkpointer counters tick on a clock and carry no buffers, so its caption says that
-    /// (<see cref="PgWriteStatsText.AuroraCheckpointNote"/>, the sentence the MCP tool also serves) and drops the two checkpoint-tuning sentences.
-    /// An unknown engine kind reads as stock. <paramref name="fullPageImagesBlank"/> (the Full Page Images row has no value, #12469) leaves out the
-    /// full-page images sentence, which is a claim about a value the row does not carry.
+    /// The write stats caption when nothing was reset (#12169). Aurora's checkpointer ticks on a clock, so it gets its
+    /// own note. Unknown engine reads as stock. <paramref name="fullPageImagesBlank"/> drops that sentence (#12469).
     /// </summary>
     internal static string WriteStatsCaption(string? engineKind, bool fullPageImagesBlank = false) =>
         "Change across the window, not the counters' cumulative levels. "
@@ -1684,13 +1642,8 @@ internal static class PgDisplay
             : "Began because WAL volume demanded one. Climbing against Timed is the classic max_wal_size-too-small signal.";
 
     /// <summary>
-    /// Projects the single write-side row into one display row per metric (#2544), in causal reading order:
-    /// checkpoints, then what the background writer did between them, then the WAL they were driven by.
-    ///
-    /// <para>A metric whose value is NULL is kept rather than dropped, and carries the reason in its note.
-    /// Hiding it would answer the reader's next question ("where is buffers_backend?") with silence, and on
-    /// a mixed-version fleet the answer differs per target: PostgreSQL 17 moved that counter to
-    /// <c>pg_stat_io</c>, and 18 removed the WAL timing columns outright.</para>
+    /// One display row per write-side metric (#2544), in causal order. A NULL metric is kept with its reason: PostgreSQL
+    /// 17 moved buffers_backend to <c>pg_stat_io</c>, and 18 removed the WAL timing columns.
     /// </summary>
     internal static List<WriteStatRow> WriteStatsRows(DarlingPgWriteStatsReader.PgWriteStatsRow row, string? engineKind = null, int? postgresMajor = null)
     {

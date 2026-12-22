@@ -17,26 +17,14 @@ using PerformanceMonitor.Darling.Service;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The collector's startup verdict, published by the worker and readable without touching the store (#2953). It is the
-/// third seam of the <see cref="McpRuntimeState"/> / <see cref="WebRuntimeState"/> family and answers when the store cannot.
-/// <para>Fleet reads and <c>/api/fleet</c> all go through the store, so with it unreachable they fail or come back empty,
-/// which reads as a UI fault. The worker's stand-down <c>return</c>s and completes the worker task successfully: the host
-/// stays up, Kestrel keeps serving, and on Windows the service stays Running, so SCM recovery never fires. This verdict
-/// lets <c>/api/ping</c> and the other surfaces report it.</para>
-/// <para>An in-process field is the store-free read because a row, file or heartbeat table could itself be unavailable.</para>
-/// <para>It is a startup verdict, not a liveness heartbeat. <see cref="CollectorPhase.Collecting"/> means the loop
-/// started, not that the current sweep succeeded, and the phase is not republished per cycle. Once the store has been
-/// reachable, <c>collection_log</c> and the self-alert engine cover later outages. This covers the window before the
-/// first successful store interaction.</para>
-/// <para>Null until the worker publishes, which a reader renders as "starting". Every collection-blocking exit publishes
-/// <see cref="CollectorPhase.Stopped"/> before returning. Cancellation stays silent because the service is stopping.</para>
-/// <para>One writer (the worker's startup path), many readers (web request threads). State swaps as one immutable record
-/// reference, so a reader never sees a phase from one publish with an attempt count from another.</para>
-/// <para>One file, for the one reader that cannot make a request (#4733). A compose healthcheck runs in an image with no
-/// <c>curl</c>, so it cannot ask <c>/api/ping</c>. Given a path (the <c>DARLING_STOPPED_MARKER</c> environment variable,
-/// read in <c>Program.cs</c>), this class keeps a marker file present exactly while the phase is
-/// <see cref="CollectorPhase.Stopped"/>. The in-process field stays the source of truth. Without a path nothing here
-/// touches the file system.</para>
+/// The collector's startup verdict, published by the worker and readable without the store (#2953). With the store
+/// unreachable the fleet reads fail or come back empty, and the worker stands down while the host stays up (Windows
+/// never restarts it), so <c>/api/ping</c> reports this instead.
+/// <para>A startup verdict, not a heartbeat: it is not republished per cycle. Null until published ("starting").
+/// Every collection-blocking exit publishes <see cref="CollectorPhase.Stopped"/>. Cancellation stays silent.</para>
+/// <para>One writer, many readers: state swaps as one immutable record reference.</para>
+/// <para>With the <c>DARLING_STOPPED_MARKER</c> path set, a marker file exists exactly while the phase is
+/// <see cref="CollectorPhase.Stopped"/>, for a compose healthcheck whose image has no <c>curl</c> (#4733).</para>
 /// </summary>
 public sealed class CollectorRuntimeState
 {
@@ -81,11 +69,9 @@ public sealed class CollectorRuntimeState
     }
 
     /// <summary>
-    /// The fixed <see cref="Snapshot.Detail"/> text for each step's failure (#4316). <c>Detail</c> leaves the process in
-    /// <c>/api/ping</c>'s body. In loopback mode any local process reaches it with no token, and in network mode a signed-in
-    /// caller still is not the service log. An exception message can carry a connection string, a file path or an inner
-    /// exception chain. The LogWarning/LogCritical beside each <see cref="PublishRetrying"/>/<see cref="PublishStopped"/>
-    /// call logs the full text to the service log.
+    /// The fixed <see cref="Snapshot.Detail"/> text per failed step (#4316). <c>Detail</c> goes out in <c>/api/ping</c>,
+    /// which any local process can read in loopback mode, and an exception message can carry a connection string or
+    /// path. The full text goes to the service log only.
     /// </summary>
     private static readonly Dictionary<StartupStep, string> FailureDetailByStep =
         new()
@@ -121,21 +107,19 @@ public sealed class CollectorRuntimeState
         + "at your own PostgreSQL instead.";
 
     /// <summary>
-    /// A coherent published snapshot; null until the worker first publishes.
+    /// A coherent published snapshot, null until the first publish.
     /// </summary>
     /// <param name="Phase">Where the collector is relative to having started collecting.</param>
-    /// <param name="Step">The startup step the phase is about, null for <see cref="CollectorPhase.Collecting"/>.</param>
-    /// <param name="Detail">The step's fixed failure sentence (<see cref="FailureDetailFor"/>), the joined configuration
-    /// problems, or the not-Windows sentence, never exception text (#4316). Null for <see cref="CollectorPhase.Collecting"/>.
-    /// Once <see cref="Sustained"/> is true the <see cref="SustainedRetryDetail"/> phrase is appended (#4508).</param>
-    /// <param name="Attempt">The attempt in flight. Zero outside <see cref="CollectorPhase.Retrying"/>.</param>
-    /// <param name="Attempts">The attempt cap the retry budget allows. Zero once <see cref="Sustained"/> is true (#4508),
-    /// so a reader never sees "attempt 30 of 25".</param>
-    /// <param name="AsOfUtc">When this phase was published: for <see cref="CollectorPhase.Collecting"/> when collection
-    /// started, for the failure phases when the failure was last observed.</param>
-    /// <param name="Sustained">True once a <see cref="CollectorPhase.Retrying"/> step has spent its fast budget and moved to
-    /// the slower unbounded retry (#4508), see <see cref="DarlingWebEndpoints.DescribePing"/>. Always false outside
-    /// <see cref="CollectorPhase.Retrying"/>. Defaults to false.</param>
+    /// <param name="Step">The startup step, null for <see cref="CollectorPhase.Collecting"/>.</param>
+    /// <param name="Detail">A fixed sentence (<see cref="FailureDetailFor"/>), the configuration problems or the
+    /// not-Windows sentence, never exception text (#4316). Null when collecting. <see cref="SustainedRetryDetail"/> is
+    /// appended once <see cref="Sustained"/> (#4508).</param>
+    /// <param name="Attempt">The attempt in flight, zero outside <see cref="CollectorPhase.Retrying"/>.</param>
+    /// <param name="Attempts">The attempt cap. Zero once <see cref="Sustained"/> (#4508), so a reader never sees
+    /// "attempt 30 of 25".</param>
+    /// <param name="AsOfUtc">When collection started, or the failure was last observed.</param>
+    /// <param name="Sustained">True once a <see cref="CollectorPhase.Retrying"/> step is on the slow unbounded retry
+    /// (#4508, <see cref="DarlingWebEndpoints.DescribePing"/>).</param>
     public sealed record Snapshot(
         CollectorPhase Phase,
         StartupStep? Step,
@@ -152,17 +136,13 @@ public sealed class CollectorRuntimeState
     private int _markerFaultLogged;
 
     /// <summary>
-    /// Creates the state, optionally with the path of the stopped-collection marker (#4733).
-    /// <para>After a terminal startup verdict the process stays up on purpose, so a container never notices that collection
-    /// stopped. The compose healthcheck for the <c>darling</c> service tests for this file, so the container is unhealthy
-    /// while the phase is <see cref="CollectorPhase.Stopped"/>. It is a file because the image has no <c>curl</c>.</para>
-    /// <para><paramref name="stoppedMarkerPath"/> is null, empty or whitespace for the Windows service and non-compose
-    /// deployments, and then nothing is written, removed or logged. When set, the previous run's marker is removed here,
-    /// since a restarted container keeps its <c>/tmp</c> and would report the old verdict.</para>
+    /// Creates the state, optionally with the stopped-collection marker path (#4733). The process stays up after a
+    /// terminal verdict, so the compose healthcheck reads this file. A previous run's marker is removed here because a
+    /// restarted container keeps its <c>/tmp</c>.
     /// </summary>
-    /// <param name="stoppedMarkerPath">Where to write the marker, or null for none, read from
-    /// <c>DARLING_STOPPED_MARKER</c> once in <c>Program.cs</c>.</param>
-    /// <param name="logger">Where a fault writing or removing the marker is logged (once, at Warning).</param>
+    /// <param name="stoppedMarkerPath">From <c>DARLING_STOPPED_MARKER</c> in <c>Program.cs</c>. Null or blank writes,
+    /// removes and logs nothing.</param>
+    /// <param name="logger">Where a marker file fault is logged once, at Warning.</param>
     public CollectorRuntimeState(string? stoppedMarkerPath = null, ILogger? logger = null)
     {
         _stoppedMarkerPath = string.IsNullOrWhiteSpace(stoppedMarkerPath) ? null : stoppedMarkerPath.Trim();
@@ -338,13 +318,8 @@ public sealed class CollectorRuntimeState
     public WebhookSigningStatusBoard SigningStatus { get; } = new();
 
     /// <summary>
-    /// The first line of a failure message, CR-trimmed and length-capped, like <c>DarlingCliCommands.FirstLineOf</c> and
-    /// <c>ViewerStoreUnreachableException</c>.
-    /// <para><paramref name="detail"/> is never a driver or server exception message (#4316). This stays as a backstop
-    /// because <c>DarlingConfig.Validate</c>'s problem list has no bound, so a config with many or long problems can be
-    /// multi-line or past the cap.</para>
-    /// <para>The cap bounds what leaves the process in the ping body. Truncation is marked, so a reader can tell a
-    /// shortened message and go to the log.</para>
+    /// The first line of a failure message, CR-trimmed and length-capped with a mark. <paramref name="detail"/> is never
+    /// a driver exception message (#4316). This backstop covers an unbounded config problem list in the ping body.
     /// </summary>
     internal static string FirstLineOf(string detail)
     {

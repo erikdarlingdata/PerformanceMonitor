@@ -12,35 +12,22 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The count guard of a long-window read that takes its middle hours from the hourly interval rollup of
-/// <c>collect.query_stats</c> and its edges from raw (#4605), and likewise <c>collect.procedure_stats</c> (#9357).
-/// The read may use the rollup for a span only when the rollup holds every raw row the span has, hour by hour. The
-/// guard compares, per (server, hour), the hour ledger (<see cref="QueryStatsHourLedger"/>, a count the collector adds
-/// in the same transaction as its COPY) with the rollup's <c>sum(sample_count)</c> and returns the number of pairs
-/// that disagree, without scanning raw. On a store at V323 the rollup half reads the sample-count child
-/// (<see cref="IntervalHourlySampleCounts"/>) for the hours it holds current (<see cref="SqlFor(string, bool, bool)"/>).
-/// <para>0 means the guard passed. <see cref="UncoveredResult"/> (-1) means the ledger does not cover the window
-/// (<c>counted_since</c> is after the window start, or the state row is missing). Any other result, or a fault, keeps
-/// the read on raw. The runner does not run the guard below <see cref="QueryStatsHourLedger.RungVersion"/>.</para>
-/// <para><b>What a pass proves.</b> The ledger counts the rollup's population: a restart row
-/// (<c>sample_interval_seconds = 0</c>) is in neither, and a NULL-interval row is in both
-/// (<see cref="TimescaleSupport.CreateQueryStatsIntervalHourlySql"/>). Restart rows are read live from raw
-/// (<see cref="IntervalRollupRestartRows"/>). The guard and the panel read one REPEATABLE READ snapshot. A rollup that
-/// has not refreshed over a counted row is below the ledger and a (server, hour) the ledger lacks leaves the rollup
-/// above it, so either fails safe (the FULL JOIN keeps a pair only one side has).</para>
-/// <para><b>Unsafe cases.</b> A writer of <c>collect.query_stats</c> the ledger does not count, whose rows the rollup
-/// also lacks (an older service writing raw rows into a V164 store, or a late row below the watermark before the next
-/// refresh). The guard misses it only for an hour the rollup never materialized whose raw rows all came from an older
-/// service: no ledger row and no rollup row, so the guard returns 0 and the route reads nothing for that hour. An
-/// in-place UPDATE of a raw row changes no count, so the route relies on the collector's append-only COPY writes and
-/// whole-row retention (#4605). A row-by-row DELETE shows only after the rollup refreshes over it.</para>
-/// <para><c>$1</c> is the start, inclusive, and <c>$2</c> the end, exclusive, both naive UTC <c>timestamp</c>. <c>$3</c>
-/// is a <c>text[]</c> of server names, or NULL for every server (an <c>int[]</c> of registry ids in
-/// <see cref="SqlFor(string, bool, bool, bool)"/>). Both sides use the panel read's scope
-/// (<see cref="ServerScopeSql.Predicate"/>, <see cref="ServerScopeSql.ResolvedPredicate"/>, #5525, #10279): the
-/// <c>server_id</c> of every registry row carrying one of the names, so a renamed server's earlier hours are proven too.
-/// <see cref="SqlFor"/> adds <c>$4</c>, a <c>text[]</c> of scoped names the registry lacks, matched on the stored
-/// <c>server_name</c>. A window starting exactly at <c>counted_since</c> is covered, and a missing state row yields NULL,
-/// which is not <c>&lt;= $1</c>, so it reads as uncovered.</para>
+/// <c>collect.query_stats</c> (#4605) or <c>procedure_stats</c> (#9357). The rollup may serve a span only when it
+/// holds every raw row, hour by hour: per (server, hour) it compares the hour ledger
+/// (<see cref="QueryStatsHourLedger"/>, added in the COPY's transaction) with the rollup's
+/// <c>sum(sample_count)</c>, without scanning raw.
+/// <para>0 passes. <see cref="UncoveredResult"/> means the ledger does not cover the window. Any other result or a
+/// fault keeps the read on raw. Not run below <see cref="QueryStatsHourLedger.RungVersion"/>.</para>
+/// <para>A restart row (<c>sample_interval_seconds = 0</c>) is in neither side (read live,
+/// <see cref="IntervalRollupRestartRows"/>), a NULL-interval row in both. Guard and panel read one REPEATABLE READ
+/// snapshot. The FULL JOIN keeps one-sided pairs, so a stale rollup or a missing ledger pair fails safe.</para>
+/// <para>Unsafe: rows the ledger does not count and the rollup lacks. An hour never materialized whose raw rows
+/// all came from an older service returns 0 and reads nothing. An in-place UPDATE changes no count, so the route
+/// relies on append-only COPY and whole-row retention (#4605). A DELETE shows only after a refresh.</para>
+/// <para><c>$1</c> start inclusive, <c>$2</c> end exclusive, naive UTC. <c>$3</c> is server names or NULL (registry
+/// ids in <see cref="SqlFor(string, bool, bool, bool)"/>). Both sides use the panel's scope, so a renamed
+/// server's earlier hours are proven too (#5525, #10279). <c>$4</c> (<see cref="SqlFor"/>) is names the registry
+/// lacks. A window starting at <c>counted_since</c> is covered, and a missing state row reads as uncovered.</para>
 /// </summary>
 public static class IntervalRollupCountGuard
 {
@@ -111,11 +98,9 @@ public static class IntervalRollupCountGuard
         SqlFor(source, withUnregisteredServers, withSampleCounts, Tables(source).RollupView, byResolvedIds: false);
 
     /// <summary>
-    /// <see cref="SqlFor(string, bool, bool)"/>. When <paramref name="byResolvedIds"/> is true <c>$3</c> is an <c>int[]</c>
-    /// of registry <c>server_id</c>s (NULL for every server) and every scope is <see cref="ServerScopeSql.ResolvedPredicate"/>.
-    /// The run resolves the names once in the snapshot's transaction (<see cref="ServerScopeSql.ResolveIdsSql"/>) and binds
-    /// the same array to the guard and to the panel statement it vouches for. An empty array scopes no registered row, and
-    /// <c>$4</c> still matches on the stored name.
+    /// <see cref="SqlFor(string, bool, bool)"/>. With <paramref name="byResolvedIds"/>, <c>$3</c> is registry ids (NULL
+    /// for all, empty scopes no registered row). Resolve them once in the snapshot's transaction and bind the same
+    /// array to guard and panel.
     /// </summary>
     public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts, bool byResolvedIds) =>
         SqlFor(source, withUnregisteredServers, withSampleCounts, Tables(source).RollupView, byResolvedIds);
@@ -125,25 +110,16 @@ public static class IntervalRollupCountGuard
         SqlFor(source, withUnregisteredServers, withSampleCounts, rollupView, byResolvedIds: false);
 
     /// <summary>
-    /// The guard over <paramref name="rollupView"/>, the relation the panel's middle hours read: the source's interval hourly
-    /// (<see cref="IntervalViewFor"/>) or its io hourly sibling (<see cref="IoViewFor"/>), and no other (#10226). They are
-    /// separate materializations, so a count proven for one says nothing about the other, and each has its own sample-count
-    /// child (V323, V331). When <paramref name="withSampleCounts"/> is true the rollup half reads that child
-    /// (<see cref="SampleCountViewFor(string, string)"/>) for the hours it has materialized and the rollup for the rest. The
-    /// caller passes true only on a store at the child's rung (<see cref="SampleCountRungVersionFor"/>).
-    /// <paramref name="byResolvedIds"/> scopes both sides by registry ids, as <see cref="SqlFor(string, bool, bool, bool)"/> says.
-    /// <para>An hour reads the child when it lies below the mark and no pending invalidation reaches it. The mark is the lower
-    /// of the child's watermark (<c>cagg_watermark</c>, with the finite-sentinel guard of
-    /// <see cref="RollupMaterializationWatermark.WatermarkSql"/>) and the invalidation threshold TimescaleDB keeps on the
-    /// parent's materialization: a parent write at or above the threshold is not logged. A missing or non-finite value is
-    /// minus infinity, so a child that never refreshed reads no hour. The pending invalidations are the child's own
-    /// materialization log and the parent materialization's hypertable log, each entry closed at both ends in microseconds
-    /// since the Unix epoch.</para>
-    /// <para>The three arms read disjoint hours: the child below the mark minus the pending hours, the rollup from the mark
-    /// on, and the rollup for the pending hours. A catalog that cannot be read faults the statement and the read stays on raw.</para>
-    /// <para>A parent hour that loses rows without a logged write (its chunk dropped or its materialization truncated) keeps
-    /// the child's count until the child is rebuilt. Only the parent's retention drops chunks, after
-    /// <see cref="TimescaleSupport.HourlyRetentionInterval"/>, and the guard's window starts inside raw's shorter retention.</para>
+    /// The guard over <paramref name="rollupView"/>: the source's interval hourly (<see cref="IntervalViewFor"/>) or io
+    /// sibling (<see cref="IoViewFor"/>), no other (#10226). They are separate materializations, so a count proven for
+    /// one says nothing about the other. With <paramref name="withSampleCounts"/> (only at
+    /// <see cref="SampleCountRungVersionFor"/>'s rung) hours the child has materialized read
+    /// <see cref="SampleCountViewFor(string, string)"/>.
+    /// <para>The child serves an hour below both its <c>cagg_watermark</c> and the parent's invalidation threshold
+    /// (writes at or above it are not logged) and with no pending invalidation in either log. A missing or non-finite mark is
+    /// minus infinity. The three arms read disjoint hours. An unreadable catalog faults and the read stays on raw.</para>
+    /// <para>A parent hour that loses rows without a logged write keeps the child's count until rebuilt. Only parent
+    /// retention drops chunks, and the guard's window starts inside raw's shorter retention.</para>
     /// </summary>
     public static string SqlFor(string source, bool withUnregisteredServers, bool withSampleCounts, string rollupView, bool byResolvedIds)
     {
@@ -173,12 +149,11 @@ WITH {LedgerCte(tables, scope)},
     }
 
     /// <summary>
-    /// #11356: the sample-count form of <see cref="SqlFor(string, bool, bool, string, bool)"/> with the mark and the pending
-    /// hours bound as parameters. Computed inside the statement they are invisible to the planner, so TimescaleDB cannot
-    /// exclude a chunk of the rollup, its child or the ledger at plan time and opens every compressed chunk. <c>$4</c> is the
-    /// mark clamped into the window, <c>greatest($1, least($2, mark))</c>, and <c>$5</c> is a <c>timestamp[]</c> of the pending
-    /// hours, both read by <see cref="BoundGateSql"/> in the same snapshot. The three arms read the same disjoint hours.
-    /// The unregistered-name arm needs <c>$4</c> itself, so this throws when <paramref name="withUnregisteredServers"/> is true.
+    /// #11356: <see cref="SqlFor(string, bool, bool, string, bool)"/>'s sample-count form with the mark and pending
+    /// hours bound. Computed inside the statement the planner cannot see them, so TimescaleDB opens every compressed
+    /// chunk. <c>$4</c> is <c>greatest($1, least($2, mark))</c>, <c>$5</c> the pending hours, both from
+    /// <see cref="BoundGateSql"/> in the same snapshot. Throws with <paramref name="withUnregisteredServers"/>, which
+    /// needs <c>$4</c>.
     /// </summary>
     public static string SqlForBound(string source, bool withUnregisteredServers, string rollupView, bool byResolvedIds)
     {

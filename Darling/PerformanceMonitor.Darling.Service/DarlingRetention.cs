@@ -25,11 +25,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Daily retention purge for the Darling Postgres store: DELETE-based on any Postgres, <c>drop_chunks</c> on the collector
-/// hypertables with TimescaleDB (<c>timescaleAvailable</c>). Horizons are the per-collector <see cref="CollectorScheduleDefaults"/>.
-/// Expired rows are not archived.
-/// <para>Each sweep writes one run-record to collection_log under <see cref="DarlingObservability.FleetServerId"/>.
-/// The DELETE path drains in one-day slices (<see cref="TimeSlicedDeleteSql"/>), safe for compressed chunks.</para>
+/// Daily retention purge for the Darling store: DELETE, or <c>drop_chunks</c> on TimescaleDB hypertables, to the
+/// <see cref="CollectorScheduleDefaults"/> horizons. Expired rows are not archived. Each sweep logs a run record under
+/// <see cref="DarlingObservability.FleetServerId"/>. The DELETE path drains in one-day slices, safe for compressed
+/// chunks.
 /// </summary>
 public static partial class DarlingRetention
 {
@@ -240,50 +239,44 @@ public static partial class DarlingRetention
     private const int SingleShotStatement = int.MaxValue;
 
     /// <summary>
-    /// Purges every collector table past its <see cref="CollectorScheduleDefaults"/> RetentionDays, plus collection_log,
-    /// config_alert_log, terminal config.config_command rows and collect.plan_force_actions past their own horizons.
-    /// With <paramref name="timescaleAvailable"/> collector tables use <c>drop_chunks</c> (<see cref="DropChunksSqlFor"/>) with a
-    /// DELETE fallback. One failed table is logged as a warning and the sweep continues.
-    /// Returns a coarse activity count: rows deleted plus whole chunks dropped (a drop reports no row count).
+    /// Purges collector tables past their <see cref="CollectorScheduleDefaults"/> retention, plus collection_log,
+    /// config_alert_log, terminal config.config_command rows and collect.plan_force_actions. Under
+    /// <paramref name="timescaleAvailable"/> it uses <c>drop_chunks</c> (<see cref="DropChunksSqlFor"/>) with a DELETE
+    /// fallback. A failed table is warned and the sweep continues. A chunk drop counts no rows.
     /// </summary>
     /// <param name="retentionDaysFor">
-    /// Optional resolver for a collector's horizon (fleet-wide overrides). Null, or no override, uses the shared default.
-    /// Per-server overrides cannot apply: the purge is per table.
+    /// Optional fleet-wide horizon override per collector. Per-server overrides cannot apply: the purge is per table.
     /// </param>
-    /// <returns>
-    /// A <see cref="PurgeSummary"/>: tables touched and the activity count, recorded in the sweep's collection_log run-record.
-    /// <c>purge_now</c> answers "started" at once and does not return it (#4825).
-    /// </returns>
+    /// <returns>A <see cref="PurgeSummary"/> for the sweep's run record. <c>purge_now</c> does not return it (#4825).</returns>
     /// <param name="planContentRetentionDays">
-    /// The plan-content horizon (#2316): days a payload-dimension row outlives its last sighting. 0 disables it.
+    /// Days a payload-dimension row outlives its last sighting (#2316). 0 disables it.
     /// </param>
     /// <param name="livenessTouchedTablePruneRowCap">
-    /// Test seam (#4250): the map/text prune row cap, so a live test can drain several batches cheaply.
+    /// Test seam (#4250): the map/text prune row cap.
     /// </param>
     /// <param name="paceWal">
-    /// True paces the purge's WAL (#4823) through a <see cref="RetentionWalPacer"/> at half what the checkpoint schedule absorbs.
-    /// The daily sweep and <c>purge_now</c> pass true (#4825). False never reads <c>pg_settings</c>.
+    /// Paces the purge's WAL through a <see cref="RetentionWalPacer"/> (#4823). False never reads <c>pg_settings</c>.
     /// </param>
     /// <param name="runLabel">
-    /// Names the run in its collection_log run-record (#4825). Null (the daily sweep) leaves the text unchanged.
+    /// Names the run in its run record (#4825). Null for the daily sweep.
     /// </param>
     /// <param name="collectionPressure">
-    /// #5592: on a paced run the drain waits before each batch while collection is behind, pauses after each batch for its own
-    /// run time, and stops at a batch boundary after <paramref name="wallBudget"/>. Null, or an unpaced run, does none of that.
+    /// #5592: on a paced run the drain waits while collection is behind, pauses after each batch for its own run time,
+    /// and stops at a batch boundary after <paramref name="wallBudget"/>.
     /// </param>
     /// <param name="wallBudget">
-    /// Wall time a pass with a <paramref name="collectionPressure"/> may run. Null takes <see cref="RetentionCollectionYield.DefaultWallBudget"/>.
+    /// Wall time for a pass with <paramref name="collectionPressure"/>. Null takes
+    /// <see cref="RetentionCollectionYield.DefaultWallBudget"/>.
     /// </param>
     /// <param name="queryTextPruneGate">
-    /// The once-per-24-hours rule for the <c>collect.query_store_text</c> prune. Null prunes on every pass.
+    /// The once-per-24-hours rule for the <c>collect.query_store_text</c> prune. Null prunes every pass.
     /// </param>
     /// <param name="livenessAdopt">
-    /// Where the adopt step is in each liveness table (<see cref="LivenessAdoptState"/>), so a pass resumes from the last key,
-    /// also after a restart. Null starts every table at its first key.
+    /// Where the adopt step is in each liveness table (<see cref="LivenessAdoptState"/>), so a pass resumes there.
     /// </param>
     /// <param name="sightings">
-    /// The query-tag sightings buffer (#10224). Its seen cache is cleared before the pass moves expired sightings and again when
-    /// the move ends, so a moved identity is inserted again by its next sighting. Null clears nothing.
+    /// The query-tag sightings buffer (#10224). Its seen cache is cleared before the pass moves expired sightings and
+    /// again after, so a moved identity is re-inserted by its next sighting.
     /// </param>
     public static async Task<PurgeSummary> PurgeAsync(
         NpgsqlDataSource postgres, bool timescaleAvailable, ILogger? logger, CancellationToken cancellationToken,
@@ -2008,18 +2001,15 @@ public static partial class DarlingRetention
     internal static readonly TimeSpan DropChunksLockRetryPause = TimeSpan.FromSeconds(1);
 
     /// <summary>
-    /// One table's batched DELETE, re-executed until a batch deletes nothing. Returns the rows deleted, or null when it failed
-    /// (warned, the sweep continues). Batching bounds lock, WAL and dead-tuple growth on a large first purge.
-    /// <para>With <paramref name="adaptiveRowCapTimeColumn"/> null, <paramref name="deleteSql"/> runs unchanged on one reused
-    /// connection. When set (the plan dimension, #4130, and the interval tables, #5569), <paramref name="deleteSql"/> is ignored
-    /// and each batch is <see cref="CursoredRowCappedDeleteSql"/> at the cap <see cref="NextPlanDimBatchCap"/> chose, and
-    /// <see cref="RunPlanDimBatchAsync"/> retries a command-timeout batch at half its cap.</para>
-    /// <para><paramref name="secondParameterFactory"/> (unsliced shape only) builds <c>$2</c> after the #5592 budget gate has
-    /// passed, so no measurement is taken for a table the pass will not start. A throw from it fails the table.</para>
-    /// <para><paramref name="sliceStatement"/> (#9705, collect.query_tag_sightings only) ignores <paramref name="deleteSql"/> and runs
-    /// each slice as the caller's probe and statement (<see cref="ExecuteSightingsMoveSliceAsync"/>), each cursor the next lower
-    /// bound. <paramref name="sliceDrainStart"/> gives the first bound, and <paramref name="sliceDrainBudgetShare"/>, above zero,
-    /// is the share of the wall budget the drain may use (#9956).</para>
+    /// One table's batched DELETE, repeated until a batch deletes nothing. Returns rows deleted, or null on failure
+    /// (warned). Batching bounds lock, WAL and dead-tuple growth.
+    /// <para>With <paramref name="adaptiveRowCapTimeColumn"/> set (#4130, #5569), <paramref name="deleteSql"/> is ignored:
+    /// batches use <see cref="CursoredRowCappedDeleteSql"/> at <see cref="NextPlanDimBatchCap"/>, halved on timeout.</para>
+    /// <para><paramref name="secondParameterFactory"/> (unsliced only) builds <c>$2</c> after the #5592 budget gate, so no
+    /// measurement is taken for a table the pass will not start. A throw fails the table.</para>
+    /// <para><paramref name="sliceStatement"/> (#9705, query_tag_sightings only) runs each slice via
+    /// <see cref="ExecuteSightingsMoveSliceAsync"/> from <paramref name="sliceDrainStart"/>, using up to
+    /// <paramref name="sliceDrainBudgetShare"/> of the wall budget when above zero (#9956).</para>
     /// </summary>
     private static async Task<int?> PurgeOneAsync(
         NpgsqlDataSource postgres,

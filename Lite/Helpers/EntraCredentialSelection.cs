@@ -16,19 +16,14 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
-/// Captures which credential <c>DefaultAzureCredential</c> selected, by listening to the one <c>Azure-Identity</c> event that says so
-/// (event id 13, <c>Informational</c>, one <c>string credentialType</c> parameter, raised right after it picks a source in Azure.Identity 1.18.0).
-/// Observability only: it takes no part in acquiring a token.
-///
-/// <para>The filter is an ALLOWLIST on the event id. Event 13 is <c>Informational</c> and
-/// <see cref="EventListener.EnableEvents(EventSource, EventLevel)"/> admits every event at or above the requested severity, which delivers nearly all of
-/// the source's events. Several carry tenant ids, account details, formatted exceptions, MSAL log lines or scopes. The source declares no <c>Keywords</c>,
-/// so neither level nor keyword can narrow it, and <see cref="OnEventWritten"/>'s filter is the only barrier between this app's log and a tenant id.
-/// A denylist fails when a future <c>Azure.Identity</c> adds an event, an allowlist does not.</para>
-///
-/// <para>Only <see cref="EventWrittenEventArgs.Payload"/>[0] leaves this type, and only when it has the shape of a CLR type name
-/// (<see cref="EntraCredentialSelectionLog.IsCredentialTypeName"/>). Never <c>eventData.ToString()</c>, the payload collection or the formatted
-/// <see cref="EventWrittenEventArgs.Message"/>.</para>
+/// Records which credential <c>DefaultAzureCredential</c> selected, from <c>Azure-Identity</c> event 13. Takes no
+/// part in acquiring a token.
+/// <para>ALLOWLIST on the event id: enabling <c>Informational</c> admits nearly every event, several with tenant ids,
+/// accounts, exceptions or MSAL lines, and no keywords narrow it. <see cref="OnEventWritten"/>'s filter is the only
+/// barrier between the log and a tenant id.</para>
+/// <para>Only <see cref="EventWrittenEventArgs.Payload"/>[0] leaves this type, and only shaped like a CLR type name
+/// (<see cref="EntraCredentialSelectionLog.IsCredentialTypeName"/>). Never log <c>eventData.ToString()</c>, the
+/// payload collection or <see cref="EventWrittenEventArgs.Message"/>.</para>
 /// </summary>
 internal sealed class EntraCredentialSelectionListener : EventListener
 {
@@ -118,33 +113,14 @@ internal sealed class EntraCredentialSelectionListener : EventListener
 }
 
 /// <summary>
-/// Decides whether a captured credential selection is worth a log line, and writes it.
-///
-/// <para>The listener's window is one connection open, not the process. While the source is enabled, <c>Azure.Identity</c> does the formatting work
-/// its <c>IsEnabled(…)</c> guards otherwise skip (scope arrays, rendered exceptions), and a monitoring tool would pay that on every token operation
-/// to learn a fact reported once. So <see cref="Begin"/> runs immediately before the open and the listener is disposed immediately after it
-/// (an undisposed <see cref="EventListener"/> keeps receiving events).
-/// An event raised outside the window is missed, so the instrumented sites must be the first to open a connection:
-/// <c>CollectionBackgroundService.ExecuteAsync</c> runs <c>ServerManager.CheckAllConnectionsAsync</c> BEFORE <c>RemoteCollectorService.RunDueCollectorsAsync</c>
-/// on every cycle, and the interactive first-touch paths (the connection dialog's Test button, <c>MainWindow</c>'s retry) go through an instrumented open.
-/// <c>EntraCredentialSelectionOrderingTests</c> pins that ordering.</para>
-///
-/// <para>Other <c>SqlConnection</c> sites (bulk-add dialog, excluded-databases dialog, a server tab's ad-hoc reads, the plan fetcher) are not instrumented.
-/// One driven inside the background service's startup delay could acquire the first token, which gives a <see cref="LogLevel.Debug"/> "not observed" line
-/// and not a wrong one.</para>
-///
-/// <para>Only the last REPORTED name outlives the attempt (<see cref="s_lastReported"/>), so an unchanged repeat logs at <see cref="LogLevel.Debug"/>
-/// and not <see cref="LogLevel.Information"/>. It is process-wide although the driver keys its credential cache on authority, scope, audience and
-/// client id, so servers in different tenants raise their own event. Both collapse when they select the same TYPE, since the type name is all that is recorded.
-/// A CHANGED name still reports at <see cref="LogLevel.Information"/>, because the driver clears its credential cache and a different source can win later.</para>
-///
-/// <para>It reports at most once in practice. <c>DefaultAzureCredential</c> raises event 13 only while it has no cached credential, and SqlClient caches the
-/// <c>DefaultAzureCredential</c> INSTANCE in a static map keyed by authority, scope, audience and client id (<c>Microsoft.Data.SqlClient.Extensions.Azure</c> 7.0.2).
-/// A second connection to the same tenant reports nothing, and a <see cref="LogLevel.Debug"/> line says so, so an empty result is not mistaken for "nothing happened".</para>
-///
-/// <para>The line carries no server name: the selection is scoped to the process and the driver's cache key, not a server
-/// (environment variables, an <c>az login</c> session and machine identity are not per-server),
-/// and a later connection to another server in the same tenant reports nothing while using the same credential.</para>
+/// Decides whether a captured selection is worth a log line, and writes it.
+/// <para>The listener lives for one connection open: an enabled source does costly formatting on every token
+/// operation, and an undisposed <see cref="EventListener"/> keeps receiving. So the instrumented sites must open the
+/// first connection (<c>EntraCredentialSelectionOrderingTests</c>). Uninstrumented sites can only give a "not
+/// observed" line, never a wrong one.</para>
+/// <para>Only the last REPORTED name is kept, process-wide: an unchanged repeat logs at Debug, a changed one at
+/// Information. SqlClient caches the credential instance, so a second connection to one tenant raises no event. The
+/// line carries no server name, since the selection is not per server.</para>
 /// </summary>
 internal static class EntraCredentialSelectionLog
 {
@@ -172,15 +148,9 @@ internal static class EntraCredentialSelectionLog
             : null;
 
     /// <summary>
-    /// Whether a captured payload has the shape of a CLR type name, and may therefore be logged.
-    ///
-    /// <para>The second barrier, which survives a payload REORDER: the allowlist in <see cref="EntraCredentialSelectionListener.OnEventWritten"/>
-    /// guarantees the event is 13, and this guarantees the value taken from it is not something else. Sibling payloads fail on a character a
-    /// namespace-qualified type name cannot contain: a tenant id has <c>-</c>, a UPN has <c>@</c>, a scope has <c>:</c> and <c>/</c>,
-    /// an exception message and an MSAL log line have spaces. A dot is required, so a bare word is not a type name.</para>
-    ///
-    /// <para>Generic type names (<c>`1[[…]]</c>) are rejected too. No <c>Azure.Identity</c> credential type is generic,
-    /// and a rejection only costs a <see cref="LogLevel.Debug"/> line.</para>
+    /// Whether a payload has the shape of a CLR type name and may be logged: the second barrier, which survives a payload
+    /// reorder. A dot is required, and tenant ids, UPNs, scopes and messages fail on <c>-</c>, <c>@</c>, <c>:</c>,
+    /// <c>/</c> or spaces. Generic names are rejected.
     /// </summary>
     internal static bool IsCredentialTypeName(string? value)
     {
@@ -201,8 +171,8 @@ internal static class EntraCredentialSelectionLog
     }
 
     /// <summary>
-    /// What a captured (or absent, or declined) selection should produce, given what was last reported. Pure: the caller passes the previous state
-    /// and persists the returned one, and one return value carries level, text and new state so a caller cannot write the line and drop the state.
+    /// What a selection should produce given the last report. Pure, and one return value carries level, text and new
+    /// state so a caller cannot write the line and drop the state.
     /// </summary>
     /// <param name="credentialTypeName">
     /// <see cref="EntraCredentialSelectionListener.SelectedCredentialType"/>.
