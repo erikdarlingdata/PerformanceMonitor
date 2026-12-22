@@ -56,6 +56,8 @@ public sealed class EventCollectorLastReadTests
             Target = new CollectorTargetInfo { IsAzureSqlDb = database is not null, SqlMajorVersion = 16 },
             State = state ?? CollectorContext.NoState,
             CurrentDatabaseName = database,
+            AlwaysOnSessionName = "PerformanceMonitor_Lite_1_Attention",
+            LongQuerySessionName = "PerformanceMonitor_Lite_1_LongQueries",
         };
 
     private static object? Cutoff(Collector collector, CollectorContext context)
