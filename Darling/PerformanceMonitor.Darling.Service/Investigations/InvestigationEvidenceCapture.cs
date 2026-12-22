@@ -22,9 +22,8 @@ namespace PerformanceMonitor.Darling.Service.Investigations;
 /// <c>config.investigation_evidence</c>. It opens no connection to a monitored server.
 ///
 /// <para>A section is <c>ready</c> once every collector feeding it (<see cref="SectionCollectors"/>) has completed a run at or after the
-/// window end,
-/// even with no rows. A ready section is never rewritten. Until then it is <c>pending</c>. Once its grace (<see cref="GraceFor"/>) is over,
-/// it freezes
+/// window end, even with no rows. A ready section is never rewritten. Until then it is <c>pending</c>. Once its grace
+/// (<see cref="GraceFor"/>) is over, it freezes
 /// on its first collector alone and names the others (<c>collectors_not_run</c>, #10519), or is <c>not_collected</c> if that one never ran
 /// (#3553).
 /// A PostgreSQL target has none of these collectors, so its sections are <c>not_collected</c> at once.</para>
@@ -34,8 +33,7 @@ namespace PerformanceMonitor.Darling.Service.Investigations;
 /// The request stays a candidate until every section is final. Each section is held to <see cref="MaxSectionBytes"/>.</para>
 ///
 /// <para>Every metric linked to a request adds its sections (<see cref="SectionsByKey"/>, #6002). They read the window around the metric's
-/// first
-/// linked alert, and their grace counts from that alert when it came after the open.</para>
+/// first linked alert, and their grace counts from that alert when it came after the open.</para>
 /// </summary>
 public sealed partial class InvestigationEvidenceCapture
 {
@@ -84,9 +82,8 @@ public sealed partial class InvestigationEvidenceCapture
 
     /// <summary>
     /// The most requests one pass looks at, oldest first. Leftovers are the newest, farthest from <see cref="PendingGrace"/>, so the cap
-    /// costs no
-    /// request its grace. A request waiting only on a slow collector stays a candidate for that grace (never past
-    /// <see cref="CaptureHorizon"/>).
+    /// costs no request its grace. A request waiting only on a slow collector stays a candidate for that grace (never
+    /// past <see cref="CaptureHorizon"/>).
     /// </summary>
     public const int CandidatesPerTick = 100;
 

@@ -61,8 +61,8 @@ public sealed class PostgresTargetProvider : ITargetProvider
     /// A connection to a PostgreSQL target (#6143). With the search_path pin
     /// (<see cref="MonitoredServerConnection.PinnedSearchPathOption"/>), every new
     /// physical connection checks search_path before any caller's statement and is refused if a pooler dropped the pin (the connect-time
-    /// check covers
-    /// only the first session). A string without the pin is not a monitoring connection and opens unchecked.
+    /// check covers only the first session). A string without the pin is not a monitoring connection and opens
+    /// unchecked.
     /// </summary>
     internal static NpgsqlConnection CreatePinnedConnection(string connectionString) =>
         s_dataSources.GetOrAdd(connectionString, static cs => new Lazy<NpgsqlDataSource>(() => BuildDataSource(cs))).Value.CreateConnection();
@@ -253,8 +253,8 @@ public sealed class PostgresTargetProvider : ITargetProvider
     /// <summary>
     /// SQLSTATE classification. Aurora quirks: 0A000 is returned for <c>pg_stat_wal</c>, and a 55-class error for
     /// <c>aurora_stat_optimized_reads_cache()</c> when disabled. 57014 covers a target <c>statement_timeout</c>, <c>pg_cancel_backend()</c>
-    /// and
-    /// Npgsql's own <c>CommandTimeout</c> cancel. The code cannot tell them apart, so <c>CollectorFaultCancelOrigin</c> names the side.
+    /// and Npgsql's own <c>CommandTimeout</c> cancel. The code cannot tell them apart, so
+    /// <c>CollectorFaultCancelOrigin</c> names the side.
     /// </summary>
     public CollectorTargetFault Classify(Exception exception, bool yieldsOnLockTimeout)
     {
@@ -311,8 +311,8 @@ public sealed class PostgresTargetProvider : ITargetProvider
     /// Enumerates from the current connection, since <c>pg_database</c> is a shared catalog, skipping templates and databases closed to
     /// connections.
     /// <para>RDS leaves <c>rdsadmin</c> looking like a user database but <c>pg_hba.conf</c> rejects it (28000), so it is excluded by name,
-    /// like the
-    /// SQL Server screen (#1565). It is a literal so an empty <c>excludedDatabases</c> produces no parameters.</para>
+    /// like the SQL Server screen (#1565). It is a literal so an empty <c>excludedDatabases</c> produces no
+    /// parameters.</para>
     /// </summary>
     public (string ConnectionString, CollectorQuery Query) BuildDatabaseListPlan(
         string connectionString, IReadOnlyList<string>? excludedDatabases, IReadOnlyList<string>? databaseScope)

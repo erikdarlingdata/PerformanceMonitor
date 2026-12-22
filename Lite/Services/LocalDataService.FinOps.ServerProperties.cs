@@ -20,9 +20,9 @@ public partial class LocalDataService
 {
     /// <summary>
     /// Inventory facts. Every value needs no special permission, so any connected login succeeds, even an Azure SQL DB one lacking VIEW
-    /// DATABASE
-    /// STATE. Hardware columns are typed NULLs that keep the reader's column order. <see cref="HardwareQueryText"/> fills them, so that
-    /// sys.dm_os_sys_info is never referenced here and a permission gap cannot sink the row (#1535).
+    /// DATABASE STATE. Hardware columns are typed NULLs that keep the reader's column order.
+    /// <see cref="HardwareQueryText"/> fills them, so that sys.dm_os_sys_info is never referenced here and a permission
+    /// gap cannot sink the row (#1535).
     /// </summary>
     internal const string InventoryQueryText = @"
 DECLARE
@@ -217,9 +217,8 @@ SELECT
 
     /// <summary>
     /// Collected metrics for every server in the local DuckDB in one read (#4227). A server with a <c>server_properties</c> row and no
-    /// source rows
-    /// still gets an entry, all fields null. The set comes from <c>server_properties</c>, not <c>servers</c>, which nothing in this SKU
-    /// inserts into.
+    /// source rows still gets an entry, all fields null. The set comes from <c>server_properties</c>, not
+    /// <c>servers</c>, which nothing in this SKU inserts into.
     /// A removed server stays until retention purges it, which is harmless because callers look up by their own server ids.
     /// </summary>
     public async Task<Dictionary<int, ServerMetricsRow>> GetServerMetricsAsync()

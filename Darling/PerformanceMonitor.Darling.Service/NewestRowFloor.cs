@@ -14,14 +14,12 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// Where to start looking for a server's newest row, so the alert pass does not open every chunk back to it (#6968). TimescaleDB plans each
-/// chunk
-/// it visits at run time, so a stale or empty server is expensive.
+/// chunk it visits at run time, so a stale or empty server is expensive.
 /// <para>No fixed window: an offline server is still evaluated from its last row. A floor from a previous read's newest
-/// <c>collection_time</c> loses
-/// nothing, and it is a value off the column, so no clock frame or session TimeZone applies.</para>
+/// <c>collection_time</c> loses nothing, and it is a value off the column, so no clock frame or session TimeZone
+/// applies.</para>
 /// <para>A server with no row is read unbounded, then floored <see cref="EmptyProbeSlack"/> before that moment. A floor row dropped by
-/// retention or
-/// a purge is read again unbounded. State is in memory only.</para>
+/// retention or a purge is read again unbounded. State is in memory only.</para>
 /// </summary>
 internal sealed class NewestRowFloor
 {
@@ -66,8 +64,7 @@ internal sealed class NewestRowFloor
     /// </summary>
     /// <param name="serverId">The server read.</param>
     /// <param name="read">Runs ONE statement, bounded when <c>since</c> has a value. It captures the row into the caller's locals and
-    /// returns its
-    /// <c>collection_time</c>. On no row it returns null and must leave the locals as they were.</param>
+    /// returns its <c>collection_time</c>. On no row it returns null and must leave the locals as they were.</param>
     /// <param name="utcNow">The empty-read floor's clock, read after each read; <see cref="DateTime.UtcNow"/> when null.</param>
     internal async Task ReadAsync(int serverId, Func<DateTime?, Task<DateTime?>> read, Func<DateTime>? utcNow = null)
     {

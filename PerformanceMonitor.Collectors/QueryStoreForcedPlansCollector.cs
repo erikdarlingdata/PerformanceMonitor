@@ -17,21 +17,20 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// The plans Query Store has forced, per database, every pass (#5632). The <c>query_store</c> collector reads only plans that ran since its
-/// last
-/// pass, so an ignored force never reaches the store otherwise.
+/// last pass, so an ignored force never reaches the store otherwise.
 ///
 /// <para>Every pass writes a marker row per database (every payload column but <c>database_name</c> NULL), even with no forced plan, so a
-/// reader
-/// tells a removed force from a database not captured. Databases are those <see cref="QueryStoreCollector"/> collects.</para>
+/// reader tells a removed force from a database not captured. Databases are those <see cref="QueryStoreCollector"/>
+/// collects.</para>
 ///
 /// <para>Never join <c>sys.query_store_plan</c> and <c>sys.query_store_query</c> in one statement, since that join is expensive on a
-/// primary
-/// (#6221). The plan read is bounded by <see cref="MaxRowsPerDatabase"/> and no XML is read. The variant check is in the store
-/// (<c>DarlingForcedPlanStateReader</c>). Plain table (<see cref="StaysPlainTable"/>, #3035, #3044, #3107).</para>
+/// primary (#6221). The plan read is bounded by <see cref="MaxRowsPerDatabase"/> and no XML is read. The variant check
+/// is in the store (<c>DarlingForcedPlanStateReader</c>). Plain table (<see cref="StaysPlainTable"/>, #3035, #3044,
+/// #3107).</para>
 ///
 /// <para>An OBJECT-scoped <c>USE PLAN</c> guide in the query's own database is found by <c>scope_object_id</c> alone. One named in a later
-/// plan's
-/// XML is found store-side. <see cref="Row.VariantPlanIds"/> is always NULL, but the reader honors stored values.</para>
+/// plan's XML is found store-side. <see cref="Row.VariantPlanIds"/> is always NULL, but the reader honors stored
+/// values.</para>
 ///
 /// <para><c>plan_forcing_type_desc</c> needs SQL Server 2017 or Azure, else it is a typed NULL.</para>
 /// </summary>

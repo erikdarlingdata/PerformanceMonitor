@@ -14,13 +14,11 @@ namespace PerformanceMonitor.Common;
 /// Explains Azure SQL Database's "permission was denied on object 'server', database 'master'" for a server-scoped DMV (#1631).
 ///
 /// <para>It is not a missing grant: it cannot be granted at the server there. <c>VIEW DATABASE STATE</c> is enough except on Basic, S0, S1
-/// and
-/// elastic pool databases, where only the server admin, the Entra admin or a <c>##MS_ServerStateReader##</c> login can read these
-/// DMVs.</para>
+/// and elastic pool databases, where only the server admin, the Entra admin or a <c>##MS_ServerStateReader##</c> login
+/// can read these DMVs.</para>
 ///
 /// <para>Error 262 (#2512) names a database, so the message is read too: only tempdb gets a hint (there is no grant to issue there). In a
-/// user
-/// database there is one and the raw error says what it is.</para>
+/// user database there is one and the raw error says what it is.</para>
 ///
 /// <para>The hint is appended to the stored error, so the raw number and text stay searchable (#1591, #1679).</para>
 /// </summary>

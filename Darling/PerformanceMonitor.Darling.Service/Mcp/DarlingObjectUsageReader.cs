@@ -101,10 +101,9 @@ internal static class DarlingObjectUsageReader
 
     /// <summary>
     /// The names Query Store statements referenced over the window that can be objects of this database (#8784): unqualified or
-    /// own-database names
-    /// written in it, and names written in other databases with its name, compared ignoring case (stored folded by
-    /// <c>ObjectReferenceAggregator.FoldName</c>, $4 folded the same way). $1 server_id, $2 database_name, $3 first day, $4 database name
-    /// folded.
+    /// own-database names written in it, and names written in other databases with its name, compared ignoring case
+    /// (stored folded by <c>ObjectReferenceAggregator.FoldName</c>, $4 folded the same way). $1 server_id, $2
+    /// database_name, $3 first day, $4 database name folded.
     ///
     /// <para>Two arms, each on its own index, because one <c>OR</c> could seek only on <c>server_id</c>. The cross-database arm repeats
     /// <c>referenced_database &lt;&gt; ''</c> so the planner can use the partial index.</para>
@@ -202,13 +201,11 @@ internal static class DarlingObjectUsageReader
 
     /// <summary>
     /// Rows of other databases' newest dependency lists that name the asked database by a three-part name, so an object used only through
-    /// them is
-    /// not called unused (#8784). Matched ignoring case. A linked-server row is never this server's database. $1 server id, $2 database
-    /// name.
+    /// them is not called unused (#8784). Matched ignoring case. A linked-server row is never this server's database.
+    /// $1 server id, $2 database name.
     ///
     /// <para>PostgreSQL has no skip scan, so a recursive one finds the database names and a <c>LATERAL</c> top-1 each newest capture,
-    /// instead of
-    /// reading every retained row.</para>
+    /// instead of reading every retained row.</para>
     ///
     /// <para>The second <c>LATERAL</c> repeats <c>COALESCE(referenced_database, '') &lt;&gt; ''</c> so the partial index applies.</para>
     /// </summary>

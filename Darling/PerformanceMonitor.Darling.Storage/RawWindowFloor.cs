@@ -15,11 +15,9 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The raw-tier window floor probe (#4231). Raw rows drop at 4 days when TimescaleDB rollups are armed, so a longer top-N window silently
-/// serves
-/// less, and its cost-ranked rows say nothing about how far back it reached.
+/// serves less, and its cost-ranked rows say nothing about how far back it reached.
 /// <para>The floor is the oldest row at or before the window's end, not bounded below, or a quiet start reads as a cut. Null when the
-/// window holds
-/// nothing. It is unfiltered by database or module, so a caller's filter cannot narrow it.</para>
+/// window holds nothing. It is unfiltered by database or module, so a caller's filter cannot narrow it.</para>
 /// <para>In Storage because the viewer and MCP tools share the SQL and the viewer does not reference the service (#1661, #2530).</para>
 /// </summary>
 public static class RawWindowFloor
@@ -72,12 +70,10 @@ public static class RawWindowFloor
 
     /// <summary>
     /// The <c>procedure_stats</c> probe (#5449). Only procedures that did work get rows, so a SUCCESS run in <c>collection_log</c> inside
-    /// the window
-    /// also proves coverage.
+    /// the window also proves coverage.
     /// <para>The floor is the earlier of the oldest row and the first run retention left standing. SQL cannot read the raw policy, so the
-    /// cut comes
-    /// from the log: G is the newest SUCCESS run with <c>rows_collected &gt; 0</c> inside the window and before the oldest row (no bound
-    /// when no row),
+    /// cut comes from the log: G is the newest SUCCESS run with <c>rows_collected &gt; 0</c> inside the window and
+    /// before the oldest row (no bound when no row),
     /// and coverage starts after G. With no G it is the oldest run. $1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
     private static string ProcedureFloorSql() => $"""

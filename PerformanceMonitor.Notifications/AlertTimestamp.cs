@@ -13,8 +13,7 @@ namespace PerformanceMonitor.Notifications;
 
 /// <summary>
 /// The only server-local to UTC conversion for alert bodies, and the only two timestamp renderings. Every stamp names its frame, because a
-/// body
-/// is split, filtered and re-read downstream, so a frame declared once at the top is lost.
+/// body is split, filtered and re-read downstream, so a frame declared once at the top is lost.
 /// <para>UTC, because <c>alert_time</c> and the engine's own instants are UTC.</para>
 /// <para>With no measured <c>utc_offset_minutes</c> for the server, an instant renders with <see cref="UnknownOffsetMarker"/>, never
 /// <see cref="UtcMarker"/>. Do not <c>COALESCE</c> the offset to 0 here: the notification is the reader's only copy.</para>
@@ -38,8 +37,8 @@ public static class AlertTimestamp
 
     /// <summary>
     /// A monitored server's wall-clock instant as naive UTC, given its offset (<c>DATEDIFF(MINUTE, GETUTCDATE(), GETDATE())</c>, negative
-    /// west of
-    /// UTC). Null when the offset is null or the shift leaves <see cref="DateTime"/>'s range (a <see cref="DateTime.MinValue"/> sentinel).
+    /// west of UTC). Null when the offset is null or the shift leaves <see cref="DateTime"/>'s range (a
+    /// <see cref="DateTime.MinValue"/> sentinel).
     /// <para>The range is checked rather than caught: the sum cannot overflow <see cref="long"/>.</para>
     /// </summary>
     public static DateTime? ToUtc(DateTime serverLocal, int? utcOffsetMinutes)

@@ -17,12 +17,11 @@ namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
 /// The <c>store</c> form of a listener's <c>tls</c> block (#7718): a certificate from a Windows certificate store, where internal-CA
-/// certificates
-/// often have non-exportable keys, so no PFX can be made.
+/// certificates often have non-exportable keys, so no PFX can be made.
 ///
 /// <para><see cref="Load"/> is fail-closed like the file forms: it throws <see cref="InvalidOperationException"/> naming the setting and
-/// the caller
-/// degrades to loopback-only. The store is read once at start, so a renewed certificate is picked up at the next start.</para>
+/// the caller degrades to loopback-only. The store is read once at start, so a renewed certificate is picked up at the
+/// next start.</para>
 ///
 /// <para>No key material is read, logged or exported: the key is proved usable by signing one byte, and messages carry only the thumbprint,
 /// subject and account name.</para>
@@ -85,12 +84,11 @@ internal static class DarlingTlsStore
     /// The caller owns every candidate, the returned one included.
     ///
     /// <para><b>Thumbprint:</b> exact match with a private key. Lifetime is not judged here, so an expired or not-yet-valid certificate
-    /// reaches the
-    /// shared lifetime gate, which refuses it and publishes its dates for the expiry self-alert.</para>
+    /// reaches the shared lifetime gate, which refuses it and publishes its dates for the expiry self-alert.</para>
     ///
     /// <para><b>Subject:</b> a DNS name in a dNSName SAN (never the CN), valid at <paramref name="nowUtc"/>, with Server Authentication
-    /// usage and a
-    /// private key. Newest <c>NotBefore</c> wins, then <c>NotAfter</c>, then thumbprint, so store order never decides.</para>
+    /// usage and a private key. Newest <c>NotBefore</c> wins, then <c>NotAfter</c>, then thumbprint, so store order
+    /// never decides.</para>
     /// </summary>
     internal static X509Certificate2 Select(
         IReadOnlyList<X509Certificate2> candidates,
@@ -101,8 +99,8 @@ internal static class DarlingTlsStore
 
     /// <summary>
     /// Every qualifying certificate in try order, never empty (#7865). A thumbprint pin has no fallback. A subject lists newest first, so
-    /// the
-    /// loader can serve the next when a key cannot be opened. <c>UnreadableSan</c> counts certificates skipped for an unreadable SAN.
+    /// the loader can serve the next when a key cannot be opened. <c>UnreadableSan</c> counts certificates skipped for
+    /// an unreadable SAN.
     /// </summary>
     internal static (IReadOnlyList<X509Certificate2> Ordered, int UnreadableSan) SelectAll(
         IReadOnlyList<X509Certificate2> candidates,

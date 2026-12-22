@@ -33,8 +33,8 @@ public class TempDbSpaceInfo
 
     /// <summary>
     /// The <c>collection_time</c> of the <c>tempdb_stats</c> row read, the persistence gate's observation identity (#3653). The sweep is
-    /// faster than
-    /// the collector, so without it a re-read row counts as two samples. Null makes the gate count sweeps, which still fires.
+    /// faster than the collector, so without it a re-read row counts as two samples. Null makes the gate count sweeps,
+    /// which still fires.
     /// </summary>
     public DateTime? CollectionTimeUtc { get; set; }
 
@@ -77,17 +77,15 @@ public class TempDbSpaceInfo
 
     /// <summary>
     /// The <see cref="ReservedPercent"/> denominator: the ceiling where there is one, else the allocation (#2515). Against the allocation
-    /// the
-    /// percentage measures distance to the next autogrow, not to where tempdb cannot grow. The larger wins, since a cap below the file size
-    /// would report over 100%. No size floor, which would silence a full large tempdb.
+    /// the percentage measures distance to the next autogrow, not to where tempdb cannot grow. The larger wins, since a
+    /// cap below the file size would report over 100%. No size floor, which would silence a full large tempdb.
     /// </summary>
     public double CapacityMb => MaxSizeMb > 0 ? Math.Max(MaxSizeMb, AllocatedMb) : AllocatedMb;
 
     /// <summary>
     /// <see cref="TotalReservedMb"/> as a share of <see cref="CapacityMb"/> (#3144). Reserved, not used, is the right basis: a reserved
-    /// page is
-    /// committed and a spill reserves before it fills, and no cheap used figure covers internal objects and the version store. Every
-    /// rendered label
+    /// page is committed and a spill reserves before it fills, and no cheap used figure covers internal objects and the
+    /// version store. Every rendered label
     /// says "reserved" (<c>TempDbReservedLabelProvenanceTests</c>).
     /// </summary>
     public double ReservedPercent => CapacityMb > 0

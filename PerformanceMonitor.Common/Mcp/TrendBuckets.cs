@@ -51,8 +51,7 @@ internal readonly record struct TrendBudget(int AutoPoints, int MaxPoints, bool 
 
 /// <summary>
 /// How the windowed trend reads size their points on both SKUs (#3897): one fixed-width bucket each, near <see cref="McpPointBudget"/>
-/// points,
-/// or the caller's <c>bucket_minutes</c>.
+/// points, or the caller's <c>bucket_minutes</c>.
 ///
 /// <para>Widths come from <see cref="LadderMinutes"/> and each divides a day, so no bucket straddles UTC midnight. Both SKUs bucket from
 /// <see cref="OriginSql"/>, so a width that does not divide a day still bins alike.</para>

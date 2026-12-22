@@ -60,9 +60,8 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>
     /// The watermark cache block of <see cref="RunCoreAsync"/>, separate so a live-PostgreSQL test can run it (#4197). The #2797 gate is
-    /// called in
-    /// here, not passed as a bool, because <see cref="ServerWatermarkDispatchGateTests"/> requires every body doing the server-scoped read
-    /// to call it.
+    /// called in here, not passed as a bool, because <see cref="ServerWatermarkDispatchGateTests"/> requires every body
+    /// doing the server-scoped read to call it.
     /// </summary>
     internal async Task<(DateTime? Watermark, bool WatermarkFromUtcColumn, long? NumericWatermark, long ServerWatermarkMs, bool WatermarkCacheEligible, bool ServerWatermarkDiscarded)> ResolveServerWatermarkAsync<TRow>(
         ServerRuntime server,
@@ -148,9 +147,8 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>
     /// A batch with an identity regression (the target's MAX(instance_id) fell below the store's watermark: reseed, msdb restore or
-    /// failover)
-    /// must invalidate the cached watermark, not advance it (#4487). Advance keeps the greater old value, so every later cycle would take
-    /// the
+    /// failover) must invalidate the cached watermark, not advance it (#4487). Advance keeps the greater old value, so
+    /// every later cycle would take the
     /// regressed arm.
     /// </summary>
     internal void CommitServerWatermark<TRow>(
@@ -274,9 +272,8 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>
     /// A failed item: drop its staged contribution, and its cache entry only if a batch was staged, since the write may or may not have
-    /// committed
-    /// (#5684). With nothing staged the cached value is still exact, and a database failing every cycle must not become a store read every
-    /// cycle.
+    /// committed (#5684). With nothing staged the cached value is still exact, and a database failing every cycle must
+    /// not become a store read every cycle.
     /// </summary>
     internal void DiscardQueryStoreDatabaseWatermark(
         ServerRuntime server, string database, Dictionary<string, StagedDatabaseWatermark> staged)

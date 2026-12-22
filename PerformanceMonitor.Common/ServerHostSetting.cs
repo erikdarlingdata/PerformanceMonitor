@@ -17,9 +17,8 @@ namespace PerformanceMonitor.Common;
 /// The rule for SQL Server host text in a new or edited registration (#6352), on every path: web, MCP, command line, Viewer and Lite.
 ///
 /// <para>SqlClient reads a protocol prefix (<c>np:</c>, <c>lpc:</c>, <c>admin:</c>) or a path-like host (<c>\\host\pipe\...</c>) as a named
-/// pipe,
-/// shared memory or DAC, and a named pipe opens over SMB with the process's Windows credentials even for SQL authentication. So a host is
-/// refused
+/// pipe, shared memory or DAC, and a named pipe opens over SMB with the process's Windows credentials even for SQL
+/// authentication. So a host is refused
 /// when it starts with <c>\</c>, <c>/</c> or letters and <c>:</c>, except <c>tcp:</c>. Text that parses as an IP address is allowed
 /// (IPv6).</para>
 ///
@@ -176,13 +175,12 @@ public static class ServerHostSetting
 
     /// <summary>
     /// The Data Source for every SqlClient connection to a monitored server: the host with <c>tcp:</c> in front (#6352). Without it
-    /// SqlClient falls
-    /// back to a named pipe, which sends the process's Windows credentials over SMB even for SQL authentication. The stored host is not
-    /// rewritten.
+    /// SqlClient falls back to a named pipe, which sends the process's Windows credentials over SMB even for SQL
+    /// authentication. The stored host is not rewritten.
     ///
     /// <para>Returned as typed: a host with a protocol prefix (matched as <see cref="Refusal"/> matches), and a local-machine host, which
-    /// keeps
-    /// shared memory (TCP is off by default on Developer and Express) and cannot send credentials off the machine.</para>
+    /// keeps shared memory (TCP is off by default on Developer and Express) and cannot send credentials off the
+    /// machine.</para>
     /// </summary>
     public static string TcpDataSource(string host)
     {

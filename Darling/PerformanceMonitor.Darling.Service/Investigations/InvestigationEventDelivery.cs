@@ -585,9 +585,9 @@ public sealed class InvestigationEventDelivery
 
     /// <summary>
     /// The Slack and Teams destinations of a report notice: the route's own URL, else the settings' channel when on (#6979). The route is
-    /// not
-    /// re-matched against the request's metric, scope or tag, so a later edit cannot divert the notice to the parent channel. Nothing for a
-    /// disabled route or a channel it turns off (<see cref="NotificationRoute.IsOffFor"/>).
+    /// not re-matched against the request's metric, scope or tag, so a later edit cannot divert the notice to the
+    /// parent channel. Nothing for a disabled route or a channel it turns off
+    /// (<see cref="NotificationRoute.IsOffFor"/>).
     /// </summary>
     internal static IReadOnlyList<(string Channel, string Destination)> ReportNoticeTargets(
         NotificationRoute route, IAlertSettings defaults)

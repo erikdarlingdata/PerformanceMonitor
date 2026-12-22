@@ -18,21 +18,18 @@ namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
 /// The process's shared tier of baseline buckets (#3941), so one (server, metric[, member]) series is computed once per analysis hour
-/// across
-/// every caller.
+/// across every caller.
 ///
 /// <para>A cache, not shared providers, because hosts read the store as different roles (#3914) and a provider carries its data
 /// source.</para>
 ///
 /// <para>An entry answers only the analysis hour it was computed for and dies <see cref="PgBaselineProvider.CacheTtl"/> after the compute,
-/// except a
-/// daily-cache arm (<see cref="PgBaselineProvider.IsDailyCacheArm"/>), bounded by its analysis day (#4248).
+/// except a daily-cache arm (<see cref="PgBaselineProvider.IsDailyCacheArm"/>), bounded by its analysis day (#4248).
 /// <see cref="PgBaselineProvider.IsFresh"/>
 /// serves the live check and the sweep.</para>
 ///
 /// <para>Only a successful compute is shared, so one caller's timeout blanks nobody else. The provider type is part of the key. Threshold
-/// and
-/// registration changes do not invalidate.</para>
+/// and registration changes do not invalidate.</para>
 /// </summary>
 public sealed class BaselineCache
 {

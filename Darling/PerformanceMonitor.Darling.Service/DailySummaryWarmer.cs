@@ -26,12 +26,10 @@ namespace PerformanceMonitor.Darling.Service;
 ///
 /// <para>A pass runs <see cref="StartDelay"/> after start, then after each UTC day boundary. A failed or refused pass backs off
 /// (<see cref="RetryDelayFor"/>), never past the next due pass. No pass runs while the service is paused, a repair is rebuilding rollups,
-/// no web
-/// or MCP host is on, or <c>dailySummaryWarmerEnabled</c> is off (#8554).</para>
+/// no web or MCP host is on, or <c>dailySummaryWarmerEnabled</c> is off (#8554).</para>
 ///
 /// <para>One server at a time, under the read-admission gate (<see cref="ReadAdmission"/>) as the <c>7d+</c> web read, so a visitor's read
-/// is
-/// ahead. A refusal ends the pass. A pass straddling midnight is followed by the new day's pass.</para>
+/// is ahead. A refusal ends the pass. A pass straddling midnight is followed by the new day's pass.</para>
 ///
 /// <para>A pass repeats every <see cref="RefreshInterval"/>, because days before the retention horizon are served for one hour only
 /// (#8824).</para>

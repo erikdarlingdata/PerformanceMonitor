@@ -16,8 +16,8 @@ namespace PerformanceMonitor.Collectors;
 /// <para>262 is included (#2512), or a database-scoped DMV denial would be ERROR every cycle.</para>
 ///
 /// <para>Not here: 208 (<see cref="CollectorTargetFault.ObjectMissing"/>, needs install or upgrade) and 1222 (a lock-timeout yield). 297
-/// can also
-/// mean the XE session is gone, but the worker raises its own exception type for that before classification.</para>
+/// can also mean the XE session is gone, but the worker raises its own exception type for that before
+/// classification.</para>
 /// </summary>
 public static class SqlServerPermissionErrors
 {

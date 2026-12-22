@@ -14,9 +14,8 @@ namespace PerformanceMonitor.Analysis;
 /// <summary>
 /// Whether a server's remediation credential can drive the targeted plan-cache eviction, and why not (#2138).
 /// <para>Two facts stay separate because an operator fixes them differently: the engine has the statement or not (no grant changes that),
-/// and the
-/// credential holds <c>ALTER SERVER STATE</c> or not. Neither is predicted from a per-platform table: the first comes from the registered
-/// engine
+/// and the credential holds <c>ALTER SERVER STATE</c> or not. Neither is predicted from a per-platform table: the first
+/// comes from the registered engine
 /// edition, the second from a read-only <c>has_perms_by_name</c> probe run as the remediation credential.</para>
 /// </summary>
 /// <param name="StatementSupported">The engine edition has <c>DBCC FREEPROCCACHE</c> at all.</param>
@@ -58,8 +57,7 @@ public sealed record OperatorRemediationSurface(bool EvictFirstOffered, string? 
 /// <summary>
 /// The #2138 arming gate: does an operator get an action surface for this force-plan target, and which levers.
 /// <para>Eligibility comes only from <see cref="StructuredForcePlanTarget.Eligible"/> and <see cref="StructuredForcePlanTarget.Blockers"/>,
-/// the
-/// fields an MCP consumer reads. A second evidence question here would be a second policy path.</para>
+/// the fields an MCP consumer reads. A second evidence question here would be a second policy path.</para>
 /// <para>Nullable rather than an "enabled" flag, so a server with no remediation credential gets no button at all, not a greyed one.</para>
 /// </summary>
 public static class OperatorRemediationGate
