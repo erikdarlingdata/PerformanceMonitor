@@ -29,23 +29,20 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The service's self-alerts: "is my collection working" conditions for an unattended headless service.
-/// All route through the same <see cref="IAlertDeliverer"/> as the shared alert engine (delivery cooldown,
-/// restart replay) and the same <c>config_alert_log</c> history. Later conditions cite their issue in the body.
+/// The headless service's self-alerts ("is my collection working"). All go through the same
+/// <see cref="IAlertDeliverer"/> (delivery cooldown, restart replay) and <c>config_alert_log</c> as the shared engine.
 /// <list type="number">
-/// <item><b>Collection Stopped</b>: no SUCCESS in <c>collection_log</c> within a staleness window, or the last N runs all failed.</item>
-/// <item><b>Server Unreachable / Restored</b>: fired on the connect edge in <see cref="DarlingWorker"/>'s loop,
-///   with the Dashboard's metric names so history and the <c>AlertSeverity</c> map match.</item>
-/// <item><b>Capture Down</b>: a missing or denied blocking/deadlock XE session, from the <c>SESSION_MISSING</c> status.</item>
-/// <item><b>Store Disk Pressure</b>: fleet-level, polled once per sweep. A full store volume stops collection for the
-///   whole fleet. Not Lite's archive-then-reset, which would wipe every tenant of the shared store.</item>
-/// <item><b>Availability Group health</b> (#991): failover, replica disconnect or reconnect, sync fell behind,
-///   database suspended. <c>sys.dm_hadr_*</c> on a SECONDARY carries only that replica's rows, so full coverage
-///   needs the primary monitored. Gated on <c>notify_ag_health</c> (V35), keyed per AG grain.</item>
+/// <item><b>Collection Stopped</b>: no SUCCESS in <c>collection_log</c> in the window, or the last N runs all failed.</item>
+/// <item><b>Server Unreachable / Restored</b>: the connect edge in <see cref="DarlingWorker"/>, with the Dashboard's
+///   metric names so history and the <c>AlertSeverity</c> map match.</item>
+/// <item><b>Capture Down</b>: a missing or denied blocking/deadlock XE session (<c>SESSION_MISSING</c>).</item>
+/// <item><b>Store Disk Pressure</b>: fleet-level. A full store volume stops collection for the whole fleet. Never use
+///   Lite's archive-then-reset, which would wipe every tenant of the shared store.</item>
+/// <item><b>Availability Group health</b> (#991): <c>sys.dm_hadr_*</c> on a SECONDARY carries only that replica's
+///   rows, so full coverage needs the primary monitored. Gated on <c>notify_ag_health</c> (V35), keyed per AG grain.</item>
 /// </list>
-/// Each condition is EDGE-TRIGGERED: it fires on the transition, and recovery writes a "Resumed/Restored/Resolved"
-/// row (<see cref="BuildResolutionRecord"/>). Gated on <c>alerts.enabled</c> plus, for the connect edge,
-/// <c>notify_connection_changes</c> (V20).
+/// Each condition is EDGE-TRIGGERED, and recovery writes a resolution row (<see cref="BuildResolutionRecord"/>).
+/// Gated on <c>alerts.enabled</c>, plus <c>notify_connection_changes</c> (V20) for the connect edge.
 /// </summary>
 internal sealed partial class DarlingSelfAlertEvaluator
 {
@@ -248,11 +245,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private static readonly TimeSpan CostRegressionBaselineWindow = TimeSpan.FromDays(14);
 
     /// <summary>
-    /// #3443: a collector reaches the paging channel only when selected on at least this many servers AND on more
-    /// than half the servers it ran on in <see cref="CollectorCostDenominatorWindow"/>. Everything else goes to
-    /// <see cref="CollectorCostDigestMetric"/>.
-    /// "More than half" says the rise is a property of the collector (shared code or store), with no number to tune.
-    /// The floor of 2 exists because a majority of one is one.
+    /// #3443: a collector pages only when selected on at least this many servers AND more than half the servers it ran
+    /// on in <see cref="CollectorCostDenominatorWindow"/>, else it goes to <see cref="CollectorCostDigestMetric"/>.
+    /// The floor of 2 is because a majority of one is one.
     /// </summary>
     private const int CostRegressionFleetWideMinServers = 2;
 
@@ -271,12 +266,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private const string CollectorCostDigestKey = "costdigest";
 
     /// <summary>
-    /// Daily, for <see cref="StaleMuteRefire"/>'s reason: the shared cooldown is clamped to two hours and a day's
-    /// per-run cost does not change twelve times a day. The interval is the period findings are collected into one document (#3443).
-    /// <para>Gated on DELIVERED-TODAY from <see cref="ISelfAlertDeliveryStampStore"/>, not an in-memory fired-today flag,
-    /// so a restart does not re-announce (#3580). The stamp is written only when the deliverer reports something other than
-    /// <see cref="AlertDelivery.ChannelFailed"/>, so a failed delivery retries. A store fault falls back to the in-memory
-    /// gate and warns (fail-open toward delivering).</para>
+    /// Daily: a day's per-run cost does not change between the shared cooldown's re-fires. Findings are collected into
+    /// one document per interval (#3443).
+    /// <para>Gated on the persisted DELIVERED-TODAY stamp (<see cref="ISelfAlertDeliveryStampStore"/>) so a restart does
+    /// not re-announce (#3580). <see cref="AlertDelivery.ChannelFailed"/> is not stamped, so it retries. A store fault
+    /// falls back to the in-memory gate and warns (fail-open toward delivering).</para>
     /// </summary>
     internal static readonly TimeSpan CollectorCostDigestInterval = TimeSpan.FromDays(1);
 
@@ -378,13 +372,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal const string DiskPressureResolvedMetric = "Store Disk Pressure Resolved";
 
     /// <summary>
-    /// The synthetic server label every FLEET-LEVEL store self-alert fires under. The store is not in the
-    /// monitored-server registry, so this resolves to NOTHING: <c>DarlingServerResolver</c> cannot match it, and the
-    /// deliverer's #1236 int.TryParse override no-ops on it like the non-numeric <see cref="DiskKey"/>.
-    /// A const because <c>DarlingTriageEndpoint.IsFleetLevelStoreServer</c> must recognize this exact label to serve
-    /// store reads instead of per-server ones (#2768). Rename both together.
-    /// <para>#3500: the DEFAULT. <c>peers.storeName</c> overrides it through <see cref="EffectiveStoreLabel"/> and
-    /// <see cref="_storeLabel"/>, the ONE seam every fire site reads (pinned from source by the tests).</para>
+    /// The server label for every FLEET-LEVEL store self-alert. It resolves to no monitored server
+    /// (<c>DarlingServerResolver</c>, and the #1236 int.TryParse override no-ops on it).
+    /// <c>DarlingTriageEndpoint.IsFleetLevelStoreServer</c> matches this exact text (#2768), so rename both together.
+    /// <para>#3500: the default. <c>peers.storeName</c> overrides it through <see cref="EffectiveStoreLabel"/> and
+    /// <see cref="_storeLabel"/>, the one seam every fire site reads.</para>
     /// </summary>
     internal const string StoreServerLabel = "Monitor Store";
 
@@ -408,11 +400,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly string _storeLabel;
 
     /// <summary>
-    /// The delivery identity key for one fleet-level self-alert family (#3500): the family key itself under the
-    /// shipped label, else <c>"label:family"</c>. The delivery fingerprint's no-incident fallback concatenates
-    /// serverKey with the metric (<c>WebhookAlertService.DerivePagerDutyDedupKey</c>), so without the label two
-    /// stores' work items would collide. The family key stays inside so per-object families keep distinct cooldowns.
-    /// History storage is unaffected: non-numeric keys collapse into the write-only server_id 0 bucket (#3456).
+    /// Delivery identity key for a fleet-level self-alert family (#3500): the family key under the shipped label, else
+    /// <c>"label:family"</c>. The fingerprint fallback concatenates serverKey with the metric, so without the label two
+    /// stores' work items collide (<c>WebhookAlertService.DerivePagerDutyDedupKey</c>). History is unaffected (#3456).
     /// </summary>
     private string StoreKey(string familyKey) =>
         _storeLabel == StoreServerLabel ? familyKey : _storeLabel + ":" + familyKey;
@@ -522,13 +512,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal static readonly TimeSpan StaleMuteAge = TimeSpan.FromDays(7);
 
     /// <summary>
-    /// How long this condition waits before re-stating itself while a stale rule is still there. The only condition here
-    /// that does not re-fire on the shared alert cooldown (<c>IAlertEngineSettings.CooldownMinutes</c>, at most 120).
-    /// <para>The fact changes on a scale of DAYS: a rule's creation date against a seven-day bound is identical every
-    /// sweep. The shared cooldown would flood the channel about it, which is what a permanent mute rule is usually
-    /// created to prevent. A five-minute cadence would also make muting the only survivable setting, manufacturing the
-    /// blind spot this condition reports (#3348). Daily dominates the cooldown's ceiling under every setting.</para>
-    /// <para>Not configurable, for the <see cref="StaleMuteAge"/> reason.</para>
+    /// Re-fire interval while a stale rule remains, instead of the shared cooldown (at most 120 minutes): the fact
+    /// changes over days, and a flood would push people to mute the only condition that reports stale mutes (#3348).
+    /// Not configurable, for the <see cref="StaleMuteAge"/> reason.
     /// </summary>
     internal static readonly TimeSpan StaleMuteRefire = TimeSpan.FromDays(1);
 
@@ -669,12 +655,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private const string CompressionKeyPrefix = "compressjob:";
 
     /// <summary>
-    /// #3816: the metric a dead or hung CONTINUOUS-AGGREGATE REFRESH policy fires under.
-    /// <para>A new name beside <see cref="CompressionJobMetric"/>, not a widening of it. A metric name is a persisted
-    /// identity (history rows, mute rules, notification routes, the triage read map), so renaming the compression name
-    /// would orphan them, and muting one condition must not mute the other.</para>
-    /// <para>One tier per name: this one is always Critical and <see cref="RetentionJobStuckMetric"/> always Warning,
-    /// so <c>AlertSeverity.ForMetric</c> never styles a row by a name that disagrees with its tier (#3635).</para>
+    /// #3816: metric for a dead or hung continuous-aggregate refresh policy. Separate from
+    /// <see cref="CompressionJobMetric"/> because a metric name is a persisted identity (history, mutes, routes, triage
+    /// map) and muting one must not mute the other. One tier per name: always Critical, and
+    /// <see cref="RetentionJobStuckMetric"/> always Warning, so <c>AlertSeverity.ForMetric</c> matches (#3635).
     /// </summary>
     internal const string RefreshJobStuckMetric = "Refresh Job Stuck";
 
@@ -734,12 +718,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, DateTime> _lastPolicyJobFailureAlert = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #3816: the metric the <c>total_failures</c> arm fires under, for a policy job that FAILED since the previous
-    /// hourly sample and whose last run reports <c>Failed</c>.
-    /// <para>A third name, because a job that fails and retries is alive (the stuck arms stay silent) and nothing else
-    /// alerts on it (#2136 filters to <c>last_run_status = 'Success'</c>, #2813 judges a PAUSED policy). Fired at
-    /// INFORMATION via the declared INFO arm in <c>AlertSeverity.ForMetric</c>: the response is to read the PostgreSQL
-    /// log, not to wake anybody.</para>
+    /// #3816: metric for a policy job that failed since the previous hourly sample with last run <c>Failed</c>. A
+    /// retrying job is alive, so the stuck arms stay silent and #2136 and #2813 do not judge it. INFORMATION tier via
+    /// <c>AlertSeverity.ForMetric</c>: read the PostgreSQL log.
     /// </summary>
     internal const string PolicyJobFailingMetric = "Store Job Failing";
 
@@ -970,16 +951,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private const string CheckpointerKey = "checkpointer";
 
     /// <summary>
-    /// The read deadline a checkpoint sync is set against, in ms (#3783, #4037): the MCP host's and alert pass's read
-    /// deadline, so a sync past it can stall a read that started inside it.
-    /// <para>Attribution and a floor, not a breach (#9549). The alert fires when a store read or collector write suffered
-    /// during a sync of at least this length, or a checkpoint was requested. A long sync with nothing suffering is not a
-    /// finding: where PostgreSQL cannot flush early (every <c>*_flush_after</c> is 0, as on Windows) a checkpoint's whole
-    /// write lands on its fsync.</para>
-    /// <para>The requested arm (<c>checkpoints_requested &gt; 0</c>) has no threshold: a requested checkpoint comes from WAL
-    /// reaching <c>max_wal_size</c>, a base backup, or a <c>CHECKPOINT</c> statement, and the counters do not say which (#4758).
-    /// Both arms are judged on intervals with no postmaster restart (#3955). Not a knob, for
-    /// <see cref="ToastSlackUtilisationBarPercent"/>'s reason.</para>
+    /// Sync duration a checkpoint is judged against, in ms: the MCP host's and alert pass's read deadline (#3783, #4037).
+    /// <para>A floor for attribution, not a breach (#9549): alert only when a store read or write suffered during such a
+    /// sync, or a checkpoint was requested. With every <c>*_flush_after</c> 0 (Windows) the whole write lands on fsync.</para>
+    /// <para>A requested checkpoint has no threshold, and the counters do not say what requested it (#4758). Both arms
+    /// judge only intervals with no postmaster restart (#3955).</para>
     /// </summary>
     internal const long CheckpointSyncBarMs = 10_000;
 
@@ -1196,14 +1172,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly Func<TimeSpan, CancellationToken, Task> _retryDelay;
 
     /// <summary>
-    /// Runs a store read through the alert pass's SHARED retry seam (#3854): on a command timeout only, re-asked once after
-    /// <see cref="DarlingAlertReadAdapter.AlertPassRetryDelaySeconds"/> and tallied on <see cref="_readFailures"/>. Forwards
-    /// to the adapter's static overload so there is one retry decision.
-    /// <para><see cref="DarlingAlertReadAdapter.IsCommandTimeout"/> is true for a <see cref="TimeoutException"/> anywhere in
-    /// the chain and nothing else: not a <see cref="Npgsql.PostgresException"/> (the store's <c>statement_timeout</c>, SQLSTATE
-    /// <c>57014</c>, is the backend answering), not cancellation through the pass token, and not a reset socket (a connection
-    /// fault the count should keep reporting).</para>
-    /// <para>Every read below is a thin non-async forwarder over a private <c>…CoreAsync</c> sibling, the shape
+    /// A store read through the alert pass's shared retry (#3854): on a command timeout only, re-asked once after
+    /// <see cref="DarlingAlertReadAdapter.AlertPassRetryDelaySeconds"/> and tallied on <see cref="_readFailures"/>.
+    /// <para><see cref="DarlingAlertReadAdapter.IsCommandTimeout"/> matches a <see cref="TimeoutException"/> only: not the
+    /// store's <c>statement_timeout</c> (SQLSTATE <c>57014</c>), pass cancellation or a reset socket.</para>
+    /// <para>Each read is a non-async forwarder over a <c>…CoreAsync</c> sibling, the shape
     /// <c>EveryStoreReadOnTheEvaluator_GoesOutThroughTheSeam</c> derives from source.</para>
     /// </summary>
     /// <param name="serverId">
@@ -1240,15 +1213,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /* ---------------- store-polled self-alerts (collection-stopped + capture-down) ---------------- */
 
     /// <summary>
-    /// Evaluates the store-polled self-alerts for one server from its <c>collection_log</c>. Gated on the master alerts
-    /// switch. Collection-stopped runs for EVERY server, connected or not (an unreachable server has stopped collecting).
-    /// Capture-down runs only for a connected server. Failure-isolated per condition.
+    /// Store-polled self-alerts for one server from <c>collection_log</c>, gated on the alerts switch and
+    /// failure-isolated per condition. Collection-stopped runs for every server, connected or not. Capture-down only
+    /// for a connected one.
     /// </summary>
-    /// <param name="captureSessions">#8528: what the service's own ensure of the capture sessions found on this server, judged
-    /// beside the store's newest rows by <see cref="ApplyCaptureDownAsync"/>. Null is an empty report.</param>
-    /// <param name="captureSessionsAfterRead">#8528: the same report taken again after the capture read returns, because a run
-    /// can set a hold and write its row while the reads are in flight. A capture either report holds is held
-    /// (<see cref="HeldByEither"/>). Null takes the first report alone.</param>
+    /// <param name="captureSessions">#8528: what the service's own ensure of the capture sessions found, judged beside the
+    /// store's newest rows by <see cref="ApplyCaptureDownAsync"/>. Null is an empty report.</param>
+    /// <param name="captureSessionsAfterRead">#8528: the report taken again after the capture read, since a run can set a
+    /// hold and write its row meanwhile. Either report holding a capture holds it (<see cref="HeldByEither"/>).</param>
     public async Task EvaluateStoreAlertsAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, bool connected, CancellationToken cancellationToken,
         CollectorTargetEngine engine = CollectorTargetEngine.SqlServer,
