@@ -637,9 +637,9 @@ public sealed class DarlingMcpToolsTests
 
             /* #4734: the tool writes through the removal rule. A partial name is answered under the resolved name, and a
                name no server answers to is refused with nothing written. */
-            var partialJson = await DarlingMcpTools.MuteAnalysisFinding(
+            var partialNameJson = await DarlingMcpTools.MuteAnalysisFinding(
                 analysisService, postgres, "an4-mcp-e2e-partial-hash", TestServerName[1..], "an4 e2e partial name");
-            using (var doc = JsonDocument.Parse(partialJson))
+            using (var doc = JsonDocument.Parse(partialNameJson))
             {
                 Assert.Equal(TestServerName, doc.RootElement.GetProperty("server").GetString());
             }
