@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -224,6 +225,9 @@ LIMIT 25";
         if (context.ObservedDurationMs <= 0)
             return;
 
+        /* On its own, ahead of the returns below: it needs neither a capture nor a ceiling (#12769). */
+        await CollectDroppedSessionsFactAsync(context, facts);
+
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
@@ -409,12 +413,162 @@ LIMIT 25";
             }
 
             facts.Add(fact);
+
+            var peakInstant = useNumbackends ? level.PeakAt : peakAt;
+            if (peakInstant is { } instant)
+                await ReadSaturationHoldersAsync(connection, context, fact, AsNaive(instant));
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
             /* pg_session_states arrived in V86; a pre-migration store raises 42P01 here, which the reporter
                classifies quiet. Degrades to "no facts" so one unavailable input cannot cost this server its
                other facts, and WHY is reported, not assumed (#2826). An abandonment is NOT swallowed (#2443). */
+            ReportCollectionFailure(ex, context);
+        }
+    }
+
+    /// <summary>
+    /// The databases whose session counters moved in the window (#12769). $1 server_id, $2/$3 window (UTC). Only these are differenced.
+    /// </summary>
+    public const string PgTargetSessionCounterDatabasesSql = @"
+SELECT database_name
+FROM pg_database_stats
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   collection_time <= $3
+AND   sessions IS NOT NULL
+GROUP BY database_name
+HAVING max(sessions) <> min(sessions)
+OR     max(sessions_abandoned + sessions_fatal + sessions_killed) <> min(sessions_abandoned + sessions_fatal + sessions_killed)";
+
+    /// <summary>
+    /// The three largest users and applications of the connection capture nearest $4, at or before the window's end, then the capture's totals.
+    /// $1 server_id, $2/$3 window (UTC).
+    /// </summary>
+    public const string PgTargetSaturationHoldersSql = @"
+WITH capture AS (
+    SELECT collection_time, total_connections
+    FROM pg_connection_stats
+    WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3 AND is_total
+    ORDER BY abs(extract(epoch FROM (collection_time - $4::timestamp))), collection_time DESC
+    LIMIT 1
+),
+groups AS (
+    SELECT s.username, s.application_name, s.is_other, s.connections, s.long_idle_connections
+    FROM pg_connection_stats AS s
+    JOIN capture AS c ON s.collection_time = c.collection_time
+    WHERE s.server_id = $1 AND s.collection_time >= $2 AND s.collection_time <= $3 AND NOT s.is_total
+)
+(SELECT 'user' AS kind, coalesce(username, '(none)') AS name, sum(connections)::bigint AS held, sum(long_idle_connections)::bigint AS idle
+ FROM groups WHERE NOT is_other GROUP BY 2 ORDER BY 3 DESC, 2 LIMIT 3)
+UNION ALL
+(SELECT 'application', coalesce(nullif(application_name, ''), '(not set)'), sum(connections)::bigint, sum(long_idle_connections)::bigint
+ FROM groups WHERE NOT is_other GROUP BY 2 ORDER BY 3 DESC, 2 LIMIT 3)
+UNION ALL
+(SELECT 'total', '', c.total_connections::bigint, coalesce((SELECT sum(long_idle_connections) FROM groups), 0)::bigint
+ FROM capture AS c)";
+
+    /// <summary>Names the holders on the saturation fact (#12769). No capture leaves the fact as it is.</summary>
+    private async Task ReadSaturationHoldersAsync(NpgsqlConnection connection, AnalysisContext context, Fact fact, DateTime peakAt)
+    {
+        try
+        {
+            using var cmd = new NpgsqlCommand(PgTargetSaturationHoldersSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            cmd.Parameters.AddWithValue(context.ServerId);
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            cmd.Parameters.AddWithValue(peakAt);
+            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+            while (await reader.ReadAsync(context.CancellationToken))
+            {
+                var kind = reader.GetString(0);
+                var name = reader.GetString(1);
+                long held = reader.GetInt64(2), idle = reader.GetInt64(3);
+                if (kind == "total")
+                {
+                    fact.Metadata[PgTargetConnectionNames.HoldersTotal] = held;
+                    fact.Metadata[PgTargetConnectionNames.HoldersLongIdle] = idle;
+                }
+                else
+                {
+                    var user = kind == "user";
+                    fact.Metadata[(user ? PgTargetConnectionNames.UserHolder : PgTargetConnectionNames.ApplicationHolder) + name] = held;
+                    fact.Metadata[(user ? PgTargetConnectionNames.UserHolderIdle : PgTargetConnectionNames.ApplicationHolderIdle) + name] = idle;
+                }
+            }
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            /* The saturation fact is already stated, and only loses its names. */
+            ReportCollectionFailure(ex, context);
+        }
+    }
+
+    /// <summary>
+    /// <c>PG_SESSIONS_DROPPED</c> (#12769): abandoned, fatal and killed sessions in the window against the sessions established in it,
+    /// differenced by <see cref="DarlingPgTrendReader.GetDatabaseTrendAsync"/>, so a counter reset reads the same as on the trend.
+    /// </summary>
+    private async Task CollectDroppedSessionsFactAsync(AnalysisContext context, List<Fact> facts)
+    {
+        try
+        {
+            var databases = new List<string?>();
+            await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken))
+            {
+                using var cmd = new NpgsqlCommand(PgTargetSessionCounterDatabasesSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+                cmd.Parameters.AddWithValue(context.ServerId);
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+                cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+                using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+                while (await reader.ReadAsync(context.CancellationToken))
+                    databases.Add(reader.IsDBNull(0) ? null : reader.GetString(0));
+            }
+
+            /* One bucket wider than the window: at most two points per database, and they are summed. */
+            var bucketMinutes = (int)Math.Ceiling((context.TimeRangeEnd - context.TimeRangeStart).TotalMinutes) + 1;
+            var perDatabase = new List<(string? Database, long Sessions, long Abandoned, long Fatal, long Killed)>();
+            foreach (var database in databases)
+            {
+                var points = await DarlingPgTrendReader.GetDatabaseTrendAsync(
+                    _postgres, context.ServerId, database, context.TimeRangeStart, context.TimeRangeEnd, bucketMinutes, context.CancellationToken);
+                perDatabase.Add((database,
+                    points.Sum(p => p.Sessions ?? 0), points.Sum(p => p.SessionsAbandoned ?? 0),
+                    points.Sum(p => p.SessionsFatal ?? 0), points.Sum(p => p.SessionsKilled ?? 0)));
+            }
+
+            long sessions = perDatabase.Sum(d => d.Sessions), abandoned = perDatabase.Sum(d => d.Abandoned),
+                fatal = perDatabase.Sum(d => d.Fatal), killed = perDatabase.Sum(d => d.Killed);
+            var dropped = abandoned + fatal + killed;
+            var share = sessions > 0 ? dropped / (double)sessions : 1.0;
+            if (dropped < PgTargetScorer.DroppedSessionsMinimum || share < PgTargetScorer.DroppedSessionsShare)
+                return;
+
+            /* The database holding the most of the dominant kind, as the advice names it. */
+            Func<(string? Database, long Sessions, long Abandoned, long Fatal, long Killed), long> dominant =
+                abandoned >= fatal && abandoned >= killed ? d => d.Abandoned : fatal >= killed ? d => d.Fatal : d => d.Killed;
+            var top = perDatabase.OrderByDescending(dominant).ThenBy(d => d.Database, StringComparer.Ordinal).First().Database;
+
+            facts.Add(new Fact
+            {
+                Source = PgTargetSources.SessionsSource,
+                Key = PgTargetFactKeys.SessionsDropped,
+                Value = dropped,
+                ServerId = context.ServerId,
+                DatabaseName = top,
+                ObjectName = top is null ? null : $"database `{top}`",
+                Metadata =
+                {
+                    ["dropped_sessions"] = dropped,
+                    ["sessions_abandoned"] = abandoned,
+                    ["sessions_fatal"] = fatal,
+                    ["sessions_killed"] = killed,
+                    ["sessions"] = sessions,
+                    ["dropped_share"] = share,
+                },
+            });
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
             ReportCollectionFailure(ex, context);
         }
     }

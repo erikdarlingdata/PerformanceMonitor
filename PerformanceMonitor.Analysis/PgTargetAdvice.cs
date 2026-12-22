@@ -56,6 +56,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.BufferCachePressure or PgTargetFactKeys.ConfigSharedBuffers
                 => ComposeBuffer(rootFactKey, factsByKey),
             PgTargetFactKeys.ConnectionSaturation or PgTargetFactKeys.MonitoringPermissions or PgTargetFactKeys.IdleInTransaction
+                or PgTargetFactKeys.SessionsDropped
                 => ComposeSessions(rootFactKey, factsByKey),
             PgTargetFactKeys.AutovacuumBacklog or PgTargetFactKeys.WraparoundTrend or PgTargetFactKeys.XminHold
                 or PgTargetFactKeys.ConfigAutovacuumOff or PgTargetFactKeys.ConfigMaintWorkMem

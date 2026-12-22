@@ -100,7 +100,7 @@ public static partial class PgTargetScorer
             PgTargetFactKeys.BufferCachePressure or PgTargetFactKeys.ConfigSharedBuffers => BufferAmplifiers(key),
             PgTargetFactKeys.CheckpointPressure or PgTargetFactKeys.ConfigMaxWalSize or PgTargetFactKeys.WalVolumeShift
                 or PgTargetFactKeys.WalBuffersFull or PgTargetFactKeys.BackendFsync or PgTargetFactKeys.SlruMiss => WriteAmplifiers(key),
-            PgTargetFactKeys.ConnectionSaturation or PgTargetFactKeys.IdleInTransaction => SessionsAmplifiers(key),
+            PgTargetFactKeys.ConnectionSaturation or PgTargetFactKeys.IdleInTransaction or PgTargetFactKeys.SessionsDropped => SessionsAmplifiers(key),
             PgTargetFactKeys.AutovacuumBacklog or PgTargetFactKeys.WraparoundTrend or PgTargetFactKeys.XminHold
                 or PgTargetFactKeys.ConfigAutovacuumOff or PgTargetFactKeys.ConfigMaintWorkMem
                 or PgTargetFactKeys.AutovacuumWorkersSaturated or PgTargetFactKeys.AutovacuumLongRun => VacuumAmplifiers(key),

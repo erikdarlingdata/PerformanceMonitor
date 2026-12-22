@@ -151,15 +151,15 @@ SELECT (SELECT MAX(tps) FROM rated)                                             
        (SELECT CAST(coalesce(deadlocks, 0) AS bigint) FROM top_deadlock_database) AS top_deadlock_count";
 
     /// <summary>
-    /// The window's instance-wide session count per capture (<c>total_sessions</c> by <c>MAX</c>, as PG_CONNECTION_SATURATION reads it), then
-    /// peak / average / count. A quiet minute stores no capture and is absent from both baseline and window.
+    /// The window's instance-wide session count per instant (<c>numbackends</c> summed over databases, as PG_CONNECTION_SATURATION reads its
+    /// level), then peak / average / count.
     /// </summary>
     public const string SessionWindowSql = @"
 WITH per_collection AS (
-    SELECT collection_time, MAX(total_sessions)::DOUBLE PRECISION AS total_sessions
-    FROM pg_session_states
+    SELECT collection_time, SUM(numbackends)::DOUBLE PRECISION AS total_sessions
+    FROM pg_database_stats
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
-    AND   total_sessions IS NOT NULL
+    AND   numbackends IS NOT NULL
     GROUP BY collection_time
 )
 SELECT MAX(total_sessions) AS peak_sessions,
@@ -173,9 +173,10 @@ FROM per_collection";
     /// </summary>
     public const string SessionTileWindowSql = @"
 WITH per_collection AS (
-    SELECT collection_time, MAX(total_sessions)::DOUBLE PRECISION AS total_sessions
-    FROM pg_session_states
+    SELECT collection_time, SUM(numbackends)::DOUBLE PRECISION AS total_sessions
+    FROM pg_database_stats
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
+    AND   numbackends IS NOT NULL
     GROUP BY collection_time
 )
 SELECT " + WindowTiles.LocalHourSql + @" AS local_hour,
@@ -346,6 +347,7 @@ LIMIT 6";
     [
         DetectTpsAnomalies,
         DetectSessionAnomalies,
+        DetectConnectionStormAnomalies,
         DetectCpuAnomalies,
         DetectDeadlockRateAnomalies,
         DetectWaitProfileAnomalies,

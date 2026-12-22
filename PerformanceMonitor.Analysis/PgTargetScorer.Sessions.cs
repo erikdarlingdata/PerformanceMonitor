@@ -171,6 +171,12 @@ public static partial class PgTargetScorer
     /// </summary>
     public const double IdleInTransactionShareBar = 0.25;
 
+    /// <summary>The fewest abandoned, fatal and killed sessions in a window that make <c>PG_SESSIONS_DROPPED</c> (#12769). Unmeasured: chosen.</summary>
+    public const long DroppedSessionsMinimum = 20;
+
+    /// <summary>The share of the window's sessions they must also reach. Unmeasured: chosen.</summary>
+    public const double DroppedSessionsShare = 0.05;
+
     /// <summary>
     /// Layer-1 base severity: saturation and idle-in-transaction duration graded between their bands, the horizon lift and the
     /// permissions base. Stamps <c>threshold_lineage = 1</c> even on 0 grades, never on the permissions fact.
@@ -192,6 +198,16 @@ public static partial class PgTargetScorer
                     return 0.0;
 
                 return FactScorer.ApplyThresholdFormula(ratio, ConnectionSaturationWarning, ConnectionSaturationCritical);
+            }
+
+            case PgTargetFactKeys.SessionsDropped:
+            {
+                /* Warning at most: 0.5 at the bar, 1.0 once half the sessions ended badly, and no amplifier (#12769). */
+                if (!fact.Metadata.TryGetValue("dropped_sessions", out var dropped) || dropped < DroppedSessionsMinimum)
+                    return 0.0;
+                var share = fact.Metadata.GetValueOrDefault("dropped_share");
+                fact.Metadata["threshold_lineage"] = 0;
+                return 0.5 + 0.5 * Math.Clamp((share - DroppedSessionsShare) / (0.5 - DroppedSessionsShare), 0.0, 1.0);
             }
 
             case PgTargetFactKeys.IdleInTransaction:
@@ -243,6 +259,9 @@ public static partial class PgTargetScorer
     /// </summary>
     private static partial List<AmplifierDefinition> SessionsAmplifiers(string key)
     {
+        if (key == PgTargetFactKeys.SessionsDropped)
+            return [];
+
         if (key == PgTargetFactKeys.IdleInTransaction)
         {
             return

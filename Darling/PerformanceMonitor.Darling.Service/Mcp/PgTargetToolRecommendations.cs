@@ -260,6 +260,7 @@ internal static class PgTargetToolRecommendations
         ],
         [PgTargetFactKeys.ConnectionSaturation] =
         [
+            new("get_pg_connections", "Who holds the connections, by user, application, state and database"),
             new("get_pg_session_states", "Sessions by state over the window, and the redacted share"),
             new("get_pg_server_config", "max_connections and superuser_reserved_connections as configured"),
         ],
@@ -326,7 +327,17 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.AnomalyTps] = DatabaseReads(),
         [PgTargetFactKeys.AnomalySessionSpike] =
         [
-            new("get_pg_session_states", "Session counts over the window against the usual level for this hour"),
+            new("get_pg_connection_trend", "Connections over the window against the usual level for this hour"),
+            new("get_pg_connections", "Who holds the connections, by state, database, user, application and client"),
+        ],
+        [PgTargetFactKeys.AnomalyConnectionStorm] =
+        [
+            new("get_pg_connection_trend", "New sessions per minute over the window"),
+            new("get_pg_connections", "The clients and applications opening the new connections"),
+        ],
+        [PgTargetFactKeys.SessionsDropped] =
+        [
+            new("get_pg_database_trend", "The abandoned, fatal and killed session counts per database over the window"),
         ],
         [PgTargetFactKeys.AnomalyCpuSpike] =
         [

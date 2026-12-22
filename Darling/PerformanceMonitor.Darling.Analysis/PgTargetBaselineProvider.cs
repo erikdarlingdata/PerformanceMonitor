@@ -9,6 +9,7 @@
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Analysis;
 
@@ -99,23 +100,24 @@ clean AS (
     WHERE interval_sec > 0
 )," + RobustTierScaffold,
 
-        /* The instance-wide session count of each capture: MAX(total_sessions) per collection_time is a PICK,
-           not an aggregate — pg_session_states repeats the instance totals on every stored row so any one row
-           answers "out of how many" (PgTargetFactCollector.Sessions.cs states the V86 design). The same read
-           the PG_CONNECTION_SATURATION fact takes its peak from, so the anomaly and the fact it folds into
-           count the same thing. Two properties of the source ride into the baseline and the detector's doc
-           says them: it is an EXCEPTION table, storing a capture only when some session was over the
-           collector's floors, so quiet minutes are ABSENT and the buckets describe the captures that had
-           something to report (the median sits high of the true median; the detector's peak-vs-bucket
-           comparison is like-for-like because the window read has the same gap); and total_sessions counts
-           PostgreSQL's own background processes (backend_type redacts), a few points high on every row alike. */
+        /* The instance-wide session count at one instant: numbackends summed over databases, what the saturation fact's
+           level peak and the session-spike window read count (PgTargetFactCollector.PgTargetNumbackendsPeakSql). An
+           instant with no numbackends at all is not a sample. */
         MetricNames.PgSessionCount => @"
 WITH clean AS (
-    SELECT collection_time, MAX(total_sessions)::DOUBLE PRECISION AS v
-    FROM pg_session_states
+    SELECT collection_time, SUM(numbackends)::DOUBLE PRECISION AS v
+    FROM pg_database_stats
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
-    AND   total_sessions IS NOT NULL
+    AND   numbackends IS NOT NULL
     GROUP BY collection_time
+)," + RobustTierScaffold,
+
+        /* New sessions per minute (#12769), by the connection trend's rated intervals. */
+        MetricNames.PgNewSessionsPerMinute => DarlingPgConnectionStatsReader.NewSessionRatesCtes("<") + @",
+clean AS (
+    SELECT collection_time, per_minute AS v
+    FROM session_rates
+    WHERE per_minute IS NOT NULL
 )," + RobustTierScaffold,
 
         /* The Aurora all-types wait rate, ms per second, CPU excluded — PgAnomalyDetector.WaitRateWindowSql's

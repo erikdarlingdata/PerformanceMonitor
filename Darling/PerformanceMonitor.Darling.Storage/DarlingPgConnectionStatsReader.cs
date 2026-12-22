@@ -126,12 +126,9 @@ public static class DarlingPgConnectionStatsReader
     private static readonly string RatedInterval =
         $"gained >= 0 AND seconds > 0 AND seconds <= {MaxRatedGapSeconds.ToString(CultureInfo.InvariantCulture)} AND NOT server_changed";
 
-    /* The counter is rated per interval: a fallen value (a reset or a dropped database), a gap over the limit, or a null (before
-       PostgreSQL 14) gives that interval no rate. Neither does an interval over a changed server start time: after a failover the
-       counter is another server's and can be higher. The start time comes from pg_write_stats, and the server changed at some point
-       between the two samples of a server_changes row. The extra day finds the sample before the window. */
-    public static readonly string TrendSql = $"""
-        WITH server_changes AS MATERIALIZED (
+    /* The server starts that changed, from the day before $2 to $3. */
+    private const string ServerChangesCte = """
+        server_changes AS MATERIALIZED (
             SELECT previous_sample, collection_time AS changed_by
             FROM (
                 SELECT collection_time, postmaster_start_time,
@@ -145,7 +142,48 @@ public static class DarlingPgConnectionStatsReader
                 WINDOW series AS (ORDER BY collection_time)
             ) AS samples
             WHERE postmaster_start_time <> previous_start
+        )
+        """;
+
+    /// <summary>
+    /// The CTEs ending in <c>session_rates(collection_time, per_minute)</c>: each capture's new sessions per minute, null when the interval
+    /// has no rate, by <see cref="TrendSql"/>'s rule. $1 server_id, $2 window start (inclusive), $3 window end under <paramref name="upTo"/>.
+    /// </summary>
+    public static string NewSessionRatesCtes(string upTo) => $"""
+        WITH {ServerChangesCte},
+        rate_captures AS (
+            SELECT
+                collection_time,
+                sessions_established - lag(sessions_established) OVER (ORDER BY collection_time) AS gained,
+                lag(collection_time) OVER (ORDER BY collection_time) AS previous_capture
+            FROM pg_connection_stats
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time {upTo} $3
+            AND   is_total
         ),
+        rate_intervals AS (
+            SELECT
+                collection_time,
+                gained,
+                extract(epoch FROM (collection_time - previous_capture))::double precision AS seconds,
+                EXISTS (SELECT 1 FROM server_changes AS c WHERE r.collection_time > c.previous_sample AND r.previous_capture < c.changed_by) AS server_changed
+            FROM rate_captures AS r
+        ),
+        session_rates AS (
+            SELECT
+                collection_time,
+                CASE WHEN {RatedInterval} THEN gained * 60.0 / seconds END::double precision AS per_minute
+            FROM rate_intervals
+        )
+        """;
+
+    /* The counter is rated per interval: a fallen value (a reset or a dropped database), a gap over the limit, or a null (before
+       PostgreSQL 14) gives that interval no rate. Neither does an interval over a changed server start time: after a failover the
+       counter is another server's and can be higher. The start time comes from pg_write_stats, and the server changed at some point
+       between the two samples of a server_changes row. The extra day finds the sample before the window. */
+    public static readonly string TrendSql = $"""
+        WITH {ServerChangesCte},
         captures AS (
             SELECT
                 collection_time,

@@ -46,8 +46,10 @@ public static class MetricNames
        of the baseline model, and a metric-name registry split by assembly would be the first such copy. */
     /// <summary>Transactions per second — <c>pg_database_stats</c> <c>xact_commit + xact_rollback</c> deltas over the interval.</summary>
     public const string PgTps = "pg_tps";
-    /// <summary>Instance-wide session count — <c>pg_session_states</c>' denormalised <c>total_sessions</c> per capture.</summary>
+    /// <summary>Instance-wide session count — <c>pg_database_stats.numbackends</c> summed over databases at one instant.</summary>
     public const string PgSessionCount = "pg_session_count";
+    /// <summary>New sessions per minute — the rated <c>sessions_established</c> intervals of <c>pg_connection_stats</c> (#12769).</summary>
+    public const string PgNewSessionsPerMinute = "pg_new_sessions_per_minute";
     /// <summary>Deadlocks per hour — the reset-aware <c>pg_database_stats.deadlocks</c> delta, rated over the interval.</summary>
     public const string PgDeadlockRate = "pg_deadlock_rate";
     /// <summary>All-types wait milliseconds per second — Aurora <c>pg_wait_stats</c> deltas (the engine's measured
