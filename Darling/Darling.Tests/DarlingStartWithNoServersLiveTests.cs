@@ -135,6 +135,94 @@ public sealed class DarlingStartWithNoServersLiveTests
     }
 
     /// <summary>
+    /// #1757: the baseline provider reads the baseline relations by name and a missing one reads as an empty baseline, so the
+    /// start gives a store without TimescaleDB a plain view for each. A schema with one of the extension's own names makes
+    /// CREATE EXTENSION fail, so this start runs in plain-PostgreSQL mode on any server.
+    /// </summary>
+    [Fact]
+    public async Task TheCollectionLoop_OnAStoreWithoutTimescaleDb_HasEveryBaselineViewBeforeItWaitsForServers()
+    {
+        var baseConnectionString = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live plain-store start test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var configFolder = Directory.CreateTempSubdirectory("darling-plain-start-").FullName;
+        var previousConfig = Environment.GetEnvironmentVariable("DARLING_CONFIG");
+        var bodySucceeded = false;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        stop.CancelAfter(TimeSpan.FromMinutes(3));
+        Task? loopTask = null;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await using (var block = new NpgsqlCommand("CREATE SCHEMA _timescaledb_catalog", connection))
+            {
+                await block.ExecuteNonQueryAsync(ct);
+            }
+
+            var configPath = Path.Combine(configFolder, "darling.json");
+            await File.WriteAllTextAsync(
+                configPath,
+                "{ \"postgres\": { \"managed\": false, \"connectionString\": \"" + scratch.ConnectionString.Replace("\\", "\\\\") + "\" } }",
+                ct);
+            Environment.SetEnvironmentVariable("DARLING_CONFIG", configPath);
+            var config = DarlingConfig.Load();
+
+            var logger = new RecordingLogger();
+            var worker = new DarlingWorker(
+                logger, NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(), new MonitoredServerRegistryState(),
+                new CollectorRuntimeState(), new WebTlsCertificateState(), new BaselineCache(), new ReadLatencyAccumulator());
+            var loop = typeof(DarlingWorker).GetMethod("RunCollectionLoopAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            loopTask = (Task)loop.Invoke(
+                worker, [config, scratch.ConnectionString, null, null, null, null, false, null, null, null, stop.Token])!;
+
+            while (!logger.Lines.Any(l => l.Contains("No monitored servers are configured yet", StringComparison.Ordinal))
+                && !loopTask.IsCompleted)
+            {
+                await Task.Delay(100, ct);
+            }
+
+            Assert.Contains(logger.Lines, l => l.Contains("plain-PostgreSQL mode", StringComparison.Ordinal));
+            foreach (var (_, view) in TimescaleSupport.BaselineAggregates)
+            {
+                await using var probe = new NpgsqlCommand("SELECT to_regclass('collect.' || $1) IS NOT NULL", connection);
+                probe.Parameters.AddWithValue(view);
+                Assert.True((bool)(await probe.ExecuteScalarAsync(ct))!, "the start left no relation named collect." + view);
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            stop.Cancel();
+            if (loopTask is not null)
+            {
+                try
+                {
+                    await loopTask;
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+
+            Environment.SetEnvironmentVariable("DARLING_CONFIG", previousConfig);
+            try
+            {
+                Directory.Delete(configFolder, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// #10981: the store's data source is disposed when the collection loop ends, so a background sweep still running at a stop used to find it
     /// gone and log a false Error. The fleet sweep and the oversized-plan backlog sweep both run on that data source. A stand-in for each,
     /// still working after the stop token is cancelled, takes the loop's own data source up to three seconds after the stop (or as soon as the

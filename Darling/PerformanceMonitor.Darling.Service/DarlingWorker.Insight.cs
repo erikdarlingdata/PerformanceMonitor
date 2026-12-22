@@ -290,7 +290,7 @@ public sealed partial class DarlingWorker
         bool notifyFindings,
         Func<IReadOnlyList<AnalysisFinding>, Task>? postPassHook,
         CancellationToken stoppingToken,
-        IReadOnlyList<string>? separatelyMonitoredDatabases = null,
+        IReadOnlyList<string>? separatelyMonitoredDatabases, // no default: a caller that leaves the list out does not compile
         Action<DarlingAnalysisService, Task>? onPassStarted = null)
     {
         if (!_analysisInFlight.TryAdd(serverId, new AnalysisPassState(DateTime.UtcNow)))

@@ -298,7 +298,7 @@ public sealed partial class DarlingWorker : BackgroundService
 
         /// <summary>The UNGATED block: the baseline relations, on every store shape. Deliberately not behind
         /// the availability latch — a relation goes missing three ways and only one of them is "no
-        /// TimescaleDB" (the reasoning is at the start path's call site and in <c>BaselineSupplyTests</c>).</summary>
+        /// TimescaleDB" (the reasoning is at the start path's call site).</summary>
         Ungated,
 
         /// <summary>The composer/alerting performance tuning: results-invariant covering indexes and the
