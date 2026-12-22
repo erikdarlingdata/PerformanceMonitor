@@ -45,6 +45,7 @@ internal sealed class FakeMcpPeer : IAsyncDisposable
     private readonly object _serversGate = new();
     private readonly List<string> _servers;
     private readonly HashSet<string> _disabled = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _engineKinds = new(StringComparer.Ordinal);
     private int _httpRequests;
     private int _refuseStatus;
     private int _retryAfterSeconds;
@@ -93,13 +94,27 @@ internal sealed class FakeMcpPeer : IAsyncDisposable
         }
     }
 
+    /// <summary>Adds a server whose row says it is <paramref name="engineKind"/> (<c>postgres</c> or <c>aurora-postgres</c>, say) in place of <c>sqlserver</c> (#12567).</summary>
+    public void AddServerOfKind(string name, string engineKind)
+    {
+        lock (_serversGate)
+        {
+            _servers.Add(name);
+            _engineKinds[name] = engineKind;
+        }
+    }
+
     /// <summary>Adds a server whose collection is off: <c>list_servers</c> answers its row with the Disabled status word (#9087).</summary>
-    public void AddDisabledServer(string name)
+    public void AddDisabledServer(string name, string? engineKind = null)
     {
         lock (_serversGate)
         {
             _servers.Add(name);
             _disabled.Add(name);
+            if (engineKind is not null)
+            {
+                _engineKinds[name] = engineKind;
+            }
         }
     }
 
@@ -130,10 +145,12 @@ internal sealed class FakeMcpPeer : IAsyncDisposable
                     Count("list_servers");
                     string[] snapshot;
                     HashSet<string> disabled;
+                    Dictionary<string, string> engineKinds;
                     lock (self!._serversGate)
                     {
                         snapshot = self._servers.ToArray();
                         disabled = new HashSet<string>(self._disabled, StringComparer.Ordinal);
+                        engineKinds = new Dictionary<string, string>(self._engineKinds, StringComparer.Ordinal);
                     }
 
                     /* A store with nothing registered answers the `empty` status envelope, as DarlingMcpDataTools.ListServers does (#6277). */
@@ -149,7 +166,7 @@ internal sealed class FakeMcpPeer : IAsyncDisposable
                         {
                             server_name = n,
                             display_name = n,
-                            engine_kind = "sqlserver",
+                            engine_kind = engineKinds.TryGetValue(n, out var kind) ? kind : "sqlserver",
                             status = disabled.Contains(n) ? ServerHealthClassifier.DisabledServerStatus : "Online",
                             read_only = n.EndsWith(":RO", StringComparison.Ordinal),
                         }),

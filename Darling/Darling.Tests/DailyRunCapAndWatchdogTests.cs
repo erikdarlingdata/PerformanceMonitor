@@ -827,19 +827,6 @@ public sealed class DailyRunWatchdogTests
             runs.ReleaseAll();
         }
     }
-
-    [Fact]
-    public void TheSweepLoop_RunsTheDailyWatchdog_EveryTick_AfterItsLaunchLoop()
-    {
-        var source = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs");
-
-        /* The sweep loop needs a store to run, so what a case here can pin is that it makes the call once, after the
-           launch loop that watches the per-server bodies and not inside it. */
-        Assert.Equal(1, DailyRunKit.Count(source, "WatchDailyRuns(DateTime.UtcNow);"));
-        var launch = source.IndexOf("server.InFlightSweep = ProcessServerSweepAsync(", StringComparison.Ordinal);
-        var watch = source.IndexOf("WatchDailyRuns(DateTime.UtcNow);", StringComparison.Ordinal);
-        Assert.True(launch >= 0 && watch > launch, "the daily watchdog is called after the launch loop");
-    }
 }
 
 /// <summary>

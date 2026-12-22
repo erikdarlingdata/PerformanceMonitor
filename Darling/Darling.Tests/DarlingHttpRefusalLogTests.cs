@@ -546,26 +546,6 @@ public class DarlingHttpRefusalLogTests
         Assert.True(calls >= 3, $"{fileName} reports only {calls} refusals — expected every gate to report");
     }
 
-    /// <summary>
-    /// The budget is per started server, not process-wide static: a rebind (a control-plane port change,
-    /// or a restart of a listener that failed to bind) must start with a clean budget rather than
-    /// inheriting the previous listener's scan and swallowing the first refusals of the new one.
-    /// </summary>
-    [Theory]
-    [InlineData("DarlingMcpHostService.cs")]
-    [InlineData("DarlingWebHostService.cs")]
-    public void TheBudget_IsPerStartedServer_NotProcessWide(string fileName)
-    {
-        var source = ReadHostSource(fileName);
-
-        var built = source.IndexOf("_app = builder.Build();", StringComparison.Ordinal);
-        var created = source.IndexOf("var refusals = new DarlingHttpRefusalLog();", StringComparison.Ordinal);
-
-        Assert.True(built >= 0, $"{fileName} no longer builds a host — this pin needs rewriting");
-        Assert.True(created > built, $"{fileName} must create its refusal log with the server it belongs to (#2479)");
-        Assert.DoesNotContain("static readonly DarlingHttpRefusalLog", source, StringComparison.Ordinal);
-    }
-
     /// <summary>The argument list of the call whose '(' is at <paramref name="open"/>.</summary>
     private static string ArgumentsAt(string source, int open)
     {

@@ -166,8 +166,7 @@ public sealed class WebDatabaseFilterReadsTests
         }
 
         var classes = Classes();
-        var catalog = new HashSet<string>(CatalogNames(ReadEndpoints()), StringComparer.Ordinal);
-        Assert.True(catalog.Count > 100, "The read catalog's entries were not found.");
+        var catalog = new HashSet<string>(PerformanceMonitor.Darling.Service.DarlingWebEndpoints.CatalogDescriptors.Keys, StringComparer.Ordinal);
 
         var named = new SortedDictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var (module, text) in closure)

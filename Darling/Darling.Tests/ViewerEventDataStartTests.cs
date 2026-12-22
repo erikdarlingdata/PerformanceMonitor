@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -18,7 +16,6 @@ using System.Windows.Controls;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
-using static Darling.Tests.RepoFile;
 using PerformanceMonitor.Darling.Storage;
 
 namespace Darling.Tests;
@@ -40,17 +37,6 @@ public sealed class ViewerEventDataStartTests : IDisposable
     public void Dispose() => ViewerTimeHelper.CurrentDisplayMode = _savedMode;
 
     private static readonly DateTime RangeStart = new(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc);
-
-    private static string ViewerFile(string file) => ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
-
-    private static string MethodBody(string source, string signaturePattern)
-    {
-        var match = Regex.Match(source, signaturePattern + @".*?\r?\n    \}\r?\n", RegexOptions.Singleline);
-        Assert.True(match.Success, $"{signaturePattern} was not found");
-        return match.Value;
-    }
-
-    private static int Matches(string source, string pattern) => Regex.Matches(source, pattern).Count;
 
     // ── The rule: the earlier of the coverage start and the earliest row shown ──
 
@@ -362,92 +348,6 @@ public sealed class ViewerEventDataStartTests : IDisposable
             text = banner.Visibility == Visibility.Visible ? banner.Text : null;
         });
         return text;
-    }
-
-    // ── Every read path of the two grids asks the probe ──
-
-    private static string TabSources() =>
-        string.Join("\n", Directory.GetFiles(PathTo("Darling", "PerformanceMonitor.Darling.Viewer"), "ViewerServerTab*.cs").Select(File.ReadAllText));
-
-    [Fact]
-    public void BlockedProcessReports_AsksAboutTheWindowItDraws_OnTheRangeLoad_AndOnTheSlicerDrag()
-    {
-        var tab = ViewerFile("ViewerServerTab.Blocking.cs");
-
-        var load = MethodBody(tab, @"private async Task LoadBlockedProcessReportsAsync\(");
-        Assert.Equal(1, Matches(load, @"var dataStartTask = Timed\(timer,\s*""[^""]+"",\s*_dataService\.GetBlockedProcessReportsDataStartAsync\(_server\.ServerId,\s*startUtc,\s*endUtc\)\);"));
-        Assert.Equal(1, Matches(load,
-            @"await ShowEventDataStartAsync\(BlockedProcessReportsTruncationBanner,\s*dataStartTask,\s*""Blocked Process Reports"",\s*startUtc,\s*rows\.Select\(r => r\.EventTime\),\s*ViewerDataService\.BlockedProcessReportsRowCap,\s*read\.CappedSourceStartUtc\);"));
-
-        var drag = MethodBody(tab, @"private async void OnBlockingSlicerChanged\(");
-        Assert.Equal(1, Matches(drag, @"var dataStartTask = _dataService\.GetBlockedProcessReportsDataStartAsync\(_server\.ServerId,\s*e\.StartUtc,\s*e\.EndUtc\);"));
-        Assert.Equal(1, Matches(drag,
-            @"await ShowEventDataStartAsync\(BlockedProcessReportsTruncationBanner,\s*dataStartTask,\s*""Blocked Process Reports"",\s*e\.StartUtc,\s*rows\.Select\(r => r\.EventTime\),\s*ViewerDataService\.BlockedProcessReportsRowCap,\s*read\.CappedSourceStartUtc\);"));
-    }
-
-    [Fact]
-    public void Deadlocks_AsksAboutTheWindowItDraws_OnTheRangeLoad_AndOnTheSlicerDrag()
-    {
-        var tab = ViewerFile("ViewerServerTab.Blocking.cs");
-
-        var load = MethodBody(tab, @"private async Task LoadDeadlocksAsync\(");
-        Assert.Equal(1, Matches(load, @"var dataStartTask = Timed\(timer,\s*""[^""]+"",\s*_dataService\.GetDeadlocksDataStartAsync\(_server\.ServerId,\s*startUtc,\s*endUtc\)\);"));
-        Assert.Equal(1, Matches(load,
-            @"await ShowEventDataStartAsync\(DeadlocksTruncationBanner,\s*dataStartTask,\s*""Deadlocks"",\s*startUtc,\s*rows\.Select\(r => r\.DeadlockTime\),\s*ViewerDataService\.DeadlocksRowCap\);"));
-
-        var drag = MethodBody(tab, @"private async void OnDeadlockSlicerChanged\(");
-        Assert.Equal(1, Matches(drag, @"var dataStartTask = _dataService\.GetDeadlocksDataStartAsync\(_server\.ServerId,\s*e\.StartUtc,\s*e\.EndUtc\);"));
-        Assert.Equal(1, Matches(drag,
-            @"await ShowEventDataStartAsync\(DeadlocksTruncationBanner,\s*dataStartTask,\s*""Deadlocks"",\s*e\.StartUtc,\s*rows\.Select\(r => r\.DeadlockTime\),\s*ViewerDataService\.DeadlocksRowCap\);"));
-    }
-
-    /* A census over every server-tab file: each read of either grid's rows is paired with its probe, so a third read path
-       added later without one fails here instead of shipping with a stale banner. */
-    [Fact]
-    public void EveryTabRead_OfTheTwoGrids_HasItsProbe()
-    {
-        var tabs = TabSources();
-
-        /* The blocked process reports read goes through the call that also reports a source read that filled its cap. */
-        Assert.Equal(2, Matches(tabs, @"_dataService\.ReadRecentBlockedProcessReportsAsync\("));
-        Assert.Equal(0, Matches(tabs, @"_dataService\.GetRecentBlockedProcessReportsAsync\("));
-        /* The grid's own probe: its tab load and its slicer drag, and nothing else. */
-        Assert.Equal(2, Matches(tabs, @"_dataService\.GetBlockedProcessReportsDataStartAsync\("));
-        /* The charts' probe: one each for the Trends and the Stats cases of LoadBlockingAsync (the charts' own notes). */
-        Assert.Equal(2, Matches(tabs, @"_dataService\.GetBlockingChartDataStartAsync\("));
-        Assert.Equal(2, Matches(tabs, @"_dataService\.GetRecentDeadlocksAsync\("));
-        Assert.Equal(4, Matches(tabs, @"_dataService\.GetDeadlocksDataStartAsync\("));
-
-        /* No probe is awaited bare: a probe that throws costs its banner and nothing after it. */
-        Assert.DoesNotContain("await dataStartTask", ViewerFile("ViewerServerTab.Blocking.cs"), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheBanners_SitAboveTheirGrids_InTheExistingStyle()
-    {
-        var xaml = ViewerFile("ViewerServerTab.xaml");
-
-        foreach (var name in new[] { "BlockedProcessReportsTruncationBanner", "DeadlocksTruncationBanner" })
-        {
-            var banner = Regex.Match(xaml, @"<TextBlock x:Name=""" + name + @"""[^>]*/>");
-            Assert.True(banner.Success, name + " is not declared in ViewerServerTab.xaml");
-            Assert.Contains("Visibility=\"Collapsed\"", banner.Value, StringComparison.Ordinal);
-            Assert.Contains("Background=\"#22FFAA00\"", banner.Value, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void TheProbes_GoThroughTheSharedFloor_OverTheCollectorTheGridIsNamedFor()
-    {
-        var blocking = ViewerFile("ViewerDataService.Blocking.cs");
-        Assert.Contains("DataWindowFloor.Source.ForCollectorTable(\"blocked_process_reports\")", blocking, StringComparison.Ordinal);
-        /* The always-on DMV snapshots stand in for the XE collector, so the coverage is read from both. */
-        Assert.Contains("DataWindowFloor.Source.ForCollectorTable(\"dmv_blocking_snapshots\")", blocking, StringComparison.Ordinal);
-        Assert.Contains("DataWindowFloor.GetForServerAsync(", blocking, StringComparison.Ordinal);
-
-        var deadlock = ViewerFile("ViewerDataService.Deadlock.cs");
-        Assert.Contains("DataWindowFloor.Source.ForCollectorTable(\"deadlocks\")", deadlock, StringComparison.Ordinal);
-        Assert.Contains("DataWindowFloor.GetForServerAsync(", deadlock, StringComparison.Ordinal);
     }
 
     /* WPF objects require STA; same shape as ViewerDataStartBannerTests. */

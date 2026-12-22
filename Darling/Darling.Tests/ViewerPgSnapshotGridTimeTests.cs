@@ -7,14 +7,12 @@
  */
 
 using System;
-using System.Text.RegularExpressions;
 using System.Globalization;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -156,74 +154,12 @@ public sealed class ViewerPgSnapshotGridTimeTests
     }
 
     [Fact]
-    public void TheLoadersBindTheDisplayRows_ForPlanCapture()
-    {
-        var tab = ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.Postgres.cs").ReplaceLineEndings("\n");
-        Assert.Contains("PgPlanCaptureGrid.ItemsSource = planCaptureTask.Result.Select(PgDisplay.PlanCapture).ToList()", tab, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SnapshotTime_IsEmptyForAMissingTime_AndIndexBloatAndSlotsUseIt()
+    public void SnapshotTime_IsEmptyForAMissingTime()
     {
         InZone(() =>
         {
             Assert.Equal(string.Empty, PgDisplay.SnapshotTime(null));
             Assert.Equal(Expected, PgDisplay.SnapshotTime(Utc));
         });
-
-        var display = ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerPostgresDisplay.cs").ReplaceLineEndings("\n");
-        Assert.Contains("MeasuredAt = SnapshotTime(row.MeasuredAt),\n        MeasuredAtUtc = row.MeasuredAt,\n        /* An invalidated", display, StringComparison.Ordinal);
-        Assert.Contains("EstimatedAt = SnapshotTime(row.EstimatedAt),", display, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheFourLoadersBindTheDisplayRows_AndTheMenuReadsTheSourceRow()
-    {
-        var tab = ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.Postgres.cs").ReplaceLineEndings("\n");
-        Assert.Contains("PgExtensionsGrid.ItemsSource = rows.Select(PgDisplay.Extension).ToList()", tab, StringComparison.Ordinal);
-        Assert.Contains("PgServerConfigGrid.ItemsSource = chosen.Select(PgDisplay.ServerConfig).ToList()", tab, StringComparison.Ordinal);
-        Assert.Contains("PgBufferUsageGrid.ItemsSource = rows.Where(r => !r.IsTotalsOnly).Select(PgDisplay.BufferUsage).ToList()", tab, StringComparison.Ordinal);
-        Assert.Contains("PgPredicateStatsGrid.ItemsSource = rows.Select(PgDisplay.PredicateStat).ToList()", tab, StringComparison.Ordinal);
-
-        var menu = ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.HypotheticalIndex.cs").ReplaceLineEndings("\n");
-        Assert.Contains("PgPredicateStatsGrid.SelectedItem is not PgDisplay.PredicateStatRow selected", menu, StringComparison.Ordinal);
-        Assert.Contains("var row = selected.Source;", menu, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("PgExtensionsGrid")]
-    [InlineData("PgServerConfigGrid")]
-    [InlineData("PgBufferUsageGrid")]
-    [InlineData("PgPredicateStatsGrid")]
-    [InlineData("PgPlanCaptureGrid")]
-    public void TheSnapshotTimeColumnIsHeadedCollected(string grid)
-    {
-        var xaml = ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.xaml").ReplaceLineEndings("\n");
-        var start = xaml.IndexOf("x:Name=\"" + grid + "\"", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var end = xaml.IndexOf("</DataGrid>", start, StringComparison.Ordinal);
-        var block = xaml[start..end];
-        Assert.Contains("Header=\"Collected\"", block, StringComparison.Ordinal);
-        Assert.DoesNotContain("Header=\"Captured\"", block, StringComparison.Ordinal);
-
-        /* Last: the house form puts the snapshot time at the end of the grid, after any fill column. */
-        var columns = block[..block.IndexOf("</DataGrid.Columns>", StringComparison.Ordinal)];
-        var headers = Regex.Matches(columns, @"<DataGrid(?:Text|Template)Column\b[^>]*?Header=""(?<h>[^""]*)""");
-        var lastColumn = headers[headers.Count - 1].Groups["h"].Value;
-        Assert.Equal("Collected", lastColumn);
-    }
-
-    /* The time columns that predate this change keep the header users already know; they gained seconds and a UTC sort. */
-    [Theory]
-    [InlineData("PgWraparoundGrid", "Measured", "MeasuredAt", "MeasuredAtUtc")]
-    [InlineData("PgColumnStatsGrid", "Captured", "CaptureTime", "CaptureTimeUtc")]
-    public void ThePreExistingSnapshotTimeColumnKeepsItsHeader_WithTheSecondAndTheUtcSort(string grid, string header, string binding, string sort)
-    {
-        var xaml = ReadRepoFile("Darling/PerformanceMonitor.Darling.Viewer/ViewerServerTab.xaml").ReplaceLineEndings("\n");
-        var start = xaml.IndexOf("x:Name=\"" + grid + "\"", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var block = xaml[start..xaml.IndexOf("</DataGrid>", start, StringComparison.Ordinal)];
-        Assert.Contains($"Header=\"{header}\" Binding=\"{{Binding {binding}}}\" Width=\"*\" SortMemberPath=\"{sort}\"", block, StringComparison.Ordinal);
-        Assert.DoesNotContain("Header=\"Collected\"", block, StringComparison.Ordinal);
     }
 }

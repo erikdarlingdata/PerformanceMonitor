@@ -9,7 +9,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
@@ -28,8 +27,8 @@ namespace PerformanceMonitorLite.Tests;
 /// there in parquet and every other surface could read it through the <c>v_</c> views.
 ///
 /// <para>Two layers: the behavioral fixture proves the span reads hot + archived parquet through
-/// <c>v_wait_stats</c> (and that a genuinely young install still gates), and the sweep guard holds the
-/// WHOLE analysis pipeline to the view tier — the fact collector's window reads had the same defect,
+/// <c>v_wait_stats</c> (and that a genuinely young install still gates), and
+/// <see cref="ArchivableTableBareReadSweepTests"/> holds the analysis pipeline to the view tier — the fact collector's window reads had the same defect,
 /// masked until now by the broken gate blocking analysis entirely after each reset. Fixing the gate
 /// without the reads would have analyzed a thin post-reset hot window, reintroducing the exact
 /// fraction-of-period distortion the 24-hour floor exists to prevent.</para>
@@ -205,61 +204,10 @@ VALUES
         await initializer.CreateArchiveViewsAsync();
     }
 
-    /// <summary>
-    /// The sweep guard: NO archivable table may be read raw anywhere in the analysis pipeline — every
-    /// read goes through its <c>v_</c> archive view, or the #1809 class of defect returns one query at
-    /// a time. Driven by <see cref="ArchiveService.ArchivableTables"/>, the same catalog-derived list
-    /// the archiver itself uses, so a new collector's table is guarded the day it exists.
-    /// </summary>
-    [Fact]
-    public void AnalysisPipeline_NeverReadsAnArchivableTableRaw()
-    {
-        var analysisDir = Path.Combine(FindRepoDirectory(Path.Combine("Lite", "Analysis")));
-        var sources = Directory.GetFiles(analysisDir, "*.cs", SearchOption.AllDirectories);
-        Assert.NotEmpty(sources);
-
-        var offenders = new System.Collections.Generic.List<string>();
-        foreach (var (table, _) in ArchiveService.ArchivableTables)
-        {
-            var raw = new Regex($@"\bFROM\s+{Regex.Escape(table)}\b");
-            foreach (var file in sources)
-            {
-                var matches = raw.Matches(File.ReadAllText(file));
-                /* #11484: the compare's read by day lists the hot table's hours with one raw read on purpose, because the archived rows are
-                   counted from each derived file's day map. ArchivableTableBareReadSweepTests lists the same read. Only that one match is
-                   exempt, so a second raw read in the file still fails. */
-                var allowed = Path.GetFileName(file) == "DuckDbFactCollector.PlanRegressionDays.cs" && table == "query_store_stats" ? 1 : 0;
-                foreach (var match in matches.Cast<Match>().Skip(allowed))
-                {
-                    offenders.Add($"{Path.GetFileName(file)}: {match.Value}");
-                }
-            }
-        }
-
-        Assert.True(offenders.Count == 0,
-            "Analysis reads archivable tables raw (use the v_ archive view so history survives the 512 MB reset):\n"
-            + string.Join("\n", offenders.Distinct()));
-    }
-
     private static async Task ExecuteAsync(DuckDBConnection connection, string sql)
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = sql;
         await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-    }
-
-    private static string FindRepoDirectory(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (int i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (Directory.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-        throw new DirectoryNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
     }
 }

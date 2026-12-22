@@ -886,8 +886,7 @@ public sealed class McpPageContractTests
     /// long as the cap — true by construction — and its prose said "more MAY exist"; a weaker dialect, not an
     /// inference, and the discriminator witness below keeps the non-match on record. The vocabulary lane
     /// (#3653) then collapsed it: the four tools that spelled it moved onto <c>BoundPage</c> (they are in
-    /// <see cref="PgPagedToolsThroughTheHelper"/>) and <c>McpPayloadContractCensusTests.RetiredCutSpellings</c>
-    /// fails its return by name.</para>
+    /// <see cref="PgPagedToolsThroughTheHelper"/>).</para>
     /// </summary>
     [Fact]
     public void NoTool_InfersTruncationFromItsCap_OnEitherSku()
