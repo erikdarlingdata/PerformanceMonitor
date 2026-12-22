@@ -66,8 +66,7 @@ internal sealed class WebFakeDirectory : IFrontDoorDirectory
     internal void SetHealth(string name, FrontDoorStoreHealth health, string? error)
     {
         var i = _states.FindIndex(s => string.Equals(s.Store.Name, name, StringComparison.OrdinalIgnoreCase));
-        var old = _states[i];
-        _states[i] = new FrontDoorStoreState(old.Store, health, old.Servers, old.LastOkUtc, error);
+        _states[i] = _states[i] with { Health = health, Error = error };
     }
 
     public IReadOnlyList<FrontDoorStoreState> Stores => _states;
