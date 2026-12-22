@@ -16,13 +16,13 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The host filter of <c>mcp.dataDetail</c> (#5632): applies <see cref="McpDataDetailMasker"/> to every tool answer on the
-/// listener, the investigation tools included, at the level the host registered as a <see cref="McpDataDetailSetting"/>. No
-/// setting, or <see cref="McpDataDetail.Full"/>, passes every answer through untouched. It is registered just before the
-/// statement filter (<see cref="SensitiveStatementOutputFilter"/>) so it reads that filter's output as plain JSON. The readers never mask.
+/// The host filter of <c>mcp.dataDetail</c> (#5632): applies <see cref="McpDataDetailMasker"/> to every tool answer, the
+/// investigation tools included, at the registered <see cref="McpDataDetailSetting"/>. No setting or
+/// <see cref="McpDataDetail.Full"/> passes through. Registered just before <see cref="SensitiveStatementOutputFilter"/>
+/// so it reads that filter's output as plain JSON. The readers never mask.
 /// <list type="bullet">
-/// <item>Text blocks, embedded text resources and structured content are masked. A block of any other kind refuses the whole answer.</item>
-/// <item>A thrown <see cref="McpException"/> has its message masked as error text and is rethrown with the same type and error code.</item>
+/// <item>Text blocks, embedded text resources and structured content are masked. Any other block refuses the whole answer.</item>
+/// <item>A thrown <see cref="McpException"/> has its message masked and is rethrown with the same type and error code.</item>
 /// <item>Any failure refuses the whole answer, never passes it through.</item>
 /// </list>
 /// </summary>
@@ -59,13 +59,11 @@ public static class McpDataDetailFilter
     public static CallToolResult Mask(CallToolResult result, McpDataDetail mode, PseudonymKey? key) => Mask(result, mode, key, null);
 
     /// <summary>
-    /// <paramref name="result"/> masked at <paramref name="mode"/> for the tool named <paramref name="toolName"/> (#11269). A tool in
-    /// <see cref="InvestigationFieldMasking.MaskedAnswerTools"/> has already masked the prose it wrote
-    /// (<see cref="InvestigationFieldMasking.ProseKeys"/>) inside the parts of
-    /// <see cref="InvestigationFieldMasking.SelfMaskedAnswerParts"/> (<c>brief</c>, <c>reports</c>, <c>journal</c>). The filter keeps
-    /// those keys inside those parts, because <c>text</c> is a statement key and a correction's <c>the session's lock</c> would
-    /// come back masked twice. Everything else is masked by the table, a claim answer's <c>person_requests[].text</c> included,
-    /// and so is every key of any other tool's answer.
+    /// <paramref name="result"/> masked at <paramref name="mode"/> for <paramref name="toolName"/> (#11269). Tools in
+    /// <see cref="InvestigationFieldMasking.MaskedAnswerTools"/> already masked their prose
+    /// (<see cref="InvestigationFieldMasking.ProseKeys"/>) inside <see cref="InvestigationFieldMasking.SelfMaskedAnswerParts"/>,
+    /// so those keys are kept there: <c>text</c> is a statement key and would be masked twice. Everything else is masked by the
+    /// table, a claim answer's <c>person_requests[].text</c> and every other tool's keys included.
     /// </summary>
     public static CallToolResult Mask(CallToolResult result, McpDataDetail mode, PseudonymKey? key, string? toolName)
     {

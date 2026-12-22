@@ -62,23 +62,15 @@ internal enum DarlingRefusalGate
 }
 
 /// <summary>
-/// One rate-limited WARN per refused request, saying which gate refused it (#2479). Without it a 401, 403 or 400 left nothing in
-/// the service log, and the client sees one opaque status code.
-///
-/// <para>The listeners are LAN-exposed on purpose, so an unthrottled line per refusal would let a scanner fill the log. A refusal
-/// is logged at most once per <see cref="DefaultWindow"/> per (gate, source address), and the number suppressed since the last
-/// line rides on the next one.</para>
-///
-/// <para>The key is per source because per-gate alone would let one scanner's line hide the tester's own refusal. The tester's
-/// first refusal is always logged at once and only repeats are folded.</para>
-///
-/// <para>Past <see cref="DefaultMaxTrackedSources"/> distinct sources in a window, further sources fold into one per-gate
-/// aggregate bucket, which bounds memory and log volume. A tester arriving mid-scan lands in the aggregate, and the line says the
-/// per-source budget is full.</para>
-///
-/// <para>The token, any prefix of it and its length are never logged: a refusal reports only whether a credential was presented.
-/// Attacker-controlled text that reaches the log (the Host header) goes through <see cref="Sanitize"/> first, because CR/LF would
-/// forge log lines.</para>
+/// One rate-limited WARN per refused request, saying which gate refused it (#2479): otherwise a 401, 403 or 400 leaves
+/// nothing in the service log.
+/// <para>The listeners are LAN-exposed, so lines are throttled against scanners: once per <see cref="DefaultWindow"/> per
+/// (gate, source address), with the suppressed count on the next. Keyed per source so a scanner cannot hide a tester's own
+/// refusal. Within that budget a first refusal logs at once.</para>
+/// <para>Past <see cref="DefaultMaxTrackedSources"/> sources in a window, further ones fold into one per-gate bucket
+/// (bounding memory and volume), and the line says the per-source budget is full.</para>
+/// <para>The token, any prefix of it and its length are never logged, only whether a credential was presented.
+/// Attacker-controlled text (the Host header) goes through <see cref="Sanitize"/> first: CR/LF would forge log lines.</para>
 /// </summary>
 internal sealed class DarlingHttpRefusalLog
 {
