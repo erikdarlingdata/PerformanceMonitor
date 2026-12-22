@@ -15,18 +15,13 @@ using System.Text.Json.Serialization;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The subject of a hypothetical-index experiment (#2612): one candidate index, and one stored statement to re-plan with and without it.
+/// The subject of a hypothetical-index experiment (#2612): one candidate index and one stored statement to re-plan with and without.
 ///
-/// <para>
-/// On demand only, never scheduled: there is no collector, cadence or sweep, only a tool invocation driven from a <c>pg_predicate_stats</c>
-/// row a human is looking at. That collector separates poor selectivity (an index might help) from a large estimate error (the planner
-/// does not understand the column, and an index will not fix a wrong row count). Only the first is this experiment's business.
-/// </para>
+/// <para>On demand only, never scheduled, from a <c>pg_predicate_stats</c> row a human is looking at. Only poor selectivity is in
+/// scope: an index will not fix a large row estimate error.</para>
 ///
-/// <para>
-/// Runs on the registered server the caller names and no other, because the statistics that made the column a candidate are that server's.
-/// An operator who wants a replica tested registers the replica.
-/// </para>
+/// <para>Runs only on the registered server the caller names, whose statistics made the column a candidate. To test a replica,
+/// register it.</para>
 ///
 /// <para>Property names are camelCase to match the viewer's serialization (parsed case-insensitively).</para>
 /// </summary>

@@ -12,11 +12,9 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// #5630/#5631: "the latest plan costs 2x the best" is not always a plan that got worse. An OPTION (RECOMPILE) query compiles a plan per call,
-/// a newer plan can return far more rows, and a parameter-sensitive query keeps one plan per parameter case, so forcing the "best" plan
-/// makes the big case slower. The shared rule (<see cref="PlanInputComparison"/>) decides from the text and rows per call, then from the plans'
-/// compiled values and statistics. Darling applies it to stored plan XML. Lite stores none, so the two plans of each remaining candidate are
-/// fetched live, in memory.
+/// #5630/#5631: "the latest plan costs 2x the best" is not always a regression (OPTION (RECOMPILE), far more rows per call, or
+/// parameter sensitivity), and forcing the "best" plan can slow the big case. <see cref="PlanInputComparison"/> decides. Darling applies
+/// it to stored plan XML. Lite stores none, so the two plans of each remaining candidate are fetched live, in memory.
 /// </summary>
 public partial class DuckDbFactCollector
 {
@@ -160,20 +158,18 @@ public partial class DuckDbFactCollector
     }
 
     /// <summary>
-    /// #5631: judges each candidate by the shared rule (<see cref="PlanInputComparison"/>) and keeps the first
-    /// <see cref="MaxPlanRegressionOffenders"/> of what stays. A candidate is dropped when its statement carries OPTION (RECOMPILE), when the newer
-    /// plan returns far more rows per call without a worse cost per row (both decided from the read alone), or when its two plans differ only
-    /// in compiled values over the same statistics. Only candidates the first two checks leave are fetched, in the detector's order, within
-    /// <see cref="MaxPlanInputFetches"/> fetches, <see cref="PlanInputFetchTimeout"/> each and <see cref="PlanInputTotalTimeout"/> together.
-    /// A candidate whose plans cannot be fetched or compared stays, counted unverified, as does one whose plans compare without a drop while its
-    /// statement text is missing or withheld. A fetch failure never fails the pass, but the pass's own cancellation propagates.
-    /// Plan XML lives only in locals of <see cref="JudgeFetchedPlansAsync"/>.
-    /// The drill-down and force targets name a query by (database, query_id), not by replica, so a query that any replica's row excludes is out for every
-    /// replica. A query is judged whole, every replica row, the first time its key comes up, and the cut to 20 counts only rows that stay.
-    /// The excluded count is distinct queries.
-    /// #10262: the key holds query_hash too, as the offender and the drill-down's statement filter do, so a verdict on one statement of a renumbered
-    /// query_id leaves the other's rows to be judged on their own. A query with a NULL-hash candidate is keyed by (database, query_id) alone and judged
-    /// whole, because the drill-down's statement filter keeps every row of it.
+    /// #5631: judges each candidate by <see cref="PlanInputComparison"/> and keeps the first <see cref="MaxPlanRegressionOffenders"/> of
+    /// what stays. Dropped: the statement carries OPTION (RECOMPILE), or the newer plan returns far more rows per call without a worse
+    /// cost per row (both from the read alone), or the two plans differ only in compiled values over the same statistics. Only candidates
+    /// the first two checks leave are fetched, in the detector's order, within <see cref="MaxPlanInputFetches"/>,
+    /// <see cref="PlanInputFetchTimeout"/> each and <see cref="PlanInputTotalTimeout"/> together.
+    /// A candidate stays, counted unverified, if its plans cannot be fetched or compared, or compare without a drop while its statement
+    /// text is missing or withheld. A fetch failure never fails the pass, but the pass's cancellation propagates. Plan XML lives only
+    /// in locals of <see cref="JudgeFetchedPlansAsync"/>.
+    /// The drill-down and force targets name a query by (database, query_id), so a query any replica's row excludes is out for every
+    /// replica: it is judged whole the first time its key comes up, and the cut counts only rows that stay. The excluded count is
+    /// distinct queries. #10262: the key holds query_hash, so one statement's verdict leaves a renumbered query_id's other rows to
+    /// be judged alone. A query with a NULL-hash candidate is keyed by (database, query_id) alone, as the drill-down keeps every row.
     /// </summary>
     private async Task<PlanRegressionVerification> VerifyPlanRegressionInputsAsync(
         AnalysisContext context, List<PlanRegressionCandidate> candidates)
@@ -387,10 +383,9 @@ public partial class DuckDbFactCollector
 
     /// <summary>
     /// The plan-based outcome for one candidate's two plans, KeepUnverified with its cause (#9195) when either cannot be had or compared.
-    /// A KeepUnverified pair is stored for the outcome lifetime when neither plan carries text the statement filter withheld, since the same
-    /// plans through the same filter and rule give the same answer. The filter's withholding runs under a time budget
-    /// (<c>SensitiveStatements.Xml</c> through <c>LivePlanDisplay.FilterAsync</c>: a spent budget or a match timeout withholds), and a withheld
-    /// plan reads the same whatever withheld it, so such a pair keeps the one-hour skip and is judged again once it ends.
+    /// A KeepUnverified pair is stored for the outcome lifetime when neither plan carries text the statement filter withheld. Withholding
+    /// runs under a time budget (a spent budget or a match timeout withholds), so a withheld pair keeps the one-hour skip and is judged
+    /// again.
     /// </summary>
     private async Task<PairJudgement> JudgeFetchedPlansAsync(
         AnalysisContext context, PlanFetchBudget budget, PlanInputOutcomeCache.Key pairKey, CancellationToken overallToken)

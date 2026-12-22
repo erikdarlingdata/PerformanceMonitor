@@ -12,19 +12,15 @@ using System.Globalization;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Shared gate for <c>blocked_process_report</c> and <c>deadlocks</c> (#4200): each reads a dedicated XE ring-buffer
-/// session and shreds its <c>target_data</c> every cycle, though a healthy estate finds nothing new almost every time.
+/// Shared gate for <c>blocked_process_report</c> and <c>deadlocks</c> (#4200), which each shred an XE ring buffer every cycle.
 ///
-/// <para>The signal is <c>sys.dm_xe_session_targets.execution_count</c> (Azure SQL DB:
-/// <c>sys.dm_xe_database_session_targets</c>), which counts events delivered to the target. Each session carries one
-/// event type (<c>DarlingXeSessions.cs</c>), so it is an exact "did anything arrive since the last run?". The read finds
-/// the session by name, then the target by its address (#9517), and casts no XML. Both collectors read it in
-/// <c>BuildQuery</c> before the cast, in the same batch, and skip the shred when it has not moved.</para>
+/// <para><c>sys.dm_xe_session_targets.execution_count</c> (Azure SQL DB: <c>sys.dm_xe_database_session_targets</c>) counts events
+/// delivered, and each session carries one event type, so an unchanged count means nothing arrived. The read finds the session by
+/// name then the target by address (#9517), casts no XML, and runs in <c>BuildQuery</c> before the cast in the same batch.</para>
 ///
-/// <para>Four shapes always shred, as <see cref="QueryStoreOpenIntervalState"/> does for a stale or absent stamp:
-/// the counter is NULL (session or target missing, or no DMV row), the counter is 0 (#6868: an Azure SQL Managed Instance
-/// never moves it off 0 even with events in the ring buffer), there is no stored prior, or the counter differs from the
-/// prior (grew, or fell after a session restart). Only a non-zero exact match skips.</para>
+/// <para>Four cases always shred, as <see cref="QueryStoreOpenIntervalState"/> does for a stale or absent stamp: a NULL counter
+/// (session, target or DMV row missing), a 0 counter (#6868: an Azure SQL Managed Instance never moves it off 0), no stored prior,
+/// or a counter different from the prior (grew, or fell after a restart). Only a non-zero exact match skips.</para>
 /// </summary>
 public static class XeShredGate
 {
