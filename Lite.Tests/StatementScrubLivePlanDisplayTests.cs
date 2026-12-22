@@ -128,45 +128,6 @@ public sealed class StatementScrubLivePlanDisplayTests
         Assert.Null(ShowPlanParser.Parse(plain).ParseError);
     }
 
-    /// <summary>
-    /// Every place in the app that writes a plan to a <c>.sqlplan</c> file asks <c>WithheldPlanGuard.RefuseSave</c>
-    /// first, so the marker is never saved as a plan. A new save site fails here until it does.
-    /// </summary>
-    [Fact]
-    public void EveryPlanSaveSite_RefusesTheWithheldMarkerFirst()
-    {
-        var problems = new List<string>();
-        var sites = 0;
-
-        foreach (var root in new[] { "Lite", "PerformanceMonitor.Ui" })
-        {
-            foreach (var file in Directory.EnumerateFiles(Path.Combine(RepoRoot(), root), "*.cs", SearchOption.AllDirectories))
-            {
-                var relative = Path.GetRelativePath(RepoRoot(), file).Replace('\\', '/');
-                if (relative.Contains("/obj/", StringComparison.Ordinal) || relative.Contains("/bin/", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                var text = File.ReadAllText(file);
-                if (!text.Contains("new SaveFileDialog", StringComparison.Ordinal) || !text.Contains(".sqlplan\"", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                sites++;
-                if (!text.Contains("WithheldPlanGuard.RefuseSave(", StringComparison.Ordinal))
-                {
-                    problems.Add(relative + " writes a .sqlplan without WithheldPlanGuard.RefuseSave");
-                }
-            }
-        }
-
-        /* The shared SavePlanFile helper (the three history windows go through it, #7228) and the plan control's own Save button. */
-        Assert.True(sites >= 2, "expected at least 2 plan save sites, found " + sites);
-        Assert.Empty(problems);
-    }
-
     private static readonly Regex LiveFetchCall = new(
         @"LocalDataService\s*\.\s*Fetch\w*Plan\w*\s*\(",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);

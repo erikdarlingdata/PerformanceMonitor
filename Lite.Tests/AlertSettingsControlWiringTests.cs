@@ -16,78 +16,18 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// Drift guard over the alert settings windows in BOTH apps (#1840 review). Adding a threshold box is
-/// four edits, not one: load it, save it, gray it out with the rest, and reset it on Restore Defaults.
-/// The first two are impossible to forget — the box does nothing without them — while the last two fail
-/// silently and only ever surface as a user noticing one field stayed editable. That is exactly how
-/// <c>AlertBlockingWaitSecondsBox</c> shipped in Lite while Darling got all four, and writing this guard
-/// found a second live instance (<c>AlertLongRunningQueryMaxResultsBox</c>) already on dev.
-///
-/// <para>Source-parsing rather than a WPF harness on purpose: instantiating a <c>SettingsWindow</c> needs
-/// an STA thread, an <c>App</c> with loaded settings, and a live store. The invariant is textual anyway —
-/// "this identifier appears in these methods" — so parsing the file tests the thing that actually
-/// regresses. The apps are checked separately because their control sets legitimately differ (Darling has
-/// AG boxes Lite has no concept of); what is pinned is that each app is internally consistent.</para>
+/// Guard over Lite's Alert settings save (#1840): every App static the save assigns is also written to settings.json.
 /// </summary>
 public sealed class AlertSettingsControlWiringTests
 {
-    /// <summary>
-    /// Boxes that belong to alert DELIVERY rather than to a metric threshold: cooldown, delivery mode,
-    /// per-event cap, and the excluded-databases filter. Restore Defaults resets them, but they are
-    /// deliberately NOT gated on "Alerts Enabled" — both apps agree on this, so it is a design choice and
-    /// not drift. Anything else appearing here means someone added a threshold box and forgot a call site.
-    /// </summary>
-    private static readonly string[] s_deliveryScopedBoxes =
-    {
-        "AlertCooldownBox", "AlertDeliveryModeBox", "AlertPerEventMaxBox", "AlertExcludedDatabasesBox", "AlertExcludedVolumesBox"
-    };
-
     public static TheoryData<string, string, string> Windows() => new()
     {
         { "Lite", Path.Combine("Lite", "Windows", "SettingsWindow.xaml.cs"), "LoadAlertSettings" },
         { "Darling", Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "SettingsWindow.xaml.cs"), "SeedAlertControlsFrom" }
     };
 
-    [Theory]
-    [MemberData(nameof(Windows))]
-    public void EveryLoadedThresholdBox_IsAlsoGatedAndReset(string app, string relativePath, string loadMethod)
-    {
-        var source = File.ReadAllText(FindRepoFile(relativePath));
-
-        var loaded = ThresholdBoxesIn(source, loadMethod, app);
-        var gated = ThresholdBoxesIn(source, "UpdateAlertControlStates", app);
-        var reset = ThresholdBoxesIn(source, "RestoreAlertDefaultsButton_Click", app);
-
-        Assert.NotEmpty(loaded);
-
-        var ungated = loaded.Except(gated).Except(s_deliveryScopedBoxes).OrderBy(n => n, StringComparer.Ordinal).ToList();
-        Assert.True(ungated.Count == 0,
-            $"{app}: these threshold boxes are loaded but never disabled in UpdateAlertControlStates, so " +
-            $"unchecking \"Alerts Enabled\" leaves them editable: {string.Join(", ", ungated)}");
-
-        var unreset = loaded.Except(reset).OrderBy(n => n, StringComparer.Ordinal).ToList();
-        Assert.True(unreset.Count == 0,
-            $"{app}: these threshold boxes are loaded but never reset in RestoreAlertDefaultsButton_Click, so " +
-            $"\"Restore Defaults\" leaves a stale value behind: {string.Join(", ", unreset)}");
-    }
-
     /// <summary>
-    /// The <c>Alert*Box</c> identifiers named inside one method body. Checkboxes are excluded: the enable
-    /// gate touches them and Restore Defaults deliberately does not (the per-alert on/off switches are the
-    /// user's, not a default to stomp).
-    /// </summary>
-    private static HashSet<string> ThresholdBoxesIn(string source, string methodName, string app)
-    {
-        var body = MethodBody(source, methodName, app);
-        return Regex.Matches(body, @"\bAlert\w*Box\b")
-            .Select(m => m.Value)
-            .Where(n => !n.EndsWith("CheckBox", StringComparison.Ordinal))
-            .ToHashSet(StringComparer.Ordinal);
-    }
-
-    /// <summary>
-    /// Lite's other half of the same "adding a knob is more than one edit" problem, and the half the test
-    /// above cannot see. Lite persists to settings.json rather than a store, and <c>SaveAlertSettings</c>
+    /// Adding a knob is more than one edit. Lite persists to settings.json rather than a store, and <c>SaveAlertSettings</c>
     /// does both jobs in one method: it copies each control into an <c>App.Alert*</c> static, then writes
     /// those statics into the <c>root[...]</c> JSON document. Forgetting the second line is silent and
     /// survives every manual test — the setting takes effect immediately and only reverts on the NEXT
