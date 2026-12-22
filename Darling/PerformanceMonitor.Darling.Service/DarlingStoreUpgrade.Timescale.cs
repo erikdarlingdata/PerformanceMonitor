@@ -88,13 +88,12 @@ internal sealed partial class DarlingStoreUpgrade
     }
 
     /// <summary>
-    /// Gives a store the service does not own (compose, or any operator-run PostgreSQL) the same extension update the managed
-    /// runtime gets (<see cref="UpdateTimescaleQuiescedAsync"/>, #12010): an image bump moves the runtime's TimescaleDB while
-    /// the extension stays at its creation version. Runs before any other session, since
-    /// <see cref="UpdateTimescaleAsFirstStatementAsync"/> needs a fresh one.
-    /// Silent when there is no extension, it is at or above the runtime's version, or a version cannot be compared. Throws only
-    /// on cancellation. A failed version read is one Debug line, a failed update one Warning naming both versions and the
-    /// manual command. <paramref name="update"/> is replaceable so a test can make it fail.
+    /// Gives a store the service does not own (compose or operator-run PostgreSQL) the extension update the managed runtime gets
+    /// (<see cref="UpdateTimescaleQuiescedAsync"/>, #12010): an image bump moves the runtime's TimescaleDB while the extension stays
+    /// at its creation version. Runs before any other session, as <see cref="UpdateTimescaleAsFirstStatementAsync"/> needs a fresh one.
+    /// Silent when there is no extension, it is at or above the runtime's version, or a version cannot be compared. Throws only on
+    /// cancellation. A failed version read is one Debug line, a failed update one Warning naming both versions and the manual command.
+    /// <paramref name="update"/> is replaceable so a test can make it fail.
     /// </summary>
     internal static async Task UpdateExternalStoreTimescaleAsync(
         string storeConnectionString, ILogger logger, CancellationToken cancellationToken,
@@ -313,16 +312,16 @@ internal sealed partial class DarlingStoreUpgrade
     private const int QuiescedStartWaitSeconds = 900;
 
     /// <summary>
-    /// Moves the store's TimescaleDB extension to the runtime's version while nothing else can reach the store (#3908). The
-    /// cluster starts from <paramref name="binDirectory"/> on a private loopback port with background workers and autovacuum
-    /// off. Each database's version is read on a session that loads nothing, a database behind gets
-    /// <see cref="UpdateTimescaleAsFirstStatementAsync"/>, an ordinary session verifies, and the cluster is stopped and confirmed.
-    /// Not after the normal start: sessions that touched the old library die on their next statement, and the update's
-    /// pre-update step kills running jobs, which the scheduler holds in crash backoff for up to an hour.
-    /// The STORE database (<see cref="DarlingManagedPostgres.DatabaseName"/>) decides the outcome, another database's failure
-    /// is logged and ignored. A failure reverts nothing, since the runtime carries every shipped library. Never throws except
-    /// on cancellation. The record is written "pending" before the store's ALTER so an interrupted start still names both
-    /// versions for the rollback guard.
+    /// Moves the store's TimescaleDB extension to the runtime's version while nothing else can reach the store (#3908). The cluster
+    /// starts from <paramref name="binDirectory"/> on a private loopback port with background workers and autovacuum off, each
+    /// database's version is read on a session that loads nothing, one behind gets <see cref="UpdateTimescaleAsFirstStatementAsync"/>,
+    /// an ordinary session verifies, and the cluster is stopped and confirmed.
+    /// <para>Not after the normal start: sessions that touched the old library die on their next statement, and the pre-update step
+    /// kills running jobs, which the scheduler holds in crash backoff for up to an hour.</para>
+    /// <para>The STORE database (<see cref="DarlingManagedPostgres.DatabaseName"/>) decides the outcome, another database's failure is
+    /// logged and ignored. A failure reverts nothing, as the runtime carries every shipped library. Never throws except on
+    /// cancellation. The record is written "pending" before the store's ALTER so an interrupted start still names both versions for
+    /// the rollback guard.</para>
     /// </summary>
     internal async Task<TimescaleUpdateOutcome> UpdateTimescaleQuiescedAsync(
         string binDirectory, string dataDirectory, string password, string bundledTimescaleVersion, CancellationToken cancellationToken)

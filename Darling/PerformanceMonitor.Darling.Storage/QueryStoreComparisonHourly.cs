@@ -9,26 +9,21 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V361 (#11493): <c>collect.query_store_comparison_hourly</c>, the per-id hourly rollup of the Query Store wide table that the
-/// statement comparison serves its whole hours from, its <c>(hour, server_id)</c> index, and three ledger columns on
-/// <c>collect.query_store_compose_stamp_built</c>: <c>cmp_built_seq</c> (the <c>late_seq</c> a pair's comparison rows were built
-/// against) and <c>cmp_fe_min</c> / <c>cmp_fe_max</c> (the oldest and newest <c>first_execution_time</c> the pair rolled up).
-///
-/// <para><see cref="QueryStoreComposeStamp"/> builds the table in the hour's own transaction beside the stamp, from the same wide
-/// rows. The V173 and V251 row triggers that bump <c>late_seq</c> are the only writer-side hook, so no trigger or index is added to
-/// the wide table and the collector's in-place updates stay HOT.</para>
-///
-/// <para><b>Rows.</b> One per (hour, server, database, query hash, query id) of the wide rows with <c>execution_count &gt; 0</c>: the
-/// execution-count sum, execution-weighted duration, CPU and reads sums as <c>double precision</c> (integer-valued, so exact below
-/// 2^53), and <c>max(query_text)</c>. Naive UTC. No unique index: the builder's GROUP BY and one-transaction DELETE and INSERT hold the
-/// grain.</para>
-///
-/// <para><b>The ledger columns</b> are NULL on every pair built before the rung and on a pair a build that predates the table rewrote,
-/// so the planner rebuilds those hours and a reader does not trust the table for them. <c>cmp_fe_min</c> and <c>cmp_fe_max</c> are NULL
-/// for a pair with no rolled rows.</para>
-///
-/// <para>The ledger ALTER takes an ACCESS EXCLUSIVE lock on the table the late-row triggers write, so <see cref="PgMigrations"/> runs
-/// it under V296's lock timeout. <b>No Lite twin:</b> Lite has no compose stamp.</para>
+/// V361 (#11493): <c>collect.query_store_comparison_hourly</c>, the per-id hourly rollup of the Query Store wide table that serves
+/// the statement comparison's whole hours, its <c>(hour, server_id)</c> index, and the <c>cmp_*</c> ledger columns on
+/// <c>collect.query_store_compose_stamp_built</c>.
+/// <para><see cref="QueryStoreComposeStamp"/> builds it in the hour's own transaction beside the stamp, from the same wide rows.
+/// The V173 and V251 row triggers that bump <c>late_seq</c> are the only writer-side hook, so no trigger or index is added to the
+/// wide table and the collector's in-place updates stay HOT.</para>
+/// <para><b>Rows.</b> One per (hour, server, database, query hash, query id) of the wide rows with <c>execution_count &gt; 0</c>.
+/// Sums are <c>double precision</c> (integer-valued, exact below 2^53). Naive UTC. No unique index: the builder's GROUP BY and
+/// one-transaction DELETE and INSERT hold the grain.</para>
+/// <para><b>Ledger.</b> <c>cmp_built_seq</c> is the <c>late_seq</c> the rows were built against, <c>cmp_fe_min</c> /
+/// <c>cmp_fe_max</c> the oldest and newest <c>first_execution_time</c> rolled up. All are NULL on a pair built before the rung or
+/// rewritten by a build that predates the table, so the planner rebuilds those hours and a reader does not trust the table for
+/// them. <c>cmp_fe_min</c> / <c>cmp_fe_max</c> are also NULL for a pair with no rolled rows.</para>
+/// <para>The ledger ALTER takes an ACCESS EXCLUSIVE lock on the table the late-row triggers write, so <see cref="PgMigrations"/>
+/// runs it under V296's lock timeout. <b>No Lite twin:</b> Lite has no compose stamp.</para>
 /// </summary>
 public static class QueryStoreComparisonHourly
 {
