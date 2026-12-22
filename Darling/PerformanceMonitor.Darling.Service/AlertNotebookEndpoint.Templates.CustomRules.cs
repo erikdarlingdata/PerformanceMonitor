@@ -100,7 +100,7 @@ internal static partial class AlertNotebookEndpoint
         }
 
         var thresholds = CustomRuleThresholds(definition);
-        if (thresholds.Count > 0)
+        if (thresholds.Count > 0 && !SumsAnotherWindow(definition))
         {
             var thresholdsArray = new JsonArray();
             foreach (var value in thresholds)
@@ -207,15 +207,22 @@ internal static partial class AlertNotebookEndpoint
     /// a chart, so the title states the band in words).</summary>
     private static string CustomRulePanelTitle(string ruleName, CustomAlertRuleDefinition definition)
     {
+        var window = SumsAnotherWindow(definition)
+            ? string.Create(CultureInfo.InvariantCulture, $" (rule window {definition.WindowHours:0.##} h)")
+            : "";
         if (!definition.IsRange)
         {
-            return ruleName;
+            return ruleName + window;
         }
 
-        return definition.Op == CustomAlertOp.Between
+        return (definition.Op == CustomAlertOp.Between
             ? $"{ruleName} (band {definition.LowerBound}\u2013{definition.UpperBound})"
-            : $"{ruleName} (outside {definition.LowerBound}\u2013{definition.UpperBound})";
+            : $"{ruleName} (outside {definition.LowerBound}\u2013{definition.UpperBound})") + window;
     }
+
+    /// <summary>A sum or count over a window other than one hour: its threshold is not comparable to the hourly points.</summary>
+    private static bool SumsAnotherWindow(CustomAlertRuleDefinition definition) =>
+        definition.Plan.Aggregate is ComposeAggregate.Sum or ComposeAggregate.Count && definition.WindowHours != 1;
 
     /// <summary>The note a deleted custom rule gets — never an error (#2710's degrade rule): the alert
     /// already fired and is real history; only the rule that named it is gone.</summary>

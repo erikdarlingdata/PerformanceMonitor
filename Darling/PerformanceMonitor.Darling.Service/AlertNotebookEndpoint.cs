@@ -22,6 +22,7 @@ using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Hosting;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -115,6 +116,7 @@ internal static partial class AlertNotebookEndpoint
 
             int? serverId = null;
             string? serverName = serverQuery;
+            var unresolvedLink = false;
             if (!fleetLevelStore && !string.IsNullOrWhiteSpace(serverQuery))
             {
                 var resolveStopwatch = Stopwatch.StartNew();
@@ -143,6 +145,7 @@ internal static partial class AlertNotebookEndpoint
                     else
                     {
                         notes.Add((JsonNode)McpHelpers.ErrorMessageOf(error));
+                        unresolvedLink = true;
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -170,13 +173,27 @@ internal static partial class AlertNotebookEndpoint
             List<DarlingAlertReader.AlertHistoryReadRow> historyRows = new();
             try
             {
+                /* A disabled or removed server's rows still carry its name and id: an exact, unshared match scopes the reads. */
+                if (unresolvedLink)
+                {
+                    serverId = await DarlingAlertReader.FindLinkedServerIdAsync(
+                        postgres, serverQuery!, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, context.RequestAborted);
+                }
+
                 /* #7918: dismissed rows are in the match window. Dismissal is the operator's acknowledgement, not a
                    fact about whether the alert fired, and the link names a firing: with the dismissed row left out,
                    the dedup match finds nothing and the nearest-row fallback in MatchAlert shows a different firing
                    of the same metric as this one. The envelope carries the row's dismissed flag so the page can say so. */
-                historyRows = await DarlingAlertReader.GetAlertHistoryPageAsync(
-                    postgres, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, serverId, 200,
-                    includeDismissed: true, cancellationToken: context.RequestAborted);
+                /* A link that names a server with no id reads nothing: a read over every server would show another's row. */
+                if (serverId is not null || fleetLevelStore || string.IsNullOrWhiteSpace(serverQuery))
+                {
+                    /* The metric filters in SQL, so the row cap counts this metric only. */
+                    historyRows = await DarlingAlertReader.GetAlertHistoryPageAsync(
+                        postgres, anchor - DarlingTriageEndpoint.AlertMatchLookback, windowEnd, serverId, 200,
+                        includeDismissed: true,
+                        filter: new DarlingAlertReader.AlertHistoryFilter(string.IsNullOrWhiteSpace(metric) ? null : metric.Trim(), null),
+                        cancellationToken: context.RequestAborted);
+                }
 
                 (matchedRow, matchedIncident) = MatchAlert(historyRows, metric, dedup, anchor);
 
@@ -692,7 +709,7 @@ internal static partial class AlertNotebookEndpoint
         (new[] { "Long-Running Query" },
             new AuthoredTemplateEntry("authored/long-running-query", LongRunningQueryTemplateVersion, BuildCells: null, BuildCellsWithContext: BuildLongRunningQueryCells)),
         (new[] { "Poison Wait" },
-            new AuthoredTemplateEntry("authored/poison-wait", PoisonWaitTemplateVersion, BuildPoisonWaitCells)),
+            new AuthoredTemplateEntry("authored/poison-wait", PoisonWaitTemplateVersion, BuildCells: null, BuildCellsWithContext: BuildPoisonWaitCells)),
         (new[] { "PostgreSQL Replication Slot Retention" },
             new AuthoredTemplateEntry("authored/pg-replication-slot", PgReplicationSlotTemplateVersion, BuildPgReplicationSlotCells)),
         (new[] { "PostgreSQL Vacuum Horizon Blocked" },
@@ -936,6 +953,7 @@ internal static partial class AlertNotebookEndpoint
            with no PLimit). get_memory_grants and get_resource_semaphore declare no limit param at all
            (DarlingWebEndpoints.CatalogDescriptors). */
         "get_wait_trend",
+        "get_pg_wait_trend",
         "get_memory_grants",
         "get_resource_semaphore",
         /* #4223: get_top_queries_by_cpu / get_top_procedures_by_cpu / get_cpu_scheduler_pressure declare no
@@ -1013,6 +1031,7 @@ internal static partial class AlertNotebookEndpoint
     {
         "get_deadlock_trend",
         "get_wait_trend",
+        "get_pg_wait_trend",
         "get_tempdb_trend",
         "get_cpu_utilization",
         "get_pg_cpu_utilization",
@@ -1357,10 +1376,11 @@ internal static partial class AlertNotebookEndpoint
         /* #8095: a row that is itself a resolution has no resolution of its own to find, and a later row of its own name is another
            clearing, not a re-fire. The one row its status needs is the firing it closed: the newest firing of the resolved metric at or
            before the anchor, which StatusFromHistory names. */
-        var resolvedMetric = ResolvedMetricOf(trimmedMetric);
+        var resolvedMetric = AlertResolutionRecords.ReadResolves(matchedRow?.ContextJson) ?? ResolvedMetricOf(trimmedMetric);
         if (resolvedMetric is not null)
         {
-            var firing = await DarlingAlertReader.GetNewestFiringAtOrBeforeAsync(postgres, anchor, serverId, resolvedMetric, cancellationToken);
+            var firing = await DarlingAlertReader.GetNewestFiringAtOrBeforeAsync(
+                postgres, anchor, serverId, resolvedMetric, matchedRow, cancellationToken);
             if (firing is not null)
             {
                 rows.Add(firing);
@@ -1369,8 +1389,11 @@ internal static partial class AlertNotebookEndpoint
             return rows;
         }
 
+        var firingName = matchedRow is not null && !string.IsNullOrWhiteSpace(matchedRow.MetricName)
+            ? matchedRow.MetricName
+            : trimmedMetric;
         var resolution = await DarlingAlertReader.GetFirstResolutionAfterAsync(
-            postgres, anchor, now, serverId, ResolutionRowNames(trimmedMetric), cancellationToken);
+            postgres, anchor, now, serverId, firingName, ResolutionRowNames(trimmedMetric), matchedRow, cancellationToken);
         if (resolution is not null)
         {
             rows.Add(resolution);
@@ -1379,11 +1402,8 @@ internal static partial class AlertNotebookEndpoint
 
         /* The re-fire read compares the stored name with `=`, so it uses the matched row's own spelling when
            there is a match, and the trimmed input otherwise. The matched row itself is not its own re-fire. */
-        var firingName = matchedRow is not null && !string.IsNullOrWhiteSpace(matchedRow.MetricName)
-            ? matchedRow.MetricName
-            : trimmedMetric;
         var refire = await DarlingAlertReader.GetFirstRefireAfterAsync(
-            postgres, anchor, now, serverId, firingName, matchedRow?.AlertTime, cancellationToken);
+            postgres, anchor, now, serverId, firingName, matchedRow, cancellationToken);
         if (refire is not null)
         {
             rows.Add(refire);
@@ -1453,7 +1473,7 @@ internal static partial class AlertNotebookEndpoint
            link names a Cleared row). The arms below look for a resolution of the metric they are given, so for this row they find none and
            would say "No resolution recorded" about the resolution. It reads as what it is, with the firing it closed when the rows hold one:
            the newest firing of the resolved metric at or before `at`. */
-        var resolvedMetric = ResolvedMetricOf(trimmedMetric);
+        var resolvedMetric = AlertResolutionRecords.ReadResolves(matchedRow?.ContextJson) ?? ResolvedMetricOf(trimmedMetric);
         if (resolvedMetric is not null)
         {
             DateTime? firedAt = null;
@@ -1485,7 +1505,11 @@ internal static partial class AlertNotebookEndpoint
                 continue;
             }
 
-            var isResolutionRow = resolutionNames.Contains(row.MetricName, StringComparer.OrdinalIgnoreCase);
+            /* The row's own "Resolves" member decides; the name tables speak for a row stored without it. */
+            var resolves = AlertResolutionRecords.ReadResolves(row.ContextJson);
+            var isResolutionRow = resolves is not null
+                ? string.Equals(resolves, trimmedMetric, StringComparison.OrdinalIgnoreCase)
+                : resolutionNames.Contains(row.MetricName, StringComparer.OrdinalIgnoreCase);
 
             if (isResolutionRow && (resolvedAt is null || row.AlertTime < resolvedAt))
             {
