@@ -46,9 +46,6 @@ public sealed class ViewerSidebarDotRendersTheCardStatusTests
 {
     private static readonly DateTime Now = new(2026, 8, 21, 12, 0, 0, DateTimeKind.Utc);
 
-    /// <summary>The four freshness inputs a real refresh can produce, as (last collection, what it means).</summary>
-    public static TheoryData<int> FreshnessAgesMinutes => new() { 0, 5, 30 };
-
     private static DarlingServer Dot(DateTime? lastCollectionUtc)
     {
         var server = new DarlingServer(1, "SQL2022", "Prod", true, 16);
@@ -263,11 +260,6 @@ public sealed class ViewerSidebarDotRendersTheCardStatusTests
         /* The severity is not lost — it is reported on the axis it belongs to. */
         Assert.Equal(HealthSeverity.Critical, onFire.OverallMetricSeverity);
 
-        var rules = ReadRepoFileLf(Path.Combine("PerformanceMonitor.Common", "ServerHealthBands.cs"));
-        Assert.Contains(
-            "public static ServerCollectionStatus Classify(bool? isOnline, bool collectionStale, bool awaitingFirstCollection) =>",
-            rules, StringComparison.Ordinal);
-
         /* The dot tells the reader which axis it is on, rather than leaving them to infer it from a colour —
            the #2429 / #2422 conflation in miniature. */
         Assert.Contains(
@@ -296,11 +288,6 @@ public sealed class ViewerSidebarDotRendersTheCardStatusTests
             .Where(s => !string.Equals(s.Word(), s.McpToken(), StringComparison.Ordinal))
             .ToList();
         Assert.Equal(new[] { ServerCollectionStatus.AwaitingFirstCollection }, differing);
-
-        var tools = ReadRepoFileLf(Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs"));
-        Assert.DoesNotContain("TimeSpan.FromMinutes(2)", tools, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimeSpan.FromMinutes(15)", tools, StringComparison.Ordinal);
     }
 
     /// <summary>

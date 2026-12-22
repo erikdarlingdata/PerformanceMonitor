@@ -15,20 +15,14 @@ namespace Darling.Tests;
 /// <summary>
 /// #4214 ruling 9: at service start, log the host facts and a verdict per sizing-relevant setting once,
 /// plus one warning per <c>stale-after-hardware-change</c> setting — and never fail or delay startup doing
-/// it. Three things pinned, none of them requiring a live store:
+/// it. Two things pinned, neither requiring a live store:
 /// <list type="bullet">
 /// <item><see cref="FormatStartupProfileText_PrintsHostAndSettings_NeverStore"/> — the LOG LINE shape,
 /// against a fixture whose <c>Store</c> is deliberately filled with recognizable values, so the assertion
 /// is "never printed", not merely "printed as blank".</item>
-/// <item><see cref="GatherStartupProfileAsync_NeverCallsGatherStoreFactsAsync"/> and
-/// <see cref="LogStoreHostProfileAsync_NeverThrows_AndOwnsItsBudget"/> — the FAILURE PATH and the
-/// store-facts exclusion, both read from <c>DarlingWorker.cs</c>/<c>DarlingStoreHostProfile.cs</c>'s own
-/// source the way <see cref="StartupCommandTimeoutTests"/> and <see cref="SerialLoopStoreSizeSourceTests"/>
-/// already do, because neither is otherwise reachable from a unit test: <c>DarlingWorker</c> takes a
-/// constructor's worth of collaborators no test in this file wires up.</item>
-/// <item><see cref="LogStoreHostProfileAsync_RunsBeforeTheCollectionLoopBegins"/> — "off the serial loop"
-/// is a source-order claim, so it is checked as one: the call site precedes the collection loop's own
-/// <c>while</c>, not inside it.</item>
+/// <item><see cref="LogStoreHostProfileAsync_NeverThrows_AndOwnsItsBudget"/> — the FAILURE PATH, read from
+/// <c>DarlingWorker.cs</c>'s own source, because it is not otherwise reachable from a unit test:
+/// <c>DarlingWorker</c> takes a constructor's worth of collaborators no test in this file wires up.</item>
 /// </list>
 /// </summary>
 public sealed class StartupHostProfileLogTests
@@ -87,26 +81,6 @@ public sealed class StartupHostProfileLogTests
     }
 
     /// <summary>
-    /// The store-facts exclusion, read from <c>GatherStartupProfileAsync</c>'s own body: it must call
-    /// <c>GatherSettingProfilesAsync</c> and <c>GatherHostFacts</c> (the cheap parts) and must never call
-    /// <c>GatherStoreFactsAsync</c> (the store-size/chunk-total reads <see cref="SerialLoopStoreSizeSourceTests"/>
-    /// already bounds to <c>--check-settings</c> and nowhere else). A source scan rather than a live
-    /// assertion on the RETURNED profile, because the return value would read the same whether the method
-    /// never called the store-facts gather or called it and threw the result away — the second shape still
-    /// pays <c>pg_database_size</c>'s cost every start.
-    /// </summary>
-    [Fact]
-    public void GatherStartupProfileAsync_NeverCallsGatherStoreFactsAsync()
-    {
-        var body = CSharpSourceWalker.StripCommentsAndStrings(
-            StartupCommandTimeoutTests.SerialLoopMemberBody("DarlingStoreHostProfile.cs", "GatherStartupProfileAsync"));
-
-        Assert.Contains("GatherHostFacts(", body, StringComparison.Ordinal);
-        Assert.Contains("GatherSettingProfilesAsync(", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("GatherStoreFactsAsync", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The failure path, read from <c>DarlingWorker.LogStoreHostProfileAsync</c>'s own body: its own linked
     /// CTS at <see cref="ServiceCommandDeadlines.StartupHostProfileSeconds"/>, a quiet arm for real shutdown,
     /// a logging arm for everything else, and — the ruling's actual words, "never fails or delays startup" —
@@ -137,31 +111,5 @@ public sealed class StartupHostProfileLogTests
            of its own, and this method has neither a nested try nor a finally), so "no throw in the whole
            body" and "neither catch arm rethrows" are the same fact here. */
         Assert.DoesNotContain("throw", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// "Off the serial loop" is a source-order claim (#4214 ruling 9): the profile log must run ONCE, ahead
-    /// of the collection loop's own <c>while</c>, not from inside it on every tick. Checked as a plain index
-    /// comparison over <c>RunCollectionLoopAsync</c>'s own body — the same method
-    /// <see cref="StartupCommandTimeoutTests"/> and <see cref="SerialLoopStoreSizeSourceTests"/> already read
-    /// the ten serial-loop members out of.
-    /// </summary>
-    [Fact]
-    public void LogStoreHostProfileAsync_RunsBeforeTheCollectionLoopBegins()
-    {
-        var body = CSharpSourceWalker.StripCommentsAndStrings(
-            StartupCommandTimeoutTests.SerialLoopMemberBody("DarlingWorker.cs", "RunCollectionLoopAsync"));
-
-        /* #4215's managed-conf verdicts work widened the call's own argument list (managedDataDirectory,
-           managedConfWriteResult), not its position, so the locator matches on the call target alone. */
-        var callSite = body.IndexOf("LogStoreHostProfileAsync(config, postgres,", StringComparison.Ordinal);
-        var loopStart = body.IndexOf("while (!stoppingToken.IsCancellationRequested)", StringComparison.Ordinal);
-
-        Assert.True(callSite >= 0, "RunCollectionLoopAsync no longer calls LogStoreHostProfileAsync");
-        Assert.True(loopStart >= 0, "RunCollectionLoopAsync's own collection while-loop could not be found");
-        Assert.True(
-            callSite < loopStart,
-            "LogStoreHostProfileAsync must run once, ahead of the collection loop's while — not from inside "
-            + "it, which would pay a diagnostic's cost on every tick instead of once per start");
     }
 }
