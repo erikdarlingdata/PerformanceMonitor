@@ -171,7 +171,7 @@ internal static class DailyHealthReportRenderer
     }
 
     private static string CapacityLine(DailyHealthCapacityItem item) =>
-        item.What + " full on " + item.DateUtc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+        item.What + " reaches its limit on " + item.DateUtc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
         + " (" + item.DaysLeft.ToString(CultureInfo.InvariantCulture) + (item.DaysLeft == 1 ? " day left)" : " days left)");
 
     /// <summary>" and N more" when the period holds more events than the section shows, counting the ones the read left out too (#12056).</summary>

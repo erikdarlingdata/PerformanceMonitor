@@ -118,11 +118,6 @@ public static partial class PgTargetScorer
         return fact.Value <= TlsCertWarnDays ? 0.6 : 0.0;
     }
 
-    /// <summary>
-    /// <c>PG_CPU_BURN_CORES</c>: 0 always (context, graded by its anomaly). <c>PG_CPU_DECOMPOSITION</c>: the informational
-    /// base whenever the collector emitted it (only when both sides are known), with <c>threshold_lineage = 0</c> because the
-    /// share line its amplifiers read is unmeasured. Any other <c>pg_kernel</c> key is 0.
-    /// </summary>
     /* #12770: chosen bars, not measured. */
     public const double DiskForecastWarningDays = 30;
     public const double DiskForecastCriticalDays = 7;
@@ -135,6 +130,11 @@ public static partial class PgTargetScorer
         return fact.Value <= DiskForecastWarningDays ? 0.6 : 0.0;
     }
 
+    /// <summary>
+    /// <c>PG_CPU_BURN_CORES</c>: 0 always (context, graded by its anomaly). <c>PG_CPU_DECOMPOSITION</c>: the informational
+    /// base whenever the collector emitted it (only when both sides are known), with <c>threshold_lineage = 0</c> because the
+    /// share line its amplifiers read is unmeasured. Any other <c>pg_kernel</c> key is 0.
+    /// </summary>
     private static partial double ScoreKernelFact(Fact fact)
     {
         /* #12100: the data-directory mount's free space, graded on the same chosen bars as PG_LOCAL_STORAGE_LOW. */

@@ -14,8 +14,11 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Service.Reports;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -118,6 +121,42 @@ public sealed class PgCapacityForecastStoreLiveTests
     }
 
     [Fact]
+    public async Task StoredHostSamples_GiveTheDiskFinding_AsOfTheWindowsEnd()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the disk forecast finding test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgTargetFactCollectorTests.RegisterServerAsync(connection, 912772, "disk-forecast", MonitoredEngineKind.Postgres, 17, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        /* 200 GiB, 4 GiB more used each day: 120 used on the last day, so 80 free is 20 days. Five days earlier it was 25 days. */
+        const long gib = 1024L * 1024 * 1024;
+        var end = DateTime.UtcNow.Date.AddHours(-1);
+        for (var ago = 29; ago >= 0; ago--)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_host_stats (collection_id, collection_time, server_id, server_name, data_dir_mount, data_dir_total_bytes, data_dir_free_bytes) VALUES ($1, $2, 912772, 'disk-forecast', '/data', $3, $4)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddDays(-ago).AddMinutes(-5)), 200 * gib, (80 + 4L * ago) * gib);
+        }
+
+        var collector = new PgTargetFactCollector(source);
+        async Task<Fact?> FindingAsync(DateTime windowEnd) =>
+            (await collector.CollectFactsAsync(new AnalysisContext
+            {
+                ServerId = 912772, ServerName = "disk-forecast", TimeRangeStart = windowEnd.AddHours(-4), TimeRangeEnd = windowEnd, ServerUtcOffset = TimeSpan.Zero,
+            })).SingleOrDefault(f => f.Key == PgTargetFactKeys.DiskFullForecast);
+
+        var finding = await FindingAsync(end);
+        Assert.NotNull(finding);
+        Assert.Equal("/data", finding.ObjectName);
+        Assert.InRange(finding.Value, 19, 21);
+        Assert.InRange((await FindingAsync(end.AddDays(-5)))!.Value, 24, 26);
+    }
+
+    [Fact]
     public async Task TheDailyReportListsANearDate_LeavesOutAFarOne_AndOmitsAnEmptySection()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -143,9 +182,9 @@ public sealed class PgCapacityForecastStoreLiveTests
         var data = new DailyHealthReportData("t", end.AddDays(-1), end, reportDay, "UTC", [Server(1), Server(2)]);
         Assert.False(Server(1).IsQuiet);
         Assert.True(Server(2).IsQuiet);
-        Assert.Contains("Capacity: Disk /a<b full on 2026-03-20 (10 days left)", DailyHealthReportRenderer.Text(data));
+        Assert.Contains("Capacity: Disk /a<b reaches its limit on 2026-03-20 (10 days left)", DailyHealthReportRenderer.Text(data));
         var html = DailyHealthReportRenderer.Html(data);
-        Assert.Contains("Disk /a&lt;b full on 2026-03-20", html);
+        Assert.Contains("Disk /a&lt;b reaches its limit on 2026-03-20", html);
         Assert.Equal(html.IndexOf(">Capacity<", StringComparison.Ordinal), html.LastIndexOf(">Capacity<", StringComparison.Ordinal));
     }
 }
