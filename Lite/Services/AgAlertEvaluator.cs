@@ -105,6 +105,12 @@ public sealed class AgAlertEvaluator
     /// <summary>#7068: the database grains whose seed has been decided this process: seeded from an open row, or seen caught up first.</summary>
     private readonly HashSet<string> _seeded = new(StringComparer.Ordinal);
 
+    /// <summary>#12592: the replicas whose first reading this process has seen (kept through a forget, so the history answers once),
+    /// each server's open-disconnect history, and the replicas the next evaluation reports as reconnected from that history.</summary>
+    private readonly HashSet<string> _replicaBaselined = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, AlertHistoryStanding> _disconnectStanding = new();
+    private readonly HashSet<string> _reconnectedUnseen = new(StringComparer.Ordinal);
+
     public AgAlertEvaluator(Func<DateTime>? utcNow = null, IAlertHistoryStore? history = null)
     {
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
@@ -197,6 +203,78 @@ public sealed class AgAlertEvaluator
             if (open is not null)
             {
                 _lastSyncBehindAlert.TryAdd(key, open.FireAtUtc);
+            }
+        }
+    }
+
+    /// <summary>
+    /// #12592: the last connected state is only in memory, so a replica that came back while Lite was closed reads as a first
+    /// sighting. Call it before <see cref="EvaluateReplicas"/> on each sweep: a replica whose first reading says CONNECTED, and
+    /// whose newest "AG Replica Disconnected" history row has no later "AG Replica Reconnected", is evaluated as the reconnect
+    /// it is. The history is read once per server per process start. A failed read keeps the silent baseline.
+    /// </summary>
+    public async Task SeedReplicasAsync(
+        int serverId,
+        IReadOnlyList<AgReplicaReading> replicas,
+        int? sweepGeneration = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (_history is null || replicas is null || (sweepGeneration.HasValue && sweepGeneration.Value != GenerationOf(serverId)))
+        {
+            return;
+        }
+
+        var first = new List<(string Key, AgReplicaReading Replica)>();
+        foreach (var replica in replicas)
+        {
+            var key = ReplicaKey(serverId, replica.AgName, replica.ReplicaServerName);
+            if (!string.IsNullOrEmpty(replica.ConnectedStateDesc)
+                && _replicaBaselined.Add(key)
+                && !_replicaConnectedState.ContainsKey(key)
+                && string.Equals(replica.ConnectedStateDesc, "CONNECTED", StringComparison.OrdinalIgnoreCase))
+            {
+                first.Add((key, replica));
+            }
+        }
+
+        if (first.Count == 0)
+        {
+            return;
+        }
+
+        if (!_disconnectStanding.TryGetValue(serverId, out var standing))
+        {
+            try
+            {
+                standing = await _history.GetStandingAsync(
+                    serverId.ToString(CultureInfo.InvariantCulture), AgAlertPolicy.ReplicaDisconnectedMetric,
+                    new[] { AgAlertPolicy.ReplicaReconnectedMetric }, _startUtc - AgAlertContexts.ReplicaDisconnectLookBack, _startUtc);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("AgAlerts", $"Could not read the open AG Replica Disconnected incidents for server {serverId} from alert history; a replica that reconnected while Lite was closed is not announced: {ex.Message}");
+                standing = AlertHistoryStanding.Empty;
+            }
+
+            /* The server was removed while the read ran: keep nothing for it. */
+            if (sweepGeneration.HasValue && sweepGeneration.Value != GenerationOf(serverId))
+            {
+                return;
+            }
+
+            _disconnectStanding[serverId] = standing;
+        }
+
+        foreach (var (key, replica) in first)
+        {
+            if (AgAlertContexts.HasOpenReplicaDisconnect(standing, replica.AgName, replica.ReplicaServerName))
+            {
+                _replicaConnectedState[key] = "DISCONNECTED";
+                _reconnectedUnseen.Add(key);
             }
         }
     }
@@ -347,7 +425,8 @@ public sealed class AgAlertEvaluator
                         "CONNECTED",
                         $"Availability Group '{replica.AgName}': replica {replica.ReplicaServerName} is connected to " +
                         "the primary again. It is still behind by whatever accumulated while it was gone. Watch the " +
-                        "send and redo queues until they drain before you count it as a failover target again.",
+                        "send and redo queues until they drain before you count it as a failover target again." +
+                        (_reconnectedUnseen.Remove(key) ? AgAlertContexts.ReconnectTimeUnknownNote : ""),
                         IsResolution: true,
                         /* Same incident identity as the firing, on both edges: the pair is one incident. */
                         Context: AgAlertContexts.ForReplica(replica.AgName, replica.ReplicaServerName)));
