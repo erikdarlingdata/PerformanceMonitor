@@ -20,7 +20,7 @@ using PerformanceMonitor.Darling.Service.Reports;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
-namespace PerformanceMonitor.Darling.Tests;
+namespace Darling.Tests;
 
 /// <summary>#12770: the disk forecast finding and the daily pass's retry rule.</summary>
 public sealed class PgCapacityForecastPassTests
