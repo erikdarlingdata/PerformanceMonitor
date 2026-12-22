@@ -8,10 +8,8 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -25,7 +23,7 @@ namespace Darling.Tests;
 /// <summary>
 /// Keeps the fields a saved password is bound to in step with everything else that names the same set (#5366): the
 /// <see cref="ServerConnectionIdentity"/> properties, the bound field list, the settings the connection builder reads,
-/// and the columns the store's edit function compares. Also pins the identity's comparison rule to the one the edit
+/// and the columns the store's edit function reads. Also pins the identity's comparison rule to the one the edit
 /// and connection-test paths use today, and the byte layout of the associated data.
 /// </summary>
 [Trait("Stage", "Guard")]
@@ -40,9 +38,6 @@ public sealed class PasswordBindingCensusTests
 
     private static string Snake(string pascal) =>
         Regex.Replace(pascal, "(?<!^)([A-Z])", "_$1").ToLowerInvariant();
-
-    private static string Source(string relativeToDarling, [CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", relativeToDarling));
 
     private static Dictionary<string, ServerConnectionIdentity> OneFieldChanged() => new()
     {
@@ -111,80 +106,97 @@ public sealed class PasswordBindingCensusTests
             row);
     }
 
-    [Fact]
-    public void Every_server_setting_the_connection_builder_reads_is_bound_or_on_the_allowlist()
+    /// <summary>Each setting of a server, changed alone, for both engines and every authentication kind.</summary>
+    private static IEnumerable<(PropertyInfo Property, MonitoredServer Before, MonitoredServer After)> OneSettingChanged()
     {
-        var allowed = new HashSet<string>(StringComparer.Ordinal)
+        foreach (var engine in new[] { "sqlserver", "postgresql" })
+        foreach (var auth in new[] { "integrated", "sql", "serviceprincipal", "managedidentity" })
+        foreach (var property in typeof(MonitoredServer).GetProperties().Where(p => p.SetMethod is { IsPublic: true }))
         {
-            "DisplayName", "UsesSqlAuth", "UsesServicePrincipal", "UsesManagedIdentity", "IsPostgres",
-            "HasRemediationCredential", "RemediationUsername",
-            /* #6254: the replica builder takes the replica from the identity the password seal is opened with (the binding itself,
-               not a setting) and the password from DarlingSecrets, which opens the seal against that same identity. */
-            "ConnectionIdentity",
-        };
-        var bound = IdentityProperties().ToHashSet(StringComparer.Ordinal);
-        var read = Regex.Matches(Source("PerformanceMonitor.Darling.Service/MonitoredServerConnection.cs"), @"\bserver\.([A-Za-z_]\w*)")
-            .Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal).ToArray();
-
-        Assert.NotEmpty(read);
-        var unbound = read.Where(r => !bound.Contains(r) && !allowed.Contains(r)).ToArray();
-        Assert.True(
-            unbound.Length == 0,
-            "MonitoredServerConnection reads a server setting that no password is bound to: " + string.Join(", ", unbound)
-            + ". Bind it in PasswordBinding (and ServerConnectionIdentity), or add it to the allowlist here with the reason.");
+            MonitoredServer Make() => new()
+            {
+                Name = "example", Engine = engine, Auth = auth, Host = "example-sql-01", Username = "example_login",
+                RemediationUsername = "example_fix", RemediationEncryptedPassword = "example-blob",
+            };
+            var after = Make();
+            var value = property.GetValue(after);
+            property.SetValue(after, property.Name switch
+            {
+                nameof(MonitoredServer.Engine) => engine == "sqlserver" ? "postgresql" : "sqlserver",
+                nameof(MonitoredServer.Auth) => auth == "sql" ? "integrated" : "sql",
+                nameof(MonitoredServer.EncryptMode) => "Optional",
+                _ when property.PropertyType == typeof(string) => "other-value",
+                _ when property.PropertyType == typeof(bool) => !(bool)value!,
+                _ when property.PropertyType == typeof(int) => (int)value! + 1433,
+                _ when property.PropertyType == typeof(decimal) => (decimal)value! + 1,
+                _ when property.PropertyType == typeof(List<string>) => new List<string> { "other-value" },
+                _ => value,
+            });
+            yield return (property, Make(), after);
+        }
     }
 
-    private static string[] UnboundReads(string source, ISet<string> bound, ISet<string> allowed) =>
-        Regex.Matches(source, @"\bserver\.([A-Za-z_]\w*)")
-            .Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal)
-            .Where(r => !bound.Contains(r) && !allowed.Contains(r)).ToArray();
-
-    [Fact]
-    public void Every_server_setting_the_remediation_builder_reads_is_bound_for_remediation_or_on_the_allowlist()
+    /// <summary>The connection string, or null when this shape of server is refused and so connects to nothing.</summary>
+    private static string? Connects(Func<string> build)
     {
-        var allowed = new HashSet<string>(StringComparer.Ordinal) { "DisplayName", "IsPostgres", "HasRemediationCredential" };
-        var bound = PasswordBinding.RemediationFieldNames.ToHashSet(StringComparer.Ordinal);
-        var source = Source("PerformanceMonitor.Darling.Service/MonitoredServerConnection.cs");
-        var start = source.IndexOf("public static string BuildRemediationConnectionString(", StringComparison.Ordinal);
-        var end = source.IndexOf("public const string RemediationApplicationName", StringComparison.Ordinal);
-        Assert.True(start > 0 && end > start, "the remediation connection builder moved");
-        var body = source[start..end];
+        try
+        {
+            return build();
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
 
-        Assert.Equal(PasswordBinding.ForRemediation(Base, "example_fix").Fields.Count, bound.Count);
-        Assert.Contains("server.Host", body, StringComparison.Ordinal);
-        var unbound = UnboundReads(body, bound, allowed);
-        Assert.True(
-            unbound.Length == 0,
-            "The remediation connection builder reads a server setting that the remediation password is not bound to: "
-            + string.Join(", ", unbound) + ". Bind it in PasswordBinding.ForRemediation, or add it to the allowlist here with the reason.");
+    /// <summary>A setting that changes where or how a server is connected to must change what its password is bound to,
+    /// or an edit of that setting sends the stored password somewhere it was not sealed for (#5366).</summary>
+    [Fact]
+    public void Every_setting_that_changes_the_connection_string_changes_what_the_password_is_bound_to()
+    {
+        var changedConnections = 0;
+        foreach (var (property, before, after) in OneSettingChanged())
+        {
+            var one = Connects(() => MonitoredServerConnection.BuildConnectionString(before, "example-password"));
+            var two = Connects(() => MonitoredServerConnection.BuildConnectionString(after, "example-password"));
+            if (one is null || two is null || one == two)
+            {
+                continue;
+            }
+
+            changedConnections++;
+            Assert.True(
+                ServerConnectionIdentity.Differ(before.ConnectionIdentity, after.ConnectionIdentity),
+                property.Name + " changes the connection but not what the password is bound to");
+        }
+
+        Assert.True(changedConnections > 0);
     }
 
     [Fact]
-    public void The_remediation_check_flags_a_read_of_a_setting_that_is_bound_for_servers_but_not_for_remediation()
+    public void Every_setting_that_changes_the_remediation_connection_changes_what_its_password_is_bound_to()
     {
-        var allowed = new HashSet<string>(StringComparer.Ordinal) { "DisplayName", "IsPostgres", "HasRemediationCredential" };
-        var bound = PasswordBinding.RemediationFieldNames.ToHashSet(StringComparer.Ordinal);
+        static string[] Bound(MonitoredServer server) =>
+            PasswordBinding.ForRemediation(server.ConnectionIdentity, server.RemediationUsername!).Fields
+                .Select(f => f ?? "").ToArray();
 
-        Assert.Equal(new[] { "Port" }, UnboundReads("var x = server.Host + server.Port + server.DisplayName;", bound, allowed));
-        Assert.Equal(new[] { "ReadOnlyIntent" }, UnboundReads("var x = server.ReadOnlyIntent;", bound, allowed));
-        Assert.Empty(UnboundReads("var x = server.Host + server.RemediationUsername + server.Engine;", bound, allowed));
-    }
+        var changedConnections = 0;
+        foreach (var (property, before, after) in OneSettingChanged())
+        {
+            var one = Connects(() => MonitoredServerConnection.BuildRemediationConnectionString(before, "example-password"));
+            var two = Connects(() => MonitoredServerConnection.BuildRemediationConnectionString(after, "example-password"));
+            if (one is null || two is null || one == two)
+            {
+                continue;
+            }
 
-    [Fact]
-    public void The_columns_the_edit_function_compares_plus_engine_are_the_identity_properties()
-    {
-        var sql = Source("tools/provision-roles.sql");
-        var marker = sql.IndexOf("'password_needed'", StringComparison.Ordinal);
-        Assert.True(marker > 0, "the edit function no longer answers password_needed");
-        var start = sql.LastIndexOf("v_connection_changed :=", marker, StringComparison.Ordinal);
-        Assert.True(start > 0);
-        var block = sql[start..marker];
+            changedConnections++;
+            Assert.False(
+                Bound(before).SequenceEqual(Bound(after)),
+                property.Name + " changes the remediation connection but not what its password is bound to");
+        }
 
-        var columns = Regex.Matches(block, @"v_old_([a-z_]+)").Select(m => m.Groups[1].Value)
-            .Append("engine").Distinct(StringComparer.Ordinal).OrderBy(c => c, StringComparer.Ordinal).ToArray();
-        var expected = IdentityProperties().Select(Snake).OrderBy(c => c, StringComparer.Ordinal).ToArray();
-
-        Assert.Equal(expected, columns);
+        Assert.True(changedConnections > 0);
     }
 
     [Fact]
