@@ -11,6 +11,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -529,7 +530,7 @@ internal static class PgGenericPlanPhase
         JsonNode? parsed;
         try
         {
-            parsed = JsonNode.Parse(explainJson);
+            parsed = JsonNode.Parse(explainJson, documentOptions: new JsonDocumentOptions { MaxDepth = PgPlanLogParser.MaxJsonDepth });
         }
         catch (System.Text.Json.JsonException)
         {
