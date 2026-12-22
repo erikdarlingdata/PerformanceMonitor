@@ -22,8 +22,8 @@ namespace PerformanceMonitorLite.Tests;
 /// <summary>
 /// #5750, the Lite Notification Routes window and edit dialog. The logic that decides what they show and save lives in
 /// <see cref="NotificationRouteUi"/>, so it is tested here without a window: the scope picker, the tag path, the status and
-/// marker text, which metric choices a scope allows, and the keep, replace or remove rule for a saved destination. Source
-/// pins hold the pending-restore refusal on every write path. In the <c>app-alert-statics</c> collection because the one
+/// marker text, which metric choices a scope allows, and the keep, replace or remove rule for a saved destination.
+/// In the <c>app-alert-statics</c> collection because the one
 /// round-trip test writes through the store, which invalidates the static route cache.
 /// </summary>
 [Collection("app-alert-statics")]
@@ -379,7 +379,7 @@ public sealed class NotificationRouteUiTests : IDisposable
         });
     }
 
-    // ---- pending-restore refusal and wiring (source pins) --------------------------------------
+    // ---- shared status words --------------------------------------------------------------------
 
     [Fact]
     public void TheOrphanedAndUnreadableStatusWords_LiveInTheSharedProject_AndBothProductsAliasThem()
