@@ -15,35 +15,15 @@ using System.Text;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// #3430: a per-METRIC ceiling on REPEAT deliveries, so one fault spread across N servers costs a bounded number of
-/// channel posts instead of N. Composed alongside <see cref="IncidentCooldown"/> on each channel path
-/// (<see cref="EmailSendCore"/>, <see cref="WebhookAlertService"/>), which owns the per-fingerprint decision this reads.
-/// <para>
-/// <see cref="AlertFingerprint"/> hashes the server name into every fingerprint, so one fault on N servers is N
-/// fingerprints that each deliver once per window. The post rate grows with the fleet.
-/// </para>
-/// <para>
-/// A delivery is folded (nothing posts, and the (server, fingerprint) goes on the metric's roster) only when the caller
-/// asked for aggregation (Summary mode, see <see cref="Evaluate"/>'s <c>aggregateRepeats</c>), every fingerprint it
-/// would carry was delivered on this channel before (<see cref="IncidentCooldown.Decision.AnyFirstNotice"/> is false),
-/// and a repeat for the same metric already posted inside the window. The first notice of any fingerprint always posts
-/// at once. #1154 re-keyed the cooldown onto the fingerprint because a per-metric key silently dropped distinct
-/// concurrent incidents, and this type must not cross that line.
-/// </para>
-/// <para>
-/// The roster names every folded (server, fingerprint) (<see cref="RosterHeading"/>) so the operator keeps the scope of
-/// the fault. It extends #3313's "Other Incidents / Still Open" footer across alerts, and names each entry because the
-/// omitted detail is not on the same card.
-/// </para>
-/// <para>
-/// No new setting and no persisted state. The window is the existing <c>delivery.cooldown_minutes</c> the caller passes
-/// to <see cref="IncidentCooldown"/>. State is in memory on the host-lifetime delivery singleton like
-/// <see cref="IncidentCooldown"/>'s map, so a restart costs one extra post and one missing roster line.
-/// </para>
-/// <para>
-/// Every uncertainty resolves to "post": a caller that states no delivery mode is not aggregated, a channel with no
-/// history store reads every key as a first notice, and a carrier whose send delivered nothing releases its reservation.
-/// </para>
+/// #3430: a per-METRIC ceiling on REPEAT deliveries, so one fault across N servers costs a bounded number of channel posts.
+/// <see cref="AlertFingerprint"/> hashes the server name, so one fault on N servers is N fingerprints. Composed with
+/// <see cref="IncidentCooldown"/> on each channel path (<see cref="EmailSendCore"/>, <see cref="WebhookAlertService"/>).
+/// <para>A delivery folds (nothing posts, the pair goes on the metric's roster) only when the caller asked for aggregation (Summary
+/// mode), every fingerprint was delivered on this channel before, and a repeat for the metric already posted in the window. A first
+/// notice always posts (#1154: a per-metric key silently dropped distinct incidents). The roster names every folded pair
+/// (<see cref="RosterHeading"/>, extends #3313).</para>
+/// <para>State is in memory, so a restart costs one extra post and one missing roster line. Every uncertainty resolves to "post": no
+/// delivery mode, no history, or a carrier that delivered nothing releases its reservation.</para>
 /// </summary>
 public sealed class RepeatDeliveryBudget
 {
@@ -93,37 +73,21 @@ public sealed class RepeatDeliveryBudget
     private readonly ConcurrentDictionary<string, MetricState> _metrics = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Decides whether this delivery posts, and what roster the post carries. Does not clear the roster: the caller calls
-    /// <see cref="Commit"/> after a successful send (or <see cref="Release"/> after one that delivered nothing), so a send
-    /// that fails leaves the folded entries for the next carrier to name.
+    /// Decides whether this delivery posts and what roster it carries. The roster is not cleared: the caller calls <see cref="Commit"/>
+    /// after a successful send or <see cref="Release"/> after one that delivered nothing, so failed entries stay for the next carrier.
     /// </summary>
-    /// <param name="metricName">
-    /// The immutable metric name, the aggregation axis. Not a custom rule's display name, so the same rule aggregates with
-    /// itself across servers.
-    /// </param>
+    /// <param name="metricName">The immutable metric name, not a custom rule's display name, so a rule aggregates across servers.</param>
     /// <param name="serverLabel">The server as an operator reads it, for the roster line.</param>
-    /// <param name="cooldown">
-    /// The per-fingerprint decision from <see cref="IncidentCooldown.EvaluateAsync"/>, already known to be
-    /// <see cref="IncidentCooldown.Decision.ShouldSend"/>. Read for its evaluation instant (so both decisions share one
-    /// "now"), <see cref="IncidentCooldown.Decision.AnyFirstNotice"/>, and
-    /// <see cref="IncidentCooldown.Decision.DeliverableDedupKeys"/>, the fingerprints a fold owes the roster.
-    /// </param>
+    /// <param name="cooldown">The <see cref="IncidentCooldown.EvaluateAsync"/> decision, already
+    /// <see cref="IncidentCooldown.Decision.ShouldSend"/>. Read for its "now", <see cref="IncidentCooldown.Decision.AnyFirstNotice"/> and
+    /// <see cref="IncidentCooldown.Decision.DeliverableDedupKeys"/>.</param>
     /// <param name="window">The same <c>delivery.cooldown_minutes</c> window the cooldown was evaluated on.</param>
-    /// <param name="serverKey">
-    /// The server's persistence id, the key <see cref="IncidentCooldown"/> uses. A fold's roster entry is keyed on it when
-    /// given: the fingerprint hashes the display name and a blank name falls back to the host, so two registrations on one
-    /// Azure SQL Database logical server share both and would fold into one roster line. Null or blank keeps the
-    /// label-keyed entry.
-    /// </param>
-    /// <param name="aggregateRepeats">
-    /// Whether this delivery's mode permits folding. False for <see cref="AlertNotificationMode.PerEvent"/> and for any
-    /// caller that did not resolve a mode: per-event consumers count recurrences on the #1140 fingerprint (#1141), so a
-    /// folded recurrence must never be hidden from them. False also declines the roster.
-    /// </param>
-    /// <param name="incidents">
-    /// The alert's incidents, read only for each fingerprint's <see cref="AlertIncident.OccurrenceCount"/>. Nothing is
-    /// retained, so the attachment XML does not live as long as the roster.
-    /// </param>
+    /// <param name="serverKey">The server's persistence id. Roster entries key on it because two registrations on one Azure SQL logical
+    /// server share a fingerprint and label. Null or blank keeps the label key.</param>
+    /// <param name="aggregateRepeats">False for <see cref="AlertNotificationMode.PerEvent"/> and callers with no mode: per-event consumers
+    /// count recurrences on the #1140 fingerprint (#1141), so none may be hidden. False also declines the roster.</param>
+    /// <param name="incidents">The alert's incidents, read only for <see cref="AlertIncident.OccurrenceCount"/>. Nothing is
+    /// retained.</param>
     public Decision Evaluate(
         string metricName,
         string serverLabel,
@@ -418,11 +382,8 @@ public sealed class RepeatDeliveryBudget
         }
 
         /// <summary>
-        /// Drops entries untouched for longer than 2x the window, the same bound as <c>IncidentCooldown.Evict</c>: past 1x
-        /// the fingerprint is re-fire-eligible and re-folds itself if the condition is live. A stale entry is a repeat of a
-        /// key whose last send the cooldown knew of (#10161: the seed ignores sends older than two windows, so a first
-        /// notice is never folded). Expiring an entry can still cost an announcement: an edge alert that fires once, within
-        /// two windows of the key's previous send, and finds no later carrier for its metric.
+        /// Drops entries untouched for over 2x the window, as <c>IncidentCooldown.Evict</c> does. An edge alert that fires once within two
+        /// windows of the key's last send and finds no later carrier can lose its announcement (#10161).
         /// </summary>
         public void Prune(DateTime nowUtc, TimeSpan window)
         {

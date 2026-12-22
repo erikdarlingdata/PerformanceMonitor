@@ -27,37 +27,19 @@ public sealed partial class AlertEngine
     private MuteJudgment JudgeMute(AlertMuteContext context) => MuteJudgment.Judge(_isAlertMuted, _digestWindowReason, context);
 
     /// <summary>
-    /// Advances one gated metric's persistence record by one observation and returns the edge it produced plus whether an incident
-    /// is open afterwards. The one mechanism over <see cref="AlertPersistenceGate"/> for every gated arm (High CPU #3282, tempdb
-    /// Space and Blocking Wait Time #3653 A5). The bar is per observation, so the blocking arm's disjunction rides one gate.
-    ///
-    /// <para>An observation counts only when it is a sample this subject has not counted yet. Sweeps run every 30 s
-    /// (<c>s_alertSweepInterval</c>) but readings advance at the collector's cadence, so without <paramref name="sampleUtc"/> one
-    /// row would advance the streak each sweep. A sample instant equal to <see cref="AlertPersistenceRecord.LastObservedSampleUtc"/>
-    /// holds the streak and writes nothing, and the caller still learns whether an incident is open for the standing reminder.</para>
-    ///
-    /// <para>"Not counted yet" is equality, not order (#3744): the identity can only move earlier when a clock runs backwards,
-    /// and both real cases are new samples that must count. One is the autumn fall-back (a local CPU sample_time repeats an hour,
-    /// so <c>&gt;</c> would freeze the gate on every non-UTC server), the other the V134 frame change (#3730), where a record
-    /// persisted with a local instant reads older east of UTC. Equality is frame-blind, so the switch costs at most one extra
-    /// count per server and needs no persisted frame tag.</para>
-    ///
-    /// <para>A null sample instant counts every sweep: weaker persistence, but silence is the one failure a monitoring product
-    /// cannot tell from health (see <see cref="AlertServerSnapshot.CpuSampleTimeUtc"/>, <see cref="TempDbSpaceInfo.CollectionTimeUtc"/>).</para>
-    ///
-    /// <para>Where two samples land between sweeps, the CPU arm feeds both, oldest first (#5642, <c>SelectCpuObservations</c>),
-    /// because collector batches would otherwise make "three samples" mean three passes. The write is skipped when the record is
-    /// value-equal.</para>
-    ///
-    /// <para>Not the gate for absent data: a caller with no reading must return first, because a null is neither a breach nor
-    /// a clear.</para>
+    /// Advances one gated metric's persistence record by one observation and returns the edge and whether an incident is open.
+    /// The one mechanism over <see cref="AlertPersistenceGate"/> for every gated arm (#3282, #3653).
+    /// <para>Count only a sample not counted yet: sweeps outpace collection, so an instant equal to
+    /// <see cref="AlertPersistenceRecord.LastObservedSampleUtc"/> holds the streak and writes nothing. Test equality, not order
+    /// (#3744): a clock can run backwards (fall back, V134 frame change #3730) and those are new samples.</para>
+    /// <para>A null instant counts every sweep, since silence looks like health. When two CPU samples land between sweeps, both
+    /// are fed oldest first (#5642). A caller with no reading must return first: a null is neither breach nor clear.</para>
     /// </summary>
     /// <param name="records">The per-server record cache for this metric, seeded from the store at startup.</param>
     /// <param name="metricName">The <c>(server, metric)</c> key the record is persisted under.</param>
     /// <param name="sampleUtc">
-    /// The observation's sample instant, the newest stored row's identity, compared for equality only, or null for a host that has
-    /// none. Naive UTC for every arm, except the CPU arm on a row written before V134 (the target's local clock, see
-    /// <see cref="AlertServerSnapshot.CpuSampleTimeUtc"/>).
+    /// The observation's sample instant, compared for equality only, or null. Naive UTC, except a pre-V134 CPU row in the
+    /// target's local clock (<see cref="AlertServerSnapshot.CpuSampleTimeUtc"/>).
     /// </param>
     /// <returns>The edge this observation produced, and whether the subject is firing after it.</returns>
     private async Task<(PersistenceOutcome Outcome, bool IncidentOpen)> ObservePersistenceAsync(
@@ -114,14 +96,9 @@ public sealed partial class AlertEngine
     /* ---------------- per-fingerprint occurrence counters (#2216) ---------------- */
 
     /// <summary>
-    /// Observes one sweep's incidents for a metric: loads the persisted per-fingerprint state, accumulates this sweep's window
-    /// counts, persists when there is something to write, and returns the totals for the fired alert.
-    ///
-    /// <para>Called on every sweep that fetched rows, not only delivering ones: the accumulator keeps a mark separate from
-    /// <see cref="RollingCountAlertGate"/>'s, and observing only at delivery would undercount events that age out during a
-    /// cooldown. The grouping is uncapped because the render cap is a display budget.</para>
-    ///
-    /// <para>A store that cannot answer yields an empty map (first contact). A firing alert is never lost to bookkeeping.</para>
+    /// Observes one sweep's incidents for a metric and returns the totals for the fired alert.
+    /// <para>Call on every sweep that fetched rows, not only delivering ones, or events aging out during a cooldown are
+    /// undercounted. Grouping is uncapped. An unreadable store yields an empty map: never lose a firing alert to bookkeeping.</para>
     /// </summary>
     private async Task<OccurrenceTotals> ObserveOccurrencesAsync(
         string key, string metricName, IReadOnlyList<AlertIncident> incidents, DateTime now)
@@ -224,14 +201,9 @@ public sealed partial class AlertEngine
     /* ---------------- helpers ---------------- */
 
     /// <summary>
-    /// Lite's per-check cooldown test: no prior fire, or the cooldown has elapsed.
-    ///
-    /// <para>Generic in the key type (#2166) so a family scoped by more than one thing keys it structurally. The database-state
-    /// family keys by (server, database, state), where a string key would need a delimiter no <c>sysname</c> can contain, and
-    /// SQL Server permits <c>|</c>.</para>
-    ///
-    /// <para>#4732: a stamp ahead of <paramref name="now"/> (the wall clock stepped back) is replaced by <paramref name="now"/> in
-    /// <paramref name="lastFired"/> by <see cref="LastFiredStamp.TryGet"/>. A cooldown of zero or less never holds.</para>
+    /// Lite's per-check cooldown test. Generic in the key (#2166) because a string key would need a delimiter no <c>sysname</c>
+    /// can contain. #4732: a stamp ahead of <paramref name="now"/> (clock stepped back) is replaced by
+    /// <see cref="LastFiredStamp.TryGet"/>. A cooldown of zero or less never holds.
     /// </summary>
     private static bool CooldownElapsed<TKey>(
         ConcurrentDictionary<TKey, DateTime> lastFired, TKey key, DateTime now, TimeSpan cooldown)
@@ -251,13 +223,8 @@ public sealed partial class AlertEngine
             : AlertSeverityLevel.Warning;
 
     /// <summary>
-    /// The tier a "High CPU" fire wears (#3653): Critical at the CPU health band's Critical bar
-    /// (<see cref="ServerHealthThresholds.CpuCriticalPercent"/>), Warning otherwise. The band's (80, 95) ladder is shared with
-    /// the fleet card, <c>get_fleet_overview</c>, <c>/api/fleet</c> and the Performance Calendar (#3539 A2), so the alert row and
-    /// the card agree on the colour of the same minute.
-    ///
-    /// <para>The quantity is <c>alertCpuValue</c>, SQL Server's ring-buffer percent. This arm never sees a PostgreSQL target.
-    /// <c>CpuThresholdPercent</c> still decides whether it fires, so an operator who set 97 sees every fire Critical.</para>
+    /// The tier a "High CPU" fire wears (#3653): Critical at <see cref="ServerHealthThresholds.CpuCriticalPercent"/>, the ladder
+    /// the fleet card and calendar share (#3539). <c>CpuThresholdPercent</c> still decides whether it fires.
     /// </summary>
     public static AlertSeverityLevel GradeCpuFire(double cpuPercent) =>
         cpuPercent >= ServerHealthThresholds.CpuCriticalPercent
@@ -265,16 +232,10 @@ public sealed partial class AlertEngine
             : AlertSeverityLevel.Warning;
 
     /// <summary>
-    /// Delivers one fired alert and logs it (#1681). Every family routes through here, so no family can fire without a log line
-    /// while its resolution is logged. Logged at Warning, with the wording of <see cref="AlertFiringLog"/>.
-    ///
-    /// <para>The log happens before delivery, because delivery does I/O and swallows its own failures, and an alert whose
-    /// delivery hung or failed is the one an operator looks for.</para>
-    ///
-    /// <para>Returns the deliverer's <see cref="IAlertDeliverer.DeliverAndReportAsync"/> answer (#4752) so a family can retry when
-    /// every channel failed (<see cref="AfterFire"/>). A per-event split reports the delivery
-    /// <see cref="FailedSendBackoff.ReportForSplit"/> picks (#4822). <c>null</c> (no send attempted, or a throw outside the
-    /// channels) is "unreported" and reads as delivered.</para>
+    /// Delivers one fired alert and logs it (#1681). Every family routes through here. It logs before delivery, because
+    /// delivery swallows its own failures.
+    /// <para>Returns the deliverer's answer (#4752) so a family can retry when every channel failed (<see cref="AfterFire"/>). A
+    /// split reports <see cref="FailedSendBackoff.ReportForSplit"/> (#4822). <c>null</c> reads as delivered.</para>
     /// </summary>
     private async Task<AlertDelivery?> FireAsync(AlertOutcome outcome, CancellationToken ct)
     {
@@ -329,11 +290,9 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
-    /// The cooldown gate of a family that lets a Warning-to-Critical escalation (#5715) skip the cooldown, but only while the
-    /// family and key have no open failure streak in <c>_failedSends</c> (#4752). During a streak the gate waits for
-    /// <see cref="CooldownElapsed"/>, since <see cref="AfterFire"/> back-dated the stamp to the retry delay. Without it a Critical
-    /// retries on every evaluation while every channel is down. <paramref name="family"/> is the string the site passes to
-    /// <see cref="AfterFire"/>.
+    /// The cooldown gate letting a Warning-to-Critical escalation (#5715) skip the cooldown, but not while <c>_failedSends</c>
+    /// holds an open streak (#4752), or a Critical would retry every evaluation with all channels down.
+    /// <paramref name="family"/> is the string passed to <see cref="AfterFire"/>.
     /// </summary>
     private bool EscalationOpensGate<TKey>(
         string family, TKey key, bool escalation, ConcurrentDictionary<TKey, DateTime> stamps, DateTime now,

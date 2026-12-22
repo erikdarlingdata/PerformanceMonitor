@@ -24,24 +24,18 @@ using PerformanceMonitor.Darling.Service.Targets;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Drains <c>collect.oversized_plan_backlog</c> (#3392): the low-frequency, one-plan-at-a-time errand that fetches the cached plans
+/// Drains <c>collect.oversized_plan_backlog</c> (#3392): fetches, one plan at a time, the cached plans
 /// <see cref="QueryPlanXmlCaptureLimits"/> declined to capture.
-/// <para>One plan per connection per fetch is the design, not a starting cadence. Several large plans in one result set is the shape the cap
-/// prevents: the client materializes each plan as one string, and the Large Object Heap churn causes process-wide GC pauses that stall unrelated
-/// collectors (see <see cref="QueryPlanXmlCaptureLimits"/>). <see cref="FetchSql"/> is a single-row <c>sys.dm_exec_text_query_plan</c> call with three
-/// scalar parameters, and <see cref="FetchOnePlanAsync"/> is the only method touching a monitored server, takes one plan and opens and disposes its
-/// own connection.</para>
-/// <para>Its own cadence, invoked from <c>DarlingWorker</c>'s fleet-level checks beside the daily purge (the <see cref="DarlingRetention"/> shape), so it
-/// cannot extend a live collection cycle. <see cref="SweepInterval"/> is well below every measured compile age (13.6 hours to 144.6 days), so a pass
-/// is not racing cache eviction.</para>
-/// <para>An empty backlog costs one indexed SELECT per server per tick, so there is no knob to turn off.</para>
-/// <para>Every outcome is a recorded state, never an exception. Zero rows back means the handle renders no plan, so <c>expired_at</c> is
-/// stamped. A fetch that could not complete stamps only the attempt, so the row stays claimable: retiring a row over a transient connect failure would
-/// recreate the blind spot this closes.</para>
-/// <para>Every tick is a recorded state too, including empty ones (#3399): one <c>collection_log</c> run-record per tick under the fleet sentinel
-/// (<see cref="DarlingObservability.LogOversizedPlanSweepRunAsync"/>), so an absent row past <see cref="SweepInterval"/> means the pass did not run.
-/// The write is in a <c>finally</c> and takes <see cref="CancellationToken.None"/> (as in <see cref="RecordOutcomeAsync"/>), so a tick interrupted by
-/// shutdown still records what it did.</para>
+/// <para>One plan per connection per fetch is the design: several large plans in one result set cause Large Object Heap
+/// churn and process-wide GC pauses. Only <see cref="FetchOnePlanAsync"/> touches a monitored server.</para>
+/// <para>Runs on its own cadence from <c>DarlingWorker</c>, so it cannot extend a collection cycle.
+/// <see cref="SweepInterval"/> is well below measured compile ages, so it does not race cache eviction.</para>
+/// <para>Every outcome is a recorded state, never an exception. No rows means the handle renders no plan, so
+/// <c>expired_at</c> is stamped. A fetch that could not complete stamps only the attempt, so the row stays
+/// claimable.</para>
+/// <para>Every tick, empty ones included (#3399), writes one <c>collection_log</c> run-record
+/// (<see cref="DarlingObservability.LogOversizedPlanSweepRunAsync"/>) in a <c>finally</c> with
+/// <see cref="CancellationToken.None"/>, so shutdown still records it.</para>
 /// </summary>
 internal static class OversizedPlanBacklogSweep
 {
@@ -54,20 +48,15 @@ internal static class OversizedPlanBacklogSweep
     internal static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(15);
 
     /// <summary>
-    /// How long the gate waits before re-attempting a tick whose target list came back empty on a host that has sweepable targets, the cold-start
-    /// case where registrations exist and have not finished connecting.
-    /// <para>It is coarse relative to the fleet loop's 15-second cadence (four passes): a re-attempt at or below that cadence re-fires the gate on every
-    /// pass until the first connect, and each pass writes a run-record. One minute cleared the measured cold start (first tick 1m50s after service start,
-    /// servers connecting 30 seconds after that), so the first re-attempt finds a runtime.</para>
+    /// Delay before re-attempting a tick whose target list came back empty on a host with sweepable targets still
+    /// connecting (cold start). Coarser than the fleet loop's cadence, so the gate does not re-fire on every pass and
+    /// write a run-record each time.
     /// </summary>
     internal static readonly TimeSpan ConnectWaitDelay = TimeSpan.FromMinutes(1);
 
     /// <summary>
-    /// How many consecutive <see cref="ConnectWaitDelay"/> re-attempts the gate may spend waiting for a first runtime before falling back to
-    /// <see cref="SweepInterval"/>. The wait covers about ten times the measured connect latency for at most a few extra run-records, and stays a
-    /// fraction of one interval: a budget covering a whole interval is that interval under another name.
-    /// <para>Spent, not reset, when it runs out: <see cref="NextSweepDelay"/> holds the count at this maximum, so a host whose targets never connect pays
-    /// the burst once per process and then writes one run-record per interval. Clearing it would repeat the burst every interval.</para>
+    /// Consecutive <see cref="ConnectWaitDelay"/> re-attempts allowed before falling back to <see cref="SweepInterval"/>.
+    /// <para>Spent, not reset, when it runs out: a host whose targets never connect pays the burst once per process.</para>
     /// </summary>
     internal const int MaxConnectWaitAttempts = 5;
 
@@ -80,15 +69,11 @@ internal static class OversizedPlanBacklogSweep
         SweepInterval >= ConnectWaitDelay ? SweepInterval : ConnectWaitDelay;
 
     /// <summary>
-    /// Plans one pass may fetch for one server. It is the RATE bound. The per-fetch isolation above is the MEMORY bound, and raising this batches nothing.
-    /// <para>It is a ceiling on a LIMIT, not a quota: <c>OversizedPlanBacklog.ClaimSql</c> takes at most this many rows, so a drained backlog costs one
-    /// indexed store SELECT and no target work. The same ceiling gives each measured store class the rate its backlog depth asks for.</para>
-    /// <para>Worst case at the top of the range: one server's pass is serial under <see cref="PerPlanBudget"/>, so ten fetches at the cap take
-    /// 150 seconds, and the fleet pass is serial too. The statement filter's judging is the service's own work and adds to that
-    /// (<see cref="SessionFor"/>, #5367). A claim takes at most <c>OversizedPlanBacklog.TriedRowsPerClaim</c> tried rows while never-tried rows wait, so the worst
-    /// pass is 240 seconds, or 300 when tried rows fill the claim.
-    /// Two passes never overlap: <c>DarlingWorker</c> tracks the pass and its gate will not launch on an incomplete one. A pass that outruns
-    /// <see cref="SweepInterval"/> runs back-to-back at the same one-plan-at-a-time load. The measured pass is 126 plans in 6,155 ms.</para>
+    /// Plans one pass may fetch per server: the RATE bound (the per-fetch isolation above is the MEMORY bound).
+    /// <para>A ceiling on the claim's LIMIT, so a drained backlog costs one indexed SELECT.</para>
+    /// <para>A server's pass is serial under <see cref="PerPlanBudget"/>, the statement filter's judging adds to it
+    /// (<see cref="SessionFor"/>, #5367), and the fleet pass is serial too. Passes never overlap: <c>DarlingWorker</c>'s
+    /// gate will not launch over an incomplete one.</para>
     /// </summary>
     internal const int MaxPlansPerServerPerTick = 10;
 
@@ -146,13 +131,12 @@ internal static class OversizedPlanBacklogSweep
 
     /// <summary>
     /// The fetch: one row, one plan, three scalar parameters.
-    /// <para>The parameters are the values the collector's own plan apply passed (statement offsets for <c>query_stats</c>, module-grain literals for
-    /// <c>procedure_stats</c>), because a <c>plan_handle</c> with the wrong offsets is a different statement's plan.</para>
-    /// <para>The handle round-trips through <c>CONVERT(varbinary(64), @plan_handle, 1)</c> from the <c>varchar(130)</c> hex form the backlog stores. It binds
-    /// as <c>NVarChar260</c>, not <c>NVarChar128</c>: a truncated handle converts cleanly and matches nothing, which would be read as an evicted plan and
-    /// stamped as an expiry on every row.</para>
-    /// <para><c>query_plan</c> is NULL for some plans the DMV finds but cannot render, so the predicate collapses both misses into "no rows".</para>
-    /// <para>No <c>OPTION(RECOMPILE)</c>: there is no parameter-sensitive ranking here, and the cached plan for a three-scalar TVF call should be reused.</para>
+    /// <para>They are the values the collector's plan apply passed, because a <c>plan_handle</c> with the wrong offsets
+    /// yields a different statement's plan.</para>
+    /// <para>The handle binds as <c>NVarChar260</c>, not <c>NVarChar128</c>: a truncated handle converts cleanly, matches
+    /// nothing and would be stamped as expired.</para>
+    /// <para><c>query_plan</c> can be NULL for plans the DMV cannot render, so the predicate makes both misses "no rows".
+    /// No <c>OPTION(RECOMPILE)</c>: the cached plan for this TVF call should be reused.</para>
     /// </summary>
     internal const string FetchSql = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
@@ -276,12 +260,9 @@ WHERE tqp.query_plan IS NOT NULL;";
     }
 
     /// <summary>
-    /// Whether one monitored-server registration could ever carry a runtime this sweep would visit: the pre-connect half of the per-server skip in
-    /// <see cref="RunAsync"/>.
-    /// <para>It reads the registration, not the runtime, because the gate must separate "no target has connected yet" from "this host has no sweepable
-    /// target", and <c>ServerLoopState.Runtime</c> is null in both. <c>MonitoredServer.IsPostgres</c> settles it exactly: <c>DarlingServerConnector.ConnectAsync</c>
-    /// branches on it and only its PostgreSQL arm stamps <c>CollectorTargetInfo.Engine</c>.</para>
-    /// <para><c>MonitoredServer.TargetEngine</c> folds an absent or misspelled engine to SQL Server, so a typo counts as sweepable, as the connector will treat it.</para>
+    /// Whether a registration could ever carry a runtime this sweep visits (the pre-connect half of the skip in
+    /// <see cref="RunAsync"/>). Reads the registration because <c>Runtime</c> is null both before connect and when there is
+    /// no sweepable target. An absent or misspelled engine folds to SQL Server, as the connector treats it.
     /// </summary>
     internal static bool IsSweepableTarget(MonitoredServer config)
     {
@@ -292,10 +273,9 @@ WHERE tqp.query_plan IS NOT NULL;";
 
     /// <summary>
     /// When the next tick is due and what is left of the connect-wait budget. Pure.
-    /// <para>An empty target list means two opposite things. Sweepable targets with no connected runtime are mid-connect (transient), so a full
-    /// <see cref="SweepInterval"/> would waste a slot. No sweepable target (a PostgreSQL-only host, where the cap, backlog and sweep live in the SQL
-    /// Server plan-XML collectors) is permanent, so that host takes the full interval, because a re-attempt there would never terminate.</para>
-    /// <para>Any connected target ends the wait and clears the budget, so a restart costs about one extra run-record.</para>
+    /// <para>Sweepable targets not yet connected are transient, so retry soon. No sweepable target (PostgreSQL-only host)
+    /// is permanent, so take the full <see cref="SweepInterval"/>: a re-attempt there would never end. Any connected target
+    /// clears the budget.</para>
     /// </summary>
     /// <param name="sweepableTargets">Registrations <see cref="IsSweepableTarget"/> admits, connected or not.</param>
     /// <param name="connectedTargets">Those of them carrying a runtime now, which this pass will visit.</param>
@@ -557,13 +537,12 @@ WHERE tqp.query_plan IS NOT NULL;";
     }
 
     /// <summary>
-    /// #8567: holds one server's waiting rows to what the claim can serve. Four statements, each its own transaction: remove rows an older build
-    /// dropped and held past <see cref="DroppedRowHold"/>, remove drop counts older than that (#8691), drop every never-tried row last sighted more than
-    /// <see cref="OversizedPlanBacklog.SightingRefreshWidthMinutes"/> before the newest sighting of its query (a stored <c>last_seen_at</c> trails the
-    /// latest sighting by up to that width), then drop the least recently sighted never-tried rows past <see cref="PendingRowsPerServerCap"/>. A drop
-    /// deletes the row and adds it to the hour's count in one statement (#8691), and a later sighting inserts it again.
-    /// <para>Never throws, short of a shutdown: a failed trim is counted on the tally (a WARNING run record) and the claim runs on the backlog as it
-    /// stands. Reaches no monitored server.</para>
+    /// #8567: holds one server's waiting rows to what the claim can serve, in four separate transactions: removes rows
+    /// dropped and held past <see cref="DroppedRowHold"/>, removes drop counts that old (#8691), drops never-tried rows
+    /// last sighted more than <see cref="OversizedPlanBacklog.SightingRefreshWidthMinutes"/> before their query's newest
+    /// sighting (<c>last_seen_at</c> trails by up to that), then the oldest never-tried rows past
+    /// <see cref="PendingRowsPerServerCap"/>. A drop deletes the row and counts it in one statement (#8691).
+    /// <para>Never throws short of shutdown: a failed trim is tallied (WARNING run record). Reaches no monitored server.</para>
     /// </summary>
     /// <param name="connection">The claim's open store connection.</param>
     /// <param name="utcNow">The pass's clock: the stamp a dropped row takes, and what the hold is measured back from.</param>
@@ -752,22 +731,18 @@ WHERE tqp.query_plan IS NOT NULL;";
     }
 
     /// <summary>
-    /// How many judge timeouts a row gets before a plan the judging budget keeps failing to cover is retired as the whole-plan marker (#5320).
-    /// The claim orders by last attempt only, so without a cap a plan that always needs more than the session budget is fetched and judged on every
-    /// pass. The first timeout leaves the row claimable in case the budget was short that once, and the second is the plan, not the pass. Only a timeout
-    /// on a plan that had the whole budget adds to <c>attempt_count</c> (<see cref="PlanFetchVerdict.JudgeTimedOut"/>). A connect failure, an expiry,
-    /// or a plan that met a partly used budget says nothing about the plan (#5367).
+    /// Judge timeouts a row gets before it is retired as the whole-plan marker (#5320), else a plan that always outruns
+    /// the budget is fetched on every pass. Only a timeout on a plan that had the whole budget counts
+    /// (<see cref="PlanFetchVerdict.JudgeTimedOut"/>, #5367).
     /// </summary>
     internal const int MaxJudgeAttempts = 2;
 
     /// <summary>
-    /// #4348: the statement filter on a fetched plan, where the value first lands and before it is stored. <paramref name="scrub"/> is the batch's
-    /// session. The sweep never makes one here.
-    /// <para>A plan the judging budget could not cover is normally not stored as the marker: the verdict is <see cref="PlanFetchVerdict.Failed"/> or
-    /// <see cref="PlanFetchVerdict.JudgeTimedOut"/>, so the row stays claimable for the next pass. Only a plan that had the whole budget to itself can say
-    /// anything about itself. If it overruns, it is <c>JudgeTimedOut</c>, which counts one attempt, and on a row already timed out
-    /// <see cref="MaxJudgeAttempts"/> minus one times that is terminal: the marker is stored as the capture, setting <c>captured_at</c>. A plan that met a
-    /// budget an earlier plan had used stays Failed and is not counted.</para>
+    /// #4348: the statement filter on a fetched plan, where the value first lands and before it is stored.
+    /// <para>A plan the budget could not cover is not stored as the marker: the verdict is
+    /// <see cref="PlanFetchVerdict.Failed"/> or <see cref="PlanFetchVerdict.JudgeTimedOut"/>, so the row stays claimable.
+    /// Only a plan that had the whole budget counts an attempt, and at <see cref="MaxJudgeAttempts"/> the marker is stored
+    /// as the capture, setting <c>captured_at</c>.</para>
     /// </summary>
     /// <param name="scrub">The batch's statement-filter session.</param>
     /// <param name="planXml">The fetched plan.</param>
@@ -799,11 +774,9 @@ WHERE tqp.query_plan IS NOT NULL;";
     }
 
     /// <summary>
-    /// The judging session for one claimed plan (#5367): the batch's shared session for a row never tried, a session of its own for a tried row.
-    /// <para><see cref="JudgeFetchedPlan"/> retires a plan only when it was judged on a whole budget, which on the shared session means first in its batch.
-    /// A tried row is claimed behind the never-tried rows, so it could stay out of first place on every pass and be fetched and judged forever. A session of its own
-    /// gives every tried row a whole budget, so each claim ends in a judged plan, a counted timeout, or the marker. The cost is the time bound in
-    /// <see cref="MaxPlansPerServerPerTick"/>.</para>
+    /// The judging session for one claimed plan (#5367): the batch's shared session for a never-tried row, its own for a
+    /// tried row. A tried row is claimed behind the never-tried ones, so on the shared session it could never be judged on a
+    /// whole budget and would be fetched forever.
     /// </summary>
     internal static SensitiveStatements.Session SessionFor(
         OversizedPlanBacklog.PendingPlan plan,

@@ -13,16 +13,10 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Calculates deltas for cumulative metrics between collections, caching previous values in memory.
-/// Shared by Lite and Darling so baseline, counter-reset and gap-policy semantics cannot drift.
-/// A host that re-seeds baselines from its own store calls the protected <see cref="Seed"/> for every key
-/// and <see cref="SeedPass"/> for every delta group.
-///
-/// <para>A host seeds every family in <see cref="DeltaFamilyCollectors"/> that it monitors, keys and pass
-/// window both (#3540 A4). An unseeded family fabricates a quiet interval per restart and leaves the #2235
-/// series-age rescue inert. query_stats keys on
-/// <c>sql_handle:statement_start_offset:statement_end_offset:plan_handle</c>, so a row with NULL offsets
-/// seeds the pass window only, never a key.</para>
+/// Deltas of cumulative metrics between collections, cached in memory and shared by Lite and Darling.
+/// <para>A host that re-seeds calls <see cref="Seed"/> per key and <see cref="SeedPass"/> per group for every family in
+/// <see cref="DeltaFamilyCollectors"/> it monitors (#3540), or a restart fabricates a quiet interval and disables the
+/// #2235 rescue. A query_stats row with NULL statement offsets seeds the pass window only.</para>
 /// </summary>
 public class CollectorDeltaCalculator : ICollectorDeltaCalculator
 {
@@ -262,22 +256,13 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     }
 
     /// <summary>
-    /// #7649: removes the baselines of <paramref name="collectorName"/> that no caller can use any more, at most
-    /// once per pass of the group and only when the group has grown since the last sweep.
-    ///
-    /// <para>Dead means the entry has a timestamp more than the group's longest gap before this pass's collection
-    /// time, which the update branch of <see cref="Core"/> would discard. A call with a series age and no entry
-    /// takes the first-sighting branch and can report (current, pass gap) where the discarded entry gave (0, 0).
-    /// That is intended: a statement-level recompile keeps the plan handle and restarts the counters. An entry
-    /// with no timestamp is never swept (<see cref="RebaseFamiliesToZero"/> and a seed without a time write
-    /// them). A group any caller has called with no limit is never swept by age.</para>
-    ///
-    /// <para>#12625: a windowed family (<see cref="IsWindowed"/>) keeps an idle key instead, for
-    /// <see cref="IdleBaselineRetention"/> and at most <see cref="MaxIdleBaselinesPerGroup"/> of them, because its read
-    /// omits idle keys. Only a collector gap makes such a baseline dead early.</para>
-    ///
-    /// <para>Measured from the pass's collection time, not the wall clock. The removal compares the value it
-    /// saw, so an entry a concurrent call just updated is kept.</para>
+    /// #7649: removes baselines of <paramref name="collectorName"/> no caller can use, once per pass and only when the
+    /// group has grown. Dead means older than the group's longest gap before this pass's collection time.
+    /// <para>A swept key's call with a series age then takes first-sighting and can report a delta, which is intended (a
+    /// statement recompile restarts counters). Entries with no timestamp, and groups called with no limit, are never swept.</para>
+    /// <para>#12625: a windowed family (<see cref="IsWindowed"/>) keeps idle keys for <see cref="IdleBaselineRetention"/>,
+    /// at most <see cref="MaxIdleBaselinesPerGroup"/>, because its read omits them.</para>
+    /// <para>Uses the pass time, not the wall clock. Removal compares the value seen, so a concurrent update survives.</para>
     /// </summary>
     private void SweepIfDue(int serverId, string collectorName,
         ConcurrentDictionary<string, (long Value, DateTime? Timestamp)> collectorCache,
@@ -516,14 +501,9 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     private readonly ConcurrentDictionary<int, ConcurrentQueue<string>> _discontinuities = new();
 
     /// <summary>
-    /// Removes all cached entries for a server (for example when its tab closes). The next collection
-    /// re-seeds from the database if needed.
-    ///
-    /// <para>A definition also calls this when the counters behind <paramref name="serverId"/> belong to a
-    /// different instance than the baselines (a new <c>sqlserver_start_time</c> or <c>@@SERVERNAME</c> against
-    /// <c>collector_state</c>, <see cref="ServerEpoch"/>, #3653 A5), and Darling's reconcile calls it when a
-    /// registration reconnects with a changed connection. <paramref name="discontinuity"/> is the one-line
-    /// account queued for the host to log, null from the remove paths.</para>
+    /// Removes all cached entries for a server. The next collection re-seeds if needed. Also called when the counters
+    /// belong to a different instance (<see cref="ServerEpoch"/>, #3653) or a registration reconnects changed.
+    /// <paramref name="discontinuity"/> is a line queued for the host to log, null from remove paths.
     /// </summary>
     public void ClearServer(int serverId, string? discontinuity = null)
     {
@@ -959,12 +939,9 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     }
 
     /// <summary>
-    /// Calculates the delta between the current value and the previous cached value. Thread-safe via atomic AddOrUpdate.
-    /// Returns 0 on a first sighting (the value becomes the baseline), on a counter reset (avoids inflated deltas from
-    /// plan cache churn), and when the gap since the last cached value exceeds <paramref name="maxGapSeconds"/>.
-    /// <para>All three zeros mean "no delta is knowable", which a <c>long</c> cannot say apart from an idle interval.
-    /// Use <see cref="CalculateDeltaWithInterval"/> to tell them apart: its interval is 0 in exactly these cases, so a
-    /// stored (delta, interval) of (0, 0) reads as unknown and (0, n) as idle (#2234).</para>
+    /// The delta against the previous cached value, atomic. Returns 0 on first sighting, counter reset, or a gap over
+    /// <paramref name="maxGapSeconds"/>. A <c>long</c> cannot tell that from idle: use
+    /// <see cref="CalculateDeltaWithInterval"/>, whose interval is 0 in exactly those cases (#2234).
     /// </summary>
     public long CalculateDelta(int serverId, string collectorName, string key, long currentValue,
         DateTime? collectionTime = null, int maxGapSeconds = 0)
@@ -1125,22 +1102,11 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     }
 
     /// <summary>
-    /// Seeds the (server, delta group) pass window, the restart-survival hook for the #2235 series-age rescue.
-    ///
-    /// <para><see cref="Seed"/> restores per-key baselines, but the rescue asks <see cref="PreviousPass"/> for the pass
-    /// before the current one. Without this seed the first post-restart pass sees <c>previousPass == null</c> and
-    /// baselines every new key without credit, on the cycle where the most plans have recompiled.</para>
-    ///
-    /// <para><paramref name="current"/> is the latest collection_time the store holds for the server in the seed
-    /// window. On the first post-restart pass <see cref="PreviousPass"/> rolls it into the previous slot, so
-    /// <paramref name="current"/> alone arms the rescue. <paramref name="previous"/> is read only if that pass carries a
-    /// collection time equal to the last pre-restart one, which a restart makes impossible, so a seeder may pass null.
-    /// Seed from the family table, not <c>collection_log</c>: the family row's collection_time is the value the delta
-    /// calls used, and a run that failed at the target logs a row without making a delta call.</para>
-    ///
-    /// <para>Keyed by the delta group name (<c>query_stats_worker</c>, <c>wait_stats_time</c>), the name the collector's
-    /// <c>CalculateDelta*</c> call passes as <c>collectorName</c>, because that is how <see cref="_passes"/> is keyed.
-    /// A seeder seeds every group of a family.</para>
+    /// Seeds the (server, delta group) pass window so the #2235 series-age rescue survives a restart:
+    /// <see cref="Seed"/> alone leaves <see cref="PreviousPass"/> null, so new keys are baselined without credit.
+    /// <para><paramref name="current"/> is the latest stored collection_time. <paramref name="previous"/> may be null.
+    /// Seed from the family table, not <c>collection_log</c>, which has rows for runs that made no delta call.</para>
+    /// <para>Keyed by the delta group name the <c>CalculateDelta*</c> call passes. Seed every group of a family.</para>
     /// </summary>
     protected void SeedPass(int serverId, string collectorName, DateTime current, DateTime? previous = null)
     {

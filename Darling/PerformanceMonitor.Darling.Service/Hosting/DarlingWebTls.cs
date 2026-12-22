@@ -13,19 +13,14 @@ using System.Security.Cryptography.X509Certificates;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// Certificate resolution for the web dashboard's optional HTTPS listener (#2562), so a LAN-exposed dashboard's access token and session
-/// cookie do not cross the segment in the clear.
-///
-/// <para>One resolver, two listeners (#5288): <c>web.network.tls</c> and <c>mcp.network.tls</c> are each a <see cref="WebTlsConfig"/> with
-/// their own fail-closed decision and no shared block or precedence rule, because a precedence rule hides which certificate a listener serves.
-/// <see cref="Describe"/>, <see cref="Load"/> and <see cref="WebTlsConfig.ResolvePfxPassword"/> take a <c>section</c> (<c>"web"</c> or <c>"mcp"</c>)
-/// so messages name the setting to edit. The operator supplies the certificate, and the product mints none.</para>
-///
-/// <para><see cref="Describe"/>, <see cref="CheckLifetime"/> and <see cref="ExpiryWarning"/> are pure (no file, clock or logger) so the
-/// matrix tests without a certificate on disk. <see cref="Load"/> is the one effectful member, the same split as <see cref="DarlingHostBinding"/>.</para>
-///
-/// <para>Fail closed, never downgrade: every failure is an exception or a refusal string, and the web host answers it as it answers an
-/// undecryptable token (bind loopback-only, log Critical). A broken certificate must never resolve to plain HTTP on the LAN.</para>
+/// Certificate resolution for the dashboard's optional HTTPS listener (#2562), so a LAN-exposed access token and
+/// session cookie do not travel in the clear.
+/// <para>One resolver, two listeners (#5288): <c>web.network.tls</c> and <c>mcp.network.tls</c> each fail closed on
+/// their own, with no precedence rule to hide which certificate is served. <c>section</c> (<c>"web"</c>/<c>"mcp"</c>)
+/// names the setting in messages. The operator supplies the certificate.</para>
+/// <para><see cref="Load"/> is the one effectful member, the rest is pure for testing.</para>
+/// <para>Fail closed, never downgrade: a failure binds loopback-only and logs Critical. A broken certificate never
+/// resolves to plain HTTP on the LAN.</para>
 /// </summary>
 internal static class DarlingWebTls
 {
@@ -60,13 +55,13 @@ internal static class DarlingWebTls
     internal readonly record struct TlsPlan(TlsShape Shape, string? Problem, string? Warning = null);
 
     /// <summary>
-    /// A loaded certificate and the intermediates that travel with it. Separate fields because Kestrel wants
-    /// <c>ServerCertificate</c> and <c>ServerCertificateChain</c> separately.
+    /// A loaded certificate and its intermediates, separate because Kestrel takes <c>ServerCertificate</c> and
+    /// <c>ServerCertificateChain</c> separately.
     /// </summary>
     /// <param name="Leaf">The certificate the listener presents.</param>
     /// <param name="Chain">The intermediates that travel with it.</param>
     /// <param name="FallbackNote">Non-null only when the store form served an older certificate because the newest
-    /// matching one's key could not be opened (#7865). The caller logs it as one Warning.</param>
+    /// match's key could not be opened (#7865). Logged as one Warning.</param>
     internal readonly record struct LoadedCertificate(
         X509Certificate2 Leaf, X509Certificate2Collection Chain, string? FallbackNote = null)
         : IDisposable
@@ -83,17 +78,12 @@ internal static class DarlingWebTls
     }
 
     /// <summary>
-    /// Pure classification of the <c>tls</c> block. Never touches the filesystem.
-    ///
-    /// <para>Both forms configured is <see cref="TlsShape.Invalid"/>, not a precedence rule: that would silently serve one certificate
-    /// while the operator watched the other expire. A block that is present but sets none of the three paths is also
-    /// <see cref="TlsShape.Invalid"/> (#5288). Only an absent block (null) means plain HTTP.</para>
+    /// Classifies the <c>tls</c> block without touching the filesystem. Both forms, or a block with none of the three
+    /// paths (#5288), is <see cref="TlsShape.Invalid"/>, never a precedence rule. Only null means plain HTTP.
     /// </summary>
     /// <param name="tls">The block, or null when the listener has none.</param>
-    /// <param name="section">Which listener's block this is, <c>"web"</c> (the default) or <c>"mcp"</c>. It only
-    /// names the setting in the messages and never changes the decision.</param>
-    /// <param name="isWindows">Whether the host is Windows, which the <c>store</c> form needs. Null asks the operating system;
-    /// a test passes a value to decide the non-Windows answer on a Windows runner.</param>
+    /// <param name="section">Which block, <c>"web"</c> (default) or <c>"mcp"</c>. Only names the setting in messages.</param>
+    /// <param name="isWindows">The <c>store</c> form needs Windows. Null asks the OS. Tests pass a value.</param>
     internal static TlsPlan Describe(WebTlsConfig? tls, string section = "web", bool? isWindows = null)
     {
         if (tls is null)
@@ -338,12 +328,12 @@ internal static class DarlingWebTls
     }
 
     /// <summary>
-    /// Effectful load of the configured certificate. Throws <see cref="InvalidOperationException"/> naming the setting and path on any
-    /// failure, which the caller turns into the fail-closed degrade.
+    /// Loads the configured certificate. Throws <see cref="InvalidOperationException"/> naming setting and path, which
+    /// the caller turns into the fail-closed degrade.
     /// </summary>
     /// <param name="tls">The block, already classified by <see cref="Describe"/>.</param>
     /// <param name="shape">The classification, so this never re-decides what the config meant.</param>
-    /// <param name="section">Which listener's block this is, <c>"web"</c> (the default) or <c>"mcp"</c>. Pass the same value given to
+    /// <param name="section">Which block, <c>"web"</c> (default) or <c>"mcp"</c>, the same as given to
     /// <see cref="Describe"/>.</param>
     internal static LoadedCertificate Load(WebTlsConfig tls, TlsShape shape, string section = "web")
     {
@@ -471,14 +461,9 @@ internal static class DarlingWebTls
     }
 
     /// <summary>
-    /// The end-entity certificate in a PKCS#12 bundle, or null when there is none to serve.
-    ///
-    /// <para>"The first one with a private key" is wrong: a bundle exported from a CA machine can carry keys for the intermediate and root,
-    /// and PKCS#12 ordering is not a contract. The leaf is the certificate that holds a private key and that no other certificate
-    /// in the bundle was issued by, compared on raw encoded names because X.500 name formatting is not canonical.</para>
-    ///
-    /// <para>A bundle that defeats the rule (a cross-signed oddity, missing links) falls back to the first with a key: serving what the
-    /// operator supplied and letting the handshake or SAN warning report it beats refusing to start.</para>
+    /// The leaf of a PKCS#12 bundle, or null: the key-holding certificate that issued no other one (compared on raw
+    /// encoded names). "First with a key" is wrong because a CA export can carry intermediate and root keys. If the
+    /// rule fails, fall back to the first with a key and let the handshake or SAN warning report it.
     /// </summary>
     private static X509Certificate2? FindLeaf(X509Certificate2Collection bundle)
     {
@@ -550,16 +535,10 @@ internal static class DarlingWebTls
     }
 
     /// <summary>
-    /// Key storage flags per platform. <see cref="X509KeyStorageFlags.EphemeralKeySet"/> everywhere is wrong on both: Windows loads an
-    /// ephemeral key and then cannot use it for TLS server authentication (every handshake fails at runtime), and macOS refuses the flag
-    /// outright so the load throws and the dashboard fail-closes to loopback.
-    ///
-    /// <para>Windows: <see cref="X509KeyStorageFlags.MachineKeySet"/>, because the service runs as a virtual account
-    /// (<c>NT SERVICE\PerformanceMonitor Darling</c>) with no loaded user profile. Deliberately without
-    /// <see cref="X509KeyStorageFlags.PersistKeySet"/>, so the key leaves the machine store when the certificate is disposed, which is why
-    /// every bail path in the web host disposes it.</para>
-    ///
-    /// <para>Elsewhere: the default key set. There is no machine key store, and on Linux the key is held in process memory regardless.</para>
+    /// Key storage per platform. Windows cannot use an ephemeral key for TLS server auth and macOS refuses the flag,
+    /// so Windows uses <see cref="X509KeyStorageFlags.MachineKeySet"/> (the service's virtual account has no user
+    /// profile), without <see cref="X509KeyStorageFlags.PersistKeySet"/>, so disposing removes the key: every bail path
+    /// disposes. Elsewhere the default.
     /// </summary>
     private static X509KeyStorageFlags KeyStorageFlags()
         => OperatingSystem.IsWindows()

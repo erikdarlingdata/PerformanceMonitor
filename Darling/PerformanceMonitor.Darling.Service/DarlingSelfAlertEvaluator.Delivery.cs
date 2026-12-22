@@ -36,13 +36,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /* ---------------- shared helpers ---------------- */
 
     /// <summary>
-    /// Builds a resolved-flavored history row for a recovered condition, used by this evaluator's self-alert recoveries and
-    /// the shared alert engine's resolution callback, so history shows paired "Detected" then "Cleared" entries. Never
-    /// email/webhook: a resolution has no send channel.
-    ///
-    /// <para>That is stated by <see cref="AlertDelivery.NoChannelApplies"/>, not as <c>AlertSent: true</c>, which would
-    /// make <c>alert_sent</c> mean "delivered" on a fired row and "no channel applies" here, so no aggregate over the
-    /// column would mean anything.</para>
+    /// Builds a resolved history row for a recovered condition, pairing "Detected" with "Cleared". Never emailed or webhooked. It uses
+    /// <see cref="AlertDelivery.NoChannelApplies"/>, not <c>AlertSent: true</c>, so <c>alert_sent</c> keeps meaning "delivered".
     /// </summary>
     public static AlertHistoryRecord BuildResolutionRecord(AlertResolution resolution, string? contextJson = null) =>
         AlertResolutionRecords.BuildResolutionRecord(resolution, contextJson)
@@ -56,32 +51,20 @@ internal sealed partial class DarlingSelfAlertEvaluator
         AlertResolutionRecords.ResolutionContextJson(contextJson, metricName);
 
     /// <summary>
-    /// The explicit "no measurement" value for the history stores' NOT NULL <c>current_value</c>/<c>threshold_value</c>
-    /// columns, the write-side half of <see cref="AlertMetricClassifier.IsStateOnly"/>'s contract (#1881). Passing it
-    /// beats the text fallback (<c>AlertValueParser.ParseOrDefault</c>), which takes the first digit ANYWHERE in the
-    /// display text (a driver error message, lag prose, an object name like "SQL01"), so a stored 0 is a decision and
-    /// not a coincidence.
+    /// The "no measurement" value for the history stores' NOT NULL <c>current_value</c>/<c>threshold_value</c> (#1881). Without it the
+    /// text fallback (<c>AlertValueParser.ParseOrDefault</c>) takes the first digit anywhere in the text, such as one in a server name.
     /// </summary>
     private const double StateOnlyValue = 0;
 
-    /// <param name="numericCurrentValue">The measurement behind <paramref name="currentValue"/>'s display text, or
-    /// <see cref="StateOnlyValue"/> when the metric has none. REQUIRED, not defaulted to null, so a new self-alert cannot
-    /// fall into the text-parsing fallback silently (how #1881's metrics stored a PostgreSQL major version and a digit
-    /// from a server name). Only Store Disk Pressure answers yes.</param>
-    /// <param name="numericThresholdValue">The bound behind <paramref name="thresholdValue"/>, on the same terms. Most
-    /// thresholds are English phrases ("collecting", "Online"), not a bound.</param>
-    /// <param name="muted">The mute decision when the caller has ALREADY made it. Null (every condition but one) asks the
-    /// shared <c>_isAlertMuted</c> seam.
-    ///
-    /// <para>Only "Stale Mute Rules" decides for itself (#3348): the seam returns ONE boolean over every rule, so it
-    /// cannot say WHICH rule answered, and a rule that constrains nothing mutes every alert including this one. That
-    /// condition scans for a rule that NAMES it and passes the verdict in. Nothing else may pass this, or it
-    /// re-introduces the self-suppression the seam cannot see.</para></param>
-    /// <returns>What the deliverer reported the channels did (#3580), or <c>null</c> when it reported nothing. The daily
-    /// documents read it for their stamps. A condition arm that keeps it hands it to <see cref="AfterSelfFire"/> or
-    /// <see cref="NoteRetrySend"/> (#4795), which make the alert due again when every channel failed. The arms that
-    /// discard it are edges with no path that fires again, listed in <c>SelfAlertFailedSendCensusTests</c>. See
-    /// <see cref="IAlertDeliverer.DeliverAndReportAsync"/> for why the report rides a second method.</returns>
+    /// <param name="numericCurrentValue">The measurement behind <paramref name="currentValue"/>, or <see cref="StateOnlyValue"/>. REQUIRED
+    /// so a new self-alert cannot fall into the text-parsing fallback (#1881).</param>
+    /// <param name="numericThresholdValue">The bound behind <paramref name="thresholdValue"/>, on the same terms.</param>
+    /// <param name="muted">The mute decision when the caller already made it, else null. Only "Stale Mute Rules" passes it (#3348): the
+    /// shared seam cannot say which rule answered, and a rule that constrains nothing mutes every alert. Any other caller passing this
+    /// re-introduces that self-suppression.</param>
+    /// <returns>What the deliverer reported the channels did (#3580), or null. An arm that keeps it hands it to
+    /// <see cref="AfterSelfFire"/> or <see cref="NoteRetrySend"/> (#4795) so a total failure comes due again. Arms that discard it are
+    /// edges listed in <c>SelfAlertFailedSendCensusTests</c>.</returns>
     /* The optional context TRAILS the cancellation token so the dozens of existing positional call
        sites stay untouched — only the callers that have discrete facts to carry (#2109: the AG
        database alerts) name it. Same for muted, which defaults to asking the seam like its siblings. */
@@ -288,16 +271,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
         || now - last >= SharedCooldown;
 
     /// <summary>
-    /// Runs after a self-alert's fire (#4795), the twin of <c>DarlingWorker.AfterPgFire</c> for the PostgreSQL families
-    /// and <c>AlertEngine.AfterFire</c> (#4752) for the SQL Server ones. The arms stamp their cooldown BEFORE they send,
-    /// so when every channel failed this counts the failure in <c>_selfFailedSends</c> and back-dates the stamp: the
-    /// arm's gate (<c>now - last &gt;= cooldown</c>) reopens after the streak's delay (a minute, doubling, never more
-    /// than <paramref name="cooldown"/>). Any other result (delivered, partly delivered, muted, throttled, folded,
-    /// unreported) ends the streak and leaves the stamp alone.
-    /// <para><paramref name="cooldown"/> is the interval the arm's gate compares against: the shared cooldown, or the
-    /// arm's own refire interval.</para>
-    /// <para>Returns true when every channel failed. An arm that also advanced an "already reported" marker before
-    /// sending puts it back at its own call site on true.</para>
+    /// Runs after a self-alert's fire (#4795), the twin of <c>DarlingWorker.AfterPgFire</c> and <c>AlertEngine.AfterFire</c> (#4752). Arms
+    /// stamp their cooldown before sending, so when every channel failed this counts it and back-dates the stamp, reopening the gate after
+    /// a delay (a minute, doubling, at most <paramref name="cooldown"/>). Any other result ends the streak.
+    /// <para><paramref name="cooldown"/> is the interval the arm's gate compares against. Returns true when every channel failed, and an
+    /// arm
+    /// that advanced an "already reported" marker then puts it back.</para>
     /// </summary>
     private bool AfterSelfFire(
         string family, ConcurrentDictionary<string, DateTime> stamps, string key, DateTime now,
@@ -353,11 +332,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, int> _stateSeverityRank = new();
 
     /// <summary>
-    /// #5493: the decision for a lasting-state self-alert (the "Collection Stopped" shape of #5489).
-    /// <paramref name="stamps"/> holds when it was last sent and a grain with no stamp is the entry, so the first check
-    /// that sees the condition (also the first after a restart) sends ONE alert. While the condition stands it repeats
-    /// only when <c>connection_refire_minutes</c> is above 0 and that interval passed, or to resend an alert no channel
-    /// took (#4795). It never repeats per cooldown. A stamp ahead of the clock is replaced
+    /// #5493: the decision for a lasting-state self-alert. <paramref name="stamps"/> holds when it was last sent, and no stamp means the
+    /// first check that sees the condition (also after a restart) sends ONE alert. It repeats only when <c>connection_refire_minutes</c> is
+    /// above 0 and passed, or to resend an alert no channel took (#4795), never per cooldown. A stamp ahead of the clock is replaced
     /// (#4732, <see cref="LastFiredStamp.TryGet"/>).
     /// </summary>
     private ConnectionAlertDecision DecideStateAlert(
@@ -421,16 +398,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// #7068: the history rows that close each state alert's fire, by metric. A fire is "open" when none of these is as
-    /// new as it, so the first sweep after a start tells a condition that stood through the restart (stamp seeded) from
-    /// one that cleared and came back. Read by <see cref="SeedStandingStateAsync"/> for every alert that shares
-    /// <see cref="DecideStateAlert"/> and for Collection Stopped.
-    /// <para>Only a metric whose fire row the store read can find again is seeded. A per-server key is the row's
-    /// <c>server_id</c>. The three single-key fleet alerts (Custom Alert Rules Unhealthy, External Alerts Undelivered,
-    /// Collection Falling Behind) are read from <c>server_id</c> 0 by metric name
-    /// (<see cref="AlertHistoryServerIdentity.FleetSingleKeyMetrics"/>, which the three plan content alerts are among). The per-job and per-cost-key fleet alerts write
-    /// every key under <c>server_id</c> 0 and one server name, so they are told apart by the exact <c>alert_key</c>
-    /// their rows carry (<see cref="KeyedFleetMetrics"/>, V234, #7076). Rows without a key are not matched.</para>
+    /// #7068: the history rows that close each state alert's fire, by metric. A fire is open when none is as new, so the first sweep after
+    /// a
+    /// start tells a standing condition from one that cleared and came back (<see cref="SeedStandingStateAsync"/>).
+    /// <para>Only metrics whose fire row can be found again are seeded. Per-server keys use <c>server_id</c>. Single-key fleet alerts are
+    /// read
+    /// from <c>server_id</c> 0 by name (<see cref="AlertHistoryServerIdentity.FleetSingleKeyMetrics"/>). Per-job and per-cost-key alerts
+    /// share <c>server_id</c> 0, so they match on the exact <c>alert_key</c> (<see cref="KeyedFleetMetrics"/>, V234, #7076).</para>
     /// </summary>
     private static readonly Dictionary<string, string[]> StateAlertResolutionTitles =
         new Dictionary<string, string[]>(StringComparer.Ordinal)

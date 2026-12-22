@@ -117,24 +117,24 @@ public static class DarlingStoreTableHealthReader
     public const string ReasonNoChunks = "no_chunks";
 
     /// <summary>
-    /// One store table or roll-up. <c>EstimatedEmpty*</c> are estimates, NULL and never zero when no relation had a usable
+    /// One store table or roll-up. <c>EstimatedEmpty*</c> are estimates, NULL (never zero) when no relation had a usable
     /// one. Sizes are measured: <c>TotalBytes = HeapBytes + IndexBytes + ToastBytes</c>.
     /// </summary>
-    /// <param name="SchemaName">The object's schema.</param>
-    /// <param name="TableName">The table, hypertable, or aggregate view name.</param>
-    /// <param name="Kind">One of the <c>Kind*</c> constants.</param>
+    /// <param name="SchemaName">Schema.</param>
+    /// <param name="TableName">Table, hypertable or aggregate view.</param>
+    /// <param name="Kind">A <c>Kind*</c> constant.</param>
     /// <param name="TotalBytes">Heap, indexes and TOAST.</param>
-    /// <param name="HeapBytes">The heap files only.</param>
-    /// <param name="IndexBytes">Every index of every relation.</param>
-    /// <param name="ToastBytes">The TOAST tables and their indexes.</param>
+    /// <param name="HeapBytes">Heap files only.</param>
+    /// <param name="IndexBytes">All indexes.</param>
+    /// <param name="ToastBytes">TOAST tables and their indexes.</param>
     /// <param name="EstimatedRows"><c>reltuples</c> over uncompressed heaps, so a compressed hypertable reads low.</param>
     /// <param name="ChunkCount">Chunks of a hypertable or aggregate, else 0.</param>
     /// <param name="LeafCount">Leaf partitions of a partitioned table, else 0.</param>
     /// <param name="EstimatedEmptyBytes">Estimated bytes of pages with no live row.</param>
     /// <param name="EstimatedEmptyShare">Those bytes over the same relations' heap bytes, 0 to 1.</param>
-    /// <param name="EstimateRelations">Heap relations the estimate was tried on.</param>
+    /// <param name="EstimateRelations">Heaps the estimate was tried on.</param>
     /// <param name="EstimateRelationsUsable">How many returned a usable one.</param>
-    /// <param name="EstimateUnavailableReason">NULL when estimated, else the most actionable <c>Reason*</c> constant.</param>
+    /// <param name="EstimateUnavailableReason">NULL when estimated, else the most actionable <c>Reason*</c>.</param>
     /// <param name="DeadRows">Dead tuples, summed.</param>
     /// <param name="RowsChangedSinceAnalyze">Rows modified since the last analyze.</param>
     /// <param name="LastVacuum">Latest manual vacuum (UTC).</param>
@@ -142,17 +142,17 @@ public static class DarlingStoreTableHealthReader
     /// <param name="LastAnalyze">Latest manual analyze (UTC).</param>
     /// <param name="LastAutoanalyze">Latest autoanalyze (UTC).</param>
     /// <param name="AutovacuumDisabled">Any relation sets <c>autovacuum_enabled</c> off.</param>
-    /// <param name="GrowthBytes7d">7-day <c>total_bytes</c> change in <c>collect.store_metrics</c>, over one sizing form.</param>
-    /// <param name="RewriteCandidate">Past the floors and <see cref="TailOccupied"/> true, so plain VACUUM cannot give the
-    /// space back (see <see cref="DarlingVacuumTruncateRule"/>).</param>
+    /// <param name="GrowthBytes7d">7-day <c>total_bytes</c> change in <c>collect.store_metrics</c>, one sizing form.</param>
+    /// <param name="RewriteCandidate">Past the floors and <see cref="TailOccupied"/> true, so plain VACUUM cannot free the
+    /// space (<see cref="DarlingVacuumTruncateRule"/>).</param>
     /// <param name="RelPages"><c>relpages</c> summed, as of the last vacuum or analyze.</param>
     /// <param name="RelAllVisible"><c>relallvisible</c> summed.</param>
     /// <param name="RelAllFrozen"><c>relallfrozen</c> summed, NULL before PostgreSQL 18.</param>
-    /// <param name="PctAllVisible">All-visible share, 0 to 100. Low coverage makes index-only scans visit the heap.</param>
-    /// <param name="VacuumTriggerRows">Each heap's autovacuum trigger summed, so a roll-up's is not comparable to
+    /// <param name="PctAllVisible">All-visible share, 0 to 100. Low values make index-only scans visit the heap.</param>
+    /// <param name="VacuumTriggerRows">Heap autovacuum triggers summed, so not comparable to a roll-up's
     /// <see cref="DeadRows"/>. See <see cref="RelationsPastVacuumTrigger"/>.</param>
     /// <param name="RelationsPastVacuumTrigger">Heaps whose dead rows exceed their own vacuum trigger.</param>
-    /// <param name="InsertTriggerRows">The insert-driven trigger summed, NULL when off (threshold -1).</param>
+    /// <param name="InsertTriggerRows">Insert-driven triggers summed, NULL when off (threshold -1).</param>
     /// <param name="InsertsSinceVacuum"><c>n_ins_since_vacuum</c> summed.</param>
     /// <param name="RelationsPastInsertTrigger">Heaps past their own insert trigger.</param>
     /// <param name="LiveRows"><c>n_live_tup</c> summed.</param>
@@ -170,16 +170,14 @@ public static class DarlingStoreTableHealthReader
     /// <param name="TailRelationsEligible">Past the floors: heaps half empty or more, else 0.</param>
     /// <param name="TailRelationsChecked">Eligible heaps the tail check could judge.</param>
     /// <param name="TailRelationsOccupied">Checked heaps with a live row at the file's end or <c>vacuum_truncate</c> off.</param>
-    /// <param name="TailOccupied">NULL means unknown (not past the floors, or some eligible heap unjudged and none occupied),
-    /// never that VACUUM can shrink it.</param>
-    /// <param name="AutovacuumCancels">Cancels in <see cref="CancelWindow"/> from the store log. TOAST, chunk and partition
-    /// cancels count for their owner.</param>
+    /// <param name="TailOccupied">NULL is unknown (not past the floors, or unjudged heaps and none occupied), not shrinkable.</param>
+    /// <param name="AutovacuumCancels">Cancels in <see cref="CancelWindow"/> from the store log, TOAST/chunk/partition included.</param>
     /// <param name="LastAutovacuumCancel">The latest of them (UTC).</param>
     /// <param name="RelationsPastTrigger">Heaps past a vacuum or insert trigger, autovacuum on.</param>
     /// <param name="Behind">A heap past its trigger has had no vacuum within <see cref="BehindWindow"/>.</param>
     /// <param name="BehindSince">Oldest last vacuum among heaps past a trigger (UTC), or <see cref="StatsSince"/>.</param>
     /// <param name="BehindSinceSource">Which of those <see cref="BehindSince"/> is.</param>
-    /// <param name="BehindHours">Hours since <see cref="BehindSince"/>, an upper bound on the time past the trigger.</param>
+    /// <param name="BehindHours">Hours since <see cref="BehindSince"/>, an upper bound on time past the trigger.</param>
     public sealed record StoreTableHealthRow(
         string SchemaName,
         string TableName,
@@ -317,11 +315,11 @@ public static class DarlingStoreTableHealthReader
     /// <summary>
     /// One index, with chunk or leaf clones of a parent index rolled into one row. Sizes are measured.
     /// </summary>
-    /// <param name="SchemaName">The owning object's schema.</param>
-    /// <param name="TableName">The owning object, as on the table row.</param>
-    /// <param name="Kind">The owning object's kind.</param>
+    /// <param name="SchemaName">Owning object's schema.</param>
+    /// <param name="TableName">Owning object, as on the table row.</param>
+    /// <param name="Kind">Owning object's kind.</param>
     /// <param name="IndexName">Chunk indexes group by name less the chunk prefix, which differs where PostgreSQL truncated it.</param>
-    /// <param name="OnCompressedData">The index is on a hypertable's compressed data.</param>
+    /// <param name="OnCompressedData">On a hypertable's compressed data.</param>
     /// <param name="IndexCount">Physical indexes in this row.</param>
     /// <param name="LeafCount">Those on a chunk, leaf or compressed relation.</param>
     /// <param name="Bytes">Index size summed.</param>

@@ -21,28 +21,12 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// Checkpointer and WAL counters of <c>pg_write_stats</c> (PG 14+) differenced over the window. <c>$1</c> server_id,
-    /// <c>$2</c>/<c>$3</c> window, <c>$4</c> <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> (#8156: an interval
-    /// longer than the gap policy spans a collector outage and is left out of every sum).
-    ///
-    /// <para>Differencing is <c>DarlingPgDatabaseReader.PgDatabaseSql</c>'s: per-sample <c>LAG</c>, <c>GREATEST(raw, 0)</c>,
-    /// and a reset detected as <c>ROW_NUMBER() &gt; 1 AND stamp IS DISTINCT FROM LAG(stamp)</c> (a <c>LAG(stamp) IS NOT NULL</c>
-    /// guard misses the first reset, NULL to timestamp). The checkpointer family is guarded by <c>checkpointer_stats_reset</c>
-    /// and the WAL family by <c>wal_stats_reset</c>, because <c>pg_stat_reset_shared</c> resets them independently.</para>
-    ///
-    /// <para>Per-sample <c>LAG</c> rather than the tool's first-minus-last (<c>DarlingPgWriteStatsReader.PgWriteStatsSql</c>
-    /// reports NULL when a stamp moved in the window): a mid-window reset costs one interval, not the whole window, and the
-    /// reset count rides as metadata so the sum reads as a floor.</para>
-    ///
-    /// <para>NULL is "not reported", never zero. <c>wal_bytes</c> is NULL on Aurora (no <c>pg_stat_wal</c>), so
-    /// <c>wal_tracked</c> separates "no WAL" from "no <c>pg_stat_wal</c>". <c>wal_records</c> rides beside the bytes because
-    /// <see cref="ClassifyWal"/>, shared with the WAL-volume read, needs both sums.</para>
-    ///
-    /// <para>A restart-spanning interval's checkpoint figures are unknown, not pressure (#3955). A clean restart leaves every
-    /// <c>stats_reset</c> stamp in place and adds the shutdown checkpoint to the counters. <c>restart_here</c> is
-    /// <see cref="PostmasterRestart.SpansSql"/> over <c>postmaster_start_time</c>, and the requested, write-time, sync-time and
-    /// checkpoint-buffer sums skip those intervals. The timed count and the WAL figures still sum them.
-    /// <c>postmaster_restart_count</c> rides last so the advice can say intervals were left out.</para>
+    /// <c>pg_write_stats</c> checkpointer and WAL counters differenced per sample over the window. $1 server_id, $2/$3 window,
+    /// $4 gap limit: longer intervals are left out (#8156).
+    /// <para>A reset is <c>ROW_NUMBER() &gt; 1 AND stamp IS DISTINCT FROM LAG(stamp)</c>, so the first reset (NULL to
+    /// timestamp) is caught. The checkpointer and WAL stamps reset independently.</para>
+    /// <para>NULL is "not reported", never zero (<c>wal_bytes</c> is NULL on Aurora). A restart-spanning interval drops out of
+    /// the requested, write, sync and buffer sums, since a clean restart adds a shutdown checkpoint with no reset (#3955).</para>
     /// </summary>
     public const string PgTargetCheckpointSql = $@"
 WITH differenced AS (
@@ -105,19 +89,10 @@ SELECT
 FROM sampled";
 
     /// <summary>
-    /// WAL volume of <c>pg_write_stats</c> rated per collection: Δ<c>wal_bytes</c> over each collection's own gap, in the unit
-    /// the <c>pg_wal_bytes_per_sec</c> baseline arm buckets (<c>PgTargetBaselineProvider.Wal.cs</c>).
-    /// <c>PgTargetAnomalyDetector.WalVolumeWindowSql</c> reads this text by alias. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window.
-    ///
-    /// <para>Differencing is <see cref="PgTargetCheckpointSql"/>'s WAL family, with the gap from <c>LAG(collection_time)</c>
-    /// (second-truncated, the <c>pg_tps</c> arm's rule) so the first in-window row rates nothing. <c>rated</c> keeps rows with a
-    /// non-NULL difference and a positive gap, as the baseline's <c>clean</c> does.</para>
-    ///
-    /// <para>The store has three ways of saying "not reported". <c>wal_tracked</c> is <c>bool_or(wal_bytes IS NOT NULL)</c>: the
-    /// collector types the WAL columns NULL on Aurora (<c>pg_stat_wal</c> raises <c>0A000</c>) and below PG 14. <c>wal_records</c>
-    /// rides beside <c>wal_bytes</c> so a window where both summed to zero can be classified (#7457). Checkpoints running prove
-    /// nothing, since a timed checkpoint skipped on an idle server still counts in <c>num_timed</c>. <see cref="ClassifyWal"/>
-    /// is the one classification both reads apply.</para>
+    /// WAL volume rated per collection, in the unit of the <c>pg_wal_bytes_per_sec</c> baseline.
+    /// <c>PgTargetAnomalyDetector.WalVolumeWindowSql</c> reads this text by alias. $1 server_id, $2/$3 window.
+    /// <para>WAL columns are NULL on Aurora and below PG 14. <c>wal_records</c> rides beside the bytes so a window summing to
+    /// zero can be classified by <see cref="ClassifyWal"/> (#7457).</para>
     /// </summary>
     public const string PgTargetWalVolumeSql = @"
 WITH sampled AS (
@@ -152,37 +127,13 @@ SELECT
     (SELECT CAST(count(*) AS integer) FROM sampled)                                                   AS sample_count";
 
     /// <summary>
-    /// <c>PG_CHECKPOINT_PRESSURE</c> from <c>pg_write_stats</c>: the engine's own <c>max_wal_size</c>-exhaustion report. A
-    /// checkpoint is timed when <c>checkpoint_timeout</c> elapsed and requested when WAL reached <c>max_wal_size</c> first (or
-    /// a base backup, <c>CHECKPOINT</c> or shutdown asked). <see cref="Fact.Value"/> is the requested share,
-    /// Δrequested / (Δrequested + Δtimed) in [0, 1]. Intervals spanning a postmaster restart leave the requested count and the
-    /// checkpoint write, sync and buffer figures out (#3955, <c>postmaster_restart_count</c> says how many). Raw figures ride
-    /// as metadata so the advice can state what the server measured.
-    ///
-    /// <para>Rates divide by observed time (#3538 A7, <see cref="AnalysisContext.ObservedDurationMs"/>), never the nominal
-    /// window. <c>expected_timed_checkpoints</c> is what <c>checkpoint_timeout</c> alone would have produced over that time, read
-    /// off the <c>max_wal_size</c> fact the config collector emitted just before. It is prose and metadata, not a bar.</para>
-    ///
-    /// <para>No fact when there is no observed time, fewer than two samples, or no checkpoints at all (an idle PostgreSQL still
-    /// runs a timed checkpoint every <c>checkpoint_timeout</c>, so zero means the series is absent). WAL per-checkpoint and
-    /// per-second figures are stamped only when <c>wal_tracked</c>.</para>
-    ///
-    /// <para>On <c>aurora-postgres</c> the fact is emitted with <c>not_applicable = 1</c>, <c>not_applicable_on_aurora = 1</c>
-    /// and <c>reason_aurora_storage_checkpointing = 1</c> (#3691 calibration A4). Aurora's storage layer owns checkpointing and its
-    /// checkpointer counters are synthetic (fifty clusters showed one timed checkpoint a minute, p99 requested share 0), so
-    /// <c>max_wal_size</c> does not govern them. <c>PgTargetScorer.Write.cs</c> scores it 0 off the flag. <see cref="Fact.Metadata"/>
-    /// is numeric, so status and reason are flag keys. Engine comes from the registry fact's <c>is_aurora</c>
-    /// (<see cref="MonitoredEngineKind"/>, never a column's presence, #2530).</para>
-    ///
-    /// <para><c>PG_WAL_VOLUME_SHIFT</c> is a context fact, base 0: <see cref="Fact.Value"/> is the mean bytes per second across
-    /// rated collections, the peak beside it. It is graded only through <c>ANOMALY_PG_WAL_VOLUME</c> (peak against the server's own
-    /// hour-of-week bucket, <c>PgTargetAnomalyDetector.Wal.cs</c>). WAL volume is server-relative, so there is no absolute bar and
-    /// <c>threshold_lineage = 1</c>. Where WAL is not reported it is emitted as <c>unavailable = 1</c> with a reason flag (#7457):
-    /// <c>reason_wal_stats_not_reported</c> (all-NULL on Aurora), <c>reason_pg_stat_wal_absent</c> (all-NULL below 14),
-    /// <c>reason_wal_stats_not_populated</c> (zero bytes and records beside checkpoint buffers written), or
-    /// <c>reason_wal_cause_unknown</c> (NULL columns, no registry major to tell which). Zero with nothing else written is a quiet
-    /// server, emitted tracked at 0 B/s. On stock PostgreSQL 14+ with no rows nothing is emitted, since the coverage witness
-    /// already describes that gap.</para>
+    /// <c>PG_CHECKPOINT_PRESSURE</c>: the requested share of checkpoints (WAL reached <c>max_wal_size</c> first, or a base
+    /// backup, <c>CHECKPOINT</c> or shutdown asked), over observed time (#3538). Restart-spanning intervals are left out (#3955).
+    /// No fact without observed time, two samples or any checkpoint (an idle server still runs timed ones).
+    /// <para>On Aurora the fact carries flag keys <c>not_applicable</c>: storage owns checkpointing and the counters are
+    /// synthetic (#3691). Engine comes from <c>is_aurora</c> (#2530).</para>
+    /// <para><c>PG_WAL_VOLUME_SHIFT</c> is a base-0 context fact, graded only via <c>ANOMALY_PG_WAL_VOLUME</c>. Unreported WAL
+    /// is <c>unavailable</c> with a reason flag (#7457).</para>
     /// </summary>
     private async partial Task CollectWriteFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -210,15 +161,10 @@ SELECT
     }
 
     /// <summary>
-    /// #12136: the two write-pressure counters the checkpoint fact does not grade, differenced as
-    /// <see cref="PgTargetCheckpointSql"/> does: per-sample <c>LAG</c>, <c>GREATEST(raw, 0)</c>, a reset stamp guard
-    /// (<c>wal_stats_reset</c> for WAL, <c>bgwriter_stats_reset</c> for the fsync counter) and the restart guard
-    /// (<see cref="PostmasterRestart.SpansSql"/>). Reset, restart and over-gap (<c>$4</c>) intervals contribute nothing, so the
-    /// sums are a floor.
-    ///
-    /// <para><c>full_reported</c> and <c>fsync_reported</c> say whether ANY in-window row carried the column: NULL means the major
-    /// has no such column (<c>wal_buffers_full</c> below 14 and on Aurora, <c>buffers_backend_fsync</c> from 17), never zero.
-    /// <c>timing_reported</c> is the same for WAL write and sync times, which PostgreSQL 18 moved out of <c>pg_stat_wal</c>.</para>
+    /// The two write-pressure counters the checkpoint fact does not grade (#12136), differenced like
+    /// <see cref="PgTargetCheckpointSql"/>. Reset, restart and over-gap ($4) intervals contribute nothing, so sums are a floor.
+    /// <para><c>full_reported</c>, <c>fsync_reported</c> and <c>timing_reported</c> say whether any row carried the column: NULL
+    /// means the major lacks it, never zero.</para>
     /// </summary>
     public const string PgTargetWalPressureSql = $@"
 WITH differenced AS (
@@ -295,14 +241,9 @@ AND   c.role_name IS NULL
 AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_target', 'checkpoint_flush_after', 'bgwriter_flush_after')";
 
     /// <summary>
-    /// #12136: <c>PG_WAL_BUFFERS_FULL</c> and <c>PG_BACKEND_FSYNC</c> from <see cref="PgTargetWalPressureSql"/>. Each is emitted
-    /// only when its counter rose inside the window and there are two samples. The wal-buffers fact also needs a
-    /// <c>wal_buffers</c> below the 16 MB auto-tune cap in the config snapshot, because healthy servers at the cap fill the
-    /// buffers routinely and the count tracks WAL volume.
-    ///
-    /// <para>Sync time per WAL sync is stated only when measured: <c>wal_io_timing_off</c> = 1 when <c>track_wal_io_timing</c>
-    /// is off, <c>wal_io_timing_in_pg_stat_io</c> = 1 on PostgreSQL 18+ where the times left <c>pg_stat_wal</c>, and
-    /// <c>avg_wal_sync_ms</c> only otherwise.</para>
+    /// <c>PG_WAL_BUFFERS_FULL</c> and <c>PG_BACKEND_FSYNC</c> (#12136), emitted only when the counter rose with two samples.
+    /// WAL buffers also needs <c>wal_buffers</c> below the 16 MB auto-tune cap: at the cap healthy servers fill it routinely.
+    /// Sync time is stated only when measured: <c>wal_io_timing_off</c>, or <c>wal_io_timing_in_pg_stat_io</c> on PG 18+.
     /// </summary>
     private async Task ReadWalPressureAsync(AnalysisContext context, List<Fact> facts, NpgsqlConnection connection, int major)
     {
@@ -432,11 +373,9 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_ta
     }
 
     /// <summary>
-    /// #12136: the cache-miss share of the SLRU caches (<c>pg_slru_stats</c>, PostgreSQL 13+), differenced per cache as
-    /// <see cref="PgTargetWalPressureSql"/> does, from the newest row at or before the window start (the base, #12302, so rows
-    /// stored only when a counter moves read as 0 in a quiet window). The reset guard is the cache's own <c>stats_reset</c>
-    /// (<c>pg_stat_reset_slru</c> resets one cache at a time), <c>postmaster_start_time</c> and a counter that went down
-    /// (<see cref="PgSlruStatsTable.ResetGuardSql"/>), plus the gap policy (<c>$4</c>). A reset interval contributes nothing.
+    /// SLRU cache-miss share (<c>pg_slru_stats</c>, PG 13+) per cache, from the newest row at or before the window start
+    /// (#12136, #12302). Each cache resets on its own <c>stats_reset</c>, and reset or over-gap ($4) intervals contribute nothing
+    /// (<see cref="PgSlruStatsTable.ResetGuardSql"/>).
     /// </summary>
     public const string PgTargetSlruSql = @"
 WITH " + PgSlruStatsTable.DifferencedCtes + @"
@@ -787,14 +726,10 @@ AND   c.name IN ('subtransaction_buffers', 'multixact_member_buffers', 'multixac
     }
 
     /// <summary>
-    /// Classifies <c>pg_write_stats</c> WAL columns over a window. <see cref="ReadCheckpointPressureAsync"/> and
-    /// <see cref="ReadWalVolumeAsync"/> both apply it so the two facts cannot contradict each other (#3691).
-    ///
-    /// <para>All-NULL <c>wal_bytes</c> is <see cref="WalReport.NotReported"/> whatever the sums coalesced to. Bytes or records
-    /// moving is <see cref="WalReport.Reported"/>. Non-NULL zeros split on <paramref name="checkpointBuffersWritten"/>: above zero
-    /// is <see cref="WalReport.NotPopulated"/> (an unlogged table writes buffers without WAL), otherwise
-    /// <see cref="WalReport.NoneWritten"/>. "Checkpoints ran" is not proof of writes: a timed checkpoint skipped on an idle
-    /// server still counts in <c>num_timed</c> and writes no record (#7457).</para>
+    /// Classifies the WAL columns over a window, shared by both reads so the facts cannot contradict (#3691). All-NULL
+    /// <c>wal_bytes</c> is <see cref="WalReport.NotReported"/>, any movement <see cref="WalReport.Reported"/>. Zeros with
+    /// <paramref name="checkpointBuffersWritten"/> above zero are <see cref="WalReport.NotPopulated"/> (unlogged tables write no
+    /// WAL), else <see cref="WalReport.NoneWritten"/>. Timed checkpoints on an idle server prove no writes (#7457).
     /// </summary>
     internal static WalReport ClassifyWal(bool anyNonNull, double walBytes, long walRecords, long checkpointBuffersWritten)
     {

@@ -12,11 +12,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// What was attempted for one alert, on which channel, with what outcome. <see cref="AlertHistoryRecord"/>
-/// persists it into <c>alert_sent</c> / <c>notification_type</c> / <c>send_error</c>.
-/// <see cref="Channel"/> names which channel the row is about, so <see cref="Sent"/> is only ever a delivery
-/// measurement and "no channel applies" is a named state, not a <c>true</c> meaning something else.
-/// The constructor is private: every row comes from <see cref="FromFanout"/> or <see cref="NoChannelApplies"/>.
+/// What was attempted for one alert, per channel, with what outcome. <see cref="AlertHistoryRecord"/> persists it.
+/// <see cref="Sent"/> only measures delivery, so "no channel applies" is a named <see cref="Channel"/> state.
+/// Every row comes from <see cref="FromFanout"/> or <see cref="NoChannelApplies"/>.
 /// </summary>
 public sealed record AlertDelivery
 {
@@ -136,11 +134,8 @@ public sealed record AlertDelivery
     public static AlertDelivery DelivererFailed(string error) => new(false, ChannelFailed, error);
 
     /// <summary>
-    /// A disposition rebuilt from three already-computed column values, for the deprecated Dashboard SKU only.
-    /// Its <c>EmailAlertService.RecordAlert</c> takes the pair as parameters from 26 call sites, and converting
-    /// them would fix nothing an operator can see. <c>internal</c> so no live producer can reach it, which
-    /// <c>Darling.Tests.AlertDeliveryChannelTests.TheLegacyHatch_HasNoProductionCaller</c> pins, because an
-    /// <c>internal</c> member is visible to Lite too.
+    /// Rebuilds a disposition from stored column values, for the deprecated Dashboard SKU only. <c>internal</c> is not
+    /// enough (Lite sees it), so <c>Darling.Tests.AlertDeliveryChannelTests.TheLegacyHatch_HasNoProductionCaller</c> pins it.
     /// </summary>
     [Obsolete("Deprecated Dashboard SKU only. Live producers use FromFanout or NoChannelApplies.", error: false)]
     internal static AlertDelivery FromLegacyStoredColumns(bool sent, string channel, string? sendError) =>
@@ -150,36 +145,21 @@ public sealed record AlertDelivery
     /// The disposition of a real send attempt, from what the shared send core reports.
     /// </summary>
     /// <param name="result">What <c>EmailSendCore.TrySendAsync</c> did.</param>
-    /// <param name="muted">Whether a mute rule suppressed the channels. The caller passed
-    /// <c>attemptChannels: !muted</c>, so a muted result is all-false by construction.</param>
+    /// <param name="muted">Whether a mute rule suppressed the channels. A muted result is all-false.</param>
     /// <param name="trayChannelPresent">
-    /// Whether this SKU has a tray channel that received the alert. Lite: true, its deliverer shows a balloon
-    /// for every non-muted alert on the same call that records the row. Darling: false, the headless service
-    /// has no tray, so a <c>tray</c> row would assert a UI event that cannot occur. Each SKU's tests pin its
-    /// own answer.
+    /// Whether this SKU has a tray channel that received the alert. Lite: true. Darling: false (headless, so a
+    /// <c>tray</c> row would claim a UI event that cannot occur).
     /// </param>
     /// <remarks>
-    /// <para>Invariant: <see cref="Sent"/> implies <see cref="Channel"/> is <see cref="ChannelEmail"/>,
-    /// <see cref="ChannelWebhook"/> or <see cref="ChannelEmailAndWebhook"/>. One-directional: an attempted email
-    /// that threw is <see cref="ChannelEmail"/> with <see cref="Sent"/> false. It holds over the whole
-    /// <c>EmailFanoutResult</c> domain, because the result's four bools are independent. An <c>EmailSent</c>
-    /// without an <c>EmailAttempted</c>, or a muted result carrying a channel outcome, would otherwise put a
-    /// <c>Sent</c> row onto a non-delivering channel. That is why the email arm reads <c>EmailSent</c> too.</para>
-    ///
-    /// <para>Throttled, folded and failed are separate dispositions because each wants a different operator
-    /// response and all three arrive as "nothing delivered" with a null <c>send_error</c>. Splitting on
-    /// <c>send_error</c> would count every one as a working throttle. <see cref="EmailFanoutResult"/> carries an
-    /// <see cref="AlertChannelOutcome"/> per channel so the row can say which.</para>
-    ///
-    /// <para>Arm order is failed, then folded, then throttled, and a failure sits above
-    /// <paramref name="trayChannelPresent"/> too: a failed post is the one condition an operator cannot see
-    /// any other way, so nothing masks it. A fold beats a throttle because the two channels hold separate key
-    /// spaces and budgets, and a folded alert was owed a delivery.</para>
-    ///
-    /// <para><see cref="ChannelUndelivered"/> is the fall-through when every channel reports
-    /// <see cref="AlertChannelOutcome.NotAttempted"/> while <see cref="EmailFanoutResult.AnyChannelConfigured"/>
-    /// says one is set up. That happens with notification routes (#4751): an alert no route covers has no
-    /// destination on any channel.</para>
+    /// <para><see cref="Sent"/> implies <see cref="Channel"/> is <see cref="ChannelEmail"/>,
+    /// <see cref="ChannelWebhook"/> or <see cref="ChannelEmailAndWebhook"/>. The result's four bools are independent,
+    /// so the email arm reads <c>EmailSent</c> too.</para>
+    /// <para>Throttled, folded and failed are separate because each wants a different operator response and all three
+    /// arrive as "nothing delivered" with a null <c>send_error</c>.</para>
+    /// <para>Arm order is failed, then folded, then throttled, and failed also beats
+    /// <paramref name="trayChannelPresent"/>: a failed post is invisible any other way.</para>
+    /// <para><see cref="ChannelUndelivered"/> is the fall-through when a channel is configured but none was
+    /// attempted, as when no notification route covers the alert (#4751).</para>
     /// </remarks>
     public static AlertDelivery FromFanout(EmailFanoutResult result, bool muted, bool trayChannelPresent)
     {
@@ -238,11 +218,9 @@ public sealed record AlertDelivery
 }
 
 /// <summary>
-/// What happened to ONE delivery channel for one alert. <see cref="EmailFanoutResult"/> carries one for email
-/// and one for the webhook fan-out, and <see cref="AlertDelivery.FromFanout"/> reduces the pair to the single
-/// <c>notification_type</c> the alert log stores. A channel reports <see cref="Throttled"/> or
-/// <see cref="Folded"/> only when it is configured and was consulted, so either channel's value can be read
-/// without asking whether that channel exists.
+/// What happened to ONE delivery channel for one alert. <see cref="AlertDelivery.FromFanout"/> reduces the email
+/// and webhook values to one <c>notification_type</c>. <see cref="Throttled"/> and <see cref="Folded"/> are
+/// reported only for a configured channel that was consulted.
 /// </summary>
 public enum AlertChannelOutcome
 {
@@ -278,25 +256,16 @@ public static class AlertDeliveryStatus
     /// <param name="channel">The row's <c>notification_type</c>.</param>
     /// <param name="sendError">The row's <c>send_error</c>.</param>
     /// <param name="producerHadTrayChannel">
-    /// Whether the SKU that WROTE this store records a tray channel, the read side of
-    /// <see cref="AlertDelivery.FromFanout"/>'s <c>trayChannelPresent</c>. A stored <c>tray</c> means a toast
-    /// was shown on a Lite store and nothing on a headless Darling one. Lite: true. The Darling Viewer: false.
-    /// It is about the writer, not the reader: the Viewer raises its own toasts but the service that wrote
-    /// its rows has no tray.
+    /// Whether the SKU that WROTE the store records a tray channel. Lite: true. The Darling Viewer: false, since
+    /// the service that wrote its rows has no tray.
     /// </param>
     /// <remarks>
-    /// <para>Rows written before this taxonomy are read conservatively. <c>alert_sent = true</c> with
-    /// <c>notification_type = 'tray'</c> can only have come from the resolution builder's hardcoded constant
-    /// (a delivering channel names itself, per <see cref="AlertDelivery.FromFanout"/>'s invariant), so it
-    /// renders as <see cref="NoChannel"/> on either SKU.</para>
-    ///
-    /// <para>A legacy <c>alert_sent = false</c> with <c>tray</c> on a store whose producer had no tray is not
-    /// decoded. It covers no channel configured, a throttled send and a failed post, and nothing in the row
-    /// separates them. It renders <see cref="Logged"/> (#2781), which claims nothing.</para>
-    ///
-    /// <para>A stored <see cref="AlertDelivery.ChannelUndelivered"/> likewise covers a throttle, a #3430 fold
-    /// and a failed post, so it renders <see cref="NotSent"/>. Rendering it as <see cref="Throttled"/> would
-    /// make a webhook outage read as a tuned cooldown.</para>
+    /// <para><c>alert_sent = true</c> with <c>tray</c> can only be a legacy resolution row, so it renders as
+    /// <see cref="NoChannel"/> on either SKU.</para>
+    /// <para><c>alert_sent = false</c> with <c>tray</c> and no producer tray cannot be decoded, so it renders
+    /// <see cref="Logged"/> (#2781).</para>
+    /// <para><see cref="AlertDelivery.ChannelUndelivered"/> covers a throttle, a #3430 fold and a failed post, so it
+    /// renders <see cref="NotSent"/>: <see cref="Throttled"/> would hide a webhook outage.</para>
     /// </remarks>
     public static string Describe(bool sent, string? channel, string? sendError, bool producerHadTrayChannel)
     {

@@ -12,37 +12,16 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_queries</c>: top statements, keyed through <see cref="PgTargetFactKeys.BadActorKey"/>. Pattern:
-/// <c>FactScorer.ScoreBadActorFact</c>, with one decision variable: the statement's SHARE of the window's total
-/// execution time, computed over the window (the collector's <c>SUM(...) OVER ()</c>, #3541 A7), never over the
-/// returned page of rows.
-///
-/// <para>Share replaces the SQL Server pair (execution-count tier x per-execution impact) because
-/// <c>pg_stat_statements</c> has no CPU and its block counts are not logical reads, and no SQL Server constant may be
-/// reused by value (#3538 A5). The per-call figures (<c>mean_exec_ms</c>, <c>calls_per_sec</c>) are advice material,
-/// not the gate.</para>
-///
-/// <para><c>window_busy_fraction</c> (the window's total statement time over
-/// <see cref="AnalysisContext.ObservedDurationMs"/>, summed over backends so it may exceed 1.0) is the idle-server
-/// gate. It is a fraction of observed time (#3538 A7), so a server reads the same at every <c>hours_back</c>.</para>
-///
-/// <para>Lineage (#3691 calibration): no engine-defined line exists for "too large a share", and on the measured
-/// workloads a single dominant statement in a busy hour is the normal shape. So the busy floor is measured and the
-/// share bars are context only. An admitted fact lands in a CONTEXT band (half to all of
-/// <see cref="BadActorContextBand"/>, linear in share, keeping share order for the alias in
-/// <c>PgTargetRelationshipGraph.ResolveBadActor</c>) under the 0.5 story line, so no statement roots a card on its
-/// share alone.</para>
-///
-/// <para>The grade is deviation from the statement's own hour-of-week share baseline:
-/// <c>PgTargetAnomalyDetector.Queries.cs</c> emits <c>ANOMALY_PG_BAD_ACTOR_SHARE</c> for the statement furthest
-/// beyond its normal. That anomaly roots the story with this card as its leaf (the alias edge in
-/// <c>PgTargetRelationshipGraph.Query.cs</c>), and <see cref="QueriesAmplifiers"/>'s own-normal arm lifts the named
-/// card past the story line. Layer 1 sees one fact, never the fact set, so the deviation is a detector fact and an
-/// amplifier predicate. A statement with no trustworthy own-normal gets no anomaly and stays in the context band.</para>
-///
-/// <para>Lineage stamp: a fact the floor zeroes carries <c>threshold_lineage = 1</c> (a measured bar decided). A fact
-/// the floor admits carries 0, because its severity band is chosen and the anomaly's shared sigma cutoffs
-/// (<c>DefaultDeviationThreshold</c>, <c>ModifiedZThresholdFor</c>) are not measured for statement share.</para>
+/// <c>pg_queries</c>: top statements, keyed through <see cref="PgTargetFactKeys.BadActorKey"/> (pattern:
+/// <c>FactScorer.ScoreBadActorFact</c>). The decision variable is the statement's SHARE of the window's total
+/// execution time, computed over the window (<c>SUM(...) OVER ()</c>, #3541 A7), never over the returned page.
+/// <para><c>pg_stat_statements</c> has no CPU or logical reads, and no SQL Server constant is reused by value
+/// (#3538 A5). <c>window_busy_fraction</c> (total statement time over
+/// <see cref="AnalysisContext.ObservedDurationMs"/>, may exceed 1.0) is the idle-server gate (#3538 A7).</para>
+/// <para>The share bars are context only (#3691). An admitted fact lands in <see cref="BadActorContextBand"/>,
+/// linear in share, under the 0.5 story line. The grade is <c>ANOMALY_PG_BAD_ACTOR_SHARE</c>
+/// (<c>PgTargetAnomalyDetector.Queries.cs</c>) with <see cref="QueriesAmplifiers"/>'s own-normal arm.</para>
+/// <para>A fact the floor zeroes carries <c>threshold_lineage = 1</c>, an admitted one 0.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -63,11 +42,9 @@ public static partial class PgTargetScorer
     public const double BadActorBusyFloor = 0.05;
 
     /// <summary>
-    /// The CONTEXT band an admitted bad actor lands in: base severity runs linearly from half of this (a vanishing
-    /// share) to this (the whole window), 0.3 x (0.5 + 0.5 x share). Every admitted card stays under the 0.5 story
-    /// line in share order, and none roots on its share alone. The half-band floor keeps the lifted card of a small
-    /// deviant statement above every un-lifted card (see <see cref="BadActorOwnNormalBoost"/>). unmeasured: chosen,
-    /// no fleet distribution places a severity level below the story line. The fact carries threshold_lineage = 0.
+    /// The CONTEXT band of an admitted bad actor: base = this x (0.5 + 0.5 x share), so every card stays under the
+    /// 0.5 story line in share order. The half-band floor keeps a lifted small deviant statement above every
+    /// un-lifted card (<see cref="BadActorOwnNormalBoost"/>). unmeasured: chosen. threshold_lineage = 0.
     /// </summary>
     public const double BadActorContextBand = 0.3;
 
@@ -77,20 +54,16 @@ public static partial class PgTargetScorer
     public const double BadActorCoFireBoost = 0.25;
 
     /// <summary>
-    /// The boost the own-normal anomaly adds to the card of the statement it names: base x (1 + this). The smallest
-    /// admissible share (0.15 base) reads at least 0.525, so the named card always clears the 0.5 story line and
-    /// outranks every un-named context card (ceiling 0.3 x 1.5 = 0.45 with both co-fires). The alias then resolves
-    /// to the named statement. The graded severity is the anomaly's. unmeasured: chosen. A boost does not move
-    /// threshold_lineage.
+    /// The own-normal anomaly's boost to the named statement's card: base x (1 + this). The smallest admissible
+    /// share still clears the 0.5 story line and outranks every un-named card (ceiling 0.45 with both co-fires).
+    /// unmeasured: chosen. A boost does not move threshold_lineage.
     /// </summary>
     public const double BadActorOwnNormalBoost = 2.5;
 
     /// <summary>
-    /// #12213: the extra statement time, in seconds per hour read, a flagged database must reach before
-    /// <c>PG_SLOWER_DATABASE</c> exists or scores: 36, one percent of an hour's wall time. Extra time is
-    /// <c>(mean - median mean) x calls</c>. measured: about the 94th percentile of each flagged server's worst
-    /// database over a 4 hour window (#12213). The rate is an average over the hours read, so a short burst counts for
-    /// less on a longer window. A fact under it scores 0 and carries threshold_lineage = 1.
+    /// #12213: extra statement time, <c>(mean - median mean) x calls</c>, in seconds per hour read, that a flagged
+    /// database needs before <c>PG_SLOWER_DATABASE</c> exists or scores. measured (#12213). Averaged over the hours
+    /// read, so a short burst counts for less on a longer window. Under it: score 0, threshold_lineage = 1.
     /// </summary>
     public const double SlowerDatabaseFloorSecondsPerHour = 36;
 
@@ -102,13 +75,11 @@ public static partial class PgTargetScorer
     public const double SlowerDatabaseCeilingSecondsPerHour = 3_600;
 
     /// <summary>
-    /// Layer-1 base severity for a <c>PG_BAD_ACTOR_*</c> fact: the busy floor gates admission (measured) and an
-    /// admitted fact lands in the CONTEXT band, with the share bars stamped as <c>share_band</c> context. Zero for
-    /// anything under <c>pg_queries</c> that is neither a bad-actor key nor <see cref="PgTargetFactKeys.SlowerDatabase"/>
-    /// (graded on extra statement time per hour, from <see cref="SlowerDatabaseFloorSecondsPerHour"/> to
-    /// <see cref="SlowerDatabaseCeilingSecondsPerHour"/>, 0 under the floor or without the figure), for a fact with no
-    /// share, and for an idle window. Stamps <c>threshold_lineage = 1</c> when the measured floor zeroes a fact and 0
-    /// when the chosen band grades it. The deviation grade lives on <c>ANOMALY_PG_BAD_ACTOR_SHARE</c>.
+    /// Layer-1 base severity for <c>PG_BAD_ACTOR_*</c>: the measured busy floor gates admission, then the CONTEXT
+    /// band, with the share bars stamped as <c>share_band</c>. <see cref="PgTargetFactKeys.SlowerDatabase"/> ramps from
+    /// <see cref="SlowerDatabaseFloorSecondsPerHour"/> to <see cref="SlowerDatabaseCeilingSecondsPerHour"/>. Zero for
+    /// other <c>pg_queries</c> keys, under the floor, without a share or the figure, and for an idle window.
+    /// <c>threshold_lineage</c> is 1 when the floor zeroes a fact, 0 when the band grades it.
     /// </summary>
     private static partial double ScoreQueriesFact(Fact fact)
     {
@@ -154,18 +125,13 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// Layer-2 amplifiers for a bad actor: server-level symptoms that make one statement's share urgent. Each
-    /// predicate asks only whether the sibling fact fired and, where the statement's metadata can corroborate,
-    /// whether it does. Never a bar of this arm's own.
+    /// Layer-2 amplifiers for a bad actor: server-level symptoms, never a bar of this arm's own.
     /// <list type="bullet">
-    /// <item><description><see cref="PgTargetFactKeys.TempSpill"/> fired and this statement wrote temp blocks
-    /// (<c>temp_blks_written &gt; 0</c>).</description></item>
-    /// <item><description><see cref="PgTargetFactKeys.CpuPercent"/> fired (Aurora / Performance Insights only, so
-    /// inert on stock). <c>pg_stat_statements</c> measures elapsed, not CPU, so this is corroboration, not
-    /// attribution, and the advice says so.</description></item>
+    /// <item><description><see cref="PgTargetFactKeys.TempSpill"/> fired and this statement wrote temp blocks.</description></item>
+    /// <item><description><see cref="PgTargetFactKeys.CpuPercent"/> fired (Aurora / Performance Insights only). Statement
+    /// time is elapsed, not CPU, so this is corroboration, not attribution.</description></item>
     /// <item><description><see cref="PgTargetFactKeys.AnomalyBadActorShare"/> fired and names this statement
-    /// (<see cref="Fact.ObjectName"/> is the <c>queryid</c>). The boost is <see cref="BadActorOwnNormalBoost"/>. Read
-    /// through <see cref="OwnNormalAnomalyNames"/> so the graph's alias edge asks the same question.</description></item>
+    /// (<see cref="OwnNormalAnomalyNames"/>): boost <see cref="BadActorOwnNormalBoost"/>.</description></item>
     /// </list>
     /// </summary>
     private static partial List<AmplifierDefinition> QueriesAmplifiers(string key) =>
@@ -197,11 +163,9 @@ public static partial class PgTargetScorer
     ];
 
     /// <summary>
-    /// Whether <see cref="PgTargetFactKeys.AnomalyBadActorShare"/> fired (base severity above zero) and names the
-    /// statement behind <paramref name="badActorKey"/>. The anomaly's <see cref="Fact.ObjectName"/> is the
-    /// <c>queryid</c> as an invariant string and the key is the prefix plus that string
-    /// (<see cref="PgTargetFactKeys.BadActorKey"/>), so the comparison is on text, never a double. The amplifier and
-    /// the graph's alias edge share this one predicate.
+    /// Whether <see cref="PgTargetFactKeys.AnomalyBadActorShare"/> fired and names <paramref name="badActorKey"/>'s
+    /// statement. Compares text (<c>queryid</c> as invariant string), never a double. Shared by the amplifier and the
+    /// graph's alias edge.
     /// </summary>
     public static bool OwnNormalAnomalyNames(IReadOnlyDictionary<string, Fact> facts, string badActorKey) =>
         facts.TryGetValue(PgTargetFactKeys.AnomalyBadActorShare, out var anomaly)

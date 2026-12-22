@@ -1024,6 +1024,154 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         Assert.Equal(0L, references.Statements);
     }
 
+    /// <summary>
+    /// A Query Store backfill slice is stamped at its slice ceiling, below the newest stamp, so the bound does not leave it out. The slice's
+    /// write is marked, and a read it straddles reads again: the reply is the one before the slice or the one after it, never a read of each (#12715).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ABackfillSliceLandingBetweenTheReads_OfAReadWithNoSums_GivesTheReplyBeforeOrAfter(bool writeUnderWayAtTheStart)
+    {
+        var service = await OpenAsync();
+        DropTheSumsCatalog();
+        var start = _today.AddDays(-6).AddHours(12);
+        var sliceCeiling = _today.AddDays(-2).AddHours(1);
+        var before = await ScannedReplyAsync(service, "Sales", start);
+        var fired = 0;
+
+        using var underWay = writeUnderWayAtTheStart ? _store!.QueryStoreRuns.BeginWrite(ServerId) : null;
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, betweenReads: () =>
+        {
+            if (fired++ == 0)
+            {
+                using (writeUnderWayAtTheStart ? null : _store!.QueryStoreRuns.BeginWrite(ServerId))
+                {
+                    LandBatch(sliceCeiling, "Sales", 62, "dbo.LandedProc", "select 1 from dbo.Landed");
+                }
+            }
+
+            return Task.CompletedTask;
+        });
+
+        var after = await ScannedReplyAsync(service, "Sales", start);
+        Assert.NotEqual(before.Executions, after.Executions);
+        Assert.NotEqual(before.References, after.References);
+        var asBefore = Canon(executions) == before.Executions && Canon(references) == before.References;
+        var asAfter = Canon(executions) == after.Executions && Canon(references) == after.References;
+        Assert.True(asBefore || asAfter);
+    }
+
+    /// <summary>A delete of the server's Query Store rows under the write lock, between the reads, leaves the reply as it was before the delete or as it is after it (#12715).</summary>
+    [Fact]
+    public async Task ADeleteOfQueryStoreRowsBetweenTheReads_OfAReadWithNoSums_GivesTheReplyBeforeOrAfter()
+    {
+        var service = await OpenAsync();
+        DropTheSumsCatalog();
+        var start = _today.AddDays(-6).AddHours(12);
+        LandBatch(_today.AddDays(-2).AddHours(1), "Sales", 62, "dbo.LandedProc", "select 1 from dbo.Landed");
+        var before = await ScannedReplyAsync(service, "Sales", start);
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, betweenReads: () =>
+        {
+            if (fired++ == 0)
+            {
+                using (_store!.AcquireWriteLock(TimeSpan.FromSeconds(2)))
+                using (var c = _store.CreateConnection())
+                {
+                    c.Open();
+                    Run(c, "DELETE FROM query_store_stats WHERE server_id = $1 AND query_id = 62", ServerId);
+                    _store.QueryStoreRuns.NoteWriteToAllServers();
+                }
+            }
+
+            return Task.CompletedTask;
+        });
+
+        var after = await ScannedReplyAsync(service, "Sales", start);
+        Assert.NotEqual(before.Executions, after.Executions);
+        Assert.NotEqual(before.References, after.References);
+        var asBefore = Canon(executions) == before.Executions && Canon(references) == before.References;
+        var asAfter = Canon(executions) == after.Executions && Canon(references) == after.References;
+        Assert.True(asBefore || asAfter);
+    }
+
+    /// <summary>
+    /// A run stamped below the newest stamp (a clock set back) that enters after the bound is read, lands a batch between the two reads and ends
+    /// is in the second read only unless the read runs again. The reply is the one before the run or the one after it, never a read of each (#12715).
+    /// </summary>
+    [Fact]
+    public async Task ARunBelowTheNewestStampEnteringBetweenTheReads_OfAReadWithNoSums_GivesTheReplyBeforeOrAfter()
+    {
+        var service = await OpenAsync();
+        DropTheSumsCatalog();
+        var start = _today.AddDays(-6).AddHours(12);
+        var stamp = _today.AddDays(-2).AddHours(1);
+        var before = await ScannedReplyAsync(service, "Sales", start);
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, betweenReads: () =>
+        {
+            if (fired++ == 0)
+            {
+                using (_store!.QueryStoreRuns.Enter(ServerId, stamp))
+                {
+                    LandBatch(stamp, "Sales", 62, "dbo.LandedProc", "select 1 from dbo.Landed");
+                }
+            }
+
+            return Task.CompletedTask;
+        });
+
+        var after = await ScannedReplyAsync(service, "Sales", start);
+        Assert.NotEqual(before.Executions, after.Executions);
+        Assert.NotEqual(before.References, after.References);
+        var asBefore = Canon(executions) == before.Executions && Canon(references) == before.References;
+        var asAfter = Canon(executions) == after.Executions && Canon(references) == after.References;
+        Assert.True(asBefore || asAfter);
+    }
+
+    /// <summary>
+    /// Pins the order of the bound's two reads: the in-flight read comes after the newest-stamp read, so a run stamped above the newest stamp
+    /// that enters and lands its first batch between the two is in neither read, and the reply is the one before the run (#12715).
+    /// </summary>
+    [Fact]
+    public async Task ARunEnteringAndLandingABatchBetweenTheBoundReads_OfAReadWithNoSums_IsInNeitherRead()
+    {
+        var service = await OpenAsync();
+        DropTheSumsCatalog();
+        var start = _today.AddDays(-6).AddHours(12);
+        var stamp = _today.AddTicks(10);
+        var before = await ScannedReplyAsync(service, "Sales", start);
+        var fired = 0;
+        IDisposable? run = null;
+
+        try
+        {
+            var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, betweenBoundReads: () =>
+            {
+                if (fired++ == 0)
+                {
+                    run = _store!.QueryStoreRuns.Enter(ServerId, stamp);
+                    LandBatch(stamp, "Sales", 62, "dbo.LandedProc", "select 1 from dbo.Landed");
+                }
+
+                return Task.CompletedTask;
+            });
+
+            Assert.Equal(before.Executions, Canon(executions));
+            Assert.Equal(before.References, Canon(references));
+            var after = await ScannedReplyAsync(service, "Sales", start);
+            Assert.NotEqual(before.Executions, after.Executions);
+            Assert.NotEqual(before.References, after.References);
+        }
+        finally
+        {
+            run?.Dispose();
+        }
+    }
+
     /// <summary>What a build's first slice does to a day: its catalog row and its sums go.</summary>
     private void ClearDay(DateTime day)
     {

@@ -105,14 +105,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// The collection-stopped decision as the SERVICE sees it (#4757): the pure
-    /// <see cref="IsCollectionStopped(DateTime?, int, int, DateTime, TimeSpan, int, out string)"/> rule, with a staleness
-    /// basis the service's own downtime cannot spoil.
-    /// <para>Darling IS the collector, so <c>collection_log</c> goes stale whenever the service is down. The basis is the
-    /// LATER of the last success and when the service began watching (service start, or the first pass after
-    /// <see cref="Forget"/>). A never-succeeded server (null) stays null.</para>
-    /// <para>The consecutive-failure arm counts STORED pre-restart runs until a fresh run lands, so its threshold is
-    /// <see cref="int.MaxValue"/> until the first successful connect, including on a re-enable.</para>
+    /// The collection-stopped decision with a staleness basis the service's own downtime cannot spoil (#4757): the later
+    /// of the last success and when the service began watching. A never-succeeded server stays null. The
+    /// consecutive-failure arm stays off (<see cref="int.MaxValue"/>) until the first successful connect.
     /// </summary>
     internal bool JudgeCollectionStopped(
         int serverId, DateTime? lastSuccessUtc, int recentRunCount, int recentSuccessCount, out string reason)
@@ -150,13 +145,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Edge-applies the collection-stopped decision, a state alert (#5489): fires once on entry, repeats only when
-    /// <c>connection_refire_minutes</c> is above 0 or to resend an alert no channel took (#4795), and writes ONE
-    /// "Collection Resumed" row on recovery.
+    /// Edge-applies the collection-stopped state alert (#5489): fires on entry, repeats only if
+    /// <c>connection_refire_minutes</c> is above 0 or no channel took it (#4795), and writes one recovery row.
     /// </summary>
-    /// <param name="sweepGeneration">#4795: the <see cref="GenerationOf"/> the sweep captured before reading. Given and out
-    /// of date, the server has been forgotten since, so this sends nothing and leaves no flag or cooldown stamp for a later
-    /// add of the same server to inherit. Null evaluates whatever it is handed.</param>
+    /// <param name="sweepGeneration">#4795: the <see cref="GenerationOf"/> captured before reading. If stale, the server
+    /// was forgotten since, so nothing is sent and no state is left for a later add. Null evaluates anyway.</param>
     internal async Task ApplyCollectionStoppedAsync(
         int serverId, string serverName, bool stopped, string reason, CancellationToken cancellationToken,
         int? sweepGeneration = null)
@@ -240,15 +233,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Edge-applies capture-down, a state alert (#5493), gated on blocking OR deadlock alerts being enabled. Fires once on
-    /// entry, repeats per <c>connection_refire_minutes</c> (or to resend an alert no channel took), writes ONE
-    /// "Capture Restored" row on recovery.
+    /// Edge-applies the capture-down state alert (#5493), gated on blocking or deadlock alerts. Fires on entry, repeats per
+    /// <c>connection_refire_minutes</c>, writes one "Capture Restored" row on recovery.
     /// </summary>
     /// <param name="sweepGeneration">#4795: as on <see cref="ApplyCollectionStoppedAsync"/>.</param>
-    /// <param name="ensure">#8528: what the service's own ensure of the capture sessions found. A capture whose session the
-    /// ensure started and whose collector has not read since has a stale SESSION_MISSING row, so it is held out of both
-    /// verdicts, as is one whose ensure failed transiently until its retry has run. A capture whose collector is off is not
-    /// judged. One the ensure could not start fires as ever, and the detail quotes the server. Null is an empty report.</param>
+    /// <param name="ensure">#8528: the service's session ensure result. A capture just started or transiently failed is held
+    /// out until its collector reads again. One with its collector off is not judged. Null is an empty report.</param>
     internal async Task ApplyCaptureDownAsync(
         int serverId, string serverName, IReadOnlyList<string> missing, IReadOnlyList<string> notRunOnEngine, CancellationToken cancellationToken,
         int? sweepGeneration = null, CaptureSessionEnsureReport? ensure = null)
@@ -471,11 +461,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// #8528: the closing text for a Capture Down whose captures left the read without all running again, or null when every
-    /// one is running. A capture leaves the read when its newest row stops being SESSION_MISSING: a success, or a
-    /// PERMISSIONS row (not a session that came back, so the row says why and names any capture running again). A collector
-    /// turned off is not counted. A capture whose newest row did not read the session stays open
-    /// (<see cref="CapturesNotReadSince"/>).
+    /// #8528: closing text for a Capture Down whose captures left the read without all running again, or null. A
+    /// PERMISSIONS row is not a restored session, so it says why. A capture whose newest row did not read the session
+    /// stays open (<see cref="CapturesNotReadSince"/>).
     /// </summary>
     internal static string? CaptureDownClearedNotRestored(string? wasDown, CaptureSessionEnsureReport ensure)
     {
@@ -525,11 +513,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// #8528: why each capture is down, from what the service's own ensure found, so the detail claims nothing it did not
-    /// see. One sentence per cause: stopped or absent and could not start (quotes the server), last ensure incomplete (says
-    /// when it is asked again), started and stopped again, or otherwise found stopped, absent or unreadable. The permission
-    /// sentence covers only the interval between a refused ensure and that collector's next PERMISSIONS row, which takes the
-    /// capture out of this alert's read.
+    /// #8528: why each capture is down, from the service's own ensure, so the detail claims nothing it did not see. The
+    /// permission sentence covers only the gap between a refused ensure and that collector's next PERMISSIONS row.
     /// </summary>
     internal static string CaptureDownCause(IReadOnlyList<string> missing, CaptureSessionEnsureReport ensure)
     {
@@ -680,31 +665,14 @@ internal sealed partial class DarlingSelfAlertEvaluator
             serverId, CaptureDownEngineReadName, cancellationToken);
 
     /// <summary>
-    /// Edge-applies "Agent Not Running" (#1433 Phase 2) from the target's latest FRESH agent_status snapshot
-    /// (mirrors the sibling per-server conditions' edge shape): fire once on entry, re-fire only after the
-    /// alert cooldown while the Agent stays stopped, and write ONE "Agent Restarted" history row on recovery.
-    /// <paramref name="agentRunningFresh"/> is null when there is no fresh reading (never collected, or the
-    /// snapshot is stale — the collection-stopped alert owns staleness), in which case the standing state is
-    /// left untouched so a lagging feed neither fires nor spuriously clears. Gated on the master alerts switch.
-    /// Testable directly with a recording deliverer + a controllable clock.
-    ///
-    /// <para><b>Capability gate (<paramref name="agentEverSeenRunning"/>).</b> A stopped Agent only alerts on a
-    /// server where Agent has been observed RUNNING at least once. This alert began life in the full Dashboard,
-    /// which collected THROUGH SQL Agent jobs — there, Agent down meant collection down, so it was a
-    /// collection-dependency alarm and firing on sight was right. Lite and Darling collect in-process and have no
-    /// Agent dependency whatsoever, so all that survives is a customer-WORKLOAD signal: "the jobs you rely on
-    /// stopped running". That signal is meaningless on a server that never ran Agent jobs — a container built
-    /// with Agent off, Express, a Linux-minimal image — and without this gate every such target nags on every
-    /// sweep, forever, with an alert whose remedy ("start the Agent service") the operator deliberately declined.
-    /// Observed on the AG fixture containers: identical Critical alerts every 5 minutes from first contact.</para>
-    ///
-    /// <para>This is the same first-sighting-silent discipline the connection edge below already applies, and the
-    /// baseline is durable because it is DERIVED from collected history rather than remembered in process (see
-    /// <see cref="HasAgentEverBeenSeenRunningAsync"/>) — a restart must not un-learn that a real server runs
-    /// Agent, or a genuinely stopped Agent would go quiet exactly when it matters.</para>
+    /// Edge-applies "Agent Not Running" (#1433) from the newest fresh agent_status: fire on entry, re-fire after the
+    /// cooldown, write one "Agent Restarted" row. A null <paramref name="agentRunningFresh"/> (no fresh reading) leaves
+    /// the standing state alone.
+    /// <para>Alerts only where Agent has been seen RUNNING (<paramref name="agentEverSeenRunning"/>), derived from history
+    /// (<see cref="HasAgentEverBeenSeenRunningAsync"/>) so a restart keeps it. Without that, servers that never run Agent
+    /// (Express, containers) would alert forever.</para>
     /// </summary>
-    /// <param name="sweepGeneration">#4795: as on <see cref="ApplyCollectionStoppedAsync"/>: given and out of date,
-    /// this judges nothing, sends nothing and leaves no standing-alert flag or cooldown stamp behind.</param>
+    /// <param name="sweepGeneration">#4795: as on <see cref="ApplyCollectionStoppedAsync"/>.</param>
     internal async Task ApplyAgentNotRunningAsync(
         int serverId, string serverName, bool? agentRunningFresh, bool agentEverSeenRunning, CancellationToken cancellationToken,
         int? sweepGeneration = null)
@@ -800,11 +768,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Edge-applies "Agent Alert Gaps" (#6874) from the instance status <see cref="AgentAlertStatus.Evaluate"/> gives the newest
-    /// Agent alert capture. Shaped like <see cref="ApplyAgentNotRunningAsync"/>: fires once when a gap appears, re-fires after the
-    /// cooldown while it stands, and writes one "Agent Alert Gaps Cleared" history row when the status is ok again. A null
-    /// <paramref name="read"/> (no fresh capture) judges nothing and leaves the standing state alone. Off unless the
-    /// <c>agent_alert_gaps_enabled</c> setting is on, and gated on the master alerts switch.
+    /// Edge-applies "Agent Alert Gaps" (#6874) from <see cref="AgentAlertStatus.Evaluate"/>: fire, re-fire after the
+    /// cooldown, one "Cleared" row. A null <paramref name="read"/> leaves state alone. Off unless
+    /// <c>agent_alert_gaps_enabled</c>.
     /// </summary>
     internal async Task ApplyAgentAlertSetupAsync(
         int serverId, string serverName, AgentAlertRead? read, CancellationToken cancellationToken, int? sweepGeneration = null,
@@ -869,12 +835,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Edge-applies "Backup Overdue", "Log Backup Overdue" and "CHECKDB Overdue" (#6873) from the newest capture, judged by
-    /// <see cref="DatabaseProtectionBands.OverdueFacts"/> (the one judgment: a platform-managed database, a native-only database's backups, a database that is not online and a
-    /// SIMPLE-recovery log are never overdue). One alert per server and metric names every overdue database in its detail. Shaped like
-    /// <see cref="ApplyAgentNotRunningAsync"/>: fires once when something becomes overdue, re-fires after the cooldown while it stands, and
-    /// writes one "Cleared" history row when nothing is. A null <paramref name="read"/> (no fresh capture) judges nothing and leaves the
-    /// standing state alone. Each alert is off unless its own setting is on, and all are gated on the master alerts switch.
+    /// Edge-applies the backup and CHECKDB overdue alerts (#6873), judged only by
+    /// <see cref="DatabaseProtectionBands.OverdueFacts"/>. One alert per server and metric. A null
+    /// <paramref name="read"/> leaves state alone. Each alert has its own setting, plus the master switch.
     /// </summary>
     internal async Task ApplyDatabaseProtectionAsync(
         int serverId, string serverName, DatabaseProtectionRead? read, CancellationToken cancellationToken, int? sweepGeneration = null)
@@ -1027,14 +990,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Edge-applies "Identity Capacity" (#6875) from <see cref="ReadIdentityCapacityAsync"/>. A column is judged by the same percent and the same
-    /// <see cref="IdentityCapacityMath.Grade"/> the tool and the Viewer use, against the percent bars that apply to its server and
-    /// database (a threshold override replaces the global bar for that scope, the critical bar never below the warning bar) and the fixed days-left bars
-    /// (#8818: under 30 days is warning, under 7 critical, the worse grade wins, and no days grade without a rate). Fires once when a column
-    /// reaches a bar, again when the worst band rises from warning to critical, re-fires after the cooldown while one stands, and writes one
-    /// "Identity Capacity Cleared" history row when no column is at a bar any more. A null <paramref name="read"/> judges nothing. Off unless the
-    /// <c>identity_capacity_enabled</c> setting is on, and gated on the master alerts switch. A column an Identity Capacity exclusion covers (#10154) is
-    /// not judged: the read marks it, and the alert skips it.
+    /// Edge-applies "Identity Capacity" (#6875): the same <see cref="IdentityCapacityMath.Grade"/> the tool and Viewer use,
+    /// with days-left bars (#8818). Fires on a new bar, again on warning to critical, re-fires after the cooldown, and
+    /// writes one "Cleared" row. A null <paramref name="read"/> judges nothing. Off unless
+    /// <c>identity_capacity_enabled</c>. Excluded columns are not judged (#10154).
     /// </summary>
     internal async Task ApplyIdentityCapacityAsync(
         int serverId, string serverName, IdentityCapacityRead? read, CancellationToken cancellationToken, int? sweepGeneration = null)
@@ -1122,17 +1081,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /* ---------------- connection lost / restored (connect-edge driven) ---------------- */
 
     /// <summary>
-    /// Applies a connect-attempt outcome for one server and fires the connection edge. Called from the
-    /// loop's <see cref="DarlingWorker.TryConnectAsync"/> success (online) and failure (offline) branches.
-    /// The per-server state machine fires "Server Unreachable" only on a genuine online→offline transition
-    /// and "Server Restored" only on offline→online — a repeated failed reconnect (offline→offline) does
-    /// NOT re-fire, and the first-ever outcome (Unknown→online/offline) is a silent baseline, mirroring the
-    /// Dashboard's skip-first-check. Both edges are FULL alerts (email/webhook, Dashboard parity — the
-    /// restore is not a silent resolution). State is tracked even while alerts are disabled so re-enabling
-    /// resumes from the correct baseline; only delivery is gated — on the master switch AND the V20
-    /// connection-change notify toggle (<see cref="DarlingAlertSettings.NotifyConnectionChanges"/>).
-    /// The delivery portion is failure-isolated (a throwing mute-check can't propagate out of the un-guarded
-    /// sweep loop and stop the fleet); the state machine advances first, so isolation never corrupts the edge.
+    /// Applies one connect outcome and fires the edge: "Server Unreachable" only online to offline, "Server Restored" only
+    /// offline to online, and the first outcome is a silent baseline. State is tracked even with alerts off, and only
+    /// delivery is gated (master switch and <see cref="DarlingAlertSettings.NotifyConnectionChanges"/>).
+    /// Delivery is failure-isolated so a throw cannot stop the fleet sweep. State advances first.
     /// </summary>
     public async Task ApplyConnectionOutcomeAsync(
         int serverId, string serverName, bool online, string? error, CancellationToken cancellationToken)
@@ -1286,14 +1238,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
        STATE, the store reads, the cooldown, and delivery through the shared deliverer. */
 
     /// <summary>
-    /// Applies the replica-grain AG conditions: "AG Failover" (role_desc changed) and "AG Replica Disconnected" / "AG Replica
-    /// Reconnected" (connected_state_desc crossed DISCONNECTED). The first sighting of a replica is a silent baseline, and a NULL
-    /// state is skipped so WSFC quorum loss (which nulls the catalog views) cannot alert every replica at once. Gated on the
-    /// master alerts switch and <c>notify_ag_health</c>.
+    /// The replica-grain AG conditions: failover (role_desc changed) and disconnected/reconnected. First sighting is a
+    /// silent baseline, and a NULL state is skipped so WSFC quorum loss cannot alert every replica at once. Gated on the
+    /// master switch and <c>notify_ag_health</c>.
     /// </summary>
-    /// <param name="sweepGeneration">#4795: the <see cref="GenerationOf"/> the sweep captured before it started
-    /// reading. When it is given and the server has been forgotten since, this claims no group and delivers nothing.
-    /// Null (the default) evaluates whatever it is handed.</param>
+    /// <param name="sweepGeneration">#4795: if stale, the server was forgotten since, so nothing is claimed or sent.</param>
     internal async Task ApplyAgReplicaHealthAsync(
         int serverId,
         string serverName,
@@ -1540,16 +1489,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// Applies the database-grain AG conditions, per ag+database+replica. "AG Database Suspended" is an <c>is_suspended</c>
-    /// false-to-true transition (first sighting is a silent baseline) and recovery writes "AG Data Movement Resumed". "AG Sync
-    /// Fell Behind" is a standing condition on the active-flag + <see cref="CooldownElapsed"/> idiom, tracked per database, and
-    /// recovery writes "AG Sync Recovered". Recovery fires only for a database this sweep measured as caught up
-    /// (<see cref="AgSyncJudgement"/>), since a suspend or a quorum-loss NULL also stops a breach. State for a replica or
-    /// database absent from the snapshot is left in place (an absent row is no signal), and <see cref="Forget"/> clears it.
-    /// Gated on the master alerts switch and <c>notify_ag_health</c>.
+    /// The database-grain AG conditions, per ag+database+replica: suspended (first sighting silent) and sync fell behind.
+    /// Recovery fires only for a database measured as caught up (<see cref="AgSyncJudgement"/>), because a suspend or a
+    /// quorum-loss NULL also stops a breach. An absent row is no signal. Gated on the master switch and
+    /// <c>notify_ag_health</c>.
     /// </summary>
-    /// <param name="sweepGeneration">#4795: as on <see cref="ApplyAgReplicaHealthAsync"/>: given and out of date,
-    /// this claims no group and delivers nothing.</param>
+    /// <param name="sweepGeneration">#4795: as on <see cref="ApplyAgReplicaHealthAsync"/>.</param>
     internal async Task ApplyAgDatabaseHealthAsync(
         int serverId,
         string serverName,
@@ -1722,11 +1667,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// The link grain of the distributed AG alerts (#12342): "Distributed AG Link Disconnected" and "Distributed AG Link Not
-    /// Healthy", each a standing condition per link (DAG + member AG) with a recovery row. Only the authoritative server judges
-    /// a DAG (<see cref="IsDagAuthoritativeFor(int, string, IReadOnlyList{DagLinkReading}, DateTime)"/>), so each link alerts once. A NULL
-    /// or unrecognized state neither fires nor clears. The disconnect alert repeats on <c>ag_disconnect_refire_minutes</c>
-    /// (0 = once per outage). Gated on the master alerts switch and <c>notify_ag_health</c>.
+    /// The distributed AG link alerts (#12342), per link. Only the authoritative server judges a DAG
+    /// (<see cref="IsDagAuthoritativeFor(int, string, IReadOnlyList{DagLinkReading}, DateTime)"/>), so each link alerts
+    /// once. A NULL or unknown state neither fires nor clears. Gated on the master switch and <c>notify_ag_health</c>.
     /// </summary>
     internal async Task ApplyDagLinkHealthAsync(
         int serverId,

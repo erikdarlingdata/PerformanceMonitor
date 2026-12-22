@@ -44,9 +44,9 @@ public sealed record FindingRouteDecision(FindingRoute Route, string Reason)
 }
 
 /// <summary>
-/// The read-side view of the routing gate (#3712) for a surface that renders persisted findings and marks those the gate kept off
-/// the paging channels. Carries the two settings the write-side decision took. A finding below <see cref="NotifySeverity"/> was
-/// never a paging candidate and gets no marker, one at or above it is classified through <see cref="FindingRouting.ClassifyPersisted"/>.
+/// The read side of the routing gate (#3712), for a surface that marks persisted findings it kept off the paging
+/// channels. Below <see cref="NotifySeverity"/> gets no marker, else
+/// <see cref="FindingRouting.ClassifyPersisted"/> classifies.
 /// </summary>
 /// <param name="NotifySeverity">The notify floor the write path applied (<c>IAlertSettings.AnalysisNotifySeverity</c>).</param>
 /// <param name="UncorroboratedRoute">The knob the write path applied (<c>IAlertSettings.UncorroboratedFindingRoute</c>).</param>
@@ -78,34 +78,16 @@ public sealed record FindingRoutingLens(double NotifySeverity, FindingRoute Unco
 }
 
 /// <summary>
-/// Confidence chooses the channel (#3712): the pure routing gate both SKUs' notification paths consult before a finding
-/// reaches a paging channel. It reads the corroboration components, not the confidence scalar. A finding pages when any of
-/// these holds, and the reason names which:
-/// <list type="bullet">
-///   <item><description>Two or more facts in the chain (<see cref="AnalysisFinding.FactCount"/> at least 2).</description></item>
-///   <item><description>A matched co-fire check (<see cref="AnalysisFinding.MatchedAmplifiers"/> at least 1): every amplifier is
-///   a predicate over another fact.</description></item>
-///   <item><description>The two by-construction 1.0 stories, named by root key: the absolution story and the same-statement
-///   pileup.</description></item>
-///   <item><description>A corruption root (#12203): the PostgreSQL checksum-failure or corruption-log fact, scored at its band
-///   (<see cref="PgTargetScorer.ChecksumFailuresBand"/>, <see cref="PgTargetScorer.CorruptionLogEventsBand"/>). A bad page
-///   pages with no corroboration. Checked right after the two by-construction stories.</description></item>
-/// </list>
-/// <para>#7084: a story carrying the recurrence label (same weekday and hour for three weeks, <see cref="RecurrenceLabeler"/>)
-/// goes to the digest whatever else holds. A one-fact story whose severity is under the notify bar +
-/// <see cref="OneFactPageMargin"/> goes to the digest even with an amplifier match. Both follow the uncorroborated arm's knob.
-/// The absolution, pileup and corruption arms are exempt: corruption that recurs every night still pages.</para>
-///
-/// <para>Everything else is a lone fact and routes to the digest. The extremity escape (<c>FactScorer.IsExtremeAnomaly</c>,
-/// #3526) keeps its severity power but writes no marker, so this gate cannot see it: an extreme single with no matched check
-/// lands in the digest with its severity intact.</para>
-///
-/// <para>Components, not the scalar (<c>0.20 + 0.48 × share + 0.32 × depth</c>), because a paging bar must not move with a formula
-/// constant. <see cref="ClassifyPersisted"/> takes the inverse on a row read back from the store, where the components were
-/// never persisted, and says so in its reason.</para>
-///
-/// <para>The knob <see cref="UncorroboratedFindingRoute"/>: <c>digest</c> (shipped) routes uncorroborated findings to the
-/// digest, <c>page</c> pages every notify-worthy finding. Corroborated findings page under either value.</para>
+/// The pure routing gate both SKUs consult before a finding reaches a paging channel (#3712). A finding pages on a
+/// chain of two or more facts, a matched co-fire check, the absolution or same-statement-pileup story, or a
+/// PostgreSQL corruption root (#12203, no corroboration needed).
+/// <para>#7084: a recurrence-labelled story goes to the digest, as does a one-fact story under the notify bar plus
+/// <see cref="OneFactPageMargin"/> even with a match. The absolution, pileup and corruption arms are exempt.</para>
+/// <para>Everything else goes to the digest, including an extreme single (#3526), since no marker records it.</para>
+/// <para>It reads the components, not the confidence scalar, so a formula constant cannot move the paging bar.
+/// <see cref="ClassifyPersisted"/> inverts the scalar for stored rows, which lack components.</para>
+/// <para><see cref="UncorroboratedFindingRoute"/> <c>digest</c> (shipped) or <c>page</c>. Corroborated findings always
+/// page.</para>
 /// </summary>
 public static class FindingRouting
 {
@@ -146,13 +128,12 @@ public static class FindingRouting
     }
 
     /// <summary>
-    /// Routes a finding produced by this run, whose corroboration components are in hand. Pure: no clock, no I/O, no settings
-    /// beyond <paramref name="uncorroboratedRoute"/>.
+    /// Routes a finding from this run. Pure: no clock, I/O or settings beyond <paramref name="uncorroboratedRoute"/>.
     /// </summary>
     /// <param name="finding">The finding, with the write-path components populated.</param>
-    /// <param name="uncorroboratedRoute">Where a lone uncorroborated fact goes. A corroborated finding pages regardless.</param>
-    /// <param name="notifySeverity">The notify bar (<c>IAlertSettings.AnalysisNotifySeverity</c>): a one-fact story under this plus
-    /// <see cref="OneFactPageMargin"/> goes to the digest (#7084). The recurrence label is read off the finding's story text.</param>
+    /// <param name="uncorroboratedRoute">Where a lone uncorroborated fact goes.</param>
+    /// <param name="notifySeverity">The notify bar for the one-fact rule (#7084). The recurrence label is read off the
+    /// story text.</param>
     public static FindingRouteDecision Classify(AnalysisFinding finding, FindingRoute uncorroboratedRoute, double notifySeverity)
     {
         if (finding is null)
@@ -165,13 +146,13 @@ public static class FindingRouting
     }
 
     /// <summary>
-    /// The arithmetic behind <see cref="Classify(AnalysisFinding, FindingRoute, double)"/>, exposed so every arm can be pinned
-    /// without building a finding. The first arm that holds, in the order of the class remarks, names the reason.
+    /// The arithmetic behind <see cref="Classify(AnalysisFinding, FindingRoute, double)"/>, exposed for tests. The first
+    /// arm that holds names the reason.
     /// </summary>
-    /// <param name="severity">The story's severity. With the default (infinity) the one-fact-at-the-bar rule never fires.</param>
-    /// <param name="notifySeverity">The notify bar the one-fact rule measures <paramref name="severity"/> against.</param>
-    /// <param name="recurringWeeks">The consecutive same-slot weeks the story's recurrence label states, or null when
-    /// unlabelled. A labelled story goes to the digest (#7084).</param>
+    /// <param name="severity">The story's severity. At the default (infinity) the one-fact rule never fires.</param>
+    /// <param name="notifySeverity">The notify bar the one-fact rule measures against.</param>
+    /// <param name="recurringWeeks">Consecutive weeks on the recurrence label, or null. A labelled story goes to the
+    /// digest (#7084).</param>
     public static FindingRouteDecision Classify(
         string? rootFactKey, int factCount, int matchedAmplifiers, int definedAmplifiers,
         FindingRoute uncorroboratedRoute,
@@ -218,17 +199,15 @@ public static class FindingRouting
     }
 
     /// <summary>
-    /// Routes a finding read back from the store, where the corroboration components are not persisted (#3712 keeps the ledger
-    /// context JSON as the routing record). Chain length and root key answer three arms exactly. The matched-check arm is
-    /// re-derived from the scalar: a one-fact story earns confidence above <see cref="StoryConfidence.Floor"/> only through a
-    /// matched check, and the reason says so. A legacy lone symptom persisted at exactly 1.0 is uncorroborated by
-    /// <see cref="StoryConfidence.DescribeBasis"/> and routes to the digest.
-    /// <para>For display only, never for the paging decision, which <see cref="Classify(AnalysisFinding, FindingRoute, double)"/>
-    /// makes on the write path.</para>
+    /// Routes a stored finding, whose components were not persisted. Chain length and root key answer three arms, and
+    /// the matched check is inferred from confidence above <see cref="StoryConfidence.Floor"/> in a one-fact story. A
+    /// legacy lone symptom at 1.0 is uncorroborated (<see cref="StoryConfidence.DescribeBasis"/>).
+    /// <para>For display only, never for paging, which <see cref="Classify(AnalysisFinding, FindingRoute, double)"/>
+    /// decides.</para>
     /// </summary>
-    /// <param name="severity">The row's severity (#7084): the one-fact-at-the-bar rule reads it.</param>
+    /// <param name="severity">The row's severity (#7084).</param>
     /// <param name="notifySeverity">The notify bar the write path applied.</param>
-    /// <param name="recurringWeeks">The weeks the row's story text states (<see cref="RecurrenceLabeler.TryReadLabel"/>), or null.</param>
+    /// <param name="recurringWeeks">From the story text (<see cref="RecurrenceLabeler.TryReadLabel"/>), or null.</param>
     public static FindingRouteDecision ClassifyPersisted(
         string? rootFactKey, double confidence, int factCount, FindingRoute uncorroboratedRoute,
         double severity, double notifySeverity, int? recurringWeeks)

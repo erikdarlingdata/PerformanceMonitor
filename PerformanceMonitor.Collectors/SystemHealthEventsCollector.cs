@@ -16,46 +16,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Raw <c>system_health</c> Extended Events from the built-in always-on session's ring-buffer target, landed as one row of raw
-/// event XML each. This collector ONLY captures and stores. The monitor-side shred into the health-parser warning categories is
-/// a separate stage and owns all parsing.
-///
-/// <para>Reads the ring buffer like <see cref="DeadlocksCollector"/>: <c>TRY_CAST(target_data AS xml)</c>, <c>.nodes()</c> to split
-/// events, an <c>event_time</c> watermark (CollectorContext.EventFallbackWindow on first run), and the raw <c>evt.query('.')</c>
-/// node verbatim. There is NO session lifecycle: <c>system_health</c> is created by the Database Engine and must not be altered.</para>
-///
-/// <para>Events captured, matching <c>sp_HealthParser</c>'s event map: <c>sp_server_diagnostics_component_result</c>,
-/// <c>error_reported</c>, <c>memory_broker_ring_buffer_recorded</c>, <c>memory_node_oom_ring_buffer_recorded</c>,
-/// <c>scheduler_monitor_system_health_ring_buffer_recorded</c> and <c>wait_info</c> (discrete long-wait events, NOT the cumulative
-/// sys.dm_os_wait_stats). Not captured: <c>xml_deadlock_report</c> (<see cref="DeadlocksCollector"/> owns deadlocks), and
-/// <c>security_error_ring_buffer_recorded</c> and <c>connectivity_ring_buffer_recorded</c> (outside the warning categories).</para>
-///
-/// <para>Azure SQL Database (edition 5) does NOT apply: there is no built-in <c>system_health</c> session and the captured events
-/// are server-level with no database-scoped equivalent. Gated via <see cref="AppliesTo"/> = <c>!IsAzureSqlDb</c>. Managed Instance
-/// (edition 8) collects normally.</para>
-///
-/// <para>Event file first, ring buffer as the fallback (#6441). SQL Server cuts the ring buffer's XML at about 4 MB and keeps the
-/// OLDEST events, so a watermarked ring-buffer read on a busy server stores nothing while new events pile up. The <c>event_file</c>
-/// target has no such cap. The read goes to <c>sys.fn_xe_file_target_read_file</c> over the <c>&lt;stem&gt;_0_*.xel</c> files next
-/// to the file being written, from a (file name, buffer offset) bookmark in collector state (<see cref="BookmarkStateKey"/>),
-/// filtered by the same <c>event_time</c> watermark. With no usable bookmark the read is the current file alone. Every read is
-/// capped at <see cref="MaxEventsPerPass"/> events so one pass stays under the host's command timeout (a cancelled read saves no
-/// state and would repeat). A pass that hits the cap keeps its rows and moves the bookmark to the last buffer it scanned, even when
-/// every event there was older than the watermark. Anything that stops the file read (no event_file target, a permission refusal,
-/// RDS, an error) falls back to the ring buffer, truncation measurement included. The run records <c>event_file_events</c> for a
-/// read that reached the end of the file (a capped pass does not, #6453), <c>event_file_fallback</c>, <c>event_file_error</c> (the
-/// SQL Server error number) when an error caused it, <c>event_file_buffer_cut</c> when one buffer held more than
-/// <see cref="BufferReReadFactor"/> times the cap, and <c>event_file_wildcard</c> when the bookmark's file rolled over and the read
-/// opened every rollover file (#6544). On Managed Instance every read uses the bare pattern (#6897), so that measurement does not
-/// count files there.</para>
-///
-/// <para>The bookmark's file first, the target lookup only when that yields nothing (#9528). Finding the file being written reads
-/// <c>sys.dm_xe_session_targets</c>, which builds the session's own ring buffer XML (about 4 MB when full) on every pass even by
-/// address (#9517). A pass with a usable bookmark reads the bookmark's file by its exact path first and runs the lookup only when
-/// that stores nothing and does not move the bookmark (a quiet minute, a rolled-over file, a refused bookmark). When the lookup
-/// shows that file is still the one being written, the read already made is the answer. The run records which attempt answered
-/// (<c>event_file_attempt</c>) and the milliseconds of the lookup, file read and XML cast (<c>event_file_lookup_ms</c>,
-/// <c>event_file_read_ms</c>, <c>event_file_shred_ms</c>).</para>
+/// Raw <c>system_health</c> Extended Events as one row of event XML each. It only captures: parsing is a later stage.
+/// The session is built into the engine and must not be altered. <c>xml_deadlock_report</c> belongs to
+/// <see cref="DeadlocksCollector"/>. Azure SQL Database has no <c>system_health</c> session, Managed Instance does.
+/// <para>Event file first, ring buffer as fallback: the ring buffer XML is cut near 4 MB keeping the OLDEST events
+/// (#6441). The bookmark is a (file name, buffer offset) in collector state (<see cref="BookmarkStateKey"/>).</para>
+/// <para>Reads are capped at <see cref="MaxEventsPerPass"/>, since a cancelled read saves no state and would repeat. A
+/// capped pass still advances the bookmark (#6453, #6544, #6897).</para>
+/// <para>The bookmark's file is read by exact path before the target lookup, which builds the session's ring buffer XML
+/// (#9517, #9528).</para>
 /// </summary>
 public sealed class SystemHealthEventsCollector : CollectorDefinitionBase<SystemHealthEventsCollector.Row>
 {
@@ -100,12 +69,9 @@ public sealed class SystemHealthEventsCollector : CollectorDefinitionBase<System
     internal const string EventFileWildcardMeasurement = "event_file_wildcard";
 
     /// <summary>
-    /// The attempt that answered a file read (#9528): 0 for the bookmark's own file by its exact path before any target lookup,
-    /// 1 for the read from the bookmark after the lookup (the current file by exact path, or every rollover file, told apart by
-    /// <see cref="EventFileWildcardMeasurement"/>), 2 for the current file alone from its start (no bookmark, or one the server
-    /// refused). 0 without <see cref="EventFileLookupMsMeasurement"/> means no <c>sys.dm_xe_session_targets</c> lookup ran. 0 with
-    /// it is a quiet pass: the lookup showed the bookmark's file is still being written, so the read was not repeated. Written on
-    /// every pass the event_file answered, never on a ring buffer fallback.
+    /// The attempt that answered a file read (#9528): 0 the bookmark's file by exact path, 1 from the bookmark after the
+    /// lookup (<see cref="EventFileWildcardMeasurement"/> tells which), 2 the current file from its start. 0 with
+    /// <see cref="EventFileLookupMsMeasurement"/> is a quiet pass. Not written on a ring buffer fallback.
     /// </summary>
     internal const string EventFileAttemptMeasurement = "event_file_attempt";
 
@@ -177,12 +143,8 @@ public sealed class SystemHealthEventsCollector : CollectorDefinitionBase<System
     }
 
     /// <summary>
-    /// The most events one pass reads from the event_file target. A pass starting at the first buffer of a large file spends most
-    /// of its time opening the file, plus a per-event cost for the read and XML cast. 3,000 keeps the worst case about three times
-    /// under Lite's 30 second command timeout and six under Darling's 60. A read that outruns the timeout is cancelled by the
-    /// client, which skips the batch's CATCH and saves no state, so the same read would repeat every interval. A pass that reads
-    /// this many keeps its bookmark and rows and the next pass continues. A server writes a few hundred of these events an hour,
-    /// so the cap only matters for a backlog.
+    /// The most events one pass reads from the event_file target, well under both hosts' command timeouts: a client cancel
+    /// skips the batch's CATCH and saves no state, so the same read would repeat every interval.
     /// </summary>
     public const int MaxEventsPerPass = 3_000;
 
@@ -817,11 +779,8 @@ SELECT
     internal const string ManagedInstanceReadPath = "system_health*.xel";
 
     /// <summary>
-    /// #6897: the read path the batch uses instead of the directory-qualified one, or NULL to keep the usual paths. Azure SQL
-    /// Managed Instance refuses any path with a directory and the <c>system_health_0_*.xel</c> pattern with error 40538, and accepts
-    /// the bare <c>system_health*.xel</c> for the fresh read and the bookmark resume alike. The <c>_0_</c> pattern exists so a user
-    /// session named like <c>system_health_copy</c> is not matched, and on Managed Instance a user session cannot write an event_file
-    /// to a local folder, so the bare pattern cannot match another session's files there.
+    /// #6897: the read path override, or null. Azure SQL Managed Instance refuses a directory and the <c>_0_</c> pattern
+    /// (error 40538). The bare pattern cannot match another session there, since users cannot write local event files.
     /// </summary>
     internal static string? EventFileReadPathOverride(CollectorTargetInfo target) =>
         target.IsAzureManagedInstance ? ManagedInstanceReadPath : null;

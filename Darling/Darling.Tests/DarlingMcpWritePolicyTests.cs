@@ -20,6 +20,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.FrontDoor;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -569,6 +570,9 @@ public sealed class DarlingMcpWritePolicyTests
            "gcf" while this class runs beside them in the same process: add_servers' answer came back as GCF and the
            JSON parse threw. These cases read the answer as JSON, so the host says so. */
         builder.Services.AddSingleton<IGcfOutputFormat>(new FixedGcfOutputFormat(false));
+
+        // #12724: the filter withholds what it cannot judge in time, so on a busy machine a clean answer can come back withheld.
+        builder.Services.AddSingleton(new StatementSweepBudget(StatementFilterProseJudge.PatientBudget));
 
         var writes = DarlingMcpWritePolicy.ResolveForStart(mcp, bearerToken, out _);
         /* #6542: with named tokens (the tokens: argument, built the way the start builds it) the start serves the union of every token's

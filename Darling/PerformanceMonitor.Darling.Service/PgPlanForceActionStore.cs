@@ -23,10 +23,8 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// One journal row (V107 <c>collect.plan_force_actions</c>, V113's <c>actor</c>). Timestamps naive UTC.
-///
-/// <para><see cref="Actor"/> has no default on purpose: the own-forces-only invariant rests on it (see
-/// <see cref="PgPlanForceActionStore.GetPendingReviewsAsync"/>), so a construction site that forgets it must not
-/// compile.</para>
+/// <para><see cref="Actor"/> has no default on purpose: the own-forces-only rule
+/// (<see cref="PgPlanForceActionStore.GetPendingReviewsAsync"/>) rests on it.</para>
 /// </summary>
 public sealed record PlanForceActionRecord(
     long ActionId,
@@ -181,24 +179,12 @@ RETURNING action_id", connection)
     }
 
     /// <summary>
-    /// The policy's history inputs for one (server, database, query), in one round trip. Each aggregate carries its own
-    /// window, so the cooldowns are properties of the read:
-    /// <list type="bullet">
-    /// <item>last journaled decision for the query (would_force/blocked/force), and whether that newest row was a
-    /// state_unavailable block, which the policy holds for a shorter window (#4769);</item>
-    /// <item>actionable decisions for the whole server in the trailing 24h (would_force + force);</item>
-    /// <item>failed forces for the query inside the failure-memory window: force rows whose outcome is failed, plus unforce
-    /// rows the self-review issued (not_net_benefit / force_failing).</item>
-    /// </list>
-    ///
-    /// <para>Deliberately not filtered by <c>actor</c>, unlike <see cref="GetPendingReviewsAsync"/>. That read authorizes the
-    /// bot to undo something, and undoing another actor's work is forbidden. These aggregates restrain the bot, so counting
-    /// an operator's rows too is correct: a query a human touched is one the bot should stay off, and an operator's force
-    /// spends real blast radius. Do not filter for symmetry.</para>
-    ///
-    /// <para>The budget limb counts <c>would_force</c>/<c>force</c> and does not see an operator's <c>evict</c> rows: an
-    /// eviction pins nothing, and spending the force budget on one would let a cheap reversible act lock out a costly
-    /// irreversible one.</para>
+    /// The policy's history inputs for one (server, database, query) in one round trip, each with its own window: the last
+    /// journaled decision (and whether it was a state_unavailable block, held shorter, #4769), actionable decisions
+    /// server-wide in 24h, and failed forces (including the self-review's unforces).
+    /// <para>Deliberately not filtered by <c>actor</c>, unlike <see cref="GetPendingReviewsAsync"/>: these restrain the
+    /// bot, so operator rows count too. Do not filter for symmetry.</para>
+    /// <para>The budget ignores <c>evict</c> rows: an eviction pins nothing.</para>
     /// </summary>
     public async Task<ForcePlanBotHistory> GetQueryHistoryAsync(
         int serverId, string database, long queryId, ForcePlanBotSettings settings, DateTime nowUtc, CancellationToken ct)
@@ -274,11 +260,9 @@ SELECT
     }
 
     /// <summary>
-    /// <see cref="IPlanForceActionStore.TryGetTargetStatesAsync"/> over <see cref="DarlingForcePlanTargetStateReader"/>,
-    /// the same statement the MCP surfaces run (#3652), under the bot's deadline regime: it runs inside the post-analysis
-    /// hook holding a sweep permit, bounded by <see cref="ServiceCommandDeadlines.PostAnalysisForcePlanSeconds"/> (the
-    /// pass-budget arithmetic in <c>StragglerCommandTimeoutTests</c> counts it). A timeout or other store fault is returned
-    /// as the reason, not thrown, so the journal row carries the evidence.
+    /// <see cref="IPlanForceActionStore.TryGetTargetStatesAsync"/> with the statement the MCP surfaces run (#3652),
+    /// bounded by <see cref="ServiceCommandDeadlines.PostAnalysisForcePlanSeconds"/> because it holds a sweep permit.
+    /// A store fault is returned as the reason so the journal row carries it.
     /// </summary>
     public async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason)> TryGetTargetStatesAsync(
         int serverId, IReadOnlyList<ForcePlanTarget> targets, DateTime nowUtc, CancellationToken ct)
@@ -316,23 +300,12 @@ SELECT
     public const int OrphanedIntentGraceMinutes = 10;
 
     /// <summary>
-    /// Live forces still owed a review, in two shapes:
-    /// <list type="bullet">
-    /// <item>succeeded completion rows with no terminal follow-up row (an unforce, or a review row whose decision closed
-    /// it);</item>
-    /// <item>orphaned intent rows (#2731): 'attempting' rows past the grace window that no completion row referenced. The
-    /// write may have landed before the completion journal write failed, and a force the journal lost track of must not
-    /// escape review (still forced gives a real review, not forced gives no_longer_forced).</item>
-    /// </list>
-    /// Own-forces-only is a predicate here, <c>actor = 'bot'</c> (V113). An operator's succeeded live force is shaped like a
-    /// bot force this read returns, and the filter is the only thing keeping the guarantee, so do not remove it for looking
-    /// redundant.
-    ///
-    /// <para>Phase 1 places no live force, so this read is empty in this build. The two shapes and the grace window are
-    /// properties of the table, shown to hold against a live store by <c>PlanForceActionStoreTests</c>.</para>
-    ///
-    /// <para>Every row's <c>detail</c> is sanitized by the shared row mapper <see cref="ReadRecord"/> (#4346/#4376), so rows
-    /// written before #4326 are covered here and in every other reader.</para>
+    /// Live forces still owed a review: succeeded completion rows with no terminal follow-up, and orphaned
+    /// 'attempting' intent rows past the grace window (#2731, the write may have landed).
+    /// Own-forces-only is the predicate <c>actor = 'bot'</c> (V113). It is the only guard against undoing an operator's
+    /// force, so do not remove it as redundant.
+    /// <para>Phase 1 places no live force, so this read is empty in this build.</para>
+    /// <para>Every row's <c>detail</c> is sanitized by <see cref="ReadRecord"/> (#4346, #4376).</para>
     /// </summary>
     public async Task<IReadOnlyList<PlanForceActionRecord>> GetPendingReviewsAsync(
         int serverId, DateTime nowUtc, CancellationToken ct)
@@ -390,13 +363,9 @@ LIMIT 16", connection)
     }
 
     /// <summary>
-    /// Matches the three evidence shapes <see cref="ForcePlanBotPolicy.Blockers"/> can put in a <c>state_unavailable</c>
-    /// block, and only those: the #4326 read-failure line (the parenthesized reason is a type name, optionally a SQLSTATE,
-    /// then one of <see cref="CollectionFailure.Describe"/>'s two fixed notes), the null-state "returned no row" line, and
-    /// the empty-state "ran and observed nothing" line. The last two are written from <c>target</c>/<c>state</c> fields,
-    /// never an exception. A build before #4326 put <c>ex.Message</c> in the read-failure position, and a real error message
-    /// essentially never matches these templates, so a failed match marks a legacy row. No other blocker's evidence line
-    /// has carried exception text, so only this one is gated.
+    /// Matches the three safe evidence shapes of a <c>state_unavailable</c> block (#4326 read failure, no row, observed
+    /// nothing). Rows written by older code hold <c>ex.Message</c> there, so a failed match is redacted. Only this blocker's line has
+    /// ever held exception text.
     /// </summary>
     private static readonly Regex SafeStateUnavailableLine = new(
         @"\Astate_unavailable: (?:" +
@@ -414,16 +383,10 @@ LIMIT 16", connection)
         "state_unavailable: the forcing and automatic-plan-correction state read failed. An unattended force cannot proceed on an unknown engine state";
 
     /// <summary>
-    /// Matches the whole <c>state_unavailable</c> block, from its prefix to the end of the string, not to the next sibling
-    /// blocker's line. <see cref="ForcePlanBotPolicy.Blockers"/> always adds <c>state_unavailable</c> last: it fires only when
-    /// <c>state</c> is null or empty, while <c>apc_owns_it</c>, <c>apc_enabled_for_database</c> and
-    /// <c>apc_names_this_plan_as_regressed</c> (#4736) require a non-null, non-empty <c>state</c>
-    /// (<c>FactRemediation.ForcePlanBlockers</c>). A sibling-prefix lookahead is unsafe: a pre-#4326 row's raw exception
-    /// message is free text and can contain <c>"\n" + "apc_owns_it:"</c>, so a lookahead-bounded block would end there and
-    /// leave the rest unredacted. Anchoring to <c>\z</c> removes that seam.
-    ///
-    /// <para><see cref="RegexOptions.Singleline"/> lets <c>.</c> match a newline. <see cref="RegexOptions.Multiline"/> anchors
-    /// <c>^</c> after a <c>\n</c>, so the block is found when it is not the first line in <c>detail</c>.</para>
+    /// Matches from the <c>state_unavailable</c> prefix to the END of the string, not to the next blocker's line:
+    /// <see cref="ForcePlanBotPolicy.Blockers"/> always adds it last (#4736), and a legacy exception message can contain
+    /// <c>"\napc_owns_it:"</c>, which would leave the rest unredacted.
+    /// <para><c>Singleline</c> lets <c>.</c> match newlines. <c>Multiline</c> finds a block after the first line.</para>
     /// </summary>
     private static readonly Regex StateUnavailableBlock = new(
         @"^state_unavailable:.*\z",

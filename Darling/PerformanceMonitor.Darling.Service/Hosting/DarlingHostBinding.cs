@@ -22,21 +22,15 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// The surface-agnostic bind and auth helpers shared by the MCP host (<see cref="Mcp.DarlingMcpHostService"/>) and the web host
-/// (<see cref="Mcp.DarlingWebHostService"/>): the LAN-exposure ladder, the in-app CIDR check, the loopback collision guard and the
-/// constant-time token compare, kept in one place so the two hosts cannot drift.
-///
-/// <para>Everything here is pure (no logger, no server). The (mode, reason) split lets the caller map a reason to a log
-/// severity while the ladder stays free of side effects.</para>
+/// Bind and auth helpers shared by the MCP host (<see cref="Mcp.DarlingMcpHostService"/>) and web host
+/// (<see cref="Mcp.DarlingWebHostService"/>) so they cannot drift. Pure: callers map a reason to a log severity.
 /// </summary>
 internal static class DarlingHostBinding
 {
     /// <summary>
-    /// #9837: the content root of every host the service builds: the folder that holds the binaries. A default host builder takes
-    /// the working folder and watches every folder under it for a changed <c>appsettings.json</c>, one inotify watch per folder on
-    /// Linux. A systemd unit with no <c>WorkingDirectory</c> runs in <c>/</c>, so that walks the whole file system before READY=1
-    /// and can outlast the unit's start timeout. The Windows service lifetime sets the same folder because its working folder is
-    /// System32.
+    /// #9837: every host's content root is the binaries' folder. The default builder watches every folder under the
+    /// working folder for <c>appsettings.json</c>, and a systemd unit with no <c>WorkingDirectory</c> runs in <c>/</c>,
+    /// which can outlast the start timeout.
     /// </summary>
     internal static string ContentRoot => AppContext.BaseDirectory;
 
@@ -102,13 +96,10 @@ internal static class DarlingHostBinding
             StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Pure resolution of an effective host bind. Returns <see cref="BindMode.NetworkAndLoopback"/> only when all hold:
-    /// <paramref name="listen"/> is a genuine non-loopback IP (<see cref="DarlingNetwork.IsExposedListenAddress"/>), the store
-    /// allows it (<paramref name="managed"/>, a container, or <paramref name="dedicatedLogin"/>, #9894: an own store outside a
-    /// container whose surface has a connection string naming a login other than the owner's), a bearer token is present
-    /// (<paramref name="tokenPresent"/>, presence only), and <paramref name="allowFrom"/> is a valid CIDR list (#5288, see
-    /// <see cref="CidrAllowList"/>) whose every entry is in the listen address's family. Otherwise loopback-only with the
-    /// reason. Never throws.
+    /// Returns <see cref="BindMode.NetworkAndLoopback"/> only when <paramref name="listen"/> is non-loopback, the store
+    /// allows it (<paramref name="managed"/>, a container, or <paramref name="dedicatedLogin"/>, #9894), a token is
+    /// present and <paramref name="allowFrom"/> is a valid CIDR list in the listen address's family (#5288). Otherwise
+    /// loopback-only with the reason. Never throws.
     /// </summary>
     internal static BindDecision ResolveBind(
         string? listen, string? allowFrom, bool tokenPresent, bool managed,
@@ -213,15 +204,11 @@ internal static class DarlingHostBinding
             : bind;
 
     /// <summary>
-    /// #9894: the bind a host start takes for one surface, with the probe of its login. Outside a container on a store the service
-    /// does not manage, a surface that would listen on the network connects once with its own login and is exposed only if that
-    /// login holds nothing the probe refuses. The names decide first: no login of its own
-    /// (<see cref="BindReason.DedicatedLoginRequired"/>) or an owner string that names no user (<see cref="BindReason.OwnerUserUnknown"/>,
-    /// through <see cref="RefuseUnknownOwner"/>) is refused without a connection, because the names cannot then prove the two
-    /// logins differ. A managed store and a container never probe (the managed roles are the service's own and the compose port
-    /// mapping is the boundary), and neither does a front door (<paramref name="frontDoor"/>, #9985: it holds no store).
-    /// <paramref name="resolve"/> is the surface's resolver with its login flag. <paramref name="probe"/> is injectable and defaults
-    /// to <see cref="DarlingStoreLogins.ProbeSurfaceLoginAsync"/>. Returns the probe's result too, for the line that names its error class.
+    /// #9894: the bind a host start takes for one surface. Outside a container on a store the service does not manage,
+    /// a surface that would listen on the network probes its own login and is exposed only if the probe accepts it.
+    /// Names decide first: no own login, or an owner string with no user (<see cref="RefuseUnknownOwner"/>), is refused
+    /// without connecting. Managed stores, containers and a <paramref name="frontDoor"/> (#9985) never probe.
+    /// <paramref name="probe"/> defaults to <see cref="DarlingStoreLogins.ProbeSurfaceLoginAsync"/>.
     /// </summary>
     internal static async Task<(BindDecision Bind, DarlingStoreLogins.LoginProbeResult? Probe)> ResolveBindWithLoginProbeAsync(
         DarlingStoreLogins.Surface surface, PostgresConfig postgres, bool inContainer, Func<bool, BindDecision> resolve,
@@ -287,15 +274,11 @@ internal static class DarlingHostBinding
     }
 
     /// <summary>
-    /// Pure Host-header allowlist, the DNS-rebinding guard both Darling hosts install as their first middleware in both bind
-    /// modes. The decision lives in <see cref="PerformanceMonitor.Common.HostHeaderGuard"/> so Lite's MCP host runs the same code
-    /// (#1648). Pass <paramref name="networkListenIp"/> = null in loopback-only mode.
-    ///
-    /// <para><paramref name="extraAllowedHost"/> admits one more exact Host value: the web host passes <c>web.publicBaseUrl</c>'s
-    /// host (#4220) and the MCP host passes <c>mcp.network.hostName</c> (#5288, network mode only). It is operator-configured, and a
-    /// DNS rebind needs a hostname the attacker chooses. It is compared case-insensitively, with no port, as given. ASP.NET Core
-    /// has already decoded <c>HttpRequest.Host.Host</c> (punycode arrives as <c>b&#252;cher.example</c>), so each host converts its
-    /// configured name once with <c>HostString.FromUriComponent(...).Host</c> before passing it (#5288).</para>
+    /// Host-header allowlist, the DNS-rebinding guard both hosts run first in both bind modes, shared with Lite's MCP
+    /// host (#1648). <paramref name="networkListenIp"/> is null in loopback-only mode.
+    /// <para><paramref name="extraAllowedHost"/> admits one more operator-configured Host (web: <c>web.publicBaseUrl</c>,
+    /// #4220. MCP: <c>mcp.network.hostName</c>, #5288), case-insensitive, no port. ASP.NET Core has decoded punycode, so
+    /// convert with <c>HostString.FromUriComponent(...).Host</c> first.</para>
     /// </summary>
     internal static bool IsAllowedHost(string? host, IPAddress? networkListenIp, string? extraAllowedHost = null)
         => HostHeaderGuard.IsAllowedHost(host, networkListenIp)
@@ -550,16 +533,10 @@ internal static class DarlingHostBinding
        --------------------------------------------------------------------------------------------------- */
 
     /// <summary>
-    /// Pure: what a firewall verb discloses about the port it just scoped a rule to (#2414). Three states:
-    /// <list type="bullet">
-    /// <item>the control plane answered and disagrees with darling.json: names both ports and what naming the rule for the file's
-    /// one would have cost;</item>
-    /// <item>the control plane answered and agrees: a one-line confirmation;</item>
-    /// <item>the control plane could not be read: says the file's seed was used, why, and what makes it wrong.</item>
-    /// </list>
-    /// <paramref name="section"/> is the darling.json object name, the config_service column prefix and the CLI verb suffix at once
-    /// ("mcp" gives mcp.port, config_service.mcp_port and --enable-mcp), as in <see cref="DescribeToggleOverride"/>.
-    /// <paramref name="filePort"/> is passed in so the message quotes the value the caller loaded.
+    /// What a firewall verb discloses about the port it scoped a rule to (#2414): the control plane disagrees with
+    /// darling.json (both ports), agrees, or could not be read (file seed used, and why).
+    /// <paramref name="section"/> is the darling.json object name, config_service column prefix and verb suffix, as in
+    /// <see cref="DescribeToggleOverride"/>. <paramref name="filePort"/> is the value the caller loaded.
     /// </summary>
     internal static string DescribeFirewallPortAuthority(
         EndpointToggle toggle, string section, string surface, int filePort, string? storeUnavailableReason)
@@ -603,12 +580,8 @@ internal static class DarlingHostBinding
        --------------------------------------------------------------------------------------------------- */
 
     /// <summary>
-    /// Pure: the one-line start-up statement of where <c>{section}.network</c> came from and when it can change.
-    /// <paramref name="section"/> is the darling.json object name and the CLI verb suffix at once ("mcp" gives mcp.network and
-    /// --enable-mcp).
-    ///
-    /// <para>Three states give three different consequences and only the true one is emitted: a "restart to apply" line would be
-    /// wrong for an endpoint already serving the LAN as configured.</para>
+    /// The one-line start-up statement of where <c>{section}.network</c> came from and when it can change. Only the true
+    /// state is emitted: "restart to apply" would be wrong for an endpoint already serving the LAN as configured.
     /// </summary>
     /// <param name="section">"mcp" or "web" - the darling.json object name.</param>
     /// <param name="surface">"MCP" or "Web dashboard" - how the log names this endpoint elsewhere.</param>

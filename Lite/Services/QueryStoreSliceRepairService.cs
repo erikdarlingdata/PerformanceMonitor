@@ -710,6 +710,9 @@ HAVING SUM(pm_copies) > 1";
 
             transaction.Commit();
 
+            /* The delete spans every server and ran under the write lock, so a no-sums object usage read that straddles it sees the count move (#12715). */
+            _duckDb.QueryStoreRuns.NoteWriteToAllServers();
+
             /* The rebuild is its own transaction. A failure leaves the store not ready: the housekeeping refresh rebuilds it on its next tick,
                and the repair itself does not fail on it. */
             try

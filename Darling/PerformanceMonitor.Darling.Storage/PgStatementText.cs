@@ -20,18 +20,11 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The <c>(server_id, queryid) → statement text</c> store for PostgreSQL targets (#2219), so <c>get_pg_top_queries</c> returns something a human can read.
-///
-/// <para><c>pg_statement_stats</c> stores no text (<c>showtext</c> is a per-collection cost and the text is repetitive), and <c>queryid</c> is NOT stable across
-/// a major version upgrade. Keying text on <c>(server_id, queryid)</c> preserves the OLD ids' text, which no on-demand fetch can recover: the live view lacks
-/// the entry, and anything else may have reset <c>pg_stat_statements</c> (pganalyze calls <c>pg_stat_statements_reset()</c> on a size budget).</para>
-///
-/// <para>Written here and not by a collector: the collector framework writes append-only COPY into a hypertable per collection, which is the duplication being
-/// avoided. This is an UPSERT of one row per statement, shaped like <see cref="QueryStorePlanMap"/>: a plain table, a bespoke write path, pruned on
-/// <c>last_seen</c>. Being outside the catalog keeps it out of the generated-schema ladder diff.</para>
-///
-/// <para>Every fetch upserts the same rows, so the cadence only trades freshness against the <c>showtext</c> cost, and <see cref="IsDueSql"/> asks the STORE
-/// when it last wrote, so a restart cannot re-fetch the fleet.</para>
+/// The <c>(server_id, queryid)</c> to statement text store for PostgreSQL targets (#2219), so <c>get_pg_top_queries</c> is readable.
+/// <para><c>pg_statement_stats</c> stores no text and <c>queryid</c> is not stable across major upgrades, so keeping old ids' text is
+/// the only way to recover it, especially after a <c>pg_stat_statements_reset()</c>.</para>
+/// <para>An UPSERT of one row per statement, not collector COPY (which would duplicate text), and outside the catalog so it stays out of
+/// the schema ladder diff. <see cref="IsDueSql"/> asks the STORE when it last wrote, so a restart cannot re-fetch the fleet.</para>
 /// </summary>
 public static class PgStatementText
 {
@@ -113,11 +106,10 @@ CREATE INDEX IF NOT EXISTS idx_pg_statement_text_last_seen ON collect.pg_stateme
         + ") OVER (PARTITION BY s.queryid) AS own_entries";
 
     /// <summary>
-    /// The window aggregate for entries the marker cannot name (#7681): a JSON array of <c>{"u", "d", "t": text}</c> over the entries of the fetching session's
-    /// OWN role whose text lacks the marker, NULL when none. <c>pg_stat_statements</c> keeps the text of the call that created an entry, so an entry created by
-    /// the service's old, unmarked statement never gets the marker, and <see cref="WithMatchedEntries"/> matches these texts against the statements the service sends.
-    /// The role test keeps other logins' entries out of the transfer. A sensitive statement (<see cref="PgSensitiveStatementFilter"/>) is never a candidate,
-    /// so its raw text does not cross the wire outside the filter that redacts <c>query_text</c> on the target.
+    /// The window aggregate for entries the marker cannot name (#7681): JSON <c>{"u", "d", "t"}</c> entries of the session's OWN role
+    /// whose text lacks the marker, NULL when none. An entry created by an old unmarked statement never gets the marker, so
+    /// <see cref="WithMatchedEntries"/> matches these texts. The role test keeps other logins' entries out, and a sensitive statement
+    /// is never a candidate, so its raw text does not cross the wire.
     /// </summary>
     private static readonly string CandidateEntriesWindow =
         "jsonb_agg(jsonb_build_object('u', s.userid::bigint, 'd', s.dbid::bigint, 't', s.query)) FILTER (WHERE s.userid = "
@@ -206,13 +198,9 @@ CREATE INDEX IF NOT EXISTS idx_pg_statement_text_last_seen ON collect.pg_stateme
     }
 
     /// <summary>
-    /// The text fetch, against the monitored PostgreSQL server. <c>$1</c> caps the rows.
-    ///
-    /// <para><c>showtext = true</c> is why this is separate from <c>pg_statement_stats</c>'s query, which passes <c>false</c> every minute and must keep doing so.
-    /// Ordered by <c>total_exec_time</c> descending and capped, so a catalog over the cap keeps the text of the queries anyone would look at.</para>
-    ///
-    /// <para>Aliased explicitly: an unaliased expression is named after the function and the query is hard to debug in psql. <c>toplevel</c> is
-    /// filtered rather than grouped, since a nested statement shares its parent's text and would only duplicate the row it upserts into.</para>
+    /// The text fetch against the monitored server. <c>$1</c> caps rows. <c>showtext = true</c> is why this is separate from the
+    /// every-minute <c>pg_statement_stats</c> query, which must keep passing <c>false</c>. Ordered by <c>total_exec_time</c> so a capped
+    /// catalog keeps the queries that matter. <c>toplevel</c> is filtered, since nested statements share the parent's text.
     /// </summary>
     public static string FetchSql => AuroraFetchSql;
 
@@ -301,14 +289,10 @@ ORDER BY d.total_exec_time DESC
 LIMIT $1";
 
     /// <summary>
-    /// The fetch for a target, by flavor.
-    ///
-    /// <para><c>toplevel</c> arrived in <c>pg_stat_statements</c> 1.9 (PostgreSQL 14). Before that every row IS top level, so <c>true</c> is the correct predicate
-    /// (the guard <c>PgStatementStatsCollector</c> applies), and without it the query fails on a 13 target.</para>
-    /// <para>#6143: the view and the Aurora function are named by the schema <paramref name="schemas"/> read on the connection that runs the fetch
-    /// (<see cref="CollectorContext.PgExtensionSchema"/> and <see cref="CollectorContext.PgFunctionSchema"/>), never by <c>public</c> or search_path:
-    /// a role with CREATE on <c>public</c> could put a same-named view or function there. A schema the host did not find is <c>pg_catalog</c>,
-    /// where the read fails as a missing extension.</para>
+    /// The fetch for a target, by flavor. <c>toplevel</c> arrived in <c>pg_stat_statements</c> 1.9 (PostgreSQL 14). Before it every row is
+    /// top level, so <c>true</c> is the predicate (else a 13 target fails).
+    /// <para>#6143: the view and Aurora function are schema-qualified from <paramref name="schemas"/>, never by <c>public</c> or
+    /// search_path, since a role with CREATE on <c>public</c> could shadow them. An unfound schema is <c>pg_catalog</c>.</para>
     /// </summary>
     public static string FetchSqlFor(bool isAurora, int postgresMajorVersion, CollectorContext schemas)
     {
@@ -373,12 +357,10 @@ LIMIT $1";
     public const string MarkerFormat = "O";
 
     /// <summary>
-    /// Whether this server is due a text fetch, asked of the STORE so a restart does not re-fetch the fleet and two hosts agree on when they last wrote.
-    ///
-    /// <para>True when the server has no marker and no rows (the first fetch), or its last fetch is older than the interval. The last fetch is the marker
-    /// (<see cref="FetchMarkerStateKey"/>) when there is one (#8988: the upsert leaves an unchanged row's <c>last_seen</c> alone for up to
-    /// <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/> hours), else the newest <c>last_seen</c>, which an upgraded store holds until its first fetch.
-    /// <c>$2</c> is the caller's naive-UTC now less the interval, passed in so the decision uses the same clock as the timestamps it writes.</para>
+    /// Whether this server is due a text fetch, asked of the STORE so a restart does not re-fetch the fleet and hosts agree.
+    /// <para>Due with no marker and no rows, or when the last fetch is older than the interval. The last fetch is the marker
+    /// (<see cref="FetchMarkerStateKey"/>), else the newest <c>last_seen</c> (#8988: unchanged rows are not restamped). <c>$2</c> is the
+    /// caller's naive-UTC now less the interval, the same clock as the timestamps it writes.</para>
     /// </summary>
     public const string IsDueSql = @"SELECT COALESCE(
     COALESCE(
@@ -431,25 +413,14 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     }
 
     /// <summary>
-    /// Upserts a batch. <c>first_seen</c> is preserved on conflict: it is the one fact that survives a major-version re-key and cannot be recovered afterwards.
-    ///
-    /// <para><c>own_entries</c> (#7567) is the fetched list (<c>$5</c>, JSON text or NULL) plus every pair already stored that is still among this fetch's unmarked
-    /// entries of the login (<c>$6</c>, <see cref="CandidatePairs"/>) (#7681). The shape registry is in process memory, so the first fetch after a restart cannot
-    /// match the statement of a collector that has not run yet, and writing the fetched list alone would erase a pair an earlier fetch learned.
-    /// A pair whose entry is gone (a reset) drops out at the next fetch.</para>
-    ///
-    /// <para><c>query_text</c> IS advanced on conflict: a <c>queryid</c> is derived from the parse tree, but its text is not guaranteed stable across versions,
-    /// and the newer text matches the stats being collected now.</para>
-    ///
-    /// <para>An unchanged row is not written (#8988). <c>last_seen</c> is indexed twice, so no update of it can be HOT, and restamping every statement each hour
-    /// rewrote the whole table and both indexes. A row is written only when its <c>query_text</c> or <c>own_entries</c> differs (<c>IS DISTINCT FROM</c>,
-    /// <c>own_entries</c> as <c>jsonb</c>) or its <c>last_seen</c> is more than <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/> hours behind the batch.
-    /// The test sits twice: in the select list's filter, so an unchanged row takes no row lock, and in the conflict arm, for a concurrent writer that got there first.
-    /// The prune horizon is at least 32 days (<see cref="PruneMarginDays"/> past the 30-day floor), far beyond this guard. The due check reads the fetch marker
-    /// (<see cref="IsDueSql"/>), not <c>last_seen</c>.</para>
-    ///
-    /// <para>Ordered by the conflict key for the #1801 reason <see cref="QueryStorePlanMap.UpsertSql"/> gives: concurrent batch upserts that take row locks
-    /// in different orders deadlock.</para>
+    /// Upserts a batch. <c>first_seen</c> is preserved: it is the one fact that survives a major-version re-key.
+    /// <para><c>own_entries</c> (#7567) is the fetched list (<c>$5</c>) plus stored pairs still among this login's unmarked entries
+    /// (<c>$6</c>,
+    /// <see cref="CandidatePairs"/>, #7681), so a restart does not erase learned pairs. A reset pair drops out at the next fetch.
+    /// <c>query_text</c> is advanced, since the text is not stable across versions.</para>
+    /// <para>#8988: an unchanged row is not written (no HOT update is possible on <c>last_seen</c>), unless <c>last_seen</c> is older than
+    /// <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/> hours, well inside the prune horizon. The test sits in both the select
+    /// filter and the conflict arm. Ordered by conflict key so concurrent upserts do not deadlock (#1801).</para>
     /// </summary>
     public static readonly string UpsertSql = @"INSERT INTO collect.pg_statement_text
     (server_id, queryid, query_text, first_seen, last_seen, own_entries, statement_fingerprint)

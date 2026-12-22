@@ -11,27 +11,12 @@ using System.Globalization;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The liveness stamp of <c>collect.query_store_text</c>, in its own narrow table (#9043): one row per
-/// <c>(server_id, database_name, query_id)</c> holding only <c>last_seen</c>.
-///
-/// <para>Why not on the text row: a text row is wide and carries a trigram GIN index for <c>find_queries_by_text</c>. An update
-/// that is not heap-only rewrites the whole row and every trigram. Measured on PostgreSQL 18 with 3.45M texts, one 1,500-row
-/// touch cost 308-455 ms and 33-55 MB of WAL on the text row against 4-5 ms and 0.5 MB on this table.</para>
-///
-/// <para><b>Writers.</b> A statement trigger on <c>collect.query_store_text</c> (<see cref="TriggerSql"/>) inserts the seen row of
-/// every text row an <c>INSERT</c> lands, whatever build runs it. The liveness touch (<see cref="QueryStoreTextStore.TouchSeenSql"/>)
-/// is an upsert, and the daily prune first gives every text with no seen row one (<see cref="AdoptSlice"/>). The foreign key
-/// cascades, so every delete of a text row removes its seen row.</para>
-///
-/// <para><b>Reads.</b> A text's effective stamp is the later of the two stamps: the prune tests both against its cutoff, and
-/// <c>find_queries_by_text</c> returns <c>GREATEST</c> of the two with the seen row <c>LEFT JOIN</c>ed.
-/// <c>query_store_text.last_seen</c> still moves on every upsert, on the rollback refresh (<see cref="TextRowRefreshHours"/>), and
-/// on every touch of an older build. A text with no seen row reads as its own <c>last_seen</c>.</para>
-///
+/// The liveness stamp of <c>collect.query_store_text</c> in a narrow table (#9043): updating the wide text row rewrites
+/// its trigram index.
+/// <para>A trigger (<see cref="TriggerSql"/>), the touch upsert and the prune's <see cref="AdoptSlice"/> write it. The
+/// foreign key cascades. A text's effective stamp is the later of the two.</para>
 /// <para><b>Lock order.</b> Every writer takes the text row before the seen row, each in key order.</para>
-///
-/// <para>A plain table, never a hypertable, with one primary key and no index on <c>last_seen</c>, so the touch stays heap-only
-/// where the page has room (fillfactor 90).</para>
+/// <para>Plain table with no index on <c>last_seen</c>, so the touch stays heap-only.</para>
 /// </summary>
 public static class QueryStoreTextSeen
 {
@@ -78,16 +63,9 @@ $$;";
     public const string InsertTriggerName = "trg_query_store_text_seen_ins";
 
     /// <summary>
-    /// The trigger of the rung (V281): after each <c>INSERT</c> statement on <c>collect.query_store_text</c>, one
-    /// <c>INSERT ... SELECT</c> writes the seen rows of the text rows that statement inserted, in key order.
-    ///
-    /// <para><c>AFTER INSERT ... FOR EACH STATEMENT</c> with a transition table, so a batch costs one insert. An
-    /// <c>ON CONFLICT DO UPDATE</c> puts only inserted rows in the transition table, so an updated text keeps its seen row. The
-    /// liveness touch is an <c>UPDATE</c> and never fires it. <c>ON CONFLICT DO NOTHING</c> because the row can exist only when
-    /// something outside the product wrote it, and the newer stamp is then the one to keep.</para>
-    ///
-    /// <para>Idempotent, the shape of <see cref="QueryStoreSelfKeys.TriggerSql"/>. <c>CREATE TRIGGER</c> takes a SHARE ROW EXCLUSIVE
-    /// lock on the text table, held until the rung commits, so no text insert falls between the trigger and the backfill.</para>
+    /// V281's trigger: each <c>INSERT</c> statement on the text table writes its rows' seen rows in key order. Updates,
+    /// including the touch, do not fire it. <c>ON CONFLICT DO NOTHING</c> keeps a newer stamp written outside the product.
+    /// <para><c>CREATE TRIGGER</c> locks the table until the rung commits, so no insert slips before the backfill.</para>
     /// </summary>
     public const string TriggerSql = @"
 CREATE OR REPLACE FUNCTION " + TrackFunctionName + @"() RETURNS trigger
@@ -123,12 +101,9 @@ WHERE NOT EXISTS (
     WHERE s.server_id = t.server_id AND s.database_name = t.database_name AND s.query_id = t.query_id);";
 
     /// <summary>
-    /// The prune's first step: gives every text row with no seen row one, stamped with the text row's own <c>last_seen</c>. A text
-    /// row lacks one only when written with <see cref="InsertTriggerName"/> off (a restore that disables triggers, a session in
-    /// replica mode), and a prune that reads the seen table alone would keep it for good.
-    ///
-    /// <para>It runs in keyset slices compared as a row in primary key order (<see cref="LivenessAdoptSlice"/>), so no statement
-    /// reads either primary key end to end.</para>
+    /// The prune's first step: gives every text with no seen row one, stamped from the text row. That happens when
+    /// <see cref="InsertTriggerName"/> is off (a restore, replica mode), and the prune would otherwise keep the text.
+    /// Keyset slices, so no statement reads a primary key end to end.
     /// </summary>
     public static readonly LivenessAdoptSlice AdoptSlice = new(
         QueryStoreTextStore.TableName, TableName, new[] { "server_id", "database_name", "query_id" }, LastSeenColumn);
@@ -175,11 +150,8 @@ $$;";
     public const int TextRowRefreshShareDivisor = 2;
 
     /// <summary>
-    /// How stale <c>query_store_text.last_seen</c> may get before the touch refreshes it, in hours.
-    ///
-    /// <para>An older build prunes on the text row's stamp and runs a prune at service start, before its first touch. After a
-    /// rollback it must find every live text inside its cutoff, or it retires text that facts still reference. The price is one
-    /// text-row write per text per interval instead of one per <see cref="QueryStoreLivenessTouchGuard.GuardHours"/>.</para>
+    /// How stale <c>query_store_text.last_seen</c> may get before the touch refreshes it. An older build prunes on that stamp
+    /// at service start, so after a rollback every live text must be inside its cutoff.
     /// </summary>
     public const int TextRowRefreshHours = OlderBuildCutoffHours / TextRowRefreshShareDivisor;
 
@@ -199,20 +171,10 @@ $$;";
         && TextRowRefreshHours + (2 * QueryStoreLivenessTouchGuard.GuardHours) <= OlderBuildCutoffHours;
 
     /// <summary>
-    /// Retires text whose two stamps are both behind the cutoff (<c>$1</c>), at most <paramref name="cap"/> rows a statement.
-    /// It scans the seen table sequentially, probes the text row of each stale seen row by primary key, and deletes the text row by
-    /// <c>ctid</c>. The cascade removes the seen row. On 3.45 million texts it retired 258,750 in 3.8 s, where a pass over the text
-    /// heap reads 765,000 buffers (6 GB) first.
-    ///
-    /// <para>The text row's own stamp is tested twice. In the capped select, so a seen row that is stale while its text row is fresh
-    /// (a store back from an older build) takes no place under the cap. And on the <c>DELETE</c>, which is what a concurrent touch is
-    /// re-checked against: a touch rewrites the text row first, and the delete then skips the new version. Before PostgreSQL 17.7
-    /// (and the matching minor of each older branch) a Tid Scan does not re-test its <c>ctid</c> condition, so there the stamp test
-    /// alone keeps the text.</para>
-    ///
-    /// <para>The <c>LATERAL ... OFFSET 0</c> keeps the text side a primary-key probe per stale seen row, because a plain join lets
-    /// the planner hash the whole text heap. No <c>ORDER BY</c>, for the reason <c>DarlingRetention.UnorderedRowCappedDeleteSql</c>
-    /// gives: the cutoff is fixed, so the matching set only shrinks.</para>
+    /// Retires text whose two stamps are both older than <c>$1</c>, at most <paramref name="cap"/> rows a statement.
+    /// <para>The text stamp is tested in the capped select (a stale seen row takes no cap place) and on the <c>DELETE</c>
+    /// (re-checks a concurrent touch). Before PostgreSQL 17.7 and matching minors a Tid Scan does not re-test
+    /// <c>ctid</c>, so the stamp test alone keeps the text. <c>LATERAL ... OFFSET 0</c> avoids hashing the text heap.</para>
     /// </summary>
     public static string PruneSql(int cap) => @"
 DELETE FROM collect.query_store_text AS t

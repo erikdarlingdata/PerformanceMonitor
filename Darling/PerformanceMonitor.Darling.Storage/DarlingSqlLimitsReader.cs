@@ -21,13 +21,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store facts the PerfCast SQL Server and edition limits engine reads (#10526). <see cref="Status"/> is <c>ok</c> when the facts
-/// are read, <c>not_collected</c> when the server's engine has no SQL Server limits (a PostgreSQL target, or an engine edition the
-/// reference has no rows for), and <c>unavailable</c> when the store holds no <c>server_properties</c> row yet.
-/// <see cref="Reason"/> says why for the last two. <see cref="BufferPoolMb"/> is null when no row in the window
-/// carries a buffer pool size. Each <c>CollectedAtUtc</c> is the capture time of the row its facts come from, or null.
-/// <see cref="VirtualMachineType"/> is the newest properties row's <c>virtual_machine_type</c> (V341, #10573) on SQL Server, and null on
-/// an Azure platform or for a row collected before V341.
+/// Store facts for the SQL Server and edition limits engine (#10526). <see cref="Status"/> is <c>ok</c>,
+/// <c>not_collected</c> (no SQL Server limits for this engine) or <c>unavailable</c> (no properties row yet), with
+/// <see cref="Reason"/>. <see cref="VirtualMachineType"/> is null on Azure platforms and older rows (#10573).
 /// </summary>
 public sealed record SqlLimitsStoreFacts(
     string Status,
@@ -214,14 +210,9 @@ public static class SqlLimitsJudge
 }
 
 /// <summary>
-/// Reads the PerfCast SQL Server and edition limits' facts from the store (#10526): the newest <c>server_properties</c> row (edition,
-/// engine edition, product version, service objective, sockets and cores per socket, host type, the database the row was read in, and
-/// the CPU count per <see cref="ServerHardwareScope.OwnCpuCount"/>: the vcore_count on an Azure SQL Database, none for a DTU-model
-/// objective or an elastic pool), worker thread samples from <c>cpu_scheduler_stats</c>, the newest buffer pool size from
-/// <c>memory_stats</c>, each file of each database's latest <c>database_size_stats</c> collection (less a database the newest
-/// <c>database_states</c> snapshot does not list whose collection is not newer than it, #10651), the database count, on Azure SQL
-/// Database the objective's database's create date from <c>database_protection</c>, and the identity columns of the newest scans as
-/// <see cref="DarlingIdentityCapacityReader"/> reads them. Every window ends at the <c>asOf</c> the caller passes.
+/// Reads the SQL Server and edition limits' facts from the store (#10526). Every window ends at the caller's <c>asOf</c>.
+/// CPU count follows <see cref="ServerHardwareScope.OwnCpuCount"/>. A database the newest <c>database_states</c>
+/// snapshot omits is left out unless its size collection is newer than that snapshot (#10651).
 /// </summary>
 public static class DarlingSqlLimitsReader
 {
@@ -289,15 +280,11 @@ ORDER BY collection_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// $1 server_id, $2 window start (exclusive), $3 as_of (inclusive). Each database's files come from that database's own latest
-    /// collection in the window, because an Azure SQL Database size run commits each database on its own under one shared stamp, so
-    /// during a run some databases hold the new stamp and the rest the one before. The recent-sample rule (a database whose latest
-    /// collection is more than <see cref="StorageHeadroomProjection.RecentSampleDays"/> days older than the newest is left out) is
-    /// applied in <see cref="ReadAsync"/> after a dropped database is left out, so a dropped database's newer stamp does not hide the
-    /// databases that remain (#10651). Volume-only rows carry no file and are left out. auto_growth_mb is the increment in MB when
-    /// is_percent_growth is false, and growth_pct the percent when it is true. A NULL growth column is not read as growth disabled.
-    /// service_objective and max_size_bytes (V343, #10597) and database_guid (V347, #10935, the logical_database_guid) are stamped on the
-    /// file rows of the same run and are never taken from an older run: a run whose rows carry NULL reads as unknown.
+    /// $1 server_id, $2 window start (exclusive), $3 as_of (inclusive). Each database's files come from its own latest
+    /// collection: an Azure size run commits databases one by one under one stamp.
+    /// <para><see cref="ReadAsync"/> applies the recent-sample rule after dropped databases are removed, so one cannot hide
+    /// the rest (#10651). Objective and GUID are never taken from an older run: NULL reads as unknown (#10597, #10935).
+    /// A NULL growth column is not growth disabled.</para>
     /// </summary>
     public const string FilesSql = @"
 WITH latest AS (
@@ -353,15 +340,10 @@ LIMIT 1";
         objectiveGuid is { } objective && filesGuid is { } files && objective == files;
 
     /// <summary>
-    /// #10935: what an Azure SQL Database's two reads say about the database now under their name. logical_database_guid stays the same
-    /// across every scale, and a copy, a point-in-time restore and a rename swap each read as another guid. Equal guids on the
-    /// objective read and the database's newest files say both describe one database: files that name another objective say it was
-    /// scaled since (<c>SameDatabase</c>), and neither read predates the database under the name, whatever the create date says (a
-    /// cross-tier scale moves create_date). Without equal guids nothing says scaled, so files that name another objective give the hedge
-    /// that the reads may describe different databases under that name. The create date cannot stand in for a missing guid there, because
-    /// a database renamed into the name keeps its own create date. It still sets the predates flags (<see cref="FilesPredate"/>) when the
-    /// guids are missing or differ: the files claim no size and the objective is not credited to the database, each said as "may be a
-    /// dropped database's". A null read time sets no flag.
+    /// #10935: whether the objective read and the newest files describe one Azure database. Equal
+    /// <c>logical_database_guid</c>s do, whatever create date says (a cross-tier scale moves it). Without them a mismatched
+    /// objective is only hedged, and the create date sets the predates flags (<see cref="FilesPredate"/>): the files claim
+    /// no size and the objective is not credited. A null read time sets no flag.
     /// </summary>
     public static (bool SameDatabase, bool FilesPredate, bool ObjectivePredates) ReadsAgainstDatabase(
         Guid? objectiveGuid, Guid? filesGuid, DateTime? createdAt, DateTime? filesCollectedAt, DateTime? objectiveReadAt)
@@ -375,11 +357,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #10991: true when the objective row, read at <paramref name="objectiveReadAt"/>, is newer than the database's newest files,
-    /// collected at <paramref name="filesCollectedAt"/>, and the two carry different guids, both present. The objective row is the newest
-    /// properties row at or before as_of, so files that carry another guid may be another database's (one renamed into the name or
-    /// created again under it). It is "may": each stamp is its run's start, so withholding the size is the safe side either way. A
-    /// properties row at or before the files' time sets nothing. A missing guid on either read never sets it.
+    /// #10991: true when the objective row is newer than the newest files and both carry different guids, so the files may
+    /// be another database's. Withholding the size is the safe side. A missing guid never sets it.
     /// </summary>
     public static bool FilesOfAnotherDatabase(Guid? objectiveGuid, Guid? filesGuid, DateTime? objectiveReadAt, DateTime? filesCollectedAt) =>
         objectiveGuid is { } objective && filesGuid is { } files && objective != files
@@ -401,12 +380,8 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// #10895: true when an Azure SQL Database's service objective read at <paramref name="objectiveReadAt"/> may not be the one its newest
-    /// files, collected at <paramref name="filesCollectedAt"/>, were sized under. An objective read at or after the files is never stale.
-    /// One read before them is confirmed when every file row of that run names it (trimmed, case-insensitive). File rows that all name
-    /// another objective say the database was scaled in between, or that the reads describe different databases under that name (#10928).
-    /// Rows with no objective on some row (a build before V343, or a failed stamp) or with different objectives settle nothing, so the
-    /// older objective is stale.
+    /// #10895: true when the objective read may not be the one the newest files were sized under. A read at or after the
+    /// files is never stale. An earlier one stands only if every file row of that run names it, else it is stale (#10928).
     /// </summary>
     public static bool ObjectiveStale(string? propertiesObjective, IEnumerable<string?> fileObjectives, DateTime objectiveReadAt, DateTime filesCollectedAt)
     {
@@ -491,11 +466,8 @@ LIMIT 1";
         DateTime.SpecifyKind(asOf.Kind == DateTimeKind.Local ? asOf.ToUniversalTime() : asOf, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// The facts for one server, with every window ending at <paramref name="asOf"/>: worker threads and memory over the
-    /// <paramref name="hoursBack"/> hours before it, the newest file size snapshot in the <see cref="FileSizeDaysBack"/> days before it,
-    /// and the identity columns over the <see cref="IdentityHoursBack"/> hours before it. <paramref name="logger"/> gets the WARNING when
-    /// a database_states lookup fails open: the databases per instance inventory (which falls back to a lower bound) and the identity
-    /// read's current and not-online database lookups.
+    /// The facts for one server, every window ending at <paramref name="asOf"/>. <paramref name="logger"/> gets the WARNING
+    /// when a <c>database_states</c> lookup fails open, leaving the database inventory a lower bound.
     /// </summary>
     public static async Task<SqlLimitsStoreFacts> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime asOf, int hoursBack,
@@ -697,14 +669,9 @@ LIMIT 1";
         // Databases can hold different stamps, so the files' time is the newest of the files kept.
         DateTime? filesAt = files.Count == 0 ? null : DateTime.SpecifyKind(files.Max(r => r.CollectedAt), DateTimeKind.Utc);
 
-        // The objective and the files are each the newest at or before as_of, read on their own schedules: server_properties is re-read
-        // daily and the files hourly, so the objective row is usually older. The objective is checked against its own database's newest
-        // files, which carry the service objective stamped in their run (V343, #10597). Files that all name the properties row's objective
-        // (trimmed, case-insensitive) confirm it. Files that all name another objective say the database was scaled after the properties
-        // read, or that the reads describe different databases under that name (the guids below tell which, #10935), so it is stale.
-        // Files with no objective on some row, or with different objectives, settle nothing, and an older objective row is then stale
-        // (#10895). Another database's newer files say nothing about this objective. A stale row carries the one objective the files name,
-        // if any, and the engine judges the size against that objective's cap (#10906).
+        // The objective is checked against its own database's newest files, never another's (#10895): files naming it confirm it.
+        // Files naming another, or none on some row, make the older properties row stale. A stale row carries the one objective
+        // the files name, and the engine judges size against that cap (#10597, #10906, #10935).
         var objectiveDbFiles = info.DatabaseName is { } objectiveDb
             ? files.Where(r => string.Equals(r.File.DatabaseName, objectiveDb, StringComparison.Ordinal)).ToList()
             : new List<(DatabaseFileSize File, DateTime CollectedAt)>();

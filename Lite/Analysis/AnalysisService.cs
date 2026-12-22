@@ -200,16 +200,13 @@ public class AnalysisService
     /// <summary>
     /// Runs the full analysis pipeline for a server. Default time range is the last 4 hours.
     /// </summary>
-    /// <param name="cancellationToken">#2412: abandons the pass at the scheduler's per-server budget and at app shutdown.
-    /// The argument order matches the Darling twin's AnalyzeAsync so the two stay transplantable.</param>
-    /// <param name="phases">#11246: the caller's own phase split, so a caller reads its own pass and not whichever pass on this
-    /// shared service ended last. The pass sets <see cref="AnalysisPhaseSplit.ReachedFindings"/> when it gets to its findings.
-    /// Null (every caller but <c>analyze_server</c>) times nothing.</param>
-    /// <param name="onDemand">#11246: true for an interactive read (<c>analyze_server</c>), which runs its fact collectors and
-    /// anomaly detectors beside each other. False is the serial pass.</param>
-    /// <param name="asOfUtc">#2506: moves the END of the window off "now" while <paramref name="hoursBack"/> stays its LENGTH,
-    /// so an incident can be analyzed where it happened. It reaches the whole pipeline through the context, including the
-    /// anomaly detector's hour-of-day by day-of-week baseline. An anchored pass does not persist, see <see cref="AnalysisContext.PersistFindings"/>.</param>
+    /// <param name="cancellationToken">Abandons the pass at the per-server budget and at app shutdown (#2412).
+    /// Argument order matches the Darling twin.</param>
+    /// <param name="phases">The caller's own phase split (#11246), so it reads its pass and not another's on this shared
+    /// service. Sets <see cref="AnalysisPhaseSplit.ReachedFindings"/>. Null times nothing.</param>
+    /// <param name="onDemand">True for an interactive read (#11246): fact collectors and anomaly detectors run beside each other.</param>
+    /// <param name="asOfUtc">Moves the window's END off "now" (#2506). <paramref name="hoursBack"/> stays its length. An
+    /// anchored pass does not persist, see <see cref="AnalysisContext.PersistFindings"/>.</param>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
         Justification = "The token is at position 4 and the scheduler passes it POSITIONALLY. Moving asOfUtc ahead " +
                         "of it to satisfy the rule would silently rebind that call site's arguments: a compiling " +
@@ -680,20 +677,10 @@ public class AnalysisService
         context.AnomalyReadBesideFamilies is { Run: { } anomalyRead } ? anomalyRead : _anomalyDetector.DetectAnomaliesAsync(context);
 
     /// <summary>
-    /// Runs the collect, detect and score pipeline without graph traversal. Returns raw scored facts with amplifier details,
-    /// the window's observed coverage (#3538 A2) and the collection failures and family total (#3691) for the callers'
-    /// <c>collection_caveats</c>. They are returned rather than parked on a property because this path has no
-    /// <see cref="IsAnalyzing"/> guard and two on-demand callers can overlap. Coverage is null only when collection threw,
-    /// and the failures are populated even then.
-    ///
-    /// <para>#2506: <paramref name="asOfUtc"/> anchors the END of the window, null is "now". Nothing here persists.</para>
-    ///
-    /// <para>#3691: the anomaly detector runs here too, between collection and scoring as in the full pass, so
-    /// <c>get_analysis_facts</c> holds <c>ANOMALY_*</c> facts and their gate metadata even when the anomaly scored under 0.5.
-    /// It is skipped over a window the collector never observed, because a deviation is measured against the window's own rate.</para>
-    ///
-    /// <para>#11908: the detector's read starts beside the fact collectors, as <c>analyze_server</c>'s does (#11246), so the read
-    /// pays the longer of the two and not their sum.</para>
+    /// Collect, detect and score without graph traversal: raw facts, window coverage (#3538) and collection failures (#3691).
+    /// Returned, not held on a property, because two on-demand callers can overlap. Coverage is null only when collection threw.
+    /// <para><paramref name="asOfUtc"/> anchors the window's END (#2506). Nothing persists. The detector runs beside the
+    /// collectors (#11908) and is skipped over a window never observed.</para>
     /// </summary>
     public async Task<(List<Fact> Facts, WindowCoverage? Coverage, CollectionCaveatState Caveats)> CollectAndScoreFactsAsync(
         int serverId, string serverName, int hoursBack = 4, DateTime? asOfUtc = null, CancellationToken cancellationToken = default)
@@ -827,29 +814,12 @@ public class AnalysisService
     }
 
     /// <summary>
-    /// Compares analysis of two time periods, returning facts from both, each with its window's observed coverage (#3538 A2)
-    /// so the caller can say when one side was only partly collected.
-    ///
-    /// <para>#3538 A3: also returns the stored per-server dispersion for the baselined metrics some compared key is measured in
-    /// (<see cref="ComparisonBanding.DispersionMetricsFor"/>), keyed by metric name, so <c>compare_analysis</c> can band a delta
-    /// in the server's own robust sigma. The bucket is the comparison window's START hour by day-of-week, the coordinate
-    /// <c>AnomalyDetector</c> reads, so the default call reuses the pass's cached buckets. The lookups are fenced apart from
-    /// collection: a failed baseline read degrades to an empty map and every key takes the absolute rule.</para>
-    ///
-    /// <para>#5558: the last two elements are the secondary-replica sets the two windows' contexts filtered with (null when
-    /// collection threw), each as of its own window end, so a note cannot name a skip the facts did not make.</para>
-    ///
-    /// <para>#9957: <paramref name="windowsEndAtClock"/> is true when the comparison window's end is the clock (no <c>as_of</c>),
-    /// and so is the baseline window's. Each window's plan regression cost read then ends at the newest row the store holds,
-    /// so a repeated compare between two collections shares the scan. False keeps every window's exact bounds.</para>
-    ///
-    /// <para>#9195: <paramref name="interactive"/> is true for <c>compare_analysis</c>, which someone is waiting on: both windows'
-    /// plan checks answer from outcomes a background pass cached and share one allowance of at most 3 live plan fetches in 3 s.
-    /// The config-change attribution inside the pass leaves it false.</para>
-    ///
-    /// <para>#11734: <paramref name="overlapWindows"/> is true when someone waits on the pass that calls this (the attribution of
-    /// an on-demand <c>analyze_server</c>). The two windows are collected at the same time and nothing else of the interactive
-    /// read applies. False keeps them one after the other.</para>
+    /// Analyzes two periods and returns each side's facts, coverage (#3538) and the dispersion <c>compare_analysis</c> bands
+    /// with. The bucket is the comparison window's START hour by day-of-week. A failed baseline read gives an empty map. The
+    /// last two elements are each window's secondary-replica set (#5558).
+    /// <para><paramref name="windowsEndAtClock"/>: both ends are the clock, so plan regression reads end at the newest stored
+    /// row and share a scan (#9957). <paramref name="interactive"/>: plan checks use cached outcomes and share one live fetch
+    /// allowance (#9195). <paramref name="overlapWindows"/>: collect both windows at once (#11734).</para>
     /// </summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068:CancellationToken parameters must come last",
         Justification = "The token stays where it was: callers pass it positionally, and a bool ahead of it would turn that " +
@@ -990,11 +960,8 @@ public class AnalysisService
     }
 
     /// <summary>
-    /// Gets recent findings for a server within the given time range. The MCP findings read passes
-    /// <see cref="FindingOccurrences.WindowCoveringLimit"/> so its occurrence stats cover the whole window.
-    ///
-    /// <para>#2506: <paramref name="asOfUtc"/> anchors the window's END. It is a pure read of rows the scheduled passes already
-    /// wrote, so it shows what analysis said at the time, including findings the default 24-hour window has scrolled past.</para>
+    /// Recent findings for a server. The MCP read passes <see cref="FindingOccurrences.WindowCoveringLimit"/> so occurrence
+    /// stats cover the whole window. <paramref name="asOfUtc"/> anchors the window's END, a pure read of stored rows (#2506).
     /// </summary>
     public async Task<List<AnalysisFinding>> GetRecentFindingsAsync(
         int serverId, int hoursBack = 24, int limit = 100, DateTime? asOfUtc = null)
@@ -1041,11 +1008,9 @@ public class AnalysisService
     }
 
     /// <summary>
-    /// The <c>server_config</c> snapshots the config-change attribution diffs (#3653 A10, Q2): every capture inside the pass window
-    /// plus the last capture before it, the diff baseline without which a change first seen on the first in-window capture is invisible
-    /// (see <c>ConfigChangeDiff</c>). Reads <c>v_server_config</c>. <c>$1</c> server_id, <c>$2</c> window start, <c>$3</c> window end.
-    /// The Darling twin is <c>DarlingAnalysisService.ServerConfigSnapshotsForAttributionSql</c>. The COALESCE covers a server with no
-    /// capture before the window: the bound becomes the window start and the diff, which needs two captures, reports no change.
+    /// The <c>server_config</c> snapshots the attribution diffs (#3653): every capture in the window plus the last one before it,
+    /// without which a change on the first in-window capture is invisible. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window.
+    /// Twin of <c>DarlingAnalysisService.ServerConfigSnapshotsForAttributionSql</c>.
     /// </summary>
     internal const string ServerConfigSnapshotsForAttributionSql = @"
 SELECT capture_time, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced
@@ -1058,11 +1023,9 @@ AND   capture_time >= COALESCE(
 ORDER BY configuration_name, capture_time";
 
     /// <summary>
-    /// The <c>database_config</c> snapshots the attribution diffs (#3653 A10), with the same window rule as
-    /// <see cref="ServerConfigSnapshotsForAttributionSql"/> over the wide <c>sys.databases</c> row. The option columns are CAST to VARCHAR
-    /// in <c>ConfigChangeDiff.DatabaseConfigChangeSettingNames</c> ORDER, which the diff walks positionally
-    /// (<c>ConfigChangeAttributionTests</c> pins the order). Reads <c>v_database_config</c>. <c>$1</c> server_id, <c>$2</c> window start,
-    /// <c>$3</c> window end. The Darling twin is <c>DarlingAnalysisService.DatabaseConfigSnapshotsForAttributionSql</c>.
+    /// The <c>database_config</c> snapshots the attribution diffs (#3653). The option columns are cast to VARCHAR in
+    /// <c>ConfigChangeDiff.DatabaseConfigChangeSettingNames</c> ORDER, which the diff walks positionally.
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window.
     /// </summary>
     internal const string DatabaseConfigSnapshotsForAttributionSql = @"
 SELECT capture_time, database_name,
@@ -1110,16 +1073,10 @@ ORDER BY capture_time, trace_flag";
     private const int RoughFilterMarginMinutes = 60;
 
     /// <summary>
-    /// The default trace's sp_configure lines for the attribution's trace anchor (#3740): every stored <c>ErrorLog</c> row with
-    /// msg 15457 (<see cref="ConfigChangeAttribution.ReconfigureMessageNumber"/>) whose event time falls in <c>($2, $3]</c>
-    /// (the caller's rough bounds). Selected on <c>error_number</c>, not the text, which varies with the instance's language.
-    /// Reads the <c>v_default_trace_events</c> archive view (hot UNION parquet) so a line already in parquet still anchors.
-    ///
-    /// <para>The stored <c>event_time</c> is the monitored server's LOCAL wall clock (<c>fn_trace_gettable</c>'s <c>StartTime</c>),
-    /// while the capture times are naive UTC. The caller shifts both bounds into the server's frame by its clock
-    /// (<see cref="ServerClock"/>), opened by <see cref="RoughFilterMarginMinutes"/> on each side, then converts each returned row
-    /// to UTC with the offset in force at that row and keeps the lines inside the exact span (#4821). The Darling twin,
-    /// <c>DarlingAnalysisService.ReconfigureTraceLinesForAttributionSql</c>, does the same de-skew in SQL.</para>
+    /// The default trace's sp_configure lines (msg 15457) for the trace anchor (#3740). Selected on <c>error_number</c>, which
+    /// does not vary by language. Reads the archive view so a parquet line still anchors.
+    /// <para><c>event_time</c> is the server's LOCAL wall clock, so the caller shifts the bounds, widens them by
+    /// <see cref="RoughFilterMarginMinutes"/>, converts each row to UTC and applies the exact span (#4821).</para>
     /// </summary>
     internal const string ReconfigureTraceLinesForAttributionSql = @"
 SELECT event_time, text_data
@@ -1131,30 +1088,11 @@ AND   event_time <= $3
 ORDER BY event_time";
 
     /// <summary>
-    /// Step 2.5 of the pass (#3653 A10, Q2): if a configuration value was first observed changed inside the pass window
-    /// (a <c>sys.configurations</c> setting, a <c>sys.databases</c> option or a trace flag), run <see cref="ComparePeriodsAsync"/>
-    /// over the four hours before the change and the clamped four hours after it, band the result with
-    /// <see cref="ComparisonBanding.Compare"/> as <c>compare_analysis</c> does, and append one <c>CONFIG_CHANGED</c> fact with the verdict.
-    /// <see cref="ConfigChangeAttribution"/> holds the design. Twin to <c>DarlingAnalysisService.AttributeConfigChangesAsync</c>.
-    ///
-    /// <para>Each family's snapshots are read with the same window rule, diffed through its <c>ConfigChangeDiff</c> arm, mapped onto
-    /// <see cref="ConfigChangeAttribution.SettingChange"/> (the database family drops <c>log_reuse_wait_desc</c> through
-    /// <see cref="ConfigChangeAttribution.IsAttributableDatabaseSetting"/>, a status and not an option), and grouped into events against
-    /// its own capture times, because the three collectors stamp their own <c>capture_time</c> seconds apart at one connect.
-    /// <see cref="ConfigChangeAttribution.MergeSameConnectEvents"/> folds same-connect events across families and the most recent is the subject.</para>
-    ///
-    /// <para>The snapshot diff says what changed and when it was first observed. The default trace's sp_configure line, when the store
-    /// holds one for the option between the two captures, says when it changed (#3740, <see cref="ResolveTraceAnchorAsync"/>).
-    /// The compare and the fact anchor on the trace's time when the join resolves and say which. The trace read is for the server
-    /// family only, so it runs only when the subject event holds a server setting, and a fault there costs the pass the anchor, not the card.</para>
-    ///
-    /// <para>A compare is two full fact collections plus the baseline lookups inside the pass budget. It runs only when a change is
-    /// in-window and at most once per pass. The compare's contexts are not wired to the pass token (<see cref="ComparePeriodsAsync"/>'s
-    /// public shape is <c>compare_analysis</c>'s), so the pass's boundary checks bracket the call.</para>
-    ///
-    /// <para>A store fault here degrades to "no card" with one Warning, and an abandonment propagates to the pass's classified line (#2443).
-    /// <see cref="ComparePeriodsAsync"/> swallows its own faults and returns empties with null coverage, which is passed through as
-    /// <c>compare_unavailable</c> on the fact, so a change is still recorded when its compare could not run.</para>
+    /// Step 2.5 of the pass (#3653): if a config value first appears changed in the window, compares the four hours before and
+    /// after and appends one <c>CONFIG_CHANGED</c> fact (<see cref="ConfigChangeAttribution"/>).
+    /// <para>Each family is grouped against its own capture times, which differ by seconds. The trace line, when held, says when
+    /// it changed (#3740). The compare is not wired to the pass token, so the pass's boundary checks bracket the call.</para>
+    /// <para>A store fault means no card and one Warning. An abandonment propagates (#2443).</para>
     /// </summary>
     private async Task AttributeConfigChangesAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -1393,14 +1331,9 @@ ORDER BY event_time";
     }
 
     /// <summary>
-    /// The trace half of step 2.5 (#3740): the stored sp_configure lines between the two config captures of <paramref name="change"/>,
-    /// joined to its settings by <see cref="ConfigChangeAttribution.ResolveServerConfigTraceAnchor"/>. Null, the observation anchor,
-    /// when no line matches (trace off, Azure SQL Database, the row aged out, a non-English message) and when the read faults:
-    /// the card is true without the anchor, so a fault is logged at Warning. An abandonment still propagates (#2443).
-    ///
-    /// <para>The server's clock is read once. It shifts both span bounds into the server's frame and converts each returned
-    /// row back to UTC, so bounds and values cannot disagree about the clock (as <c>LocalDataService.GetDefaultTraceEventsAsync</c>).
-    /// A line across a daylight-saving change converts with the offset in force then (#4821).</para>
+    /// The trace half of step 2.5 (#3740): the sp_configure lines between <paramref name="change"/>'s two captures. Null when
+    /// none matches or the read faults (logged at Warning). Abandonment propagates (#2443).
+    /// <para>The server's clock is read once, so bounds and returned rows convert consistently, across DST changes (#4821).</para>
     /// </summary>
     internal async Task<ConfigChangeAttribution.TraceAnchor?> ResolveTraceAnchorAsync(
         AnalysisContext context, ConfigChangeAttribution.ChangeEvent change)
@@ -1578,11 +1511,8 @@ AND   collection_time <= $2" : "");
     }
 
     /// <summary>
-    /// The read-time forcing and automatic-plan-correction state for a set of findings' force-plan targets (#3652), through this
-    /// service's DuckDB handle because the MCP analysis tools hold this service and no <c>LocalDataService</c>. One statement covers
-    /// every target (<see cref="ForcePlanTargetStateReader"/>), keyed for <c>FactRemediation.BuildStructuredRemediation</c>.
-    /// On any failure it returns null and the reason, so the caller can put "state unavailable: why" on every target and the
-    /// verdict never reads as eligible by silence. An abandonment is not swallowed (#2443).
+    /// The force-plan and automatic-plan-correction state for findings' targets (#3652). On failure returns null and the reason,
+    /// so the verdict never reads as eligible by silence. Abandonment is not swallowed (#2443).
     /// </summary>
     public Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason)> TryGetForcePlanTargetStatesAsync(
         int serverId, IEnumerable<AnalysisFinding> findings, CancellationToken cancellationToken = default) =>

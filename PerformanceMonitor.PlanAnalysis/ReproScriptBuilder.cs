@@ -135,7 +135,8 @@ public static partial class ReproScriptBuilder
 
         /* Check for local variables: query has parameter prefix but plan has no/few parameters */
         var trimmedQuery = queryText.Trim();
-        var cleanedQuery = StripParameterPrefix(trimmedQuery);
+        /* The PLAN PER VALUE hint of a plan variant's text does not run, so the script leaves it out (#12723). */
+        var cleanedQuery =PlanPerValueHint.Remove(StripParameterPrefix(trimmedQuery));
         if (trimmedQuery.StartsWith("(@", StringComparison.Ordinal) && parameters.Count == 0 && !string.IsNullOrEmpty(planXml))
         {
             warnings.Add("Query has parameter declarations but no parameters found in plan. This typically indicates local variables without sniffed values.");

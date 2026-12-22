@@ -12,16 +12,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Where the query-text fetch lands statement text (#2150): one row per <c>(server_id, database_name, query_id)</c>, with the
-/// text stored directly.
-///
-/// <para>Text stays out of the runtime-stats payload's <c>TOP ... WITH TIES ... ORDER BY last_execution_time</c> projection.
-/// A Top-N Sort reads ALL its input and carries every output column, so choosing rows materializes <c>nvarchar(max)</c> text for
-/// the whole qualifying set (time to first row 4.67 s against 0.45 s at 1,505 rows).</para>
-///
-/// <para>Not modeled on <see cref="QueryStorePlanMap"/>. Plan XML is enormous and duplicated, which buys the content-addressed
-/// dimension and its liveness interlock. Query Store already de-duplicates text, so storing it inline avoids an interlock whose
-/// failure mode is silently missing text. PostgreSQL TOASTs the column.</para>
+/// Where the query-text fetch lands statement text (#2150), one row per <c>(server_id, database_name, query_id)</c>.
+/// <para>Text stays out of the runtime-stats <c>TOP ... WITH TIES ... ORDER BY</c> projection, because a Top-N Sort carries
+/// every output column and would materialize <c>nvarchar(max)</c> text for the whole set.</para>
+/// <para>Unlike <see cref="QueryStorePlanMap"/>, text is inline: Query Store de-duplicates it, and a content-addressed
+/// interlock could silently lose text. PostgreSQL TOASTs the column.</para>
 /// </summary>
 public static class QueryStoreTextStore
 {
@@ -65,17 +60,11 @@ public static class QueryStoreTextStore
 
     /// <summary>
     /// Records what a text fetch landed.
-    ///
-    /// <para>The conflict arm overwrites the TEXT, not just the stamp. <c>query_id</c> is unique within a database only until Query
-    /// Store is reset, and id 5 afterwards is a different statement. The <see cref="ProbeSql"/> hash comparison brings us back to
-    /// re-read it (#2312), and touching only <c>last_seen</c> would leave the old text attached to the new id.</para>
-    ///
-    /// <para><c>ORDER BY</c> on the conflict key because concurrent batches touching overlapping keys in different orders deadlock
-    /// (#1801). The <c>WHERE EXCLUDED.last_seen &gt;=</c> guard keeps the stamp monotonic so an out-of-order write cannot age a row
-    /// into the prune's reach. <c>query_hash</c> takes EXCLUDED only when the fetch carried one.</para>
-    ///
-    /// <para>The seen row of each inserted text row is written by the table's statement trigger
-    /// (<see cref="QueryStoreTextSeen.TriggerSql"/>) after this statement's rows, so text rows lock first and seen rows second.</para>
+    /// <para>The conflict arm overwrites the TEXT: a Query Store reset reuses <c>query_id</c> for a different statement
+    /// (#2312). <c>ORDER BY</c> the conflict key, because concurrent batches in different orders deadlock (#1801). The
+    /// <c>WHERE</c> keeps the stamp monotonic, so an out-of-order write cannot age a row into the prune.</para>
+    /// <para>The statement trigger (<see cref="QueryStoreTextSeen.TriggerSql"/>) writes seen rows after, so text rows lock
+    /// first.</para>
     /// </summary>
     public const string UpsertSql = @"INSERT INTO collect.query_store_text
     (server_id, database_name, query_id, query_sql_text, query_hash, last_seen)
@@ -90,15 +79,11 @@ ON CONFLICT (server_id, database_name, query_id) DO UPDATE SET
 WHERE EXCLUDED.last_seen >= query_store_text.last_seen";
 
     /// <summary>
-    /// The first statement of the text side's touch (#2312, #9043): refreshes the text row's own <c>last_seen</c> for every
-    /// referenced statement whose stamp is more than <see cref="QueryStoreTextSeen.TextRowRefreshInterval"/> behind, and adopts the
-    /// batch's <c>query_hash</c> where the stored one is NULL.
-    ///
-    /// <para>The refresh exists for a rollback: a build that prunes on this column must find every live text inside its cutoff
-    /// (<see cref="QueryStoreTextSeen.TextRowRefreshHours"/>). Most cycles write nothing.</para>
-    ///
-    /// <para>It runs before <see cref="TouchSeenSql"/> in one transaction (<see cref="QueryStoreFetchProbe.TouchAndProbeTextsAsync"/>)
-    /// so text rows lock first. Two statements, not two data-modifying CTEs, because PostgreSQL does not define their order.</para>
+    /// First statement of the touch (#2312, #9043): refreshes a referenced text row's <c>last_seen</c> when it is over
+    /// <see cref="QueryStoreTextSeen.TextRowRefreshInterval"/> behind, and adopts <c>query_hash</c> where NULL. The refresh
+    /// keeps every live text inside the cutoff of an older build that prunes on this column, for a rollback.
+    /// <para>Runs before <see cref="TouchSeenSql"/> in one transaction so text rows lock first. Two statements, because
+    /// PostgreSQL does not order data-modifying CTEs.</para>
     /// </summary>
     public static readonly string RefreshTextRowSql = @"WITH stale AS (
     SELECT t.server_id, t.database_name, t.query_id, batch.query_hash AS live_hash
@@ -121,17 +106,11 @@ WHERE t.server_id = x.server_id
   AND t.query_id = x.query_id";
 
     /// <summary>
-    /// The second statement of the touch: the liveness stamp on <see cref="QueryStoreTextSeen"/>. For every referenced statement the
-    /// store holds text for, it writes <c>last_seen</c> when the seen row is more than
-    /// <see cref="QueryStoreLivenessTouchGuard.GuardInterval"/> behind, and inserts the seen row when there is none (a text row
-    /// written while the insert trigger was off).
-    ///
-    /// <para>The guard width is the plan side's, defined in one place: the horizons are multi-day, so one update per row per window
-    /// is enough. It derives from the smaller prune margin, so it is conservative against <see cref="PruneMarginDays"/>.</para>
-    ///
-    /// <para>The guard sits twice. In the select, because <c>ON CONFLICT DO UPDATE</c> locks every conflicting row whether or not
-    /// its <c>WHERE</c> passes, and a row lock is a page write. And on the conflict arm, for a row another session stamped between
-    /// this statement's read and its write.</para>
+    /// Second statement of the touch: stamps <see cref="QueryStoreTextSeen"/> when more than
+    /// <see cref="QueryStoreLivenessTouchGuard.GuardInterval"/> behind, inserting a missing seen row (text written while the
+    /// trigger was off).
+    /// <para>The guard sits twice: <c>ON CONFLICT DO UPDATE</c> locks every conflicting row, a page write, even when its
+    /// <c>WHERE</c> fails, and the conflict arm covers a concurrent stamp.</para>
     /// </summary>
     public static readonly string TouchSeenSql = @"INSERT INTO collect.query_store_text_seen AS s
     (server_id, database_name, query_id, last_seen)
@@ -154,15 +133,10 @@ SET last_seen = EXCLUDED.last_seen
 WHERE s.last_seen < $5::timestamp - " + QueryStoreLivenessTouchGuard.GuardInterval;
 
     /// <summary>
-    /// The third statement: the missing-set probe (#2312), the single-table sibling of <see cref="QueryStorePlanMap.TouchAndProbeSql"/>.
-    /// Per batch row, whether the store holds the text and whether the stored hash still matches the live one. <c>hash_stale</c> is
-    /// the Query Store RESET detector: ids renumber, so id 5 with a different hash names a different statement and its text is
-    /// refetched within one cycle. A hash <see cref="RefreshTextRowSql"/> adopted in this pass reads as current.
-    ///
-    /// <para><c>stamped_at</c> is the seen row's <c>last_seen</c> as <see cref="TouchSeenSql"/> left it, read in the same transaction,
-    /// and NULL for a text the store does not hold. The probe cache counts a confirmation from it
-    /// (<see cref="FetchProbeVerdict.ConfirmedAtUtc"/>), so a cached text is probed again when the guard lets its seen row be
-    /// written.</para>
+    /// Third statement: the missing-set probe (#2312). Per batch row, whether the text is held and its hash still matches.
+    /// <c>hash_stale</c> detects a Query Store reset, where the same id names another statement.
+    /// <para><c>stamped_at</c> is the seen row's <c>last_seen</c> read in the same transaction, NULL if not held. The probe cache
+    /// counts confirmation from it (<see cref="FetchProbeVerdict.ConfirmedAtUtc"/>).</para>
     /// </summary>
     public const string ProbeSql = @"SELECT
     batch.server_id,

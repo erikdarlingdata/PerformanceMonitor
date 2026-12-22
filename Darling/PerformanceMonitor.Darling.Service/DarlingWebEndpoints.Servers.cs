@@ -39,12 +39,9 @@ public static partial class DarlingWebEndpoints
     internal const int MaxCollectorRunBodyBytes = 16 * 1024;
 
     /// <summary>
-    /// The run-collectors-now routes (#5941). <c>POST /api/collectors/run</c> queues a <c>snapshot_now</c> for one server: an empty body
-    /// runs every enabled collector, <c>{"collectors":["name", ...]}</c> only those, even when disabled. It needs the edit seat (403) and
-    /// uses <see cref="SnapshotNowRequests"/>, the MCP tool's guard: 202 queued, 409 when a run is queued or going, 429 (Retry-After)
-    /// within 60 seconds of the last, 400 for an unknown collector, 404 for an unknown server, 403 when the store has no
-    /// <c>config.request_snapshot_now</c> or the login may not execute it. The page polls <c>GET /api/collectors/run/{commandId}</c>
-    /// for the collectors run, the rows, and the ones skipped with the reason.
+    /// The run-collectors-now routes (#5941). <c>POST /api/collectors/run</c> queues <c>snapshot_now</c>: an empty body
+    /// runs every enabled collector, a named list runs those even when disabled. Edit seat only, same guard as the MCP
+    /// tool (<see cref="SnapshotNowRequests"/>). The page polls <c>GET /api/collectors/run/{commandId}</c>.
     /// </summary>
     internal static void MapCollectorRuns(
         WebApplication app, ISnapshotNowStore store, ILogger logger,
@@ -192,12 +189,9 @@ public static partial class DarlingWebEndpoints
     internal const int MaxActiveQueriesLiveBodyBytes = 4 * 1024;
 
     /// <summary>
-    /// The live Active Queries routes (#6386). <c>POST /api/active-queries/live</c> queues the Viewer's argument-less
-    /// <c>fetch_active_queries</c> command through <c>config.request_active_queries_live</c> (the viewer role has no INSERT on the queue).
-    /// Edit seat only (403): 202 queued, 409 when a read is queued or going, 429 (Retry-After) within 10 seconds of the last, 404 for an
-    /// unknown server, 403 when the store login cannot execute the function (a store provisioned earlier).
-    /// <c>GET /api/active-queries/live/{commandId}</c> returns the command's state and the service's PascalCase <c>result_json</c>.
-    /// <c>GET /api/active-queries/live/available</c> says whether this seat and login can queue one.
+    /// The live Active Queries routes (#6386). <c>POST /api/active-queries/live</c> queues <c>fetch_active_queries</c>
+    /// through <c>config.request_active_queries_live</c> (the viewer role has no INSERT on the queue). Edit seat only.
+    /// <c>GET .../{commandId}</c> returns state and result, <c>GET .../available</c> whether this seat can queue.
     /// </summary>
     internal static void MapActiveQueriesLive(
         WebApplication app, IActiveQueriesLiveStore store, ILogger logger,
@@ -360,12 +354,9 @@ public static partial class DarlingWebEndpoints
     internal const int MaxAskAiTitleLength = 500;
 
     /// <summary>
-    /// The Recommendations tab's routes (#6389). <c>POST /api/analyze-now</c> queues the Viewer's argument-less <c>analyze_now</c> command
-    /// through <c>config.request_analyze_now</c> (the viewer role has no INSERT on the queue). Like <see cref="MapActiveQueriesLive"/>:
-    /// edit seat only (403), 202 queued, 409 when a run is queued or going, 429 (Retry-After) within 15 seconds of the last, 404 for an
-    /// unknown server, 403 when the store login cannot execute the function. <c>GET /api/analyze-now/{commandId}</c> is the command's state,
-    /// <c>GET /api/analyze-now/available</c> whether this seat and login can queue a run. <c>GET /api/analysis/ask-ai-prompt</c> returns the
-    /// Viewer's Ask AI text from the shared builder: no key and no model call.
+    /// The Recommendations tab's routes (#6389), shaped like <see cref="MapActiveQueriesLive"/>. The queue goes through
+    /// <c>config.request_analyze_now</c> (the viewer role has no INSERT). Edit seat only.
+    /// <c>GET /api/analysis/ask-ai-prompt</c> returns shared-builder text: no key and no model call.
     /// </summary>
     internal static void MapAnalyzeNow(
         WebApplication app, IAnalyzeNowStore store, NpgsqlDataSource postgres, ILogger logger,
@@ -567,13 +558,9 @@ public static partial class DarlingWebEndpoints
         DarlingWebStoreWrites.Refused("change server action switches", managedStore, adminWritesOff: adminWritesOff);
 
     /// <summary>
-    /// The server action switch routes (#6269). <c>GET /api/server-actions</c> lists every server with a state for each action
-    /// (<c>can_decide</c> is false under the viewer role, which lists only). <c>PUT /api/servers/{id}/actions/{action}</c> with
-    /// <c>{"enabled": true|false}</c> sets one switch: 200 <c>{status: set|unchanged, ...}</c>, 400 for a bad body, an unknown action or a
-    /// signed-in name that cannot be recorded, 403 under the viewer role (a read-only seat is refused first by the method gate), 404 for an
-    /// unknown server, 409 when the engine cannot run the action, 415 without <c>application/json</c>, 503 before the service has published
-    /// its store owner connection. <b>The write runs on that owner connection</b>, because no other role can write the table. The admin
-    /// check is the web login's own privileges (<see cref="AgentChangeUndo.CanDecideAsync"/>) and the method gate. The change is journaled by
+    /// The server action switch routes (#6269). The viewer role only lists. <b>The write runs on the store owner
+    /// connection</b>, because no other role can write the table. The admin check is the web login's own privileges
+    /// (<see cref="AgentChangeUndo.CanDecideAsync"/>) and the method gate. Changes are journaled as
     /// <c>person:&lt;login&gt;</c>, surface <c>web</c>.
     /// </summary>
     internal static void MapServerActions(WebApplication app, NpgsqlDataSource postgres, AgentChangeUndo changes, ILogger logger, StoreOwnerSource? ownerSource, bool managedStore = false,
@@ -680,14 +667,10 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The fleet server-tag write routes (#5085), shaped like <see cref="MapMuteRules"/>: each parses its JSON body and hands it to the
-    /// matching <c>DarlingMcpServerTagTools.*Core</c> over a <see cref="ServerTagStore"/> on the viewer pool, so the web and MCP share the
-    /// rules and answers. <c>application/json</c> is required on every route (CSRF). The admin gate is the seat's method gate
-    /// (<see cref="DarlingWebSeat.IsRequestAllowed"/>), the viewer role's two single-table grants are only the floor beneath it.
-    /// <para><c>POST /api/server-tags</c> (<c>{name, parent_id?, colour?}</c>, 201 on <c>created</c>), <c>PATCH /api/server-tags/{id}</c>
-    /// (the partial <c>changes_json</c>, or <c>{"move":"up"|"down"}</c> to reorder siblings, #6094), <c>DELETE /api/server-tags/{id}?confirm=true</c>
-    /// (the flag rides the query string so the DELETE stays bodyless), <c>POST</c> and <c>DELETE /api/server-tags/{id}/servers</c>
-    /// (<c>{server_ids: [...]}</c>). Statuses are <see cref="ServerTagEnvelopeStatus"/>'s.</para>
+    /// The fleet server-tag write routes (#5085), sharing <c>DarlingMcpServerTagTools.*Core</c> with MCP over the viewer
+    /// pool. <c>application/json</c> is required on every route (CSRF). The admin gate is the seat's method gate
+    /// (<see cref="DarlingWebSeat.IsRequestAllowed"/>). The viewer role's grants are only the floor. The DELETE confirm
+    /// flag rides the query string so it stays bodyless.
     /// </summary>
     internal static void MapServerTags(WebApplication app, NpgsqlDataSource postgres, ILogger logger)
     {
@@ -799,19 +782,11 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The query-tag web routes (#5986), shaped like <see cref="MapServerTags"/>: each write parses its JSON body and hands it to the
-    /// matching <c>DarlingMcpQueryTagTools.*Core</c> or <c>DarlingMcpQueryTagRuleTools.*Core</c> over a viewer-pool store, so the page and
-    /// MCP share the rules and answers. <c>application/json</c> is required on every write. The admin gate is the seat's method gate
-    /// (<see cref="DarlingWebSeat.IsRequestAllowed"/>), the viewer role's grants on the three tag tables are only the floor beneath it.
-    /// A new assignment or rule is stamped <c>created_by</c> with the seat's <see cref="DarlingWebSeat.EditorPrincipal"/>, not <c>mcp</c>.
-    /// <para>Tags: <c>POST /api/query-tags</c> (201), <c>PATCH /api/query-tags/{id}</c> (the partial <c>changes_json</c>),
-    /// <c>DELETE /api/query-tags/{id}?confirm=true</c> (409 <c>confirm_required</c> with counts until the flag rides along),
-    /// <c>POST</c> and <c>DELETE /api/query-tags/{id}/assignments</c>. Unassign is keyed by the assignment's key and server scope, as the
-    /// MCP tool is, the path's tag id is not part of the key.</para>
-    /// <para>Rules: <c>POST /api/query-tag-rules</c> (201), <c>PATCH</c> and <c>DELETE /api/query-tag-rules/{id}</c>,
-    /// <c>GET /api/query-tag-rules[?server_id=]</c> (in the order the rules apply) and <c>GET /api/query-tag-rules/test?...</c> (the dry
-    /// run). The test is a GET so a read-only seat can run it, it writes nothing. Both reads are swept (#4348) because a rule's pattern and
-    /// a sample's matched value are text.</para>
+    /// The query-tag web routes (#5986), shaped like <see cref="MapServerTags"/> and sharing the MCP cores.
+    /// <c>application/json</c> is required on every write. The admin gate is the seat's method gate, the viewer role's
+    /// grants only the floor. <c>created_by</c> is the seat's <see cref="DarlingWebSeat.EditorPrincipal"/>, not <c>mcp</c>.
+    /// <para>Unassign is keyed by assignment key and server scope, not the path's tag id. The rule test is a GET so a
+    /// read-only seat can run it. Both reads are swept (#4348) because patterns and matched values are text.</para>
     /// </summary>
     internal static void MapQueryTags(WebApplication app, NpgsqlDataSource postgres, ILogger logger,
         ReadAdmission? readAdmission = null, ReadLatencyRecorder? readLatencyRecorder = null)
@@ -1341,14 +1316,11 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// Maps a mute-rule verb's string onto the HTTP status, leaving the body untouched: <c>invalid</c> 400, <c>not_found</c> 404,
-    /// <c>already_exists</c> 409 (#4734, the body carries the existing rule's id), any other envelope
-    /// <paramref name="successStatus"/>. <c>unchanged</c> shares the success code as the retry-safe answer, the envelope's <c>status</c>
-    /// carries the distinction. The caught-exception envelope (<c>McpHelpers.FormatError</c>) is 500, classified by
-    /// <see cref="ClassifyToolResponse"/> before the status switch so the failure word is never read as a verb outcome. Any other bare
-    /// string is a shape the cores do not produce and maps to 400, as the read surface does. Pure.
-    /// <para>Since #3739 <c>invalid</c> is answered by the classifier's <c>Refusal</c> kind, the read surface's recognizer. The
-    /// <c>"invalid"</c> case in the parsed switch covers an envelope serialized with other whitespace or key order that missed the prefix test.</para>
+    /// Maps a mute-rule verb's envelope to the HTTP status: <c>invalid</c> 400, <c>not_found</c> 404,
+    /// <c>already_exists</c> 409 (#4734), else <paramref name="successStatus"/>. The caught-exception envelope is 500,
+    /// classified first so it is never read as a verb outcome, and any other bare string is 400.
+    /// <para>The <c>"invalid"</c> case covers an envelope whose whitespace or key order missed the classifier's
+    /// <c>Refusal</c> prefix test (#3739).</para>
     /// </summary>
     internal static int MuteRuleEnvelopeStatus(string result, int successStatus = StatusCodes.Status200OK)
     {
