@@ -26,9 +26,9 @@ public static partial class SensitiveStatements
     /// <summary>
     /// Returns <paramref name="output"/> with every statement-naming string replaced by what the judges return. A value starting with
     /// <c>&lt;</c> goes to <paramref name="xml"/>, any other value of at least <see cref="MinTextChars"/> characters to
-    /// <paramref name="text"/>,
-    /// which also judges keys (a replaced key gets <c>#n</c>, its position in the object, so keys stay unique). Non-JSON output is
-    /// judged whole. Unchanged output is the ORIGINAL instance. Any exception returns <paramref name="refusal"/>, never the input.
+    /// <paramref name="text"/>, which also judges keys (a replaced key gets <c>#n</c>, its position in the object, so
+    /// keys stay unique). Non-JSON output is judged whole. Unchanged output is the ORIGINAL instance. Any exception
+    /// returns <paramref name="refusal"/>, never the input.
     /// </summary>
     internal static string JsonCore(string output, Func<string?, string?> text, Func<string?, string?> xml, string refusal) =>
         JsonCore(
