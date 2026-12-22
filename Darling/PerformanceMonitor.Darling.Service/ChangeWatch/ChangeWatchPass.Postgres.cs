@@ -60,7 +60,7 @@ WHERE rn > 1 AND collection_time > $4 AND installed_version IS DISTINCT FROM pre
 
         /* The baseline is found above, so the reader looks no further back. One reader call serves both statements. Each row is kept only when it is newer than ITS source's mark. */
         foreach (var row in await DarlingPgServerConfigReader.GetConfigChangesAsync(
-                     _readSource, serverId, configBaseline, naiveEnd, PostgresReadCap, cancellationToken, baselineReach: TimeSpan.Zero))
+                     _readSource, serverId, configBaseline, naiveEnd, PostgresReadCap, TimeSpan.Zero, cancellationToken))
         {
             var time = Naive(row.ChangedAtUtc);
             var scoped = row.DatabaseName is not null || row.RoleName is not null;

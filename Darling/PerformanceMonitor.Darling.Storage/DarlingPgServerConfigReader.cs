@@ -645,11 +645,17 @@ public static class DarlingPgServerConfigReader
     /// <para>Only changes at or after <paramref name="startUtc"/> come back. The first capture inside the window is compared with the newest
     /// one before it, looked for no further back than <paramref name="baselineReach"/> (default <see cref="BaselineReach"/>).</para>
     /// </summary>
-    public static async Task<List<PgConfigChangeRow>> GetConfigChangesAsync(
+    public static Task<List<PgConfigChangeRow>> GetConfigChangesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
-        CancellationToken cancellationToken = default, TimeSpan? baselineReach = null)
+        CancellationToken cancellationToken = default) =>
+        GetConfigChangesAsync(postgres, serverId, startUtc, endUtc, limit, BaselineReach, cancellationToken);
+
+    /// <summary>The same feed with its own baseline look-back: zero reads nothing before <paramref name="startUtc"/>.</summary>
+    public static async Task<List<PgConfigChangeRow>> GetConfigChangesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, TimeSpan baselineReach,
+        CancellationToken cancellationToken = default)
     {
-        var floorUtc = startUtc - (baselineReach ?? BaselineReach);
+        var floorUtc = startUtc - baselineReach;
         var serverWide = await ReadChangesAsync(postgres, ConfigChangesSql, scoped: false, serverId, startUtc, endUtc, limit, floorUtc, cancellationToken);
         serverWide = await MarkPlatformResizedAsync(postgres, serverId, serverWide, cancellationToken);
         var scoped = await ReadChangesAsync(postgres, ScopedConfigChangesSql, scoped: true, serverId, startUtc, endUtc, limit, floorUtc, cancellationToken);
