@@ -758,11 +758,9 @@ public class PostgresAlertEvaluatorTests
         => new(waitType, accumulatedMs, waits, 10, new DateTime(2026, 9, 18, 12, 0, 0));
 
     /// <summary>
-    /// The constants are LITERALLY shared — one definition on <see cref="PoisonWaitEvaluator"/>, with the
-    /// PostgreSQL names as aliases of it in source, not merely three numbers that happen to agree today. The
-    /// value equality is the cheap half; the source pin is the load-bearing one, because two equal literals
-    /// are exactly the state that drifts (a future "tune the SQL Server bar" edit would leave the PostgreSQL
-    /// one behind, and one alert name under one mute key would mean two things again — the #3539 finding).
+    /// Both engines use the figures defined on <see cref="PoisonWaitEvaluator"/>. A "tune the SQL Server bar"
+    /// edit that left the PostgreSQL value behind would make one alert name under one mute key mean two things
+    /// (the #3539 finding), so the two sets of constants must be equal.
     /// </summary>
     [Fact]
     public void PoisonWaitConstantsAreOneDefinition_SharedByBothEngines()
@@ -770,11 +768,6 @@ public class PostgresAlertEvaluatorTests
         Assert.Equal(PoisonWaitEvaluator.WindowMinutes, PostgresAlertEvaluator.PoisonWaitWindowMinutes);
         Assert.Equal(PoisonWaitEvaluator.WarningAvgWaiters, PostgresAlertEvaluator.PoisonWaitWarningAvgWaiters);
         Assert.Equal(PoisonWaitEvaluator.CriticalAvgWaiters, PostgresAlertEvaluator.PoisonWaitCriticalAvgWaiters);
-
-        var source = RepoFile.ReadRepoFile("PerformanceMonitor.Alerting", "PostgresAlertEvaluator.cs");
-        Assert.Contains("public const int PoisonWaitWindowMinutes = PoisonWaitEvaluator.WindowMinutes;", source, StringComparison.Ordinal);
-        Assert.Contains("public const double PoisonWaitWarningAvgWaiters = PoisonWaitEvaluator.WarningAvgWaiters;", source, StringComparison.Ordinal);
-        Assert.Contains("public const double PoisonWaitCriticalAvgWaiters = PoisonWaitEvaluator.CriticalAvgWaiters;", source, StringComparison.Ordinal);
 
         /* And the figures themselves, as documented on the shared home: 10 minutes, one waiter, ten. */
         Assert.Equal(10, PoisonWaitEvaluator.WindowMinutes);

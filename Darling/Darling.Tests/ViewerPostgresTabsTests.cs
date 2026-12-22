@@ -289,12 +289,16 @@ public sealed class ViewerPostgresTabsTests
         Assert.DoesNotContain(setup, aurora.Explanation, StringComparison.Ordinal);
         Assert.DoesNotContain("shared_preload_libraries", aurora.Explanation, StringComparison.Ordinal);
 
-        /* No stored list (never read, or the read failed) makes no claim on Aurora either: the log row's own text stands. */
-        var unknown = ViewerDataService.BuildPostgresCollectorHealth(
-            Server(MonitoredEngineKind.AuroraPostgres), collectors, facts, null).Single(r => r.Collector == "pg_kernel_stats");
-        Assert.False(unknown.IsPermanentGap);
-        Assert.True(unknown.IsFault);
-        Assert.Contains(setup, unknown.Explanation, StringComparison.Ordinal);
+        /* #12551: Aurora never offers it, so an unread list changes nothing. Amazon RDS has the stock kind, so the stored RDS fact says it. */
+        var rdsServer = Server(MonitoredEngineKind.Postgres);
+        rdsServer.AwsRdsKind = AwsRdsKind.Rds;
+        foreach (var server in new[] { Server(MonitoredEngineKind.AuroraPostgres), rdsServer })
+        {
+            var managed = ViewerDataService.BuildPostgresCollectorHealth(server, collectors, facts, null).Single(r => r.Collector == "pg_kernel_stats");
+            Assert.True(managed.IsPermanentGap);
+            Assert.False(managed.IsFault);
+            Assert.DoesNotContain(setup, managed.Explanation, StringComparison.Ordinal);
+        }
 
         /* Vanilla PostgreSQL is untouched even when handed the same list. */
         var vanilla = ViewerDataService.BuildPostgresCollectorHealth(

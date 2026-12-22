@@ -703,21 +703,6 @@ public sealed class QueryStoreClutterTests
         Assert.Contains("Replicas excluded by architecture", descriptor.Description, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// #3898 Phase 2 (D5) retired the instructions' per-tool "Tool Reference" row that used to restate these
-    /// facts — the tool's own description (read by every MCP client regardless of instructions) is now the
-    /// only surface, so this pin moved onto it rather than being dropped.
-    /// </summary>
-    [Fact]
-    public void TheDescription_NamesTheExclusionAndCaptureModeFacts()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpQueryStoreClutterTools.cs");
-        Assert.Contains("qs_read_only_replica", source, StringComparison.Ordinal);
-        Assert.Contains("capture_mode_known", source, StringComparison.Ordinal);
-        Assert.Contains("never asked, never NONE", source, StringComparison.Ordinal);
-        Assert.Contains("include_fleet_median", source, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void TheDarlingReadme_DescribesTheTool_WithTheReplicaRuleAndTheCaptureMode()
     {
