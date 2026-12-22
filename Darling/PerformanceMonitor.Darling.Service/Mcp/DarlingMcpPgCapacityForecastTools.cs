@@ -43,7 +43,7 @@ public sealed class DarlingMcpPgCapacityForecastTools
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
-        var validation = DarlingReadWindow.Validate(24, as_of, out var asOf);
+        var validation = DarlingReadWindow.Validate(24, as_of, out var windowEnd);
         if (validation != null) return validation;
 
         try
@@ -52,9 +52,9 @@ public sealed class DarlingMcpPgCapacityForecastTools
                 postgres, resolved.ServerId, resolved.DisplayName, "pg_database_stats", cancellationToken);
             if (notCollected != null) return notCollected;
 
-            var data = await DarlingPgCapacityForecastReader.ReadAsync(postgres, resolved.ServerId, asOf, cancellationToken);
+            var data = await DarlingPgCapacityForecastReader.ReadAsync(postgres, resolved.ServerId, windowEnd, cancellationToken);
             ReadScope.NoteSource(ReadScope.SourceRaw);
-            var forecast = PgCapacityForecast.Build(data, asOf);
+            var forecast = PgCapacityForecast.Build(data, windowEnd);
             return Serialize(resolved.DisplayName, forecast);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
