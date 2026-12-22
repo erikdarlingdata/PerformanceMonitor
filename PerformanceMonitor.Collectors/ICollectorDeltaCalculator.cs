@@ -238,4 +238,22 @@ public interface ICollectorDeltaCalculator
         IReadOnlyDictionary<string, DateTime> returned, DateTime? windowStart, bool advance, DateTime time)
     {
     }
+
+    /// <summary>
+    /// #12625: a windowed family's read succeeded. Rolls the groups' pass window even when it returned no rows, and
+    /// notes when work could have gone unread: <paramref name="capped"/>, or <paramref name="database"/> not read for
+    /// longer than the read window.
+    /// </summary>
+    void NoteWindowedRead(int serverId, IReadOnlyList<string> groups, string? database, bool capped, DateTime collectionTime)
+    {
+    }
+
+    /// <summary>
+    /// #12625: records when a key's counter series began (creation_time, cached_time). A changed start means the plan
+    /// was cached or compiled again, so the key's baselines in <paramref name="groups"/> become zero.
+    /// </summary>
+    void NoteSeries(int serverId, IReadOnlyList<string> groups, string seriesGroup, string key, DateTime seriesStart,
+        DateTime collectionTime)
+    {
+    }
 }

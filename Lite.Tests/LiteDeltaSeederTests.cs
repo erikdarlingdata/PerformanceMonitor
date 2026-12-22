@@ -340,6 +340,22 @@ public sealed class LiteDeltaSeederTests : IClassFixture<SharedDuckDbFixture>, I
         Assert.Equal(2, deltas.CalculateDelta(RecentServerId, "proc_stats_exec", "db.dbo.proc3", 5, now, Gap));
     }
 
+    /// <summary>#12625: procedure_stats stores only what moved, so its seed reads the gap policy's hour. A procedure
+    /// last stored 40 minutes before the restart keeps its next interval.</summary>
+    [Fact]
+    public async Task Seed_ProcedureStats_AProcedureStoredFortyMinutesBeforeARestart_KeepsItsNextInterval()
+    {
+        var now = Truncate(DateTime.UtcNow);
+        await InsertProcedureStatsAsync(RecentServerId, now.AddMinutes(-40), "0x40", "db", "dbo", "p40", executions: 10);
+
+        var deltas = new DeltaCalculator(NullLogger.Instance);
+        await deltas.SeedFromDatabaseAsync(_duckDb);
+
+        Assert.Equal(5, deltas.CalculateDeltaWithInterval(RecentServerId, "proc_stats_exec", "0x40", 15, out var interval,
+            now, CollectorDeltaCalculator.DefaultMaxGapSeconds));
+        Assert.Equal(2400, interval);
+    }
+
     /// <summary>
     /// #3540 (v61): query_stats is KEY-seeded from the rows that carry the offsets, with the key spelled exactly
     /// as the collector spells it — the raw offsets, <c>-1</c> included. A key present only in the OLDER pass

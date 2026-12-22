@@ -84,10 +84,10 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
 
     /// <summary>
     /// How far back a restart re-seed reads when restoring baselines from a host's own store.
-    /// Fifteen minutes keeps the read inside one store chunk, so TimescaleDB excludes the rest of the
-    /// hypertable instead of scanning every chunk (#1772).
+    /// The slowest allowed cadence plus five minutes of slack, so a collector on any allowed schedule is seeded
+    /// (#12625). The bound stays short, so TimescaleDB excludes all but the newest chunks (#1772).
     /// </summary>
-    public static readonly TimeSpan SeedLookback = TimeSpan.FromMinutes(15);
+    public static readonly TimeSpan SeedLookback = TimeSpan.FromMinutes(MaxDeltaFrequencyMinutes + 5);
 
     /// <summary>
     /// The cutoff a seed read binds to its <c>collection_time &gt;= $1</c> bound. Naive UTC because Npgsql 6+
@@ -113,6 +113,107 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
 
     /// <summary>The <c>collection_time &gt;= $1</c> bound for the query_stats seed read; see <see cref="GapPolicySeedLookback"/>.</summary>
     public static DateTime QueryStatsSeedCutoff() => GapPolicySeedCutoff();
+
+    /// <summary>
+    /// #12625: how long a windowed family keeps the baseline of a key that is not being read. A day plus slack, so
+    /// a nightly statement still has one at its next run.
+    /// </summary>
+    public static readonly TimeSpan IdleBaselineRetention = TimeSpan.FromHours(26);
+
+    /// <summary>
+    /// #12625: the most idle baselines one windowed delta group keeps per server, oldest dropped first. A key is
+    /// about 1 KB across a family's groups (a key string of two hex handles, held once, plus one dictionary entry per
+    /// group), so the worst case is about 20 MB per family per server.
+    /// </summary>
+    public const int MaxIdleBaselinesPerGroup = 20_000;
+
+    /// <summary>
+    /// #12625: true for the groups of the families read through a recent-activity window (query_stats and
+    /// procedure_stats). A key absent from their read is idle, not lost, so their gap policy measures from the
+    /// group's previous successful pass instead of the key's last sighting.
+    /// </summary>
+    private static bool IsWindowed(string group)
+        => group.StartsWith("query_stats_", StringComparison.Ordinal)
+           || group.StartsWith("proc_stats_", StringComparison.Ordinal);
+
+    /// <summary>#12625: what a windowed group remembers about the passes themselves.</summary>
+    private sealed class WindowState
+    {
+        /// <summary>The first pass after the latest collector gap over the limit. A baseline older than it is dead.</summary>
+        public DateTime? GapAt;
+
+        /// <summary>The latest pass at which work could have gone unread (a capped read, a database not read for longer
+        /// than the read window, a restart, a rolled-back write). A baseline older than it reports its own whole span.</summary>
+        public DateTime? IncompleteAt;
+    }
+
+    private readonly ConcurrentDictionary<int, ConcurrentDictionary<string, WindowState>> _windows = new();
+
+    private WindowState Window(int serverId, string group)
+        => _windows.GetOrAdd(serverId, _ => new ConcurrentDictionary<string, WindowState>())
+            .GetOrAdd(group, _ => new WindowState());
+
+    private void MarkIncomplete(int serverId, string group, DateTime at)
+    {
+        if (IsWindowed(group))
+        {
+            var window = Window(serverId, group);
+            if (window.IncompleteAt is not { } marked || at > marked)
+            {
+                window.IncompleteAt = at;
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public void NoteWindowedRead(int serverId, IReadOnlyList<string> groups, string? database, bool capped, DateTime collectionTime)
+    {
+        if (groups is null || groups.Count == 0)
+        {
+            return;
+        }
+
+        /* Per database, because an Azure SQL Database pass succeeds when its siblings do while one database is not read. */
+        var lastRead = PreviousPass(serverId, groups[0] + "|read|" + database, (DateTime?)collectionTime);
+        var hole = lastRead is { } last && (collectionTime - last).TotalSeconds > MaxReadWatermarkGapSeconds;
+
+        foreach (var group in groups)
+        {
+            /* A read that returned no rows is still a successful pass. */
+            PreviousPass(serverId, group, (DateTime?)collectionTime);
+            if (capped || hole)
+            {
+                MarkIncomplete(serverId, group, collectionTime);
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public void NoteSeries(int serverId, IReadOnlyList<string> groups, string seriesGroup, string key, DateTime seriesStart,
+        DateTime collectionTime)
+    {
+        PreviousPass(serverId, seriesGroup, (DateTime?)collectionTime);
+        var serverCache = _cache.GetOrAdd(serverId, _ => new ConcurrentDictionary<string, ConcurrentDictionary<string, (long Value, DateTime? Timestamp)>>());
+        var markers = serverCache.GetOrAdd(seriesGroup, _ => new ConcurrentDictionary<string, (long Value, DateTime? Timestamp)>());
+        SweepIfDue(serverId, seriesGroup, markers, collectionTime, DefaultMaxGapSeconds);
+
+        var restarted = markers.TryGetValue(key, out var marker) && marker.Value != seriesStart.Ticks;
+        markers[key] = (seriesStart.Ticks, collectionTime);
+        if (!restarted)
+        {
+            return;
+        }
+
+        /* The plan was cached or compiled again: its counters restarted from zero after the baseline was taken. */
+        foreach (var group in groups)
+        {
+            if (group != seriesGroup && serverCache.TryGetValue(group, out var groupCache)
+                && groupCache.TryGetValue(key, out var baseline))
+            {
+                groupCache[key] = (0L, baseline.Timestamp);
+            }
+        }
+    }
 
     /// <summary>
     /// Cache structure: serverId -> collectorName -> key -> (previousValue, timestamp)
@@ -207,11 +308,43 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
         }
 
         var passTime = collectionTime.Value;
+        var windowed = IsWindowed(collectorName);
+        DateTime? gapAt = windowed ? Window(serverId, collectorName).GapAt : null;
+        var previousPass = windowed && _passes.TryGetValue(serverId, out var passes) && passes.TryGetValue(collectorName, out var pass)
+            ? pass.Previous
+            : null;
+        var idle = new List<KeyValuePair<string, (long Value, DateTime? Timestamp)>>();
         foreach (var entry in collectorCache)
         {
-            if (entry.Value.Timestamp is { } stamp && (passTime - stamp).TotalSeconds > gap)
+            if (entry.Value.Timestamp is not { } stamp)
+            {
+                continue;
+            }
+
+            var dead = windowed
+                ? passTime - stamp > IdleBaselineRetention || stamp < gapAt
+                : (passTime - stamp).TotalSeconds > gap;
+            if (dead)
             {
                 collectorCache.TryRemove(entry);
+            }
+            else if (stamp < previousPass)
+            {
+                idle.Add(entry);
+            }
+        }
+
+        if (idle.Count > MaxIdleBaselinesPerGroup)
+        {
+            /* The key breaks ties, so every group of a family drops the same keys. */
+            idle.Sort(static (a, b) =>
+            {
+                var byTime = Nullable.Compare(a.Value.Timestamp, b.Value.Timestamp);
+                return byTime != 0 ? byTime : string.CompareOrdinal(a.Key, b.Key);
+            });
+            for (var i = 0; i < idle.Count - MaxIdleBaselinesPerGroup; i++)
+            {
+                collectorCache.TryRemove(idle[i]);
             }
         }
 
@@ -233,6 +366,12 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
         }
 
         var byCollector = _passes.GetOrAdd(serverId, _ => new ConcurrentDictionary<string, (DateTime, DateTime?)>());
+        if (IsWindowed(collectorName) && byCollector.TryGetValue(collectorName, out var last)
+            && (collectionTime.Value - last.Current).TotalSeconds > DefaultMaxGapSeconds)
+        {
+            Window(serverId, collectorName).GapAt = collectionTime.Value;
+        }
+
         var updated = byCollector.AddOrUpdate(
             collectorName,
             _ => (collectionTime.Value, null),
@@ -387,6 +526,7 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
            credit a full counter to an interval that never happened. */
         _passes.TryRemove(serverId, out _);
         _sweeps.TryRemove(serverId, out _);
+        _windows.TryRemove(serverId, out _);
         /* #9533: a read watermark and the activity record belong to the baselines they were measured against. */
         _readWatermarks.TryRemove(serverId, out _);
         _lastActive.TryRemove(serverId, out _);
@@ -426,6 +566,14 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
             foreach (var group in groups)
             {
                 serverSweeps.TryRemove(group, out _);
+            }
+        }
+
+        if (_windows.TryGetValue(serverId, out var serverWindows))
+        {
+            foreach (var group in groups)
+            {
+                serverWindows.TryRemove(group, out _);
             }
         }
 
@@ -634,6 +782,7 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
             {
                 foreach (var (group, existed, current, previous) in passes)
                 {
+                    _owner.MarkIncomplete(_serverId, group, _time);
                     if (!serverPasses.TryGetValue(group, out var now) || now.Current != _time)
                     {
                         continue;
@@ -886,10 +1035,25 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
             /* Update: compute delta atomically */
             (_, previous) =>
             {
+                /* #12625: a windowed family's key is absent from the read while it is idle, so its age says nothing
+                   about the collector. The gap is the collector's own, and the span is since its previous pass. */
+                DateTime? spanStart = previous.Timestamp;
+                var gapped = false;
+                if (IsWindowed(collectorName) && previousPass is { } passed && previous.Timestamp is { } seen
+                    && collectionTime.HasValue)
+                {
+                    var window = Window(serverId, collectorName);
+                    gapped = maxGapSeconds > 0 && seen < window.GapAt;
+                    spanStart = seen < window.IncompleteAt || seen > passed ? seen : passed;
+                }
+                else if (maxGapSeconds > 0 && collectionTime.HasValue && previous.Timestamp.HasValue)
+                {
+                    gapped = (collectionTime.Value - previous.Timestamp.Value).TotalSeconds > maxGapSeconds;
+                }
+
                 /* Gap detection: if too much time has passed since the last cached value,
                    treat this as a new baseline to avoid inflated deltas after app restarts */
-                if (maxGapSeconds > 0 && collectionTime.HasValue && previous.Timestamp.HasValue
-                    && (collectionTime.Value - previous.Timestamp.Value).TotalSeconds > maxGapSeconds)
+                if (gapped)
                 {
                     delta = 0;
                     interval = 0;
@@ -898,8 +1062,8 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
 
                 /* Seconds between the previous and current collection, when both timestamps exist —
                    the wall-clock span this delta accrued over. */
-                interval = (collectionTime.HasValue && previous.Timestamp.HasValue)
-                    ? (int)(collectionTime.Value - previous.Timestamp.Value).TotalSeconds
+                interval = (collectionTime.HasValue && spanStart.HasValue)
+                    ? (int)(collectionTime.Value - spanStart.Value).TotalSeconds
                     : 0;
 
                 if (currentValue < previous.Value)
@@ -975,6 +1139,8 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     {
         var byCollector = _passes.GetOrAdd(serverId, _ => new ConcurrentDictionary<string, (DateTime, DateTime?)>());
         byCollector[collectorName] = (current, previous);
+        /* #12625: the store holds only the rows a run wrote, so a baseline older than the last stored pass keeps its own span. */
+        MarkIncomplete(serverId, collectorName, current);
     }
 
     /// <summary>

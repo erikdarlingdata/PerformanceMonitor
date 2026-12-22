@@ -48,7 +48,7 @@ public class DeltaCalculator : CollectorDeltaCalculator
          collection_time DESC over the
          cutoff window returns each key's newest row instead. Its bound is the single
          collection_time >= $1 on its only table read: there is no inner aggregate to bind a second
-         time, and the window's rows are the whole working set (one sort over fifteen minutes of one
+         time, and the window's rows are the whole working set (one sort over an hour of one
          family). A key seeded from an older row inside the window carries that row's timestamp, so
          its first delta spans a longer interval than the in-memory cache would have measured; the
          value is exact (the counter was idle in between, or since #7419 the row ranked below the per-run cap and was not stored, so the delta is the work since the stored row) and the
@@ -223,7 +223,7 @@ ORDER BY server_id, sql_handle, statement_start_offset, statement_end_offset, pl
             await SeedFamilyAsync("memory_grant_stats", () => SeedMemoryGrantStatsAsync(connection, cutoff));
             await SeedFamilyAsync("latch_stats", () => SeedLatchStatsAsync(connection, cutoff));
             await SeedFamilyAsync("spinlock_stats", () => SeedSpinlockStatsAsync(connection, cutoff));
-            await SeedFamilyAsync("procedure_stats", () => SeedProcedureStatsAsync(connection, cutoff));
+            await SeedFamilyAsync("procedure_stats", () => SeedProcedureStatsAsync(connection, GapPolicySeedCutoff()));
             await SeedFamilyAsync("query_stats", () => SeedQueryStatsAsync(connection, QueryStatsSeedCutoff()));
 
             _logger?.LogInformation(
