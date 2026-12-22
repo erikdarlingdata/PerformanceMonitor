@@ -13,15 +13,10 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The pure reference implementation of the plan-cache anomaly detector's correctness rules (section 2). Production
-/// runs the equivalent logic as one T-SQL statement against <c>collect.query_stats</c>, which cannot be unit-tested
-/// here, so this class encodes the same row-level exclusion and per-exec math for headless tests (2a).
-///
-/// <para>The two raw-total contamination arms the delta framework (install/05_delta_framework.sql) injects, the
-/// first collection of a plan_handle and the first post-restart row, are excluded at the row level: a row is a real
-/// inter-collection delta only when an earlier collection exists for the same (sql_handle, offsets, plan_handle)
-/// whose collection_time is both before this row and after this row's server_start_time. The per-exec figures and the
-/// materiality CPU sum use only real-delta rows.</para>
+/// The pure reference of the plan-cache anomaly detector's rules, for headless tests: production runs the same logic as one
+/// T-SQL statement against <c>collect.query_stats</c>.
+/// <para>A plan_handle's first collection and the first post-restart row are raw totals, not deltas, so they are excluded per
+/// row. Per-exec figures and the materiality CPU sum use only real-delta rows (<see cref="IsRealDeltaRow"/>).</para>
 /// </summary>
 public static class PlanCacheAnomalyDetector
 {
@@ -56,17 +51,11 @@ public static class PlanCacheAnomalyDetector
         double TotalCpuMs);
 
     /// <summary>
-    /// True when this row is a real inter-collection delta (not a first-collection or first-post-restart raw-total
-    /// row): an earlier collection exists for the same (sql_handle, offsets, plan_handle) whose collection_time is
-    /// &lt; this row's and &gt; this row's server_start_time. This one predicate drops both contamination arms by
-    /// row, without sample_interval_seconds.
-    ///
-    /// <para>It is the restart test for rows held in memory with their <c>server_start_time</c> beside them. The SQL
-    /// baseline tiers (Lite's <c>BaselineProvider</c>, Darling's <c>PgBaselineProvider</c>) do not restate it: the
-    /// collector stores a counter that went backwards as delta 0 with <c>sample_interval_seconds = 0</c>
-    /// (<c>CollectorDeltaCalculator</c>), a stronger witness than a prior-row test because the collector saw the
-    /// reset. Those tiers keep their <c>LAG &gt; N</c> magnitude heuristic only for pre-column rows whose interval was
-    /// never recorded (#3653 A10).</para>
+    /// True when the row is a real inter-collection delta: an earlier collection of the same (sql_handle, offsets, plan_handle)
+    /// is after this row's server_start_time. This drops both contamination arms without sample_interval_seconds.
+    /// <para>The SQL baseline tiers (Lite's <c>BaselineProvider</c>, Darling's <c>PgBaselineProvider</c>) do not restate it:
+    /// <c>CollectorDeltaCalculator</c> stores a backwards counter as delta 0 with <c>sample_interval_seconds = 0</c>. They keep a
+    /// <c>LAG &gt; N</c> heuristic only for rows with no interval recorded (#3653).</para>
     /// </summary>
     public static bool IsRealDeltaRow(StatRow row, IReadOnlyList<StatRow> all) =>
         all.Any(prior =>

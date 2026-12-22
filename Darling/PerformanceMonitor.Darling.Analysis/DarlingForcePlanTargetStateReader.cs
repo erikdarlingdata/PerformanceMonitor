@@ -20,30 +20,19 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// The Postgres read behind <c>FactRemediation.BuildStructuredRemediation</c>'s state-taking overload (#3652): Lite's
-/// <c>ForcePlanTargetStateReader</c> ported shape-for-shape (same CTEs, same column list in the same order), so the Lite.Tests parity
-/// pin can hold the two texts equal but for view names and parameter casts, and the two SKUs cannot reach different verdicts from the
-/// same facts. The mechanism remarks live on the Lite twin.
-///
-/// <para><b>Access path.</b> Both halves are bounded by <c>server_id = $1 AND collection_time &gt; $2</c>, $2 the service clock minus
-/// <see cref="ForcePlanTargetState.Lookback"/>, bound and never <c>now() - interval</c> (see
-/// <c>DarlingAlertReadAdapter.ForcePlanFailuresSql</c>). The distinct target queries are an inner JOIN (<c>target_queries</c>) rather
-/// than an EXISTS filter so the planner MAY drive from them and seek <c>idx_query_store_stats_server_db_query_plan_time</c> per target.
-/// "May" on purpose: on the seeded rig both forms planned as an index scan on <c>(server_id, collection_time &gt; $2)</c> with the
-/// targets as a join filter, a row-count decision only the production EXPLAIN can settle (#3573: reference a column the chosen index
-/// lacks and nothing fails, the plan just changes shape). <c>plan_correction</c> holds one row per open recommendation per capture,
-/// millions of rows in a day or two. The recommendation half reads it through <c>idx_plan_correction_server_db_query_time</c> (V280,
-/// <c>recommendation_name IS NOT NULL</c>), seeking each target query newest first. The enablement half's per-database probe reads
-/// <c>idx_plan_correction_time</c>.</para>
-///
-/// <para><b>The enablement half stops at one row per target database (#8570).</b> A LATERAL probe per distinct target database walks
-/// <c>idx_plan_correction_time</c> newest first through the last hour of the lookback and stops at that database's first row. A
-/// database with no row in that hour goes to ONE numbered pass over the lookback for just those databases, which does not run when
-/// every database was found. MATERIALIZED so the join to the targets reads the two branches once, not once per target row.</para>
-///
-/// <para><b>The VALUES rows carry casts.</b> Postgres types a <c>VALUES</c> column from its first row and an untyped parameter there
-/// is <c>unknown</c>, so every row spells <c>$n::text, $n::bigint, $n::bigint</c>. DuckDB infers from the bound value, so the Lite
-/// twin omits them.</para>
+/// The Postgres read behind <c>FactRemediation.BuildStructuredRemediation</c>'s state-taking overload (#3652). It is Lite's
+/// <c>ForcePlanTargetStateReader</c> with the same CTEs and column order: a Lite.Tests parity test holds the texts equal but
+/// for view names and casts, so both SKUs reach the same verdicts. Mechanism remarks are on the Lite twin.
+/// <para>Both halves are bounded by <c>server_id = $1 AND collection_time &gt; $2</c>, $2 from the service clock, never <c>now() - interval</c> (see
+/// <c>DarlingAlertReadAdapter.ForcePlanFailuresSql</c>). <c>target_queries</c> is an inner JOIN, not EXISTS, so the planner
+/// MAY seek <c>idx_query_store_stats_server_db_query_plan_time</c> per target. A column the chosen index lacks changes the
+/// plan silently (#3573). The recommendation half seeks <c>idx_plan_correction_server_db_query_time</c> (V280,
+/// <c>recommendation_name IS NOT NULL</c>) newest first, because <c>plan_correction</c> grows very fast. The enablement probe
+/// reads <c>idx_plan_correction_time</c>.</para>
+/// <para>The enablement half stops at one row per target database (#8570): a LATERAL probe over the last hour of the
+/// lookback, then one numbered pass for only the databases not found. MATERIALIZED so the join reads both branches once.</para>
+/// <para>Every <c>VALUES</c> row casts its parameters (<c>$n::text, $n::bigint, $n::bigint</c>), because Postgres types an
+/// untyped one <c>unknown</c>. DuckDB infers, so Lite omits them.</para>
 /// </summary>
 public static class DarlingForcePlanTargetStateReader
 {
