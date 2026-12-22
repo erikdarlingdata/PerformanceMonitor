@@ -649,22 +649,26 @@ const heldNoteSlots = new WeakSet();
 
 /** #12588: gives up the slot's reserve for a note, the held height and the `with-note` class, so a tab that draws no note keeps no room for one. */
 function releaseNoteHeight(slot) {
-  if (heldNoteSlots.delete(slot)) slot.style.removeProperty("--tab-note-height");
+  dropHeldNoteHeight(slot);
   slot.className = slot.className.replace(/\s*\bwith-note\b/, "");
 }
 
-/** #12588: remembers the height the tab's note drew and holds it in the slot, so the next visit reserves that height before the card arrives and a note that
- *  drew differently replaces it. A tab that drew no note forgets its height. A height that is not one (no layout, past the cap) leaves what was there. */
+/** #12588: drops the height the slot held for the note, so the drawn note's own content sets the slot's height and a resize that rewraps it leaves no gap. */
+function dropHeldNoteHeight(slot) {
+  if (slot && heldNoteSlots.delete(slot)) slot.style.removeProperty("--tab-note-height");
+}
+
+/** #12588: remembers the height the tab's note drew, so the next visit reserves that height before the card arrives and a note that drew differently replaces
+ *  it, and drops the slot's held height. A tab that drew no note forgets its height. A height that is not one (no layout, past the cap) is not remembered. */
 export function settleNoteHeight(tabsSlot, noteSlot, tab, postgres) {
+  dropHeldNoteHeight(tabsSlot);
   const key = noteHeightKey(tab.id, postgres);
   if (!noteSlot.firstChild) {
     forgetNoteHeight(key);
     return;
   }
   const px = Math.round(noteSlot.offsetHeight);
-  if (!isNoteHeight(px)) return;
-  rememberNoteHeight(key, px);
-  if (tabsSlot) holdNoteHeight(tabsSlot, px);
+  if (isNoteHeight(px)) rememberNoteHeight(key, px);
 }
 
 let reachSlot = null;

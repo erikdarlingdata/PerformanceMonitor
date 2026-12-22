@@ -193,17 +193,18 @@ public sealed class WebTileTruthsTests
         var x = NoteHeight();
         Assert.Equal("subtabs-slot with-note", x.GetProperty("firstVisit").GetProperty("className").GetString());
         Assert.Equal(JsonValueKind.Null, x.GetProperty("firstVisit").GetProperty("held").ValueKind);
-        Assert.Equal("96px", x.GetProperty("drawn").GetProperty("held").GetString());
+        // Once the note is drawn its own content sets the height, so a resize that rewraps it leaves no gap under it.
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("drawn").GetProperty("held").ValueKind);
         Assert.Equal(96, x.GetProperty("drawn").GetProperty("stored").GetInt32());
         Assert.Equal("subtabs-slot with-note", x.GetProperty("revisit").GetProperty("className").GetString());
         Assert.Equal("96px", x.GetProperty("revisit").GetProperty("held").GetString());
         Assert.Equal("subtabs-slot with-note", x.GetProperty("otherEngine").GetProperty("className").GetString());
         Assert.Equal(JsonValueKind.Null, x.GetProperty("otherEngine").GetProperty("held").ValueKind);
 
-        // The page's own write: the card of a server remembered as PostgreSQL draws the note, and its measured height is stored under that engine and tab and held on the slot.
+        // The page's own write: the card of a server remembered as PostgreSQL draws the note, and its measured height is stored under that engine and tab, not held on the slot.
         var written = x.GetProperty("written");
         Assert.Equal(JsonValueKind.Null, written.GetProperty("before").GetProperty("held").ValueKind);
-        Assert.Equal("84px", written.GetProperty("after").GetProperty("held").GetString());
+        Assert.Equal(JsonValueKind.Null, written.GetProperty("after").GetProperty("held").ValueKind);
         Assert.Equal(84, written.GetProperty("stored").GetInt32());
         Assert.Equal(JsonValueKind.Null, written.GetProperty("otherEngine").ValueKind);
     }
@@ -211,10 +212,10 @@ public sealed class WebTileTruthsTests
     [Fact]
     public void TheServerPageTabSlot_ReplacesTheRememberedNoteHeight_WhenTheNoteDrawsADifferentHeight_AndForgetsItWhenNoNoteDraws()
     {
-        // #12588: the height of the note that drew replaces the remembered one, in the slot and for the next visit. A measure that is not a height (no layout) leaves it,
+        // #12588: the height of the note that drew replaces the remembered one for the next visit. A measure that is not a height (no layout) leaves it,
         // and a tab that drew no note forgets it, so the next visit reserves one line again.
         var x = NoteHeight();
-        Assert.Equal("48px", x.GetProperty("changed").GetProperty("held").GetString());
+        Assert.Equal(JsonValueKind.Null, x.GetProperty("changed").GetProperty("held").ValueKind);
         Assert.Equal(48, x.GetProperty("changed").GetProperty("stored").GetInt32());
         Assert.Equal("48px", x.GetProperty("revisitChanged").GetProperty("held").GetString());
         Assert.Equal(JsonValueKind.Null, x.GetProperty("notAHeight").GetProperty("held").ValueKind);
