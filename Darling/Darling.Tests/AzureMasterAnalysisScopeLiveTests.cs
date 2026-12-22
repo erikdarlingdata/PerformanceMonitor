@@ -289,8 +289,8 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
         await (Task)typeof(DarlingWorker).GetMethod("RunAnalysisPassAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
             .Invoke(worker, new object?[]
             {
-                ServerId, ServerName, ServerName, null, null, false, null, TestContext.Current.CancellationToken,
-                Separate, (Action<DarlingAnalysisService, Task>)((service, _) => built = service),
+                ServerId, ServerName, ServerName, null, null, false, null, Separate,
+                TestContext.Current.CancellationToken, (Action<DarlingAnalysisService, Task>)((service, _) => built = service),
             })!;
 
         Assert.Same(Separate, built!.SeparatelyMonitoredDatabases);
