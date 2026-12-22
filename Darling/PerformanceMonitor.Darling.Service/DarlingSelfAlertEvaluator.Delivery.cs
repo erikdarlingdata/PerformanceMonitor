@@ -428,7 +428,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <para>Only a metric whose fire row the store read can find again is seeded. A per-server key is the row's
     /// <c>server_id</c>. The three single-key fleet alerts (Custom Alert Rules Unhealthy, External Alerts Undelivered,
     /// Collection Falling Behind) are read from <c>server_id</c> 0 by metric name
-    /// (<see cref="AlertHistoryServerIdentity.FleetSingleKeyMetrics"/>). The per-job and per-cost-key fleet alerts write
+    /// (<see cref="AlertHistoryServerIdentity.FleetSingleKeyMetrics"/>, which the three plan content alerts are among). The per-job and per-cost-key fleet alerts write
     /// every key under <c>server_id</c> 0 and one server name, so they are told apart by the exact <c>alert_key</c>
     /// their rows carry (<see cref="KeyedFleetMetrics"/>, V234, #7076). Rows without a key are not matched.</para>
     /// </summary>
@@ -453,6 +453,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
             [RetentionHoldMetric] = new[] { RetentionHoldClearedMetric },
             [RawPurgeOverHorizonMetric] = new[] { RawPurgeOverHorizonClearedMetric },
             [ComposeHoursStuckMetric] = new[] { ComposeHoursStuckClearedMetric },
+            [ToastSlackMetric] = new[] { ToastSlackClearedMetric },
+            [PlanContentDefaultRowsMetric] = new[] { PlanContentDefaultRowsClearedMetric },
+            [PlanContentExpiryHeldMetric] = new[] { PlanContentExpiryHeldClearedMetric },
+            [PlanContentDanglingStampsMetric] = new[] { PlanContentDanglingStampsClearedMetric },
         };
 
     /// <summary>
@@ -464,7 +468,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private static readonly HashSet<string> KeyedFleetMetrics = new(StringComparer.Ordinal)
     {
         JobCadenceMetric, RetentionHoldMetric, RawPurgeOverHorizonMetric, ComposeHoursStuckMetric,
-        CompressionJobMetric, RefreshJobStuckMetric, RetentionJobStuckMetric, DailyRollupStaleMetric,
+        CompressionJobMetric, RefreshJobStuckMetric, RetentionJobStuckMetric, DailyRollupStaleMetric, ToastSlackMetric,
     };
 
     /// <summary>
