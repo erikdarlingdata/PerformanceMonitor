@@ -86,8 +86,6 @@ public static partial class DarlingWebEndpoints
     public static readonly IReadOnlySet<string> ExcludedToolNames = new HashSet<string>(StringComparer.Ordinal)
     {
         "analyze_server",
-        // #12770: an MCP read for now. The web panel that reads it removes this row.
-        "get_pg_capacity_forecast",
         // #9642: the web access groups are managed from the Viewer and these MCP tools. The web dashboard serves no page for them, so a group list is not a page read.
         "get_web_access_groups",
         // #9642: the five writes are group administration. A web seat reads no endpoint for them, so a web session never holds group admin.

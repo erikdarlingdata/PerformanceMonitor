@@ -6200,6 +6200,11 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" x:Name="PgStorageNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -6510,10 +6515,49 @@
 
                 <!-- #12052 sequence headroom. Sequences and the key columns they feed, fullest first. A sequence the monitoring login cannot read
                      shows its band as "not readable" and the Note column names the grant: it is never drawn as healthy. -->
-                <TextBlock Grid.Row="13" Text="Sequence capacity - how close each sequence and its key column are to the end of their range" FontWeight="SemiBold" Margin="0,10,0,2"/>
-                <TextBlock Grid.Row="14" x:Name="PgSequenceCapacityNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="13" Text="Capacity forecast - when disk, IDs, sequences and connections run out" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="14" x:Name="PgCapacityForecastNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="15" x:Name="PgSequenceCapacityGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                <DataGrid Grid.Row="15" x:Name="PgCapacityForecastGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Resource" Binding="{Binding Resource}" Width="120"/>
+                        <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="220"/>
+                        <DataGridTextColumn Header="Runs Out" Binding="{Binding RunsOut}" SortMemberPath="DateUtc" Width="130"/>
+                        <DataGridTextColumn Header="Days Left" Binding="{Binding DaysLeft}" SortMemberPath="DaysLeftSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                        <DataGridTextColumn Header="Used" Binding="{Binding Used}" SortMemberPath="UsedSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                        <DataGridTextColumn Header="Limit" Binding="{Binding Limit}" SortMemberPath="LimitSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                        <DataGridTextColumn Header="Growth per Day" Binding="{Binding GrowthPerDay}" SortMemberPath="GrowthPerDaySort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTemplateColumn Header="What It Says" Width="*" MinWidth="200" SortMemberPath="Says">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Says}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Says}"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                    </DataGrid.Columns>
+                </DataGrid>
+                <TextBlock Grid.Row="16" Text="Database growth - size and growth per database, fastest growing first" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <DataGrid Grid.Row="17" x:Name="PgDatabaseGrowthGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="220"/>
+                        <DataGridTextColumn Header="Size" Binding="{Binding Size}" SortMemberPath="SizeSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                        <DataGridTextColumn Header="Growth per Day" Binding="{Binding GrowthPerDay}" SortMemberPath="GrowthPerDaySort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Size in 90 Days" Binding="{Binding SizeIn90Days}" SortMemberPath="SizeIn90DaysSort" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                        <DataGridTemplateColumn Header="What It Says" Width="*" MinWidth="200" SortMemberPath="Says">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Says}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Says}"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                    </DataGrid.Columns>
+                </DataGrid>
+                <TextBlock Grid.Row="18" Text="Sequence capacity - how close each sequence and its key column are to the end of their range" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="19" x:Name="PgSequenceCapacityNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="20" x:Name="PgSequenceCapacityGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="130"/>
@@ -6539,10 +6583,10 @@
 
                 <!-- #12096, #12097 disk usage. The WAL archiver, its backlog, pg_wal, temp files, the log directory and the tablespaces of a self-hosted server.
                      A part the login cannot read is blank with the reason in Detail: it is never drawn as zero. -->
-                <TextBlock Grid.Row="16" Text="Disk usage - the WAL archiver and the space PostgreSQL itself uses" FontWeight="SemiBold" Margin="0,10,0,2"/>
-                <TextBlock Grid.Row="17" x:Name="PgDiskUsageNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="21" Text="Disk usage - the WAL archiver and the space PostgreSQL itself uses" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="22" x:Name="PgDiskUsageNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="18" x:Name="PgDiskUsageGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                <DataGrid Grid.Row="23" x:Name="PgDiskUsageGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Item" Binding="{Binding Item}" Width="240"/>
@@ -6559,10 +6603,10 @@
                     </DataGrid.Columns>
                 </DataGrid>
                 <!-- #12103 pg_cron jobs. Failing jobs first, with the outcome of the runs that finished in the window. -->
-                <TextBlock Grid.Row="19" Text="pg_cron jobs - the outcome of each scheduled job's runs" FontWeight="SemiBold" Margin="0,10,0,2"/>
-                <TextBlock Grid.Row="20" x:Name="PgCronJobsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="24" Text="pg_cron jobs - the outcome of each scheduled job's runs" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="25" x:Name="PgCronJobsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="21" x:Name="PgCronJobsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                <DataGrid Grid.Row="26" x:Name="PgCronJobsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Job" Binding="{Binding Job}" Width="200"/>
@@ -6586,10 +6630,10 @@
                 </DataGrid>
 
                 <!-- #12137 index gaps. Duplicate and overlapping indexes and foreign keys with no supporting index, from the newest daily capture. -->
-                <TextBlock Grid.Row="22" Text="Index gaps - duplicate and overlapping indexes, and foreign keys with no supporting index" FontWeight="SemiBold" Margin="0,10,0,2"/>
-                <TextBlock Grid.Row="23" x:Name="PgIndexGapsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="27" Text="Index gaps - duplicate and overlapping indexes, and foreign keys with no supporting index" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="28" x:Name="PgIndexGapsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="24" x:Name="PgIndexGapsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                <DataGrid Grid.Row="29" x:Name="PgIndexGapsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="130"/>

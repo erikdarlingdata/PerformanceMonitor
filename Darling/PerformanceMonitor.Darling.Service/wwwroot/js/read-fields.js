@@ -514,6 +514,21 @@ export const READ_FIELDS = {
       ],
     },
   },
+  get_pg_capacity_forecast: {
+    table: {
+      rowsKey: "disk.volumes",
+      emptyText: "No volume has a forecast.",
+      columns: [
+        { key: "name", label: "Volume" },
+        { key: "date", label: "Runs Out" },
+        { key: "days_left", label: "Days Left", format: "num1" },
+        { key: "used", label: "Used", format: "bytes" },
+        { key: "limit", label: "Limit", format: "bytes" },
+        { key: "growth_per_day", label: "Growth per Day", format: "bytes" },
+        { key: "sentence", label: "What It Says" },
+      ],
+    },
+  },
   /* #12052: the fullest sequences first, the columns the Activity tab panel draws. */
   get_pg_sequence_capacity: {
     table: {
