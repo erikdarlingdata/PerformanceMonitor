@@ -454,6 +454,4 @@ public sealed class CollectionCycleSkipTests : IDisposable
             Assert.DoesNotContain("{CollectionCycleSkip", sql, StringComparison.Ordinal);
         }
     }
-
-    // ── the loop is wired to it ──────────────────────────────────────────────────────────────────────────
 }
