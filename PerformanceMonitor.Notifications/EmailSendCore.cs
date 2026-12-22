@@ -109,33 +109,20 @@ public sealed class EmailSendCore
          NotificationRouter.AnyRouteConfiguresEmail(settings.NotificationRoutes));
 
     /// <summary>
-    /// Attempts email delivery (if SMTP is configured and outside the per-metric cooldown) and the webhook fan-out, and reports
-    /// what happened so the caller can record its alert-history rows. Throws only the caller's own cancellation.
+    /// Sends email (if SMTP is configured and outside the per-metric cooldown) and the webhook fan-out, and reports the
+    /// outcome for alert history. Throws only the caller's cancellation.
     /// </summary>
-    /// <param name="attemptChannels">
-    /// When false (Lite's muted case) neither email nor webhook is attempted.
-    /// </param>
-    /// <param name="detailText">
-    /// #3297: the alert's flat prose detail, passed to the email template and the webhook fan-out so the channels carry the
-    /// remedy and not only the number. Optional because the deprecated Dashboard shell has none.
-    /// </param>
-    /// <param name="displayName">
-    /// Name to render in the subject, body and webhook titles in place of <paramref name="metricName"/> (a custom alert rule's
-    /// name). Null or empty keeps <paramref name="metricName"/>. The cooldown key, severity and dedup stay on <paramref name="metricName"/>.
-    /// </param>
-    /// <param name="deliveryMode">
-    /// #3430: the effective <see cref="AlertNotificationMode"/> for this alert's server, passed to the webhook fan-out so both
-    /// channels agree about aggregation. <see cref="AlertNotificationMode.Summary"/> permits the per-metric repeat ceiling,
-    /// <see cref="AlertNotificationMode.PerEvent"/> and <c>null</c> do not (see <see cref="RepeatDeliveryBudget.Evaluate"/>).
-    /// </param>
-    /// <param name="cancellationToken">
-    /// #4752: handed to the webhook fan-out so a stopping service can end a post in flight. The SMTP send does not take it. A cancel
-    /// passes through as <see cref="OperationCanceledException"/>, not as a recorded failure, and writes no history row.
-    /// </param>
-    /// <param name="investigationJson">
-    /// #5821: the investigation request this alert opened or joined, composed and masked, for the generic webhook's
-    /// <c>{{investigation_json}}</c> token (#5820). Null renders it empty.
-    /// </param>
+    /// <param name="attemptChannels">False (Lite's muted case): neither email nor webhook is attempted.</param>
+    /// <param name="detailText">#3297: flat prose detail for email and webhooks, so they carry the remedy. Optional for
+    /// the deprecated Dashboard.</param>
+    /// <param name="displayName">Rendered in subject, body and webhook titles in place of <paramref name="metricName"/>
+    /// (custom rule name). Cooldown, severity and dedup stay on <paramref name="metricName"/>.</param>
+    /// <param name="deliveryMode">#3430: the server's <see cref="AlertNotificationMode"/>. Only
+    /// <see cref="AlertNotificationMode.Summary"/> permits the repeat ceiling (<see cref="RepeatDeliveryBudget.Evaluate"/>).</param>
+    /// <param name="cancellationToken">#4752: ends a webhook post in flight (not the SMTP send). A cancel throws
+    /// <see cref="OperationCanceledException"/> and writes no history row.</param>
+    /// <param name="investigationJson">#5821: the masked investigation request for the webhook's
+    /// <c>{{investigation_json}}</c> token (#5820). Null renders empty.</param>
     public async Task<EmailFanoutResult> TrySendAsync(
         string metricName,
         string serverName,
@@ -465,12 +452,10 @@ public sealed class EmailSendCore
     }
 
     /// <summary>
-    /// The warning a settings window shows when these SMTP settings would send the login without encryption, or null when they
-    /// would not. With SSL off, <see cref="SmtpClient"/> ignores a STARTTLS offer and sends AUTH in the clear. Credentials are
-    /// attached only when a username is set (see <see cref="SendEmailAsync"/>). A warning, not a block: an internal relay on port 25 is real.
+    /// The settings-window warning when these settings send the SMTP login unencrypted, else null: with SSL off,
+    /// <see cref="SmtpClient"/> ignores STARTTLS and sends AUTH in the clear. A warning, not a block (internal relays).
     /// </summary>
-    /// <param name="passwordSet">Whether a password will be sent: typed in the settings window or already
-    /// stored.</param>
+    /// <param name="passwordSet">Whether a password will be sent: typed or already stored.</param>
     public static string? CleartextCredentialsWarning(bool useSsl, string? username, bool passwordSet)
     {
         if (useSsl || string.IsNullOrWhiteSpace(username) || !passwordSet)
@@ -542,35 +527,23 @@ public sealed class EmailSendCore
 }
 
 /// <summary>
-/// What <see cref="EmailSendCore.TrySendAsync"/> did, so the per-app shell can record its alert-history rows: one
-/// <see cref="AlertChannelOutcome"/> per channel, each channel's error, and whether any channel was configured.
-///
-/// <para>One outcome per channel, because attempted/sent/errored bools cannot say why a channel attempted nothing (cooldown,
-/// #3430 fold, failed webhook post). The bools are exposed below, derived.</para>
+/// What <see cref="EmailSendCore.TrySendAsync"/> did, for alert history: one <see cref="AlertChannelOutcome"/> per
+/// channel, since bools cannot say why nothing was attempted (cooldown, #3430 fold, failed post).
 /// </summary>
 /// <param name="EmailOutcome">What happened on the email channel.</param>
 /// <param name="SendError">The SMTP exception's message when <paramref name="EmailOutcome"/> is
-/// <see cref="AlertChannelOutcome.Failed"/>; null otherwise.</param>
-/// <param name="WebhookOutcome">What the webhook fan-out did, over all four of its channels.</param>
-/// <param name="WebhookSendError">The first failing webhook channel's error, named with its channel.
-/// See <see cref="WebhookFanoutResult"/>.</param>
-/// <param name="AnyChannelConfigured">
-/// Whether SMTP or at least one webhook is configured. Answered from configuration, so a muted alert still reports it truthfully,
-/// which is why it is not derived from the two outcomes (both read <see cref="AlertChannelOutcome.NotAttempted"/> when muted).
-/// </param>
-/// <param name="Route">
-/// #3598: where this firing's channels resolved to: the webhook fan-out's decision, else the email path's, else null (throttled,
-/// folded, muted or nothing configured). Trailing and defaulted.
-/// </param>
-/// <param name="ChannelOutcomes">
-/// #4750: what each channel's send did, keyed by the <see cref="NotificationRouter"/> channel names. A channel with no entry was
-/// not attempted. Handed to <see cref="NotificationRouteDecision.ToDto"/>. Outcomes only, never error text: a webhook failure
-/// message can name the endpoint's URL, which is a secret. Trailing and defaulted.
-/// </param>
-/// <param name="GenericDedupKey">#6718: the webhook fan-out's <see cref="WebhookFanoutResult.GenericDedupKey"/>, passed through
-/// for the deliverer to record. Trailing and defaulted.</param>
-/// <param name="PagerDutyDedupKey">The webhook fan-out's <see cref="WebhookFanoutResult.PagerDutyDedupKey"/>, passed through
-/// for the deliverer to record. Trailing and defaulted.</param>
+/// <see cref="AlertChannelOutcome.Failed"/>, else null.</param>
+/// <param name="WebhookOutcome">The webhook fan-out's result over its channels.</param>
+/// <param name="WebhookSendError">The first failing webhook channel's error, named with its channel
+/// (<see cref="WebhookFanoutResult"/>).</param>
+/// <param name="AnyChannelConfigured">Whether SMTP or any webhook is configured, from configuration, so a muted
+/// alert still reports it truthfully.</param>
+/// <param name="Route">#3598: where this firing's channels resolved to (webhook, else email), null if none.</param>
+/// <param name="ChannelOutcomes">#4750: outcome per <see cref="NotificationRouter"/> channel name, absent if not
+/// attempted (<see cref="NotificationRouteDecision.ToDto"/>). No error text: a webhook message can name the secret
+/// URL.</param>
+/// <param name="GenericDedupKey">#6718: <see cref="WebhookFanoutResult.GenericDedupKey"/>, for the deliverer.</param>
+/// <param name="PagerDutyDedupKey"><see cref="WebhookFanoutResult.PagerDutyDedupKey"/>, for the deliverer.</param>
 public readonly record struct EmailFanoutResult(
     AlertChannelOutcome EmailOutcome,
     string? SendError,

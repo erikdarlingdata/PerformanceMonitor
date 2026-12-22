@@ -15,20 +15,12 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Line-by-line classifier for an existing <c>postgresql.conf</c> (#4215): which lines the v1-v15 appenders wrote
-/// (OURS) and which an operator added (HAND-EDIT), so a later rewrite can move hand edits below the new
-/// <c>include</c> line. Pure and read-only.
-/// <para>A line counts as ours only if it survives both tests: it rebuilds byte-for-byte from that block
-/// version's builder, and it is in a form the builder produces. Misclassifying a hand edit as ours would let the
-/// rewrite delete an operator's setting, while the reverse mistake only moves an untouched line. So every case
-/// not yet provable returns <see cref="ConfLineClassification.Unclassified"/>, which callers treat as
-/// <see cref="ConfLineClassification.HandEdit"/>. <see cref="CoveredMarkers"/> lists the covered block versions.</para>
-/// <para>v1 stays uncovered here because its <c>port</c> line depends on the configured port, which the
-/// conf text alone does not give. v2, v3, v5, v7, v8 and v12 are RAM- or disk-derived. v8 and v12 stamp their
-/// inputs into the block. v2, v3, v5 and v7 classify by exact formula-image membership over every generation that
-/// wrote the block (#4215), and only for generations reachable from the block's introduction commit.</para>
-/// <para>A store older than v9-v15 has no lines for those keys, so there is nothing to misclassify. Migration
-/// rule 2 (value on the last service line) only fires for a key already classified OURS.</para>
+/// Classifies each line of an existing <c>postgresql.conf</c> (#4215) as written by the appenders (OURS) or by an
+/// operator. Pure and read-only.
+/// <para>OURS needs a byte-for-byte rebuild from that block's builder. A wrong OURS would delete an operator's
+/// setting, so anything unprovable is <see cref="ConfLineClassification.Unclassified"/>, treated as
+/// <see cref="ConfLineClassification.HandEdit"/>. <see cref="CoveredMarkers"/> lists the covered blocks. v1 is not
+/// covered: its <c>port</c> depends on the configured port.</para>
 /// </summary>
 internal static class ManagedConfMigration
 {
@@ -360,20 +352,10 @@ internal static class ManagedConfMigration
     }
 
     /// <summary>
-    /// v3's block (memory sizing, #4336). A v3 block is never rewritten once appended
-    /// (<see cref="DarlingManagedPostgres.EnsureConfAppended"/>), so an older store keeps its generation's values.
-    /// The image is the union over every generation's rounding and units, for RAM 1 GiB-1 TiB.
-    /// <list type="bullet">
-    /// <item><c>ce45eed74</c>: <c>shared_buffers = min(ram/4, 8GB)</c>, <c>effective_cache_size = ram/4*3</c>,
-    ///   <c>maintenance_work_mem = min(ram/20, 1GB)</c>, <c>work_mem = clamp(ram/512, 16MB, 64MB)</c>.</item>
-    /// <item><c>2b67bedeb</c>: the <c>shared_buffers</c> cap drops to 1 GB.</item>
-    /// <item><c>f4c86ffa3</c> (#1777): <c>maintenance_work_mem = min(max(ram/20, 1536MB), ram/4, 2048MB)</c>.</item>
-    /// <item><c>e507aa2d1</c> (#3909): that cap becomes <see cref="DarlingManagedPostgres.MaintenanceWorkMemCapMb"/>.</item>
-    /// </list>
-    /// <c>effective_cache_size</c> and <c>work_mem</c> never changed, so today's formula covers them. <c>shared_buffers</c>
-    /// and <c>maintenance_work_mem</c> are tested against both the old and new formula. Membership inverts each
-    /// formula's cap/floor shape exactly (see <see cref="IsInSharedBuffersImage"/>,
-    /// <see cref="IsInMaintenanceWorkMemImage"/>), it is not a plausibility test.
+    /// v3's block (memory sizing, #4336). It is never rewritten once appended
+    /// (<see cref="DarlingManagedPostgres.EnsureConfAppended"/>), so the image is the union over every generation's
+    /// formula, rounding and units, for RAM 1 GiB-1 TiB (#1777, #3909). Membership inverts each cap/floor exactly
+    /// (<see cref="IsInSharedBuffersImage"/>, <see cref="IsInMaintenanceWorkMemImage"/>).
     /// </summary>
     private static (bool IsOurs, HandEditReason Reason) ClassifyV3Line(string key, string value)
     {
@@ -947,28 +929,13 @@ internal static class ManagedConfMigration
     internal const string MovedOperatorLinesComment = "# operator settings kept from the previous postgresql.conf (#4215)";
 
     /// <summary>
-    /// Rewrites an existing <c>postgresql.conf</c> (#4336):
-    /// <list type="bullet">
-    /// <item>Every <see cref="ConfLineClassification.Ours"/> line is removed, so the effective value comes only from
-    /// the last service line, never a stale block.</item>
-    /// <item>A non-Ours line that assigns a key in <paramref name="managedKeys"/> and is that key's last assignment in
-    /// the original file moves verbatim below the include, under <see cref="MovedOperatorLinesComment"/>, in original order.
-    /// That keeps the operator line winning once the managed file is included above it.</item>
-    /// <item>A non-Ours managed-key line that a later line overrides stays where it is.</item>
-    /// <item>Every other non-Ours line (unowned key, comment, blank, stock default) stays byte for byte.</item>
-    /// <item>An <c>include</c>, <c>include_if_exists</c> or <c>include_dir</c> line other than the managed file's own,
-    /// after the first product marker line, moves below the include like an effective assignment, so it keeps winning over
-    /// the managed file. One before the first marker loses to the blocks either way and stays put.</item>
-    /// <item>Key ownership is case-insensitive like PostgreSQL's GUC names: <c>Work_Mem = 64MB</c> counts as the
-    /// effective <c>work_mem</c> and moves with its casing untouched.</item>
-    /// <item>One <see cref="ManagedConfFile.IncludeLine"/> is written after the surviving content and before the moved
-    /// lines. An existing un-migrated include is ordinary text, so a fresh one is still appended and a rerun with
-    /// markers left is idempotent.</item>
-    /// <item>Rule 6: no product marker left and the include already present returns the input unchanged with an empty
-    /// log.</item>
-    /// </list>
-    /// <paramref name="managedValues"/> is the managed file's parsed key/value pairs (<see cref="ManagedConfFile.RenderBody"/>).
-    /// It feeds the log line and picks the move candidates. <see cref="ClassifyLines"/> alone decides Ours.
+    /// Rewrites an existing <c>postgresql.conf</c> (#4336). Every OURS line is removed. A non-Ours line that is a managed
+    /// key's last assignment moves verbatim below the include, under <see cref="MovedOperatorLinesComment"/>, so it keeps
+    /// winning. So does an operator <c>include</c> after the first product marker. Everything else stays byte for byte.
+    /// <para>Key names match case-insensitively, like PostgreSQL's. One <see cref="ManagedConfFile.IncludeLine"/> is
+    /// written before the moved lines, so a rerun is idempotent. Rule 6: no marker left and the include present returns
+    /// the input unchanged.</para>
+    /// <paramref name="managedValues"/> picks move candidates. <see cref="ClassifyLines"/> alone decides Ours.
     /// </summary>
     internal static RewriteResult Rewrite(string postgresqlConf, IReadOnlyDictionary<string, string> managedValues, int? configuredPort = null)
     {
@@ -1088,12 +1055,8 @@ internal static class ManagedConfMigration
     }
 
     /// <summary>
-    /// #4358: every raw line of <paramref name="postgresqlConf"/> after its <see cref="ManagedConfFile.IncludeLine"/>
-    /// (found via <see cref="ManagedConfFile.HasManagedInclude"/>/<see cref="DarlingManagedPostgres.ParseConfText"/>, so a
-    /// differently quoted include is still found), in original order, unmodified. In an already-migrated cluster that
-    /// region is every operator override that was winning, so no re-classification happens.
-    /// <para>No working include (a Legacy conf) returns an empty list.</para>
-    /// <para>Pure and read-only. Whether the destination cluster accepts a line is the upgrade path's own per-line probe.</para>
+    /// #4358: the raw lines after <see cref="ManagedConfFile.IncludeLine"/>, unmodified and in order: in a migrated
+    /// cluster these are the winning operator overrides. A conf with no working include gives an empty list. Pure.
     /// </summary>
     internal static IReadOnlyList<string> ExtractOperatorLinesBelowInclude(string postgresqlConf)
     {

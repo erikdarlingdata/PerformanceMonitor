@@ -24,28 +24,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Captured PostgreSQL execution plans (#2567), and whether the target can capture them at all (#3070).
-///
-/// <para><b>It returns the plan, not a pointer to one.</b> #2538 is explicit about this and it is the whole
-/// point of the tool: an agent consuming the MCP has no viewer to follow a reference into, so a read that
-/// answers with an id has not answered.</para>
-///
-/// <para><b>Nothing here needs to redact anything, and nothing here should try.</b> The plan JSON is
-/// stripped at collection (#2566) — query text dropped, literals replaced — so there is no un-redacted copy
-/// in the store for this read to leak. Re-deriving that logic here would create a second place for it to
-/// drift out of agreement with the first.</para>
-///
-/// <para><b>The empty answers are the work.</b> "No plan" has three unrelated causes with three unrelated
-/// remedies, and collapsing them into one sentence is how a missing grant reads as a healthy query. They are
-/// separated here using facts the store already holds rather than prose that guesses between them, which is
-/// what #2557 replaced on the Query Store side.</para>
-///
-/// <para><b>Readiness is a first-class read, not a footnote on the empty answer</b> (#3070). The facets carry
-/// a per-facet <c>detail</c> — the operator-facing remedy for that specific step — and until #3070 its only
-/// reader was the WPF tab, so on a Linux host and to every agent the remedy did not exist.
-/// <c>UnsatisfiedFacetsAsync</c> below cannot substitute for it: by construction it shows only the facets
-/// that are UNSATISFIED and only their observed values, so it can never answer "what is the state of this
-/// server's plan capture", which is the question somebody has when the plans are missing.</para>
+/// Captured PostgreSQL execution plans (#2567) and whether the target can capture them (#3070).
+/// <para>Returns the plan itself, not an id (#2538): an MCP agent has no viewer to follow a reference.</para>
+/// <para>Nothing here redacts, and nothing should: plan JSON is stripped at collection (#2566).</para>
+/// <para>"No plan" has three causes with different remedies, so the empty answers keep them apart (#2557).
+/// Readiness is its own read (#3070): <c>UnsatisfiedFacetsAsync</c> shows only unsatisfied facets.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgPlanTools
@@ -605,12 +588,8 @@ public sealed class DarlingMcpPgPlanTools
     }
 
     /// <summary>
-    /// Why there is no readiness state, which is a different question from why there are no plans.
-    ///
-    /// <para>The facets are configuration, so an empty answer here is never "the server was healthy and had
-    /// nothing to report" — this collector stores a row per facet on every run regardless of what it finds.
-    /// It is the engine gate, a run that could not complete, or a window shorter than the hourly cadence, in
-    /// that order.</para>
+    /// Why there is no readiness state. The collector stores a row per facet every run, so empty means the engine gate,
+    /// a run that could not complete, or a window shorter than the hourly cadence.
     /// </summary>
     private static async Task<string> NoReadinessStatusAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, int hoursBack, DateTime windowEnd,
@@ -640,14 +619,12 @@ public sealed class DarlingMcpPgPlanTools
     }
 
     /// <summary>
-    /// The response body, split out so the WIRE SHAPE can be asserted without a live store — the same reason
-    /// <see cref="BuildPlansJson"/> is separate.
+    /// The response body, split out so the wire shape can be asserted without a live store.
     /// </summary>
-    /// <param name="capturedAt">The newest reading's stamp, published beside <c>hours_back</c> (#7010); null for a caller that has none.</param>
+    /// <param name="capturedAt">The newest reading's stamp, published beside <c>hours_back</c> (#7010), or null.</param>
     /// <param name="ageSeconds">How old that reading is at the window end.</param>
-    /// <param name="fetched">The rows the reader returned for a request of <paramref name="limit"/><c> + 1</c>:
-    /// up to one more than the caller asked for, the extra one being the truncation signal. The page this
-    /// emits is the first <paramref name="limit"/> of them.</param>
+    /// <param name="fetched">The reader's rows for <paramref name="limit"/><c> + 1</c>. The extra row signals
+    /// truncation and only the first <paramref name="limit"/> are emitted.</param>
     internal static string BuildReadinessJson(
         string serverName,
         int hoursBack,
@@ -747,11 +724,9 @@ public sealed class DarlingMcpPgPlanTools
     }
 
     /// <summary>
-    /// The answer for a server that cannot hold a plan to find, or null when capture is set up (#12340). The engine gate comes first
-    /// (not_collected), then the capture readiness (precondition, or not_collected for the engine's plan attribution limit). The
-    /// empty answer of <c>analyze_pg_plan</c> and the plan_expired answer of <c>compare_pg_plans</c> both wait for null, so neither
-    /// says "nothing crossed the threshold" or "outside the retention" about a server that never captured. Internal and called by its
-    /// qualified name so the payload contract census reads it as a status producer (its answers come from the gate producers), not a refusal.
+    /// The answer for a server that cannot hold a plan, or null when capture is set up (#12340). Engine gate first, then
+    /// capture readiness. <c>analyze_pg_plan</c> and <c>compare_pg_plans</c> wait for null before saying a plan is absent.
+    /// Internal and called by qualified name so the payload contract source check reads it as a status producer.
     /// </summary>
     internal static async Task<string?> CaptureNotSetUpStatusAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, CancellationToken cancellationToken)
@@ -802,12 +777,8 @@ public sealed class DarlingMcpPgPlanTools
     }
 
     /// <summary>
-    /// Separates the three reasons there is no plan, using what the store already knows.
-    ///
-    /// <para>The order matters and is not arbitrary. A server that cannot capture at all makes every other
-    /// explanation irrelevant, so the readiness facets are asked FIRST — and they are the only branch that
-    /// yields an actionable remedy. Only once capture is known to be possible does "this query never crossed
-    /// the threshold" become a true statement rather than a guess.</para>
+    /// Separates the reasons there is no plan. Order matters: readiness is asked first, since only once capture is possible
+    /// is "never crossed the threshold" true.
     /// </summary>
     private static async Task<string> NoPlansStatusAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string displayName, long? wantedQueryId, int hoursBack,
@@ -864,13 +835,8 @@ public sealed class DarlingMcpPgPlanTools
         + "get_pg_plan_capture_readiness returns the plan_attribution facet with the detail.";
 
     /// <summary>
-    /// The empty answer once capture is known to be configured, split by whether a queryid was asked for.
-    ///
-    /// <para>The queryid arm changed with #3533 and its honesty depends on the reader: the filter now runs
-    /// in the SQL over every capture in the window, so "no plan for this statement was captured" is a fact
-    /// rather than a statement about a fetched page. The text this replaced said the query was "not the
-    /// query to look at" — over a top-N page that was an invented verdict, and even over the whole window
-    /// it collapses three different causes into the most reassuring one.</para>
+    /// The empty answer once capture is configured, split by whether a queryid was asked for. The queryid filter runs in
+    /// SQL over every capture in the window (#3533), so "no plan was captured" is a fact, not a page verdict.
     /// </summary>
     internal static string NoPlanCapturedMessage(long? wantedQueryId, int hoursBack) => wantedQueryId is null
         ? $"Capture is configured on this server and nothing was captured {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}: "
@@ -948,13 +914,10 @@ public sealed class DarlingMcpPgPlanTools
     }
 
     /// <summary>
-    /// The response body, split out so the WIRE SHAPE can be asserted without a live store (#2548) — the
-    /// same reason <c>BuildTopQueriesJson</c> is separate.
+    /// The response body, split out so the wire shape can be asserted without a live store (#2548).
     /// </summary>
-    /// <param name="fetched">The rows the reader returned for a request of <paramref name="limit"/><c> + 1</c>;
-    /// the page is the first <paramref name="limit"/> of them and the extra row, when present, is the
-    /// truncation signal (#3653). Before that the parameter was the page already cut at <c>limit</c> and the
-    /// <c>Take(limit)</c> here was a no-op that said nothing about what lay past it.</param>
+    /// <param name="fetched">The reader's rows for <paramref name="limit"/><c> + 1</c>. The extra row signals truncation
+    /// (#3653).</param>
     internal static string BuildPlansJson(
         string serverName,
         int hoursBack,

@@ -14,30 +14,17 @@ using System.Text;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// One labelled COUNT a collector definition measured on the target inside the round trip it had already made (#3161),
-/// the only channel a definition has into <c>collection_log.error_message</c>.
-///
-/// <para><see cref="Value"/> is an integer so a definition records what it measured and never what it concluded: the
-/// read derives the verdict fresh on every call. A stored verdict such as "GRANT SELECT" goes stale the moment the grant
-/// is issued, the failure <c>CollectorRuntimePrecondition</c> (#2546) exists to prevent. The <see cref="long"/> type
-/// makes a stored verdict unrepresentable, which no keyword blocklist can guarantee.</para>
-///
-/// <para><see cref="Label"/> is narrow for the same reason, see <see cref="CollectorMeasurementNote.IsValidLabel"/>.</para>
-///
-/// <para>Repeats sum: <see cref="CollectorContext.Measure"/> accumulates a repeated label, so a per-database or per-item
-/// read measures its own slice and the cycle reports the total.</para>
+/// One labelled COUNT a collector definition measured (#3161), its only channel into <c>collection_log.error_message</c>.
+/// <para><see cref="Value"/> is a <see cref="long"/> so a definition records a measurement, never a verdict that goes
+/// stale (#2546). Repeated labels sum through <see cref="CollectorContext.Measure"/>.</para>
 /// </summary>
 /// <param name="Label">A snake_case count name, see <see cref="CollectorMeasurementNote.IsValidLabel"/>.</param>
 /// <param name="Value">The count. Never a verdict, a name, a timestamp or a rendered sentence.</param>
 public readonly record struct CollectorMeasurement(string Label, long Value);
 
 /// <summary>
-/// Renders a definition's <see cref="CollectorMeasurement"/> list into the one string <c>collection_log.error_message</c>
-/// carries, and composes it with the note the host authored (#3161).
-///
-/// <para>A definition had no way to say why a run that succeeded with zero rows returned nothing (#3030, #3109, #3114,
-/// #3153, #3154), so each was repaired at read time. Counts let the collector quote and the read frame the verdict,
-/// the same division <c>CollectorRuntimePrecondition</c> (#2546) uses for runner-authored remedy text.</para>
+/// Renders <see cref="CollectorMeasurement"/> lists into <c>collection_log.error_message</c> and composes them with the
+/// host's note (#3161). The read derives the verdict from the counts.
 /// </summary>
 public static class CollectorMeasurementNote
 {
@@ -48,13 +35,8 @@ public static class CollectorMeasurementNote
     public const int MaxLabelLength = 40;
 
     /// <summary>
-    /// What <see cref="Render"/> reports instead of a measurement whose label it rejected, so a dropped measurement is never
-    /// silent. Throwing would fail a working collector's cycle over a typo. <see cref="CollectorContext.Measure"/> throws on
-    /// the same condition, so this counter backstops a list assembled by hand.
-    ///
-    /// <para>Reserved at both doors: <see cref="CollectorContext.Measure"/> refuses it and <see cref="Render"/> folds it into
-    /// this counter rather than printing it. Otherwise a collector measuring its own <c>invalid_labels</c> would render the
-    /// label twice with two meanings.</para>
+    /// What <see cref="Render"/> reports for a rejected label, so a drop is never silent. Throwing would fail a working
+    /// collector over a typo. Reserved: <see cref="CollectorContext.Measure"/> refuses it.
     /// </summary>
     public const string RejectedLabelCount = "invalid_labels";
 
@@ -172,15 +154,8 @@ public static class CollectorMeasurementNote
     }
 
     /// <summary>
-    /// The grammar's inverse for one label (#3653 A5): reads <c>label=count</c> back out of a stored
-    /// <c>collection_log.error_message</c>, bare or <see cref="Compose"/>d behind a host note. True with the count when the
-    /// label is present as a whole token, false when absent or only part of a longer token.
-    ///
-    /// <para>Token-exact because the host half is free prose that can contain <c>=</c>, and a label can be a prefix of another
-    /// (<c>candidates</c> of <c>candidates_visible</c>). A token is bounded by a space, the <c>; </c> that
-    /// <see cref="EnumeratedCollectorDriver.MergeNotes"/> inserts, or the string ends. A note the store truncated mid-token
-    /// reads as absent, not as a partial number. The first reader is <see cref="BaselineDiscontinuities"/>, keying on
-    /// <see cref="ServerEpoch.IdentityChangesMeasurement"/>.</para>
+    /// Reads <c>label=count</c> back out of a stored note (#3653). Whole tokens only: the host half is free prose and one
+    /// label can prefix another. A note truncated mid-token reads as absent.
     /// </summary>
     public static bool TryReadCount(string? note, string label, out long count)
     {
@@ -221,18 +196,9 @@ public static class CollectorMeasurementNote
     }
 
     /// <summary>
-    /// Whether the whole <paramref name="note"/> is <see cref="Render"/>'s output and nothing else (#6903): one or more
-    /// <c>label=digits</c> pairs separated by single spaces, each label legal by <see cref="IsValidLabel"/>. A
-    /// <see cref="Compose"/>d note with a host sentence is not measurement-only, nor is a note cut inside a label or right after
-    /// the <c>=</c>. A cut inside a value still reads as digits and passes, a benign count either way. Blank is false:
-    /// it is "no note" and the caller handles it.
-    ///
-    /// <para>Two shapes look like counts and are faults, so this returns false for them: the ring-buffer truncation counts
-    /// (<see cref="PerformanceMonitor.Common.RingBufferTruncationNote"/>, which <c>CollectorHealthClassifier.Classify</c> bands
-    /// WARNING because the read was blind to the newest events), and a note that
-    /// <see cref="PerformanceMonitor.Common.RingBufferLossNote.TryParse"/> reads as lossy (#8146). Any other note of this shape is
-    /// what a healthy run leaves, such as the deferred plan fetch's <c>plans_rendered=0</c> pairs. A leading <c>-</c> is not
-    /// accepted because nothing emits a negative count, as in <c>CollectorHealthClassifier.HasMeasurements</c>.</para>
+    /// Whether <paramref name="note"/> is <see cref="Render"/>'s output and nothing else (#6903). Blank is false.
+    /// <para>Ring-buffer truncation and loss notes and the default-trace-off note look like counts but are faults, so they
+    /// are false (#8146).</para>
     /// </summary>
     public static bool IsMeasurementsOnly(string? note)
     {
@@ -270,14 +236,8 @@ public static class CollectorMeasurementNote
     private static bool IsTokenBreak(char c) => c is ' ' or ';';
 
     /// <summary>
-    /// The host's own note and the definition's measurements as the one string <c>collection_log.error_message</c> takes,
-    /// composed through <see cref="EnumeratedCollectorDriver.MergeNotes"/> so the separator matches every other note producer.
-    ///
-    /// <para>Both hosts read their run note through here (<c>CollectorRunResult.Note</c> and Lite's <c>RunTelemetry.Note</c> are
-    /// computed over this call), so a SKU cannot keep the host half and drop the definition half.</para>
-    ///
-    /// <para>Host note first: it is what an operator scans for, and both hosts truncate this column, so the half that must
-    /// survive a cut goes in front.</para>
+    /// The host's note and the measurements as one string. Both hosts read their run note through here. The host note goes
+    /// first because the column is truncated.
     /// </summary>
     public static string? Compose(string? hostNote, IReadOnlyList<CollectorMeasurement> measurements) =>
         EnumeratedCollectorDriver.MergeNotes(hostNote, Render(measurements));

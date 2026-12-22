@@ -223,19 +223,11 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The sentence a missing COMPANION object carries (#3818): the raw error, the object the server named, what the catalog says
-    /// about the extension, and the remedy that follows from that state. Not <see cref="ExtensionMissingExplanation"/>, which
-    /// says the extension is not installed.
-    ///
-    /// <para>Four states, four sentences (#3830). A resolved base object does not prove the extension is present: on Aurora it
-    /// is <c>aurora_stat_statements()</c>, which belongs to no extension, so the state comes from <paramref name="extensionRow"/>
-    /// (the connect-time <c>pg_extension</c> row for this fault's database) via <see cref="PgExtensionCompanionObject.VerdictFrom"/>.
-    /// Without an observation the sentence falls back to the two-possibilities form.</para>
+    /// The sentence for a missing COMPANION object (#3818), by the extension's observed state (#3830). A resolved base
+    /// object does not prove the extension exists: Aurora's <c>aurora_stat_statements()</c> belongs to none.
     /// </summary>
-    /// <param name="extensionRow">The <c>pg_extension</c> row for the declared extension observed at connect.
-    /// <c>default</c> (not observed) produces the fallback sentence.</param>
-    /// <param name="isAurora">Whether the target is Aurora, which with the collector's <c>AuroraNativeAlternative</c> decides
-    /// what an absent extension costs.</param>
+    /// <param name="extensionRow">The connect-time <c>pg_extension</c> row. <c>default</c> gives the fallback sentence.</param>
+    /// <param name="isAurora">With <c>AuroraNativeAlternative</c>, decides what an absent extension costs.</param>
     private static string CompanionMissingExplanation(
         PostgresException ex,
         PgExtensionDependency extension,
@@ -325,15 +317,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4046 part 1c: the general handler's one call for a fault on a log-tail read. Returns
-    /// <see cref="LogTailUndecodableByteExplanation"/>'s sentence, or null, and drops a stale pg_read_binary_file verdict
-    /// (<see cref="DarlingCollectorRunner.ForgetStaleReadBinaryFileVerdict"/>). The sentence is built first because it reads the
-    /// verdict the drop removes. Nothing allocates on the way to null for a non-<see cref="PostgresException"/>, since the
-    /// general handler is also the OutOfMemoryException landing pad.
-    ///
-    /// <para>#4251: also drops a stale pg_file_settings verdict
-    /// (<see cref="DarlingCollectorRunner.ForgetStaleFileSettingsVerdict"/>). Usually a no-op, since a pg_server_config 42501 is
-    /// caught earlier as PERMISSIONS, but this stays the one place every stale-verdict check is reached from.</para>
+    /// #4046: the general handler's call for a log-tail fault: the sentence or null, then drops stale verdicts
+    /// (#4251). Sentence first, since it reads the verdict the drop removes. Nothing allocates on the null path for a
+    /// non-<see cref="PostgresException"/>: this handler also takes OutOfMemoryException.
     /// </summary>
     internal static string? LogTailGeneralFault(Exception ex, string collectorName, ServerRuntime runtime)
     {
@@ -344,20 +330,11 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4046 part 1c: the sentence for a log-tail read PostgreSQL refused over one undecodable byte, or null for any other fault.
-    /// <c>pg_read_file()</c> returns text, which PostgreSQL checks first. A failed login can plant a bad byte in the FATAL
-    /// message's unescaped %u/%d echo, and it fails the WHOLE tail read while it sits in the window, blinding every reader that
-    /// shares PgServerLogTail's tail CTE.
-    ///
-    /// <para>On UTF8 or SQL_ASCII the fault is a 22021 and the sentence names the pg_read_binary_file grant (the byte route).
-    /// On other encodings the byte route does not apply (<see cref="PgReadBinaryFileCapability.IsCachedAsUnsupportedEncoding"/>),
-    /// the fault is a 22021 or a 22P05, and the sentence says the grant does not help and names #4062.</para>
-    ///
-    /// <para>ERROR, not PERMISSIONS (#4051): anyone who can attempt a login can plant the byte, so the blinding has to count in
-    /// error_count and the daily error figures, which a PERMISSIONS row drops out of.</para>
-    ///
-    /// <para>Null for a proven write to the STORE (#3111): a 22021 from the store's COPY is not about the target's log. Checks
-    /// run cheapest first and allocate nothing on the way to null, since the general handler is the OutOfMemoryException landing pad.</para>
+    /// #4046: the sentence for a log-tail read refused over one undecodable byte, or null. <c>pg_read_file()</c> returns
+    /// text, so a bad byte planted by a failed login fails the whole tail read. UTF8 or SQL_ASCII can use the
+    /// pg_read_binary_file grant. Other encodings cannot (#4062).
+    /// <para>ERROR, not PERMISSIONS (#4051): anyone who can attempt a login can plant it, so it must count as an error.
+    /// Null for a proven STORE write (#3111). Allocates nothing on the null path (OOM landing pad).</para>
     /// </summary>
     internal static string? LogTailUndecodableByteExplanation(Exception ex, string collectorName, ServerRuntime runtime)
     {
@@ -407,19 +384,14 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Maps a PostgreSQL fault to a collection_log status plus the sentence an operator needs.
-    /// <para>PERMISSIONS is the non-fatal-degradation bucket for faults whose absent thing the code cannot name (a denied grant,
-    /// an undeclared missing object, a disabled feature), told apart by the MESSAGE. A missing object on a collector that
-    /// DECLARES its extension gets <c>EXTENSION_MISSING</c> (#3240), and a missing file on a log reader names the path (#3410).
-    /// "ERROR" means the general handler takes it, which keeps the unexpected loud.</para>
+    /// Maps a PostgreSQL fault to a collection_log status and operator sentence. PERMISSIONS is the non-fatal bucket for
+    /// faults whose missing thing the code cannot name. A declared extension gets <c>EXTENSION_MISSING</c> (#3240), a
+    /// missing log file names the path (#3410), and ERROR means the general handler.
     /// </summary>
-    /// <param name="extensionRow">#3830: the <c>pg_extension</c> row a PostgreSQL connect observed for the declared extension,
-    /// which the companion arm needs. <c>default</c> means nothing was observed, treated as "no answer", not "no row".</param>
-    /// <param name="isAurora">#3830: whether the target is Aurora, which decides what an ABSENT extension costs a collector
-    /// with an Aurora-native alternative.</param>
-    /// <param name="isAzurePostgres">#12298: whether the target is Azure Database for PostgreSQL, where a missing extension is
-    /// either one Azure does not offer (permanent) or one that needs <c>azure.extensions</c> before CREATE EXTENSION works.</param>
-    /// <param name="isAwsRds">#12298: whether the endpoint is an RDS host, which with <paramref name="isAurora"/> does not offer the same four extensions.</param>
+    /// <param name="extensionRow">#3830: the observed <c>pg_extension</c> row. <c>default</c> means no answer.</param>
+    /// <param name="isAurora">#3830: decides what an ABSENT extension costs a collector with an Aurora alternative.</param>
+    /// <param name="isAzurePostgres">#12298: a missing extension is one Azure lacks or needs <c>azure.extensions</c>.</param>
+    /// <param name="isAwsRds">#12298: an RDS host, which like Aurora does not offer the same extensions.</param>
     internal static (string Status, string Explanation) PostgresFaultOutcome(
         PostgresException ex,
         string collectorName,
@@ -595,22 +567,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The sentence a PostgreSQL command timeout gets instead of the transport's seven words (#2997).
-    ///
-    /// <para>Separate from <see cref="PostgresFaultOutcome"/> because that takes a <see cref="PostgresException"/>, while a
-    /// client-side deadline normally arrives as an <c>NpgsqlException</c> wrapping a <c>TimeoutException</c> with no SQLSTATE,
-    /// and because the answer turns on the message text, which a SQLSTATE switch cannot express.</para>
-    ///
-    /// <para>The status stays ERROR: the store has no "ran out of time" status, and PERMISSIONS would drop the row from the error
-    /// counts, health band and collection-failure self-alerts. The message names the collector, database, mechanism and the
-    /// measured elapsed time.</para>
-    ///
-    /// <para><paramref name="origin"/> splits deadlines that all classify as <see cref="CollectorTargetFault.CommandTimeout"/>,
-    /// because the remedy is on a different machine for each. The message text carries the split, not the SQLSTATE: 57014 is
-    /// <c>query_canceled</c>, raised for the target's <c>statement_timeout</c>, <c>pg_cancel_backend()</c> and the CancelRequest
-    /// Npgsql sends on its own <c>CommandTimeout</c>. <see cref="CollectorFaultCancelOrigin.For"/> reads the text and reports
-    /// <see cref="PostgresCancelSource.Unproven"/> for any wording it does not recognise, which costs a weaker sentence rather
-    /// than the wrong machine.</para>
+    /// The sentence for a PostgreSQL command timeout (#2997), which arrives as an <c>NpgsqlException</c> with no
+    /// SQLSTATE. Status stays ERROR: PERMISSIONS would drop it from error counts and self-alerts.
+    /// <para><paramref name="origin"/> says which machine's deadline fired: 57014 covers several, so only the message
+    /// text splits them. Unrecognised wording is <see cref="PostgresCancelSource.Unproven"/>.</para>
     /// </summary>
     internal static string PostgresTimeoutExplanation(
         string collectorName, string? connectedDatabase, long elapsedMs, CollectorFaultCancelOrigin origin)

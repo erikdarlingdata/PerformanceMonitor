@@ -17,28 +17,18 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #4277: pins every STORE session's <c>timezone</c> to UTC, client-side. This complements the managed runtime's v9
-/// <c>postgresql.conf</c> block (<c>DarlingManagedPostgres.BuildTimeZoneConfAppend</c>), which reaches only a MANAGED store.
-/// Every timestamp column in both stores is <c>timestamp without time zone</c> holding naive UTC. A naive-to-<c>timestamptz</c>
-/// comparison (a bare <c>now()</c>, or a bound <c>DateTime</c> with <c>Kind=Utc</c>) resolves at the SESSION's <c>TimeZone</c>, so a
-/// non-UTC store session silently shifts those reads: the same one-hour predicate returned five hours of data under America/New_York.
-///
-/// <para>Every STORE call site routes its connection string through this one helper, right before the connection or data source is
-/// created. A MONITORED target's connection string never does: its own session zone is read on purpose
-/// (<c>PgTargetBaselineProvider.Clock.cs</c>), and pinning it would make that resolver's read wrong.</para>
-///
-/// <para>Overwrites a caller-supplied <c>Timezone</c>, unlike <see cref="EnsureStoreSearchPath"/> and the viewer's connect
-/// <c>Timeout</c>, where an operator's value wins. The store's columns are naive UTC whatever the connection string says.</para>
+/// #4277: pins every STORE session's <c>timezone</c> to UTC client-side (the v9 conf block reaches only a managed
+/// store). Timestamps are naive UTC, so a naive-to-<c>timestamptz</c> comparison shifts under a non-UTC session.
+/// <para>A MONITORED target's string is never pinned: its zone is read on purpose
+/// (<c>PgTargetBaselineProvider.Clock.cs</c>). This overwrites a caller's <c>Timezone</c>, unlike
+/// <see cref="EnsureStoreSearchPath"/>.</para>
 /// </summary>
 public static class DarlingStoreConnection
 {
     /// <summary>
-    /// The pin itself: Npgsql's <c>Timezone</c> keyword forced to <c>UTC</c> by APPENDING it to the caller's string, never by rewriting
-    /// the string through a builder. A builder round trip writes an explicit empty value (<c>Password=''</c>, ...) as a bare <c>Key=</c>
-    /// that its own reader treats as "not set", dropping the keyword and letting Npgsql fall back to a <c>PG*</c> environment variable
-    /// or default file where the caller meant "never fall back" (#4285). Parsing once first keeps the exception on a malformed string
-    /// here, and every OTHER keyword survives byte for byte. Npgsql keeps only the LAST value of a repeated keyword, so appending
-    /// overwrites any <c>Timezone</c> the string already sets, in any position or case.
+    /// Forces <c>Timezone=UTC</c> by APPENDING, never through a builder round trip, which turns an explicit empty value
+    /// (<c>Password=''</c>) into "not set" and lets Npgsql fall back to <c>PG*</c> variables (#4285). Npgsql keeps the
+    /// last repeat of a keyword.
     /// </summary>
     public static string PinSessionTimeZoneUtc(string connectionString)
     {
@@ -58,17 +48,9 @@ public static class DarlingStoreConnection
     public const string StoreSearchPath = "collect,config,public";
 
     /// <summary>
-    /// Ensures the store connection string carries the collect/config search path so every pooled physical connection resolves the
-    /// shared SQL's bare table names from its FIRST use. Set-if-ABSENT, like <see cref="WithApplicationName"/>: a string that names a
-    /// <c>Search Path</c> is returned unchanged, so an operator's own path wins.
-    ///
-    /// <para>The database-level default <c>PgMigrations.MigrateAsync</c> sets with <c>ALTER DATABASE ... SET search_path</c> governs only
-    /// connections opened AFTER it commits, and a login that does not own the database never gets it. On a FRESH BYO store the whole
-    /// first run then fails with <c>42P01: relation "wait_stats" does not exist</c>, as do the Viewer's and the hosts' bare-name reads
-    /// (#6630). Any login may <c>SET</c> its own search_path, so this is safe for least-privilege BYO logins.</para>
-    ///
-    /// <para>APPENDS, never rewrites through a builder, for the empty-value reason in <see cref="PinSessionTimeZoneUtc"/>. The builder here
-    /// only validates the string and reads the existing path.</para>
+    /// Adds the collect/config search path if ABSENT, so an operator's own path wins. <c>ALTER DATABASE ... SET
+    /// search_path</c> misses connections opened before it and non-owner logins (#6630).
+    /// <para>APPENDS, for the reason in <see cref="PinSessionTimeZoneUtc"/>.</para>
     /// </summary>
     public static string EnsureStoreSearchPath(string connectionString)
     {
@@ -125,19 +107,10 @@ public static class DarlingStoreConnection
     }
 
     /// <summary>
-    /// The text a site prints or logs when a STORE connection string cannot be used, in place of the exception's own message. Npgsql
-    /// reports a keyword it cannot set as <c>Couldn't set &lt;keyword&gt;</c>. A password with an unquoted <c>;</c> makes the text from
-    /// that <c>;</c> to the next <c>=</c> the "keyword", and a password that starts with <c>=</c> puts the whole password there, so the
-    /// message (and its <c>ParamName</c>, and the inner exception) can quote part of a secret. A password whose tail becomes a
-    /// <c>Host</c> value with a ':' in it fails when Npgsql splits host and port, and that message quotes the text after the ':'.
-    ///
-    /// <para>This method never includes <c>ex.Message</c> or any inner exception's message. Its three outputs:
-    /// (1) when <see cref="ArgumentException.ParamName"/> is a keyword Npgsql accepts (<see cref="NpgsqlConnectionStringBuilder.ContainsKey"/>),
-    /// the CANONICAL spelling from Npgsql's own list, never the spelling in the exception, which can come from the secret, (2) one fixed
-    /// sentence for each of Npgsql's own setting conflicts (a Maximum Pool Size below the Minimum Pool Size and the like), identified by
-    /// the exception's type and fixed message, (3) one fixed hint for everything else. A password fragment that is itself a Npgsql keyword
-    /// (<c>;port=x</c>) prints that keyword's canonical name, never its value. A site that passes this text to a logger must not also
-    /// pass the exception: a logger appends its message and inner exceptions.</para>
+    /// The text to log when a STORE connection string is unusable, never <c>ex.Message</c> or an inner message: a password
+    /// with an unquoted <c>;</c> or a leading <c>=</c> makes Npgsql quote part of the secret, as does a <c>Host</c> tail.
+    /// <para>Output is the canonical spelling of a keyword Npgsql accepts (never the exception's spelling), a fixed
+    /// setting-conflict sentence, or a fixed hint. A site logging this must not also pass the exception.</para>
     /// </summary>
     public static string DescribeParseFailure(Exception ex)
     {
@@ -159,13 +132,9 @@ public static class DarlingStoreConnection
     }
 
     /// <summary>
-    /// <see cref="DescribeParseFailure"/>'s text when <paramref name="connectionString"/> cannot be used, or null when it can. For a
-    /// site that builds a data source from the string right afterwards and wants to say why it cannot, without a catch.
-    ///
-    /// <para>The proof is Npgsql's own construction step, the one <see cref="NpgsqlDataSource"/>'s <c>Create</c> runs, not only the string
-    /// parser: construction also splits a <c>Host</c> value on its last ':' and range-checks the port (a password whose tail is
-    /// <c>Host=x:y</c> throws a <see cref="FormatException"/> that quotes <c>y</c>), and rejects setting conflicts. The string is built the
-    /// way those sites build theirs (application name, then the time zone pin) and the data source is disposed at once. Nothing is opened.</para>
+    /// <see cref="DescribeParseFailure"/>'s text when the string cannot be used, else null. It runs
+    /// <see cref="NpgsqlDataSource"/>'s construction, not only the parser, which also splits <c>Host</c>, range-checks the
+    /// port and rejects setting conflicts. Nothing is opened.
     /// </summary>
     public static string? TryDescribeParseFailure(string connectionString)
     {

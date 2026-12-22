@@ -43,17 +43,9 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// Every configured server plus its newest successful collection instant, the list_servers read. #9087: a server with collection
-    /// off is a row too (<c>is_enabled</c> false). #8464: only a <c>SUCCESS</c> row counts (<see cref="CollectionRunSql.SuccessfulCollectorRun"/>),
-    /// so failed attempts do not move <c>last_collection</c>. <c>created_date</c> rides along for <see cref="ServerListRow"/>'s
-    /// retention rule (#3967). No parameters and no bare now(), so a test can pin the dialect ungated.
-    /// <para>#6454: the definition (<c>config.config_monitored_servers</c>) is the truth for name and enabled, since the <c>servers</c>
-    /// registry row mirrors it only on the next reload. Only a registry row that still has a definition is listed (the
-    /// <c>DisableOrphanedServersSql</c> rule applied at once).</para>
-    /// <para>#3976: a per-server LATERAL probe, not a correlated <c>MAX(collection_time)</c>, which any answer-preserving bound would
-    /// still run over every chunk. <c>ORDER BY collection_time DESC LIMIT 1</c> (as in <c>ViewerDataService.ServerFreshnessSql</c>,
-    /// #3895) stops at the newest chunk with a row. A dark-past-retention server still reads Offline through
-    /// <see cref="ServerHealthClassifier.ClassifyFreshness(DateTime?, DateTime?, DateTime, DateTime)"/> (<c>DarkPastRetentionReadsOfflineTests</c>).</para>
+    /// The list_servers read: every configured server plus its newest <c>SUCCESS</c> collection instant (#8464).
+    /// <c>config_monitored_servers</c> decides name and enabled, and a server with collection off is still a row (#6454, #9087).
+    /// <para>A per-server LATERAL probe stops at the newest chunk, unlike a correlated <c>MAX</c> (#3976).</para>
     /// </summary>
     public const string ServerListSql = $"""
         SELECT
@@ -117,16 +109,10 @@ internal static partial class DarlingDataReader
     }
 
     /// <summary>
-    /// Per-collector 7-day health aggregate, Lite's <c>GetCollectionHealthAsync</c>: run, success and error counts, average / maximum /
-    /// p95 run duration, last success/run/error times and the permission-denied count. SKIPPED counts as a healthy run. $1 server_id,
-    /// $2 window start (naive UTC).
-    /// <para>Columns are only APPENDED: both MCP surfaces and Lite's DuckDB read read this result set positionally. It is not
-    /// column-identical to the viewer's <c>CollectionHealthSql</c>: the two duration statistics feed the tool's sweep-pressure arithmetic.</para>
-    /// <para>#4955: the newest-row columns come from a LATERAL join through <c>idx_collection_log_watermark</c>, not ROW_NUMBER ranks over
-    /// the whole week (<c>CollectionHealthKeyedLookupParityTests</c> holds the values). The aggregates read the raw columns because p95
-    /// is an exact value the hourly rollup cannot give.</para>
-    /// <para>#5810: p95 comes from a duration histogram, not <c>PERCENTILE_DISC ... WITHIN GROUP</c>, which forced a serial
-    /// GroupAggregate with a per-collector tuplesort (<c>CollectionHealthP95HistogramLiveTests</c>). The value is identical.</para>
+    /// Per-collector 7-day health aggregate, Lite's <c>GetCollectionHealthAsync</c>. SKIPPED counts as a healthy run.
+    /// $1 server_id, $2 window start (naive UTC).
+    /// <para>Only APPEND columns: both MCP surfaces and Lite's DuckDB read use this result set positionally.</para>
+    /// <para>p95 comes from a duration histogram: <c>PERCENTILE_DISC ... WITHIN GROUP</c> forces a serial sort (#5810).</para>
     /// </summary>
     public const string CollectionHealthSql = $"""
         WITH p95 AS
@@ -370,13 +356,8 @@ internal static partial class DarlingDataReader
         s_collectionHealthMemos.GetOrCreateValue(postgres);
 
     /// <summary>
-    /// The per-collector 7-day health rows for one server, through the single-flight memo (#3856). <paramref name="nowUtc"/> is the
-    /// freshness reference and the instant the window is cut from. The returned age is how many whole seconds older than it the
-    /// reading is (0 when this call's own statement produced it).
-    /// <para>A second memo, not a filter over the fleet rollup's: <see cref="DarlingFleetReader.FleetCollectionHealthSql"/> keeps no
-    /// per-collector fact and refuses widening (#3735).</para>
-    /// <para>The key is (server, window LENGTH), not the start (#3894): the caller cuts <c>DateTime.UtcNow.AddDays(-7)</c>, so a start
-    /// in the key differed every call and the memo never hit.</para>
+    /// The per-collector 7-day health rows for one server, through the single-flight memo (#3856). The returned age is whole
+    /// seconds behind <paramref name="nowUtc"/>. The key is the window LENGTH: a start cut from now never hits (#3894).
     /// </summary>
     internal static async Task<(List<CollectorHealth> Rows, int AgeSeconds)> GetCollectionHealthMemoizedAsync(
         NpgsqlDataSource postgres,
@@ -611,11 +592,9 @@ SELECT server_id, collector_name, frequency_minutes, retention_days, enabled, da
 FROM config.config_collector_schedules";
 
     /// <summary>
-    /// #4999: reads <see cref="ScheduleOverridesSql"/> for one server, or <see cref="AllScheduleOverridesSql"/> when
-    /// <paramref name="serverId"/> is null. A failed read warns (through <see cref="ReadScope"/>) and returns no overrides, so rows keep
-    /// their shipped cadence, unless <paramref name="throwOnFailure"/> (#8798) is set. A cancellation is not swallowed. The collector
-    /// run times (#11009) come from a second command layered on by <see cref="StoreConfigProvider.MergeRunTimes"/>, which fails the
-    /// same way.
+    /// Schedule overrides for one server, or all when <paramref name="serverId"/> is null (#4999, run times #11009).
+    /// A failed read warns and returns none, so rows keep their shipped cadence, unless
+    /// <paramref name="throwOnFailure"/> (#8798). Cancellation is not swallowed.
     /// </summary>
     internal static async Task<IReadOnlyList<ScheduleOverride>> ReadScheduleOverridesAsync(
         NpgsqlDataSource postgres, int? serverId, CancellationToken cancellationToken, bool throwOnFailure = false)
@@ -713,12 +692,9 @@ FROM config.config_collector_schedules";
     internal sealed record PerServerCollectionHealthScan(List<CollectorHealth> Rows, DateTime ReadAtUtc);
 
     /// <summary>
-    /// Single-flight plus a one-minute memo over the per-server 7-day collection-health read (#3856), keyed per (server, window
-    /// length). It has <see cref="DarlingFleetReader.CollectionHealthMemo"/>'s behaviour: concurrent callers of one key share one
-    /// in-flight statement, a scan younger than <see cref="CollectionHealthMemoLifetime"/> is served from memory, the scan runs on
-    /// <see cref="CancellationToken.None"/> so one caller's token releases only that caller, a failed scan is never memoized, and the
-    /// last good reading survives a failed re-read. It exists because <see cref="CollectionHealthSql"/> hit the <c>mcp</c> role's 15 s
-    /// <c>statement_timeout</c> (SQLSTATE 57014) during a store-busy write burst (#3738).
+    /// Single-flight plus a one-minute memo over the 7-day collection-health read (#3856, #3738), per (server, window length).
+    /// The scan runs on <see cref="CancellationToken.None"/> so one caller's token releases only that caller.
+    /// A failed scan is never memoized, and the last good reading survives a failed re-read.
     /// </summary>
     internal sealed class PerServerCollectionHealthMemo
     {
@@ -778,13 +754,10 @@ FROM config.config_collector_schedules";
         }
 
         /// <summary>
-        /// One server's per-collector health rows as of <paramref name="nowUtc"/>: from memory when this key's reading is under a minute
-        /// old, from the scan already in flight, else from a scan this call starts through <paramref name="scan"/>. Also returns how many
-        /// whole seconds older than <paramref name="nowUtc"/> the reading is.
+        /// One server's health rows: from memory, the scan in flight, or a new one through <paramref name="scan"/>.
+        /// Also returns the reading's age in whole seconds.
         /// </summary>
-        /// <param name="scan">The statement, as a function of the server, the window start and the token to run under. The memo decides
-        /// the token, because a departing caller must not tear down a statement others wait on. Substitutable so a test can count
-        /// executions without a store.</param>
+        /// <param name="scan">The statement. The memo picks its token, so a departing caller cannot cancel it for others.</param>
         /// <param name="cancellationToken">Releases THIS caller's wait. It does not reach the statement.</param>
         internal async Task<(List<CollectorHealth> Rows, int AgeSeconds)> GetAsync(
             int serverId,
@@ -1009,13 +982,10 @@ FROM config.config_collector_schedules";
     }
 
     /// <summary>
-    /// The SELECT and window for the raw per-run collection log, shared by both orderings. Not executable alone: the two consts below
-    /// close it with an <c>ORDER BY</c> and the cap. Bounded on BOTH sides so a caller can ask about a past incident. Reads
-    /// <c>v_collection_log</c>. $1 server_id, $2 window start, $3 window end (naive UTC), $4 row cap, $5 collector name or NULL, $6
-    /// duration floor in ms or NULL, $7 run status or NULL.
-    /// <para>The status arm (#3869) compares <c>UPPER($7)</c>. The filters are NULL-tolerant predicates on always-bound parameters, so
-    /// every parameter keeps a fixed position. The casts are load-bearing: an untyped NULL parameter has no type to compare with.
-    /// Filtering before the cap (#3287) keeps <c>truncated</c> meaning that more MATCHING rows exist.</para>
+    /// The SELECT and window for the raw per-run log. Not executable alone: the two consts below add <c>ORDER BY</c> and the cap.
+    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 row cap, $5 collector, $6 duration floor ms, $7 status.
+    /// <para>The casts are load-bearing (an untyped NULL has no type), and filtering before the cap keeps <c>truncated</c>
+    /// meaning that more MATCHING rows exist (#3287, #3869).</para>
     /// </summary>
     private const string CollectionLogBody = """
         SELECT
@@ -1122,11 +1092,8 @@ FROM config.config_collector_schedules";
     }
 
     /// <summary>
-    /// #11044: whether one collector has EVER recorded a <c>SUCCESS</c> run for this server, asked after
-    /// <see cref="CollectorEverRanSql"/> found a run, to tell a collector whose every run failed from one that stored nothing. The
-    /// inner query holds only the (server_id, collector_name) equality and the ORDER BY, so each chunk is a newest-first index scan of
-    /// <c>idx_collection_log_watermark</c>. OFFSET 0 keeps the status test out of it, so no chunk takes
-    /// <c>idx_collection_log_status_time</c>, which walks every SUCCESS row of the server's other collectors.
+    /// Whether one collector has EVER recorded a <c>SUCCESS</c> run for this server (#11044). OFFSET 0 keeps the status test
+    /// out of the inner query, so no chunk walks <c>idx_collection_log_status_time</c> over other collectors' rows.
     /// </summary>
     public const string CollectorEverSucceededSql = """
         SELECT 1
@@ -1188,11 +1155,8 @@ FROM config.config_collector_schedules";
     }
 
     /// <summary>
-    /// Runs <see cref="CollectionLogSql"/>, or <see cref="CollectionLogSlowestFirstSql"/> when <paramref name="minDurationMs"/> is
-    /// supplied (see <see cref="CollectionLogBody"/>), so a caller cannot filter without switching the ordering.
-    /// <paramref name="collectorName"/> is matched EXACTLY, so an unknown name returns zero rows the row list cannot tell from a quiet
-    /// window (the tool's empty branch separates them). <paramref name="status"/> (#3869) is matched exactly and case-insensitively,
-    /// and the tool refuses an unknown value by name before calling.
+    /// Runs <see cref="CollectionLogSql"/>, or the slowest-first form when <paramref name="minDurationMs"/> is given.
+    /// <paramref name="collectorName"/> is matched exactly. <paramref name="status"/> is case-insensitive (#3869).
     /// </summary>
     public static async Task<List<CollectionLogEntry>> GetCollectionLogAsync(
         NpgsqlDataSource postgres,
@@ -1280,11 +1244,8 @@ FROM config.config_collector_schedules";
     public sealed record FleetCollectionLogEntry(string ServerName, CollectionLogEntry Entry);
 
     /// <summary>
-    /// The fleet-wide form of <see cref="CollectionLogBody"/> (#4199): the same per-run log across every ENABLED server. $1 window
-    /// start, $2 window end (naive UTC), $3 row cap, $4 collector name or NULL, $5 duration floor or NULL, $6 status or NULL. Scoped by
-    /// joining <c>servers</c> (the population <see cref="DarlingServerResolver"/> resolves names against), which also excludes the
-    /// fleet-maintenance sentinel row (<c>server_id = 0</c>). Column-identical to <see cref="CollectionLogBody"/> after its leading
-    /// <c>server_name</c>, so <see cref="MapCollectionLogEntry"/> reads both.
+    /// The fleet-wide form of <see cref="CollectionLogBody"/> across every ENABLED server (#4199). Joining <c>servers</c> also
+    /// drops the sentinel <c>server_id = 0</c>. Columns after <c>server_name</c> match, so one mapper reads both.
     /// </summary>
     private const string CollectionLogFleetBody = """
         SELECT
