@@ -67,12 +67,12 @@ public class ZzTempFatalProbeTests
                 step = "checkpoint";
                 Run(connection, "CHECKPOINT");
                 step = "none";
-                report.Append($" || [{n}] no error");
+                report.Append($"\n|| [{n}] no error");
             }
             catch (DuckDBException ex)
             {
                 var message = ex.Message.Replace('\n', ' ');
-                report.Append($" || [{n}] step={step} type={ex.ErrorType} msg={message[..Math.Min(300, message.Length)]}");
+                report.Append($"\n|| [{n}] step={step} type={ex.ErrorType} msg={message[..Math.Min(190, message.Length)]}");
             }
         }
 
