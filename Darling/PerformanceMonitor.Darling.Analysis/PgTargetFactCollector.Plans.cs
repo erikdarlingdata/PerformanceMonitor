@@ -20,43 +20,21 @@ namespace PerformanceMonitor.Darling.Analysis;
 
 public sealed partial class PgTargetFactCollector
 {
-    /// <summary>
-    /// How many flipped statements the plan reads return, at most — a PAGE SIZE, not a threshold: it bounds the
-    /// rows one pass sifts for the one <c>PG_PLAN_REGRESSION</c> / <c>PG_PARAMETER_SENSITIVITY</c> fact each key
-    /// carries (the keys are static, so a pass emits one of each — the worst — and counts the rest in metadata).
-    /// Fifty flipped statements in one window is already a server re-planning wholesale, which the count says.
-    /// </summary>
+    /// <summary>How many flipped statements the plan reads return. A page size, not a threshold: each key emits one fact
+    /// and counts the rest.</summary>
     internal const int PlanFlipCandidateCount = 50;
 
-    /// <summary>
-    /// How far before the window's START the state reads look for their latest row: <c>pg_plan_capture_readiness</c>
-    /// (hourly), <c>pg_extension_availability</c> and <c>pg_column_stats</c> (daily) and <c>pg_predicate_stats</c>
-    /// (hourly) describe a STATE — is the library loaded, is the extension installed, how skewed is this column, which
-    /// columns does this statement filter on — not a rate over the window, so a four-hour window may hold no row of
-    /// theirs at all and the latest row before it is the honest answer. Two days is two runs of the daily collectors:
-    /// one missed run survives, a collector silent for longer reads as "unknown" and the family says nothing rather
-    /// than reading last month's state as today's. A STALENESS horizon for a state read, not a bar.
-    /// </summary>
+    /// <summary>How far before the window's start the state reads look. Readiness, extensions, column stats and predicate
+    /// stats are hourly or daily STATE, so a short window may hold no row. A daily collector may miss one run.</summary>
     internal const int PlanStateLookbackDays = 2;
 
-    /// <summary>
-    /// How many captured plans the Seq-Scan read walks, at most, newest first — a PAGE SIZE, not a threshold. Each row
-    /// carries a whole redacted <c>plan_json</c> (kilobytes), so the read is bounded in bytes as well as rows; two
-    /// thousand logged-slow plans in one window is a server past <c>auto_explain.log_min_duration</c> two thousand
-    /// times, which the truncated count still says. Truncation lowers a figure the advice already calls a lower bound.
-    /// The text prefilter (<c>plan_json LIKE '%Seq Scan%'</c>) keeps plans without the node off the wire entirely;
-    /// the walker is what decides.
-    /// </summary>
+    /// <summary>Cap on captured plans the Seq-Scan read walks, newest first. Each carries a whole <c>plan_json</c>, so this
+    /// bounds bytes too. Truncation only lowers a figure the advice calls a lower bound.</summary>
     internal const int SeqScanCaptureRowCap = 2_000;
 
-    /// <summary>
-    /// The captured plans that MAY hold a Seq Scan node, newest first — the read behind <c>PG_SEQ_SCAN_ADVISORY</c>'s
-    /// walk (<see cref="WalkSeqScans"/>). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> the row
-    /// cap (<see cref="SeqScanCaptureRowCap"/>). Orphans (<c>query_id = 0</c>, no <c>%Q</c>) are excluded as the flip
-    /// read excludes them: a scan with no statement joins no predicate and no bad actor. The <c>LIKE</c> is a
-    /// prefilter on the redacted JSON text, never the decision — a plan whose <c>Filter</c> prose happened to hold the
-    /// words is walked and found to have no such node.
-    /// </summary>
+    /// <summary>Captured plans that MAY hold a Seq Scan, newest first. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window
+    /// (naive UTC), <c>$4</c> row cap. Orphans (<c>query_id = 0</c>) join no statement. The <c>LIKE</c> is only a
+    /// prefilter: <see cref="WalkSeqScans"/> decides.</summary>
     public const string PgTargetSeqScanCapturesSql = @"
 SELECT query_id,
        plan_json
@@ -73,28 +51,11 @@ ORDER BY collection_time DESC
 LIMIT $4";
 
     /// <summary>
-    /// The two witnesses for every (statement, relation) pair the walk found, in ONE round trip: the predicate
-    /// (<c>pg_qualstats</c> via <c>pg_predicate_stats</c>) and the size (<c>pg_table_bloat_stats</c>). <c>$1</c>
-    /// server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> the state lookback days
-    /// (<see cref="PlanStateLookbackDays"/> — both tables describe a STATE, hourly, so the newest row before the
-    /// window's end inside the lookback is the honest answer), <c>$5</c> the statement ids and <c>$6</c> the relation
-    /// names as parallel arrays (<c>unnest</c> in the select list walks them in lockstep, so the pairs need no
-    /// temporary table and the FROM/JOIN census sees only collector tables and CTEs).
-    ///
-    /// <para><b>The predicate witness is the newest row per column, the most selective column per pair.</b>
-    /// <c>pg_qualstats</c>' counters are cumulative and the reader's discipline (<c>DarlingPgPredicateStatsReader</c>)
-    /// is newest-not-differenced: the question is the accumulated shape, and a delta would fight the sampler. Per
-    /// (statement, database, schema, table, column) the newest row inside the lookback is taken; per (statement,
-    /// database, schema, table) the columns are listed most-selective-first (<c>predicate_columns</c> — the ONLY
-    /// place a column name enters this family, and the only source the advice may name an index column from) with
-    /// the most selective column's figures on the row; per (statement, table) the most selective (database, schema)
-    /// wins, since the plan's <c>Relation Name</c> carries neither. <c>rows_evaluated = 0</c> rows are dropped (a
-    /// predicate sampled at the moment it evaluated nothing has no selectivity).</para>
-    ///
-    /// <para><b>The size witness prefers the same relation the predicate named.</b> <c>heap_bytes</c> is per
-    /// (database, schema, table); when the predicate witness knows the database and schema, that relation's newest
-    /// sample is used; otherwise the LARGEST same-named relation on the server, with <c>relations_named</c> saying
-    /// how many share the name so the advice can say the size is the largest candidate's, not "the" relation's.</para>
+    /// The predicate and size witnesses for every (statement, relation) pair, in one round trip. <c>$1</c> server_id,
+    /// <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> state lookback days, <c>$5</c>/<c>$6</c> parallel statement-id and
+    /// relation arrays (<c>unnest</c> in lockstep). Predicate counters are cumulative, so the newest row is used, not a
+    /// delta. <c>predicate_columns</c> is the only source of a column to index. Size is the predicate's relation, else the
+    /// largest of that name (<c>relations_named</c> says how many share it).
     /// </summary>
     public const string PgTargetSeqScanWitnessSql = @"
 WITH " + PgCurrentCapture.TableBloatLookbackCte + @",
@@ -193,15 +154,9 @@ LEFT JOIN sizes AS z
   ON z.table_name = c.table_name
 ORDER BY c.query_id, c.table_name";
 
-    /// <summary>
-    /// The two trackedness facets this family needs, as ONE row: whether <c>auto_explain</c> is loaded (the
-    /// <c>library_loaded</c> facet of <c>pg_plan_capture_readiness</c> — the one precondition without which no plan is
-    /// ever written to the log; the other facets refine a capture that can happen at all) and the state of
-    /// <c>pg_qualstats</c> in <c>pg_extension_availability</c> (installed in ANY database counts — the extension is
-    /// per-database and the predicate rows carry their database). Each column is NULL when the collector has no row
-    /// inside <see cref="PlanStateLookbackDays"/> — "unknown", which the caller treats as silence, never as "off".
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> the lookback days.
-    /// </summary>
+    /// <summary>One row: whether <c>auto_explain</c> is loaded, and <c>pg_qualstats</c>' state (installed in ANY database
+    /// counts). NULL means no recent collector row: unknown, never off. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window
+    /// (naive UTC), <c>$4</c> lookback days.</summary>
     public const string PgTargetPlanTrackednessSql = @"
 WITH readiness AS (
     SELECT is_satisfied
@@ -227,44 +182,12 @@ SELECT (SELECT is_satisfied FROM readiness) AS auto_explain_loaded,
        (SELECT state FROM qualstats)        AS pg_qualstats_state";
 
     /// <summary>
-    /// Every statement captured under at least two distinct plan shapes (<c>plan_hash</c> is a hash of the plan's
-    /// shape, so estimates and runtime counters never make a second one, #5114) in the window, with its stored
-    /// <c>pg_statement_stats</c> deltas split at the flip — the read behind <c>PG_PLAN_REGRESSION</c>. <c>$1</c>
-    /// server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> the row cap (<see cref="PlanFlipCandidateCount"/>),
-    /// <c>$5</c>/<c>$6</c>/<c>$7</c> the scorer's bars (calls per side, delta ms, concerning ratio).
-    ///
-    /// <para><b>The rows kept are the ones <see cref="PickRegression"/> would pick from (#4760).</b> The cap keeps 50
-    /// rows, so the order decides which 50 the pick ever sees; by <c>query_id</c> alone a worst regression with a high id
-    /// was dropped, and 50 rows that all failed the call floors reported no regression while dropped rows passed. The
-    /// order is the pick's two tiers: rows with enough calls on both sides, a ratio and the delta and concerning-ratio
-    /// bars first; then rows with enough calls and a ratio; then the rest; each tier by ratio, NULLs last, then
-    /// <c>query_id</c> for a stable page. The means and the ratio are <see cref="PlanFlipRow"/>'s, in the same double
-    /// arithmetic: a mean over no calls is NULL, a ratio over a zero mean is NULL. The bars arrive as parameters, never
-    /// re-declared. <c>COUNT(*) OVER ()</c> still runs before the cap, so the count of flipped statements stays whole.</para>
-    ///
-    /// <para><b>The plan the window opened with against the plan it closed with.</b> Per (<c>query_id</c>,
-    /// <c>plan_hash</c>) the captures collapse to a first-seen time; ordered by first-seen, the FIRST hash is
-    /// "before" and the LAST is "after". <c>pg_statement_stats</c> is then read for the same statements over the same
-    /// window and its STORED deltas (<c>delta_calls</c>, <c>delta_total_exec_time_ms</c> — the collector's, never a
-    /// re-differencing of the cumulative columns; <c>PgTargetTopStatementsSql</c>'s discipline, same reasons) are
-    /// summed on each side: rows stamped before the SECOND hash first appeared are "before" (the opening plan's
-    /// period, pure), rows stamped at or after the LAST hash first appeared are "after" (the closing plan's period,
-    /// pure). With two hashes the two moments coincide and the split is the flip; with three or more, the middle
-    /// plans' minutes belong to neither side — counted (<c>hash_count</c>), never averaged into a plan they were not
-    /// run under. A statement bouncing between plans is <c>PG_PARAMETER_SENSITIVITY</c>'s shape, read by
-    /// <see cref="PgTargetPlanSensitivitySql"/> from the same captures. The one snapshot whose interval straddles a
-    /// moment lands on the later side whole — stated, not corrected: the interval is a minute and the sides are
-    /// hours, and pulling the straddle apart would need the interval the row may not carry (pre-V128).</para>
-    ///
-    /// <para><b>The hashes travel as their leading 48 bits.</b> <c>plan_hash</c> is 32 hex characters of a SHA-256
-    /// (<c>PgPlanLogParser.Hash</c>) and <c>Fact.Metadata</c> is doubles-only; the first 12 characters are 48 bits,
-    /// exact in a double, and a prefix a reader can match against <c>get_pg_plans</c>' full hashes. A hash that is
-    /// not 12 hex characters (a planted or foreign row) yields NULL rather than a cast error, and the advice omits
-    /// the clause.</para>
-    ///
-    /// <para><b>Orphans are excluded.</b> <c>query_id = 0</c> is a plan whose <c>log_line_prefix</c> carried no
-    /// <c>%Q</c> — the collector's documented orphan — and joins no statement; it is dropped here rather than
-    /// becoming a statement with a hash count.</para>
+    /// Statements with two or more plan shapes (<c>plan_hash</c>, #5114), with stored statement deltas split at the flip
+    /// (<c>PG_PLAN_REGRESSION</c>). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> row cap,
+    /// <c>$5</c>/<c>$6</c>/<c>$7</c> the scorer's bars. The order mirrors <see cref="PickRegression"/>'s tiers, so the cap
+    /// cannot drop the winner (#4760). "Before" ends where the SECOND hash first appears and "after" starts where the LAST
+    /// does, so middle plans count toward neither. A non-hex hash gives NULL, not a cast error. Orphans
+    /// (<c>query_id = 0</c>, no <c>%Q</c>) are dropped.
     /// </summary>
     public const string PgTargetPlanFlipSql = @"
 WITH captures AS (
@@ -382,39 +305,18 @@ ORDER BY CASE
          r.query_id
 LIMIT $4";
 
-    /// <summary>
-    /// #12273: <see cref="PgTargetPlanFlipSql"/> pinned to one statement with a <c>$8</c> query id, for the composite query-detail read. Derived from the
-    /// unpinned text by adding one predicate to the captures CTE, so the two cannot drift apart, and the unpinned statement the PG_PLAN_REGRESSION fact
-    /// reads is untouched. The pin sits ahead of the aggregation, so the cap and the flipped-statement count describe this one statement.
-    /// </summary>
+    /// <summary>#12273: <see cref="PgTargetPlanFlipSql"/> pinned to one <c>$8</c> query id, derived by adding one predicate so
+    /// the two cannot drift. The pin precedes aggregation, so the cap and count describe that statement.</summary>
     internal static readonly string PgTargetPlanFlipPinnedSql =
         PgTargetPlanFlipSql.Replace("AND   query_id <> 0", "AND   query_id <> 0\n    AND   query_id = $8", StringComparison.Ordinal);
 
 
     /// <summary>
-    /// Every statement captured under at least <c>$6</c> distinct plan shapes (<c>plan_hash</c> values, a hash of the
-    /// plan's shape, #5114) in the window, with the most
-    /// skewed of the predicate columns <c>pg_qualstats</c> recorded for it — the read behind
-    /// <c>PG_PARAMETER_SENSITIVITY</c>. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> the
-    /// state lookback days (<see cref="PlanStateLookbackDays"/>), <c>$5</c> the row cap
-    /// (<see cref="PlanFlipCandidateCount"/>), <c>$6</c> the hash floor
-    /// (<see cref="PgTargetScorer.ParameterSensitivityMinHashes"/>), <c>$7</c> the skew bar
-    /// (<see cref="PgTargetScorer.ParameterSensitivitySkewFrequency"/>) — both bars are the scorer's constants passed
-    /// through, so the read and the grade cannot disagree about where the line is.
-    ///
-    /// <para><b>Predicates are joined to columns by NAME, per database.</b> <c>pg_predicate_stats</c> is per database
-    /// (its OIDs mean nothing outside it — V98) and so is <c>pg_column_stats</c> (<c>pg_stats</c> describes the
-    /// connected database — V91), so the join is on (<c>database_name</c>, <c>schema_name</c>, <c>table_name</c>,
-    /// <c>column_name</c>), the latest column-stats row per column inside the lookback. A predicate whose column has
-    /// no stats row (a table the monitoring role cannot read — V91's <c>has_column_privilege</c> filter) is a
-    /// predicate with an unknown frequency, counted but never skewed.</para>
-    ///
-    /// <para><b>One row per statement, the skewed column's figures on it.</b> <c>predicate_columns</c> and
-    /// <c>skewed_columns</c> are the statement's counts (window aggregates over the joined rows); the frequency,
-    /// <c>n_distinct</c>, database and worst estimate error are the most-skewed column's. A statement with hashes
-    /// and no predicate row at all returns with <c>predicate_columns = 0</c> and NULL figures, which the caller
-    /// reads against the trackedness row: <c>pg_qualstats</c> absent, or installed and never sampled this statement
-    /// (its default <c>sample_rate</c> is <c>1 / max_connections</c> — V98's own warning).</para>
+    /// Statements with at least <c>$6</c> plan shapes and their most skewed predicate column
+    /// (<c>PG_PARAMETER_SENSITIVITY</c>). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> lookback
+    /// days, <c>$5</c> row cap, <c>$7</c> skew bar. Predicates join column stats by NAME per database, since OIDs mean
+    /// nothing outside it. A column with no stats row is unknown, never skewed. No predicate row gives
+    /// <c>predicate_columns = 0</c>: <c>pg_qualstats</c> is absent, or never sampled the statement.
     /// </summary>
     public const string PgTargetPlanSensitivitySql = @"
 WITH hashes AS (
@@ -503,63 +405,11 @@ ORDER BY (top_value_frequency IS NULL), top_value_frequency DESC, hash_count DES
 LIMIT $5";
 
     /// <summary>
-    /// <c>PG_PLAN_REGRESSION</c> from the window's <c>pg_statement_stats</c> (the STORED per-statement deltas — copy of
-    /// <c>PgTargetFactCollector.Queries.cs</c>'s discipline, never a re-differencing) split at the moment
-    /// <c>pg_plan_capture</c> first saw the statement's last <c>plan_hash</c>; <c>PG_PARAMETER_SENSITIVITY</c> from
-    /// <c>plan_hash</c> variance per <c>query_id</c> beside <c>pg_column_stats</c>' <c>top_value_frequency</c> on the
-    /// predicate columns <c>pg_predicate_stats</c> names; and (lane 30) <c>PG_SEQ_SCAN_ADVISORY</c> from <c>plan_json</c>
-    /// Seq Scan nodes beside <c>pg_predicate_stats</c> and <c>pg_table_bloat_stats</c>. The statement travels through
-    /// the <c>ObjectName</c> seam as its <c>query_id</c> on the first two (<c>Fact.Metadata</c> is doubles-only and a
-    /// 64-bit id is exact in one only to 2^53 — lane 7's reason); the Seq-Scan fact's <c>ObjectName</c> is the
-    /// RELATION (with the predicate columns, when known) and its statement ids ride as two 32-bit halves per pair.
-    /// The Seq-Scan fact carries evidence first — rate, shares, selectivity, size — and the advice names an index
-    /// only where <c>pg_qualstats</c> named the columns and every gate holds (the maintainer's 2026-09-20 ruling).
-    ///
-    /// <para><b>The Seq-Scan read walks plans in C#, not in SQL.</b> <c>plan_json</c> is <c>text</c>, and a
-    /// <c>::jsonb</c> cast in the query would fail the whole read on one malformed row; <see cref="WalkSeqScans"/>
-    /// parses each plan defensively with <c>System.Text.Json</c> — a plan that does not parse, or a node without the
-    /// fields, is skipped, never guessed — and the nodes are aggregated per (statement, relation) in memory before ONE
-    /// witness read fetches the predicate and the size for every pair. The pairs are ranked by
-    /// <c>captures_per_hour × rows_removed_share</c> (the qualstats selectivity standing in for the share when the
-    /// plans carried no <c>Actual Rows</c>) and the top <see cref="PgTargetScorer.SeqScanCarriedPairs"/> ride the
-    /// fact; the rate is over OBSERVED hours (#3538 A7).</para>
-    ///
-    /// <para><b>Silence, and the two unavailable shapes.</b> No Seq Scan node in the window is "not slow enough to
-    /// log", never "no sequential scans" — nothing is emitted, unless the readiness collector says the library is
-    /// NOT loaded, when the fact is <c>unavailable</c> with <c>reason_auto_explain_off</c> beside the regression's
-    /// same-reason fact (two keys, two questions, two occurrence histories — <c>get_analysis_facts</c> filtered by
-    /// either must answer). Nodes found but <c>pg_qualstats</c> KNOWN absent is <c>unavailable</c> with
-    /// <c>reason_pg_qualstats_absent</c> AND the plan-side evidence (what was seen is said; what it means is not
-    /// graded). Nodes found, extension installed or unknown, no predicate row for the pair: the fact is emitted with
-    /// the selectivity ABSENT, the gate fails on the unknown, the scorer grades 0 and the advice says why.</para>
-    ///
-    /// <para><b>One fact per key, the worst of the window.</b> Both keys are static (the reconciler, the occurrence
-    /// history and the graph key on them), so a pass emits the ONE regression that cleared the scorer's bars by the
-    /// largest ratio — the bars are <see cref="PgTargetScorer"/>'s constants, referenced here for the pick and applied
-    /// again there for the grade, so the collector and the scorer cannot disagree — and, when none cleared them, the
-    /// largest-ratio flip that had enough calls on both sides (the scorer grades it 0 and the fact still shows the
-    /// flip). The count of flipped statements rides along. Same for sensitivity: the most-skewed statement with a
-    /// skewed column; when statements flipped three ways or more but no predicate could be read, ONE
-    /// <c>unavailable</c> fact with the reason (<c>pg_qualstats</c> absent, or installed and never sampled).</para>
-    ///
-    /// <para><b>Absence of a capture is "not slow enough to log", never "no plan".</b> <c>auto_explain</c> writes only
-    /// executions over <c>auto_explain.log_min_duration</c>, so a window with no captured plan says nothing about plans
-    /// and this method emits nothing — except when the readiness collector says the library is NOT loaded, when the
-    /// honest fact is <c>PG_PLAN_REGRESSION</c> in its <c>unavailable</c> shape with <c>reason_auto_explain_off</c>
-    /// (the write family's shape for a counter the engine does not report). Unknown readiness (no row in the
-    /// lookback) is silence, not "off".</para>
-    ///
-    /// <para><b>No fact without an observed window.</b> <c>ObservedDurationMs</c> of 0 means the coverage witness
-    /// stamped nothing (#3538 A2); the pass reports <c>unavailable</c> anyway and this method contributes nothing.</para>
-    ///
-    /// <para>/* filled by lane 27 (lane 30 adds the Seq-Scan read in the same partial — the marked region at the end
-    /// of this method). Every command sets <c>CommandTimeout = FactCommandTimeoutSeconds</c>, every store call passes
-    /// <c>context.CancellationToken</c>, <c>$N</c> positional, no bare <c>now()</c> / <c>CURRENT_TIMESTAMP</c>
-    /// (StoreSqlClockDisciplineTests), the catch is the <c>when (!AnalysisShutdown.IsExpectedAbandon(ex,
-    /// context.CancellationToken))</c> shape that calls <see cref="ReportCollectionFailure"/>, and no rate is taken
-    /// here at all — the family's quantities are per-call means and counts, which need no window divisor. The six
-    /// tables are CollectorCatalog targets already, so the FROM/JOIN census admits them (pinned by name in
-    /// PgTargetFactCollectorTests). */</para>
+    /// <c>PG_PLAN_REGRESSION</c>, <c>PG_PARAMETER_SENSITIVITY</c> and <c>PG_SEQ_SCAN_ADVISORY</c>, one fact per key, the
+    /// worst of the window. 64-bit query ids travel in <c>ObjectName</c> because <c>Fact.Metadata</c> is doubles-only.
+    /// Plans are walked in C#: a <c>::jsonb</c> cast would fail the whole read on one malformed row.
+    /// <para>A missing capture means "not slow enough to log", never "no plan". Only <c>auto_explain</c> KNOWN off is
+    /// <c>unavailable</c>, and unknown is silence. No observed window, no fact (#3538).</para>
     /// </summary>
     private async partial Task CollectPlanFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -669,15 +519,8 @@ LIMIT $5";
         public string QualifiedRelation => string.IsNullOrEmpty(Witness?.SchemaName) ? Scan.RelationName : Witness!.SchemaName + "." + Scan.RelationName;
     }
 
-    /// <summary>
-    /// Every Seq Scan node with a <c>Relation Name</c> and a <c>Filter</c> in one redacted <c>auto_explain</c> plan.
-    /// The root is <c>{"Plan": {…}}</c> (the parser drops <c>Query Text</c> and keeps the tree), children nest under
-    /// <c>"Plans"</c> arrays at any depth (InitPlans, SubPlans and CTE scans included — they are just nodes); an
-    /// <c>EXPLAIN (FORMAT JSON)</c> array root is walked too. A plan that does not parse, a node that is not an object,
-    /// a Seq Scan without a relation name or without a Filter (reading the whole relation IS the plan's intent — no
-    /// predicate, nothing to index) is skipped, never guessed. Numbers are read only when the field is a JSON number.
-    /// Pure, so the walk is testable on arranged JSON.
-    /// </summary>
+    /// <summary>Every Seq Scan with a <c>Relation Name</c> and <c>Filter</c> in one <c>auto_explain</c> plan, at any depth,
+    /// array roots included. A plan that does not parse, or a node with no Filter (nothing to index), is skipped. Pure.</summary>
     internal static List<SeqScanNode> WalkSeqScans(string planJson)
     {
         /* #12275: the walk rides the shared PostgreSQL plan model. The numbers stay as the plan wrote them (per loop), so the fact
@@ -756,12 +599,9 @@ LIMIT $5";
             .ToList();
     }
 
-    /// <summary>The <c>PG_SEQ_SCAN_ADVISORY</c> fact for the ranked pairs: <see cref="Fact.Value"/> is the top pair's
-    /// rank score, <see cref="Fact.ObjectName"/> the top pair's relation with its predicate columns when known
-    /// (<c>schema.table (col1, col2)</c> — the ONE string seam; the advice splits it), <see cref="Fact.DatabaseName"/>
-    /// the predicate witness's database; per carried pair the id halves, captures, rate, share, size, selectivity and
-    /// their companions under a <c>_N</c> suffix, absent where the source had no row. With <c>pg_qualstats</c> KNOWN
-    /// absent the fact is <c>unavailable</c> with the reason and still carries the plan-side evidence.</summary>
+    /// <summary>The <c>PG_SEQ_SCAN_ADVISORY</c> fact. <see cref="Fact.ObjectName"/> is the top relation and predicate columns
+    /// (<c>schema.table (col1, col2)</c>, which the advice splits). Per-pair figures take a <c>_N</c> suffix. With
+    /// <c>pg_qualstats</c> absent the fact is <c>unavailable</c> and keeps the plan evidence.</summary>
     internal static Fact SeqScanFact(AnalysisContext context, IReadOnlyList<SeqScanPair> ranked, bool qualstatsAbsent)
     {
         var top = ranked[0];
@@ -862,12 +702,8 @@ LIMIT $5";
         long QueryId, long HashCount, long PredicateColumns, long SkewedColumns, string? DatabaseName,
         double? TopValueFrequency, double? NDistinct, double? WorstEstimateErrorRatio);
 
-    /// <summary>
-    /// The regression to emit, or null: the largest-ratio flip that clears every scorer bar (both call floors, the
-    /// absolute delta, the concerning ratio) — else the largest-ratio flip with enough calls on both sides, which the
-    /// scorer grades 0 and the fact still shows — else nothing. The bars are <see cref="PgTargetScorer"/>'s, referenced.
-    /// Pure, so the pick is testable without a store.
-    /// </summary>
+    /// <summary>The largest-ratio flip clearing every <see cref="PgTargetScorer"/> bar, else the largest-ratio one with
+    /// enough calls on both sides (graded 0, still shown), else null. Pure.</summary>
     internal static PlanFlipRow? PickRegression(IReadOnlyList<PlanFlipRow> flips)
     {
         PlanFlipRow? cleared = null;
@@ -890,14 +726,8 @@ LIMIT $5";
         return cleared ?? comparable;
     }
 
-    /// <summary>
-    /// The sensitivity fact to emit, or null: the most-skewed statement whose skewed column clears the bar — the rows
-    /// arrive most-skewed first, so the first row with a skewed column is it — else, when statements flipped but NO
-    /// predicate row exists for any of them, one <c>unavailable</c> fact on the most-flipped statement with the reason
-    /// (<paramref name="qualstatsAbsent"/> → the extension is not installed; otherwise installed and never sampled) —
-    /// else nothing (predicates were read and none is skewed: variance without the mechanism's evidence is not a card).
-    /// Pure.
-    /// </summary>
+    /// <summary>The first skewed statement (rows arrive most-skewed first). Else, if no statement has any predicate row, one
+    /// <c>unavailable</c> fact on the most-flipped one, with the reason from <paramref name="qualstatsAbsent"/>. Else null.</summary>
     internal static Fact? PickSensitivity(IReadOnlyList<PlanSensitivityRow> rows, bool qualstatsAbsent, int serverId)
     {
         if (rows.Count == 0)
@@ -958,11 +788,8 @@ LIMIT $5";
         };
     }
 
-    /// <summary>The <c>PG_PLAN_REGRESSION</c> fact for a picked flip. <see cref="Fact.Value"/> is the after ÷ before
-    /// ratio (the decision variable); the metadata carries both means, both call counts, the hash count and the two
-    /// 48-bit hash prefixes, the node-count move and whether the top node changed, the ages of the first and the
-    /// last plan change against the window's end, and how many statements flipped. <c>query_id</c> rides on <see cref="Fact.ObjectName"/>;
-    /// <see cref="Fact.DatabaseName"/> stays null (the statement rolls up across databases, lane 7's grain).</summary>
+    /// <summary>The <c>PG_PLAN_REGRESSION</c> fact: <see cref="Fact.Value"/> is after over before, <see cref="Fact.ObjectName"/>
+    /// the <c>query_id</c>. <see cref="Fact.DatabaseName"/> stays null: the statement rolls up across databases.</summary>
     private static Fact RegressionFact(AnalysisContext context, PlanFlipRow flip, long flippedStatements)
     {
         var fact = new Fact

@@ -14,68 +14,39 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The shared z-score anomaly gate for Lite <c>AnomalyDetector</c>, Darling <c>PgAnomalyDetector</c>, Dashboard
-/// <c>SqlServerAnomalyDetector</c> and <c>PgTargetAnomalyDetector</c>, so their decisions cannot drift.
-/// <para>
-/// The #1486 magnitude floors and the baseline-quality gate (BaselineBucket.IsTrustworthy) are complementary, not AND-ed:
-/// ANDing them blinds a young store (untrustworthy z, and a trivial value clears no floor).
-/// </para>
+/// The z-score anomaly gate shared by every anomaly detector, so their decisions cannot drift. The magnitude floors
+/// (#1486) and the baseline-quality gate are not AND-ed, which would blind a young store.
 /// <list type="bullet">
-///   <item>Trustworthy baseline: trust z, with the magnitude floor as a sanity ceiling.</item>
-///   <item>Untrustworthy baseline: z is meaningless, so fire only on the higher absolute-fallback bar.</item>
-///   <item>Zero history (#3691): a bucket that cleared its tier's sample and distinct-day floors and was never non-zero
-///     (<c>BaselineBucket.IsZeroHistory</c>) is the strongest baseline statement, not the weakest. Any peak clearing the
-///     magnitude floor fires. See <c>Decide</c> for why the floor is the only noise guard there.</item>
+///   <item>Trustworthy baseline: z on peak and mean, magnitude floor on the peak only.</item>
+///   <item>Untrustworthy: the peak clears the fallback bar and the mean clears the magnitude floor.</item>
+///   <item>Zero history (#3691): a well-sampled, never non-zero bucket, so any peak over the floor fires.</item>
 /// </list>
-/// The displayed sigma uses whatever dispersion the baseline has (capped).
-/// <para>
-/// #3653: the gate judges the window peak AND the window mean. A peak-only test rose with the sample count (the max of
-/// N draws), so a 24-hour pass reported more anomalies than a 4-hour pass on identical behaviour. The mean is
-/// sample-count-neutral.
-/// </para>
-/// <list type="bullet">
-///   <item>Trustworthy: z on both peak and mean, with the magnitude floor on the peak only (it is sized for a peak, and a
-///     sustained shift is not trivial just because its mean sits under that floor).</item>
-///   <item>Untrustworthy: the peak clears the fallback bar AND the mean clears the magnitude floor. The fallback bar is
-///     sized for a young-store peak, so holding the mean to it would give up new-deployment coverage.</item>
-/// </list>
-/// <para>
-/// Reported <c>Sigma</c> stays the peak's (the scorer grades it) and <c>ZDecision.MeanSigma</c> rides beside it. The
-/// peak-only overloads are transitional: no mean clause and <c>MeanSigma</c> null, so callers without a window mean
-/// (PostgreSQL-target families, the frozen Dashboard twin) inherit the gate until they switch to the pair overload.
-/// </para>
+/// The mean is judged too (#3653): a peak alone rises with the sample count.
+/// <para>Reported <c>Sigma</c> is the peak's. Peak-only overloads have no mean clause and a null <c>MeanSigma</c>.</para>
 /// </summary>
 public static class AnomalyGate
 {
     /// <summary>Outcome of a z-vs-absolute-fallback decision.</summary>
     /// <param name="Fire">Whether the anomaly should be emitted.</param>
-    /// <param name="Sigma">Capped deviation-in-sigmas of the window PEAK for display (0 when the baseline has no
-    /// dispersion). Always the peak's, since #3653 added the mean to the decision only.</param>
-    /// <param name="LowQualityBaseline">True when the decision took the absolute-fallback path (thin baseline).</param>
-    /// <param name="FallbackExceedance">Peak divided by the absolute-fallback bar, set only on the low-quality path (0
-    /// otherwise). There the stored <c>Sigma</c> is the real (small) z, which the scorer's 2σ gate would zero out, so
-    /// <c>FactScorer.ScoreAnomalyFact</c> grades the fire off this exceedance instead.</param>
-    /// <param name="ThresholdUsed">#1743: the firing cutoff this decision was judged against (knob-scaled classical, or
-    /// modified-z on the robust path). The scorer anchors its severity ramp here.</param>
-    /// <param name="MeanSigma">#3653: the window MEAN's capped deviation-in-sigmas in the same frame as
-    /// <paramref name="Sigma"/>. <c>null</c> when the caller supplied no window mean, never 0, which would read as
-    /// "the mean sat at baseline".</param>
-    /// <param name="ZeroHistory">#3691: the decision took the zero-history extremity arm. Mutually exclusive with
-    /// <paramref name="LowQualityBaseline"/> (detectors stamp <c>baseline_low_quality = 0</c>, <c>baseline_zero_history = 1</c>).
-    /// <c>Sigma</c> and <c>MeanSigma</c> are the display cap on this arm, not measurements.</param>
+    /// <param name="Sigma">The window PEAK's capped deviation, for display (0 with no dispersion, #3653).</param>
+    /// <param name="LowQualityBaseline">The decision took the absolute-fallback path (thin baseline).</param>
+    /// <param name="FallbackExceedance">Peak over the fallback bar, set only on that path: the real z there is too small,
+    /// so <c>FactScorer.ScoreAnomalyFact</c> grades this instead.</param>
+    /// <param name="ThresholdUsed">#1743: the cutoff judged against. The scorer anchors its severity ramp here.</param>
+    /// <param name="MeanSigma">#3653: the window mean's capped deviation. <c>null</c>, never 0, when no mean was
+    /// supplied.</param>
+    /// <param name="ZeroHistory">#3691: the zero-history arm. Excludes <paramref name="LowQualityBaseline"/>, and both
+    /// sigmas are the display cap, not measurements.</param>
     public readonly record struct ZDecision(bool Fire, double Sigma, bool LowQualityBaseline, double FallbackExceedance, double ThresholdUsed = 0, double? MeanSigma = null, bool ZeroHistory = false);
 
-    /// <summary>
-    /// Decides whether a z-score anomaly fires on the window PEAK alone. Transitional: prefer the pair overload (see the
-    /// class remarks). Callers pass the baseline's <paramref name="mean"/>, its <paramref name="effectiveStdDev"/> (already
-    /// floored) and its <paramref name="isTrustworthy"/> flag. It takes primitives because BaselineBucket is triplicated.
-    /// </summary>
-    /// <param name="magnitudeFloor">#1486 sanity ceiling: in the z-path the observed peak must also clear this.</param>
-    /// <param name="absoluteFallbackBar">The higher bar the peak must clear when the baseline is untrustworthy. Should be
-    /// strictly above <paramref name="magnitudeFloor"/>.</param>
-    /// <param name="sigmaCap">Display cap for the reported sigma (#1486's 25σ cap).</param>
-    /// <param name="isZeroHistory">#3691: the bucket's <c>IsZeroHistory</c>. Defaults false because this primitive frame
-    /// has no bucket to ask. The frozen Dashboard twin passes its own bucket's primitives here.</param>
+    /// <summary>The z-gate on the window PEAK alone (prefer the pair overload). <paramref name="effectiveStdDev"/> is
+    /// already floored. It takes primitives because BaselineBucket is triplicated.</summary>
+    /// <param name="magnitudeFloor">#1486 sanity ceiling: on the z-path the peak must also clear this.</param>
+    /// <param name="absoluteFallbackBar">The bar for an untrustworthy baseline. Should be strictly above
+    /// <paramref name="magnitudeFloor"/>.</param>
+    /// <param name="sigmaCap">Display cap for the reported sigma (#1486).</param>
+    /// <param name="isZeroHistory">#3691: the bucket's <c>IsZeroHistory</c>, passed in because this overload has no
+    /// bucket.</param>
     public static ZDecision EvaluateZScore(
         double mean,
         double effectiveStdDev,
@@ -89,15 +60,10 @@ public static class AnomalyGate
         => Decide(mean, effectiveStdDev, isTrustworthy, peak, windowMean: null,
             deviationThreshold, magnitudeFloor, absoluteFallbackBar, sigmaCap, isZeroHistory);
 
-    /// <summary>
-    /// #3653: the pair gate on the classical frame. Fires only when the window <paramref name="peak"/> AND the window
-    /// <paramref name="windowMean"/> both clear the class-remarks rules. <paramref name="mean"/> is the BASELINE's mean and
-    /// <paramref name="windowMean"/> is the analysis window's. <c>Sigma</c> is the peak's, <c>MeanSigma</c> the mean's.
-    /// </summary>
-    /// <param name="window">The analysis window's length (<c>context.TimeRangeEnd - context.TimeRangeStart</c>). <c>null</c>
-    /// judges the peak clause against <paramref name="deviationThreshold"/> unchanged. When supplied, the peak clause alone
-    /// is judged against the Šidák-corrected <c>AnomalyThresholds.NAwarePeakCutoff(deviationThreshold, window)</c>, a no-op
-    /// at the 4-hour reference window or shorter. The mean clause and magnitude floor are unaffected.</param>
+    /// <summary>#3653: the pair gate, classical frame: <paramref name="peak"/> AND <paramref name="windowMean"/> must both
+    /// clear. <paramref name="mean"/> is the baseline's.</summary>
+    /// <param name="window">The analysis window's length. When set, the peak clause alone is Šidák-corrected by
+    /// <c>AnomalyThresholds.NAwarePeakCutoff</c>.</param>
     public static ZDecision EvaluateZScore(
         double mean,
         double effectiveStdDev,
@@ -113,16 +79,9 @@ public static class AnomalyGate
         => Decide(mean, effectiveStdDev, isTrustworthy, peak, windowMean,
             deviationThreshold, magnitudeFloor, absoluteFallbackBar, sigmaCap, isZeroHistory, window);
 
-    /// <summary>
-    /// #1743: the robust-first gate on the window PEAK alone. Transitional: prefer the pair overload beside it. When the
-    /// bucket carries robust statistics, the deviation is the modified z-score against median/EffectiveRobustSigma at
-    /// <paramref name="modifiedZThreshold"/>, which catches sustained deviations a burst-inflated stddev masks. The same
-    /// magnitude floors, trust gate and fallback interplay apply. A bucket without robust statistics (rollup-bound metrics,
-    /// pooled-synthesis fallback tiers) reports EffectiveRobustSigma 0 and degrades to the classical gate at
-    /// <paramref name="classicalDeviationThreshold"/>.
-    /// <para>#3691: the two bucket overloads read <c>baseline.IsZeroHistory</c> themselves, so every caller that passes a
-    /// bucket inherits the zero-history arm.</para>
-    /// </summary>
+    /// <summary>#1743: the robust-first gate on the PEAK alone (prefer the pair overload). A modified z-score against the
+    /// median catches sustained deviations that a burst-inflated stddev masks. A bucket without robust statistics
+    /// degrades to the classical gate. The bucket overloads read <c>IsZeroHistory</c> (#3691).</summary>
     public static ZDecision EvaluateZScore(
         BaselineBucket baseline,
         double peak,
@@ -134,14 +93,9 @@ public static class AnomalyGate
         => DecideRobustFirst(baseline, peak, windowMean: null,
             classicalDeviationThreshold, modifiedZThreshold, magnitudeFloor, absoluteFallbackBar, sigmaCap);
 
-    /// <summary>
-    /// #3653: the pair gate on the robust-first frame. The window <paramref name="windowMean"/> is judged beside the window
-    /// <paramref name="peak"/>, both as modified z-scores at <paramref name="modifiedZThreshold"/> on the robust path. A
-    /// bucket without robust statistics degrades both to the classical pair gate at
-    /// <paramref name="classicalDeviationThreshold"/>. <c>Sigma</c> is the peak's, <c>MeanSigma</c> the mean's.
-    /// </summary>
-    /// <param name="window">See the classical pair overload: <c>null</c> changes nothing, and supplied it Šidák-corrects the
-    /// peak clause only, on whichever frame the bucket degrades to.</param>
+    /// <summary>#3653: the pair gate, robust-first: peak and window mean are both judged at
+    /// <paramref name="modifiedZThreshold"/>, or by the classical pair gate without robust statistics.</summary>
+    /// <param name="window">As in the classical pair overload: corrects the peak clause only.</param>
     public static ZDecision EvaluateZScore(
         BaselineBucket baseline,
         double peak,
@@ -155,47 +109,29 @@ public static class AnomalyGate
         => DecideRobustFirst(baseline, peak, windowMean,
             classicalDeviationThreshold, modifiedZThreshold, magnitudeFloor, absoluteFallbackBar, sigmaCap, window);
 
-    /// <summary>
-    /// #3653: one tile's verdict from <see cref="EvaluateTiles"/>, plus the tile and bucket it was scored against so the
-    /// caller can build a finding (<c>tile_local_hour</c>, <c>tile_day_of_week</c>, <c>tile_start_ticks</c>).
-    /// </summary>
-    /// <param name="Decision">The worst tile's own <see cref="ZDecision"/>. <c>Sigma</c> is that tile's peak deviation and
-    /// <c>ThresholdUsed</c> is the k_W applied to it.</param>
-    /// <param name="Tile">The worst tile. Its <c>Peak</c> and <c>Mean</c> are what the finding reports in place of the
-    /// whole-window statistics.</param>
-    /// <param name="Bucket">The baseline bucket the worst tile was scored against, for <c>AddBaselineContext</c>.</param>
-    /// <param name="TilesScored">How many tiles cleared <c>minTileSamples</c> and the coverage rule and had a non-empty
-    /// bucket (<c>tiles_scored</c>). 0 on the non-firing verdict for a window whose own collection covers under half of it.</param>
-    /// <param name="TilesFired">How many scored tiles had <c>Decision.Fire</c> true (<c>tiles_fired</c>).</param>
+    /// <summary>#3653: one tile's verdict from <see cref="EvaluateTiles"/>, with the tile and bucket it was scored on.</summary>
+    /// <param name="Decision">The worst tile's <see cref="ZDecision"/>, its applied cutoff in <c>ThresholdUsed</c>.</param>
+    /// <param name="Tile">The worst tile. The finding reports its <c>Peak</c> and <c>Mean</c>.</param>
+    /// <param name="Bucket">The bucket the worst tile was scored against, for <c>AddBaselineContext</c>.</param>
+    /// <param name="TilesScored">Tiles scored. 0 on the non-firing verdict for a window with too little coverage.</param>
+    /// <param name="TilesFired">How many scored tiles fired.</param>
     public readonly record struct TileVerdict(ZDecision Decision, WindowTile Tile, BaselineBucket Bucket, int TilesScored, int TilesFired);
 
     /// <summary>
-    /// #3653: scores every tile in <paramref name="tiles"/> against its own (hour, dow) bucket in <paramref name="map"/> and
-    /// returns the window's verdict. Fires when at least one tile fires (the worst firing tile, largest <c>Sigma</c>, ties to
-    /// the later <c>LocalHour</c>). When every scored tile is judged and none fires, it still returns a verdict with
-    /// <c>Decision.Fire = false</c>, the highest-<c>Sigma</c> scored tile and <c>TilesFired = 0</c>. Returns <c>null</c> only
-    /// when no tile could be scored and the window's own collection covers at least half of it, and the caller then falls
-    /// back to the whole-window <see cref="EvaluateZScore(BaselineBucket,
-    /// double,double,double,double,double,double,TimeSpan?)"/> pair against the start bucket rather than go silent.
-    /// <para>#8293: a tile is scored only once its collection covers at least <see cref="AnomalyThresholds.MinTileCoverage"/>
-    /// of its hour: its distinct collection instants (<see cref="WindowTile.Collections"/>) each count one cadence
-    /// (<see cref="WindowTiles.CollectionCadence"/>). The sample floor alone lets a one-minute collector score a three-minute
-    /// sliver, and a tile that is all burst has no quiet minutes to dilute it, so its verdict would depend on when the pass
-    /// runs. When every tile fails the rule and the window's collection covers under half of it, the gate returns a
-    /// non-firing verdict (<c>TilesScored</c> 0) instead of <c>null</c>, so the caller does not fall back to a mean built
-    /// from the same sliver.</para>
-    /// <para>Each tile is decided through <see cref="DecideRobustFirst"/> with <c>correctMean: true</c>, so the tile's mean
-    /// clause is judged against the same Šidák-raised k_W as its peak clause.</para>
+    /// #3653: scores every tile against its own (hour, dow) bucket. Returns the worst firing tile (ties to the later hour),
+    /// else the highest-sigma tile with <c>Fire = false</c>. <c>null</c> only when no tile could be scored although the
+    /// window is well covered: the caller then uses the whole-window pair rather than go silent.
+    /// <para>#8293: a tile needs <see cref="AnomalyThresholds.MinTileCoverage"/> of its hour, or a short all-burst sliver
+    /// makes the verdict depend on when the pass runs. If every tile fails and the window is thinly covered, the verdict
+    /// is non-firing, not <c>null</c>. The mean clause uses the same raised cutoff as the peak.</para>
     /// </summary>
-    /// <param name="tiles">One entry per target-local hour the window's SQL grouped by. A tile below
-    /// <paramref name="minTileSamples"/>, or whose collection covers under half its hour, is skipped before its bucket is
-    /// looked up.</param>
-    /// <param name="map">The precomputed (hour, dow) baseline map. Each tile is looked up through
-    /// <see cref="BaselineBucketMap.For"/>, so each can land on a different tier with its own trust state.</param>
-    /// <param name="window">The analysis window's length, fed to <c>AnomalyThresholds.NAwarePeakCutoff</c> as in the
-    /// whole-window pair overload. The same k_W applies to every tile's peak and mean clause (anchored at the 4-hour
-    /// reference, not at 1 tile-hour).</param>
-    /// <param name="minTileSamples">The minimum-samples edge rule. Defaults to <see cref="AnomalyThresholds.MinTileSamples"/>.</param>
+    /// <param name="tiles">One entry per target-local hour. Thin or poorly covered tiles are skipped.</param>
+    /// <param name="map">The (hour, dow) baseline map, looked up through <see cref="BaselineBucketMap.For"/>, so tiles can
+    /// land on different tiers and trust states.</param>
+    /// <param name="window">The analysis window's length, for <c>AnomalyThresholds.NAwarePeakCutoff</c>. One cutoff covers
+    /// every tile.</param>
+    /// <param name="minTileSamples">The minimum-samples edge rule. Defaults to
+    /// <see cref="AnomalyThresholds.MinTileSamples"/>.</param>
     public static TileVerdict? EvaluateTiles(
         IReadOnlyList<WindowTile> tiles,
         BaselineBucketMap map,
@@ -317,12 +253,8 @@ public static class AnomalyGate
             modifiedZThreshold, magnitudeFloor, absoluteFallbackBar, sigmaCap, baseline.IsZeroHistory, window, correctMean, gateMean);
     }
 
-    /// <summary>
-    /// The one decision body both frames share. Classical (<paramref name="center"/> = baseline mean,
-    /// <paramref name="dispersion"/> = floored stddev) and robust (median, MAD-derived sigma) differ only in what they pass
-    /// in. A null <paramref name="windowMean"/> is the transitional peak-only call, and every mean clause is vacuously true
-    /// for it, which keeps the pre-#3653 verdict (the <c>RobustBaselineTests</c> calibration pins hold).
-    /// </summary>
+    /// <summary>The decision body both frames share: classical (mean, floored stddev) or robust (median, MAD sigma). A null
+    /// <paramref name="windowMean"/> makes every mean clause true, giving the peak-only verdict.</summary>
     private static ZDecision Decide(
         double center,
         double dispersion,
