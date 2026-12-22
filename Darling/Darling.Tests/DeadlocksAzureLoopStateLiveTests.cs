@@ -12,12 +12,15 @@ using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
 using System.Globalization;
+using System.Reflection;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -124,6 +127,71 @@ public sealed class DeadlocksAzureLoopStateLiveTests
         }
     }
 
+    /// <summary>
+    /// #5640: a run that fans out over databases is ONE <c>collection_log</c> row. The Client Timeouts rate divides a count by
+    /// the span between those run times, so a row per database would collapse the span and inflate the rate. Driven through
+    /// the worker's own run, so it covers both the runner's loop and the place that logs the finished run.
+    /// </summary>
+    [Fact]
+    public async Task ARunOverThreeDatabases_WritesOneCollectionLogRow()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live Azure loop state test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
+        var provider = new FakeTargetProvider(new Dictionary<string, object[][]>());
+        var databasesRead = 0;
+        runner.TargetProviderOverrideForTests = _ => provider;
+        runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "master", "alpha", "zeta" });
+        runner.PerDatabaseWriteFaultForTests = _ => databasesRead++;
+        var worker = new DarlingWorker(
+            NullLogger<DarlingWorker>.Instance, NullLoggerFactory.Instance, new McpRuntimeState(), new WebRuntimeState(),
+            new MonitoredServerRegistryState(), new CollectorRuntimeState(), new WebTlsCertificateState(), new BaselineCache(),
+            new ReadLatencyAccumulator())
+        {
+            StoreForTests = postgres,
+        };
+        var runtime = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = "t", Host = "h" },
+            ConnectionString = "Server=azure;Database=master",
+            Target = new CollectorTargetInfo { IsAzureSqlDb = true, Engine = CollectorTargetEngine.SqlServer },
+            StorageName = "h",
+            ServerId = LiveServerId,
+        };
+
+        var bodySucceeded = false;
+        try
+        {
+            await (Task<int>)typeof(DarlingWorker).GetMethod("RunOneAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(
+                worker,
+                new object?[]
+                {
+                    new DarlingWorker.ServerLoopState { Config = runtime.Config, Runtime = runtime },
+                    runner, DeadlocksCollector.Instance.Name, null, ct, false, null, null, null,
+                })!;
+
+            Assert.Equal(3, databasesRead);
+            using var count = new NpgsqlCommand(
+                $"SELECT count(*) FROM collect.collection_log WHERE server_id = {LiveServerId.ToString(CultureInfo.InvariantCulture)}", connection);
+            Assert.Equal(1L, await count.ExecuteScalarAsync(ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static async Task<List<string>> GraphsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         var graphs = new List<string>();
@@ -146,6 +214,7 @@ public sealed class DeadlocksAzureLoopStateLiveTests
         {
             $"DELETE FROM collect.collector_state WHERE server_id = {id}",
             $"DELETE FROM deadlocks WHERE server_id = {id}",
+            $"DELETE FROM collect.collection_log WHERE server_id = {id}",
         })
         {
             using var command = new NpgsqlCommand(sql, connection);
