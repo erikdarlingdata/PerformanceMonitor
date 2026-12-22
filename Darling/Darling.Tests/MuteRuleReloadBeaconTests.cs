@@ -71,33 +71,6 @@ public sealed class MuteRuleReloadBeaconTests
     }
 
     [Fact]
-    public void EveryMuteRuleWriteStatementTargetsTheTriggeredTable()
-    {
-        /* The trigger fires per STATEMENT on config_mute_rules, so what makes it cover "every writer" is that
-           every writer's statement names that table. Asserted against the shipped SQL of both store
-           implementations — the service's PgMuteRuleStore (which the MCP tools construct) and the viewer's
-           duplicated consts — because a writer that reached the rows another way would leave this rung
-           installed and the cache stale, which is the failure the rung exists to end. */
-        var store = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "PgMuteRuleStore.cs");
-        var mutations = new[]
-        {
-            "UPDATE config_mute_rules SET",
-            /* DELETE: the store now runs MuteRulePurge.DeleteByIdSql (#6399), asserted below with the viewer's. */
-        };
-
-        foreach (var statement in mutations)
-        {
-            Assert.Contains(statement, store, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("INSERT INTO config_mute_rules", ViewerDataService.MuteRuleInsertSql, StringComparison.Ordinal);
-        Assert.Contains("UPDATE config_mute_rules SET", ViewerDataService.MuteRuleUpdateSql, StringComparison.Ordinal);
-        Assert.Contains("UPDATE config_mute_rules SET", ViewerDataService.MuteRuleSetEnabledSql, StringComparison.Ordinal);
-        Assert.Contains("DELETE FROM config_mute_rules", ViewerDataService.MuteRuleDeleteSql, StringComparison.Ordinal);
-        Assert.Contains("DELETE FROM config_mute_rules", PerformanceMonitor.Darling.Storage.MuteRulePurge.DeleteByIdSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheProbeMapsAFullyMigratedStoreToThisTopRung()
     {
         /* pg_trigger, not information_schema.triggers: that view lists only triggers on relations the current

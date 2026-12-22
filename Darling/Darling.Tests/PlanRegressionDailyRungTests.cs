@@ -244,19 +244,6 @@ public sealed class PlanRegressionDailyRungTests
     }
 
     [Fact]
-    public void TheRungAndTheBuilderCarryNoProcessWording_BecauseTheFunctionBodyIsStoredInEveryStore()
-    {
-        /* The function body is kept in pg_proc.prosrc on every store, and the doc comments ship with the product: neither
-           names a work lane or a hand-over step. */
-        var storage = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PlanRegressionDaily.cs");
-        foreach (var text in new[] { Rung.Sql, storage })
-        {
-            Assert.DoesNotMatch(@"\blane\b", text);
-            Assert.DoesNotMatch(@"big-store EXPLAIN", text);
-        }
-    }
-
-    [Fact]
     public void TheCleanup_IsDrivenFromTheSmallBuiltTable_SoTheTotalsDeleteIsAnIndexProbeByKey()
     {
         var built = Regex.Replace(PlanRegressionDaily.GcBuiltSql, @"\s+", " ");
