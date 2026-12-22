@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
@@ -28,7 +27,9 @@ namespace Lite.Tests;
 /// action", that it "stores a row only when an event occurs" (one of the two is a configuration snapshot),
 /// and that "no run recorded a note" - the last being the bug described as its own evidence.</para>
 ///
-/// <para>Three places produced that, and this suite pins the Lite half of each. The ENUMERATED fan-out's
+/// <para>Three places produced that. This suite pins the health finding. The runners' partial note and all-failed
+/// record are in <c>QueryStoreReplicaRunnerTests</c>, and the long-query reconcile reaching its run is in
+/// <c>LongQueryTraceLifecycleLiteTests</c>. The ENUMERATED fan-out's
 /// per-item catch handed the exception to a host closure that only logged it, so the driver now keeps the
 /// account (<c>EnumeratedCollectorDriverTests</c> pins the driver) and both runners compose the #2623 partial
 /// note and rethrow on all-failed from it. The long-query collector's XE session is reconciled OUTSIDE its
@@ -40,82 +41,6 @@ namespace Lite.Tests;
 [Trait("Stage", "Guard")]
 public sealed class SwallowedItemFailureTests
 {
-    /* ── the runners consume the driver's account, both of them ── */
-
-    /// <summary>
-    /// Both hosts' enumerated paths must do the two things their Azure per-database loops already did
-    /// (#2623): merge the partial note onto the SUCCESS row, and rethrow the first failure when every item
-    /// failed. Anchored on the RESULT members rather than on a message string, because the members are the
-    /// shared account and a host that re-derived its own count inside onItemError is the drift this exists
-    /// to refuse.
-    /// </summary>
-    [Theory]
-    [InlineData("Darling/PerformanceMonitor.Darling.Service/DarlingCollectorRunner.cs")]
-    [InlineData("Lite/Services/RemoteCollectorService.DefinitionRunner.cs")]
-    public void BothRunners_MergeThePartialNote_AndRethrowWhenEveryItemFailed(string relativePath)
-    {
-        var source = ReadLf(relativePath);
-
-        Assert.Contains("driverResult.PartialFailureNote", source, StringComparison.Ordinal);
-        Assert.Contains("if (driverResult.AllItemsFailed)", source, StringComparison.Ordinal);
-        Assert.Contains(
-            "System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(driverResult.FirstError!).Throw();",
-            source,
-            StringComparison.Ordinal);
-
-        /* The rethrow sits BETWEEN the driver call and the assignment of its rows, so a run that read
-           nothing never reports rows or slices it does not have. */
-        var driverCall = source.IndexOf("await EnumeratedCollectorDriver.RunAsync<TRow>(", StringComparison.Ordinal);
-        var rethrow = source.IndexOf("if (driverResult.AllItemsFailed)", StringComparison.Ordinal);
-        var rowsAssigned = source.IndexOf("rowsWritten = driverResult.Rows;", StringComparison.Ordinal);
-        Assert.True(driverCall > 0 && rethrow > driverCall && rowsAssigned > rethrow,
-            $"{relativePath}: the all-failed rethrow must sit between the driver call and the rows assignment");
-
-        /* And the hosts do NOT keep a second count for this path: the driver's is the only one. The
-           per-database loop's `failed++` arms are that loop's own (#2623) and stay; what must not appear
-           is a count keyed on the enumerated path's onItemError. */
-        Assert.DoesNotContain("onItemError: (item, ex) =>\n                    {\n                        failed++", source, StringComparison.Ordinal);
-    }
-
-    /* ── the long-query reconcile reaches the run, on this SKU ── */
-
-    /// <summary>
-    /// Lite's long-query reconcile runs from the collection loop, outside the run, and swallowed every
-    /// failure; the blocked-process and deadlock ensures run INSIDE RunCollectorAsync and throw into its
-    /// classification. The fix carries the reconcile's ENABLE failure to the run through a per-server slot
-    /// and rethrows it before the read - the same exception object, so the classification arms see the
-    /// type they know (XeSessionEnsureException for an all-databases refusal, its inner number deciding
-    /// PERMISSIONS against ERROR).
-    /// </summary>
-    [Fact]
-    public void LiteLongQueryReconcile_KeepsItsEnableFailure_AndTheRunRethrowsItBeforeReading()
-    {
-        var source = ReadLf(Path.Combine("Lite", "Services", "RemoteCollectorService.LongQueryCompletions.cs"));
-
-        /* The slot, keyed per server, holding the EXCEPTION rather than its message. */
-        Assert.Contains("ConcurrentDictionary<string, Exception> _longQueryTraceFault", source, StringComparison.Ordinal);
-
-        /* Set in the reconcile's catch, gated on ENABLED - a failed DROP while disabled has no run to be
-           honest on. */
-        var catchArm = source.IndexOf("Failed to reconcile long-query completion XE session", StringComparison.Ordinal);
-        var set = source.IndexOf("_longQueryTraceFault[server.Id] = ex;", StringComparison.Ordinal);
-        Assert.True(catchArm > 0 && set > catchArm, "the fault is recorded in the reconcile's own catch");
-        Assert.Contains("if (enabled)\n            {\n                _longQueryTraceFault[server.Id] = ex;", source, StringComparison.Ordinal);
-
-        /* Cleared when a later reconcile succeeds, on both arms, and where the trace is off and the install has no id
-           (#4961): there is no session of its own to drop, and no fault to keep for a run that is not dispatched. */
-        Assert.Equal(3, CountOccurrences(source, "_longQueryTraceFault.TryRemove(server.Id, out _);"));
-
-        /* Rethrown in the collector's run BEFORE the definition read, with its original stack. The read is the
-           definition call inside the shared ReadXeSessionAsync since #4731 (XeSessionHealthTests pins that
-           wrapper), so this looks for the call and not for the old bare `return await`. */
-        var collect = source.IndexOf("private async Task<int> CollectLongQueryCompletionsAsync(", StringComparison.Ordinal);
-        var rethrow = source.IndexOf("System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ensureFailure).Throw();", StringComparison.Ordinal);
-        var read = source.IndexOf("RunCollectorDefinitionAsync(LongQueryCompletionsCollector.Instance, server, cancellationToken)", StringComparison.Ordinal);
-        Assert.True(collect > 0 && rethrow > collect && read > rethrow,
-            "the recorded ensure failure is rethrown inside CollectLongQueryCompletionsAsync, ahead of the read");
-    }
-
     /* ── the shared output finding reads the fault count and the category ── */
 
     private static CollectorHealthRow Row(
@@ -387,38 +312,5 @@ public sealed class SwallowedItemFailureTests
         Assert.True(
             sql.IndexOf("AS session_missing_count", StringComparison.Ordinal) > sql.IndexOf("AS extension_missing_count", StringComparison.Ordinal),
             "session_missing_count must be appended after extension_missing_count");
-    }
-
-    private static int CountOccurrences(string haystack, string needle)
-    {
-        var count = 0;
-        var index = 0;
-        while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += needle.Length;
-        }
-
-        return count;
-    }
-
-    /// <summary>The source with line endings normalised to LF, so a multi-line pin reads the same on a
-    /// CRLF checkout (this repo's .gitattributes) and on any other.</summary>
-    private static string ReadLf(string relativePath) =>
-        SplitRepoFile.ReadAllText(FindRepoFile(relativePath)).Replace("\r\n", "\n", StringComparison.Ordinal);
-
-    private static string FindRepoFile(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (int i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-        throw new FileNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
     }
 }
