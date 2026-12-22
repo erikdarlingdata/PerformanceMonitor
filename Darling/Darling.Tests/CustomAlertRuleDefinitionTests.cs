@@ -739,4 +739,41 @@ public class CustomAlertRuleDefinitionTests
         Assert.Equal(CustomAlertScopeMode.All, def!.ScopeMode);
     }
 
+    /// <summary>#12597: a 'scope' or 'hysteresis' that is not an object was ignored, so a server list became every server.</summary>
+    [Theory]
+    [InlineData("scope", "[\"sql1\",\"sql2\"]")]
+    [InlineData("scope", "\"sql1\"")]
+    [InlineData("hysteresis", "3")]
+    [InlineData("hysteresis", "[3,2]")]
+    public void ScopeOrHysteresisThatIsNotAnObject_IsRefused(string key, string value)
+    {
+        var (def, error) = CustomAlertRuleDefinition.TryParse(
+            "{" + Metric + ",\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1},\"" + key + "\":" + value + "}");
+
+        Assert.Null(def);
+        Assert.StartsWith("'" + key + "' must be an object, such as {", error);
+    }
+
+    [Theory]
+    [InlineData("[\"sql1\"]")]
+    [InlineData("{\"servers\":[\"sql1\"]}")]
+    public void AScopeModeThatIsAListOrAnObject_IsRefused(string mode)
+    {
+        var (def, error) = CustomAlertRuleDefinition.TryParse(
+            "{" + Metric + ",\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1},\"scope\":{\"mode\":" + mode + "}}");
+
+        Assert.Null(def);
+        Assert.StartsWith("'scope.mode' must be ", error);
+    }
+
+    [Fact]
+    public void NullScopeAndHysteresis_KeepTheDefaults()
+    {
+        var (def, error) = CustomAlertRuleDefinition.TryParse(
+            "{" + Metric + ",\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1},\"scope\":null,\"hysteresis\":null}");
+
+        Assert.Null(error);
+        Assert.Equal(CustomAlertScopeMode.All, def!.ScopeMode);
+        Assert.Equal((1, 1), (def.BreachSamples, def.ClearSamples));
+    }
 }

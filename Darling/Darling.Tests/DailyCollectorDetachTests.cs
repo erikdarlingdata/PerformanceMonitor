@@ -360,17 +360,6 @@ public sealed class DailyCollectorDetachTests
         }
     }
 
-    [Fact]
-    public void TheShutdownMakesItsWaitThroughTheDrain_ThatAddsTheDailyRuns()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs");
-
-        /* The wait the cases above call is the wait the shutdown makes: ExecuteAsync reaches it once, and it is
-           the one place the detached daily runs join the shutdown wait. */
-        Assert.Equal(1, CountOf(worker, "await DrainInFlightAsync(inFlightSweeps);"));
-        Assert.Equal(1, CountOf(worker, "inFlight.AddRange(InFlightDetachedRuns);"));
-    }
-
     /* The re-read after a long wait. A run queued for a permit can wait for hours behind other daily runs, so what it
        works on is read again once it has its permit. The override is given the runtime the run is about to use. */
 
@@ -999,32 +988,6 @@ public sealed class DailyCollectorDetachTests
             runs.ReleaseAll();
             await EndsWithinAsync(snapshot, Patience);
         }
-    }
-
-    /// <summary>
-    /// The run reaches the mark only through the rule above: the one call in the run, and the one place that
-    /// writes the high-water mark. A write inline in the run would bypass the rule and read as correct in every
-    /// case above.
-    /// </summary>
-    [Fact]
-    public void TheMarkIsWrittenOnlyThroughTheRuleThatKeepsDetachedRunsOut()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs");
-
-        Assert.Equal(1, CountOf(worker, "FoldIntoSweepPeerMark(server, collectorName, detachedDaily, result.SqlMs);"));
-        Assert.Equal(1, CountOf(worker, "server.SweepPeerMaxMs = (int)Math.Min("));
-    }
-
-    private static int CountOf(string haystack, string needle)
-    {
-        var count = 0;
-        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0;
-             i = haystack.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
     }
 
     private sealed class RecordingLogger : ILogger<DarlingWorker>

@@ -142,11 +142,23 @@ public interface IAlertHistoryStore
         string alertKey, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
         DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true) =>
         AlertHistoryStanding.Of(await GetOpenFireAsync(alertKey, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted));
+
+    /// <summary>
+    /// #12592: <see cref="GetStandingAsync"/> with no server filter, for state kept per grain and not per server: any server of an
+    /// availability group can write a replica's disconnect alert, and any other can be the one that sees it back. The window, mute,
+    /// failed-send and row cap rules are the same, over all servers together. Lite has no caller, because its replica state and its
+    /// history are both per server. The default body throws, so a store that cannot read across servers never answers "no history".
+    /// A failed read throws.
+    /// </summary>
+    Task<AlertHistoryStanding> GetStandingAcrossServersAsync(
+        string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
+        DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true) =>
+        throw new NotSupportedException("This alert history store cannot read across servers.");
 }
 
 /// <summary>#7068: one fire row read back by <see cref="IAlertHistoryStore.GetOpenFireAsync"/>: when it was written, the
-/// numeric value it carried (the worst volume's free percent, the worst database's PVS percent) and its context JSON.</summary>
-public sealed record AlertHistoryFire(DateTime FireAtUtc, double CurrentValue, string? ContextJson);
+/// numeric value it carried (the worst volume's free percent, the worst database's PVS percent), its context JSON and its message.</summary>
+public sealed record AlertHistoryFire(DateTime FireAtUtc, double CurrentValue, string? ContextJson, string? DetailText = null);
 
 /// <summary>#7068: one resolution row (a clear) read back with the fire rows: when it was written, its context and its message.
 /// A clear that names its grain in either lets <see cref="AlertHistoryStanding.OpenFor"/> close only that grain's fires.</summary>

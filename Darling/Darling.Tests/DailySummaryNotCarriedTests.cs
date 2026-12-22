@@ -369,7 +369,7 @@ public sealed class DailySummaryNotCarriedLiveTests
            admitted row is not named a hole. D2 (R(2)) is the daily rollup's skip carried up through the hourly
            successor's own hole: NULL, and named. D3 and D4 read their planted counts. */
         var coverage = await TimescaleSupport.DetectRollupCoverageAsync(postgres, await TimescaleSupport.DetectRollupsAsync(postgres, ct), ct);
-        Assert.Equal(hourly, coverage.HourlyRelationFor(hourly, R(0)));
+        Assert.Equal(hourly, coverage.HourlyRelationNameFor(hourly, R(0)));
         Assert.True(coverage.StitchFloor(hourly, RollupCoverage.StitchTier.Hourly, R(0)).HasValue, "the stitch must apply over this window (LA-3 decision 4) for the assertions below to hold");
         var recentRange = await DarlingHealthReader.GetDailySummaryRangeAsync(postgres, RecentServerId, R(0), R(5), cancellationToken: ct);
         Assert.Equal(new[] { R(0), R(2), R(3), R(4) }, recentRange.Rows.Select(r => r.SummaryDate).ToArray());

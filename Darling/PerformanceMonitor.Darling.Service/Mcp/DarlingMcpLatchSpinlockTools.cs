@@ -56,7 +56,7 @@ public sealed class DarlingMcpLatchSpinlockTools
 
         var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd);
         if (validation != null) return validation;
-        validation = McpHelpers.ValidateTop(top);
+        validation = McpHelpers.ValidateTop(top, "top");
         if (validation != null) return validation;
 
         try
@@ -162,7 +162,7 @@ public sealed class DarlingMcpLatchSpinlockTools
 
         var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd);
         if (validation != null) return validation;
-        validation = McpHelpers.ValidateTop(top);
+        validation = McpHelpers.ValidateTop(top, "top");
         if (validation != null) return validation;
 
         try

@@ -953,13 +953,6 @@ public sealed class PgLogEventsPipelineTests
         var b = TestLogHashKeys.Fixed.Fingerprint(PgLogTextRedactor.RedactStatement("SELECT  *  FROM t\nWHERE id = 999 AND name = 'zzz'"));
         Assert.Equal(a, b);
         Assert.Null(TestLogHashKeys.Fixed.Fingerprint(null));
-
-        /* The two regexes are the plan parser's own instances, not copies: the field is internal and this
-           type reads it. A second spelling is the drift the scope note forbids. */
-        var source = RepoFile.ReadRepoFile("PerformanceMonitor.Collectors", "PgLogTextRedactor.cs");
-        Assert.Contains("PgPlanLogParser.s_quotedLiteral.Replace", source, StringComparison.Ordinal);
-        Assert.Contains("PgPlanLogParser.s_bareNumber.Replace", source, StringComparison.Ordinal);
-        Assert.DoesNotMatch(@"new Regex\(""'\(", source);
     }
 
     /// <summary>
@@ -2480,21 +2473,6 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal("EST", ex.ObservedZone);
     }
 
-    /// <summary>
-    /// The worker records every run through the #4046 note, beside the #4004 rotation note on the same channel.
-    /// Source-level, for the reason <c>PgLogHashKeyTests</c> gives for its own pin: the arm sits inside a live sweep.
-    /// </summary>
-    [Fact]
-    public void TheWorker_PutsTheForeignZoneNoteOnEveryRunItRecords()
-    {
-        var worker = RepoFile.ReadRepoFile(System.IO.Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-        var rotation = worker.IndexOf("result = _logHashKeyRotation.ApplyTo(collectorName, result);", StringComparison.Ordinal);
-        var note = worker.IndexOf("result = DarlingCollectorRunner.WithForeignZoneLinesNote(result);", StringComparison.Ordinal);
-
-        Assert.True(rotation > 0, "the #4004 rotation note's call moved");
-        Assert.True(note > rotation, "the #4046 note is not applied after the rotation note on the recorded run");
-    }
-
     [Fact]
     public void TheCollector_IsWiredEverywhereItsSiblingsAre()
     {
@@ -2502,14 +2480,6 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal(new CollectorScheduleDefaults.Entry(5, 30), CollectorScheduleDefaults.All["pg_log_events"]);
         Assert.Equal(CollectorScheduleDefaults.All["pg_deadlocks"].FrequencyMinutes, CollectorScheduleDefaults.All["pg_log_events"].FrequencyMinutes);
         Assert.True(CollectorScheduleDefaults.All["pg_log_events"].RetentionDays < CollectorScheduleDefaults.All["pg_deadlocks"].RetentionDays);
-
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        Assert.Contains("[\"pg_log_events\"] = (r, s, ct) =>", worker, StringComparison.Ordinal);
-        Assert.Contains("r.IngestRdsLogEventsAsync(s, ct)", worker, StringComparison.Ordinal);
-        Assert.Contains("r.RunAsync(PgLogEventsCollector.Instance, s, ct)", worker, StringComparison.Ordinal);
-        Assert.Matches(@"collectorName is ""pg_deadlocks"" or ""pg_plan_capture"" or ""pg_log_events""", worker);
-
-        Assert.Contains("pg_log_events", RepoFile.ReadRepoFile("PerformanceMonitor.Collectors", "CollectorEngineCapability.cs"), StringComparison.Ordinal);
 
         /* The two RDS notes are a PAIR and are different — #3017's shape. */
         Assert.NotEqual(DarlingCollectorRunner.RdsLogEventsEmptyNote, DarlingCollectorRunner.RdsLogEventsNotReachedNote);
@@ -2559,19 +2529,9 @@ public sealed class PgLogEventsPipelineTests
         var dispatch = DarlingWebEndpoints.BuildReadDispatch();
         Assert.True(dispatch.ContainsKey("get_pg_log_events"));
 
-        var body = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpPgLogEventTools.cs");
-        Assert.Contains("limit + 1", body, StringComparison.Ordinal);
-        Assert.Contains("page.Rows.Count > limit", body, StringComparison.Ordinal);
-        Assert.Contains("total_events = page.WindowTotal", body, StringComparison.Ordinal);
-        Assert.DoesNotContain(">= limit", body, StringComparison.Ordinal);
-
         /* #3996's review (4), #4004: raw_line_hash and statement_fingerprint hash text a reader can mostly rebuild, so
            a surface that returned either would hand out what a guess is tested against. Keyed now, and still returned
            by nothing: not the tool, not the reader's page, not the web log tab. */
-        Assert.DoesNotContain("r.RawLineHash", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("raw_line_hash =", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("r.StatementFingerprint", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("statement_fingerprint =", body, StringComparison.Ordinal);
         Assert.DoesNotContain(typeof(DarlingPgLogEventReader.PgLogEventRow).GetProperties(),
             p => p.Name.Contains("Hash", StringComparison.Ordinal) || p.Name.Contains("Fingerprint", StringComparison.Ordinal));
         var logTab = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");

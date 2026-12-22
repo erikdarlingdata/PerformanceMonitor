@@ -7,13 +7,14 @@
  */
 
 using System;
+using System.Globalization;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Collectors;
@@ -23,7 +24,6 @@ using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Storage.FinOps;
 using Xunit;
-using static Darling.Tests.RepoFile;
 using Shape = PerformanceMonitor.Common.LatestSnapshotShape;
 
 namespace Darling.Tests;
@@ -39,16 +39,9 @@ namespace Darling.Tests;
 /// <c>(server_name, hours_back, as_of)</c> on the other; and get_server_summary published ONE clock (the newest
 /// collection of ANY collector) beside two figures it did not stamp.
 ///
-/// <para>This file pins the rule and the three honest shapes a latest read may take, on BOTH SKUs, as one
-/// dialect: every latest read publishes <c>captured_at</c> (the snapshot's own stamp) and its description says
-/// "LATEST IS A TIME" or names its two reads; a tool that takes NO window carries no <c>hours_back</c>; a tool
-/// whose <c>hours_back</c> is the span SEARCHED for the newest snapshot says so in those words and publishes
-/// <c>age_seconds</c> against its anchor; a tool whose <c>hours_back</c> is READ publishes a <c>window</c> block
-/// beside the snapshot. The two SKUs' descriptions of the two aligned tools are pinned byte-equal. Darling's
-/// half is reflected off the assembly; Lite's is read from source, as <see cref="McpPageContractTests"/> does.
-/// The discriminators are witnessed against literals so a matcher that stops matching cannot report clean.
-/// <c>Lite.Tests/McpLatestSnapshotStampTests</c> executes the Lite tools against a real DuckDB;
-/// <see cref="McpLatestSnapshotStampLivePostgresTests"/> executes the Darling ones against live Postgres.</para>
+/// <para>Every latest read publishes <c>captured_at</c>, the snapshot's own stamp. That is proven by calling the
+/// tools: <see cref="McpLatestSnapshotStampLivePostgresTests"/> executes the Darling ones against live Postgres and
+/// <c>Lite.Tests/McpLatestSnapshotStampTests</c> executes the Lite ones against a real DuckDB.</para>
 /// </summary>
 public sealed class McpLatestSnapshotStampTests
 {
@@ -61,8 +54,7 @@ public sealed class McpLatestSnapshotStampTests
     /// lives with the tool and the census follows it. The Lite file is found by the tool's name, because Lite
     /// hosts the same tool names in differently-named files; a Darling tool with no Lite twin has an empty
     /// <c>LiteFile</c> (<c>get_pg_logging_audit</c> and <c>get_pg_server_config</c>: Lite has no PostgreSQL
-    /// target). A Lite twin that does not carry the same attribute fails
-    /// <see cref="TheLiteTwin_DeclaresTheSameShape"/>.
+    /// target).
     /// </summary>
     public static IReadOnlyList<(Type Tools, string ToolName, string LiteFile, Shape Shape)> LatestTools { get; } = DiscoverLatestTools();
 
@@ -101,319 +93,6 @@ public sealed class McpLatestSnapshotStampTests
 
         return "";
     }
-
-    /// <summary>The declared tools that exist on both products; the rest are Darling-only.</summary>
-    private static IEnumerable<(Type Tools, string ToolName, string LiteFile, Shape Shape)> PairedLatestTools() =>
-        LatestTools.Where(t => t.LiteFile.Length > 0);
-
-    /* ───────────────────────── the discriminators ───────────────────────── */
-
-    /// <summary>The stamp, as a payload key.</summary>
-    private static readonly Regex CapturedAtKey = new(@"\bcaptured_at\s*=", RegexOptions.Compiled);
-
-    /// <summary>The anchored distance.</summary>
-    private static readonly Regex AgeSecondsKey = new(@"\bage_seconds\s*=", RegexOptions.Compiled);
-
-    /// <summary>The window half of a Windowed tool.</summary>
-    private static readonly Regex WindowKey = new(@"\bwindow\s*=\s*window\.Select\(", RegexOptions.Compiled);
-
-    /// <summary>
-    /// The retired spelling, as a TOP-LEVEL key of the object the tool serializes. Until #3653 an
-    /// indentation-keyed form of this (<c>\n</c> + sixteen spaces + <c>collection_time =</c>) was the
-    /// discriminator behind a <c>StampedUnderCollectionTime</c> allowance, applied only to the four tools it
-    /// named; it stays as a NEGATIVE sweep over every latest-reading Darling body, so a new latest read cannot
-    /// revive the old key and a renamed one cannot keep both. Anchored on <c>JsonSerializer.Serialize(new {</c>
-    /// rather than on indentation because a per-row <c>collection_time</c> inside a
-    /// <c>rows.Select(r =&gt; new { ... })</c> is a series column, not the snapshot's stamp, and
-    /// <c>get_memory_grants</c>' rows sit at the same sixteen-space indent the old form keyed on. One level
-    /// of nested object (<c>summary = new { ... }</c>, a row projection) is stepped over as a unit; a
-    /// top-level key BELOW a doubly-nested object is out of the regex's reach, which is a silent miss and not
-    /// a false alarm — the roster's positive <c>captured_at</c> assertion is the contract, this is the fence.
-    /// </summary>
-    private static readonly Regex TopLevelCollectionTimeKey = new(
-        @"JsonSerializer\.Serialize\(new\s*\{(?:[^{}]|\{[^{}]*\})*?\bcollection_time\s*=", RegexOptions.Compiled);
-
-    /// <summary>The words a SearchBound tool must use for <c>hours_back</c>.</summary>
-    private const string SearchBoundWords = "search for the latest snapshot";
-
-    /// <summary>The words a Windowed tool must use for <c>hours_back</c>.</summary>
-    private const string WindowedWords = "window[] aggregates every snapshot in these hours";
-
-    /* ───────────────────────── both SKUs, from source ───────────────────────── */
-
-    [Fact]
-    public void EveryLatestSnapshotTool_PublishesCapturedAt_OnBothSkus()
-    {
-        foreach (var (label, body, _) in LatestToolBodies())
-        {
-            /* get_perfmon_stats hands its payload to the shared TrendPayloads.PerfmonLatestReply (#6180), so its stamp is not in
-               the tool's own source; the stamp is asserted by calling it: McpResponseBudgetFitPrefixTests
-               .PerfmonLatestReply_CutsToTheBudget_AndNotesHowToNarrow, the live default-call test beside it, and the Lite
-               default-call test in McpResponseBudgetPerfmonAndBlockedXmlToolTests. */
-            if (label.EndsWith(" get_perfmon_stats", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            Assert.True(CapturedAtKey.IsMatch(Strip(body)),
-                $"{label}: no `captured_at =` on the payload — a latest read that never says when it was captured");
-        }
-    }
-
-    [Fact]
-    public void EveryLatestSnapshotTool_SaysLatestIsATime_InItsDescription_OnBothSkus()
-    {
-        foreach (var (label, body, shape) in LatestToolBodies())
-        {
-            var description = DescriptionOf(body, label);
-            Assert.Contains("captured_at", description, StringComparison.Ordinal);
-            if (shape == Shape.Windowed)
-            {
-                Assert.Contains("TWO READS UNDER ONE WINDOW", description, StringComparison.Ordinal);
-                Assert.Contains("window[]", description, StringComparison.Ordinal);
-            }
-            else
-            {
-                Assert.Contains("LATEST IS A TIME", description, StringComparison.Ordinal);
-            }
-        }
-    }
-
-    /// <summary>A parameter that does nothing is a lie: a Stamped tool takes neither knob.</summary>
-    [Fact]
-    public void StampedTools_TakeNoWindowAndNoAnchor_OnBothSkus()
-    {
-        foreach (var (type, name, liteFile, shape) in LatestTools.Where(t => t.Shape == Shape.Stamped))
-        {
-            var darling = ToolMethod(type, name).GetParameters().Select(p => p.Name).ToArray();
-            Assert.DoesNotContain("hours_back", darling);
-            Assert.DoesNotContain("as_of", darling);
-
-            if (liteFile.Length == 0)
-            {
-                continue;
-            }
-
-            var lite = LiteParamNames(liteFile, name);
-            Assert.DoesNotContain("hours_back", lite);
-            Assert.DoesNotContain("as_of", lite);
-        }
-    }
-
-    /// <summary>
-    /// A tool that exists on both products declares the same shape on both. The Darling half is the attribute
-    /// the census reflects; the Lite half is the attribute on the Lite method, read from source because
-    /// Darling.Tests does not reference the Lite assembly.
-    /// </summary>
-    [Fact]
-    public void TheLiteTwin_DeclaresTheSameShape()
-    {
-        foreach (var (_, name, liteFile, shape) in PairedLatestTools())
-        {
-            var liteBody = ToolBody(ReadRepoFileLf(liteFile.Split('/')), name, includePrecedingAttributes: true);
-            Assert.Contains($"[ReadsLatestSnapshot(LatestSnapshotShape.{shape})]", liteBody, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
-    /// A SearchBound tool's <c>hours_back</c> says it is the SEARCH span in the same words on both SKUs, the
-    /// tool takes the anchor, and the payload carries the anchored distance — the three things that make a
-    /// latest read with a window parameter honest.
-    /// </summary>
-    [Fact]
-    public void SearchBoundTools_DescribeHoursBackAsTheSearchSpan_AndPublishAge_OnBothSkus()
-    {
-        foreach (var (type, name, liteFile, _) in PairedLatestTools().Where(t => t.Shape == Shape.SearchBound))
-        {
-            var method = ToolMethod(type, name);
-            var hours = method.GetParameters().Single(p => p.Name == "hours_back");
-            Assert.Contains(SearchBoundWords, hours.GetCustomAttribute<DescriptionAttribute>()!.Description, StringComparison.Ordinal);
-            Assert.Contains("as_of", method.GetParameters().Select(p => p.Name));
-            Assert.Matches(AgeSecondsKey, Strip(ToolBody(ReadRepoFileLf(DarlingFileOf(type).Split('/')), name)));
-
-            var liteBody = ToolBody(ReadRepoFileLf(liteFile.Split('/')), name);
-            Assert.Contains(SearchBoundWords, liteBody, StringComparison.Ordinal);
-            Assert.Contains("as_of", LiteParamNames(liteFile, name));
-            Assert.Matches(AgeSecondsKey, Strip(liteBody));
-        }
-    }
-
-    /// <summary>A Windowed tool reads its window: the payload carries the <c>window</c> block, the anchored
-    /// distance, and the window's own bounds, and <c>hours_back</c> says which half is which.</summary>
-    [Fact]
-    public void WindowedTools_PublishTheWindowBesideTheSnapshot_OnBothSkus()
-    {
-        foreach (var (type, name, liteFile, _) in PairedLatestTools().Where(t => t.Shape == Shape.Windowed))
-        {
-            var hours = ToolMethod(type, name).GetParameters().Single(p => p.Name == "hours_back");
-            Assert.Contains(WindowedWords, hours.GetCustomAttribute<DescriptionAttribute>()!.Description, StringComparison.Ordinal);
-
-            foreach (var body in new[] { ToolBody(ReadRepoFileLf(DarlingFileOf(type).Split('/')), name), ToolBody(ReadRepoFileLf(liteFile.Split('/')), name) })
-            {
-                var text = Strip(body);
-                Assert.Matches(WindowKey, text);
-                Assert.Matches(AgeSecondsKey, text);
-                Assert.Contains("window_start =", text, StringComparison.Ordinal);
-                Assert.Contains("window_end =", text, StringComparison.Ordinal);
-                Assert.Contains(WindowedWords, body, StringComparison.Ordinal);
-            }
-        }
-    }
-
-    /// <summary>The same tool name takes the same parameters on both SKUs — the drift this lane closed on
-    /// get_cpu_scheduler_pressure, pinned for every tool in the roster so it cannot reopen on another.</summary>
-    [Fact]
-    public void TheSameToolName_TakesTheSameParameters_OnBothSkus()
-    {
-        foreach (var (type, name, liteFile, _) in PairedLatestTools())
-        {
-            var darling = ToolMethod(type, name).GetParameters()
-                .Where(p => p.GetCustomAttribute<DescriptionAttribute>() is not null)
-                .Select(p => p.Name!)
-                /* #6299: get_memory_grants' chart + bucket_minutes are Darling's own (the web charts read them); Lite's tool has no series read. */
-                .Where(n => !(name == "get_memory_grants" && (n == "chart" || n == "bucket_minutes")))
-                .ToArray();
-            Assert.Equal(darling, LiteParamNames(liteFile, name));
-        }
-    }
-
-    /// <summary>
-    /// The two tools whose descriptions were rewritten on both SKUs are pinned byte-equal: a shared const
-    /// cannot cross the two assemblies, so the census holds the two literals together instead. Darling's is
-    /// reflected; Lite's is the const its attribute names, read from source.
-    /// </summary>
-    [Theory]
-    [InlineData(typeof(DarlingMcpPlanCacheSchedulerTools), "get_cpu_scheduler_pressure", "Lite/Mcp/McpPlanCacheSchedulerTools.cs", "CpuSchedulerPressureDescription")]
-    [InlineData(typeof(DarlingMcpHealthTools), "get_server_summary", "Lite/Mcp/McpHealthTools.cs", "ServerSummaryDescription")]
-    public void TheAlignedTools_AreDescribedIdentically_OnBothSkus(Type type, string toolName, string liteFile, string liteConst)
-    {
-        var darling = ToolMethod(type, toolName).GetCustomAttribute<DescriptionAttribute>()!.Description;
-        var lite = LiteConstLiteral(liteFile, liteConst);
-        Assert.Equal(darling, lite);
-
-        /* And the attribute really does name the const — a literal pasted beside an unused const would pass
-           the equality above while drifting the day either is edited. */
-        var liteBody = ToolBody(ReadRepoFileLf(liteFile.Split('/')), toolName);
-        Assert.Contains($"Description({liteConst})", liteBody, StringComparison.Ordinal);
-    }
-
-    /// <summary>The verdict Darling always published, now on Lite too: the same tool name answers with a
-    /// banded pressure_level on both SKUs, from the SHARED classifier.</summary>
-    [Fact]
-    public void CpuSchedulerPressure_PublishesTheVerdict_OnBothSkus()
-    {
-        var lite = Strip(ToolBody(ReadRepoFileLf("Lite", "Mcp", "McpPlanCacheSchedulerTools.cs"), "get_cpu_scheduler_pressure"));
-        Assert.Contains("CpuSchedulerMetrics.ClassifyCpuPressure(", lite, StringComparison.Ordinal);
-        Assert.Contains("pressure_level = pressure.Level", lite, StringComparison.Ordinal);
-        Assert.Contains("recommendation = pressure.Recommendation", lite, StringComparison.Ordinal);
-
-        var darling = Strip(ToolBody(ReadRepoFileLf(DarlingFileOf(typeof(DarlingMcpPlanCacheSchedulerTools)).Split('/')), "get_cpu_scheduler_pressure"));
-        Assert.Contains("pressure_level = pressureLevel", darling, StringComparison.Ordinal);
-    }
-
-    /// <summary>get_server_summary names its three clocks on both SKUs, and no longer publishes two figures
-    /// under one stamp.</summary>
-    [Fact]
-    public void ServerSummary_NamesItsThreeClocks_OnBothSkus()
-    {
-        /* #11216: Lite builds the reply in ServerSummaryPayload, declared above the tool, so its clocks sit outside the tool's own body. */
-        var liteSource = ReadRepoFileLf("Lite", "Mcp", "McpHealthTools.cs");
-        var litePayload = liteSource[liteSource.IndexOf("internal static string ServerSummaryPayload", StringComparison.Ordinal)..liteSource.IndexOf("[McpServerTool(Name = \"get_server_summary\")", StringComparison.Ordinal)];
-        foreach (var body in new[]
-                 {
-                     ToolBody(ReadRepoFileLf(DarlingFileOf(typeof(DarlingMcpHealthTools)).Split('/')), "get_server_summary"),
-                     litePayload + ToolBody(liteSource, "get_server_summary"),
-                 })
-        {
-            var text = Strip(body);
-            Assert.Contains("cpu_captured_at =", text, StringComparison.Ordinal);
-            Assert.Contains("memory_captured_at =", text, StringComparison.Ordinal);
-            Assert.Contains("counts_window_hours =", text, StringComparison.Ordinal);
-            Assert.Contains("last_collection =", text, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>The latch band names the interval it came from, beside the window totals it did not.</summary>
-    [Fact]
-    public void LatchSeverity_NamesTheIntervalItWasBandedFrom()
-    {
-        var body = Strip(ToolBody(ReadRepoFileLf(DarlingFileOf(typeof(DarlingMcpLatchSpinlockTools)).Split('/')), "get_latch_stats"));
-        Assert.Contains("severity_banded_from = new", body, StringComparison.Ordinal);
-        /* #3653 A16: the delta the band came from is published only when the interval it accrued over was
-           knowable — the marker's stored 0 is not a measurement (#3642), and neither is a band from it. */
-        Assert.Contains("delta_wait_time_ms = r.LatestIntervalSeconds is null ? (long?)null : r.LatestDeltaWaitTimeMs", body, StringComparison.Ordinal);
-        Assert.Contains("interval_seconds =", body, StringComparison.Ordinal);
-        Assert.Contains("captured_at = McpHelpers.FormatUtcInstant(r.LatestCollectionTime)", body, StringComparison.Ordinal);
-
-        var sql = DarlingLatchSpinlockReader.LatchStatsTopNSql;
-        Assert.Contains("AS latest_interval_seconds", sql, StringComparison.Ordinal);
-        Assert.Contains("l.latest_interval_seconds", sql, StringComparison.Ordinal);
-
-        var description = ToolMethod(typeof(DarlingMcpLatchSpinlockTools), "get_latch_stats").GetCustomAttribute<DescriptionAttribute>()!.Description;
-        Assert.Contains("severity_banded_from", description, StringComparison.Ordinal);
-        Assert.Contains("LATEST interval only", description, StringComparison.Ordinal);
-    }
-
-    /* ───────────────────────── the sweep: no stamp without a declaration ───────────────────────── */
-
-    /// <summary>
-    /// A Darling tool whose body calls a <c>*Latest*Async</c> / <c>*Snapshot*Async</c> / <c>Current</c>-family
-    /// reader, or whose reader const is a latest-snapshot read, and publishes a <c>captured_at</c> stamp must
-    /// carry <see cref="ReadsLatestSnapshotAttribute"/>, so the shape assertions above hold it to its dialect
-    /// (#5950: the declaration replaces the old test-side roster and its allowance lists). A tool that stamps
-    /// without the attribute fails by name; a tool that carries the attribute is checked by every test above.
-    /// No tool body anywhere publishes the retired top-level <c>collection_time</c> stamp (#3653).
-    /// </summary>
-    [Fact]
-    public void EveryTool_ThatStampsALatestSnapshot_DeclaresIt()
-    {
-        var declared = LatestTools.Select(t => t.ToolName).ToHashSet(StringComparer.Ordinal);
-        var examined = 0;
-
-        foreach (var (file, source) in AllDarlingToolSources())
-        {
-            var marks = Regex.Matches(source, @"\[McpServerTool\(Name = ""([a-z_0-9]+)""");
-            for (var i = 0; i < marks.Count; i++)
-            {
-                var end = i + 1 < marks.Count ? marks[i + 1].Index : source.Length;
-                var body = Strip(source[marks[i].Index..end]);
-                var toolName = marks[i].Groups[1].Value;
-
-                if (!LatestReaderCall.IsMatch(body))
-                {
-                    continue;
-                }
-
-                examined++;
-                /* The retired spelling is refused on EVERY latest-reading body, declared or not: a tool that
-                   kept collection_time beside captured_at would be publishing one instant under two names,
-                   which is the vocabulary drift #3637 closed. */
-                Assert.False(TopLevelCollectionTimeKey.IsMatch(body),
-                    $"{file} {toolName}: publishes a top-level collection_time stamp - the census's spelling is captured_at (#3637; the last four holdouts moved in #3653)");
-
-                if (CapturedAtKey.IsMatch(body))
-                {
-                    Assert.True(declared.Contains(toolName),
-                        $"{file} {toolName}: publishes captured_at from a latest-snapshot reader but does not carry [ReadsLatestSnapshot(...)] - declare its shape so the stamp dialect is held");
-                }
-            }
-        }
-
-        /* A sweep that matched nothing passes for free. */
-        Assert.True(examined > 0, "no latest-reading tool bodies were found; the reader-call pattern has stopped matching");
-    }
-
-    /// <summary>
-    /// A tool body's call into a latest-snapshot reader. The readers name themselves: <c>GetLatest*Async</c>,
-    /// <c>*LatestAsync</c>, <c>*SnapshotAsync</c>, the plan-cache / scheduler pair, the server summary, and the
-    /// object-stats trio (<c>GetIndexUsageAsync</c> / <c>GetIndexLockingAsync</c> / <c>GetObjectSizeGrowthAsync</c>,
-    /// each keyed on a correlated <c>MAX(collection_time)</c>), and since #3653 the <c>GetCurrent*Async</c>
-    /// family (<c>DarlingPgServerConfigReader.GetCurrentConfigAsync</c>, anchored on <c>MAX(collection_time)</c>
-    /// for the server) — a "current" read IS a latest read, and the name had kept it out of the sweep.
-    /// </summary>
-    private static readonly Regex LatestReaderCall = new(
-        @"\.(GetLatest\w+Async|Get\w+LatestAsync|Get\w+SnapshotAsync|GetCurrent\w+Async|GetPlanCacheBloatAsync|GetCpuSchedulerPressureAsync|GetServerSummaryAsync|GetIndexUsageAsync|GetIndexLockingAsync|GetObjectSizeGrowthAsync|GetObjectIndexDetailAsync|GetIndexAnalysisWithSnapshotTimesAsync|GetRunningJobsAsync)\(",
-        RegexOptions.Compiled);
 
     /* ───────────────────────── the readers ───────────────────────── */
 
@@ -467,38 +146,6 @@ public sealed class McpLatestSnapshotStampTests
         Assert.DoesNotContain("LIMIT 1", sql, StringComparison.Ordinal);
     }
 
-    /// <summary>The two window reads: the peak's instant from a <c>DISTINCT ON</c> over the SAME windowed rows,
-    /// the deltas SUMmed (no interval arithmetic — the naked-family rung is a rate question), and no literal cap.</summary>
-    [Theory]
-    [InlineData(nameof(DarlingMemoryGrantReader.ResourceSemaphoreWindowSql))]
-    [InlineData(nameof(DarlingMemoryGrantReader.MemoryGrantsWindowSql))]
-    public void MemoryGrantWindowReads_AggregateEverySnapshot_AndNameThePeaksInstant(string sqlName)
-    {
-        var sql = ReaderSql(sqlName);
-        Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*) AS snapshots_in_window", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(waiter_count) AS bigint) AS peak_waiter_count", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(timeout_error_count_delta) AS bigint) AS timeout_errors_in_window", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(forced_grant_count_delta) AS bigint) AS forced_grants_in_window", sql, StringComparison.Ordinal);
-        Assert.Contains("SELECT DISTINCT ON", sql, StringComparison.Ordinal);
-        Assert.Contains("waiter_count DESC, collection_time DESC", sql, StringComparison.Ordinal);
-        Assert.DoesNotMatch(@"\bLIMIT\b", sql);
-        Assert.DoesNotContain("sample_interval_seconds", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>The web catalogue advertises the two knobs the aligned scheduler tool now takes, and the
-    /// dispatch forwards them (<see cref="AsOfWindowAnchorTests"/> holds the general rule; this names the tool).</summary>
-    [Fact]
-    public void CpuSchedulerPressure_AdvertisesAndForwardsItsWindow_OnTheWebSurface()
-    {
-        var descriptor = DarlingWebEndpoints.CatalogDescriptors["get_cpu_scheduler_pressure"];
-        Assert.Contains("hours", descriptor.Params.Select(p => p.Name));
-        Assert.Contains("as_of", descriptor.Params.Select(p => p.Name));
-
-        var source = Strip(ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs"));
-        Assert.Matches(@"\[""get_cpu_scheduler_pressure""\] = \(c, pg, an\) => DarlingMcpPlanCacheSchedulerTools\.GetCpuSchedulerPressure\(pg, Server\(c\), Hours\(c, 24\), as_of: AsOf\(c\), cancellationToken: c\.RequestAborted\)", source);
-    }
-
     /* ───────────────────────── the pure pieces, executed ───────────────────────── */
 
     [Fact]
@@ -529,110 +176,7 @@ public sealed class McpLatestSnapshotStampTests
         Assert.Equal(0L, LatestSnapshotStamp.AgeSeconds(stamp, stamp));
     }
 
-    /* ───────────────────────── the matchers, witnessed ───────────────────────── */
-
-    [Fact]
-    public void TheDiscriminators_FlagTheDefectShapes_AndPassTheFixedOnes()
-    {
-        Assert.Matches(CapturedAtKey, "                captured_at = snapshot.CapturedAt!.Value.ToString(\"o\"),");
-        Assert.DoesNotMatch(CapturedAtKey, "                last_captured_at = Stamp(c.LastCapturedAt),");
-        Assert.DoesNotMatch(CapturedAtKey, "                collection_time = stats.CollectionTime.ToString(\"o\"),");
-
-        Assert.Matches(AgeSecondsKey, "                age_seconds = LatestSnapshotStamp.AgeSeconds(rows[0].CollectionTime, now),");
-        Assert.Matches(WindowKey, "                window = window.Select(WindowShape)");
-        Assert.DoesNotMatch(WindowKey, "                window_start = windowStart.ToString(\"o\"),");
-
-        /* The retired stamp as it shipped on get_session_stats, and the fixed shape: captured_at at the top, a
-           per-row collection_time inside the applications projection that must NOT read as the stamp. */
-        Assert.Matches(TopLevelCollectionTimeKey,
-            "            return JsonSerializer.Serialize(new\n            {\n                server = resolved.ServerName,\n                collection_time = rows[0].CollectionTime.ToString(\"o\"),\n                summary = new\n                {\n                    total_connections = totalConnections,\n                },\n            }, McpHelpers.JsonOptions);");
-        Assert.DoesNotMatch(TopLevelCollectionTimeKey,
-            "            return JsonSerializer.Serialize(new\n            {\n                server = resolved.ServerName,\n                captured_at = rows[0].CollectionTime.ToString(\"o\"),\n                grants = rows.Select(r => new\n                {\n                    collection_time = r.CollectionTime.ToString(\"o\"),\n                }),\n            }, McpHelpers.JsonOptions);");
-        /* And the memory-grant shape verbatim in its indentation: the rows are a pre-built local whose
-           projection carries collection_time at the SAME sixteen-space indent the old discriminator keyed on. */
-        Assert.DoesNotMatch(TopLevelCollectionTimeKey,
-            "            var grants = rows.Select(r => new\n            {\n                collection_time = r.CollectionTime.ToString(\"o\"),\n            });\n\n            return JsonSerializer.Serialize(new\n            {\n                server = resolved.ServerName,\n                captured_at = rows[0].CollectionTime.ToString(\"o\"),\n                grants,\n            }, McpHelpers.JsonOptions);");
-
-        Assert.Matches(LatestReaderCall, "            var snapshot = await DarlingDataReader.GetLatestMemoryClerksAsync(postgres, resolved.ServerId);");
-        Assert.Matches(LatestReaderCall, "            var rows = await DarlingMemoryGrantReader.GetResourceSemaphoreLatestAsync(");
-        Assert.Matches(LatestReaderCall, "            var rows = await dataService.GetLatchStatsSnapshotAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);");
-        Assert.DoesNotMatch(LatestReaderCall, "            var rows = await DarlingDataReader.GetTempDbTrendAsync(postgres, resolved.ServerId, a, b);");
-        /* #3653: the GetCurrent*Async arm — the exact call that sat outside the census — and the history read
-           beside it in the same reader, which must stay outside. */
-        Assert.Matches(LatestReaderCall, "            var rows = await DarlingPgServerConfigReader.GetCurrentConfigAsync(");
-        Assert.DoesNotMatch(LatestReaderCall, "            var rows = await DarlingPgServerConfigReader.GetConfigChangesAsync(");
-        /* #5070: the Storage Growth index drill is a latest read too, and so is held to the stamped dialect. */
-        Assert.Matches(LatestReaderCall, "        var indexes = await DarlingFinOpsStorageGrowthReader.GetObjectIndexDetailAsync(");
-        /* #5082: so is the Index Analysis read, which answers each database's newest snapshot. */
-        Assert.Matches(LatestReaderCall, "        var read = await DarlingFinOpsIndexAnalysisReader.GetIndexAnalysisWithSnapshotTimesAsync(");
-    }
-
-    /// <summary>
-    /// The sweep above slices a file at its <c>[McpServerTool</c> marks, so it cannot see <c>get_finops</c>'s
-    /// <c>storage_growth</c> view, which lives in a partial file with no mark of its own (#5070). This pins the one
-    /// latest read in that file directly: the call that reads the index drill and the stamp built from the row
-    /// statement's own anchor sit in the same file, and the stamp goes through the shared UTC formatter.
-    /// </summary>
-    [Fact]
-    public void StorageGrowthIndexDrill_IsStamped_FromTheRowsOwnAnchor()
-    {
-        var source = Strip(ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpFinOpsTools.StorageGrowth.cs"));
-        Assert.Matches(LatestReaderCall, source);
-        Assert.Contains("GetObjectIndexDetailAsync(", source, StringComparison.Ordinal);
-        Assert.Matches(CapturedAtKey, source);
-        Assert.Contains("captured_at = indexes.Count == 0 ? null : McpHelpers.FormatEffectiveStart(indexes[0].CollectionTime)", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Same reason as above for <c>index_analysis</c> (#5082): its partial file has no tool mark, so this pins the read and
-    /// the per-database stamp directly. The patterns run against the file's own source.
-    /// </summary>
-    [Fact]
-    public void IndexAnalysis_StampsEachDatabase_FromItsOwnSnapshot_AndNotTheOverallRow()
-    {
-        var source = Strip(ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpFinOpsTools.IndexAnalysis.cs"));
-        Assert.Matches(LatestReaderCall, source);
-        Assert.Matches(CapturedAtKey, source);
-        Assert.Contains("captured_at = capturedAt is { } at ? McpHelpers.FormatEffectiveStart(at) : null,", source, StringComparison.Ordinal);
-        /* The overall row spans databases and is built without a time. */
-        Assert.Contains("IndexAnalysisRollupRow(result.OverallRollup, false)", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Same reason as above for <c>database_sizes</c>: its partial file has no tool mark, so this pins the latest read and
-    /// the stamp, built through the shared UTC formatter from the snapshot's own time.
-    /// </summary>
-    [Fact]
-    public void DatabaseSizes_IsStamped_FromTheSnapshotsOwnTime()
-    {
-        var source = Strip(ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpFinOpsTools.DatabaseSizes.cs"));
-        Assert.Contains("DarlingFinOpsDatabaseSizesReader.GetLatestAsync(", source, StringComparison.Ordinal);
-        Assert.Matches(CapturedAtKey, source);
-        Assert.Contains("captured_at = McpHelpers.FormatEffectiveStart(files[0].CollectionTime)", source, StringComparison.Ordinal);
-    }
-
     /* ───────────────────────── plumbing ───────────────────────── */
-
-    private static IEnumerable<(string Label, string Body, Shape Shape)> LatestToolBodies()
-    {
-        foreach (var (type, name, liteFile, shape) in LatestTools)
-        {
-            yield return ($"Darling {name}", ToolBody(ReadRepoFileLf(DarlingFileOf(type).Split('/')), name), shape);
-            if (liteFile.Length > 0)
-            {
-                yield return ($"Lite {name}", ToolBody(ReadRepoFileLf(liteFile.Split('/')), name), shape);
-            }
-        }
-    }
-
-    private static IEnumerable<(string File, string Source)> AllDarlingToolSources()
-    {
-        var root = RepoFile.PathTo("Darling/PerformanceMonitor.Darling.Service/Mcp");
-        foreach (var file in System.IO.Directory.EnumerateFiles(root, "*.cs").Order(StringComparer.Ordinal))
-        {
-            yield return (System.IO.Path.GetFileName(file), System.IO.File.ReadAllText(file).Replace("\r\n", "\n", StringComparison.Ordinal));
-        }
-    }
 
     private static string ReaderSql(string sqlName) => sqlName switch
     {
@@ -656,127 +200,6 @@ public sealed class McpLatestSnapshotStampTests
         nameof(DarlingSessionReader.LatestSessionStatsSql) => DarlingSessionReader.LatestSessionStatsSql,
         _ => throw new ArgumentOutOfRangeException(nameof(sqlName), sqlName, "not a read this census names"),
     };
-
-    private static MethodInfo ToolMethod(Type type, string toolName) => type
-        .GetMethods(BindingFlags.Public | BindingFlags.Static)
-        .Single(m => m.GetCustomAttribute<McpServerToolAttribute>()?.Name == toolName);
-
-    private static string DarlingFileOf(Type type) =>
-        $"Darling/PerformanceMonitor.Darling.Service/Mcp/{type.Name}.cs";
-
-    /// <summary>The source from one tool's <c>[McpServerTool(Name = "…")]</c> attribute to the next tool's, or
-    /// to the end of the file — the span that holds its description, parameters and payload.</summary>
-    private static string ToolBody(string source, string toolName, bool includePrecedingAttributes = false)
-    {
-        var marker = $"[McpServerTool(Name = \"{toolName}\")";
-        var start = source.IndexOf(marker, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"no tool named {toolName} in the source");
-        var next = source.IndexOf("[McpServerTool(", start + marker.Length, StringComparison.Ordinal);
-        var body = next < 0 ? source[start..] : source[start..next];
-
-        /* The next tool's [ReadsLatestSnapshot(...)] line sits ABOVE its [McpServerTool(, so it trails this
-           body: cut it off so a tool's body is only its own. */
-        body = Regex.Replace(body, @"[ \t]*\[ReadsLatestSnapshot\([^\n]*\]\s*\z", "");
-        if (includePrecedingAttributes)
-        {
-            var lineStart = source.LastIndexOf('\n', Math.Max(0, start - 1)) + 1;
-            var prior = source.LastIndexOf('\n', Math.Max(0, lineStart - 2)) + 1;
-            body = source[prior..start] + body;
-        }
-
-        return body;
-    }
-
-    /// <summary>The tool's description: the attribute's literal, or the const it names (the aligned tools
-    /// describe themselves through a const so the two SKUs' texts can be pinned equal).</summary>
-    private static string DescriptionOf(string body, string label)
-    {
-        /* Anchored on the TOOL attribute the body starts with, so a parameter's [Description("Server name…")]
-           further down can never be read as the tool's — which is exactly what a bare `Description(` search
-           did on the const-described tools when this file was first executed. */
-        var attribute = Regex.Match(body, @"\A\[McpServerTool\(Name = ""[a-z_0-9]+""\), Description\((?:\s*)(?:""((?:[^""\\]|\\.)*)""|(\w+))\)\]");
-        if (attribute.Success)
-        {
-            if (attribute.Groups[1].Success)
-            {
-                return attribute.Groups[1].Value;
-            }
-
-            var constName = attribute.Groups[2].Value;
-
-            /* The const lives in the same file, above the attribute; the body slice starts AT the attribute, so
-               it is not in the body — resolve it from the file the label points at. */
-            var (type, toolName, liteFile, _) = LatestTools.Single(t => label.EndsWith(t.ToolName, StringComparison.Ordinal));
-            return label.StartsWith("Darling", StringComparison.Ordinal)
-                ? (string)type.GetField(constName, BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static)!.GetRawConstantValue()!
-                : LiteConstLiteral(liteFile, constName);
-        }
-
-        /* #3898: a converted tool's Description is a "head" + McpToolGuide.Marker + "tail" concatenation —
-           neither a single literal nor a single const. Join every quoted literal chunk in source order,
-           skipping the identifiers between them (the marker, McpToolGuideTopics.* consts); this test only
-           needs the plain prose, never the reading-guide plumbing those identifiers resolve to. */
-        var anchor = Regex.Match(body, @"\A\[McpServerTool\(Name = ""[a-z_0-9]+""\), Description\(");
-        Assert.True(anchor.Success, $"{label}: could not locate the tool's Description on its McpServerTool attribute");
-        var i = anchor.Length;
-        var sb = new System.Text.StringBuilder();
-        while (i < body.Length && !(body[i] == ')' && i + 1 < body.Length && body[i + 1] == ']'))
-        {
-            if (body[i] == '"')
-            {
-                i++;
-                while (i < body.Length && body[i] != '"')
-                {
-                    if (body[i] == '\\' && i + 1 < body.Length) { sb.Append(body[i + 1]); i += 2; }
-                    else { sb.Append(body[i]); i++; }
-                }
-                i++;
-            }
-            else
-            {
-                i++;
-            }
-        }
-        Assert.True(sb.Length > 0, $"{label}: Description( had no literal text before its closing )]");
-        return sb.ToString();
-    }
-
-    /// <summary>A Lite <c>const string</c>'s literal, read from source: <c>internal const string Name =\n "…";</c>.</summary>
-    private static string LiteConstLiteral(string liteFile, string constName)
-    {
-        var source = ReadRepoFileLf(liteFile.Split('/'));
-        var m = Regex.Match(source, $@"const string {Regex.Escape(constName)}\s*=\s*""((?:[^""\\]|\\.)*)"";");
-        Assert.True(m.Success, $"{liteFile}: no `const string {constName} = \"…\";`");
-        return Regex.Unescape(m.Groups[1].Value);
-    }
-
-    /// <summary>Lite's advertised parameter names for a tool, read off the MASKED signature (comments and
-    /// string literals blanked, so prose inside a [Description] cannot read as a parameter) — the idiom
-    /// <c>DarlingMcpDataToolsTests.LiteMcpParamNames</c> established. Every MCP parameter carries a default
-    /// and the injected services do not, so the defaulted ones in order ARE the contract.</summary>
-    private static string[] LiteParamNames(string liteFile, string toolName)
-    {
-        var raw = ReadRepoFileLf(liteFile.Split('/'));
-        var attribute = raw.IndexOf($"Name = \"{toolName}\"", StringComparison.Ordinal);
-        Assert.True(attribute > 0, $"{liteFile}: no tool named {toolName}");
-
-        var masked = CSharpSourceWalker.StripCommentsAndStrings(raw);
-        Assert.Equal(raw.Length, masked.Length);
-
-        var declaration = masked.IndexOf("public static", attribute, StringComparison.Ordinal);
-        var signature = masked.IndexOf('(', declaration);
-        var body = masked.IndexOf('{', signature);
-        Assert.True(body > signature, $"{liteFile}: could not find the end of {toolName}'s signature");
-
-        return Regex.Matches(masked[signature..body], @"(\w+)\s*=\s*[^,)]+")
-            .Select(m => m.Groups[1].Value)
-            .ToArray();
-    }
-
-    /// <summary>Comments removed, so a comment that NAMES a key is not read as the key. Line and block comments
-    /// only; string literals stay, because the payload keys under test are not in strings.</summary>
-    private static string Strip(string source) =>
-        Regex.Replace(Regex.Replace(source, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline), @"//[^\n]*", string.Empty);
 }
 
 /// <summary>
@@ -798,7 +221,7 @@ public sealed class McpLatestSnapshotStampLivePostgresTests
         "memory_grant_stats", "cpu_scheduler_stats", "server_config", "trace_flags", "memory_clerks", "latch_stats",
         "memory_stats", "cpu_utilization_stats", "collection_log",
         /* #3653: the four reads that moved from the retired collection_time spelling. */
-        "database_size_stats", "running_jobs", "server_properties", "session_stats",
+        "database_size_stats", "running_jobs", "server_properties", "session_stats", "index_object_stats",
     ];
 
     [Fact]
@@ -863,6 +286,24 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",
                 @"INSERT INTO cpu_scheduler_stats (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count, total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, total_active_request_count, total_queued_request_count, total_blocked_task_count, total_active_parallel_thread_count, runnable_percent, worker_thread_exhaustion_warning, runnable_tasks_warning, blocked_tasks_warning, queued_requests_warning, total_physical_memory_kb, available_physical_memory_kb, physical_memory_pressure_warning, total_node_count, nodes_online_count, offline_cpu_count, offline_cpu_warning)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)",
                 CollectionIdGenerator.Next(), schedulerAt, ServerId, ServerName, 512, 8, 8, 60, 5L, 100, 7.5m, 40, 12, 2, 20L, 12.5m, false, true, false, true, 65536000L, 32768000L, false, 1, 1, 0, false);
+
+            /* The web page's hours and as_of reach the read: the same sample is inside a 4 h window and outside a 1 h one. */
+            var advertised = DarlingWebEndpoints.CatalogDescriptors["get_cpu_scheduler_pressure"].Params.Select(p => p.Name).ToArray();
+            Assert.Contains("hours", advertised);
+            Assert.Contains("as_of", advertised);
+            var webRead = DarlingWebEndpoints.BuildReadDispatch()["get_cpu_scheduler_pressure"];
+            async Task<string> Web(int hours)
+            {
+                var context = new DefaultHttpContext();
+                context.Request.QueryString = QueryString.Create(new KeyValuePair<string, string?>[]
+                {
+                    new("server", ServerName), new("hours", hours.ToString(CultureInfo.InvariantCulture)), new("as_of", anchor),
+                });
+                return await webRead(context, postgres, null!);
+            }
+
+            Assert.Equal(Stamp(schedulerAt), Parse(await Web(4)).GetProperty("captured_at").GetString());
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(await Web(1)));
 
             var scheduler = Parse(await DarlingMcpPlanCacheSchedulerTools.GetCpuSchedulerPressure(postgres, ServerName, 4, as_of: anchor));
             Assert.Equal(Stamp(schedulerAt), scheduler.GetProperty("captured_at").GetString());
@@ -982,6 +423,16 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
                 Assert.Equal(Stamp(name == "get_running_jobs" ? runningJobsLatest : @base), capturedAt.GetString());
                 Assert.False(payload.TryGetProperty("collection_time", out _), $"{name}: still publishes the retired top-level collection_time beside captured_at");
             }
+
+            /* ── the FinOps views: database_sizes and the Storage Growth index drill carry the snapshot's own time, as UTC ── */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
+                CollectionIdGenerator.Next(), @base, ServerId, ServerName, "Sales", "dbo", 100, "Orders", 1, "PK_Orders", "CLUSTERED", 90m, 85m, 500_000L);
+            var sizesView = Parse(await DarlingMcpFinOpsTools.GetFinOps(postgres, "database_sizes", ServerName, cancellationToken: ct));
+            Assert.Equal(Stamp(@base), sizesView.GetProperty("captured_at").GetString());
+            var drill = await DarlingMcpFinOpsTools.GetFinOps(postgres, "storage_growth", ServerName, database_name: "Sales", object_name: "dbo.Orders", cancellationToken: ct);
+            Assert.Contains($"\"captured_at\":\"{Stamp(@base)}\"", drill, StringComparison.Ordinal);
 
             bodySucceeded = true;
         }

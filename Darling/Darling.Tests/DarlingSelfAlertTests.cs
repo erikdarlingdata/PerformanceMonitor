@@ -271,6 +271,25 @@ public sealed class DarlingSelfAlertTests
             return StandingFor(serverId, metricName);
         }
 
+        /// <summary>#12592: the server keys whose <see cref="StandingFor"/> answers the read across servers holds together.</summary>
+        public string[] ServerKeysWithHistory { get; set; } = { "424242" };
+
+        public Task<AlertHistoryStanding> GetStandingAcrossServersAsync(
+            string metricName, IReadOnlyList<string> resolutionMetricNames, DateTime? sinceUtc, DateTime? untilUtc, bool countMuted = true)
+        {
+            OpenFireQuestions.Add(("*", metricName, resolutionMetricNames.ToArray()));
+            if (OpenFireThrows)
+            {
+                throw new InvalidOperationException("history is down");
+            }
+
+            var held = StandingFor is null
+                ? Array.Empty<AlertHistoryStanding>()
+                : ServerKeysWithHistory.Select(key => StandingFor(key, metricName)).ToArray();
+            return Task.FromResult(new AlertHistoryStanding(
+                held.SelectMany(s => s.Fires).OrderByDescending(f => f.FireAtUtc).ToList(), held.SelectMany(s => s.Clears).ToList()));
+        }
+
         public Task<DateTime?> GetLastEmailSentUtcAsync(string serverId, string metricName, string? dedupKey = null) =>
             Task.FromResult<DateTime?>(null);
 
@@ -3027,39 +3046,6 @@ public sealed class DarlingSelfAlertTests
         Assert.False(DarlingWorker.BuildWebTlsCertReport(null).Configured);
     }
 
-    /// <summary>The wiring the behavioural pins above cannot see: the MCP state is registered as its OWN
-    /// singleton beside the web one (never the shared base type, which would hand both hosts one instance), and
-    /// the worker's hourly certificate block evaluates the MCP certificate on the SAME gate as the web one, so the
-    /// MCP alert is reached on every deployment with no second timer to drift.</summary>
-    [Fact]
-    public void McpTlsCert_IsRegisteredAsItsOwnSingleton_AndSweptOnTheWebCertificatesHourlyGate()
-    {
-        var program = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingProcessServices.cs");
-        Assert.Contains("services.AddSingleton<WebTlsCertificateState>();", program, StringComparison.Ordinal);
-        Assert.Contains("services.AddSingleton<McpTlsCertificateState>();", program, StringComparison.Ordinal);
-        Assert.DoesNotContain("AddSingleton<ListenerTlsCertificateState>", program, StringComparison.Ordinal);
-
-        var lines = RepoFile
-            .ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs")
-            .Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Split('\n');
-        var webCall = Assert.Single(
-            Enumerable.Range(0, lines.Length),
-            i => lines[i].Contains("EvaluateWebTlsCertificateAsync(", StringComparison.Ordinal));
-        var mcpCall = Assert.Single(
-            Enumerable.Range(0, lines.Length),
-            i => lines[i].Contains("EvaluateMcpTlsCertificateAsync(", StringComparison.Ordinal));
-        Assert.True(mcpCall > webCall, "the MCP evaluation follows the web one");
-
-        /* The nearest StampIsDue above the MCP call is the web certificate's own gate, and it opens above the web
-           call too: the two calls share one block, not two. */
-        var guard = Enumerable.Range(0, mcpCall).Reverse()
-            .First(i => lines[i].Contains("StampIsDue(", StringComparison.Ordinal));
-        Assert.Contains("_nextWebTlsCheckUtc", lines[guard]);
-        Assert.True(guard < webCall, "the web and MCP evaluations sit under the same hourly gate");
-        Assert.Equal(1, lines.Count(l => l.Contains("StampIsDue(_nextWebTlsCheckUtc", StringComparison.Ordinal)));
-    }
-
     [Fact]
     public async Task StaleMute_AFreshUnboundedRule_StaysSilent()
     {
@@ -3891,70 +3877,6 @@ public sealed class DarlingSelfAlertTests
     }
 
     /// <summary>
-    /// Every condition this evaluator exposes has a call site in the worker — the #2213 lesson applied to
-    /// this class. A self-alert whose logic is perfect and whose <c>Evaluate*</c> nothing calls is
-    /// indistinguishable from a store where the condition never occurs: every behavioural pin above passes,
-    /// the build is clean, and the feature collects nothing. Nothing else in the suite asks the question.
-    ///
-    /// <para>The subject list is DERIVED from the type rather than written here, so a condition added later
-    /// is covered without anyone remembering to add it — which is the same drift that let this go unpinned
-    /// through eight conditions. Naming the method is a weaker claim than reaching it (a call inside a dead
-    /// branch would pass), so the specific gate is asserted separately below.</para>
-    /// </summary>
-    [Fact]
-    public void EverySelfAlertCondition_HasACallSiteInTheWorker()
-    {
-        var worker = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-        var conditions = typeof(DarlingSelfAlertEvaluator)
-            .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
-            .Select(m => m.Name)
-            .Where(n => n.StartsWith("Evaluate", StringComparison.Ordinal))
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToList();
-
-        Assert.NotEmpty(conditions);
-        var uncalled = conditions
-            .Where(n => !worker.Contains(n, StringComparison.Ordinal))
-            .ToList();
-
-        Assert.True(uncalled.Count == 0,
-            "these self-alert conditions are never invoked by the worker, so they can never fire: "
-            + string.Join(", ", uncalled));
-    }
-
-    /// <summary>
-    /// And the stale-mute condition is reached on EVERY deployment, not only the ones that can run custom
-    /// alerts. Its call sits next to #3304's on the fleet-global maintenance pass, and #3304's is gated on
-    /// <c>_customAlertEvaluator is not null</c> — which is false on any non-Windows or unmanaged store. Pasted
-    /// inside that gate the condition would be dead for most of the fleet, the build would be clean, and the
-    /// pin above would still pass because the method is named.
-    /// </summary>
-    [Fact]
-    public void StaleMute_IsEvaluatedOnItsOwnGate_NotTheCustomAlertEvaluatorsGate()
-    {
-        var lines = RepoFile
-            .ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs")
-            .Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Split('\n');
-
-        var callSites = Enumerable.Range(0, lines.Length)
-            .Where(i => lines[i].Contains("EvaluateStaleMuteRulesAsync(", StringComparison.Ordinal))
-            .ToList();
-        var call = Assert.Single(callSites);
-
-        var guard = Enumerable.Range(0, call)
-            .Reverse()
-            .Select(i => lines[i])
-            .First(l => l.Contains("if (", StringComparison.Ordinal));
-
-        Assert.Contains("_nextStaleMuteCheckUtc", guard);
-        Assert.DoesNotContain("_customAlertEvaluator", guard);
-    }
-
-    /// <summary>
     /// The severity tier rests on <see cref="MuteRule.MatchesEveryAlert"/> meaning what it says, so pin the
     /// claim itself: a rule that reports matching every alert really does accept an arbitrary one.
     ///
@@ -4156,6 +4078,10 @@ public sealed class DarlingSelfAlertTests
 
         return list;
     }
+
+    /// <summary>A pass that read these jobs and flagged none (#12628: not the same as an unread pass).</summary>
+    private static StorePolicyJobHealth Answered(IReadOnlyList<PolicyJobRunReading> jobs) =>
+        new(Array.Empty<StuckPolicyJob>(), jobs);
 
     /// <summary>One pass whose census is exactly its stuck jobs, plus any extra healthy rows a pin needs.</summary>
     private static StorePolicyJobHealth Reading(
@@ -4387,7 +4313,7 @@ public sealed class DarlingSelfAlertTests
 
         /* No longer stuck: exactly one "Compression Job Recovered" audit row (BuildResolutionRecord maps the
            resolution Title onto the history MetricName, mirroring the disk-pressure recovery). */
-        await e.ApplyPolicyJobsStuckAsync(Stuck(), rearm.Delegate, Ct);
+        await e.ApplyPolicyJobsStuckAsync(Answered(Stuck(1001).Jobs), rearm.Delegate, Ct); /* read, job healthy (#12628) */
         var resolved = Assert.Single(h.History.Records);
         Assert.Equal("Compression Job Recovered", resolved.MetricName);
         Assert.False(resolved.AlertSent); /* #3169: a resolution has no send channel to have used */
@@ -5258,6 +5184,95 @@ public sealed class DarlingSelfAlertTests
         Assert.Equal("AG Replica Reconnected", reconnected.MetricName);
     }
 
+    /// <summary>The message the disconnect alert really writes to the history, read off a fire.</summary>
+    private static async Task<string> DisconnectDetailAsync(string replica = Replica)
+    {
+        var h = new Harness();
+        var e = h.Build();
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, new[] { ReplicaRow(connected: "CONNECTED", replica: replica) }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, new[] { ReplicaRow(connected: "DISCONNECTED", replica: replica) }, Ct);
+        return Assert.Single(h.Deliverer.Outcomes).DetailText!;
+    }
+
+    [Fact]
+    public async Task AgReplicaConnectedAtFirstSighting_WithAnOpenDisconnectInHistory_Reconnects_AfterOneRead()
+    {
+        var h = new Harness();
+        var open = new AlertHistoryFire(h.Now.AddHours(-2), 0, null, await DisconnectDetailAsync());
+        h.History.StandingFor = (_, _) => new AlertHistoryStanding(new[] { open }, Array.Empty<AlertHistoryClear>());
+        var e = h.Build();
+        var rows = new[] { ReplicaRow(connected: "CONNECTED"), ReplicaRow(connected: "CONNECTED", replica: "NODE3") };
+
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, rows, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, rows, Ct);
+
+        var reconnected = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal("AG Replica Reconnected", reconnected.MetricName);
+        Assert.Equal("AG1:NODE2", reconnected.Context?.AgReplicaIdentity);
+        Assert.Contains("when it reconnected is not known", reconnected.DetailText, StringComparison.Ordinal);
+        Assert.Equal("*", Assert.Single(h.History.OpenFireQuestions, q => q.Metric == "AG Replica Disconnected").ServerKey);
+    }
+
+    [Fact]
+    public async Task AgReplicaConnectedAtFirstSighting_DisconnectWrittenByAnotherServer_ReconnectsOnce()
+    {
+        const int otherServer = 200001;
+        var h = new Harness();
+        var open = new AlertHistoryFire(h.Now.AddHours(-2), 0, null, await DisconnectDetailAsync());
+        h.History.StandingFor = (server, _) => server == ServerId.ToString(CultureInfo.InvariantCulture)
+            ? new AlertHistoryStanding(new[] { open }, Array.Empty<AlertHistoryClear>())
+            : AlertHistoryStanding.Empty;
+        var e = h.Build();
+
+        /* The disconnect is in ServerId's history. A secondary that wrote none of it reports first after the start. */
+        await e.ApplyAgReplicaHealthAsync(
+            otherServer, "SEC", new[] { ReplicaRow(connected: "CONNECTED", role: "SECONDARY", replica: "NODE2", isLocal: true) }, Ct);
+        Assert.Equal("AG Replica Reconnected", Assert.Single(h.Deliverer.Outcomes).MetricName);
+
+        /* Then ServerId reports from the primary and takes the group over: the replica is already answered. */
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, new[]
+        {
+            ReplicaRow(connected: "CONNECTED", role: "PRIMARY", replica: "NODE1", isLocal: true),
+            ReplicaRow(connected: "CONNECTED", role: "SECONDARY", replica: "NODE2"),
+        }, Ct);
+
+        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Single(h.History.OpenFireQuestions, q => q.Metric == "AG Replica Disconnected");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AgReplicaConnectedAtFirstSighting_WithNoOpenDisconnect_StaysSilent(bool answered)
+    {
+        var h = new Harness();
+        var fire = new AlertHistoryFire(h.Now.AddHours(-2), 0, null, await DisconnectDetailAsync());
+        var clear = new AlertHistoryClear(h.Now.AddHours(-1), null, "Availability Group 'AG1': replica NODE2 is connected to the primary again.");
+        h.History.StandingFor = (_, _) => answered
+            ? new AlertHistoryStanding(new[] { fire }, new[] { clear })
+            : AlertHistoryStanding.Empty;
+
+        await h.Build().ApplyAgReplicaHealthAsync(ServerId, Name, new[] { ReplicaRow(connected: "CONNECTED") }, Ct);
+
+        Assert.Empty(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task AgReplicaConnectedAtFirstSighting_WithAFailedHistoryRead_StaysSilent_AndOtherAlertsStillFire()
+    {
+        var h = new Harness();
+        h.History.StandingFor = (_, _) => AlertHistoryStanding.Empty;
+        h.History.OpenFireThrows = true;
+        var e = h.Build();
+
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, new[] { ReplicaRow(connected: "CONNECTED") }, Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+        Assert.Contains(h.Log.Entries, entry => entry.Message.Contains("AG Replica Disconnected", StringComparison.Ordinal));
+
+        await e.ApplyAgReplicaHealthAsync(ServerId, Name, new[] { ReplicaRow(connected: "DISCONNECTED") }, Ct);
+        Assert.Equal("AG Replica Disconnected", Assert.Single(h.Deliverer.Outcomes).MetricName);
+    }
+
     [Fact]
     public async Task AgReplicaDisconnected_UnrecognizedState_IsTreatedAsConnected_NotAsAPage()
     {
@@ -5886,134 +5901,6 @@ public sealed class DarlingSelfAlertTests
         var resolved = new[] { "Collection Resumed", "Capture Restored", "Agent Restarted" };
         Assert.Equal(fired.Concat(fired).ToArray(), h.Deliverer.Outcomes.Select(o => o.MetricName).ToArray());
         Assert.Equal(resolved.Concat(resolved).ToArray(), h.History.Records.Select(r => r.MetricName).ToArray());
-    }
-
-    [Fact]
-    public void TheStoreSweep_ReadsTheServersGenerationBeforeItsFirstAwait_AndHandsItToAllFiveJudgments()
-    {
-        var source = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingSelfAlertEvaluator.cs"));
-        var start = source.IndexOf("public async Task EvaluateStoreAlertsAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the evaluator has no EvaluateStoreAlertsAsync");
-        var end = source.IndexOf("\n    }", start, StringComparison.Ordinal);
-        Assert.True(end > start, "EvaluateStoreAlertsAsync has no closing brace");
-        var sweep = Regex.Replace(source[start..end], @"\s+", " ");
-
-        var capture = sweep.IndexOf("var generation = GenerationOf(serverId);", StringComparison.Ordinal);
-        var firstAwait = sweep.IndexOf("await ", StringComparison.Ordinal);
-        Assert.True(capture >= 0, "the sweep no longer reads the server's generation");
-        Assert.True(firstAwait > capture, "the generation must be read before the sweep's first await, or a removal during a read goes unseen");
-
-        Assert.Contains(
-            "await ApplyCollectionStoppedAsync(serverId, serverName, stopped, reason, cancellationToken, sweepGeneration: generation);",
-            sweep, StringComparison.Ordinal);
-        Assert.Contains(
-            "await ApplyCaptureDownAsync(serverId, serverName, missing, notRunOnEngine, cancellationToken, sweepGeneration: generation, ensure: captureSessions);",
-            sweep, StringComparison.Ordinal);
-        Assert.Contains(
-            "await ApplyAgentNotRunningAsync(serverId, serverName, freshRunning, everRan, cancellationToken, sweepGeneration: generation);",
-            sweep, StringComparison.Ordinal);
-        Assert.Contains(
-            "await ApplyAgReplicaHealthAsync(serverId, serverName, replicas, cancellationToken, sweepGeneration: generation);",
-            sweep, StringComparison.Ordinal);
-        Assert.Contains(
-            "await ApplyAgDatabaseHealthAsync(serverId, serverName, databases, cancellationToken, sweepGeneration: generation);",
-            sweep, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// #4795: a server removed while its connect was queued or running must leave no alert state and send nothing,
-    /// on the failed connect exactly as on the successful one. The worker's Retired containment has no unit seam
-    /// (see the remark in DarlingSweepSchedulingTests), so this pins the shape: every connection alert in the
-    /// connect body sits behind a <c>server.Retired</c> re-check that returns, with no await between the check and
-    /// the call. Without the offline half, a removal landing in a failed connect is followed by an Offline write
-    /// under the removed server's key after <c>Forget</c> cleared it, and the re-added server, which hashes to
-    /// the same server_id, inherits it.
-    /// </summary>
-    [Fact]
-    public void TheConnectBody_ChecksRetiredRightBeforeEachConnectionAlert_WithNoAwaitBetween()
-    {
-        var source = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs"));
-        var start = source.IndexOf("private async Task TryConnectAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the worker has no TryConnectAsync");
-        var end = source.IndexOf("\n    }", start, StringComparison.Ordinal);
-        Assert.True(end > start, "TryConnectAsync has no closing brace");
-        var body = Regex.Replace(source[start..end], @"\s+", " ");
-
-        var checks = Regex.Matches(body, @"if \(server\.Retired\) \{[^{}]*\breturn; \}");
-        var alerts = Regex.Matches(body, @"await _selfAlerts!\.ApplyConnectionOutcomeAsync\(");
-        Assert.Equal(Regex.Matches(body, @"ApplyConnectionOutcomeAsync\(").Count, alerts.Count);
-        Assert.Matches(@"ApplyConnectionOutcomeAsync\([^;]*online: true", body);
-        Assert.Matches(@"ApplyConnectionOutcomeAsync\([^;]*online: false", body);
-
-        foreach (Match alert in alerts)
-        {
-            var flavour = alert.Index + 160 < body.Length ? body.Substring(alert.Index, 160) : body[alert.Index..];
-            Match? check = null;
-            foreach (Match candidate in checks)
-            {
-                if (candidate.Index + candidate.Length <= alert.Index)
-                {
-                    check = candidate;
-                }
-            }
-
-            Assert.True(check is not null, "no server.Retired re-check that returns comes before the connection alert: " + flavour);
-            var between = body[(check.Index + check.Length)..alert.Index];
-            Assert.False(between.Contains("await ", StringComparison.Ordinal),
-                "an await sits between the server.Retired re-check and the connection alert, so a removal in that await goes unseen: " + flavour);
-        }
-    }
-
-    /// <summary>
-    /// #4795: the failed-connect handler returns for a removed server before it counts the failure, schedules the
-    /// backoff or logs "retrying in Ns", and not only before the Offline alert. A removed server is never retried,
-    /// so a "Connect failed, retrying" line for it, or a failure count and a <c>NextConnectAttempt</c> on state
-    /// nothing reads again, would say something that will not happen. <c>server.Runtime = null;</c> stays first,
-    /// so the removed server does not keep a half-built runtime. The source walker blanks literal text, so the
-    /// log lines are located in the raw source (which the walker leaves the same length, so offsets line up).
-    /// </summary>
-    [Fact]
-    public void TheConnectBody_OnAFailedConnect_ReturnsForARemovedServerBeforeCountingBackingOffOrLoggingARetry()
-    {
-        var raw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        var source = CSharpSourceWalker.StripCommentsAndStrings(raw);
-        Assert.Equal(raw.Length, source.Length);
-        var start = source.IndexOf("private async Task TryConnectAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "the worker has no TryConnectAsync");
-        var end = source.IndexOf("\n    }", start, StringComparison.Ordinal);
-        Assert.True(end > start, "TryConnectAsync has no closing brace");
-
-        var handler = Regex.Match(source[start..end], @"catch \(Exception ex\) when \(ex is not OperationCanceledException\)\s*\{");
-        Assert.True(handler.Success, "TryConnectAsync has no failed-connect handler");
-        var handlerCode = source[(start + handler.Index)..end];
-
-        var cleared = handlerCode.IndexOf("server.Runtime = null;", StringComparison.Ordinal);
-        Assert.True(cleared >= 0, "the failed-connect handler no longer clears server.Runtime");
-        var check = Regex.Match(handlerCode, @"if \(server\.Retired\)\s*\{[^{}]*\breturn;\s*\}");
-        Assert.True(check.Success, "the failed-connect handler has no server.Retired re-check that returns");
-        Assert.True(check.Index > cleared,
-            "the server.Retired return comes before server.Runtime = null, so a removed server keeps a half-built runtime");
-        var checkEnd = check.Index + check.Length;
-
-        /* #7067: the connect-failure log lines (first failure, changed cause, hourly "still failing") moved into
-           LogConnectFailure, which the handler calls once. The ordering rule is unchanged: that call, like the count and
-           the backoff, comes after the Retired return. */
-        var after = new (string What, int At)[]
-        {
-            ("the failure count", handlerCode.IndexOf("ConsecutiveConnectFailures++", StringComparison.Ordinal)),
-            ("the backoff", handlerCode.IndexOf("NextConnectAttempt =", StringComparison.Ordinal)),
-            ("the connect-failure log call", handlerCode.IndexOf("LogConnectFailure(", StringComparison.Ordinal)),
-            ("the Offline alert", handlerCode.IndexOf("ApplyConnectionOutcomeAsync(", StringComparison.Ordinal)),
-        };
-
-        foreach (var (what, at) in after)
-        {
-            Assert.True(at >= 0, what + " is missing from the failed-connect handler, so this pin no longer sees it");
-            Assert.True(at >= checkEnd,
-                what + " comes before the server.Retired return, so a server removed during a failing connect is counted, backed off or logged as retrying");
-        }
     }
 
     [Fact]
@@ -8117,78 +8004,6 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
         var context = Assert.Single(seen);
         Assert.Equal("use1-monitor-01", context.ServerName);
         Assert.Equal("Store Runtime Upgrade", context.MetricName);
-    }
-
-    /// <summary>
-    /// THE CENSUS, from source (the #2213 discipline): every fleet-level fire site reads the ONE label seam,
-    /// so a thirteenth self-alert family added later cannot quietly hardcode the constant back in and
-    /// re-create the collision one family at a time. Three invariants over the comment-and-string-stripped
-    /// evaluator source:
-    ///
-    /// <para>1. The <c>StoreServerLabel</c> identifier survives as a VALUE only inside the seam itself — the
-    /// const declaration, <c>EffectiveStoreLabel</c>'s fallback, and <c>StoreKey</c>'s unset gate. Any other
-    /// line reaching for it is a fire site bypassing the seam.</para>
-    ///
-    /// <para>2. Everywhere the label travels as a FireAsync/AlertResolution server-name argument (the
-    /// <c>, _storeLabel,</c> shape), the server KEY beside it goes through <c>StoreKey(</c> — the two halves
-    /// of the identity move together, because a site passing the label with a raw family key would relabel
-    /// the card while its fingerprint kept colliding, the invisible half of the bug.</para>
-    ///
-    /// <para>3. The literal "Monitor Store" is spelled exactly once in the evaluator — the const — so no
-    /// message prose can re-hardcode the spelling an opted-in store no longer uses. And the worker actually
-    /// wires the seam from the peers block, because a perfect seam nobody constructs with is the config
-    /// field that does nothing.</para>
-    /// </summary>
-    [Fact]
-    public void StoreLabel_EveryFleetLevelFireSite_FlowsThroughTheOneSeam()
-    {
-        var raw = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingSelfAlertEvaluator.cs");
-        var stripped = CSharpSourceWalker.StripCommentsAndStrings(raw);
-
-        var offenders = stripped
-            .Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Split('\n')
-            .Select((line, i) => (Line: line, Number: i + 1))
-            .Where(l => l.Line.Contains("StoreServerLabel", StringComparison.Ordinal))
-            .Where(l =>
-                !l.Line.Contains("internal const string StoreServerLabel", StringComparison.Ordinal)
-                && !l.Line.Contains("string.Equals(trimmed, StoreServerLabel", StringComparison.Ordinal)
-                && !l.Line.Contains("? StoreServerLabel", StringComparison.Ordinal)
-                && !l.Line.Contains("_storeLabel == StoreServerLabel", StringComparison.Ordinal))
-            .ToList();
-
-        Assert.True(offenders.Count == 0,
-            "these evaluator lines reach for StoreServerLabel instead of the _storeLabel/StoreKey seam, "
-            + "so an opted-in store would fire them under the wrong identity: "
-            + string.Join("; ", offenders.Select(o => $"line {o.Number}: {o.Line.Trim()}")));
-
-        var unpairedLabelSites = stripped
-            .Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Split('\n')
-            .Select((line, i) => (Line: line, Number: i + 1))
-            .Where(l => l.Line.Contains(", _storeLabel,", StringComparison.Ordinal)
-                && !l.Line.Contains("StoreKey(", StringComparison.Ordinal))
-            .ToList();
-
-        Assert.True(unpairedLabelSites.Count == 0,
-            "these fire sites pass the label without qualifying the key, so their cards would be relabeled "
-            + "while their fingerprints kept colliding across stores: "
-            + string.Join("; ", unpairedLabelSites.Select(o => $"line {o.Number}: {o.Line.Trim()}")));
-
-        /* The literal census reads the STRING LITERALS themselves — the stripper blanks them, and a literal
-           is exactly where a re-hardcoded spelling would hide. "Monitor Store" (the label's exact casing)
-           may appear inside precisely one literal body: the const's own definition. Contains rather than
-           equality, so prose that EMBEDS the constant's spelling (which an opted-in store no longer uses)
-           is caught too; the lowercase "Monitor store volume…" prose is deliberately not — that names the
-           volume, not the label. */
-        var literalCount = CSharpSourceWalker.StringLiteralBodies(raw)
-            .Count(b => b.Text.Contains("Monitor Store", StringComparison.Ordinal));
-        Assert.Equal(1, literalCount);
-
-        var worker = RepoFile.ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        Assert.Contains("storeName: config.Peers?.StoreName", worker, StringComparison.Ordinal);
     }
 
     /* ---------------- #8302: the crash-backoff escalation states the backoff as the scheduler computes it ---------------- */

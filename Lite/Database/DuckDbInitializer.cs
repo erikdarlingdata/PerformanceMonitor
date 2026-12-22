@@ -499,7 +499,17 @@ public partial class DuckDbInitializer : IDisposable
            TrimInterval. */
         var sentinel = _sentinel;
         if (sentinel is null)
+        {
+            /* #12596: the file was still held when the failed reset tried to reopen it. */
+            if (_sentinelLeftClosed)
+            {
+                using var held = TryEnterWriteLockPollingFirst(
+                    TrimLockWaitForTests, WritePollClockForTests.NowTicks(), nameof(RunMemoryTrimCycle), "DuckDbInitializer.cs");
+                if (held is not null && !_disposed) TryReopenSentinel();
+            }
+
             return;
+        }
 
         /* #4262 round 3 finding 3: take the read lock around the memory read, unlike round 1's unlocked
            read. Unlocked, this call could run on the sentinel at the exact moment a reset or Dispose

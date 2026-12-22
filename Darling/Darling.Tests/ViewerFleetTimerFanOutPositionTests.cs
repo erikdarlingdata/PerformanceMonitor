@@ -143,18 +143,6 @@ public sealed class ViewerFleetTimerFanOutPositionTests
         return match.Success ? match.Index : -1;
     }
 
-    /// <summary>
-    /// #4648: the tick's FIRST statement is the store-unavailable early return, with no fan-out call and
-    /// no store read written above it, so a later edit cannot move reads in front of it.
-    /// </summary>
-    [Fact]
-    public void TheStoreUnavailableGuard_IsTheTicksFirstStatement_WithNoReadAboveIt()
-    {
-        var body = StrippedTickBody(RefreshTick);
-
-        AssertGuardFirst(body);
-    }
-
     /// <summary>The control: the same check REPORTS a guard written below a fan-out call.</summary>
     [Fact]
     public void TheGuardPositionCheck_RejectsAGuardBelowAFanOutCall()

@@ -23,7 +23,7 @@ import { peekSession, getSession, onFirstGoodSession } from "./views-api.js";
 
 const REMEMBER_KEY = "darling.frontDoor.store";
 
-/* [{ name, health, server_count, last_ok_utc, admin_writes_off, managed_store }] from the last /api/front-door read. */
+/* [{ name, health, server_count, postgres_count, last_ok_utc, admin_writes_off, managed_store }] from the last /api/front-door read. */
 let stores = [];
 let pickerHost = null;
 
@@ -95,6 +95,8 @@ export async function refreshStores() {
       name: s.name,
       health: typeof s.health === "string" ? s.health : "ok",
       server_count: Number.isFinite(s.server_count) ? s.server_count : null,
+      /* #12567: how many of server_count are PostgreSQL, so the Fleet page sizes a loading section by the right band. Null when not said. */
+      postgres_count: Number.isFinite(s.postgres_count) ? s.postgres_count : null,
       last_ok_utc: typeof s.last_ok_utc === "string" ? s.last_ok_utc : null,
       admin_writes_off: s.admin_writes_off === true,
       managed_store: s.managed_store === true,

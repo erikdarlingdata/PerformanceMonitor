@@ -128,6 +128,41 @@ public sealed class SettingsWindowTabsTests : IDisposable
         });
     }
 
+    /// <summary>#12646: Save writes what the boxes parse to, so a box filled with a rounded number overwrites the stored
+    /// value even when nobody touched it. Every double setting is given three decimals by reflection, so a setting added
+    /// later is covered without a change here.</summary>
+    [Fact]
+    public void FillingTheWindowAndBuildingTheRowBack_KeepsEveryDecimalOfEveryDoubleSetting()
+    {
+        StaTestThread.Run(() =>
+        {
+            var doubles = typeof(AlertSettingsRow)
+                .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(p => p.PropertyType == typeof(double) && p.CanWrite)
+                .ToList();
+            Assert.NotEmpty(doubles);
+
+            var stored = AlertSettingsRow.Defaults();
+            foreach (var property in doubles)
+            {
+                /* Just above the default stays inside the allowed range. A default of 0 means off, and the floor of
+                   those settings is 1. */
+                var value = (double)property.GetValue(stored)!;
+                property.SetValue(stored, value == 0 ? 1.125 : value + 0.125);
+            }
+
+            var window = NewWindow();
+            window.SeedAlertControlsFrom(stored);
+            var errors = new SettingsValidationErrors();
+            var built = window.BuildAlertRowFromControls(errors);
+
+            Assert.Equal(0, errors.Count);
+            Assert.Equal(
+                doubles.Select(p => (p.Name, Value: (double)p.GetValue(stored)!)),
+                doubles.Select(p => (p.Name, Value: (double)p.GetValue(built)!)));
+        });
+    }
+
     [Fact]
     public void TheWindowReopensOnTheLastTab_KeptInTheViewersOwnSettings()
     {

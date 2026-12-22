@@ -468,15 +468,7 @@ internal static class DarlingStoreHostProfile
 
         if (OperatingSystem.IsLinux())
         {
-            var memTotal = ParseProcMeminfoTotalBytes(TryReadFile(ProcMeminfoPath));
-            var cgroupLimit = ResolveCgroupMemoryLimitBytes(TryReadFile(ProcSelfCgroupPath), TryReadFile);
-            var authoritative = memTotal.HasValue;
-            var total = memTotal ?? GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-            var effective = ComputeEffectiveMemoryLimitBytes(total, cgroupLimit);
-            var containerized = IsContainerized(cgroupLimit, Environment.GetEnvironmentVariable(DotnetRunningInContainerEnvVar));
-            var memory = new HostMemoryProfile(
-                total, cgroupLimit, effective, authoritative,
-                authoritative ? "/proc/meminfo MemTotal" : "GC.GetGCMemoryInfo() fallback (/proc/meminfo unreadable)");
+            var (containerized, memory) = LinuxHostFacts(TryReadFile);
             return ("Linux", containerized, processorCount, memory);
         }
 
@@ -486,6 +478,21 @@ internal static class DarlingStoreHostProfile
             string.Equals(Environment.GetEnvironmentVariable(DotnetRunningInContainerEnvVar), "true", StringComparison.OrdinalIgnoreCase),
             processorCount,
             new HostMemoryProfile(gcTotal, null, gcTotal, false, "GC.GetGCMemoryInfo() fallback (unsupported platform for an authoritative read)"));
+    }
+
+    /// <summary>The Linux half of <see cref="GatherHostFacts"/>, over a file reader so a test can give it a container's files on any
+    /// platform. The store is sized from the effective figure, so the cgroup limit is the nested one the launch guard reads.</summary>
+    internal static (bool IsContainerized, HostMemoryProfile Memory) LinuxHostFacts(Func<string, string?> readFile)
+    {
+        var memTotal = ParseProcMeminfoTotalBytes(readFile(ProcMeminfoPath));
+        var cgroupLimit = ResolveCgroupMemoryLimitBytes(readFile(ProcSelfCgroupPath), readFile);
+        var authoritative = memTotal.HasValue;
+        var total = memTotal ?? GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        var effective = ComputeEffectiveMemoryLimitBytes(total, cgroupLimit);
+        var containerized = IsContainerized(cgroupLimit, Environment.GetEnvironmentVariable(DotnetRunningInContainerEnvVar));
+        return (containerized, new HostMemoryProfile(
+            total, cgroupLimit, effective, authoritative,
+            authoritative ? "/proc/meminfo MemTotal" : "GC.GetGCMemoryInfo() fallback (/proc/meminfo unreadable)"));
     }
 
     /// <summary>The volume holding <paramref name="anchorPath"/>, plus <c>DriveFormat</c> for the filesystem name. On Windows the

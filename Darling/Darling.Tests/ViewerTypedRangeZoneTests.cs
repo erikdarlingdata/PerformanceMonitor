@@ -9,8 +9,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Runtime.CompilerServices;
+using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
@@ -385,31 +387,48 @@ public sealed class ViewerMultiServerListClockTests
             Assert.Equal("2026-07-01 20:00:00", Alert(1, clock: null).TimeLocal);
         });
     }
+}
 
-    /* ---- source pins: the lists read their clocks once and never render through the active tab's ---- */
-
+/// <summary>
+/// #4766: each Alert History row carries its own server's clock, so the list's Server mode times are that server's hour and
+/// not the active tab's or another server's. Gated on <c>DARLING_TEST_PG</c>, on its own scratch database.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class ViewerAlertHistoryRowClockLiveTests
+{
     [Fact]
-    public void ManageServers_ReadsTheClocksOncePerLoad_AndStampsEachRow()
+    public async Task EachAlertRow_IsStampedWithItsOwnServersClock()
     {
-        var source = ViewerTypedRangeTests.ViewerSource("ManageServersWindow.xaml.cs", ThisFile());
-        var load = ViewerTypedRangeTests.StripComments(source);
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the alert-history row clock test.");
+        var ct = TestContext.Current.CancellationToken;
 
-        Assert.Single(Regex.Matches(load, @"GetServerClocksAsync\("));
-        Assert.Contains("Clock = ViewerTimeHelper.ClockForServerOrMachine(clocks, row.ServerId, TimeZoneInfo.Local, nowUtc)", load);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await using (var seed = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await seed.OpenAsync(ct);
+            foreach (var (serverId, offsetMinutes) in new[] { (9401, 330), (9402, -420) })
+            {
+                await DarlingMcpTestData.ExecAsync(seed, ct, @"
+INSERT INTO collect.server_properties
+    (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes, time_zone_id)
+VALUES ($1, $2, $1, 'row-clock', 'Enterprise Edition', '16.0.4085.2', 'RTM', 3, $3, NULL)",
+                    serverId, DarlingMcpTestData.Naive(now.AddHours(-1)), offsetMinutes);
+                await DarlingMcpTestData.ExecAsync(seed, ct, @"
+INSERT INTO config_alert_log
+    (alert_time, server_id, server_name, metric_name, current_value, threshold_value,
+     alert_sent, notification_type, send_error, muted, dismissed, detail_text, context_json)
+VALUES ($1, $2, 'row-clock', 'High CPU', 1, 1, FALSE, 'none', NULL, FALSE, FALSE, NULL, NULL)",
+                    DarlingMcpTestData.Naive(now.AddMinutes(-5)), serverId);
+            }
+        }
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var rows = await viewer.GetAlertHistoryWindowAsync(now.AddHours(-2), null, cancellationToken: ct);
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(330, rows.Single(r => r.ServerId == 9401).Clock!.OffsetMinutesAt(now));
+        Assert.Equal(-420, rows.Single(r => r.ServerId == 9402).Clock!.OffsetMinutesAt(now));
     }
-
-    [Fact]
-    public void AlertHistory_ReadsTheClocksOncePerLoad_AndStampsEachRow()
-    {
-        var source = ViewerTypedRangeTests.ViewerSource("ViewerDataService.AlertHistory.cs", ThisFile());
-        var load = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(source, "GetAlertHistoryWindowAsync"));
-
-        /* One ask per load, not per row - and the ask goes to the fleet's clocks held for AlertClockLifetime (#4766),
-           not to the store on every poll (ViewerAlertClockCacheTests pins the cache itself). */
-        Assert.Single(Regex.Matches(load, @"_alertClocks\.GetAsync\("));
-        Assert.DoesNotContain("GetServerClocksAsync", load);
-        Assert.Contains("Clock = ViewerTimeHelper.ClockForServerOrMachine(clocks, rowServerId, TimeZoneInfo.Local, nowUtc)", load);
-    }
-
-    private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;
 }

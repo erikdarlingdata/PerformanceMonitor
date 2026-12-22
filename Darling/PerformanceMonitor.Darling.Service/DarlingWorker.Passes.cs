@@ -1193,8 +1193,7 @@ public sealed partial class DarlingWorker
                same #3575 reason the retention pass is third: the compression read must sample the job
                catalog at :30 past the minute, and this pass — the heaviest of the four on a store
                that is NOT converged — must not be ahead of it pushing that sample toward the :MM:00
-               instant the policies fire on. The ordering is pinned in RetentionReevaluationTests and
-               TimescaleAvailabilityReprobeTests, both of which now name four tenants.
+               instant the policies fire on.
 
                Its first pass fires within seconds of the start-path pass (the tick's stamp seeds at
                MinValue), and that is deliberate for the reason #3812 gives about its own: the
@@ -1249,8 +1248,8 @@ public sealed partial class DarlingWorker
 
         /* #5495: the eighth tenant, same contract — its own method, its own catch-all, one awaited statement. The hourly
            PostgreSQL I/O rollup needs no TimescaleDB (its tables are plain), so it sits outside the gate and runs on every
-           store shape. It sits BEFORE the PLAN_REGRESSION builder, not after it: the pins keep the plan-regression builder,
-           which can run up to a 10-minute tick, as the last await, so the rollup (budget-bounded to 2 minutes) goes ahead of it
+           store shape. It sits BEFORE the PLAN_REGRESSION builder, not after it: the plan-regression builder,
+           which can run up to a 10-minute tick, stays the last await, so the rollup (budget-bounded to 2 minutes) goes ahead of it
            and a fault in it skips nothing. */
         await BuildPgIoStatsHourlyAsync(stoppingToken);
 
