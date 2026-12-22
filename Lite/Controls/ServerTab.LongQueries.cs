@@ -25,8 +25,8 @@ public partial class ServerTab
     /// database, so the banner must not say it is on the server.
     /// </summary>
     internal static string LongQueriesDisabledText(bool isAzureSqlDatabase) =>
-        "The long-query completion trace is OFF for this server. It is opt-in because a completion trace adds overhead "
-        + "on busy servers. Turn it on in Settings → Collector Schedules → Edit (Default or per-server), then tick "
+        "The long-query completion trace is off for this server because it adds load on busy servers. "
+        + "Turn it on in Settings → Collector Schedules → Edit (Default or per-server), then tick "
         + "the 'long_query_completions' Enabled box. "
         + LongQueryCompletionsCollector.SessionScopeSentence(isAzureSqlDatabase);
 

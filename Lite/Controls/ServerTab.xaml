@@ -1368,7 +1368,7 @@
                                 <TextBlock Grid.Row="0" Margin="8,4,0,4" FontSize="11"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"
                                            TextWrapping="Wrap"
-                                           Text="The engine's own automatic plan correction findings, from sys.dm_db_tuning_recommendations, with the regressed query's text resolved through Query Store at collection time. The engine keeps recommendations only until it restarts, so a captured row can be the only surviving record that a regression happened. Per-database enablement state is on the Configuration tab's Automatic Tuning sub-tab."/>
+                                           Text="SQL Server's own plan correction findings. Each database's setting is on Configuration, Automatic Tuning." ToolTip="From sys.dm_db_tuning_recommendations, with query text from Query Store. SQL Server drops recommendations when it restarts, so a stored row may be the only record of a regression."/>
                                 <!-- #4966: "Showing since <time>" when the stored plan corrections start after the range's start. -->
                                 <TextBlock Grid.Row="1" x:Name="PlanCorrectionsWindowTruncatedBanner" Visibility="Collapsed"
                                            Padding="8,4" FontWeight="Bold"
@@ -1806,7 +1806,7 @@
                                 <ScottPlot:WpfPlot x:Name="MemoryPressureEventsChart"/>
                             </ui:ChartPanel>
                             <!-- Shown only where the memory_pressure_events collector does not collect for this server and the chart has no points. -->
-                            <TextBlock Style="{DynamicResource EmptyHint}" Grid.Row="1" x:Name="MemoryPressureEventsNoDataMessage" Text="No memory pressure events in the selected time window." Visibility="Collapsed"/>
+                            <TextBlock Style="{DynamicResource EmptyHint}" Grid.Row="1" x:Name="MemoryPressureEventsNoDataMessage" Text="No memory pressure events." Visibility="Collapsed"/>
                         </Grid>
                     </TabItem>
 
@@ -2042,7 +2042,7 @@
                                  The note sits under the scroll area, outside it, so it is read at every tab height, whatever the charts' layout does. -->
                             <TextBlock Grid.Row="1" x:Name="CurrentWaitsSparseNote" Padding="8,4" TextWrapping="Wrap"
                                        Foreground="{DynamicResource ForegroundMutedBrush}"
-                                       Text="Points appear only when a collection found waiting or blocked tasks. A gap means nothing was waiting at that time."/>
+                                       Text="A gap means no task was waiting when sampled."/>
                             </Grid>
                         </TabItem>
                         <TabItem Header="Blocked Process Reports">
@@ -2440,7 +2440,7 @@
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" x:Name="RunningJobsMsdbWarning"
-                               Text="Running Jobs requires msdb access. Grant the login access to msdb to enable this feature."
+                               Text="Running Jobs needs msdb access. Grant it to the monitoring login."
                                Foreground="{DynamicResource WarningTextBrush}" FontSize="12" Margin="0,0,0,8" Visibility="Collapsed"
                                TextWrapping="Wrap"/>
                     <DataGrid Grid.Row="1" x:Name="RunningJobsGrid"
@@ -2761,7 +2761,7 @@
                     <!-- Toolbar -->
                     <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,6">
                         <Button Content="Refresh" Click="DailySummaryRefresh_Click" Margin="0,0,10,0" Padding="8,4" MinWidth="60"/>
-                        <TextBlock x:Name="DailySummaryHintText" Text="Composite daily health - click a day for detail and drill-in (times in UTC)" VerticalAlignment="Center"
+                        <TextBlock x:Name="DailySummaryHintText" Text="Click a day for detail. Times are UTC." VerticalAlignment="Center"
                                    Style="{DynamicResource PanelSubtitleText}"/>
                     </StackPanel>
 
@@ -2896,7 +2896,7 @@
                         <RowDefinition Height="*" MinHeight="{x:Static ui:ChartLayout.MinPlotHeight}"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <ui:ChartPanel Title="Session Counts Over Time" Subtitle="Every session on the server, background and the monitor included" Grid.Row="0">
+                    <ui:ChartPanel Title="Session Counts Over Time" Subtitle="Includes background and monitor sessions" Grid.Row="0">
                         <ScottPlot:WpfPlot x:Name="SessionStatsChart"/>
                     </ui:ChartPanel>
                     <Border Grid.Row="1" Background="{DynamicResource BackgroundDarkBrush}" CornerRadius="4" Padding="12,8" Margin="0,4,0,0">
@@ -3086,7 +3086,7 @@
                         <Grid Margin="8">
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,4,0,8">
-                                <TextBlock Text="Corruption Events (bad pages, dump requests, access violations)" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock Text="Corruption Events" ToolTip="Bad pages, dump requests and access violations." VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <Button Content="Refresh" Click="SystemEventsRefresh_Click" Margin="12,0,0,0" Padding="12,4" MinWidth="70"/>
                             </StackPanel>
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Grid.Row="1"><!-- #7385: scrolls when the charts cannot all keep their minimum height -->
@@ -3107,7 +3107,7 @@
                         <Grid Margin="8">
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,4,0,8">
-                                <TextBlock Text="Contention Events (non-yielding tasks, latches, spinlocks, CPU)" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock Text="Contention Events" ToolTip="Non-yielding tasks, latches, spinlocks and CPU." VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <Button Content="Refresh" Click="SystemEventsRefresh_Click" Margin="12,0,0,0" Padding="12,4" MinWidth="70"/>
                             </StackPanel>
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Grid.Row="1"><!-- #7385: scrolls when the charts cannot all keep their minimum height -->
@@ -3153,7 +3153,7 @@
                                         <DataGridTextColumn Binding="{Binding WorkingSetDeltaMb, StringFormat=N2}" Width="135" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="WorkingSetDeltaMb" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Working Set Δ MB" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="SchedulerIssuesNoDataMessage" Visibility="Collapsed" Text="No significant scheduler-monitor samples (SQL CPU, other-process CPU, or memory utilization outside the warning thresholds) in the selected time window."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="SchedulerIssuesNoDataMessage" Visibility="Collapsed" Text="No CPU or memory warnings."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3183,7 +3183,7 @@
                                         </DataGridTemplateColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="SevereErrorsNoDataMessage" Visibility="Collapsed" Text="No severe errors (severity 19+) in the selected time window."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="SevereErrorsNoDataMessage" Visibility="Collapsed" Text="No errors of severity 19 or higher."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3235,7 +3235,7 @@
                                         <DataGridTextColumn Binding="{Binding LastOsError, StringFormat=N0}" Width="105" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="LastOsError" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Last OS Error" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="MemoryConditionsNoDataMessage" Visibility="Collapsed" Text="No low-physical-memory conditions (RESOURCE_MEMPHYSICAL_LOW) in the selected time window."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="MemoryConditionsNoDataMessage" Visibility="Collapsed" Text="No low physical memory conditions."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3247,7 +3247,7 @@
                             <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,4,0,8">
                                 <!-- #8197: the tab is already named Memory Broker, so the title says what the rows are and the subtitle what the tab cannot say. -->
                                 <TextBlock Text="Broker Notifications" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBlock Text="Target shrinks in the selected time window" Margin="8,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
+                                <TextBlock Text="Target shrinks" Margin="8,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                                 <Button Content="Refresh" Click="SystemEventsRefresh_Click" Margin="12,0,0,0" Padding="12,4" MinWidth="70"/>
                                 <TextBlock x:Name="MemoryBrokerCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                                 <TextBlock x:Name="MemoryBrokerWindowTruncatedBanner" Visibility="Collapsed" Margin="12,0,0,0" Padding="8,4" VerticalAlignment="Center" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap" Background="#22FFAA00"/>
@@ -3270,7 +3270,7 @@
                                         <DataGridTextColumn Binding="{Binding PreviouslyAllocated, StringFormat=N0}" Width="125" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PreviouslyAllocated" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Prev Allocated" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="MemoryBrokerNoDataMessage" Visibility="Collapsed" Text="No memory broker SHRINK notifications in the selected time window."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="MemoryBrokerNoDataMessage" Visibility="Collapsed" Text="No memory broker shrink notifications."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3318,7 +3318,7 @@
                                         <DataGridTextColumn Binding="{Binding IsProcessVirtualMemoryLow}" Width="105"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="IsProcessVirtualMemoryLow" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Proc Virt Low" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="MemoryNodeOomNoDataMessage" Visibility="Collapsed" Text="No memory-node out-of-memory events in the selected time window."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="MemoryNodeOomNoDataMessage" Visibility="Collapsed" Text="No memory node out-of-memory events."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3348,7 +3348,7 @@
                                         <DataGridTextColumn Binding="{Binding SessionId}" Width="70" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="SessionId" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Session" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="SignificantWaitsNoDataMessage" Visibility="Collapsed" Text="No significant waits (session queries waiting 500 ms+) in the selected time window."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="SignificantWaitsNoDataMessage" Visibility="Collapsed" Text="No session waits of 500 ms or more."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3358,7 +3358,7 @@
                         <Grid Margin="8">
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,4,0,8">
-                                <TextBlock Text="CPU Tasks (WARNING with 10+ pending tasks)" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock Text="CPU Tasks" ToolTip="WARNING means 10 or more pending tasks." VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <Button Content="Refresh" Click="SystemEventsRefresh_Click" Margin="12,0,0,0" Padding="12,4" MinWidth="70"/>
                                 <TextBlock x:Name="CpuTasksCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                                 <TextBlock x:Name="CpuTasksWindowTruncatedBanner" Visibility="Collapsed" Margin="12,0,0,0" Padding="8,4" VerticalAlignment="Center" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap" Background="#22FFAA00"/>
@@ -3379,7 +3379,7 @@
                                         <DataGridTextColumn Binding="{Binding DidBlockingOccur}" Width="90"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="DidBlockingOccur" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Blocking" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="CpuTasksNoDataMessage" Visibility="Collapsed" Text="No CPU-task warnings (WARNING state with 10+ pending tasks) in the selected time window."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="CpuTasksNoDataMessage" Visibility="Collapsed" Text="No CPU task warnings."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3406,7 +3406,7 @@
                                         <DataGridTextColumn Binding="{Binding LongestPendingRequestsFilePath}" Width="360"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="LongestPendingRequestsFilePath" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="File Path" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="IoIssuesNoDataMessage" Visibility="Collapsed" Text="No potential I/O issues (WARNING state with pending I/O) in the selected time window."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="IoIssuesNoDataMessage" Visibility="Collapsed" Text="No pending I/O warnings."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3417,7 +3417,7 @@
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <!-- #8219: a WrapPanel, so the long heading wraps and the Refresh button and count follow it instead of running off the tab. -->
                             <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="0,4,0,8">
-                                <TextBlock Text="Default Trace (auto-grow/shrink stalls, severe ErrorLog, schema DDL, security audits, memory change)" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock Text="Default Trace" ToolTip="Auto-grow and shrink stalls, severe ErrorLog entries, schema DDL, security audits and memory changes." VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <Button Content="Refresh" Click="SystemEventsRefresh_Click" Margin="12,0,0,0" Padding="12,4" MinWidth="70"/>
                                 <TextBlock x:Name="DefaultTraceCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                                 <TextBlock x:Name="DefaultTraceWindowTruncatedBanner" Visibility="Collapsed" Margin="12,0,0,0" Padding="8,4" VerticalAlignment="Center" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap" Background="#22FFAA00"/>
@@ -3441,7 +3441,7 @@
                                         <DataGridTextColumn Binding="{Binding TextData, Converter={StaticResource OneLine}}" Width="400"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="ToolTip" Value="{Binding TextData}"/></Style></DataGridTextColumn.ElementStyle><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TextData" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Details" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="DefaultTraceNoDataMessage" Visibility="Collapsed" Text="No significant Default Trace events (auto-grow/shrink stalls, severe ErrorLog, schema DDL, security audits, memory change) in the selected time window."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="DefaultTraceNoDataMessage" Visibility="Collapsed" Text="No significant Default Trace events."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3466,7 +3466,7 @@
                         <Grid Margin="8">
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,4,0,8">
-                                <TextBlock Text="Server Configuration Changes (sp_configure drift)" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock Text="Server Configuration Changes" ToolTip="Changes made with sp_configure." VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <Button Content="Refresh" Click="ConfigChangesRefresh_Click" Margin="12,0,0,0" Padding="12,4" MinWidth="70"/>
                                 <TextBlock x:Name="ServerConfigChangesCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                                 <TextBlock x:Name="ServerConfigChangesWindowTruncatedBanner" Visibility="Collapsed" Margin="12,0,0,0" Padding="8,4" VerticalAlignment="Center" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap" Background="#22FFAA00"/>
@@ -3487,7 +3487,7 @@
                                     </DataGrid.Columns>
                                 </DataGrid>
                                 <!-- The empty-state text of the grid; where the server_config collector does not collect for this server it says that instead. -->
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="ServerConfigChangesNoDataMessage" Visibility="Collapsed" Text="No server configuration changes in the selected time window (needs at least two config captures bracketing a change)."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="ServerConfigChangesNoDataMessage" Visibility="Collapsed" Text="No server configuration changes. Settings are sampled when the monitor connects."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3497,7 +3497,7 @@
                         <Grid Margin="8">
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,4,0,8">
-                                <TextBlock Text="Database Configuration Changes (recovery model, RCSI, compat level, etc.)" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock Text="Database Configuration Changes" ToolTip="Recovery model, RCSI, compatibility level and other database settings." VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <Button Content="Refresh" Click="ConfigChangesRefresh_Click" Margin="12,0,0,0" Padding="12,4" MinWidth="70"/>
                                 <TextBlock x:Name="DatabaseConfigChangesCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                                 <TextBlock x:Name="DatabaseConfigChangesWindowTruncatedBanner" Visibility="Collapsed" Margin="12,0,0,0" Padding="8,4" VerticalAlignment="Center" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap" Background="#22FFAA00"/>
@@ -3513,7 +3513,7 @@
                                         <DataGridTextColumn Binding="{Binding ChangeDescription}" Width="*" MinWidth="250"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ChangeDescription" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Change Description" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="DatabaseConfigChangesNoDataMessage" Visibility="Collapsed" Text="No database configuration changes in the selected time window (needs at least two config captures bracketing a change)."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="DatabaseConfigChangesNoDataMessage" Visibility="Collapsed" Text="No database configuration changes. Settings are sampled when the monitor connects."/>
                             </Grid>
                         </Grid>
                     </TabItem>
@@ -3523,7 +3523,7 @@
                         <Grid Margin="8">
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,4,0,8">
-                                <TextBlock Text="Trace Flag Changes (enabled / disabled / scope changed)" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
+                                <TextBlock Text="Trace Flag Changes" ToolTip="Flags enabled, disabled or changed in scope." VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <Button Content="Refresh" Click="ConfigChangesRefresh_Click" Margin="12,0,0,0" Padding="12,4" MinWidth="70"/>
                                 <TextBlock x:Name="TraceFlagChangesCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                                 <TextBlock x:Name="TraceFlagChangesWindowTruncatedBanner" Visibility="Collapsed" Margin="12,0,0,0" Padding="8,4" VerticalAlignment="Center" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap" Background="#22FFAA00"/>
@@ -3542,7 +3542,7 @@
                                     </DataGrid.Columns>
                                 </DataGrid>
                                 <!-- The empty-state text of the grid; where the trace_flags collector does not collect for this server it says that instead. -->
-                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="TraceFlagChangesNoDataMessage" Visibility="Collapsed" Text="No trace flag changes in the selected time window (needs at least two config captures bracketing an enable/disable)."/>
+                                <TextBlock Style="{DynamicResource EmptyHint}" x:Name="TraceFlagChangesNoDataMessage" Visibility="Collapsed" Text="No trace flag changes. Settings are sampled when the monitor connects."/>
                             </Grid>
                         </Grid>
                     </TabItem>

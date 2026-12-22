@@ -720,7 +720,7 @@ public partial class ViewerServerTab
     /// "nothing got worse".
     /// </summary>
     internal const string QueryStoreRegressionsEmptyText =
-        "No regressions to show. Each query is compared with the 7 days before the selected range, so a range that reaches back to the start of the stored Query Store data has nothing earlier to compare with.";
+        "No regressions. A range that reaches the start of the stored Query Store data has nothing earlier to compare with.";
 
     /// <summary>
     /// The banner text for a grid whose read left databases out (#6654), or null when none were left out. The grid has no

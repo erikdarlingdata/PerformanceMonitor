@@ -1836,7 +1836,7 @@
                             </Grid.RowDefinitions>
                             <TextBlock Grid.Row="0" Margin="8,4,8,4" FontSize="11" TextWrapping="Wrap"
                                        Foreground="{DynamicResource ForegroundMutedBrush}"
-                                       Text="Queries whose Query Store performance regressed: recent-window averages vs. the baseline captured before the window, kept when Regular CPU regressed more than 25% and the query added at least 1 s of CPU over the window (cost compares Regular runs only), or when timeouts (Aborted runs) or errors (Exception runs) per hour at least doubled (Why). The Aborted and Exception counts, CPU and duration per execution sit beside the Regular figures, ranked by total added duration. Double-click a row for its execution history."/>
+                                       Text="Queries that got slower, failed or timed out more often than in the 7 days before this range. Double-click a row for its history." ToolTip="A CPU regression is more than 25% on runs that completed, with at least 1 s of added CPU. Timeouts or errors count when their hourly rate at least doubled. Ranked by total added duration."/>
                             <!-- "Showing since <start>" when this server's Query Store history starts after the BASELINE window does: the read
                                  compares the range with the 7 days before it, so the notice keys on that earlier window (#4966). -->
                             <TextBlock Grid.Row="1" x:Name="QueryStoreRegressionsTruncationBanner" Visibility="Collapsed"
@@ -1997,7 +1997,7 @@
                             <TextBlock Grid.Row="0" Margin="8,4,8,4" FontSize="11"
                                        Foreground="{DynamicResource ForegroundMutedBrush}"
                                        TextWrapping="Wrap"
-                                       Text="Which databases make this server's Query Store expensive, composed from rows already collected: no new query runs against the server. Per database: the query_store collector's read cost (how often and by how much this database was the slowest fan-out item), plan churn off the stored plan identities, and the newest options row. Verdict is the band the arms raised, with the reasons beside it; Unknown means unmeasured, never quietly healthy. Select a row for its recommendation."/>
+                                       Text="Which databases make Query Store expensive on this server, from data already collected." ToolTip="No new query runs against the server. Each database shows how often and by how much its Query Store read was the slowest, plan churn and its newest Query Store options. Unknown means it was not measured."/>
                             <!-- Shown only when every Query-Store-bearing database here is a readable secondary:
                                  no per-database verdict is issued on such a server, and an empty-looking grid
                                  without this sentence reads as a defect rather than as the architecture. -->
@@ -2105,7 +2105,7 @@
                             <TextBlock Grid.Row="0" Margin="8,4,0,4" FontSize="11"
                                        Foreground="{DynamicResource ForegroundMutedBrush}"
                                        TextWrapping="Wrap"
-                                       Text="The engine's own automatic plan correction findings, from sys.dm_db_tuning_recommendations, with the regressed query's text resolved through Query Store at collection time. The engine keeps recommendations only until it restarts, so a captured row can be the only surviving record that a regression happened. Per-database enablement state is on the Configuration tab's Automatic Tuning sub-tab."/>
+                                       Text="SQL Server's own plan correction findings. Each database's setting is on Configuration, Automatic Tuning." ToolTip="From sys.dm_db_tuning_recommendations, with query text from Query Store. SQL Server drops recommendations when it restarts, so a stored row may be the only record of a regression."/>
                             <!-- "Showing since <start>" when this server's plan corrections start after the range does, or the newest
                                  200 rows (the read's cap) reach back no further than the row named: the earlier of the collector's
                                  coverage (DataWindowFloor) and the earliest row shown, or the oldest row of a full page (#4966). -->
@@ -2552,7 +2552,7 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
-                        <TextBlock Grid.Row="0" Text="Resource Semaphore Pressure (every snapshot in the window)" Style="{StaticResource SectionHeader}"/>
+                        <TextBlock Grid.Row="0" Text="Resource Semaphore Pressure" Style="{StaticResource SectionHeader}"/>
                         <DataGrid Grid.Row="1" x:Name="ResourceSemaphorePressureGrid" Style="{StaticResource DarkGrid}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Pool" Binding="{Binding PoolName}" SortMemberPath="PoolId" Width="100"/>
@@ -2569,9 +2569,9 @@
                                 <DataGridTextColumn Header="Last Snapshot" Binding="{Binding LastSnapshotLocal}" Width="140" SortMemberPath="LastSnapshotAt"/>
                             </DataGrid.Columns>
                         </DataGrid>
-                        <TextBlock Grid.Row="1" x:Name="ResourceSemaphorePressureNoDataMessage" Text="No resource-semaphore snapshots in this window." Style="{StaticResource EmptyHint}"/>
+                        <TextBlock Grid.Row="1" x:Name="ResourceSemaphorePressureNoDataMessage" Text="No resource semaphore data." Style="{StaticResource EmptyHint}"/>
                         <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,8,0,4">
-                            <TextBlock Text="Resource Semaphore (newest snapshot, a moment not the window)" Style="{StaticResource SectionHeader}" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                            <TextBlock Text="Resource Semaphore, latest snapshot" Style="{StaticResource SectionHeader}" VerticalAlignment="Center" Margin="0,0,16,0"/>
                             <TextBlock Text="Collected:" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundDimBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
                             <TextBlock x:Name="ResourceSemaphoreCollectedText" Text="--" VerticalAlignment="Center"/>
                         </StackPanel>
@@ -2596,7 +2596,7 @@
                                 <DataGridTextColumn Header="Interval (sec)" Binding="{Binding IntervalDisplay}" SortMemberPath="SampleIntervalSeconds" Width="130"/>
                             </DataGrid.Columns>
                         </DataGrid>
-                        <TextBlock Grid.Row="3" x:Name="ResourceSemaphoreNoDataMessage" Text="No resource-semaphore snapshot in this window." Style="{StaticResource EmptyHint}"/>
+                        <TextBlock Grid.Row="3" x:Name="ResourceSemaphoreNoDataMessage" Text="No resource semaphore data." Style="{StaticResource EmptyHint}"/>
                     </Grid>
                 </TabItem>
 
@@ -2629,7 +2629,7 @@
                                 <DataGridTextColumn Header="Avg Use Count" Binding="{Binding AvgUseCount, StringFormat=N1}" Width="110"/>
                             </DataGrid.Columns>
                         </DataGrid>
-                        <TextBlock Grid.Row="1" x:Name="PlanCacheByTypeNoDataMessage" Text="No plan cache snapshot in this window." Style="{StaticResource EmptyHint}"/>
+                        <TextBlock Grid.Row="1" x:Name="PlanCacheByTypeNoDataMessage" Text="No plan cache data." Style="{StaticResource EmptyHint}"/>
                         <Border Grid.Row="2" Background="{DynamicResource BackgroundDarkBrush}" CornerRadius="4" Padding="12,8" Margin="0,8,0,0">
                             <!-- #8307: each label and its value share one panel, so a line break falls between pairs and never between a label and its value. -->
                             <WrapPanel HorizontalAlignment="Center">
@@ -2963,7 +2963,7 @@
                              The note sits under the scroll area, outside it, so it is read at every tab height, whatever the charts' layout does. -->
                         <TextBlock Grid.Row="1" x:Name="CurrentWaitsSparseNote" Padding="8,4" TextWrapping="Wrap"
                                    Foreground="{DynamicResource ForegroundMutedBrush}"
-                                   Text="Points appear only when a collection found waiting or blocked tasks. A gap means nothing was waiting at that time."/>
+                                   Text="A gap means no task was waiting when sampled."/>
                         </Grid>
                     </TabItem>
                     <!-- Blocked Process Reports — widened to Lite's full grid (W1e): UTC slicer + ~25 filterable
@@ -3298,13 +3298,13 @@
                     <RowDefinition Height="*" MinHeight="90"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" Text="Session Counts Over Time (every session on the server, background and the monitor included)" Style="{StaticResource SectionHeader}"/>
+                <TextBlock Grid.Row="0" Text="Session Counts Over Time, including background and monitor sessions" Style="{StaticResource SectionHeader}"/>
                 <ui:ChartPanel Title="Sessions" Grid.Row="1">
                     <scottplot:WpfPlot x:Name="SessionStatsChart"/>
                 </ui:ChartPanel>
                 <!-- Sessions by Application (#6388): the newest per-application snapshot, the read get_session_stats serves as applications. -->
                 <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,8,0,0">
-                    <TextBlock Text="Sessions by Application (newest snapshot, user sessions with an application name, the monitor left out)" Style="{StaticResource SectionHeader}" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                    <TextBlock Text="Sessions by Application, latest snapshot" ToolTip="User sessions that report an application name. This monitor's own sessions are left out." Style="{StaticResource SectionHeader}" VerticalAlignment="Center" Margin="0,0,16,0"/>
                     <TextBlock Text="Collected:" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundDimBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
                     <TextBlock x:Name="SessionsByApplicationCollectedText" Text="--" VerticalAlignment="Center"/>
                 </StackPanel>
@@ -3319,7 +3319,7 @@
                         <DataGridTextColumn Header="Logical Reads" Binding="{Binding TotalLogicalReads, StringFormat=N0}" Width="125"/>
                     </DataGrid.Columns>
                 </DataGrid>
-                <TextBlock Grid.Row="3" x:Name="SessionsByApplicationNoDataMessage" Text="No application rows in the latest session snapshot." Style="{StaticResource EmptyHint}"/>
+                <TextBlock Grid.Row="3" x:Name="SessionsByApplicationNoDataMessage" Text="No application sessions in the latest snapshot." Style="{StaticResource EmptyHint}"/>
                 <Border Grid.Row="4" Background="{DynamicResource BackgroundDarkBrush}" CornerRadius="4" Padding="12,8" Margin="0,4,0,0">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                         <TextBlock Text="Top Application:" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundDimBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
@@ -3350,7 +3350,7 @@
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" x:Name="RunningJobsMsdbWarning"
-                           Text="Running Jobs requires msdb access. Grant the login access to msdb to enable this feature."
+                           Text="Running Jobs needs msdb access. Grant it to the monitoring login."
                            Foreground="{DynamicResource WarningTextBrush}" FontSize="12" Margin="0,0,0,8" Visibility="Collapsed"
                            TextWrapping="Wrap"/>
                 <DataGrid Grid.Row="1" x:Name="RunningJobsGrid" Style="{StaticResource DarkGrid}">
@@ -3654,8 +3654,6 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" Margin="2,0,2,8" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="12"
-                           Text="Configuration is captured on connect/restart (the config collectors run on connect, not on a timer), so these histories reflect that cadence: a setting appears here only when at least two captures bracket the change within the selected time window."/>
                 <TabControl Grid.Row="1" Background="Transparent" BorderThickness="0" ItemContainerStyle="{DynamicResource SubTabItemStyle}">
                     <TabItem Header="Server Config Changes">
                         <Grid>
@@ -3683,7 +3681,7 @@
                                     <DataGridTextColumn Binding="{Binding ChangeDescription}" Width="*" MinWidth="250"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ChangeDescription" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Change Description" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <TextBlock Grid.Row="1" x:Name="ServerConfigChangesNoDataMessage" Style="{StaticResource EmptyHint}" Text="No server configuration changes in the selected time window (needs at least two config captures bracketing a change)."/>
+                            <TextBlock Grid.Row="1" x:Name="ServerConfigChangesNoDataMessage" Style="{StaticResource EmptyHint}" Text="No server configuration changes. Settings are sampled when the monitor connects."/>
                         </Grid>
                     </TabItem>
                     <TabItem Header="Database Config Changes">
@@ -3707,7 +3705,7 @@
                                     <DataGridTextColumn Binding="{Binding ChangeDescription}" Width="*" MinWidth="250"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ChangeDescription" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Change Description" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <TextBlock Grid.Row="1" x:Name="DatabaseConfigChangesNoDataMessage" Style="{StaticResource EmptyHint}" Text="No database configuration changes in the selected time window (needs at least two config captures bracketing a change)."/>
+                            <TextBlock Grid.Row="1" x:Name="DatabaseConfigChangesNoDataMessage" Style="{StaticResource EmptyHint}" Text="No database configuration changes. Settings are sampled when the monitor connects."/>
                         </Grid>
                     </TabItem>
                     <TabItem Header="Trace Flag Changes">
@@ -3733,7 +3731,7 @@
                                     <DataGridTextColumn Binding="{Binding ChangeDescription}" Width="*" MinWidth="230"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ChangeDescription" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Change Description" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <TextBlock Grid.Row="1" x:Name="TraceFlagChangesNoDataMessage" Style="{StaticResource EmptyHint}" Text="No trace flag changes in the selected time window (needs at least two config captures bracketing an enable/disable)."/>
+                            <TextBlock Grid.Row="1" x:Name="TraceFlagChangesNoDataMessage" Style="{StaticResource EmptyHint}" Text="No trace flag changes. Settings are sampled when the monitor connects."/>
                         </Grid>
                     </TabItem>
                 </TabControl>
@@ -3756,7 +3754,7 @@
                 <!-- Toolbar -->
                 <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,6">
                     <Button Content="Refresh" Click="DailySummaryRefresh_Click" Margin="0,0,10,0" Padding="8,4" MinWidth="60"/>
-                    <TextBlock x:Name="DailySummaryHintText" Text="Composite daily health - click a day for detail and drill-in (times in UTC)" VerticalAlignment="Center"
+                    <TextBlock x:Name="DailySummaryHintText" Text="Click a day for detail. Times are UTC." VerticalAlignment="Center"
                                Style="{DynamicResource PanelSubtitleText}"/>
                 </StackPanel>
 
@@ -3796,7 +3794,7 @@
                     <Grid>
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="8,8" Height="36">
-                            <TextBlock Text="Corruption Events (bad pages, dump requests, access violations)" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
+                            <TextBlock Text="Corruption Events" ToolTip="Bad pages, dump requests and access violations." VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                             <Button Content="Refresh" Click="SystemEventsRefresh_Click" Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
                         </StackPanel>
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Grid.Row="1" Margin="8,0,8,8"><!-- #7385: scrolls when the charts cannot all keep their minimum height -->
@@ -3837,7 +3835,7 @@
                     <Grid>
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="8,8" Height="36">
-                            <TextBlock Text="Contention Events (non-yielding tasks, latches, spinlocks, CPU)" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
+                            <TextBlock Text="Contention Events" ToolTip="Non-yielding tasks, latches, spinlocks and CPU." VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                             <Button Content="Refresh" Click="SystemEventsRefresh_Click" Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
                         </StackPanel>
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Grid.Row="1" Margin="8,0,8,8"><!-- #7385: scrolls when the charts cannot all keep their minimum height -->
@@ -3882,7 +3880,7 @@
                                     <DataGridTextColumn Binding="{Binding WorkingSetDeltaMb, StringFormat=N2}" Width="135" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="WorkingSetDeltaMb" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Working Set Δ MB" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <TextBlock x:Name="SchedulerIssuesNoDataMessage" Style="{StaticResource EmptyHint}" Text="No significant scheduler-monitor samples (SQL CPU, other-process CPU, or memory utilization outside the warning thresholds) in the selected time window."/>
+                            <TextBlock x:Name="SchedulerIssuesNoDataMessage" Style="{StaticResource EmptyHint}" Text="No CPU or memory warnings."/>
                         </Grid>
                     </Grid>
                 </TabItem>
@@ -3911,7 +3909,7 @@
                                     </DataGridTemplateColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <TextBlock x:Name="SevereErrorsNoDataMessage" Style="{StaticResource EmptyHint}" Text="No severe errors (severity 19+) in the selected time window."/>
+                            <TextBlock x:Name="SevereErrorsNoDataMessage" Style="{StaticResource EmptyHint}" Text="No errors of severity 19 or higher."/>
                         </Grid>
                     </Grid>
                 </TabItem>
@@ -3962,7 +3960,7 @@
                                     <DataGridTextColumn Binding="{Binding LastOsError, StringFormat=N0}" Width="105" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="LastOsError" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Last OS Error" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <TextBlock x:Name="MemoryConditionsNoDataMessage" Style="{StaticResource EmptyHint}" Text="No low-physical-memory conditions (RESOURCE_MEMPHYSICAL_LOW) in the selected time window."/>
+                            <TextBlock x:Name="MemoryConditionsNoDataMessage" Style="{StaticResource EmptyHint}" Text="No low physical memory conditions."/>
                         </Grid>
                     </Grid>
                 </TabItem>
@@ -3974,7 +3972,7 @@
                         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="8,8" Height="36">
                             <!-- #8197: the tab is already named Memory Broker, so the title says what the rows are and the subtitle what the tab cannot say. -->
                             <TextBlock Text="Broker Notifications" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
-                            <TextBlock Text="Target shrinks in the selected time window" VerticalAlignment="Center" Margin="0,0,10,0" Style="{DynamicResource PanelSubtitleText}"/>
+                            <TextBlock Text="Target shrinks" VerticalAlignment="Center" Margin="0,0,10,0" Style="{DynamicResource PanelSubtitleText}"/>
                             <Button Content="Refresh" Click="SystemEventsRefresh_Click" Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
                             <TextBlock x:Name="MemoryBrokerCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                         </StackPanel>
@@ -3996,7 +3994,7 @@
                                     <DataGridTextColumn Binding="{Binding PreviouslyAllocated, StringFormat=N0}" Width="125" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PreviouslyAllocated" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Prev Allocated" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <TextBlock x:Name="MemoryBrokerNoDataMessage" Style="{StaticResource EmptyHint}" Text="No memory broker SHRINK notifications in the selected time window."/>
+                            <TextBlock x:Name="MemoryBrokerNoDataMessage" Style="{StaticResource EmptyHint}" Text="No memory broker shrink notifications."/>
                         </Grid>
                     </Grid>
                 </TabItem>
@@ -4043,7 +4041,7 @@
                                     <DataGridTextColumn Binding="{Binding IsProcessVirtualMemoryLow}" Width="105"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="IsProcessVirtualMemoryLow" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Proc Virt Low" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <TextBlock x:Name="MemoryNodeOomNoDataMessage" Style="{StaticResource EmptyHint}" Text="No memory-node out-of-memory events in the selected time window."/>
+                            <TextBlock x:Name="MemoryNodeOomNoDataMessage" Style="{StaticResource EmptyHint}" Text="No memory node out-of-memory events."/>
                         </Grid>
                     </Grid>
                 </TabItem>
@@ -4072,7 +4070,7 @@
                                     <DataGridTextColumn Binding="{Binding SessionId}" Width="70" ElementStyle="{StaticResource NumericCell}"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="SessionId" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Session" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <TextBlock x:Name="SignificantWaitsNoDataMessage" Style="{StaticResource EmptyHint}" Text="No significant waits (session queries waiting 500 ms+) in the selected time window."/>
+                            <TextBlock x:Name="SignificantWaitsNoDataMessage" Style="{StaticResource EmptyHint}" Text="No session waits of 500 ms or more."/>
                         </Grid>
                     </Grid>
                 </TabItem>
@@ -4082,7 +4080,7 @@
                     <Grid>
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="8,8" Height="36">
-                            <TextBlock Text="CPU Tasks (WARNING with 10+ pending tasks)" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
+                            <TextBlock Text="CPU Tasks" ToolTip="WARNING means 10 or more pending tasks." VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                             <Button Content="Refresh" Click="SystemEventsRefresh_Click" Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
                             <TextBlock x:Name="CpuTasksCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                         </StackPanel>
@@ -4102,7 +4100,7 @@
                                     <DataGridTextColumn Binding="{Binding DidBlockingOccur}" Width="90"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="DidBlockingOccur" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Blocking" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <TextBlock x:Name="CpuTasksNoDataMessage" Style="{StaticResource EmptyHint}" Text="No CPU-task warnings (WARNING state with 10+ pending tasks) in the selected time window."/>
+                            <TextBlock x:Name="CpuTasksNoDataMessage" Style="{StaticResource EmptyHint}" Text="No CPU task warnings."/>
                         </Grid>
                     </Grid>
                 </TabItem>
@@ -4128,7 +4126,7 @@
                                     <DataGridTextColumn Binding="{Binding LongestPendingRequestsFilePath}" Width="360"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="LongestPendingRequestsFilePath" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="File Path" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <TextBlock x:Name="IoIssuesNoDataMessage" Style="{StaticResource EmptyHint}" Text="No potential I/O issues (WARNING state with pending I/O) in the selected time window."/>
+                            <TextBlock x:Name="IoIssuesNoDataMessage" Style="{StaticResource EmptyHint}" Text="No pending I/O warnings."/>
                         </Grid>
                     </Grid>
                 </TabItem>
@@ -4139,7 +4137,7 @@
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                         <!-- The long title wraps, and the toolbar wraps onto a second line beside the sidebar, so the count stays in view at every tab width. -->
                         <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="8,8">
-                            <TextBlock Text="Default Trace (auto-grow/shrink stalls, severe ErrorLog, schema DDL, security audits, memory change)" VerticalAlignment="Center" Margin="0,0,10,0" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
+                            <TextBlock Text="Default Trace" ToolTip="Auto-grow and shrink stalls, severe ErrorLog entries, schema DDL, security audits and memory changes." VerticalAlignment="Center" Margin="0,0,10,0" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                             <Button Content="Refresh" Click="SystemEventsRefresh_Click" Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
                             <TextBlock x:Name="DefaultTraceCountIndicator" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Style="{DynamicResource PanelSubtitleText}"/>
                         </WrapPanel>
@@ -4162,7 +4160,7 @@
                                     <DataGridTextColumn Binding="{Binding TextData, Converter={StaticResource OneLine}}" Width="400"><DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="ToolTip" Value="{Binding TextData}"/></Style></DataGridTextColumn.ElementStyle><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TextData" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Details" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <TextBlock x:Name="DefaultTraceNoDataMessage" Style="{StaticResource EmptyHint}" Text="No significant Default Trace events (auto-grow/shrink stalls, severe ErrorLog, schema DDL, security audits, memory change) in the selected time window."/>
+                            <TextBlock x:Name="DefaultTraceNoDataMessage" Style="{StaticResource EmptyHint}" Text="No significant Default Trace events."/>
                         </Grid>
                     </Grid>
                 </TabItem>
@@ -4283,7 +4281,7 @@
                                 ToolTip="Runs every enabled collector for this server once, now. Disabled collectors are skipped. Schedules do not change."
                                 ToolTipService.ShowOnDisabled="True"
                                 Padding="12,4" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                        <TextBlock Text="Runs every enabled collector once. This puts extra load on the monitored server; use Run now on one collector in the table below to run just that one."
+                        <TextBlock Text="Runs every enabled collector once, which adds load on the monitored server. Use Run now in the table below to run just one."
                                    FontSize="12" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
                     </StackPanel>
                     <TextBlock x:Name="CollectorRunIndicator" Text="" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"
@@ -4835,7 +4833,7 @@
                      snapshot (pg_server_config), so it takes no window. It answers one question the plan-capture readiness
                      panel on the Vacuum tab leaves open: is this target writing every log line it could. -->
                 <StackPanel Grid.Row="9">
-                    <TextBlock Text="Is this server writing every log line it could - the logging settings" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                    <TextBlock Text="Logging Settings" ToolTip="Is this server writing every log line it could?" FontWeight="SemiBold" Margin="0,10,0,2"/>
                     <TextBlock x:Name="PgLoggingAuditNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 </StackPanel>
@@ -4970,7 +4968,7 @@
                                     <DataGridTextColumn Header="Caveats" Binding="{Binding Caveats}" Width="200"/>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <Expander Grid.Row="2" x:Name="PgBlockingCyclesExpander" Header="Lock cycles (no root: every participant is blocked, so these appear on no chain)"
+                            <Expander Grid.Row="2" x:Name="PgBlockingCyclesExpander" Header="Lock cycles" ToolTip="Every participant is blocked, so there is no root and these appear on no chain."
                                       IsExpanded="False" Margin="0,8,0,0" Foreground="{DynamicResource ForegroundBrush}">
                                 <DataGrid x:Name="PgBlockingCyclesGrid" Style="{StaticResource DarkGrid}" MaxHeight="220"
                                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
@@ -5253,7 +5251,7 @@
                                     </DataGridTemplateColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
-                            <TextBlock Grid.Row="2" Text="Per-database counters: where the spills, the deadlocks and the rollbacks are" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                            <TextBlock Grid.Row="2" Text="Per-database counters" ToolTip="Spills, deadlocks and rollbacks by database." FontWeight="SemiBold" Margin="0,10,0,2"/>
                             <StackPanel Grid.Row="3">
                                 <TextBlock x:Name="PgDatabasesNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -5284,7 +5282,7 @@
                                  own because it answers the question that grid raises and cannot: elapsed
                                  time cannot separate a statement that WAITED from one that burned CPU.
                                  Same queryid, so the two rows are the same statement. -->
-                            <TextBlock Grid.Row="5" Text="OS CPU and disk per statement - what the kernel actually charged" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                            <TextBlock Grid.Row="5" Text="OS CPU and disk per statement" ToolTip="What the kernel charged." FontWeight="SemiBold" Margin="0,10,0,2"/>
                             <StackPanel Grid.Row="6">
                                 <TextBlock x:Name="PgKernelStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -5322,7 +5320,7 @@
                                  something next to the statement it belongs to, joined on query_id. The
                                  JSON here is REDACTED at collection - auto_explain emits query text and
                                  filter literals verbatim, and neither reaches the store. -->
-                            <TextBlock Grid.Row="8" Text="Captured execution plans - grouped by plan shape" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                            <TextBlock Grid.Row="8" Text="Captured execution plans, grouped by plan shape" FontWeight="SemiBold" Margin="0,10,0,2"/>
                             <StackPanel Grid.Row="9">
                                 <TextBlock x:Name="PgCapturedPlansNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -5377,7 +5375,7 @@
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
                             <StackPanel Grid.Row="0">
-                                <TextBlock Text="Ordered by self time. Self time excludes time spent in the functions that a function calls." FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                                <TextBlock Text="Ordered by self time, which leaves out time in called functions." FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <TextBlock x:Name="PgFunctionStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -5528,7 +5526,7 @@
                 <TextBlock Grid.Row="0" x:Name="PgVacuumNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
 
-                <TextBlock Grid.Row="1" Text="1. Which session is holding a transaction open, and whether it pins anything at all" FontWeight="SemiBold" Margin="0,0,0,2"/>
+                <TextBlock Grid.Row="1" Text="1. Sessions holding a transaction open" ToolTip="Includes whether each one pins anything." FontWeight="SemiBold" Margin="0,0,0,2"/>
                 <StackPanel Grid.Row="2">
                     <TextBlock x:Name="PgSessionStatesNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -5609,7 +5607,7 @@
                     </DataGrid.Columns>
                 </DataGrid>
 
-                <TextBlock Grid.Row="4" Text="2. What holds the xmin horizon: vacuum cannot reclaim anything newer than this" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="4" Text="2. What holds the xmin horizon" ToolTip="Vacuum cannot reclaim anything newer than this." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <StackPanel Grid.Row="5">
                     <TextBlock x:Name="PgXminNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -5639,7 +5637,7 @@
                     </DataGrid.Columns>
                 </DataGrid>
 
-                <TextBlock Grid.Row="7" Text="3. Autovacuum backlog: ranked by how far past each table's OWN threshold it is, not by raw dead tuples" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="7" Text="3. Autovacuum backlog" ToolTip="Ranked by how far each table is past its own autovacuum threshold." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <StackPanel Grid.Row="8">
                     <TextBlock x:Name="PgAutovacuumNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -5686,7 +5684,7 @@
                     </DataGrid.Columns>
                 </DataGrid>
 
-                <TextBlock Grid.Row="10" Text="4. Freeze headroom: how much transaction-ID space is left before the emergency vacuum, and before a shutdown" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="10" Text="4. Freeze headroom" ToolTip="Transaction IDs left before the emergency vacuum and before a shutdown." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="11" x:Name="PgWraparoundNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="12" x:Name="PgWraparoundGrid" Style="{StaticResource DarkGrid}"
@@ -5711,7 +5709,7 @@
                     </DataGrid.Columns>
                 </DataGrid>
             
-                <TextBlock Grid.Row="13" Text="5. Which tables hold the freeze floor: the 20 oldest tables across all databases" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="13" Text="5. Oldest 20 tables across all databases" ToolTip="These tables hold the freeze floor." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="14" x:Name="PgWraparoundTablesNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="15" x:Name="PgWraparoundTablesGrid" Style="{StaticResource DarkGrid}"
@@ -5731,7 +5729,7 @@
                 </DataGrid>
 
 
-                <TextBlock Grid.Row="16" Text="6. Can this server capture execution plans at all, and if not, which step is missing" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="16" Text="6. Plan capture readiness" ToolTip="Whether this server can capture execution plans, and which step is missing." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="17" x:Name="PgPlanCaptureNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="18" x:Name="PgPlanCaptureGrid" Style="{StaticResource DarkGrid}"
@@ -5755,7 +5753,7 @@
                     </DataGrid.Columns>
                 </DataGrid>
 
-                <TextBlock Grid.Row="19" Text="7. Autovacuum workers right now: which table each worker is on, how far it has got, and how long it has run" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="19" Text="7. Autovacuum workers running now" ToolTip="Each worker's table, progress and run time." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="20" x:Name="PgAutovacuumWorkersNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="21" x:Name="PgAutovacuumWorkersGrid" Style="{StaticResource DarkGrid}"
@@ -5774,7 +5772,7 @@
                     </DataGrid.Columns>
                 </DataGrid>
 
-                <TextBlock Grid.Row="22" Text="8. Operation progress: index builds, ANALYZE, CLUSTER, base backups and COPY" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="22" Text="8. Operation progress" ToolTip="Index builds, ANALYZE, CLUSTER, base backups and COPY." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="23" x:Name="PgProgressNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="24" x:Name="PgProgressGrid" Style="{StaticResource DarkGrid}"
@@ -5801,7 +5799,7 @@
                     </DataGrid.Columns>
                 </DataGrid>
 
-                <TextBlock Grid.Row="25" Text="9. Recommendations: what to change so autovacuum keeps up (advice only, nothing here is run)" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="25" Text="9. Recommendations, advice only" ToolTip="Changes that would help autovacuum keep up. Nothing here is run." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="26" x:Name="PgVacuumAdviceNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="27" x:Name="PgVacuumAdviceGrid" Style="{StaticResource DarkGrid}"
@@ -6136,7 +6134,7 @@
                 <!-- #12101 logical replication SUBSCRIPTIONS, the subscriber side. A subscription with no apply worker
                      or with errors in the window is tinted and listed first. A blank error cell is a server older than
                      PostgreSQL 15 and is unknown, never zero. -->
-                <TextBlock Grid.Row="4" Text="Logical subscriptions - the subscriber side of logical replication" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="4" Text="Logical subscriptions" ToolTip="The subscriber side of logical replication." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="5" x:Name="PgSubscriptionsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="6" x:Name="PgSubscriptionsGrid" Style="{StaticResource DarkGrid}" MinHeight="120" MaxHeight="300"
@@ -6396,7 +6394,7 @@
 
                      LAST on the tab, in rows 9-11: it is the only block here that needs three rows
                      rather than two, and every grid above it is evidence it builds on. -->
-                <TextBlock Grid.Row="9" Text="Predicates and planner estimate error - index candidates, and columns the planner misjudges" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="9" Text="Predicates and planner estimate error" ToolTip="Index candidates, and columns the planner misjudges." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="10" x:Name="PgPredicateStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="11" x:Name="PgPredicateStatsGrid" Style="{StaticResource DarkGrid}" MinHeight="220" MaxHeight="420"
@@ -6434,7 +6432,7 @@
                 <StackPanel Grid.Row="12">
                     <!-- #12277 part C. The ranked candidates of the window, one tick per row (ten at most, one database), and ONE test_hypothetical_indexes command for the ticked rows.
                          Results show below and replace nothing above. Same opt-in as the single check: no hypothetical-index login, no check. -->
-                    <TextBlock Text="Index candidates - tick up to 10 and check them against the planner at once" FontWeight="SemiBold" Margin="0,14,0,2"/>
+                    <TextBlock Text="Index candidates, tick up to 10 to check them together" FontWeight="SemiBold" Margin="0,14,0,2"/>
                     <TextBlock x:Name="PgIndexCandidatesNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <DataGrid x:Name="PgIndexCandidatesGrid" Style="{StaticResource DarkGrid}" MinHeight="140" MaxHeight="360" AutoGenerateColumns="False"
@@ -6515,7 +6513,7 @@
 
                 <!-- #12052 sequence headroom. Sequences and the key columns they feed, fullest first. A sequence the monitoring login cannot read
                      shows its band as "not readable" and the Note column names the grant: it is never drawn as healthy. -->
-                <TextBlock Grid.Row="13" Text="Capacity forecast - when disk, IDs, sequences and connections run out" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="13" Text="Capacity forecast" ToolTip="When disk, IDs, sequences and connections run out." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="14" x:Name="PgCapacityForecastNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="15" x:Name="PgCapacityForecastGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
@@ -6537,7 +6535,7 @@
                         </DataGridTemplateColumn>
                     </DataGrid.Columns>
                 </DataGrid>
-                <TextBlock Grid.Row="16" Text="Database growth - size and growth per database, fastest growing first" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="16" Text="Database growth, fastest first" FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <DataGrid Grid.Row="17" x:Name="PgDatabaseGrowthGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
@@ -6554,7 +6552,7 @@
                         </DataGridTemplateColumn>
                     </DataGrid.Columns>
                 </DataGrid>
-                <TextBlock Grid.Row="18" Text="Sequence capacity - how close each sequence and its key column are to the end of their range" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="18" Text="Sequence capacity" ToolTip="How close each sequence and its key column are to the end of their range." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="19" x:Name="PgSequenceCapacityNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="20" x:Name="PgSequenceCapacityGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
@@ -6583,7 +6581,7 @@
 
                 <!-- #12096, #12097 disk usage. The WAL archiver, its backlog, pg_wal, temp files, the log directory and the tablespaces of a self-hosted server.
                      A part the login cannot read is blank with the reason in Detail: it is never drawn as zero. -->
-                <TextBlock Grid.Row="21" Text="Disk usage - the WAL archiver and the space PostgreSQL itself uses" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="21" Text="Disk usage" ToolTip="The WAL archiver and the space PostgreSQL itself uses." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="22" x:Name="PgDiskUsageNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="23" x:Name="PgDiskUsageGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
@@ -6603,7 +6601,7 @@
                     </DataGrid.Columns>
                 </DataGrid>
                 <!-- #12103 pg_cron jobs. Failing jobs first, with the outcome of the runs that finished in the window. -->
-                <TextBlock Grid.Row="24" Text="pg_cron jobs - the outcome of each scheduled job's runs" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="24" Text="pg_cron jobs" ToolTip="The outcome of each scheduled job's runs." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="25" x:Name="PgCronJobsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="26" x:Name="PgCronJobsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
@@ -6630,7 +6628,7 @@
                 </DataGrid>
 
                 <!-- #12137 index gaps. Duplicate and overlapping indexes and foreign keys with no supporting index, from the newest daily capture. -->
-                <TextBlock Grid.Row="27" Text="Index gaps - duplicate and overlapping indexes, and foreign keys with no supporting index" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="27" Text="Index gaps" ToolTip="Duplicate and overlapping indexes, and foreign keys with no supporting index." FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="28" x:Name="PgIndexGapsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <DataGrid Grid.Row="29" x:Name="PgIndexGapsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"

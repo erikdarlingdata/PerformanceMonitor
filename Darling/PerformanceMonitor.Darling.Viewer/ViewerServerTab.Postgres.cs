@@ -604,14 +604,11 @@ public partial class ViewerServerTab
             "This collector runs HOURLY, so a server added in the last hour has nothing here yet.")
             + (chosen.Count == 0
                 ? string.Empty
-                : $"  {CountText.Plural(chosen.Count, "setting")} {(chosen.Count == 1 ? "differs" : "differ")} from the compiled-in default; the rest are omitted "
-                  + "rather than truncated.")
+                : $"  {CountText.Plural(chosen.Count, "setting")} {(chosen.Count == 1 ? "differs" : "differ")} from the compiled-in default. The rest are not listed.")
             + (pendingRestart.Count > 0
                 ? $"  {CountText.Plural(pendingRestart.Count, "setting")} {(pendingRestart.Count == 1 ? "is" : "are")} PENDING RESTART: "
                   + string.Join(", ", pendingRestart)
-                  + ", meaning the configuration file has been changed and reloaded but the running "
-                  + "server is still using the previous value. The file and the server disagree until the "
-                  + "next restart, at which point behaviour changes with no deployment to explain it."
+                  + ". The server uses the old value until it restarts."
                 : string.Empty);
     }
 
@@ -821,8 +818,7 @@ public partial class ViewerServerTab
                 + "read the window yet. A role without rds:DescribeEvents shows as a refused read on the Overview tab, not as an empty list."),
                 page.Rows.Count == 0
                     ? string.Empty
-                    : $"  Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first. When is the time AWS stamped on the "
-                      + "event, not the time the collector found it.");
+                    : $"  Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first. When is the time AWS stamped on the event.");
         }
 
         if (PgCollectorIsGatedOff("pg_instance_metrics"))
@@ -843,7 +839,7 @@ public partial class ViewerServerTab
                 signalRows.Count == 0
                     ? string.Empty
                     : $"  {CountText.Plural(signalRows.Count, "signal")}, the newest reading of each metric in the window. Every row carries its own "
-                      + "time and age: a metric the engine stopped publishing keeps its last reading and is not current because its neighbours are.");
+                      + "time and age. A metric that stopped publishing keeps its last reading.");
         }
 
         if (PgCollectorIsGatedOff("pg_instance_cluster"))
@@ -905,9 +901,7 @@ public partial class ViewerServerTab
             page.Rows.Count == 0
                 ? string.Empty
                 : $"  Showing {page.Rows.Count} of {page.WindowTotal} distinct entries in the window, newest "
-                  + "first; messages are as PostgreSQL wrote them with the SQL in them normalized, and the "
-                  + "statement text is never stored, only fingerprinted. Sightings counts how often the "
-                  + "collector saw the SAME line while it stayed inside the log tail it re-reads.");
+                  + "first, with their SQL normalized. Sightings counts repeat reads of the same line.");
     }
 
     /// <summary>#12757: the Functions sub-tab, time per function ordered by self time.</summary>
@@ -1187,14 +1181,14 @@ public partial class ViewerServerTab
                 + "pg_monitor. pg_read_server_files is not needed: EXECUTE reads files under the data "
                 + "directory and under an absolute log_directory. On Aurora and RDS there is no filesystem to read, so this "
                 + "panel stays empty by design.")
-            : new PanelNoteText($"{CountText.Plural(rows.Count, "plan shape")}, ranked by TOTAL time - a plan that takes 40ms constantly "
-              + "costs more than one that took 900ms once. Captures counts how often the collector SAW "
-              + "the plan, not how often it ran. Double-click a row to open its statement, right-click and choose Open plan tree to open its plan, or Compare with to set it beside another plan of the same statement. Plan JSON is redacted at collection: query text is "
-              + "dropped and literals are replaced, so nothing here carries customer values."
+            : new PanelNoteText($"{CountText.Plural(rows.Count, "plan shape")}, ranked by total time. "
+              + "Captures counts how often a plan was seen, which is not how often it ran."
               + (orphans > 0
                   ? $" {CountText.Plural(orphans, "plan")} {(orphans == 1 ? "has" : "have")} no query id, so {(orphans == 1 ? "it" : "they")} cannot be joined to a statement. A zero id means "
                     + "compute_query_id is off, or the target logs to csvlog on PostgreSQL 13, whose csvlog has no query_id column."
-                  : string.Empty), null));
+                  : string.Empty),
+                "Double-click a row to open its statement. Right-click to open its plan tree or compare it with another plan of the same statement. "
+                + "Literals in the plan are replaced when it is collected."));
     }
 
     /// <summary>#12275 part 2: a captured plan opens as a tree, with the stored JSON on its second tab. Opened from the row's context menu because a double-click opens the statement (#12273).</summary>
@@ -1278,9 +1272,7 @@ public partial class ViewerServerTab
             + "lc_messages leaves the messages in English."),
             rows.Count == 0
                 ? string.Empty
-                : "  Sightings counts how often the collector saw the SAME report while it stayed inside "
-                  + "the log tail it re-reads; a deadlock that genuinely recurred is its own row, because "
-                  + "the process IDs differ.  Double-click a row to see its whole wait graph.");
+                : "  Sightings counts how often the collector read the same report. Double-click a row to see its wait graph.");
     }
 
     /// <summary>
@@ -1391,8 +1383,10 @@ public partial class ViewerServerTab
                     "No relation was collected for this server in this window. The collector runs once an hour, so a window shorter than that can hold no capture. "
                     + "It lists the 20 oldest relations across all databases, so a database with no relation at all reads the same way.")
                 : new PanelNoteText($"{CountText.Plural(wraparoundTableRows.Count, "relation")} from the newest capture, oldest unfrozen id first"
-                  + (temporary == 0 ? "" : $", {temporary} of them temporary (autovacuum cannot clean another session's temporary table, and a crashed session's leftover is the usual cause)")
-                  + ". A TOAST relation names the table it belongs to, and vacuuming that table is what freezes it. A blank MultiXID age is a relation with no multixact id.", null));
+                  + (temporary == 0 ? "" : $", {temporary} of them temporary, which autovacuum cannot clean")
+                  + ".",
+                    "A TOAST relation names the table it belongs to, and vacuuming that table is what freezes it. A blank MultiXID age is a relation with no multixact id. "
+                    + "A leftover temporary table usually comes from a crashed session."));
         }
 
         ClientStep(timer, "PostgreSQL plan capture grid build", () => PgPlanCaptureGrid.ItemsSource = planCaptureTask.Result.Select(PgDisplay.PlanCapture).ToList());
@@ -1468,7 +1462,7 @@ public partial class ViewerServerTab
                     + "GRANT pg_monitor TO <the monitoring login>; makes it readable. " + windowLine + ".", null)
                 : rows.Count == 0
                     ? new PanelNoteText((autovacuumOff ? "autovacuum is off on this server and no worker was running" : "No autovacuum worker was running") + " in the newest sample. " + windowLine + ".", null)
-                    : new PanelNoteText($"{CountText.Plural(rows.Count, "worker")} running in the newest sample, longest first. A run is one worker in one transaction on one table. " + windowLine + ".", null));
+                    : new PanelNoteText($"{CountText.Plural(rows.Count, "worker")} running in the newest sample, longest first. " + windowLine + ".", "A run is one worker in one transaction on one table."));
     }
 
     /// <summary>
@@ -1660,14 +1654,11 @@ public partial class ViewerServerTab
                   ? $"Showing the largest {rows.Count:N0} of {rows[0].RelationsInSnapshot:N0} relations in the snapshot. "
                   : string.Empty)
               + $"Latest snapshot: {used:N0} of {total:N0} buffers in use "
-              + $"({(total == 0 ? 0 : 100.0 * used / total):N1}% of the pool). Residency is a LEVEL, so this "
-              + "is the newest sample rather than a window average. Averaging what was resident over a day "
-              + "answers nothing. A Relation shown as " + DarlingPgBufferUsageReader.NotResolvedLabel + " or "
-              + DarlingPgBufferUsageReader.SharedOrDroppedLabel + " is not a missing name: the pool is cluster-wide "
-              + "while pg_class is per-database, and the collector names a relation only in the database it is "
-              + "connected to. The first is usually a buffer in another database, but it also covers a relation in "
-              + "the connected database that did not resolve. Avg Usage near 0 "
-              + "means a relation is holding memory it is not earning.";
+              + $"({(total == 0 ? 0 : 100.0 * used / total):N1}% of the pool). A low Avg Usage means memory held and little used.";
+        PgBufferUsageNote.ToolTip = rows.Count == 0
+            ? null
+            : "A Relation shown as " + DarlingPgBufferUsageReader.NotResolvedLabel + " or " + DarlingPgBufferUsageReader.SharedOrDroppedLabel
+              + " is usually a buffer in another database. Names are collected only in the database the collector connects to.";
     }
 
     /// <summary>
@@ -1743,8 +1734,8 @@ public partial class ViewerServerTab
                 "This server has no logical replication subscription in this window, so there is no subscriber to fall behind. Zero rows is the healthy answer here, not a missing read.")
             : new PanelNoteText($"{CountText.Plural(rows.Count, "subscription")}, {stalled} with no apply worker or with errors in the window"
               + (stalled == 0 ? "" : " (tinted, listed first)")
-              + ". Errors are counted across the window from the cumulative counters, and a blank error cell is a server older than PostgreSQL 15, which has no counters: unknown, not zero. "
-              + "A disabled subscription is its owner's choice and is not flagged unless it logged errors.", null));
+              + ". A blank error count means the server is older than PostgreSQL 15, so it is unknown.",
+                "Errors are counted across the window. A disabled subscription is not flagged unless it logged errors."));
     }
 
     /// <summary>
@@ -1777,14 +1768,10 @@ public partial class ViewerServerTab
         PgReplicationStatsNote.Text = rows.Count == 0
             ? PgDisplay.ReplicationStatsEmptyNote(_server.EngineKind)
             : $"{CountText.Plural(rows.Count, "standby connection")}. The worst {(rows.Count == 1 ? "it" : "any of them")} fell behind in this window was "
-              + $"{PgDisplay.Bytes(worst)} of unapplied WAL - that column, not the current one, is what catches a "
-              + "replica that drifts far behind and recovers before anybody looks. Rank on BYTES rather than "
-              + "the lag columns: measured against a stalled standby, the time lag read 2.8 seconds for a "
-              + "33.7 MB backlog, because it times the round trip of the last replayed record rather than "
-              + "sizing the backlog."
+              + $"{PgDisplay.Bytes(worst)} of unapplied WAL."
               + (flapping > 0
-                  ? $"  {CountText.Plural(flapping, "standby")} appeared in fewer samples than were taken, which means {(flapping == 1 ? "it has" : "they have")} "
-                    + "been DISCONNECTING: every other column shows that as healthy."
+                  ? $"  {CountText.Plural(flapping, "standby")} appeared in fewer samples than were taken, so {(flapping == 1 ? "it has" : "they have")} "
+                    + "been DISCONNECTING."
                   : string.Empty);
     }
 
@@ -1867,12 +1854,8 @@ public partial class ViewerServerTab
             ? PanelNote("pg_index_usage_stats", 0, string.Empty)
             : indexes.Count == 0
                 ? PanelGap(null, PgCollectorReplicaGap("pg_index_usage_stats"), indexes.Count) ?? storageEmpty.IndexUsage
-                : "Scans are cumulative since each database's statistics were last reset. An index with no "
-                  + "scans is a CANDIDATE, never a conclusion: check the Can It Go? column, and widen the "
-                  + "window past the slowest scheduled job you have before acting - a monthly report looks "
-                  + "exactly like a dead index over seven days. This panel floors at 64 KB, so it lists "
-                  + "FEWER indexes than the measured-bloat panel below, which floors at nothing - that is "
-                  + "the whole of the difference between the two counts.";
+                : "Scans count from the last statistics reset. Check Can It Go? and a long window before you drop an index. "
+                  + "Lists indexes of 64 KB or more.";
 
         await LoadPgColumnStatsAsync(startUtc, endUtc, timer);
         await LoadPgIndexBloatAsync(startUtc, endUtc, timer);
@@ -1980,9 +1963,10 @@ public partial class ViewerServerTab
                 "No sequence was collected for this server in this window. The collector runs once a day, so a window shorter than a day can hold no "
                 + "row. A server with no sequences at all reads the same way.")
             : new PanelNoteText($"{CountText.Plural(rows.Count, "sequence")}, {graded} graded, {flagged} at warning or critical"
-              + (unreadable == 0 ? "" : $", {unreadable} not readable by the monitoring login (never healthy: the Note column names the grant)")
-              + ". Percent is measured from the sequence's minimum, and an int4 key on a bigint sequence ends at the column's own limit. "
-              + "Days left needs two stored samples at least 12 hours apart and uses the pace between the oldest and newest.", null));
+              + (unreadable == 0 ? "" : $", {unreadable} not readable by the monitoring login, so not checked. The Note column names the grant")
+              + ".",
+                "Percent is measured from the sequence's minimum, and an int4 key on a bigint sequence ends at the column's own limit. "
+                + "Days left needs two stored samples at least 12 hours apart and uses the pace between the oldest and newest."));
     }
 
     /// <summary>
@@ -2012,8 +1996,8 @@ public partial class ViewerServerTab
                 "No finding was stored in this window. The collector runs once a day and stores a row only for a finding, so an empty list is either a schema with none or a collector "
                 + "that has not run yet: Collection Health shows its runs.")
             : new PanelNoteText($"{CountText.Plural(rows.Count - foreignKeys, "redundant index")} ({droppable} droppable), {CountText.Plural(foreignKeys, "foreign key")} without an index"
-              + ". Scans are cumulative since each database's statistics were reset, so a count of 0 right after a reset says little, and a blank count means the usage collector has no row for the index. "
-              + "Check which queries use an index before dropping it, and drop with DROP INDEX CONCURRENTLY.", null));
+              + ". Scans count from the last statistics reset. Check an index's use before you drop it with DROP INDEX CONCURRENTLY.",
+                "A count of 0 right after a reset says little. A blank count means the usage collector has no row for the index.");
     }
 
     /// <summary>
@@ -2038,8 +2022,8 @@ public partial class ViewerServerTab
             ? PanelNoteParts("pg_disk_usage", 0,
                 "No disk usage snapshot was collected for this server in this window.",
                 "No disk usage snapshot was collected for this server in this window. The collector runs every five minutes, so a server it has not reached yet has none.")
-            : new PanelNoteText("The newest snapshot. A part the monitoring login cannot read is blank and says why: it is unknown, never zero. "
-              + "Free space on the volume is not shown because core PostgreSQL has no function that returns it.", null));
+            : new PanelNoteText("The latest snapshot. A blank part could not be read by the monitoring login, so it is unknown.",
+                "Free space on the volume is not shown because core PostgreSQL has no function that returns it."));
     }
 
     /// <summary>
