@@ -19,19 +19,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Reads the same-statement-pileup evaluation window from <c>query_snapshots</c>, the newest snapshot instants plus the baseline lookback
-/// behind them, and projects the rows the shared <see cref="SameStatementPileupDetector"/> evaluates (#3467).
-///
-/// <para><b>This reader touches exactly one table, on purpose.</b> The pileup finding's trigger must be computable where the Query Store
-/// readers are disabled (#2296), so this read names <c>query_snapshots</c> alone, no query_store table or view over one, and
-/// <c>SameStatementPileupSourceCensusTests</c> pins that from source. The projection skips the plan-XML columns (<c>query_plan</c> /
-/// <c>live_query_plan</c> expand ~30x on read, the ParquetCompaction lesson) and caps <c>query_text</c>: the detector's identity key is
-/// <c>query_hash</c>, and the text serves only the null-hash surrogate and the drill-down preview.</para>
-///
-/// <para>Row filters mirror the long-running-query alert's read of this table: user sessions only (<c>session_id &gt; 50</c>) and no CDC
-/// capture jobs. The text/wait noise filters (sp_server_diagnostics, WAITFOR, backups) live in the shared detector so both SKUs share one
-/// tested implementation, and so does the staleness rule (<see cref="SameStatementPileupDetector.StaleSnapshotCutoffMinutes"/>): this
-/// read's window floor bounds the scan, not the freshness decision.</para>
+/// Reads the pileup evaluation window from <c>query_snapshots</c> (newest instants plus the baseline lookback) for the shared
+/// <see cref="SameStatementPileupDetector"/> (#3467).
+/// <para>Names ONLY <c>query_snapshots</c>, since the trigger must compute where the Query Store readers are disabled (#2296), pinned
+/// by <c>SameStatementPileupSourceCensusTests</c>. It skips the plan-XML columns (<c>query_plan</c>, <c>live_query_plan</c> expand heavily
+/// on read) and <c>query_text</c> is cut: the identity key is <c>query_hash</c>, and text serves only the null-hash surrogate and
+/// preview.</para>
+/// <para>Row filters mirror the long-running-query alert's: <c>session_id &gt; 50</c> and no CDC capture jobs. The noise filters and
+/// staleness rule (<see cref="SameStatementPileupDetector.StaleSnapshotCutoffMinutes"/>) live in the shared detector for both SKUs.
+/// This read's window floor bounds the scan, not freshness.</para>
 /// </summary>
 public sealed class PgPileupSnapshotReader
 {
@@ -43,14 +39,14 @@ public sealed class PgPileupSnapshotReader
     private readonly int _rowCap;
 
     /// <summary>
-    /// $1 server_id, $2 window floor (naive UTC, as the collector runner stamps <c>collection_time</c>). The text comes back WHOLE (#5320):
-    /// <see cref="ReadWindowAsync"/> cuts it to <see cref="StatementTextCharacters"/> code points, the bound identity fallback and the
-    /// drill-down preview need, and judges the whole statement with the sensitive-statement filter before the cut that is printed. The floor
-    /// bounds the read: the caller passes <see cref="SameStatementPileupDetector.BaselineLookbackMinutes"/> plus the staleness margin of a
-    /// one-minute-cadence collector. <c>$3</c> is one row more than the row cap, <see cref="SameStatementPileupDetector.WindowRowCap"/> unless
-    /// a test lowers it, a tripwire against a runaway session count. The extra row tells a window of exactly cap rows (whole) from one the cap
-    /// cut. A cut that lands before the floor is caught by <see cref="ReadWindowAsync"/>, which skips the sweep rather than hand the detector a
-    /// baseline shorter than the one its finding states, and a cut past the floor drops the extra row (#8157).
+    /// $1 server_id, $2 window floor (naive UTC, as <c>collection_time</c> is stamped), $3 one row more than the row cap
+    /// (<see cref="SameStatementPileupDetector.WindowRowCap"/> unless a test lowers it), a tripwire for a runaway session count. The text
+    /// comes back WHOLE (#5320): <see cref="ReadWindowAsync"/> judges it with the sensitive-statement filter before cutting it to
+    /// <see cref="StatementTextCharacters"/> code points. The caller passes
+    /// <see cref="SameStatementPileupDetector.BaselineLookbackMinutes"/>
+    /// plus the staleness margin of a one-minute collector as the floor. The extra row tells a window of exactly cap rows from a cut one.
+    /// A cut before the floor makes <see cref="ReadWindowAsync"/> skip the sweep rather than hand the detector a short baseline,
+    /// and a cut past the floor drops the extra row (#8157).
     /// </summary>
     public const string PileupWindowSql = $@"
 SELECT collection_time,

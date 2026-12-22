@@ -85,10 +85,8 @@ public sealed record ServiceBuildChange(string ServiceHost, DateTime StartedUtc,
 /// <summary>
 /// The store's record of each service start (V307, #9415): <c>collect.service_starts</c>, <c>collect.service_start_rungs</c>
 /// and <c>collect.service_start_rung_objects</c> (V311, #9438, <see cref="ServiceStartRungObjects"/>).
-/// <para>The rows are written late because the migration that creates these tables is itself a rung. The service keeps what
-/// the runner reports in memory and writes it once the table exists.</para>
-/// <para>A start is removed <see cref="RetentionDays"/> days after its last flush, so the running start is never removed.
-/// Its rung and object rows go with it.</para>
+/// <para>Rows are written late, from memory, because the migration that creates these tables is itself a rung.</para>
+/// <para>A start and its rung and object rows go <see cref="RetentionDays"/> days after its last flush, so never the running one.</para>
 /// </summary>
 public static class ServiceStartHistory
 {

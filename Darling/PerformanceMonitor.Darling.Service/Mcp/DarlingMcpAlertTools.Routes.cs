@@ -516,13 +516,14 @@ public sealed partial class DarlingMcpAlertTools
     }
 
     /// <summary>
-    /// The refusal for an agent route (#5632): a route whose agent_level is 1 or more decides which alerts open investigations, and the
-    /// agent tools are served over this same listener, so only a person changes it in the Viewer or on the web dashboard.
-    /// Null for any other route, including agent_level 0 (the explicit Off). Turning it off or deleting it is <see cref="OffRouteRefusal"/>'s (#6281).
-    /// <para>#6542: an operator-class caller (<paramref name="operatorActor"/>: a named operator token, or the legacy token with writes)
-    /// passes, so update_notification_route changes every field of an agent route. The store functions take the same actor.
-    /// set_notification_route_enabled and set_notification_route_fallback hand an operator's change to update_notification_route.
-    /// delete_notification_route still refuses an agent route for every caller.</para>
+    /// The refusal for an agent route (#5632, agent_level 1 or more): it decides which alerts open investigations and the agent tools share
+    /// this listener, so only a person changes it, in the Viewer or web dashboard. Null for any other route, including agent_level 0
+    /// (explicit Off). Turning it off or deleting it is <see cref="OffRouteRefusal"/>'s (#6281).
+    /// <para>#6542: an operator caller (<paramref name="operatorActor"/>: a named operator token, or the legacy token with writes) passes,
+    /// so
+    /// update_notification_route changes every field. The store functions take the same actor. set_notification_route_enabled and
+    /// set_notification_route_fallback hand an operator's change to update_notification_route. delete_notification_route still refuses
+    /// an agent route for every caller.</para>
     /// </summary>
     internal static string? AgentRouteRefusal(PgNotificationRouteStore.RouteSummary route, string tool, string? operatorActor = null) =>
         route.AgentLevel is null or < 1 || operatorActor is not null
@@ -559,17 +560,18 @@ public sealed partial class DarlingMcpAlertTools
             : null;
 
     /// <summary>
-    /// The tighten-only rule for action approval over MCP (#7109): MCP can turn approval on but never off. It extends
-    /// <see cref="OffRouteRefusal"/>'s rule, and keeps an alert from moving off a route whose Level 3 actions wait for a person.
+    /// Tighten-only rule for action approval over MCP (#7109): it can be turned on, never off. Extends <see cref="OffRouteRefusal"/>'s rule
+    /// and keeps an alert from moving off a route whose Level 3 actions wait for a person.
     /// <list type="bullet">
     /// <item><c>action_approval</c> goes only to required, and <c>approval_single_person</c> only to false.</item>
     /// <item>A Level 3 route with approval required cannot be disabled, put back to Inherit, or have its match, scope or severities
-    /// changed, because an alert could fall through to a route with approval off. Its level can still go down to 0, 1 or 2.</item>
-    /// <item>A route with approval off cannot be raised to Level 3 (unless the same call sets required), and at Level 3 it cannot be enabled
-    /// or have its match, scope or severities changed, because it could take a metric from a route with approval required.</item>
-    /// <item>While another enabled route is at Level 3 with approval off (<paramref name="levelThreeOff"/>), a route with any agent level
-    /// cannot be disabled, put back to Inherit, or reshaped, because a metric could move onto that route, whose actions run with no
-    /// proposal. Otherwise a Level 3 route is lowered to Level 2 (allowed) and then reshaped by a second call.</item>
+    /// changed (an alert could fall through to approval off). Its level can still go down to 0, 1 or 2.</item>
+    /// <item>A route with approval off cannot be raised to Level 3 unless the same call sets required. At Level 3 it cannot be enabled or
+    /// have its match, scope or severities changed, as it could take a metric from a route with approval required.</item>
+    /// <item>While another enabled route is Level 3 with approval off (<paramref name="levelThreeOff"/>), a route with any agent level
+    /// cannot
+    /// be disabled, put back to Inherit, or reshaped: a metric could move there and run actions with no proposal. This also closes
+    /// lowering a Level 3 route to Level 2 (allowed) and reshaping it in a second call.</item>
     /// </list>
     /// Checked on the stored row before anything is written. Only an operator token reaches a Level 3 route over MCP
     /// (<see cref="AgentRouteRefusal"/> and the store function refuse the rest). Null when the change may go on.
