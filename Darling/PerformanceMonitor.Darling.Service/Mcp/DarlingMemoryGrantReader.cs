@@ -17,19 +17,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side reads for the memory-grant MCP tools (<see cref="DarlingMcpMemoryGrantTools"/>): the same <c>memory_grant_stats</c>
-/// data as the Dashboard's <c>get_resource_semaphore</c>, Lite's <c>get_memory_grants</c> and the viewer's
-/// <c>ViewerDataService.Memory</c>, read from the store (no live monitored-server hit) on the <c>v_memory_grant_stats</c> view.
-///
-/// <para><c>get_resource_semaphore</c> is the semaphore/ceiling lens, one row per (resource_semaphore_id, pool_id).
-/// <c>sample_interval_seconds</c> (V128, #3540) is the seconds the two deltas accrued over: <c>0</c> means no delta is knowable
-/// (a restart) and reads as <c>null</c>, as does a pre-V128 row, with <c>interval_known = false</c>. <c>get_memory_grants</c> is
-/// Lite's pool-detail lens, summed per pool.</para>
-///
-/// <para>#3541 A10: <c>hours_back</c> is a window read, not only a bound on the search for the newest snapshot. The
-/// <c>*WindowSql</c> reads aggregate the same rows: peak waiters and when, peak grant, floor of available workspace, and the SUM
-/// of the per-interval timeout and forced-grant deltas (a restart's 0 delta adds 0). The latest snapshot is served beside them,
-/// stamped, so a caller can tell "calm now" from "calm all window".</para>
+/// Store reads behind the memory-grant MCP tools (<see cref="DarlingMcpMemoryGrantTools"/>) over <c>v_memory_grant_stats</c>,
+/// the data behind the Dashboard's <c>get_resource_semaphore</c>, Lite's <c>get_memory_grants</c> and the viewer.
+/// <para><c>get_resource_semaphore</c> is one row per (resource_semaphore_id, pool_id). A <c>sample_interval_seconds</c>
+/// (V128, #3540) of <c>0</c> (a restart, no delta knowable) or a pre-V128 row reads as <c>null</c> with
+/// <c>interval_known = false</c>. <c>get_memory_grants</c> is Lite's lens, summed per pool.</para>
+/// <para><c>hours_back</c> is a window read (#3541 A10): the <c>*WindowSql</c> reads aggregate peaks, floor and delta sums,
+/// and the latest snapshot is served stamped beside them.</para>
 /// </summary>
 internal static class DarlingMemoryGrantReader
 {
@@ -110,10 +104,10 @@ internal static class DarlingMemoryGrantReader
     }
 
     /// <summary>
-    /// The series behind the viewer's two Memory Grants charts (#6299), through the viewer's own SQL
-    /// (<see cref="PerformanceMonitor.Darling.Storage.TrendBucketSql.MemoryGrantChartDataSql"/>): one point per bucket per pool across
-    /// the WHOLE window. A NULL column reads as 0, and a collection with no grants is a real point of zeros. A window with no
-    /// collection returns no row. When EVERY bucket holds one collection, each point is stamped at that collection's own time (#4349).
+    /// The series behind the viewer's two Memory Grants charts (#6299), via
+    /// <see cref="PerformanceMonitor.Darling.Storage.TrendBucketSql.MemoryGrantChartDataSql"/>:
+    /// one point per bucket per pool over the whole window. NULL reads as 0, a collection with no grants is a real point of zeros,
+    /// a window with no collection returns no row. When every bucket holds one collection, points carry its time (#4349).
     /// $4 is the bucket width in minutes.
     /// </summary>
     public static async Task<List<MemoryGrantChartRow>> GetMemoryGrantChartAsync(
@@ -260,11 +254,9 @@ internal static class DarlingMemoryGrantReader
         DateTime SampleTime, string MemoryNotification, int MemoryIndicatorsProcess, int MemoryIndicatorsSystem, int? MemoryNodeId = null);
 
     /// <summary>
-    /// The RING_BUFFER_RESOURCE_MONITOR memory-pressure samples over the window, newest first: the viewer's
-    /// <c>MemoryPressureEventsSql</c>, on the <c>v_memory_pressure_events</c> view. Windowed on <c>sample_time</c> (the payload's own
-    /// clock, which the index keys on), not collection_time. $1 server_id, $2 start, $3 end (naive UTC), $4 the row cap (#7516): the
-    /// caller's limit + 1 so the extra row proves truncation, or NULL for every row (the web chart needs them all). The caller puts
-    /// the page back in time order.
+    /// RING_BUFFER_RESOURCE_MONITOR pressure samples, newest first (the viewer's <c>MemoryPressureEventsSql</c>), windowed on
+    /// <c>sample_time</c> (the payload's clock, which the index keys on), not collection_time. $1 server_id, $2 start, $3 end (naive UTC),
+    /// $4 row cap (#7516): limit + 1 to prove truncation, or NULL for every row. The caller puts the page back in time order.
     /// </summary>
     public const string MemoryPressureEventsSql = """
         SELECT

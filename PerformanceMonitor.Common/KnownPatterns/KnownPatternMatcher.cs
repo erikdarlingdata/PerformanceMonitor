@@ -15,16 +15,12 @@ namespace PerformanceMonitor.Common.KnownPatterns;
 
 /// <summary>
 /// #6334: the one rule for "does this known-pattern entry describe this alert", shared by Darling and Lite.
-///
-/// <para>An entry matches when ALL hold: the entry's server is NULL or the alert's. The entry's metric is NULL or the alert's
-/// (ignoring case). The entry's time of day is NULL, or the alert's time converted to the entry's zone is within the entry's
-/// window either side of it (a window that crosses midnight wraps: 23:50 is 20 minutes from 00:10). The entry had not expired
-/// at the alert's time. The check uses the ALERT's time, not the reader's clock, so an old alert shows the entry in force when it fired.</para>
-///
-/// <para>The zone is applied to the alert's instant, so a daylight-saving change moves the matching UTC time: an entry at 02:00
-/// <c>America/New_York</c> matches 07:00 UTC in winter and 06:00 UTC in summer. Zones resolve through
-/// <see cref="TimeZoneInfo.FindSystemTimeZoneById"/>, which accepts IANA ids on every platform this ships on. An unknown zone is
-/// refused on a write (<see cref="IsKnownTimeZone"/>) and read as UTC here, reported once through the caller's log.</para>
+/// <para>All must hold: entry server NULL or the alert's. Metric NULL or the alert's (ignoring case). Time of day NULL, or the
+/// alert's time in the entry's zone is within the window either side (wrapping midnight). The entry had not expired at the
+/// alert's time, not the reader's clock, so an old alert shows the entry in force when it fired.</para>
+/// <para>The zone applies to the instant, so DST moves the matching UTC time. Zones resolve through
+/// <see cref="TimeZoneInfo.FindSystemTimeZoneById"/> (IANA ids). An unknown zone is refused on write
+/// (<see cref="IsKnownTimeZone"/>) and read as UTC, reported once through the caller's log.</para>
 /// </summary>
 public static class KnownPatternMatcher
 {

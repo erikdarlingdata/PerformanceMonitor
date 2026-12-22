@@ -12,18 +12,12 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// What KIND of engine a monitored server is, as the store records it: the value <c>collect.servers.engine_kind</c> holds,
-/// and the one vocabulary every reader of that column decodes through (#2530).
-///
-/// <para>The registry's <c>SERVERPROPERTY('EngineEdition')</c> is <c>0</c> both for a PostgreSQL target and for a SQL Server
-/// that never completed a connect, so edition cannot separate them. This column makes "known to be PostgreSQL"
-/// expressible. It is a nullable token rather than a boolean because Aurora versus stock PostgreSQL is already a gating
-/// fact (<see cref="CollectorTargetInfo.IsAurora"/>) and a new engine appends a constant. Readers ask
-/// <see cref="IsPostgres"/> or <see cref="IsSqlServer"/> rather than comparing strings. Absence is the unknown.</para>
-///
-/// <para><c>config.config_monitored_servers.engine</c> (V70) is the DESIRED configuration, not the OBSERVED registry.
-/// Aurora-ness is probed from <c>aurora_version</c> in <c>pg_proc</c>, not configured, and a server deleted from the
-/// config keeps its observed row because it anchors collected history (#2030).</para>
+/// The engine kind in <c>collect.servers.engine_kind</c>, the one vocabulary every reader decodes through (#2530).
+/// <para>Edition cannot separate engines: <c>SERVERPROPERTY('EngineEdition')</c> is <c>0</c> for PostgreSQL and for a SQL Server
+/// that never connected. A nullable token, not a boolean, since Aurora is already gated
+/// (<see cref="CollectorTargetInfo.IsAurora"/>). Use <see cref="IsPostgres"/> or <see cref="IsSqlServer"/>. Absence is unknown.</para>
+/// <para><c>config.config_monitored_servers.engine</c> (V70) is desired config, not this observed value. Aurora is probed from
+/// <c>aurora_version</c> in <c>pg_proc</c>, and a deleted server keeps its observed row, anchoring history (#2030).</para>
 /// </summary>
 public static class MonitoredEngineKind
 {
