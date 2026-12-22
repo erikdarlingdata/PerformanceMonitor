@@ -130,7 +130,7 @@ public sealed class BlockedProcessReportCollector : CollectorDefinitionBase<Bloc
     /// <see cref="XeShredGate.KeyFor"/>: the "did anything arrive?" fact no MAX() over the collected rows can answer when the
     /// answer is no. See <see cref="XeShredGate"/>.
     /// </summary>
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, RingBufferLossAccounting.StateKey };
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { XeShredGate.StateKey, RingBufferLossAccounting.StateKey, LastReadState.StateKey };
 
     /// <summary>
     /// The object-resolution cursors return, after the payload, the per-database lookups they attempted and lost (#1865). Not every
@@ -868,9 +868,8 @@ FROM @probe_failures
 ORDER BY
     name;";
 
-        /* Use the most recent timestamp from the host store as the cutoff, or fall back to
-           CollectorContext.EventFallbackWindow on first run. */
-        var cutoffTime = context.Watermark ?? context.CollectionTime - CollectorContext.EventFallbackWindow;
+        /* The newest stored event, or with none the last successful read less the window. */
+        var cutoffTime = context.Watermark ?? LastReadState.CutoffWithNoStoredEvent(context);
 
         /* #4200: the prior cycle's own read of the target's execution_count, per server or (Azure SQL
            DB) per database -- null on a first run, a restarted host, or a store that lost the row, all
@@ -1080,6 +1079,8 @@ OUTER APPLY
             ProcPlaceholder.Register(parsed.BlockingSqlText, context.ProcPlaceholderIds);
             rows.Add(parsed);
         }
+
+        LastReadState.Stage(context, context.CollectionTime);
 
         /* #4200: the gate's own trailing result set (rows, THEN this, THEN the probe-failure set the
            host reads separately) -- always one row, whichever branch BuildQuery's IF took, so

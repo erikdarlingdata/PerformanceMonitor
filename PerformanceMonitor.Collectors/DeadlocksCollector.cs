@@ -445,22 +445,8 @@ OUTER APPLY
     /// </summary>
     public const string RingCursorStateKey = "dl_ring_cursor";
 
-    /// <summary>
-    /// The key prefix of the last successful read's collection time, per server or (Azure SQL DB) per database. With no stored
-    /// deadlock the cutoff starts <see cref="CursorReReadOverlap"/> behind it, so a run that comes later than the first-run
-    /// window loses nothing, and deadlocks that aged out of the store are not stored again (#12635).
-    /// </summary>
+    /// <summary>The key of the last successful read (<see cref="LastReadState"/>).</summary>
     public const string LastReadStateKey = "dl_last_read";
-
-    /// <summary>The state key of <paramref name="databaseName"/>'s last read.</summary>
-    public static string LastReadKey(string? databaseName) =>
-        databaseName is null ? LastReadStateKey : LastReadStateKey + ":" + databaseName;
-
-    private static DateTime? ReadLastRead(IReadOnlyDictionary<string, string> state, string? databaseName)
-        => state.TryGetValue(LastReadKey(databaseName), out var raw)
-           && DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed)
-            ? parsed
-            : null;
 
     /// <summary>The state key of <paramref name="databaseName"/>'s ring-buffer cursor.</summary>
     public static string RingCursorKey(string? databaseName) =>
@@ -523,12 +509,8 @@ OUTER APPLY
             .Replace("/*DL_PLAN_SELECT_NULL*/", context.CapturePlanXml ? PlanSelectNullFragment : "", StringComparison.Ordinal)
             .Replace("/*DL_PLAN_APPLY*/", context.CapturePlanXml ? PlanApplyFragment : "", StringComparison.Ordinal);
 
-        /* The newest stored deadlock, or with none the last successful read less the overlap. Only a true first run takes
-           the ten-minute window. */
-        var cutoffTime = context.Watermark
-            ?? (ReadLastRead(context.State, context.CurrentDatabaseName) is { } lastRead
-                ? lastRead - CursorReReadOverlap
-                : context.CollectionTime.AddMinutes(-10));
+        /* The newest stored deadlock, or with none the last successful read less the window. */
+        var cutoffTime = context.Watermark ?? LastReadState.CutoffWithNoStoredEvent(context, LastReadStateKey);
 
         /* #4200: the prior cycle's own read of the target's execution_count, per server or (Azure SQL
            DB) per database -- null on a first run, a restarted host, or a store that lost the row, all
@@ -727,9 +709,7 @@ OUTER APPLY
             context.StagedItemState[ringCursor.Key] = ringCursor.Value;
         }
 
-        /* Staged, so a failed write leaves the earlier time in place. */
-        context.StagedItemState[LastReadKey(context.CurrentDatabaseName)] =
-            context.CollectionTime.ToString("o", CultureInfo.InvariantCulture);
+        LastReadState.Stage(context, context.CollectionTime, LastReadStateKey);
 
         /* #4200: the gate's own trailing result set -- always one row, whichever branch BuildQuery's
            IF took, so the saved state carries forward exactly what THIS cycle observed regardless of

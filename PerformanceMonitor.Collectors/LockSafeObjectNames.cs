@@ -11,7 +11,8 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// Names the objects the blocking collectors report on without waiting behind the DDL that holds them (#12635).
 /// The batch creates <c>#locked_objects (database_id, object_id, schema_name, object_name)</c>, fills the two ids, splices
-/// <see cref="ResolveBatch"/> and joins the table. A pair that cannot be named keeps NULL names.
+/// <see cref="ResolveBatch"/> and joins the table. A pair that cannot be named keeps NULL names, and after three lock
+/// timeouts no more names are read, so many locked objects cannot use up the command timeout.
 /// </summary>
 internal static class LockSafeObjectNames
 {
@@ -25,7 +26,8 @@ DECLARE
     @name_object_id integer,
     @name_schema sysname,
     @name_object sysname,
-    @name_executesql nvarchar(300);
+    @name_executesql nvarchar(300),
+    @name_lock_timeouts integer = 0;
 
 DECLARE
     locked_objects CURSOR LOCAL STATIC
@@ -44,6 +46,7 @@ INTO
     @name_object_id;
 
 WHILE @@FETCH_STATUS = 0
+AND   @name_lock_timeouts < 3
 BEGIN
     SELECT
         @name_schema = NULL,
@@ -59,10 +62,13 @@ BEGIN
             @name_object OUTPUT;
     END TRY
     BEGIN CATCH
-        SET @name_object = NULL;
+        SELECT
+            @name_object = NULL,
+            @name_lock_timeouts += CASE WHEN ERROR_NUMBER() = 1222 THEN 1 ELSE 0 END;
     END CATCH;
 
-    IF @name_object IS NULL
+    IF  @name_object IS NULL
+    AND @name_lock_timeouts < 3
     BEGIN
         BEGIN TRY
             SELECT
@@ -70,7 +76,9 @@ BEGIN
                 @name_object = OBJECT_NAME(@name_object_id, @name_database_id);
         END TRY
         BEGIN CATCH
-            SET @name_object = NULL;
+            SELECT
+                @name_object = NULL,
+                @name_lock_timeouts += CASE WHEN ERROR_NUMBER() = 1222 THEN 1 ELSE 0 END;
         END CATCH;
     END;
 
