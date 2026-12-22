@@ -8,3 +8,6 @@ M:System.DateTimeOffset.TryParse(System.ReadOnlySpan{System.Char},System.DateTim
 # #4766: a chart X is the UTC instant, and these plain time axes print ticks with no zone. PerformanceMonitor.Ui, which wraps them, does not include this list.
 M:ScottPlot.AxisManager.DateTimeTicksBottom;Use DateTimeTicksBottomUtc, which words the ticks in the display zone (#4766)
 M:PerformanceMonitor.Ui.AxesExtensions.DateTimeTicksBottomDateChange(ScottPlot.AxisManager);Use DateTimeTicksBottomUtc, which words the ticks in the display zone (#4766)
+
+# The device code is the half of the challenge that signs in: it is never read, so it cannot be logged or shown (#12531).
+P:Microsoft.Identity.Client.DeviceCodeResult.DeviceCode;The device code is a secret: show UserCode, and read DeviceCode nowhere (#12531)
