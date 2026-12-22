@@ -117,7 +117,7 @@ A normal headless start can therefore write no `Headless: skipped` line. After a
 
 Only one Lite runs in a Windows session. If you start Lite a second time in that session, the second start exits. A headless Lite does not show a window when the second start asks it to.
 
-A second start with `--headless` exits with code 4 when it leaves the other Lite running. Task Scheduler then shows a **Last Result** of `4`, and the reason is in the Lite log. A second start with a window exits with code 0.
+A second start with `--headless` exits with code 4 when it leaves the other Lite running. Task Scheduler then shows a **Last Result** of `4`. A second start with a window exits with code 0.
 
 If a headless Lite cannot open its database when it starts, for example because another process holds the file, it does not exit at once. It writes one line to the log for each failed attempt, with the error and the delay before the next attempt. The first delay is 10 seconds. Each delay is twice the one before, up to 5 minutes. Lite keeps trying for 30 minutes. During the wait, `--stop` still ends Lite, and a second start is refused as usual. While Lite is trying to open its database, `--stop` returns 1, so run it again. If the 30 minutes pass, Lite writes a line that says it is giving up after a number of attempts, and it exits with code 3.
 
