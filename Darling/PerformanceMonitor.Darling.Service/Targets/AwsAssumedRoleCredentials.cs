@@ -19,25 +19,16 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// AWS credentials for one assumed role (#5452): what STS hands back for an <see cref="AwsRoleKey"/>, refreshed before expiry. One instance
-/// serves every client for that key, so many short-lived RDS and Performance Insights clients share one STS call per refresh. It is not the
-/// SDK's <c>AssumeRoleAWSCredentials</c>: that one calls STS in the process's own region (the wrong partition for an aws-cn or aws-us-gov
-/// target), finds STS by reflection (no seam for a fake), and ends its background refresh in an unobserved exception.
-/// <para>Valid credentials are served at once and never wait on a refresh. Past the refresh point one caller takes the gate with
-/// <c>WaitAsync(0)</c> and refreshes, and the rest keep what they have. Only a caller with nothing valid waits on the gate and re-checks
-/// inside it, so a burst makes one STS call. The refresh point is 15 minutes before expiry, never sooner than
-/// <see cref="MinimumRefreshInterval"/> after receipt.</para>
-/// <para>Expiry is receipt time plus <see cref="DurationSeconds"/>. The response's own <c>Expiration</c> is on AWS's clock, compared against
-/// the host's, and can be absent.</para>
-/// <para>A failed refresh becomes an <see cref="AwsRoleAssumeException"/> (external ID scrubbed, SDK exception dropped) remembered for
-/// <see cref="FailureCacheSeconds"/> seconds, so a denied role costs STS at most one call a minute. Meanwhile a caller gets the old
-/// credentials if they have more than a minute left, and otherwise a new exception made from the remembered facts (an instance is never
-/// thrown twice). The cached failure belongs to its region. The refresh runs under a deadline.</para>
-/// <para>A refresh calls STS in the region of the call that triggered it, so the endpoint is in the target's partition (the SDK has no global
-/// STS endpoint in 4.0.101.1). Regional session tokens are valid across the partition. <see cref="ForRegion"/> binds a region to a handle
-/// the SDK client can hold.</para>
-/// <para>The source credentials come from the default chain (<c>AWS_PROFILE</c>, the environment, the instance role), read at every refresh
-/// so a rotated source is picked up, and resolved before the STS call so "no credentials" is told apart from "STS refused".</para>
+/// AWS credentials for one assumed role (#5452), shared per <see cref="AwsRoleKey"/> and refreshed before expiry. Not the SDK's
+/// <c>AssumeRoleAWSCredentials</c>, which calls STS in the process's region (wrong partition for aws-cn or aws-us-gov) and leaves
+/// refresh exceptions unobserved.
+/// <para>Valid credentials never wait on a refresh, and a burst makes one STS call.</para>
+/// <para>Expiry is receipt time plus <see cref="DurationSeconds"/>, because the response's <c>Expiration</c> is on AWS's clock.</para>
+/// <para>A failed refresh is cached for <see cref="FailureCacheSeconds"/> per region (external ID scrubbed, SDK exception dropped),
+/// and each caller gets a new <see cref="AwsRoleAssumeException"/> instance.</para>
+/// <para>STS is called in the triggering call's region, so the endpoint is in the target's partition (<see cref="ForRegion"/>).
+/// Source credentials are resolved first and at every refresh, so rotation is picked up and "no credentials" differs from
+/// "STS refused".</para>
 /// </summary>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
     Justification = "The gate is a SemaphoreSlim that is only waited on with WaitAsync, which never creates its kernel wait handle, so there is nothing to release; the cache drops entries with no disposal point.")]
@@ -84,15 +75,13 @@ public sealed class AwsAssumedRoleCredentials : AWSCredentials
     private volatile RegionEndpoint _lastRegion;
 
     /// <param name="key">The role and external ID.</param>
-    /// <param name="defaultRegion">The STS region for a call that names none: the SDK's own, parameterless
-    /// <c>GetCredentialsAsync()</c>. <see cref="ForRegion"/> overrides it per call.</param>
-    /// <param name="stsFactory">Builds the STS client from a region and the source credentials. Default: a real client
-    /// with <see cref="CreateStsConfig"/>.</param>
-    /// <param name="source">The credentials that call STS, for a region. Default: the SDK's default chain.</param>
-    /// <param name="installId">The store's install id, for the session name. Read at each refresh.</param>
-    /// <param name="clock">The clock the expiry arithmetic reads. Default: the system clock.</param>
+    /// <param name="defaultRegion">STS region for a call that names none. <see cref="ForRegion"/> overrides it per call.</param>
+    /// <param name="stsFactory">Builds the STS client. Default: a real client with <see cref="CreateStsConfig"/>.</param>
+    /// <param name="source">The credentials that call STS, per region. Default: the SDK's default chain.</param>
+    /// <param name="installId">The store's install id for the session name, read at each refresh.</param>
+    /// <param name="clock">The clock for expiry arithmetic. Default: the system clock.</param>
     /// <param name="refreshDeadline">The longest one refresh may take. Default: <see cref="RefreshDeadline"/>.</param>
-    /// <param name="logger">Gets one warning line for each failed refresh, with the already-scrubbed message.</param>
+    /// <param name="logger">Gets one warning line per failed refresh, with the scrubbed message.</param>
     public AwsAssumedRoleCredentials(
         AwsRoleKey key,
         RegionEndpoint defaultRegion,
