@@ -68,9 +68,9 @@ public sealed class PlanReading12796Tests
     [Fact]
     public void TheUnmatchedIndexWarningNamesTheFilteredIndex()
     {
-        var statement = FirstStatement(Load("unmatched_filtered_index_plan"));
+        var warnings = Load("unmatched_filtered_index_plan").Batches.SelectMany(b => b.Statements).SelectMany(s => s.PlanWarnings);
 
-        var warning = Assert.Single(statement.PlanWarnings, w => w.WarningType == "Unmatched Indexes");
+        var warning = Assert.Single(warnings, w => w.WarningType == "Unmatched Indexes");
         Assert.Equal("Indexes could not be matched due to parameterization: TestDb.dbo.h2_seek.h2_ix_seek_filtered", warning.Message);
     }
 
