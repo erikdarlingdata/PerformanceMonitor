@@ -299,13 +299,9 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     }
 
     /// <summary>
-    /// Builds the days of every server that have no equal fingerprint in the catalog, newest first, each day in slices that each hold the
-    /// read lock on their own (#12495). A pass tries at most <paramref name="maxDays"/> days and, after <see cref="BudgetFloorTries"/>, stops
-    /// once it has used <paramref name="budget"/> (null: no limit), checked between days (#12496). Returns the days built. A day whose build
-    /// fails is cataloged unusable. The sums are measured once at the start of a pass, and a pass writes no new day that would take them past
-    /// <see cref="BuildTargetBytes"/> of <paramref name="resetPoint"/> (null: no bound), each new day projected at the average size of the days
-    /// cataloged, and one new day when none is (#12536). A day already in the catalog rebuilds at any size, and a day not built is read from its rows.
-    /// <paramref name="afterStep"/> is a test seam called with the step's name after each hold has ended.
+    /// Builds the days with no equal fingerprint in the catalog, newest first, in slices that each hold the read lock (#12495), within
+    /// <paramref name="maxDays"/> and <paramref name="budget"/> (#12496) and no new day past <see cref="BuildTargetBytes"/> of <paramref name="resetPoint"/> (#12536).
+    /// Returns the days built. <paramref name="afterStep"/> is a test seam called with the step's name after each hold.
     /// </summary>
     internal static async Task<int> BuildAsync(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken,
@@ -664,7 +660,7 @@ AND   c.day < CAST($3 AS DATE)";
 
             if (measureFailure is not null && !state.MeasureFailed)
             {
-                logger?.LogWarning(measureFailure, "Could not measure the object usage sums, so a pass builds no new day until it can");
+                logger?.LogWarning(measureFailure, "Could not read the object usage sums catalog or measure the sums, so a pass builds no new day until it can");
             }
 
             state.MeasureFailed = measureFailure is not null;
