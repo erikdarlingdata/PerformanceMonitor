@@ -385,7 +385,7 @@ public sealed class PayloadDimensionLiveTests
             {
                 await blocker.OpenAsync(ct);
                 await using var holding = await blocker.BeginTransactionAsync(ct);
-                await using (var hold = new NpgsqlCommand($"LOCK TABLE {PayloadDimensions.QueryTextDimTable} IN EXCLUSIVE MODE", blocker, holding))
+                await using (var hold = new NpgsqlCommand($"LOCK TABLE collect.{PayloadDimensions.QueryTextDimTable} IN EXCLUSIVE MODE", blocker, holding))
                 {
                     await hold.ExecuteNonQueryAsync(ct);
                 }

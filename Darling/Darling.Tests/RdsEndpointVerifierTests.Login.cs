@@ -127,9 +127,9 @@ public partial class RdsEndpointVerifierTests
         await using var store = UnusedDataSource();
         var worker = SelfAlertFleetPassTests.MakeWorker();
         worker.RunnerForTests = new DarlingCollectorRunner(store, new CollectorDeltaCalculator()) { RdsVerifierForTests = verifier };
-        MonitoredServer Definition(string name, string host) => new() { Name = name, Host = host };
+        MonitoredServer Definition(string name, string host, int id) => new() { Name = name, Host = host, StoredServerId = id };
         var servers = new[] { "changed", "removed", "same" }
-            .Select(name => new DarlingWorker.ServerLoopState { Config = Definition(name, InstanceHost) }).ToList();
+            .Select((name, i) => new DarlingWorker.ServerLoopState { Config = Definition(name, InstanceHost, i + 1) }).ToList();
         foreach (var server in servers)
         {
             await verifier.EnsureAsync(new FakeRds(), Parse(InstanceHost), InstanceHost, server.Config.ServerId, CancellationToken.None, ConnectionString);
@@ -138,8 +138,8 @@ public partial class RdsEndpointVerifierTests
         Assert.Equal(3, verifier.CachedVerdictCount);
         var same = servers[2].Config;
 
-        /* The id comes from the name, so the new host is the same registration with another definition. */
-        worker.ReconcileServers(servers, new[] { Definition("changed", WriterHost), same });
+        /* The same id with another host: one registration, a changed definition. */
+        worker.ReconcileServers(servers, new[] { Definition("changed", WriterHost, 1), same });
 
         Assert.Equal(1, verifier.CachedVerdictCount);
         Assert.Equal(1, verifier.CachedLoginCount);
