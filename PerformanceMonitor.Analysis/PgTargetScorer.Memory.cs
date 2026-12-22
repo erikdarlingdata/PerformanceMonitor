@@ -179,7 +179,6 @@ public static partial class PgTargetScorer
     /// ascends. The <c>unavailable</c>
     /// shape scores 0 and stamps its lineage. Any other <c>pg_memory</c> key is 0.
     /// </summary>
-    /* filled by lane 32 of #3691 — the marker stays, as v1's did. */
     private static partial double ScoreMemoryFact(Fact fact)
     {
         switch (fact.Key)

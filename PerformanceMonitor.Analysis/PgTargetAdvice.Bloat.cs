@@ -25,8 +25,6 @@ namespace PerformanceMonitor.Analysis;
 /// </remarks>
 public static partial class PgTargetAdvice
 {
-    /* filled by lane 13 of #3691. */
-
     private static partial AdviceBlock? ComposeBloat(string key, IReadOnlyDictionary<string, Fact> factsByKey) => key switch
     {
         PgTargetFactKeys.BloatTrend => ComposeBloatTrend(factsByKey),

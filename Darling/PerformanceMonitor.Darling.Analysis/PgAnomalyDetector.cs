@@ -363,7 +363,7 @@ SELECT (SELECT COUNT(*) FROM v_wait_stats
      + (SELECT COUNT(*) FROM v_cpu_utilization_stats
         WHERE server_id = $1 AND collection_time >= $2)";
 
-    // #3653 A8 option B (lane L2a): the tiled CPU window read, one row per target-local hour (WindowTiles.LocalHourSql, $4..$6 bound
+    // #3653 A8 option B: the tiled CPU window read, one row per target-local hour (WindowTiles.LocalHourSql, $4..$6 bound
     // from the ANALYSIS window's clock, never the cached baseline clock). Column order (0 local_hour, 1 peak, 2 avg, 3 count,
     // 4 peak_time) is the reader's ordinal contract.
     // #4731: every peak-time array_agg in the anomaly detectors orders `<value> DESC NULLS LAST, collection_time DESC`. PostgreSQL sorts
@@ -565,7 +565,7 @@ LEFT JOIN active USING (collection_time)
 GROUP BY local_hour
 ORDER BY local_hour";
 
-    // #3653 A8 option B (lane L2b): the tiled batch-requests window read, one row per target-local hour (WindowTiles.LocalHourSql, $4..$6
+    // #3653 A8 option B: the tiled batch-requests window read, one row per target-local hour (WindowTiles.LocalHourSql, $4..$6
     // bound from the ANALYSIS window's clock via BindTiledWindow). Per-second rate per sample (#3527): delta_cntr_value spans one
     // collection interval, so divide by the row's MEASURED sample_interval_seconds (#2234). Interval <= 0 marks an unknowable delta (first
     // sighting, reset, gap) and the row is skipped, never read as 0. This keeps the statistic in the unit of the baseline and the
@@ -583,7 +583,7 @@ AND   counter_name = 'Batch Requests/sec'
 GROUP BY local_hour
 ORDER BY local_hour";
 
-    /* #3653 A8 option B (lane L2b): the tiled session-count window read — the CTE keeps summing per
+    /* #3653 A8 option B: the tiled session-count window read — the CTE keeps summing per
        collection_time (WindowTiles.LocalHourSql reads collection_time under that name); the OUTER select
        groups by target-local hour. Column order (0 local_hour, 1 peak, 2 avg, 3 count, 4 peak_time) is the
        reader's ordinal contract. */
@@ -621,7 +621,7 @@ FROM instants
 GROUP BY local_hour
 ORDER BY local_hour";
 
-    /* #3653 A8 option B (lane L2b): the tiled query-duration window read — the CTE keeps summing per
+    /* #3653 A8 option B: the tiled query-duration window read — the CTE keeps summing per
        collection_time (WindowTiles.LocalHourSql reads collection_time under that name); the OUTER select
        groups by target-local hour. Column order (0 local_hour, 1 peak, 2 avg, 3 count, 4 peak_time) is the
        reader's ordinal contract. */
@@ -661,7 +661,7 @@ FROM instants
 GROUP BY local_hour
 ORDER BY local_hour";
 
-    /* #3653 A8 option B (lane L2b): the tiled memory-pressure window read — one row per target-local hour
+    /* #3653 A8 option B: the tiled memory-pressure window read — one row per target-local hour
        (WindowTiles.LocalHourSql, $4..$6 bound via BindTiledWindow). Column order (0 local_hour, 1 peak, 2
        avg, 3 count, 4 peak_time) is the reader's ordinal contract. */
     public const string MemoryTileWindowSql = @"
@@ -970,7 +970,7 @@ ORDER BY ms_delta DESC LIMIT 1";
 
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken);
 
-            // Current window: all-types wait ms/sec per collection (interval via LAG), tiled by target-local hour (#3653 A8 option B, lane L2a).
+            // Current window: all-types wait ms/sec per collection (interval via LAG), tiled by target-local hour (#3653 A8 option B).
             // The ordinals are WaitRateTileWindowSql's column order, pinned.
             // #3653 A8 hygiene: total_wait_ms (ordinal 3) is not a WindowTile field, so it is summed in THIS SAME reader pass from the same rows
             // the tiles are built from, instead of a second command re-running the identical SQL and doubling the round trip. Lite's twin
@@ -994,10 +994,9 @@ ORDER BY ms_delta DESC LIMIT 1";
             var peakRate = whole.Peak;
             var avgRate = whole.Mean;
 
-            // The coordinator's ruling for this family (#3653 A8 option B, lane L2a): the start-bucket arm
-            // choice stays exactly as it is today (robust z / classical ratio / no-baseline). Only the
-            // robust-z arm moves onto EvaluateTiles; the ratio and no-baseline arms stay whole-window,
-            // unchanged, fed from WholeWindow(tiles) — no second SQL read for them.
+            // #3653 A8 option B: the start bucket picks the arm (robust z / classical ratio / no-baseline). Only the
+            // robust-z arm uses EvaluateTiles. The ratio and no-baseline arms are whole-window, fed from
+            // WholeWindow(tiles), so they need no second SQL read.
             var baseline = await _baselineProvider.GetBaselineAsync(
                 context.ServerId, MetricNames.WaitMsPerSec, context.TimeRangeStart, context.CancellationToken);
 
@@ -1022,9 +1021,8 @@ ORDER BY ms_delta DESC LIMIT 1";
             {
                 isNew = false;
 
-                /* #3653 A8 option B (lane L2a), coordinator ruling: only the robust-z arm moves onto
-                   EvaluateTiles. A null verdict (no tile scored) falls back to today's whole-window
-                   EvaluateZScore over WholeWindow(tiles) — the never-blind rule. */
+                /* #3653 A8 option B: a null verdict (no tile scored) falls back to the whole-window
+                   EvaluateZScore over WholeWindow(tiles), the never-blind rule. */
                 var tv = AnomalyGate.EvaluateTiles(
                     tiles, map,
                     HeavyTailModifiedZThreshold, HeavyTailModifiedZThreshold, WaitProfileFallbackMsPerSec, WaitProfileFallbackMsPerSec, SigmaDisplayCap,
@@ -1085,7 +1083,7 @@ ORDER BY ms_delta DESC LIMIT 1";
             // current_ms_per_sec stays the PEAK (what the story leads with and the ratio is taken on). avg_ms_per_sec is the window mean beside
             // it and mean_modified_z its deviation in the same uncapped frame as modified_z, the wait profile's own vocabulary (the other
             // families' deviation_sigma / mean_deviation_sigma pair is capped, #3741). Both are stamped on every arm: 0 modified z on a
-            // robust-less bucket, as modified_z is. #3653 A8 option B (lane L2a): on the robust-z arm these are the WORST TILE's values (the whole
+            // robust-less bucket, as modified_z is. #3653 A8 option B: on the robust-z arm these are the WORST TILE's values (the whole
             // window's on the never-blind fallback), and the ratio and no-baseline arms keep the whole-window peak/mean.
             var metadata = new Dictionary<string, double>
             {
@@ -1278,7 +1276,7 @@ ORDER BY ms_delta DESC LIMIT 1";
 
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken);
 
-            // #3653 A8 option B (lane L2a): ONE tiled read feeds both gates (design's I/O row) — each
+            // #3653 A8 option B: ONE tiled read feeds both gates — each
             // family builds its own WindowTile list from the same rows (0 local_hour, 1 peak_read,
             // 2 avg_read, 3 read_sample_count, 4 peak_write, 5 avg_write, 6 write_sample_count - #4731).
             var readTiles = new List<WindowTile>();
@@ -1895,7 +1893,7 @@ ORDER BY ms_delta DESC LIMIT 1";
     }
 
     /// <summary>
-    /// #3653 A8 option B (lane L2a): reads every row of a tiled window statement into a <see cref="WindowTile"/> list through
+    /// #3653 A8 option B: reads every row of a tiled window statement into a <see cref="WindowTile"/> list through
     /// <see cref="WindowTiles.ReadTile"/>, shared by every tiled family so the ordinal wiring cannot drift.
     /// <paramref name="peakTimeOrdinal"/> defaults to -1 (no peak time column).
     /// </summary>

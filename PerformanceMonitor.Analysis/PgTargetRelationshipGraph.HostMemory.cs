@@ -17,7 +17,6 @@ namespace PerformanceMonitor.Analysis;
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {
-    /* filled by lane 32 of #3691 — the marker stays, as v1's did. */
     private partial void BuildHostMemoryEdges()
     {
         /* The measured shortage leads to the arithmetic that predicted it. The predicate reads the sum's verdict
