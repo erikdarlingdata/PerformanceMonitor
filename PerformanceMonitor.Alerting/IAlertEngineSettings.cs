@@ -12,14 +12,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// Which CPU metric the CPU alert evaluates against. The engine, not the caller, selects the collected value:
-/// <see cref="SqlProcess"/> compares the scheduler ProcessUtilization %, <see cref="TotalServer"/> compares total
-/// non-idle CPU (SQL process + other processes, matching OS user+system). Callers only provide the mode, so the rule
-/// cannot drift between hosts.
-/// <para>
-/// A new enum rather than either app's <c>CpuAlertMode</c> (<c>Total</c>/<c>SqlOnly</c>), because those are persisted
-/// in each app's settings store and are mapped to this one at the adapter seam.
-/// </para>
+/// Which CPU metric the CPU alert evaluates. The engine selects the value, so hosts cannot drift. Not either app's
+/// <c>CpuAlertMode</c>, which is persisted and mapped at the adapter seam.
 /// </summary>
 public enum CpuAlertMode
 {
@@ -31,21 +25,11 @@ public enum CpuAlertMode
 }
 
 /// <summary>
-/// The engine threshold surface of the shared alert engine: every enabled flag and threshold the sweep evaluates
-/// against. One of the three engine seams (with <see cref="IAlertStateStore"/> and <see cref="IAlertDeliverer"/>).
-/// <para>
-/// Separate from <c>PerformanceMonitor.Notifications.IAlertSettings</c>, the delivery-only surface (SMTP, webhook,
-/// analysis-notify): delivery settings answer "how do I send an alert", this interface answers "when does an alert
-/// exist".
-/// </para>
-/// <para>
-/// Blocking and deadlock thresholds are count-based (blocked-process reports and deadlocks in the rolling window). The
-/// Dashboard's live engine thresholds blocking on longest-blocked seconds and deadlocks on a since-last-check delta,
-/// which stay app-side and are not modeled here.
-/// </para>
-/// <para>
-/// Members are pass-through reads of live values, read every sweep with no caching, so a settings reload shows at once.
-/// </para>
+/// The thresholds and flags the shared alert engine sweeps against ("when does an alert exist"), apart from the
+/// delivery settings in <c>IAlertSettings</c>.
+/// <para>Blocking and deadlock thresholds here are count-based. Dashboard's live engine uses blocked seconds and a
+/// deadlock delta, which stay app-side.</para>
+/// <para>Members are live pass-through reads with no caching, so a reload shows at once.</para>
 /// </summary>
 public interface IAlertEngineSettings
 {
@@ -131,11 +115,9 @@ public interface IAlertEngineSettings
     int BlockingCountThreshold { get; }
 
     /// <summary>
-    /// Fire when the total blocked wait time in the latest blocking snapshot reaches this many seconds (#1839). 0 is off.
-    /// A second gate alongside <see cref="BlockingCountThreshold"/>, which cannot tell one session blocked for an hour
-    /// from one blocked for a second (the bar for one blocked event is <see cref="BlockingPageRule"/>). Level-triggered:
-    /// re-fires on cooldown and resolves when it drops below. Reports under its own "Blocking Wait Time" metric, and
-    /// respects <see cref="BlockingEnabled"/>.
+    /// Fire when the latest snapshot's total blocked wait reaches this many seconds, 0 off (#1839). Gates beside
+    /// <see cref="BlockingCountThreshold"/> and respects <see cref="BlockingEnabled"/>. Level-triggered, reporting as
+    /// "Blocking Wait Time" (<see cref="BlockingPageRule"/>).
     /// </summary>
     int BlockingWaitSecondsThreshold { get; }
 
@@ -143,24 +125,16 @@ public interface IAlertEngineSettings
     int DeadlockCountThreshold { get; }
 
     /// <summary>
-    /// The deadlock rate band's two tiers (#3368), deadlocks per hour, the pair the fleet card, the daily calendar and
-    /// <c>get_fleet_overview</c> band a server on. Not a fire threshold: whether "Deadlocks Detected" fires is
-    /// <see cref="DeadlockCountThreshold"/>'s business. The engine grades the fire it has decided on with these tiers
-    /// (#3653), Warning by default and Critical at <see cref="DeadlockRateThresholds.CriticalPerHour"/>.
-    ///
-    /// <para>Plumbed rather than read from <see cref="DeadlockRateThresholds.Default"/> because Darling's pair is a V120
-    /// store knob (<c>deadlockWarnPerHour</c> / <c>deadlockCriticalPerHour</c>, <c>update_alert_settings</c>), so an
-    /// operator who raised the card's Critical tier does not see the alert grade Critical on the shipped one. Lite has no
-    /// such knob and returns the shipped pair. The clamp lives on the record, on read.</para>
+    /// Deadlocks-per-hour band for the fleet card, calendar and <c>get_fleet_overview</c> (#3368). Not a fire threshold
+    /// (<see cref="DeadlockCountThreshold"/> is): the engine grades a decided fire with it (#3653).
+    /// <para>Plumbed, not <see cref="DeadlockRateThresholds.Default"/>, because Darling stores its pair. The record clamps
+    /// on read.</para>
     /// </summary>
     DeadlockRateThresholds DeadlockRateThresholds { get; }
 
     /// <summary>
-    /// Not a threshold since #3539 A4, kept as a shipped setting. The Poison Wait alert grades accumulated wait over a
-    /// ten-minute window against the bars on <see cref="PoisonWaitEvaluator"/>, and
-    /// <c>AlertEngine.CheckPoisonWaitsAsync</c> does not read this member. It stays on the contract because both SKUs
-    /// persist it (Lite's settings JSON, Darling's darling.json and store control-plane row) and surface it in their
-    /// Settings windows and <c>get_alert_settings</c>. Removing it needs a schema rung and a UI change.
+    /// Not read by the engine (#3539): Poison Wait grades against <see cref="PoisonWaitEvaluator"/>. Kept because both SKUs
+    /// persist and show it, so removing it needs a schema rung and a UI change.
     /// </summary>
     int PoisonWaitThresholdMs { get; }
 
@@ -246,28 +220,16 @@ public interface IAlertEngineSettings
     bool LongRunningQueryExcludeCdc { get; }
 
     /// <summary>
-    /// <c>program_name</c> prefixes whose sessions the Long-Running Query alert does not evaluate (#3653 A5), for
-    /// permanent background requests that no duration threshold or persistence gate can separate from a runaway query.
-    /// Case-insensitive prefix match, no wildcards. See <see cref="LongRunningQueryExclusions"/> for why it is applied in
-    /// the read ahead of the row cap. Unlike a mute rule, an excluded session never reaches the decision, is not
-    /// fingerprinted and does not hold an incident open.
-    ///
-    /// <para>Seeded default (<see cref="LongRunningQueryExclusions.DefaultProgramNamePrefixes"/>):
-    /// <c>SQLAgent - TSQL JobStep</c>, excluded by prefix because the rest of the value is the job id. The seed is a
-    /// default an operator may clear, and an empty list excludes nothing on this arm. A host whose settings store lacks
-    /// the key reads the seed. The application's admin login is not excluded by default, because it carries real ad-hoc
-    /// long-runners (see <see cref="LongRunningQueryExcludedLogins"/>).</para>
+    /// <c>program_name</c> prefixes the Long-Running Query alert does not evaluate, case-insensitive, no wildcards
+    /// (#3653, <see cref="LongRunningQueryExclusions"/>). Excluded in the read before the row cap, so they never hold an
+    /// incident open. Default <c>SQLAgent - TSQL JobStep</c> (the rest is the job id), which an operator may clear.
     /// </summary>
     IReadOnlyList<string> LongRunningQueryExcludedProgramNamePrefixes { get; }
 
     /// <summary>
-    /// Exact <c>login_name</c> values whose sessions the Long-Running Query alert does not evaluate (#3653 A5), for
-    /// service principals whose <c>program_name</c> is a generic driver string. Case-insensitive, whole value (a prefix
-    /// would let <c>svc</c> swallow <c>svc_owner</c>). A session is excluded when either arm matches, and counted once.
-    ///
-    /// <para>Seeded default (<see cref="LongRunningQueryExclusions.DefaultLogins"/>): <c>NT AUTHORITY\SYSTEM</c> and
-    /// <c>NT AUTHORITY\NETWORK SERVICE</c>, the permanent multi-day background sessions (CDC-capture shaped). An operator
-    /// clearing the list excludes nothing by login.</para>
+    /// Exact <c>login_name</c> values the Long-Running Query alert does not evaluate, for service principals with a generic
+    /// <c>program_name</c> (#3653). Case-insensitive whole value (a prefix would let <c>svc</c> swallow <c>svc_owner</c>).
+    /// Either arm excludes. Default <c>NT AUTHORITY\SYSTEM</c> and <c>NETWORK SERVICE</c>, which an operator may clear.
     /// </summary>
     IReadOnlyList<string> LongRunningQueryExcludedLogins { get; }
 
@@ -330,14 +292,9 @@ public interface IAlertEngineSettings
     int PvsFloorGb { get; }
 
     /// <summary>
-    /// The rise gate: a file growing at least this many MB PER HOUR, averaged over
-    /// <see cref="FileGrowthLookbackMinutes"/> (#2349, unit fixed by #3539 A8c). Primary rather than the level, for
-    /// #2157's reason: a level alone re-pages every cooldown about a size that has been true for a week.
-    ///
-    /// <para>A rate, not an in-window delta. The name keeps its <c>Mb</c> suffix because the stored column
-    /// (<c>config_alert_settings.file_growth_rise_mb</c>) and the MCP key (<c>file_growth.rise_mb</c>) keep theirs. The
-    /// unit is stated where the number is shown, with <see cref="AlertContextBuilders.FileGrowthRiseUnit"/>. Compared
-    /// through <see cref="AlertContextBuilders.FileGrowthRiseBarMb"/>, which scales it to the window.</para>
+    /// Rise gate: a file growing at least this many MB PER HOUR, averaged over <see cref="FileGrowthLookbackMinutes"/> (#2349,
+    /// #3539). Primary over the level, which would re-page every cooldown (#2157). A rate despite the <c>Mb</c> name, which
+    /// the stored column and MCP key keep. Scaled by <see cref="AlertContextBuilders.FileGrowthRiseBarMb"/>.
     /// </summary>
     int FileGrowthRiseMb { get; }
 

@@ -92,19 +92,13 @@ public partial class RemoteCollectorService
     private readonly KnownEngineEditions _engineEditions = new();
 
     /// <summary>
-    /// Reconciles the long-query completion XE session to the collector's enabled flag (#1496, default off). Enabled: the session
-    /// is ensured every cycle, so a dropped session heals and a stopped Azure database-scoped session restarts. Disabled: the
-    /// session is dropped on the monitored server(s), since the session itself is the busy-server cost. The drop runs once per
-    /// disabled server (<see cref="_longQueryTraceApplied"/>) so a confirmed-absent session does not open a connection to every
-    /// server each cycle. Called unconditionally from the per-server loop because a disabled collector is never dispatched.
-    ///
-    /// <para>On Azure SQL Database the databases come from <see cref="LongQueryTraceDatabases.Plan"/>, shared with Darling.
-    /// Enabled: created in each monitored database, and dropped from listed databases outside that set when the plan's settings
-    /// change (and once after each start). Disabled: dropped from every listed database, exclusions included. Both leave alone a
-    /// database monitored as its own server, and a database where another registration of the same logical server keeps the trace
-    /// on (<see cref="LongQueryTraceDatabases.KeptElsewhere"/>). A failed drop is retried up to
-    /// <see cref="LongQueryTraceDatabases.DropAttemptCap"/> passes in a row, then one warning names the databases where the session
-    /// may remain, and the drop is tried once an hour at Debug.</para>
+    /// Reconciles the long-query completion XE session to the enabled flag (#1496, default off). Enabled: ensured every cycle,
+    /// so a dropped session heals and a stopped Azure session restarts. Disabled: dropped once per server
+    /// (<see cref="_longQueryTraceApplied"/>). Called unconditionally because a disabled collector is never dispatched.
+    /// <para>Azure SQL Database databases come from <see cref="LongQueryTraceDatabases.Plan"/>, shared with Darling. A database
+    /// monitored as its own server, or kept by another registration (<see cref="LongQueryTraceDatabases.KeptElsewhere"/>), is
+    /// left alone. A failed drop retries up to <see cref="LongQueryTraceDatabases.DropAttemptCap"/> passes, then warns once and
+    /// tries hourly at Debug.</para>
     /// </summary>
     public async Task ReconcileLongQueryCompletionsXeSessionAsync(ServerConnection server, CancellationToken cancellationToken = default)
     {
@@ -382,11 +376,9 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// Ensures the long-query completion XE session exists and is running. Server-scoped on on-prem, MI and RDS. On Azure SQL DB
-    /// it is database-scoped in each monitored database (#1535), except a database monitored as its own server
-    /// (<see cref="LongQueryCompletionsCollector.RunsPerDatabase"/>, <see cref="LongQueryCompletionsCollector.SkipsSeparatelyMonitoredDatabases"/>).
-    /// Returns the monitored databases on Azure SQL DB, for the drop outside that set, and null elsewhere.
-    /// <paramref name="createRepeats"/> is true once a create has warned for this server (#4964), so failure lines log at Debug.
+    /// Ensures the long-query XE session exists and runs. Server-scoped on on-prem, MI and RDS. On Azure SQL DB it is per
+    /// database (#1535), except one monitored as its own server. Returns the Azure databases, for the drop outside that set,
+    /// else null. <paramref name="createRepeats"/> (a create already warned, #4964) logs failures at Debug.
     /// </summary>
     private async Task<List<string>?> EnsureLongQueryCompletionsXeSessionAsync(
         ServerConnection server, string sessionName, bool isAzureSqlDatabase, IReadOnlyList<string> separatelyMonitored, bool createRepeats,
@@ -652,16 +644,12 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
-    /// The Azure SQL Database create for a registration with read-only intent in one database (#4961). Over its own connection one
-    /// batch reads whether the definition is visible on its replica, whether the session runs there, and the legacy probe. The
-    /// definition is created over a connection without the intent only when the replica shows none, since a session cannot be
-    /// created on a read-only replica. The session is started over the registration's own connection when it does not run there,
-    /// because run state is per replica. With <paramref name="step"/> set, a test replaces each step's open and work, and what the
-    /// check reads (<see cref="LongQueryTraceReplicaStateForTests"/>), and <paramref name="connection"/> is null.
-    /// <para>The replica may not show a definition this cycle created yet. A start it then refuses with
-    /// <see cref="LongQueryTraceDatabases.EventSessionNotVisibleErrorNumber"/> is logged at Debug and records no fault: the
-    /// next cycle starts the session. Any other refusal, and the same refusal after a definition the replica already showed,
-    /// is a failure.</para>
+    /// The Azure create for a read-only-intent registration (#4961). The definition is created over a connection without the
+    /// intent, only if the replica shows none (a read-only replica cannot create). It is started over the registration's own
+    /// connection, because run state is per replica. <paramref name="step"/> is a test seam, with a null connection.
+    /// <para>A just-created definition may not show on the replica yet:
+    /// <see cref="LongQueryTraceDatabases.EventSessionNotVisibleErrorNumber"/>
+    /// then logs at Debug and the next cycle starts it. Any other refusal is a failure.</para>
     /// </summary>
     private async Task EnsureLongQueryCompletionsXeSessionReadOnlyIntentAsync(
         SqlConnection? connection,
@@ -972,12 +960,9 @@ END;", connection);
     }
 
     /// <summary>
-    /// Drops the long-query completion XE session, the opt-out path: the server-side session is the busy-server cost. Idempotent,
-    /// since the shared DROP DDL checks existence. On Azure SQL DB the drop runs in every listed database, exclusions included,
-    /// except master, a database monitored as its own server, and a database where another registration keeps the session
-    /// (<see cref="LongQueryTraceDatabases.Plan"/>). A failure throws <see cref="LongQueryTraceDropException"/> after every database
-    /// was tried, so the reconcile retries it. On other engines the server's session drop throws it too
-    /// (<see cref="LongQueryTraceDropException.ForServer"/>), so the same cap applies.
+    /// Drops the long-query XE session (opt-out: the session is the busy-server cost). Idempotent. On Azure SQL DB it runs in
+    /// every listed database except master, those monitored as their own server and those another registration keeps. Failures
+    /// throw <see cref="LongQueryTraceDropException"/> after all databases were tried, so the reconcile retries, capped.
     /// </summary>
     private async Task DropLongQueryCompletionsXeSessionAsync(
         ServerConnection server,
@@ -1056,19 +1041,11 @@ END;", connection);
     private readonly LongQuerySessionRecreateThrottle _longQuerySessionRecreateThrottle = new();
 
     /// <summary>
-    /// #8146: recreates this install's own long-query session where the run's read found its <c>max_events_limit</c> below
-    /// <see cref="App.XeRingBufferMaxEvents"/> (<see cref="CollectorContext.SessionRecreates"/>). Called after the run's rows and
-    /// state are stored, so the events the session held are kept. The drop and create are the reconcile's own (on Azure SQL
-    /// Database the session is stopped on its replica first for read-only intent). Only the own long-query session is named: the
-    /// shared deadlock and blocked-process sessions are never dropped or altered.
-    ///
-    /// <para>On Azure SQL Database only a database on the long-query create list is recreated
-    /// (<see cref="LongQuerySessionRecreate.IsOnCreateList"/>).</para>
-    ///
-    /// <para>A completed attempt is final for its server, database and setting value for the life of the process, so an engine
-    /// that refuses or ignores the option is not recreated again. A failed one is tried again after an hour
-    /// (<see cref="LongQuerySessionRecreateThrottle"/>). A failure is logged at Warning and never fails the run: the next cycle's
-    /// reconcile creates a missing session with the setting.</para>
+    /// #8146: recreates this install's own long-query session when its <c>max_events_limit</c> is below
+    /// <see cref="App.XeRingBufferMaxEvents"/>. Call after the run's rows and state are stored, so held events are kept. The
+    /// shared deadlock and blocked-process sessions are never dropped or altered. On Azure only databases on the create list.
+    /// <para>A completed attempt is final per server, database and value for the process, so a refusing engine is not retried.
+    /// A failed one retries after an hour (<see cref="LongQuerySessionRecreateThrottle"/>) and never fails the run.</para>
     /// </summary>
     private async Task RecreateLongQuerySessionsBelowSettingAsync(
         ServerConnection server, bool isAzureSqlDatabase, IReadOnlyList<LongQuerySessionRecreateRequest> requests, CancellationToken cancellationToken)
@@ -1340,12 +1317,9 @@ END;", connection);
     private readonly ConcurrentDictionary<string, bool> _longQueryTraceRemoved = new();
 
     /// <summary>
-    /// A server's removal drops this install's long-query session (#4961), so a removed server does not keep tracing: the trace-off
-    /// drop, once. On Azure SQL Database that is each listed database but master, and one that another registration keeps. Elsewhere
-    /// it is the server's own session, unless another registration of this install keeps it on the same instance. A removed server
-    /// cannot be checked later, so an unknown name leaves the session in place when another registration could keep it, and says
-    /// why. Nothing is opened when the last finished reconcile dropped the session. One attempt: every failure, a timeout
-    /// included, is logged and returned and never stops the removal.
+    /// A removed server drops this install's long-query session (#4961), unless another registration keeps it. An unknown
+    /// instance name leaves it in place when another registration could keep it. One attempt, failures logged and returned,
+    /// never stopping the removal.
     /// </summary>
     public async Task DropLongQueryTraceOfRemovedServerAsync(ServerConnection server, CancellationToken cancellationToken)
     {
@@ -1363,11 +1337,9 @@ END;", connection);
     internal Func<ServerConnection, string, CancellationToken, Task>? AttentionSessionDropOverrideForTests { get; set; }
 
     /// <summary>
-    /// This install's own client-timeout session (#9895) on a server-scoped server (on premises, Managed Instance, RDS). Dropped by
-    /// its per-install name only, never the shared <c>PerformanceMonitor_Attention</c> an older install may read. The session stays
-    /// where another registration of this install with the collector on may keep it on the same instance. An Azure SQL Database
-    /// server's own sessions are dropped with the fallbacks. Nothing is opened for an install with no id. One attempt, every
-    /// failure logged: it never stops the removal.
+    /// Drops this install's own client-timeout session (#9895) on a server-scoped engine, by its per-install name only, never
+    /// the shared <c>PerformanceMonitor_Attention</c> an older install may read. Kept where another registration may use it.
+    /// One attempt, never stops the removal.
     /// </summary>
     internal async Task DropAttentionSessionOfRemovedServerAsync(ServerConnection server, CancellationToken cancellationToken)
     {
@@ -1530,12 +1502,9 @@ END;", connection);
     }
 
     /// <summary>
-    /// #4961: where the session is the server's own (every engine but Azure SQL Database), this registration's last-known
-    /// <c>@@SERVERNAME</c> beside the other registrations of this install monitored with their trace on
-    /// (<see cref="LongQueryTraceInstanceGuard"/>). Their trace setting is the effective one, their own override or else the
-    /// install's default. The names come from the identity row a wait_stats or cpu_utilization run persisted, and are read only
-    /// when another registration could keep the session. The same guard serves the client-timeout session on removal (#9895),
-    /// with that collector's schedule in <paramref name="collectorName"/>.
+    /// #4961: where the session is the server's own (not Azure SQL Database), this registration's last-known
+    /// <c>@@SERVERNAME</c> beside the other tracing registrations (<see cref="LongQueryTraceInstanceGuard"/>), using their
+    /// effective setting. Also guards the client-timeout session on removal (#9895).
     /// </summary>
     private async Task<LongQueryTraceInstanceGuard> LongQueryTraceInstanceGuardFor(
         ServerConnection server, CancellationToken cancellationToken, string collectorName = "long_query_completions")
@@ -1569,12 +1538,9 @@ END;", connection);
     }
 
     /// <summary>
-    /// Collects long-query completions via the shared <see cref="LongQueryCompletionsCollector"/> definition. The session lifecycle
-    /// stays in the reconcile above. A missing or inaccessible session is not tolerated as zero rows (#4731): the read raises
-    /// <see cref="XeSessionEnsureException"/> (see <see cref="ReadXeSessionAsync"/>), so the run never records a SUCCESS over a
-    /// source it could not read. When the reconcile has already recorded that the session could not be created (#3754), the read
-    /// is not attempted and the reconcile's exception is rethrown into <c>RunCollectorAsync</c>'s classification. The tray notice
-    /// that names the failed captures (<c>MainWindow.NameXeCaptures</c>) calls this one long-query.
+    /// Collects long-query completions. A missing or inaccessible session raises <see cref="XeSessionEnsureException"/>, never
+    /// zero rows (#4731). A create failure the reconcile recorded (#3754) is rethrown without reading.
+    /// <c>MainWindow.NameXeCaptures</c> calls this one long-query.
     /// </summary>
     private async Task<int> CollectLongQueryCompletionsAsync(ServerConnection server, CancellationToken cancellationToken)
     {

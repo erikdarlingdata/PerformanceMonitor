@@ -25,44 +25,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The windowed-trend data-read MCP tools (get_memory_trend, get_perfmon_trend, get_file_io_trend, get_query_trend,
-/// get_query_duration_trend, get_procedure_duration_trend, get_query_store_duration_trend) over Darling's Postgres store, the trend
-/// siblings of <see cref="DarlingMcpDataTools"/>. Each body mirrors LITE's <c>Mcp*Tools</c> trend tools field for field (the shape follows
-/// Lite where the SKUs diverge, and get_query_duration_trend has no Dashboard twin). A response-shape change here must land in Lite's
-/// Mcp*Tools too, and vice versa.
-///
-/// <para>
-/// Reads are stored reads through <see cref="DarlingTrendReader"/>, windowed on both sides on the naive-UTC <c>collection_time</c>,
-/// byte-identical to the viewer's chart reads. get_perfmon_trend reproduces Lite's miss vocabulary and get_query_trend its per-key
-/// "empty" miss. The three unkeyed trends tell a quiet window ("empty", widen it) from a server never sampled ("unavailable") (#2485).
-/// </para>
-///
-/// <para>
-/// <b>The four reads over ROLLED tables route by retention tier (#2353, #3541).</b> <c>query_stats</c>, <c>procedure_stats</c> and
-/// <c>query_store_stats</c> drop raw rows at <see cref="TimescaleSupport.RawRetentionSpan"/> on a TimescaleDB store while the tools
-/// accept <c>hours_back</c> up to seven days, so get_query_trend, get_query_duration_trend and get_procedure_duration_trend read the hourly
-/// rollup for a window raw cannot hold, and get_query_store_duration_trend reads the corrected rollup for the region it has materialized
-/// (#2736). Each publishes <c>source</c>, <c>effective_start</c>, <c>effective_hours_back</c>, <c>window_truncated</c> and <c>bucket</c>,
-/// on the empty path too. "Widen hours_back" is said only where widening can help, because dropped rows cannot be recovered.
-/// </para>
-///
-/// <para>
-/// <b>The window floor is spelled <c>window_truncated</c>, not <c>truncated</c> (#3653).</b> On paged tools <c>truncated</c> is the
-/// caller's <c>limit</c> biting, remedied by a bigger <c>limit</c>. Here the store's REACH ends later than the requested start, and no
-/// <c>limit</c> changes it. The fact takes #3703's <c>&lt;bound&gt;_truncated</c> dialect on both SKUs (Lite's
-/// <c>McpQueryTools.WriteDisclosure</c> is the twin) and on <c>get_query_store_top</c> in <see cref="DarlingMcpDataTools"/>, and every tool
-/// publishing it carries <see cref="McpHelpers.WindowTruncatedDescription"/>. The C# members (<c>DurationTrendResult.Truncated</c>,
-/// <c>QueryHistoryResult.Truncated</c>, <see cref="DarlingTrendReader.TruncationSlack"/>, <see cref="DarlingTrendReader.DescribeCoverage"/>)
-/// keep their names, and <c>McpPayloadContractCensusTests</c> holds the wire key.
-/// </para>
-///
-/// <para>
-/// <b>Every trend here ends with <c>discontinuities[]</c> (#3653).</b> The identity-epoch carriers (#3694, #3705) forget a server's delta
-/// baselines on a restart, failover, rename or statistics reset, so a step in a trend can be the instrument re-baselining. Each tool reads
-/// the markers in the SAME window (<see cref="DarlingTrendReader.GetBaselineDiscontinuitiesAsync"/>) and publishes them as the trailing key
-/// <see cref="BaselineDiscontinuities.PayloadKey"/> through <see cref="BaselineDiscontinuities.ToPayload"/>, an empty array when none.
-/// Data path only. <c>get_wait_trend</c> in <see cref="DarlingMcpDataTools"/> carries the same block.
-/// </para>
+/// The windowed-trend read MCP tools over Darling's Postgres store, siblings of <see cref="DarlingMcpDataTools"/>. Each
+/// mirrors Lite's <c>Mcp*Tools</c> trend tool field for field, so a response-shape change must land in both.
+/// <para>Reads go through <see cref="DarlingTrendReader"/>, windowed on naive-UTC <c>collection_time</c>. The unkeyed trends
+/// tell a quiet window ("empty") from a server never sampled ("unavailable") (#2485).</para>
+/// <para>The reads over rolled tables route by retention tier (#2353, #3541, #2736) because raw rows drop at
+/// <see cref="TimescaleSupport.RawRetentionSpan"/>. They publish <c>source</c>, <c>effective_start</c>,
+/// <c>effective_hours_back</c>, <c>window_truncated</c> and <c>bucket</c>, on the empty path too.</para>
+/// <para>The window floor is spelled <c>window_truncated</c>, not <c>truncated</c> (#3653): the latter is <c>limit</c> biting,
+/// this is the store's reach. Tools publishing it carry <see cref="McpHelpers.WindowTruncatedDescription"/>, and
+/// <c>McpPayloadContractCensusTests</c> holds the key.</para>
+/// <para>Every trend ends with <c>discontinuities[]</c> (#3653, #3694, #3705), baseline re-sets in the same window
+/// (<see cref="BaselineDiscontinuities.PayloadKey"/>), since a step may be the instrument re-baselining.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpTrendTools
@@ -324,16 +298,12 @@ public sealed class DarlingMcpTrendTools
         GetFileIoTrend(postgres, server_name, hours_back, as_of, bucket_minutes, DatabaseFilter.One(database_name), TrendBudget.Mcp(TrendBuckets.FileIoMcpAutoPoints, TrendBuckets.FileIoMaxPoints), cancellationToken);
 
     /// <summary>
-    /// get_file_io_trend under an explicit <paramref name="budget"/> (#3897): the MCP tool passes its own, sized for a model's context,
-    /// and the web mirror passes <see cref="TrendBudget.Chart"/>.
-    ///
-    /// <para>Two reads. The first ranks the window's active series, and its length decides the bucket width, because five lines and an
-    /// "(other)" line need coarser buckets than two to stay in budget. The second buckets only those lines, re-deriving the ranking in SQL
-    /// so the two statements share one CTE.</para>
-    ///
-    /// <para><paramref name="databases"/> (#5244) limits both reads. One database draws a line per file (<c>file_name</c> on every row),
-    /// two or more draw per-database lines, and every database is the per-database view. The top five plus "(other)" cap applies after the
-    /// filter. The name is kept exactly: a leading or trailing space is part of it.</para>
+    /// get_file_io_trend under an explicit <paramref name="budget"/> (#3897): the tool passes its own and the web mirror
+    /// <see cref="TrendBudget.Chart"/>.
+    /// <para>Two reads sharing one CTE: the first ranks active series and its length picks the bucket width, the second buckets
+    /// only those lines.</para>
+    /// <para><paramref name="databases"/> (#5244) limits both. One database draws per file, more draw per database. Top five plus
+    /// "(other)" applies after the filter. Names are matched exactly, spaces included.</para>
     /// </summary>
     internal static async Task<string> GetFileIoTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, int? bucket_minutes,
@@ -1106,11 +1076,9 @@ public sealed class DarlingMcpTrendTools
     }
 
     /// <summary>
-    /// What a tiered trend says about itself beside its points (#2353, #3541): which tier served (<c>source</c>), where the served series
-    /// begins (<c>effective_start</c>, <c>effective_hours_back</c>), whether that head sits later than asked (<c>window_truncated</c>, the
-    /// window floor and not the page dialect's <c>truncated</c>, #3653), the grain of a point (<c>bucket</c>), and the prose a degraded tier
-    /// owes the reader (<c>aggregate_note</c>, null on raw). <c>Routing</c> is the Query Store sibling's #2736 seam detail, emitted only
-    /// when the rollup route was taken.
+    /// What a tiered trend says about itself (#2353, #3541): <c>source</c>, <c>effective_start</c>,
+    /// <c>effective_hours_back</c>, <c>window_truncated</c> (#3653), <c>bucket</c> and <c>aggregate_note</c> (null on raw).
+    /// <c>Routing</c> is the Query Store rollup detail (#2736).
     /// </summary>
     internal sealed record TrendDisclosure(
         string Source, DateTime EffectiveStartUtc, DateTime WindowEndUtc, bool Truncated, string Bucket,
@@ -1285,19 +1253,13 @@ public sealed class DarlingMcpTrendTools
     }
 
     /// <summary>
-    /// The one payload shape the three Performance-Trends siblings share, so a caller can chart them on one axis.
-    /// <para><c>execution_count</c> is the point's summed executions (#8073), the numerator <c>executions_per_second</c> was built from.
-    /// The rate is the one to chart, and it is a double because a server under one execution a second is quiet, not idle. Lite's
-    /// <c>McpQueryTools</c> serializes the same pair.</para>
-    /// <para><c>value</c> and <c>elapsed_ms_per_second</c> are the same quantity (#3541). The named field is the one to read, and
-    /// <c>value</c> stays for existing consumers.</para>
-    /// <para>The disclosure block sits between the request echo and the points on every sibling, and the empty envelope
-    /// (<see cref="EmptyStatus"/>) carries the same six keys in the same order, so a caller can read <c>source</c> without checking
-    /// whether it got data.</para>
+    /// The payload shape the three Performance-Trends siblings share, and Lite's <c>McpQueryTools</c> serializes the same pair.
+    /// <para><c>execution_count</c> (#8073) is the numerator of <c>executions_per_second</c>, a double because under one a second
+    /// is quiet, not idle. <c>value</c> equals <c>elapsed_ms_per_second</c> (#3541) and stays for existing consumers.</para>
+    /// <para>The empty envelope (<see cref="EmptyStatus"/>) carries the same disclosure keys in the same order.</para>
     /// </summary>
-    /// <summary>#8575: a Query Store interval still open is rated over the time it has covered, and left unrated (null rates,
-    /// counted in <c>unrated_points</c>) when that is under this many seconds, since a rate over a few seconds is noise. The same
-    /// 60 is written into the SQL (<c>COALESCE(covered_seconds, 60) &gt;= 60</c>).</summary>
+    /// <summary>#8575: an open Query Store interval covering fewer than this many seconds is unrated (counted in
+    /// <c>unrated_points</c>). The SQL holds the same number.</summary>
     internal const int PartialIntervalMinSeconds = 60;
 
     /// <summary>#8575: a Query Store point whose interval was still open when last captured, with the two keys that say so after its own:
@@ -1495,14 +1457,9 @@ public sealed class DarlingMcpTrendTools
         $"No {what} samples have EVER been recorded for {serverName}. This is not an empty window: nothing at all has been stored for this server, so it is NOT a quiet server. {checkThis}";
 
     /// <summary>
-    /// The empty answer for the two ROUTED Performance-Trends siblings (#2484, #2485, #3541), in three states.
-    /// <para>Sampled-and-quiet wants the window widened and never-sampled wants somebody to look at collection. A probe (one LIMIT 1
-    /// against the relation the trend reads, and on the hourly route the rollup too, see
-    /// <see cref="DarlingTrendReader.HasAnySampleOnRouteAsync"/>) tells them apart. The third state is sampled, nothing in the window,
-    /// and the tier read does NOT reach the window's start: the rows are DROPPED (raw past retention) or NOT MATERIALIZED (a rollup
-    /// floor above the start), and "widen hours_back" is the wrong advice. The message names the tier, its measured reach, and a remedy
-    /// that can work.</para>
-    /// <para>"Quiet, widen" stays word for word with Lite's twin where the tier reaches the whole window.</para>
+    /// The empty answer for the two routed Performance-Trends siblings (#2484, #2485, #3541): quiet (widen), never sampled
+    /// (check collection), or sampled but the tier does not reach the window start (dropped or not materialized, so widening
+    /// cannot help). "Quiet, widen" stays word for word with Lite where the tier reaches the whole window.
     /// </summary>
     private static async Task<string> EmptyRoutedTrendAsync(
         Task<bool> rawProbe, NpgsqlDataSource postgres, int serverId, string serverName, string probeServerName, int hours_back,

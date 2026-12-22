@@ -22,15 +22,11 @@ using PerformanceMonitor.Darling.Service.Targets;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Creates and starts the app-managed XE sessions the deadlock, blocked-process and attention (client timeout, #5640)
-/// collectors read. Session names come from the shared definitions so the reader and this lifecycle cannot disagree.
-/// Sessions are server-scoped on on-prem, MI and RDS, and database-scoped in every monitored database on Azure SQL DB
-/// (#1535). The blocked-process threshold bootstrap guards itself for platforms without sp_configure (AWS RDS). Ensure
-/// failures are logged and tolerated, since the collectors read zero rows until the session exists (#1251). A database
-/// created mid-run gets its sessions at the next reconnect.
-///
-/// <para>The opt-in long-query completion session (<see cref="ReconcileLongQueryCompletionsAsync"/>) is the exception: its
-/// ensure failures are accounted and handed back to the worker, because that collector has no self-alert (#3754).</para>
+/// Creates and starts the XE sessions the deadlock, blocked-process and attention (#5640) collectors read, with names
+/// from the shared definitions. Server-scoped on on-prem, MI and RDS. Database-scoped per database on Azure SQL DB
+/// (#1535). Ensure failures are logged and tolerated (#1251). A database created mid-run gets sessions at reconnect.
+/// <para>The opt-in long-query session (<see cref="ReconcileLongQueryCompletionsAsync"/>) hands failures back to the
+/// worker, since that collector has no self-alert (#3754).</para>
 /// </summary>
 public static class DarlingXeSessions
 {
@@ -895,12 +891,12 @@ WHERE ses.name = @session_name;", connection))
     }
 
     /// <summary>
-    /// The client-timeout session (#5640), server-scoped, through <see cref="AlwaysOnXeSessions.BuildAttentionServerCreateSql"/>:
-    /// start it when stopped, create and start it when absent, and replace it when a session of that name has another
-    /// definition. The caller gates it on the attention collector being enabled (<see cref="EnsureAllAsync"/>), because the
-    /// session captures statement text.
+    /// The server-scoped client-timeout session (#5640), via <see cref="AlwaysOnXeSessions.BuildAttentionServerCreateSql"/>:
+    /// start, create, or replace one with another definition. The caller gates it on the attention collector being enabled
+    /// (<see cref="EnsureAllAsync"/>) because the session captures statement text.
     /// </summary>
-    /// <returns>True when it started a stopped session or created one (#8528); false when the session was running, or was left with another definition.</returns>
+    /// <returns>True when it started a stopped session or created one (#8528). False when already running or left with another
+    /// definition.</returns>
     private static async Task<bool> EnsureAttentionOnPremAsync(SqlConnection connection, ServerRuntime server, string sessionName, ILogger? logger, CancellationToken cancellationToken)
     {
         ServerSessionState state;
@@ -970,26 +966,17 @@ WHERE ses.name = @session_name;", connection))
     }
 
     /// <summary>
-    /// Reconciles the opt-in long-query completion XE session (#1496) to the collector's enabled flag, default off. Enabled:
-    /// create and start it (server-scoped on on-prem, MI and RDS, database-scoped in every monitored database on Azure SQL DB,
-    /// #1535). Disabled: drop it, because the session is the busy-server cost and skipping collection is not enough. Unlike
-    /// <see cref="EnsureAllAsync"/>, the lifecycle follows the flag both ways, and the worker opens a connection only when the
-    /// desired state changes. Failures propagate to the worker, which leaves the applied state unchanged so the next sweep retries.
-    ///
-    /// <para>Returns the run-record note the reconcile owes the collector (#3754), or null. On Azure SQL DB the session is per
-    /// database, so a create can succeed in some databases and be refused in others. When every database refuses, the first
-    /// failure is thrown so the worker does not latch the state and the run is classified <c>SESSION_MISSING</c>. When some
-    /// refuse, the #2623 partial note names them. Null is a clean reconcile and the disabled arm's answer. A drop failure is not
-    /// a capture outage and is not scored. On Azure it throws <see cref="LongQueryTraceDropException"/> after every database
-    /// was tried, and on other engines the drop throws it too, and the worker retries with a cap.</para>
-    /// <para><paramref name="pass"/>: which part runs (<see cref="LongQueryTracePass"/>). It changes only the Azure arm.</para>
-    /// <para><paramref name="createFailureWarned"/>: a create that already logged its failure at Warning (#4964). The Azure arm
-    /// then logs the create side's failures at Debug.</para>
-    /// <para><paramref name="instanceGuard"/>: for a server's own session (every engine but Azure SQL Database), says whether
-    /// another registration of this install keeps the trace on the same instance (#4961). A match leaves the session in place.
-    /// Null means no registration keeps it.</para>
-    /// <para><paramref name="outcome"/>: what the reconcile leaves for the worker beyond the note
-    /// (<see cref="LongQueryTraceReconcileOutcome"/>, #4961). Null when the caller reads none.</para>
+    /// Reconciles the opt-in long-query completion session (#1496, default off) to the enabled flag: create and start it, or
+    /// drop it, because the session itself is the busy-server cost (Azure SQL DB: per database, #1535). The worker connects
+    /// only when desired state changes. Failures propagate, so the next sweep retries.
+    /// <para>Returns the run-record note owed to the collector (#3754), or null. On Azure, if every database refuses the
+    /// create, the first failure is thrown (<c>SESSION_MISSING</c>). If some do, the #2623 partial note names them. A drop
+    /// failure is not scored: it throws <see cref="LongQueryTraceDropException"/> and the worker retries with a cap.</para>
+    /// <para><paramref name="pass"/> (<see cref="LongQueryTracePass"/>) changes only the Azure arm.
+    /// <paramref name="createFailureWarned"/> (#4964): Azure then logs create failures at Debug.</para>
+    /// <para><paramref name="instanceGuard"/>: for a server's own session (not Azure), whether another registration of this
+    /// install keeps the trace on the same instance (#4961). If so the session stays. Null means none does.
+    /// <paramref name="outcome"/> (#4961) is what is left for the worker.</para>
     /// </summary>
     public static async Task<string?> ReconcileLongQueryCompletionsAsync(
         ServerRuntime server,
@@ -1180,16 +1167,13 @@ WHERE ses.name = @session_name;", connection))
         LongQueryTraceDatabases.IsEventSessionNotVisible(ErrorNumbersOf(ex));
 
     /// <summary>
-    /// The Azure SQL Database create for a registration with read-only intent in one database (#4961). Over its own connection,
-    /// one batch reads whether the definition is visible on its replica, whether the session runs there, and the legacy probe.
-    /// The definition is created over a connection without the intent only when the replica shows none, because the definition
-    /// replicates from the primary. The session is started over the registration's own connection when it does not run there,
-    /// because run state is per replica.
-    /// <para>The replica may not show the primary's definition yet (#8146). A start it refuses with
-    /// <see cref="LongQueryTraceDatabases.EventSessionNotVisibleErrorNumber"/> is logged at Debug and records no fault for
-    /// <see cref="LongQueryTraceDatabases.RetryInterval"/> from the first such refusal
-    /// (<see cref="DarlingCollectorRunner.LongQueryStartRefusalWithinGrace"/>). After that, or after a definition the replica
-    /// already showed, it is a failure.</para>
+    /// The Azure SQL Database create for a read-only-intent registration in one database (#4961). The definition replicates
+    /// from the primary, so it is created (without the intent) only when the replica shows none. Run state is per replica,
+    /// so it is started over the registration's own connection.
+    /// <para>The replica may not show the definition yet (#8146): a start refused with
+    /// <see cref="LongQueryTraceDatabases.EventSessionNotVisibleErrorNumber"/> is not a fault for
+    /// <see cref="LongQueryTraceDatabases.RetryInterval"/> (<see cref="DarlingCollectorRunner.LongQueryStartRefusalWithinGrace"/>).
+    /// After that, or after a definition the replica already showed, it is a failure.</para>
     /// </summary>
     /// <returns>True when that start was refused and left for the next sweep.</returns>
     private static async Task<bool> EnsureLongQueryCompletionsReadOnlyIntentAsync(
@@ -1548,20 +1532,16 @@ SELECT /* PerformanceMonitorDarling */
     }
 
     /// <summary>
-    /// The Azure SQL DB arm: one database-scoped session per monitored database, in the databases
-    /// <see cref="LongQueryTraceDatabases.Plan"/> names (shared with Lite). Enabled: created in each monitored database, then
-    /// dropped from each listed database outside that set. Disabled: dropped from every listed database. Neither touches a
-    /// database monitored as its own server or one where another registration keeps the session
-    /// (<see cref="LongQueryTraceDatabases.KeptElsewhere"/>). Returns the #2623 partial note when the create was refused in some
-    /// databases, throws the first failure when refused in all, and returns null otherwise (#3754, see
-    /// <see cref="ReconcileLongQueryCompletionsAsync"/>). A failed listing throws too. A failed drop throws
-    /// <see cref="LongQueryTraceDropException"/> after every database was tried, and the worker retries up to
-    /// <see cref="LongQueryTraceDatabases.DropAttemptCap"/> times in a row, then hourly. A
-    /// <see cref="LongQueryTracePass.CreateOnly"/> pass stops after the create side.
-    /// <para>The create side has no attempt cap on purpose: its listing failure rethrows, so a login that cannot read master on
-    /// a logical server retries on every sweep and the run reads <c>SESSION_MISSING</c>. Only the log is capped: the first failed
-    /// pass logs at Warning and later ones at Debug (<paramref name="createFailureWarned"/>, #4964) until a create succeeds or
-    /// the server reconnects.</para>
+    /// The Azure SQL DB arm: one database-scoped session per monitored database (<see cref="LongQueryTraceDatabases.Plan"/>,
+    /// shared with Lite). Enabled: create in each, then drop from listed databases outside the set. Disabled: drop from all.
+    /// Neither touches a database monitored as its own server or kept by another registration
+    /// (<see cref="LongQueryTraceDatabases.KeptElsewhere"/>).
+    /// <para>Returns the #2623 partial note, throws the first failure when all refuse, else null (#3754). A failed listing
+    /// throws. A failed drop throws <see cref="LongQueryTraceDropException"/> after all were tried, retried up to
+    /// <see cref="LongQueryTraceDatabases.DropAttemptCap"/> times, then hourly. <see cref="LongQueryTracePass.CreateOnly"/>
+    /// stops after creating.</para>
+    /// <para>The create side has no attempt cap on purpose, so a login that cannot read master retries every sweep and reads
+    /// <c>SESSION_MISSING</c>. Only the log is capped (<paramref name="createFailureWarned"/>, #4964).</para>
     /// </summary>
     private static async Task<string?> ReconcileLongQueryCompletionsAzureAsync(
         ServerRuntime server,
@@ -2028,19 +2008,13 @@ END;", connection);
     }
 
     /// <summary>
-    /// #8146: recreates this install's own long-query session where the run's read found its <c>max_events_limit</c> below
-    /// <see cref="DarlingCollectorRunner.RingBufferMaxEvents"/> (<see cref="CollectorContext.SessionRecreates"/>). The runner
-    /// calls it after the run's rows and state are stored, so the events the session held are kept. The shared deadlock and
-    /// blocked-process sessions are never dropped or altered.
-    ///
-    /// <para>On Azure SQL Database only a database on the long-query create list is recreated
-    /// (<see cref="LongQuerySessionRecreate.IsOnCreateList"/>).</para>
-    ///
-    /// <para>A completed attempt is final for its server, database and setting value for the life of the process, so an engine
-    /// that refuses or ignores the option is not retried. A failed one is tried again after an hour
-    /// (<see cref="LongQuerySessionRecreateThrottle"/>). A failure is logged at Warning and never fails the run. A failure, and
-    /// a start the replica refused, request the worker's create pass (<see cref="LongQueryTracePass.CreateOnly"/>) on the next
-    /// sweep (<see cref="DarlingCollectorRunner.RequestLongQueryCreatePass"/>).</para>
+    /// #8146: recreates this install's long-query session where the run found <c>max_events_limit</c> below
+    /// <see cref="DarlingCollectorRunner.RingBufferMaxEvents"/> (<see cref="CollectorContext.SessionRecreates"/>). Runs
+    /// after the run's rows are stored, so held events are kept. The shared deadlock and blocked-process sessions are never
+    /// dropped or altered. On Azure SQL DB only create-list databases (<see cref="LongQuerySessionRecreate.IsOnCreateList"/>).
+    /// <para>A completed attempt is final per server, database and value for the process. A failed one retries after an hour
+    /// (<see cref="LongQuerySessionRecreateThrottle"/>), is a Warning, and never fails the run. A failure or refused start
+    /// requests the worker's create pass (<see cref="DarlingCollectorRunner.RequestLongQueryCreatePass"/>).</para>
     /// </summary>
     internal static async Task RecreateLongQuerySessionsBelowSettingAsync(
         ServerRuntime server, DarlingCollectorRunner runner, IReadOnlyList<LongQuerySessionRecreateRequest> requests, ILogger? logger, CancellationToken cancellationToken)
@@ -2154,11 +2128,9 @@ END;", connection);
 }
 
 /// <summary>
-/// What one long-query reconcile leaves for the worker beyond its note
-/// (<see cref="DarlingXeSessions.ReconcileLongQueryCompletionsAsync"/>, #4961). <see cref="StartPending"/> is set when, for
-/// a registration with read-only intent, the replica refused the start because it does not show the primary's definition
-/// yet, within an hour of the first such refusal (#8146). The worker then leaves its latch where it was, so the next sweep
-/// tries again.
+/// What one long-query reconcile leaves the worker beyond its note (#4961). <see cref="StartPending"/>: a read-only-intent
+/// replica refused the start within the grace window because it does not show the definition yet (#8146), so the
+/// worker keeps its latch and retries.
 /// </summary>
 public sealed class LongQueryTraceReconcileOutcome
 {

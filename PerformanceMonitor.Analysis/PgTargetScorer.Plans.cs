@@ -13,43 +13,27 @@ using System.Globalization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_plans</c>: the plan family. <c>PG_PLAN_REGRESSION</c> is a statement's per-call mean-ms step in
-/// <c>pg_statement_stats</c> coinciding with a <c>plan_hash</c> flip in <c>pg_plan_capture</c>. <c>PG_PARAMETER_SENSITIVITY</c>
-/// is <c>plan_hash</c> variance across the window beside a skewed <c>top_value_frequency</c> in <c>pg_column_stats</c>.
-/// <c>PG_SEQ_SCAN_ADVISORY</c> is a <c>plan_json</c> Seq Scan over a large relation under a selective predicate
-/// (<c>pg_predicate_stats</c>). Bars carry their lineage marker within six lines, unmeasured ones carry
-/// <c>threshold_lineage = 0</c>, and gates are rates or fractions of OBSERVED time, never absolute totals. No bar reuses a
-/// SQL Server plan-regression constant by value. The Seq-Scan advice suggests an index only where the predicate columns are
-/// KNOWN from <c>pg_qualstats</c> and every gate holds, and then with its cost beside it.
+/// The <c>pg_plans</c> family. <c>PG_PLAN_REGRESSION</c> is a per-call mean-ms step coinciding with a
+/// <c>plan_hash</c> flip. <c>PG_PARAMETER_SENSITIVITY</c> is <c>plan_hash</c> variance beside a skewed
+/// <c>top_value_frequency</c>. <c>PG_SEQ_SCAN_ADVISORY</c> is a Seq Scan over a large relation under a selective
+/// predicate, indexing suggested only where <c>pg_qualstats</c> names the columns. Unmeasured bars carry
+/// <c>threshold_lineage = 0</c>, and gates are rates or fractions of observed time, never totals.
 ///
-/// <para>The Seq-Scan advisory grades a SHAPE, not a cost. A sequential scan is right for a small relation, an unselective
-/// predicate, or a statement that runs once a day. The card fires only when the relation is large
-/// (<c>pg_table_bloat_stats.heap_bytes</c>), the predicate is selective (<c>pg_qualstats</c>' <c>rows_filtered /
-/// rows_evaluated</c>), and the plan was captured often enough per observed hour to be a recurring path. It is still an
-/// ADVISORY-band card (D5, lifted by a same-statement co-fire, never CRITICAL alone), because it does not know the
-/// relation's write rate or the operator's storage budget. Every bar is <b>unmeasured</b>, because the fleet calibration
-/// read no plan-node or predicate-selectivity distribution.</para>
+/// <para>The Seq-Scan card grades a shape, not a cost, so it is advisory (D5): it does not know the write rate or
+/// storage budget.</para>
 ///
-/// <para>The ratio and not the SQL Server pair (<c>FactScorer.ScorePlanRegressionFact</c>, CPU-per-execution delta between
-/// two plans): PostgreSQL has neither per-plan attribution nor CPU in <c>pg_stat_statements</c>, and the only plan evidence
-/// is <c>auto_explain</c>'s threshold-gated capture, whose ABSENCE means "not slow enough to log", never "no plan". So the
-/// two readings are joined by TIME, the moment the captured hash changed splits the stored deltas into before and after,
-/// and the decision variable is the per-call mean's RATIO across that split. An absolute per-call delta sits beside it, so
-/// a small step cannot fire, and a call floor on both sides stops a mean over a few calls. All of these are
-/// <b>unmeasured</b>, because the calibration read no plan-hash or per-statement mean-step distribution.</para>
+/// <para>Time joins the two plan readings because <c>pg_stat_statements</c> has no per-plan CPU, and
+/// <c>auto_explain</c>'s absence means "not slow enough to log", never "no plan".</para>
 ///
-/// <para>Parameter sensitivity is a convention-class card (D5). It names a MECHANISM (the planner sees different values and
-/// picks different plans), not a fire. It roots at the advisory base and reaches 0.5 only when the regression co-fires on
-/// the same statement.</para>
+/// <para>Parameter sensitivity names a mechanism, not a fire: it reaches 0.5 only with a co-firing regression on the
+/// same statement.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
     /// <summary>
-    /// The ratio of the per-call mean AFTER the plan flip to the mean BEFORE it at which the step is CONCERNING (0.5, the
-    /// story threshold) and CRITICAL (1.0). Below the concerning ratio the fact scores 0, because a small step is inside what a
-    /// warm-vs-cold cache or a busier hour does to a mean without any plan change. unmeasured: chosen, not measured. Calibrate
-    /// against the p50 / p95 of after ÷ before over captured flips in pg_statement_stats × pg_plan_capture before the next
-    /// release. The fact carries threshold_lineage = 0.
+    /// After ÷ before per-call mean at which a plan flip is CONCERNING (0.5) and CRITICAL (1.0). Below it a step is
+    /// within cache or load noise. unmeasured: chosen. Calibrate on after ÷ before over captured flips in
+    /// pg_statement_stats × pg_plan_capture. threshold_lineage = 0.
     /// </summary>
     public const double PlanRegressionRatioConcerning = 2.0;
     public const double PlanRegressionRatioCritical = 5.0;
@@ -76,11 +60,9 @@ public static partial class PgTargetScorer
     public const double PlanCoFireBoost = 0.3;
 
     /// <summary>
-    /// How many distinct <c>plan_hash</c> values (plan SHAPES, a change in estimates alone is not a new hash, #5114)
-    /// one <c>query_id</c> must have in the window to be parameter-SENSITIVE: two is a flip (the regression's shape),
-    /// three or more is the planner choosing among plans as values change. unmeasured: chosen, not measured.
-    /// Calibrate against COUNT(DISTINCT plan_hash) per query_id per window in pg_plan_capture.
-    /// The fact carries threshold_lineage = 0.
+    /// Distinct <c>plan_hash</c> shapes (estimate changes are not new hashes, #5114) for one <c>query_id</c> to count as
+    /// parameter-sensitive: two is a flip, three or more is plans changing with values. unmeasured: chosen. Calibrate
+    /// on distinct plan_hash per query_id per window. threshold_lineage = 0.
     /// </summary>
     public const int ParameterSensitivityMinHashes = 3;
 
@@ -120,21 +102,16 @@ public static partial class PgTargetScorer
     public const long SeqScanLargeRelationBytes = 256L * 1024 * 1024;
 
     /// <summary>
-    /// The fewest captured plans per OBSERVED hour (stored as <c>captures_per_hour_N</c>) for the (relation, statement)
-    /// pair to be a recurring path rather than one slow execution. A LOWER BOUND on the true scan rate, and the advice
-    /// says so: <c>auto_explain</c> logs only executions slower than <c>auto_explain.log_min_duration</c>. A rate over
-    /// observed time, so it scales with <c>hours_back</c> (#3538 A7). unmeasured: chosen, not measured. Calibrate against
-    /// captures per hour per (query_id, relation) in pg_plan_capture. The fact carries threshold_lineage = 0.
+    /// Fewest captured plans per observed hour for a recurring path. A lower bound, since <c>auto_explain</c> logs only
+    /// slow executions. A rate, so it scales with <c>hours_back</c> (#3538). unmeasured: chosen. Calibrate on captures
+    /// per hour per (query_id, relation). threshold_lineage = 0.
     /// </summary>
     public const double SeqScanMinCapturesPerHour = 3.0;
 
     /// <summary>
-    /// The advisory base the Seq-Scan card roots at when a carried pair clears all three gates (D5: a shape without its
-    /// cost sits at the story threshold, not over it) and the boost to 0.65 when the top pair's statement is ALSO the
-    /// window's bad actor (<c>PG_BAD_ACTOR_&lt;queryid&gt;</c>) or regressed (<c>PG_PLAN_REGRESSION</c>). One boost,
-    /// either corroborator, because two would reach 0.8, which a shape must not reach alone. unmeasured: the base is
-    /// the D5 advisory line, the boost is chosen, not measured. Calibrate against analysis_findings co-fire rates.
-    /// The fact carries threshold_lineage = 0.
+    /// The Seq-Scan advisory base (D5, the story threshold) and the one boost to 0.65 when the top pair's statement is
+    /// also the bad actor or regressed. Only one, because a shape must not reach 0.8 alone. unmeasured: the boost is
+    /// chosen. Calibrate against analysis_findings co-fire rates. threshold_lineage = 0.
     /// </summary>
     public const double SeqScanAdvisoryBase = 0.5;
     public const double SeqScanCoFireBoost = 0.3;
@@ -209,11 +186,9 @@ public static partial class PgTargetScorer
     public const string PlanReasonNoPredicateSampledKey = "reason_no_predicate_sampled";
 
     /// <summary>
-    /// Layer-1 base severity for the plan family. <c>PG_PLAN_REGRESSION</c> grades the after ÷ before ratio between the
-    /// two ratio bars and self-gates to 0 under the concerning ratio, the absolute per-call delta, or the call floor on
-    /// either side. <c>PG_PARAMETER_SENSITIVITY</c> is the advisory base when the hash count and the skew clear their bars.
-    /// <c>PG_SEQ_SCAN_ADVISORY</c> is the advisory base when a carried pair clears all three gates. An <c>unavailable</c>
-    /// fact is graded nothing. Every fact graded here gets <c>threshold_lineage = 0</c>, including gated ones.
+    /// Base severity for the plan family. Regression grades after ÷ before between the ratio bars, 0 under the ratio,
+    /// absolute delta or call floor. The others sit at the advisory base when their gates clear. An <c>unavailable</c>
+    /// fact is not graded. Graded facts get <c>threshold_lineage = 0</c>.
     /// </summary>
     /* filled by lane 27 — the marker stays, as v1's did; lane 30 added the Seq-Scan arm below it. */
     private static partial double ScorePlanFact(Fact fact) => fact.Key switch
@@ -317,20 +292,15 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// Layer-2 amplifiers for the plan family. Each asks whether the sibling FIRED (<see cref="Fact.BaseSeverity"/> above
-    /// zero) and, where a statement is named, whether it is the SAME statement. The <c>query_id</c> travels on
-    /// <see cref="Fact.ObjectName"/>, because a 64-bit id is exact in a double only to 2^53, so the match is a string
-    /// comparison against the <see cref="PgTargetFactKeys.BadActorKey"/> shape.
+    /// Plan-family amplifiers. Each needs the sibling to have FIRED, on the SAME statement where one is named.
+    /// <c>query_id</c> travels on <see cref="Fact.ObjectName"/> and compares as a string, since a double is exact only
+    /// to 2^53.
     /// <list type="bullet">
-    /// <item><description><c>PG_PLAN_REGRESSION</c>: <c>PG_BAD_ACTOR_&lt;queryid&gt;</c> fired for the same
-    /// <c>query_id</c>, or <c>ANOMALY_PG_PLAN_REGRESSION</c> fired. The anomaly is a context fact whose <c>anomaly</c>
-    /// source is in <c>FactScorer.ScoreAll</c>'s lookup, so it is an amplifier and never an edge, because a base-0 fact
-    /// cannot open one.</description></item>
-    /// <item><description><c>PG_PARAMETER_SENSITIVITY</c>: <c>PG_PLAN_REGRESSION</c> fired on the same statement (D5).</description></item>
-    /// <item><description><c>PG_SEQ_SCAN_ADVISORY</c>: ONE amplifier, either corroborator. The top pair's statement
-    /// (its id rejoined from the <c>_1</c> halves, since <see cref="Fact.ObjectName"/> carries the RELATION here) is the
-    /// window's <c>PG_BAD_ACTOR_&lt;queryid&gt;</c> or the statement <c>PG_PLAN_REGRESSION</c> named, and that sibling
-    /// fired. Only the top pair, because the headline names it.</description></item>
+    /// <item><description><c>PG_PLAN_REGRESSION</c>: the statement's <c>PG_BAD_ACTOR_&lt;queryid&gt;</c>, or
+    /// <c>ANOMALY_PG_PLAN_REGRESSION</c> (an amplifier, never an edge, as a base-0 fact cannot open one).</description></item>
+    /// <item><description><c>PG_PARAMETER_SENSITIVITY</c>: a regression on the same statement (D5).</description></item>
+    /// <item><description><c>PG_SEQ_SCAN_ADVISORY</c>: one amplifier, the top pair's statement (from the <c>_1</c>
+    /// halves, since <see cref="Fact.ObjectName"/> holds the relation) is the bad actor or regressed.</description></item>
     /// </list>
     /// </summary>
     /* filled by lane 27 — the marker stays; lane 30 added the Seq-Scan case. */
@@ -405,15 +375,9 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// Whether <c>ANOMALY_PG_PLAN_REGRESSION</c> fired AND its verdict is about the statement
-    /// <c>PG_PLAN_REGRESSION</c> named. One predicate behind the regression card's anomaly amplifier and the anomaly's
-    /// edge into it, so the two agree on what "corroborates" means.
-    ///
-    /// <para>The anomaly's <c>series</c> metadata has two values. On the KEYED series (1) it names ONE <c>queryid</c> on
-    /// <see cref="Fact.ObjectName"/> and corroborates only the SAME statement, because lifting a card with another
-    /// statement's deviation would put the lift under the wrong name. On the COLD FALLBACK series (0) it is the server's
-    /// mean per-call time and names no statement, so it corroborates whatever statement the regular fact named. A fact
-    /// with no <c>series</c> stamp reads as the fallback, so a stored fact re-scored later keeps its meaning.</para>
+    /// Whether <c>ANOMALY_PG_PLAN_REGRESSION</c> fired about the statement <c>PG_PLAN_REGRESSION</c> named. Shared by the
+    /// amplifier and the edge so they agree. The KEYED <c>series</c> (1) corroborates only the same
+    /// <c>queryid</c>. The FALLBACK (0, also a missing stamp) is the server mean and corroborates any.
     /// </summary>
     internal static bool PlanRegressionAnomalyCorroborates(IReadOnlyDictionary<string, Fact> facts)
     {

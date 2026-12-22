@@ -25,79 +25,46 @@ public interface IAlertHistoryStore
     Task RecordAlertAsync(AlertHistoryRecord record);
 
     /// <summary>
-    /// MAX(alert_time) filtered to a successful email send, seeding the email cooldown across restart (#981). Lite:
-    /// notification_type IN ('email','email+webhook') AND send_error IS NULL. Dash: NotificationType == "email" AND SendError empty.
-    /// <para>
-    /// The send_error clause is why <see cref="AlertDelivery.FromFanout"/> keeps a failed webhook's error off a row that delivered:
-    /// a borrowed error would take a successful email out of this seed and re-send it after a restart.
-    /// </para>
-    /// <para>
-    /// A non-null <paramref name="dedupKey"/> (#1154) restricts the result to rows whose <c>ContextJson</c> carries that #1140
-    /// dedup fingerprint. Null is the metric-level seed.
-    /// </para>
+    /// Newest successful email send, seeding the email cooldown across restart (#981). The send_error filter is why
+    /// <see cref="AlertDelivery.FromFanout"/> keeps a failed webhook's error off a row that delivered.
+    /// A non-null <paramref name="dedupKey"/> limits to rows carrying that #1140 fingerprint (#1154).
     /// </summary>
     Task<DateTime?> GetLastEmailSentUtcAsync(string serverId, string metricName, string? dedupKey = null);
 
     /// <summary>
-    /// MAX(alert_time) filtered to a successful webhook send, seeding the webhook cooldown across restart (#1145, like #981).
-    /// send_error is not filtered: the notification_type already implies delivery, and an error from a webhook channel
-    /// (<see cref="AlertDelivery.ChannelFailed"/>) sits only on a row that delivered nothing, which carries neither type below.
-    /// Lite: notification_type IN ('webhook','email+webhook'). Dash: NotificationType == "webhook".
-    /// <para>
-    /// A non-null <paramref name="dedupKey"/> (#1154) restricts the result to rows whose <c>ContextJson</c> carries that #1140
-    /// dedup fingerprint. Null is the metric-level seed.
-    /// </para>
+    /// Newest successful webhook send, seeding the webhook cooldown across restart (#1145). send_error is not filtered:
+    /// a webhook channel's error (<see cref="AlertDelivery.ChannelFailed"/>) sits only on an undelivered row.
+    /// A non-null <paramref name="dedupKey"/> limits to rows carrying that #1140 fingerprint (#1154).
     /// </summary>
     Task<DateTime?> GetLastWebhookSentUtcAsync(string serverId, string metricName, string? dedupKey = null);
 
     /// <summary>
-    /// MAX(alert_time) over every row that was a paging candidate (any channel or result, muted or not), the #2716 seed of
-    /// Darling's Postgres Tier-0-predictor cooldowns. Those cooldowns are stamped unconditionally, even when muted or undelivered,
-    /// so "any result" is the persisted equivalent there.
-    /// <para>#3916: not the analysis seed, which must be earned by a delivery (<see cref="GetLastDeliveredPageUtcAsync"/>).
-    /// Do not add <c>alert_sent</c> here: it would break the Tier-0 family's seed/stamp agreement.</para>
-    /// <para>#3712: rows the corroboration gate routed to the digest (<c>notification_type =
-    /// <see cref="AlertDelivery.ChannelDigest"/></c>) are excluded. A digest entry is not a page, and reading one would hold the
-    /// page a story earns when it later gains corroboration (a new firing by design).</para>
-    /// <para>
-    /// A non-null <paramref name="dedupKey"/> (#1154, reused by #2716) restricts the result to rows whose <c>ContextJson</c>
-    /// carries that #1140 dedup fingerprint. Null is the metric-level seed.
-    /// </para>
+    /// Newest paging-candidate row, any channel or result, muted or not: seeds Darling's Postgres Tier-0 cooldowns, which
+    /// are stamped unconditionally (#2716). Do not filter on <c>alert_sent</c>. Digest rows are excluded, or they would
+    /// hold the page a story earns when it gains corroboration (#3712). Analysis uses
+    /// <see cref="GetLastDeliveredPageUtcAsync"/> (#3916). <paramref name="dedupKey"/> narrows as above (#1154).
     /// </summary>
     Task<DateTime?> GetLastAlertTimeAsync(string serverId, string metricName, string? dedupKey = null);
 
     /// <summary>
-    /// MAX(alert_time) over the rows that were a delivered page (<c>alert_sent</c> true, minus the #3712 digest exclusion) for
-    /// (serverId, metricName). Seeds the analysis per-finding #2054 hold across a restart (#3916): a row that reached no one
-    /// seeds nothing, so the story is heard on its next firing.
-    /// <para>The digest exclusion is redundant (a digest row is never Sent) and kept so the exclusion stays one pinned symbol.</para>
-    /// <para>Dashboard's JSON store answers with any row: every Dashboard analysis page raises the tray balloon, so every page row
-    /// there is a delivered page.</para>
+    /// Newest delivered page (<c>alert_sent</c> true, digest excluded), seeding the analysis per-finding hold across a
+    /// restart so a row that reached no one seeds nothing (#2054, #3916). Dashboard's JSON store answers with any row,
+    /// as every page there raises a tray balloon.
     /// </summary>
     Task<DateTime?> GetLastDeliveredPageUtcAsync(string serverId, string metricName);
 
     /// <summary>
-    /// #5715 part B: the tier of the newest FIRE row for (<paramref name="serverId"/>, <paramref name="metricName"/>)
-    /// at or after <paramref name="sinceUtc"/>, or null. Seeds <c>TierEscalation</c> across a restart, so a Warning
-    /// delivered just before the restart still lets the Critical that follows inside the cooldown through at once.
-    /// <para>The tier is read from the row's context JSON as <c>AlertHistoryRowSeverity.FiredAt</c> reads it. A row with none
-    /// (Volume Free Space persists a tier only for a Critical fire) is <paramref name="tierWhenRowCarriesNone"/>, which the engine
-    /// sets to Warning for that family and leaves null for every other.</para>
-    /// <para>Null when no such row exists, when the newest carries no tier and no fallback is given, or when a resolution row
-    /// (<paramref name="resolutionMetricName"/>, the resolution's title) is as new as the fire or newer. A tie goes to the
-    /// resolution (<see cref="AlertHistoryEscalationSeed.Resolve"/>).</para>
-    /// <para>Counted: a muted fire (pass <paramref name="countMuted"/> false for the one family whose fire site does not record
-    /// it), and a fire that was throttled, unconfigured or folded. Not counted: a fire whose every attempted channel failed
-    /// (<see cref="AlertHistoryEscalationSeed.KeepUnlessEveryChannelFailedFilter"/>), because in process that tier is put back.</para>
-    /// <para><paramref name="untilUtc"/> (#5715) is an exclusive upper bound on the fire row's time, null for none: the engine
-    /// passes its start instant, because a later row was written by this process, whose in-memory tier already covers it. Both
-    /// stores bound at microsecond precision (<see cref="AlertHistoryEscalationSeed.TruncateToMicroseconds"/>), so a row written in
-    /// the tick the engine started is not read back as history.</para>
-    /// <para>Server identity is scoped as <see cref="GetLastEmailSentUtcAsync"/> scopes it
-    /// (<see cref="AlertHistoryServerIdentity.SeedScope"/>): a key with no per-key rows answers null.</para>
-    /// <para>Unlike the cooldown seeds, a failed read throws, so the engine can tell "no history" from "could not read" and retry on
-    /// the next sweep. The default body answers null for a store with no tier history. Both real stores override it, and a test
-    /// pins that.</para>
+    /// Tier of the newest FIRE row at or after <paramref name="sinceUtc"/>, or null. Seeds <c>TierEscalation</c> across a
+    /// restart (#5715).
+    /// <para>A row with no tier in its context JSON counts as <paramref name="tierWhenRowCarriesNone"/>. Null when no row
+    /// exists, the newest has no tier and no fallback, or a <paramref name="resolutionMetricName"/> row is as new
+    /// (<see cref="AlertHistoryEscalationSeed.Resolve"/>).</para>
+    /// <para>Muted fires count unless <paramref name="countMuted"/> is false. Throttled, unconfigured and folded fires count.
+    /// A fire whose every channel failed does not (<see cref="AlertHistoryEscalationSeed.KeepUnlessEveryChannelFailedFilter"/>).</para>
+    /// <para><paramref name="untilUtc"/> is exclusive: the engine passes its start instant. Both stores bound at microsecond
+    /// precision (<see cref="AlertHistoryEscalationSeed.TruncateToMicroseconds"/>). Server identity is scoped by
+    /// <see cref="AlertHistoryServerIdentity.SeedScope"/>.</para>
+    /// <para>A failed read throws so the engine retries, unlike the cooldown seeds. The default body answers null.</para>
     /// </summary>
     Task<AlertSeverityLevel?> GetLastFiredTierAsync(
         string serverId, string metricName, string resolutionMetricName, DateTime sinceUtc, bool countMuted = true,
@@ -105,15 +72,11 @@ public interface IAlertHistoryStore
         Task.FromResult<AlertSeverityLevel?>(null);
 
     /// <summary>
-    /// #7068: the newest FIRE row for (<paramref name="serverId"/>, <paramref name="metricName"/>) that no resolution row closed,
-    /// with its value and context JSON, or null. Seeds a standing alert's "already told" state across a restart, so a Volume Free
-    /// Space or Version Store (PVS) condition that has stood for days does not read as a new incident. The row is the newest one
-    /// before <paramref name="untilUtc"/> (exclusive, the engine's start) and, when <paramref name="sinceUtc"/> is given, at or after it.
-    /// <para>Open means no row under any of <paramref name="resolutionMetricNames"/> is as new as the fire (a tie closes it,
-    /// <see cref="AlertHistoryEscalationSeed.Resolve"/>). A fire whose every attempted channel failed is skipped
-    /// (<see cref="AlertHistoryEscalationSeed.KeepUnlessEveryChannelFailedFilter"/>) so the retry still fires. A muted fire counts
-    /// unless <paramref name="countMuted"/> is false. Server identity is scoped as <see cref="GetLastEmailSentUtcAsync"/> scopes
-    /// it. A failed read throws, like <see cref="GetLastFiredTierAsync"/>.</para>
+    /// The newest FIRE row no resolution row closed, with value and context JSON, or null (#7068). Seeds standing alerts
+    /// across a restart. Bounded by <paramref name="untilUtc"/> (exclusive) and <paramref name="sinceUtc"/>.
+    /// <para>Any <paramref name="resolutionMetricNames"/> row as new as the fire closes it. A fire whose every channel failed
+    /// is skipped so the retry fires. Muted fires count unless <paramref name="countMuted"/> is false. A failed read
+    /// throws.</para>
     /// </summary>
     Task<AlertHistoryFire?> GetOpenFireAsync(
         string serverId, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
@@ -121,11 +84,8 @@ public interface IAlertHistoryStore
         Task.FromResult<AlertHistoryFire?>(null);
 
     /// <summary>
-    /// #7068: every fire row and every resolution row for (<paramref name="serverId"/>, <paramref name="metricName"/>), under the
-    /// same window, mute and failed-send rules as <see cref="GetOpenFireAsync"/>, so a caller can ask which fires are still open
-    /// for one grain (a file, a plan, an availability group database) with <see cref="AlertHistoryStanding.OpenFor"/>. The newest
-    /// open row alone is not enough when several things stand at once: only the one it names would stay quiet after a restart.
-    /// The default body wraps <see cref="GetOpenFireAsync"/> and yields at most the one row. A failed read throws.
+    /// Every fire and resolution row under <see cref="GetOpenFireAsync"/>'s rules, so <see cref="AlertHistoryStanding.OpenFor"/>
+    /// can answer per grain (file, plan, AG database) (#7068). The default body yields at most one row. A failed read throws.
     /// </summary>
     async Task<AlertHistoryStanding> GetStandingAsync(
         string serverId, string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
@@ -144,11 +104,9 @@ public interface IAlertHistoryStore
         AlertHistoryStanding.Of(await GetOpenFireAsync(alertKey, metricName, resolutionMetricNames, sinceUtc, untilUtc, countMuted));
 
     /// <summary>
-    /// #12592: <see cref="GetStandingAsync"/> with no server filter, for state kept per grain and not per server: any server of an
-    /// availability group can write a replica's disconnect alert, and any other can be the one that sees it back. The window, mute,
-    /// failed-send and row cap rules are the same, over all servers together. Lite has no caller, because its replica state and its
-    /// history are both per server. The default body throws, so a store that cannot read across servers never answers "no history".
-    /// A failed read throws.
+    /// <see cref="GetStandingAsync"/> with no server filter, because any server of an availability group can write a
+    /// replica's disconnect alert and another can see it back (#12592). Same window, mute, failed-send and row-cap rules.
+    /// The default body throws, so a store that cannot read across servers never answers "no history".
     /// </summary>
     Task<AlertHistoryStanding> GetStandingAcrossServersAsync(
         string metricName, System.Collections.Generic.IReadOnlyList<string> resolutionMetricNames,
@@ -191,11 +149,10 @@ public sealed class AlertHistoryStanding
         fire is null ? Empty : new(new[] { fire }, System.Array.Empty<AlertHistoryClear>());
 
     /// <summary>
-    /// The standing a store read when its resolution read may have stopped at its row cap. The clears are the newest ones the cap
-    /// allowed, so a clear older than the oldest one read may exist, and a fire at or before that instant could read as open only
-    /// because its closing row fell outside the window. Those fires are dropped (the alert fires: the safe direction). When the read
-    /// did not reach the cap (<paramref name="oldestClearReadUtc"/> null) nothing is dropped. Strictly newer, because a cap can cut
-    /// a run of rows that share the oldest read instant.
+    /// The standing when the resolution read may have stopped at its row cap: a fire at or before the oldest clear read
+    /// may have its closing row outside the window, so it is dropped and the alert fires (the safe direction). Strictly
+    /// newer, because a cap can cut a run of rows sharing that instant. Nothing is dropped when
+    /// <paramref name="oldestClearReadUtc"/> is null.
     /// </summary>
     public static AlertHistoryStanding FromCappedRead(
         System.Collections.Generic.IReadOnlyList<AlertHistoryFire> fires,
@@ -252,12 +209,8 @@ public sealed class AlertHistoryStanding
 }
 
 /// <summary>
-/// One alert event to persist. Carries both the display strings (Dashboard persists these verbatim) and the optional resolved
-/// numerics (Lite persists these into DOUBLE columns, falling back to parsing the display text).
-///
-/// <para>The delivery disposition arrives as one <see cref="AlertDelivery"/>, which has no public constructor, so a producer
-/// cannot state a send outcome without its channel, transpose the two strings, or hand-write a delivered row. The three
-/// column-shaped members below are projections for the store writers.</para>
+/// One alert event to persist, with display strings (Dashboard) and optional numerics (Lite). <see cref="AlertDelivery"/>
+/// has no public constructor, so no producer can hand-write a delivered row. The column-shaped members are projections.
 /// </summary>
 public sealed record AlertHistoryRecord(
     string  ServerId, string ServerName, string MetricName,
