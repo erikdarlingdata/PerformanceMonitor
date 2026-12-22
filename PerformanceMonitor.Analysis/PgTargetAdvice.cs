@@ -77,7 +77,7 @@ public static partial class PgTargetAdvice
                prefix arm above into ComposeAnomaly, as every PostgreSQL anomaly does. */
             PgTargetFactKeys.IoReadLatencyMs or PgTargetFactKeys.IoWriteLatencyMs
                 => ComposeIo(rootFactKey, factsByKey),
-            PgTargetFactKeys.ReplicationLag or PgTargetFactKeys.SlotRetention or PgTargetFactKeys.SlotXmin
+            PgTargetFactKeys.ReplicationLag or PgTargetFactKeys.SlotRetention or PgTargetFactKeys.SlotXmin or PgTargetFactKeys.SlotDecodingSpill
                 => ComposeReplication(rootFactKey, factsByKey),
             PgTargetFactKeys.BloatTrend or PgTargetFactKeys.IndexBloatTrend
                 => ComposeBloat(rootFactKey, factsByKey),
