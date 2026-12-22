@@ -308,9 +308,9 @@ public partial class DuckDbInitializer
 
     /// <summary>
     /// The instant after which a file of <paramref name="table"/> cannot hold a row, from its name alone (#11246), or null when the
-    /// name does not say. Names carry the UTC day or month of the archive pass, plus a day of margin for a local-time collection
-    /// time. Shapes: <c>YYYYMMDD_HHMM_table</c>, <c>YYYYMMDD_table</c>, <c>YYYYMM_table</c>, each with an optional <c>_ptNNN</c>.
-    /// Upper limit only: a file named late can hold rows from long before.
+    /// name does not say. Names carry the UTC day or month of the archive pass, and the bound adds a day of margin for a
+    /// collection time kept in local time. Shapes: <c>YYYYMMDD_HHMM_table</c>, <c>YYYYMMDD_table</c>, <c>YYYYMM_table</c>,
+    /// each with an optional <c>_ptNNN</c>. Upper limit only: a file named late can hold rows from long before.
     /// </summary>
     internal static DateTime? ArchiveFileNewestPossibleRow(string name, string table)
     {

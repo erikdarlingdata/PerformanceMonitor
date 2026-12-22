@@ -254,10 +254,9 @@ public sealed partial class DarlingMcpServerAdminTools
     /// <summary>
     /// The registrations a name answers to for an edit (#9693), the one rule <c>edit_server</c> and <c>--edit-server</c> share: display
     /// name, storage name (case-insensitive) or <c>id:&lt;server_id&gt;</c>. Two or more matches all return as
-    /// <c>exact</c> and the caller refuses,
-    /// because an edit can change where a saved password is sent. Only the id form always picks one, since a plain registration's storage
-    /// name is the default display name of its read-only and per-database twins. With no exact match, a non-id name
-    /// matches part of a name (<see cref="ResolveForRemoval"/>).
+    /// <c>exact</c> and the caller refuses, because an edit can change where a saved password is sent. Only the id form always
+    /// picks one, since a plain registration's storage name is the default display name of its read-only and
+    /// per-database twins. With no exact match, a non-id name matches part of a name (<see cref="ResolveForRemoval"/>).
     /// </summary>
     internal static ServerNameMatch ResolveForEdit(IReadOnlyList<RegisteredServer> servers, string serverName)
     {
