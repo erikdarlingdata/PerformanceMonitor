@@ -25,15 +25,17 @@ public readonly record struct StoreHostLoad(double? CpuPercent, long? AvailableM
 /// application name, state, wait event type) with the client backend count, and <c>collect.store_connection_slots</c> holds one row
 /// per sample with slots in use against slots a normal role may use, plus host load when the host reader has it.
 ///
-/// <para><b>One statement</b> groups <c>pg_stat_activity</c> once and writes both tables, so the slot row and group rows agree. Only
-/// <c>backend_type = 'client backend'</c> counts: other backend types do not use a <c>max_connections</c> slot.</para>
+/// <para><b>One statement</b> groups <c>pg_stat_activity</c> once and writes both tables, so the slot row and group rows agree.
+/// <c>backend_type = 'client backend'</c> counts, because other backend types do not use a <c>max_connections</c> slot, and so does
+/// a hidden row that has a database and a user (see Visibility).</para>
 ///
 /// <para><b>Headroom.</b> <c>slots_available</c> is <c>max_connections</c> less <c>superuser_reserved_connections</c> less
 /// <c>reserved_connections</c> (PostgreSQL 16 and later, 0 before) less every client backend, the sampling connection included.
 /// It is stored raw and goes below zero when superusers use the reserved slots.</para>
 ///
-/// <para><b>Visibility.</b> A role that is not a superuser and not in <c>pg_read_all_stats</c> sees NULL state and wait columns for
-/// other roles' backends. Counts stay right and the NULLs stay in the rows.</para>
+/// <para><b>Visibility.</b> A role that is not a superuser and not in <c>pg_read_all_stats</c> sees NULL backend type, state and wait
+/// columns for other roles' backends (#12636). Their rows with a database and a user count, so the NULLs stay in the rows. Some of
+/// those rows can be background or parallel workers, so free slots can read low for such a role, not high.</para>
 ///
 /// <para><b>Host load</b> comes only from what the service already reads for the store's host, and only for a store on the same host.
 /// Anything else is NULL, and the read says <c>host_load: not_available</c> once.</para>
@@ -99,6 +101,7 @@ WITH g AS
         count(*)::integer                 AS backends
     FROM pg_stat_activity AS a
     WHERE a.backend_type = 'client backend'
+    OR    (a.backend_type IS NULL AND a.datid IS NOT NULL AND a.usesysid IS NOT NULL)
     GROUP BY a.usename, a.application_name, a.state, a.wait_event_type
 ),
 written AS
