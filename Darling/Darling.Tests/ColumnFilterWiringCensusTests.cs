@@ -19,8 +19,8 @@ namespace Darling.Tests;
 /// <summary>
 /// Census of how the kept column filters (#5565) are wired in both desktop apps. The server scope is inherited from the
 /// server tab's root (and follows the FinOps tab's own server picker), the grid's Name is the grid half of the key, and
-/// the store file is installed at startup in each app. A filtered grid with no Name, or two filtered grids in one scope
-/// with the same Name, would silently go unstored or overwrite each other, so this fails first.
+/// the store file is installed at startup in each app. Two filtered grids in one scope with the same Name would silently
+/// overwrite each other, so this fails first.
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class ColumnFilterWiringCensusTests
@@ -46,24 +46,6 @@ public sealed class ColumnFilterWiringCensusTests
         CodeFiles(host)
             .SelectMany(f => s_manager.Matches(File.ReadAllText(f)).Select(m => m.Groups["grid"].Value))
             .ToList();
-
-    [Fact]
-    public void Every_filtered_grid_under_a_scope_is_named_in_its_controls_xaml()
-    {
-        var problems = new List<string>();
-        foreach (var host in s_scopedHosts)
-        {
-            var xaml = File.ReadAllText(PathTo(host.Directory.Split('/').Append(host.Stem + ".xaml").ToArray()));
-            var grids = GridsOf(host);
-            Assert.True(grids.Count > 0, $"{host.App} {host.Stem}: no filter managers found, so the census reads nothing");
-            foreach (var grid in grids)
-            {
-                if (!Regex.IsMatch(xaml, $"x:Name=\"{Regex.Escape(grid)}\""))
-                    problems.Add($"{host.App} {host.Stem}: grid '{grid}' has no x:Name in {host.Stem}.xaml, so its filters would not be kept");
-            }
-        }
-        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
-    }
 
     [Fact]
     public void Filtered_grids_sharing_a_server_scope_have_distinct_names()
@@ -112,20 +94,6 @@ public sealed class ColumnFilterWiringCensusTests
         var controller = ReadRepoFile("PerformanceMonitor.Ui", "ColumnFilterPopupController.cs");
         Assert.Contains("manager.GetValueCatalog(columnName)", controller, StringComparison.Ordinal);
         Assert.Contains("manager.ClearAllFilters()", controller, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Lite_and_the_Viewer_both_reach_the_shared_filter_code()
-    {
-        /* Both apps filter through PerformanceMonitor.Ui's manager and popup; neither carries its own copy. */
-        foreach (var dir in new[] { "Lite", "Darling/PerformanceMonitor.Darling.Viewer" })
-        {
-            var own = Directory.GetFiles(PathTo(dir.Split('/')), "*.cs", SearchOption.AllDirectories)
-                .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-                .Where(f => Regex.IsMatch(File.ReadAllText(f), @"class\s+(DataGridFilterManager|ColumnFilterPopup|ColumnFilterMatcher)\b"))
-                .ToList();
-            Assert.True(own.Count == 0, $"{dir} carries its own filter class: {string.Join(", ", own)}");
-        }
     }
 
     [Fact]

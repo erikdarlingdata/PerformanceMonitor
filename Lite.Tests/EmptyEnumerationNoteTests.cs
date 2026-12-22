@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.IO;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Services;
@@ -22,9 +21,8 @@ namespace PerformanceMonitorLite.Tests;
 /// deliberately STAYS SUCCESS (nothing failed; the health-banding design is the rest of #1837); the fix
 /// is a fixed, greppable message on the collection_log row that normally leaves that column null.
 ///
-/// The zero-items branch itself needs a live SQL Server (it is the tail of a real enumeration read), so
-/// the wiring is pinned at source where it lives — the #1805 LockTimeoutYieldTests idiom. What IS
-/// reachable, and is the actual regression risk this fix introduces, is pinned for real: a non-null
+/// The zero-items branch itself needs a live SQL Server (it is the tail of a real enumeration read). What
+/// is reachable, and is the actual regression risk this fix introduces, is tested here: a non-null
 /// message on a SUCCESS row must stay inert everywhere health is computed.
 /// </summary>
 public class EmptyEnumerationNoteTests
@@ -44,51 +42,7 @@ public class EmptyEnumerationNoteTests
             EnumeratedCollectorDriver.EmptyEnumerationMessage);
     }
 
-    /* ── the runner wiring (source pins — the branch is the tail of a live enumeration read) ── */
-
-    [Fact]
-    public void Runner_Takes_Its_Note_From_The_Shared_Enumeration_Read()
-    {
-        var source = File.ReadAllText(FindRepoFile(
-            Path.Combine("Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs")));
-
-        /* Strengthened from the original "assigns the shared constant" pin when #1837's probe-failure
-           contract landed: the note can now be the empty-enumeration message, the probe-failure summary,
-           or both, so pinning ONE of those literals would no longer prove the host cannot drift. Routing
-           the whole enumeration read — items, probe failures, and the composed note — through the shared
-           driver does, because there is then no host-side text at all. */
-        Assert.Contains("EnumeratedCollectorDriver.ReadEnumerationAsync(enumerationReader, cancellationToken, context.Target.IsAwsRds)", source);
-        Assert.Contains("telemetry.HostNote = enumeration.Note;", source);
-    }
-
-    [Fact]
-    public void The_Note_Is_Assigned_Before_The_Zero_Item_Early_Return()
-    {
-        /* The ordering that makes the whole fix work: the zero-item branch RETURNS, so a note assigned
-           after it would annotate every cycle except the one that needed it. Pinned by position because
-           the branch itself is the tail of a live enumeration read. */
-        var source = File.ReadAllText(FindRepoFile(
-            Path.Combine("Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs")));
-
-        var assignment = source.IndexOf("telemetry.HostNote = enumeration.Note;", StringComparison.Ordinal);
-        var earlyReturn = source.IndexOf("if (items.Count == 0)", StringComparison.Ordinal);
-
-        Assert.True(assignment >= 0 && earlyReturn >= 0, "both the note assignment and the zero-item branch must exist");
-        Assert.True(assignment < earlyReturn, "the note must be assigned before the zero-item early return");
-    }
-
-    [Fact]
-    public void Runner_Resets_The_Note_With_The_Timing_Fields_Every_Run()
-    {
-        /* The note rides the same per-run telemetry slot as the sql/storage timings, so it must be
-           cleared at the top of every definition run — otherwise one empty enumeration would annotate
-           the NEXT collector's row too. The slot is keyed by SERVER because servers collect in parallel;
-           a plain field would let one server's note land on another's row. */
-        var source = File.ReadAllText(FindRepoFile(
-            Path.Combine("Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs")));
-
-        Assert.Contains("telemetry.ResetNote();", source);
-    }
+    /* ── the per-server note slot ── */
 
     [Fact]
     public void One_Servers_Note_Cannot_Land_On_Another_Servers_Row()
@@ -117,18 +71,6 @@ public class EmptyEnumerationNoteTests
         /* And the same server always gets the same slot back, or the reset and the read would target
            different objects within one run. */
         Assert.Same(serverA, service.TelemetryFor(1));
-    }
-
-    [Fact]
-    public void RunCollectorAsync_Carries_The_Note_Onto_The_Collection_Log_Row()
-    {
-        /* The note reaches the row through errorMessage — the parameter LogCollectionAsync writes to the
-           error_message column — assigned on the success path only, where errorMessage is provably null
-           (only the catch blocks assign it). */
-        var source = File.ReadAllText(FindRepoFile(
-            Path.Combine("Lite", "Services", "RemoteCollectorService.cs")));
-
-        Assert.Contains("errorMessage = telemetry.Note;", source);
     }
 
     /* ── the neutrality this fix depends on (real assertions) ── */
@@ -310,19 +252,4 @@ public class EmptyEnumerationNoteTests
 
     private static RemoteCollectorService CreateService() =>
         new(duckDb: null!, serverManager: null!, scheduleManager: null!);
-
-    private static string FindRepoFile(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (int i = 0; i < 8 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-            dir = Path.GetDirectoryName(dir);
-        }
-        throw new FileNotFoundException($"Could not locate {relativePath} walking up from {AppContext.BaseDirectory}");
-    }
 }

@@ -78,7 +78,7 @@ public sealed class QueryHighDopStaleMaxDopParityTests
     /// <summary>
     /// The config source Lite's read must use. Not a style choice: Lite's <c>v_</c> views union the live
     /// tables with archived Parquet, and
-    /// <see cref="AnalysisDataSpanTests.AnalysisPipeline_NeverReadsAnArchivableTableRaw"/> positively
+    /// <see cref="ArchivableTableBareReadSweepTests"/> positively
     /// REQUIRES that form under <c>Lite/Analysis</c> — a bare <c>server_config</c> fails it, and would
     /// also cross-check against whatever survived the last 512 MB reset.
     /// </summary>
@@ -311,7 +311,7 @@ public sealed class QueryHighDopStaleMaxDopParityTests
 
             Assert.False(
                 Regex.IsMatch(source, @"\bFROM\s+server_config\b"),
-                $"{relativePath} reads server_config raw — AnalysisPipeline_NeverReadsAnArchivableTableRaw "
+                $"{relativePath} reads server_config raw — ArchivableTableBareReadSweepTests "
                 + "fails on that, and the read would lose everything archived to Parquet.");
         }
     }

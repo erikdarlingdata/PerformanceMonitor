@@ -28,8 +28,6 @@ public readonly record struct SettingsValueProblem(string Key, string Problem)
 /// instead of throwing on the first one (#2444).
 /// Reads check <c>ValueKind</c> first, so a wrong shape (including <c>null</c>) is a recorded problem and
 /// the caller keeps its current value.
-/// The method is named <c>TryGetProperty</c> because <c>SettingsSampleTests</c> (#2418) regexes
-/// <c>TryGetProperty("…"</c> literals out of <c>App.xaml.cs</c> to find the documented keys.
 /// </summary>
 public sealed class SettingsReader
 {

@@ -142,13 +142,7 @@ jobs:
               # nightly failed on it. A guard that compares the two apps CANNOT live behind a filter
               # that only fires for one of them.
               - 'Darling/Darling.Tests/**/!(*.md)'
-              # Same reason again, and a whole tree this time: WatermarkPolicyTests'
-              # TheCatchUpHorizon_IsWrittenDownInExactlyOnePlace (#2468) scans the Darling SERVICE for
-              # comments that restate the catch-up horizon's number instead of pointing at
-              # WatermarkPolicy.MaxCatchup. Three of the twelve sites it was written for live here, so a
-              # Darling-only PR reintroducing one would fire `darling` but not `lite` and skip the step
-              # that runs the guard — caught a day later by the nightly, which is exactly the silent
-              # drift the pin exists to close.
+              # Lite tests read Darling service sources. CrossAppGuardCiGateTests checks that the filter covers them.
               - 'Darling/PerformanceMonitor.Darling.Service/**/!(*.md)'
               # Lite.Tests' ForcePlanTargetStateTests reads DarlingForcePlanTargetStateReader.cs in this tree and holds
               # its SQL to Lite's own state reader, so an edit to that file alone has to reach the Lite suite.

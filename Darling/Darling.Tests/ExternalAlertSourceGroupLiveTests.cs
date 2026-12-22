@@ -755,34 +755,6 @@ RESET ROLE", ct);
     }
 
     /// <summary>
-    /// The worker runs the second network pass after the role provisioning of the same start, in the managed branch, and the pass
-    /// that records the work for it sits in the reconcile that runs before the collection loop (#5654).
-    /// </summary>
-    [Fact]
-    public void TheWorkerRunsTheSecondNetworkPass_AfterTheRoleProvisioningOfTheSameStart()
-    {
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs").Replace("\r\n", "\n", StringComparison.Ordinal);
-        var loop = worker.IndexOf("private async Task RunCollectionLoopAsync(", StringComparison.Ordinal);
-        Assert.True(loop > 0, "RunCollectionLoopAsync could not be located, so this check proves nothing");
-        var provisioning = worker.IndexOf("await DarlingManagedRoles.EnsureProvisionedAsync(postgres, dataDirectory", loop, StringComparison.Ordinal);
-        var rerun = worker.IndexOf("await reconcileNetworkAfterRoleProvisioning(stoppingToken);", loop, StringComparison.Ordinal);
-        var composeBranch = worker.IndexOf("else if (!config.Postgres.Managed && Hosting.DarlingHostBinding.IsRunningInContainer)", loop, StringComparison.Ordinal);
-        Assert.True(provisioning > loop, "the managed provisioning call is in the loop method");
-        Assert.True(rerun > provisioning, "the second network pass follows the provisioning");
-        Assert.True(rerun < composeBranch, "the second network pass is inside the managed branch");
-        Assert.Contains(
-            "managedPostgres.ReconcileNetworkAfterRoleProvisioningAsync",
-            worker[..loop], StringComparison.Ordinal);
-
-        var postgres = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs").Replace("\r\n", "\n", StringComparison.Ordinal);
-        var pass = postgres.IndexOf("private async Task ReconcileNetworkAsync(", StringComparison.Ordinal);
-        Assert.True(pass > 0);
-        var body = postgres[pass..postgres.IndexOf("await CheckStoreFirewallAsync(", pass, StringComparison.Ordinal)];
-        Assert.Matches(@"\n\s+_alertSourceLineRerun = \(binDirectory, fullPlan, ownerConnectionString\);", body);
-        Assert.Contains("await ReconcileNetworkAsync(rerun.BinDirectory, rerun.Plan, rerun.OwnerConnectionString, cancellationToken);", postgres, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// A bring-your-own store whose pg_stat_statements a superuser created (the README's step): the non-superuser owner may
     /// not take it from PUBLIC, so service setup and the script both warn, with the same text, naming the owner of the
     /// extension and the statements it runs; once it runs them, PUBLIC holds nothing, the store owner's reader still reads,

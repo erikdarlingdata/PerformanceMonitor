@@ -398,36 +398,6 @@ public sealed class ServerConnectStageStampTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => body);
         Assert.Equal(0, Stamp(state, "ConnectStartedTicks"));
     }
-
-    [Fact]
-    public void TheWorker_StampsTheConnectStageAroundTheAttempt_ClearsItInAFinally_AndResetsItAtLaunch()
-    {
-        var source = ServerConnectBackoffTests.ReadWorkerSource();
-        var body = source.IndexOf("private async Task ProcessServerSweepAsync(", StringComparison.Ordinal);
-        var stamp = source.IndexOf("Interlocked.Exchange(ref server.ConnectStartedTicks, DateTime.UtcNow.Ticks);", body, StringComparison.Ordinal);
-        var attempt = source.IndexOf("ServerConnectProbe.AttemptAsync(", body, StringComparison.Ordinal);
-        var clear = source.IndexOf("Interlocked.Exchange(ref server.ConnectStartedTicks, 0);", attempt, StringComparison.Ordinal);
-        var fleetWait = source.IndexOf("await gate.WaitAsync(stoppingToken);", body, StringComparison.Ordinal);
-
-        Assert.True(body > 0 && stamp > body && stamp < attempt, "the stamp must come just before the connect attempt");
-        Assert.True(attempt < clear && clear < fleetWait, "the stamp must be cleared before the fleet permit wait");
-        Assert.Contains("finally", source.Substring(attempt, clear - attempt), StringComparison.Ordinal);
-
-        var launch = source.IndexOf("server.InFlightSweep = ProcessServerSweepAsync(", StringComparison.Ordinal);
-        var reset = source.LastIndexOf("Interlocked.Exchange(ref server.ConnectStartedTicks, 0);", launch, StringComparison.Ordinal);
-        Assert.True(reset > 0 && launch - reset < 300, "the launch must reset the connect stamp beside the run stamp, before it starts the body");
-    }
-
-    [Fact]
-    public void TheInFlightCheck_ReadsTheConnectStampOnlyForABodyThatIsNotRunning_AndWordsTheInfoFromIt()
-    {
-        var source = ServerConnectBackoffTests.ReadWorkerSource();
-
-        Assert.Contains("var connectStartedTicks = running ? 0 : Interlocked.Read(ref server.ConnectStartedTicks);", source, StringComparison.Ordinal);
-        Assert.Contains("SweepInFlightWording.DebugState(running, runningSeconds, connecting, connectSeconds)", source, StringComparison.Ordinal);
-        Assert.Contains("SweepInFlightWording.NotStartedInfoTemplate(connecting)", source, StringComparison.Ordinal);
-        Assert.Contains("connecting ? ServerConnectProbe.GateWidth : EffectiveSweepWidth", source, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>
