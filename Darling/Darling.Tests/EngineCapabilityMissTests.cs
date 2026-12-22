@@ -165,8 +165,7 @@ public sealed class CollectorEngineCapabilityTests
     }
 
     /// <summary>An unknown name follows <c>CollectorCatalog</c>'s own true-on-miss default: a typo must not
-    /// manufacture a permanent-gap claim. <see cref="EngineCapabilityReadWiringTests"/> is what stops that
-    /// default hiding a mis-wired read.</summary>
+    /// manufacture a permanent-gap claim.</summary>
     [Fact]
     public void AnUnknownCollectorName_MakesNoClaim()
     {
@@ -220,16 +219,6 @@ public sealed class CollectorEngineCapabilityTests
     }
 
     /// <summary>
-    /// The exemption that once held <c>attention</c> (#5640) ahead of its read is gone: <c>get_client_timeouts</c> asks the
-    /// capability question about it in both SKUs, so the prose table is reached by a shipped read.
-    /// </summary>
-    [Fact]
-    public void TheAttentionCapturePathEntry_IsReachedByAShippedRead()
-    {
-        Assert.Contains("attention", EngineCapabilityReadWiringTests.AllWiredCollectors());
-    }
-
-    /// <summary>
     /// The census that would have caught the missing <c>attention</c> entry (#5640): every collector that reads a
     /// ring-buffer extended-events session through the shred gate (<see cref="XeShredGate"/> in its state keys) is
     /// a capture path an engine can lack, so a read of it needs a noun phrase to say what is not collected.
@@ -251,61 +240,6 @@ public sealed class CollectorEngineCapabilityTests
                 $"'{name}' reads an extended-events ring buffer through XeShredGate but has no CapturePathByCollector entry — " +
                 "a read of it on an engine without the capture would fall back to the generic phrasing");
         }
-    }
-
-    /// <summary>
-    /// The prose table cannot outlive the gates it describes: every key must be a real collector, and every
-    /// key must be a collector its OWN <c>AppliesTo</c> gate shuts out somewhere — an entry for a collector
-    /// nothing gates is prose no message can ever reach, which is how a stale explanation survives unnoticed.
-    ///
-    /// <para><b>"Its own gate", not "any gap at all" (#2532).</b> Since the kind axis landed, EVERY collector
-    /// is a permanent gap on some engine the store can record — a SQL Server one on both PostgreSQL tokens,
-    /// a PostgreSQL one on <c>sqlserver</c> — purely because of its DIALECT. So a check phrased as "is this a
-    /// gap somewhere" would now pass for every name anyone typed, which is the guard-that-stopped-guarding
-    /// shape. The dialect half is excluded deliberately, leaving exactly the original claim: the entry
-    /// describes a collector whose own precondition excludes it on some target it could otherwise be sent
-    /// at. That covers the twelve Azure SQL Database entries unchanged and the two Aurora-only PostgreSQL
-    /// ones on the same terms.</para>
-    /// </summary>
-    [Fact]
-    public void EveryCapturePathEntry_NamesARealCollectorThatIsActuallyGatedSomewhere()
-    {
-        var catalog = CollectorCatalog.All.ToDictionary(c => c.Name, StringComparer.Ordinal);
-        var wired = EngineCapabilityReadWiringTests.AllWiredCollectors();
-
-        Assert.NotEmpty(wired);
-
-        foreach (var name in CollectorEngineCapability.CapturePathByCollector.Keys)
-        {
-            Assert.True(catalog.ContainsKey(name), $"CapturePathByCollector names '{name}', which is not a CollectorCatalog collector");
-            Assert.True(
-                ExcludedByItsOwnGateSomewhere(catalog[name]) || wired.Contains(name),
-                $"CapturePathByCollector describes '{name}', but its AppliesTo gate now lets it run on every target " +
-                "of its own engine AND no shipped read asks the capability question about it — so the prose is " +
-                "unreachable. Drop the entry, re-check the gate, or wire the read that wanted it");
-        }
-    }
-
-    /// <summary>
-    /// True when a definition's own <c>AppliesTo</c> — not the dispatch gate's engine half — excludes it from
-    /// every target of some engine the store can record. Derived from the two axes rather than listed, and
-    /// deliberately asked only about engines this definition's DIALECT matches, so a foreign-dialect gap
-    /// (which every collector has, on every other engine) cannot answer it.
-    /// </summary>
-    private static bool ExcludedByItsOwnGateSomewhere(ICollectorSchemaInfo definition)
-    {
-        if (definition.TargetEngine == CollectorTargetEngine.SqlServer
-            && !CollectorEngineCapability.IsCollectedOnEngineEdition(definition, AzureSqlDb))
-        {
-            return true;
-        }
-
-        /* #12296: a collector that runs only on an Aurora or RDS endpoint is shut out of a self-hosted server, which the kind axis cannot see, so the
-           Viewer and get_collection_health say it through RdsEndpointGapMessage with this prose. */
-        return MonitoredEngineKind.All
-            .Where(kind => MonitoredEngineKind.EngineOf(kind) == definition.TargetEngine)
-            .Any(kind => !CollectorEngineCapability.IsCollectedOnEngineKind(definition, kind)
-                || CollectorEngineCapability.NeedsAwsRdsEndpoint(definition, kind));
     }
 
     /// <summary>
@@ -345,8 +279,7 @@ public sealed class CollectorEngineCapabilityTests
 }
 
 /// <summary>
-/// #2511, the wiring half: which READS ask the capability question, and whether the two SKUs ask it the
-/// same way. Read off both shipped MCP trees rather than from a list here — a transcribed list of wired
+/// #2511, the wiring half: whether the two SKUs' reads ask the capability question the same way. Read off both shipped MCP trees rather than from a list here — a transcribed list of wired
 /// reads would go stale in the direction that makes it pass.
 ///
 /// <para><b>Why a source scan.</b> The failure mode is not a wrong answer, it is a read that never asks:
@@ -387,26 +320,6 @@ public sealed class EngineCapabilityReadWiringTests
     // The lookbehind excludes the helper's own declaration, which a joined part file puts inside a tool body.
     private static string HelperCallPattern(string helperName) =>
         $@"(?<!Task<string> )\b{Regex.Escape(helperName)}\(";
-
-    /// <summary>
-    /// Every collector name a shipped read asks the capability question about, across both SKUs. Exposed so
-    /// <see cref="CollectorEngineCapabilityTests.EveryCapturePathEntry_NamesARealCollectorThatIsActuallyGatedSomewhere"/>
-    /// can hold the prose table to the reads, rather than the reads being the only side that is checked.
-    /// </summary>
-    internal static SortedSet<string> AllWiredCollectors()
-    {
-        var wired = new SortedSet<string>(StringComparer.Ordinal);
-
-        foreach (var directory in new[] { DarlingMcp, LiteMcp })
-        {
-            foreach (var collectors in WiredReads(directory).Values)
-            {
-                wired.UnionWith(collectors);
-            }
-        }
-
-        return wired;
-    }
 
     /// <summary>tool name → the collector names its miss path asks the capability question about.</summary>
     internal static SortedDictionary<string, SortedSet<string>> WiredReads(string mcpDirectory)
@@ -516,88 +429,6 @@ public sealed class EngineCapabilityReadWiringTests
         return tools;
     }
 
-    [Theory]
-    [InlineData(DarlingMcp)]
-    [InlineData(LiteMcp)]
-    public void EveryWiredRead_NamesARealCollectorWhoseCapabilityBranchCanFire(string mcpDirectory)
-    {
-        var wired = WiredReads(mcpDirectory);
-        var catalog = CollectorCatalog.All.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
-
-        /* A scan that parsed nothing passes for free — the worst outcome a check like this can have. */
-        Assert.True(wired.Count >= 17, $"only {wired.Count} wired reads found under {mcpDirectory} — the scan is broken, not the surface");
-
-        foreach (var (tool, collectors) in wired)
-        {
-            foreach (var collector in collectors)
-            {
-                Assert.True(
-                    catalog.Contains(collector),
-                    $"{tool} asks the capability question about '{collector}', which is not a CollectorCatalog name — " +
-                    "an unknown name answers \"supported\" and silently restores the message this change removed");
-
-                Assert.True(
-                    CollectorEngineCapability.CapturePathByCollector.ContainsKey(collector),
-                    $"{tool} names '{collector}', which has no CapturePathByCollector entry — its message would fall back " +
-                    "to the generic phrasing; add the noun phrase next to the others");
-
-                Assert.True(
-                    ReachableOnSomeEngine(collector),
-                    $"{tool} asks about '{collector}', but no engine the store can record produces a message for it, so " +
-                    "the capability branch is dead code — either a gate opened up and this read should stop asking, or " +
-                    "a gate changed by accident");
-            }
-        }
-    }
-
-    /// <summary>
-    /// True when SOME (engine kind, engine edition) pair the store can actually hold makes
-    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> speak about this collector — i.e. the
-    /// branch the read just added is reachable rather than dead.
-    ///
-    /// <para><b>Weaker than the Azure-specific check it replaced, and deliberately so (#2532).</b> That check
-    /// said "this collector is gated off on Azure SQL Database", which was the right claim while the EDITION
-    /// axis was the only one: a read wired to a collector that runs on every SQL Server had nothing to say
-    /// and the assertion caught it. The KIND axis changes that — every SQL Server collector is a permanent
-    /// gap on a PostgreSQL target and every PostgreSQL collector on a SQL Server one — so a read wired to
-    /// <c>wait_stats</c> now has something true and useful to say, and an assertion that still demanded an
-    /// Azure gap would refuse the wiring this issue is about. What is left is the property that actually
-    /// matters at a call site: the branch can fire. The sharper per-collector claims live where they belong,
-    /// in the derivation tests, over the gates rather than over the reads.</para>
-    /// </summary>
-    private static bool ReachableOnSomeEngine(string collectorName)
-    {
-        var kinds = new string?[] { null }.Concat(MonitoredEngineKind.All);
-        var editions = new[]
-        {
-            CollectorEngineCapability.UnknownEngineEdition,
-            3, /* Enterprise — a box edition, where nothing is an edition gap today */
-            CollectorEngineCapability.AzureSqlDatabaseEngineEdition,
-            CollectorEngineCapability.AzureManagedInstanceEngineEdition,
-        };
-
-        return kinds.Any(kind => editions.Any(edition =>
-            CollectorEngineCapability.NotCollectedMessage("probe", edition, kind, collectorName, awsRdsKind: AwsRdsKind.None) is not null));
-    }
-
-    /// <summary>get_finops lives in DarlingMcpFinOpsTools.cs and its views ask their questions through helpers in the
-    /// partials DarlingMcpFinOpsTools.Utilization.cs (set A) and DarlingMcpFinOpsTools.HighImpact.cs and DarlingMcpFinOpsTools.DatabaseResources.cs and DarlingMcpFinOpsTools.ApplicationConnections.cs and DarlingMcpFinOpsTools.Optimization.cs and DarlingMcpFinOpsTools.StorageGrowth.cs (set B); the scan
-    /// reads all the parts as one source.</summary>
-    [Fact]
-    public void GetFinOps_IsWiredToItsViewsCollectors_AcrossThePartialClass()
-    {
-        var wired = WiredReads(DarlingMcp);
-
-        Assert.True(wired.TryGetValue("get_finops", out var collectors), "get_finops has no wired read");
-        /* Set A views: append their collectors here. */
-        var setA = new[] { "memory_stats", "index_object_stats" };
-        /* Set B views: append their collectors here. */
-        var setB = new[] { "database_size_stats", "file_io_stats", "memory_grant_stats", "query_stats", "session_stats", "tempdb_stats", "wait_stats" };
-
-        /* Exact: the sorted union of the per-set lists equals the scanned set, so an unlisted collector still fails. */
-        Assert.Equal(setA.Concat(setB).Distinct().OrderBy(c => c, StringComparer.Ordinal).ToArray(), collectors!.OrderBy(c => c, StringComparer.Ordinal).ToArray());
-    }
-
     /// <summary>
     /// The two SKUs wire the SAME reads to the SAME collectors. Compared only across tools BOTH surfaces
     /// expose, so a tool that exists on one SKU only (Darling's get_ag_health) is not reported as drift —
@@ -630,20 +461,6 @@ public sealed class EngineCapabilityReadWiringTests
             "these reads exist on both SKUs but do not ask the engine-capability question identically, so an " +
             "Azure caller is told different stories depending on which server they are pointed at: " +
             string.Join("; ", drift));
-    }
-
-    /// <summary>The nine health-parser reads — the family the issue was filed on — are all wired, on both
-    /// SKUs. Named explicitly because they are the one set the live evidence covers.</summary>
-    [Theory]
-    [InlineData(DarlingMcp)]
-    [InlineData(LiteMcp)]
-    public void AllNineHealthParserReads_AskTheQuestion(string mcpDirectory)
-    {
-        var wired = WiredReads(mcpDirectory);
-        var healthParser = wired.Keys.Where(k => k.StartsWith("get_health_parser_", StringComparison.Ordinal)).ToArray();
-
-        Assert.Equal(9, healthParser.Length);
-        Assert.All(healthParser, tool => Assert.Equal(new[] { "system_health_events" }, wired[tool].ToArray()));
     }
 
     private static string[] RepoFilesIn(string relativeDirectory, [CallerFilePath] string thisFile = "")

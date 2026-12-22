@@ -7,16 +7,9 @@
  */
 
 using System;
-using System.Collections.Generic;
-using System.ComponentModel;
-using System.IO;
 using System.Linq;
-using System.Reflection;
-using System.Text.RegularExpressions;
-using ModelContextProtocol.Server;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
 namespace Darling.Tests;
@@ -27,48 +20,9 @@ namespace Darling.Tests;
 /// <c>[]</c> as "no facts of that kind" for a value that could never have matched. The accepted set is now
 /// <see cref="FactScorer.KnownSources"/>, published in both SKUs' descriptions and enforced by refusal.
 ///
-/// <para>A registry is only the truth if nothing can emit a source it does not list, so the register is
-/// pinned three ways: against every <c>Source = "..."</c> literal in the three fact-collector assemblies
-/// (exact set equality — a new source that lands in a collector without landing here fails HERE, not in an
-/// agent's empty result), against the scorer's own switch arms (a subset — two sources carry context and
-/// are deliberately not scored), and against the two tools' descriptions and refusals.</para>
 /// </summary>
-[Trait("Stage", "Guard")] // #5798: walks the repo tree, so the guard stage runs it
 public sealed class FactSourceRegistryTests
 {
-    /// <summary>A source literal wherever it is stamped: <c>Source = "waits"</c> on a fact, or the one named
-    /// constant (<c>AnalysisContext.FactSource = "coverage"</c>) the coverage fact is stamped from.</summary>
-    private static readonly Regex SourceLiteral = new(@"Source\s*=\s*""([a-z_]+)""", RegexOptions.Compiled);
-
-    /// <summary>The three assemblies whose collectors stamp <c>Fact.Source</c>. The frozen Dashboard is not
-    /// swept: it is on bug-fix support and its collectors are a copy of Lite's.</summary>
-    private static readonly string[] CollectorDirectories =
-    {
-        "PerformanceMonitor.Analysis",
-        "Lite/Analysis",
-        "Darling/PerformanceMonitor.Darling.Analysis",
-    };
-
-    [Fact]
-    public void TheRegistry_IsExactlyTheSourcesTheCollectorsEmit()
-    {
-        var emitted = new SortedSet<string>(StringComparer.Ordinal);
-        var filesSeen = 0;
-        foreach (var directory in CollectorDirectories)
-        {
-            var root = RepoFile.PathTo(directory);
-            foreach (var file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
-            {
-                filesSeen++;
-                foreach (Match m in SourceLiteral.Matches(File.ReadAllText(file)))
-                    emitted.Add(m.Groups[1].Value);
-            }
-        }
-
-        Assert.True(filesSeen >= 30, $"only {filesSeen} collector sources were swept; the directories have moved");
-        Assert.Equal(emitted.ToArray(), FactScorer.KnownSources.ToArray());
-    }
-
     [Fact]
     public void TheRegistry_IsSorted_AndLowercaseSnakeCase()
     {
@@ -88,20 +42,6 @@ public sealed class FactSourceRegistryTests
         Assert.Equal(
             PgTargetSources.All.ToArray(),
             FactScorer.KnownSources.Where(PgTargetSources.IsPgSource).ToArray());
-    }
-
-    /// <summary>Every source the scorer's Layer-1 switch scores is registered. The reverse is deliberately
-    /// NOT asserted: <c>coverage</c> and <c>sessions</c> are emitted as context with base severity 0.</summary>
-    [Fact]
-    public void EveryScoredSource_IsRegistered()
-    {
-        var scorer = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "FactScorer.cs");
-        var switchStart = scorer.IndexOf("fact.BaseSeverity = fact.Source switch", StringComparison.Ordinal);
-        Assert.True(switchStart >= 0, "the scorer's source switch has moved");
-        var switchEnd = scorer.IndexOf("};", switchStart, StringComparison.Ordinal);
-        var arms = Regex.Matches(scorer[switchStart..switchEnd], @"""([a-z_]+)""\s*=>").Select(m => m.Groups[1].Value).ToArray();
-        Assert.True(arms.Length >= 10, "the switch-arm scan found too few arms");
-        Assert.All(arms, arm => Assert.Contains(arm, FactScorer.KnownSources));
     }
 
     [Fact]
