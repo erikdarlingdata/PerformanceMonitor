@@ -38,11 +38,9 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The 24/7 collection loop: loads darling.json, bootstraps the bundled Postgres (<see cref="DarlingManagedPostgres"/>), migrates the
-/// store, and runs every scheduled collector on <see cref="CollectorScheduleDefaults"/> through <see cref="DarlingCollectorRunner"/>.
-/// A failing server or collector is retried and never ends the loop. A denied DBCC in trace_flags is a PERMISSIONS run, never a
-/// 0-row SUCCESS (#5633 item 19). Alerts evaluate every 30 seconds, analysis
-/// (<see cref="DarlingAnalysisService"/>) every 30 minutes through <see cref="AnalysisNotificationService"/>.
+/// The 24/7 collection loop: loads darling.json, bootstraps <see cref="DarlingManagedPostgres"/>, migrates the store, runs
+/// collectors, alerts and analysis. A failing server or collector is retried and never ends the loop. A denied DBCC in
+/// trace_flags is a PERMISSIONS run, never a 0-row SUCCESS (#5633 item 19).
 /// </summary>
 public sealed partial class DarlingWorker : BackgroundService
 {
@@ -339,15 +337,12 @@ public sealed partial class DarlingWorker : BackgroundService
         bool StartPassDoesHourlyWork = true);
 
     /// <summary>
-    /// Every idempotent store-object ensure, in the one order the start path and the hourly store-maintenance tick both run (#3817).
-    /// The order is load-bearing and named on the steps. Left out of the tick, each for its own reason:
-    /// <see cref="TimescaleSupport.EnsureRetentionPoliciesAsync"/> (already a tick tenant, #3812),
-    /// <see cref="TimescaleSupport.LogSupersededHourlyRollupCoverageAsync"/> (a line per superseded pair), the baseline backfill (#1757) and
-    /// hole repair (#3653 Q10) (bulk materializations, launched not awaited), and <see cref="DarlingModuleMap"/>'s refresh (#5578).
-    ///
-    /// <para>The compression ENABLE statements (<c>ALTER TABLE ... SET (timescaledb.compress ...)</c>) take an ACCESS EXCLUSIVE lock even
-    /// when they change nothing, so each is issued only for a table whose settings differ (#3817). collection_log's waits at most
-    /// <see cref="TimescaleSupport.HourlyDdlLockTimeout"/> (#4951).</para>
+    /// Every idempotent store-object ensure, in the load-bearing order the start path and hourly tick both run (#3817).
+    /// Not in the tick: <see cref="TimescaleSupport.EnsureRetentionPoliciesAsync"/> (already a tick tenant, #3812),
+    /// <see cref="TimescaleSupport.LogSupersededHourlyRollupCoverageAsync"/>, the baseline backfill (#1757) and hole
+    /// repair (#3653 Q10) (both launched, not awaited) and <see cref="DarlingModuleMap"/>'s refresh (#5578).
+    /// <para>Compression ENABLE takes ACCESS EXCLUSIVE even as a no-op, so it runs only where settings differ (#3817).
+    /// collection_log waits at most <see cref="TimescaleSupport.HourlyDdlLockTimeout"/> (#4951).</para>
     /// </summary>
     private static readonly StoreObjectConvergenceStep[] s_storeObjectConvergence =
     {

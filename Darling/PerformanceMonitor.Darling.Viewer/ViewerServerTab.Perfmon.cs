@@ -18,11 +18,10 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Perfmon inner tab, copied from Lite's perfmon picker and chart with reads rewired to Postgres. The picker uses the
-/// SHARED <see cref="PerfmonPacks"/>, defaults to General Throughput, caps pack fills and "Select All" at 12 counters, orders
-/// checked counters to the top, and "Clear All" clears only the FILTERED visible set. A reentrancy guard covers programmatic
-/// checkbox writes, and the chart update is generation-guarded with a 12-series cap (see <see cref="UpdatePerfmonChartFromPickerAsync"/>).
-/// Lite's per-chart drill-down context menu is not ported.
+/// The Perfmon inner tab, copied from Lite's perfmon picker and chart with reads from Postgres, using the SHARED
+/// <see cref="PerfmonPacks"/>.
+/// "Clear All" clears only the FILTERED visible set. A reentrancy guard covers programmatic checkbox writes, and the chart update is
+/// generation-guarded (<see cref="UpdatePerfmonChartFromPickerAsync"/>). Lite's per-chart drill-down context menu is not ported.
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -190,14 +189,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// Redraws the picker's selected counters. Each series goes through <see cref="DeltaSeriesShaping"/> before ScottPlot
-    /// (#3653 A7), classified by its STORED <c>cntr_type</c> (V132): a rate counter plots delta / interval, a gauge plots its raw
-    /// value as a level, and everything else plots its raw delta with " (Δ/interval)" on its legend entry. The #3702 name-suffix
-    /// proxy (<c>/sec</c> = rate) is the fallback for a series with no stored type, and never says "gauge". A counter's type does
-    /// not change, so the series takes ANY point's non-null type. A stored interval of 0 plots NaN on a delta series, which
-    /// ScottPlot draws as a line break, so a restart reads as absence (with #1944's cadence gap rule); a level ignores the
-    /// interval. The Y label is composed from the bases plotted, so a mixed selection is labelled as mixed. The Y ceiling
-    /// ignores the NaNs.
+    /// Redraws the selected counters via <see cref="DeltaSeriesShaping"/> by stored <c>cntr_type</c> (#3653 A7, V132): a rate
+    /// is delta / interval, a gauge raw value, else raw delta labelled " (Δ/interval)". No stored type: the #3702 <c>/sec</c>
+    /// suffix means rate, never "gauge". A series takes any point's type. Interval 0 plots NaN on deltas (a restart reads as a
+    /// break, with #1944's gap rule), levels ignore it. The Y label names the bases plotted and the ceiling ignores NaNs.
     /// </summary>
     private async Task UpdatePerfmonChartFromPickerAsync()
     {

@@ -14,11 +14,9 @@ namespace PerformanceMonitor.Notifications;
 public static class AlertHistoryEscalationSeed
 {
     /// <summary>
-    /// SQL that keeps a row unless EVERY attempted channel failed: <c>alert_sent</c> false with a non-null
-    /// <c>send_error</c>, the engine's <c>FailedSendBackoff.EveryChannelFailed</c> test. Such a fire puts the tier
-    /// back (<c>TierEscalation.Restore</c>), so the history must not seed it. A legacy <c>undelivered</c> row
-    /// (null error) cannot be told apart from an unconfigured, throttled, muted or folded row and is counted.
-    /// That is harmless: only a Warning seeds, so it can only make the next Critical an escalation, never held.
+    /// Drops a row only when EVERY channel failed (<c>alert_sent</c> false and <c>send_error</c> not null): that fire restores
+    /// the tier (<c>TierEscalation.Restore</c>), so history must not seed it. A legacy <c>undelivered</c> row is counted, which
+    /// is harmless: only a Warning seeds, so the next Critical can only be an escalation.
     /// </summary>
     public const string KeepUnlessEveryChannelFailedFilter = "\nAND   (alert_sent OR send_error IS NULL)";
 
@@ -45,13 +43,9 @@ public static class AlertHistoryEscalationSeed
     public static bool IsOpen(DateTime fireAtUtc, DateTime? resolvedAtUtc) => resolvedAtUtc is not { } resolved || resolved < fireAtUtc;
 
     /// <summary>
-    /// The tier to seed: the tier of the newest fire row (<paramref name="fireAtUtc"/>, read from its
-    /// <paramref name="contextJson"/> the way <c>AlertHistoryRowSeverity.FiredAt</c> does), or null when there is
-    /// no fire, the fire carries no tier, or a resolution row is as new as the fire or newer. At an exact tie the
-    /// resolution wins, since a seed that revived the incident would bypass a cooldown for one that is over.
-    /// <para>Volume Free Space persists a tier only when the fire is Critical, so its Warning rows have none.
-    /// <paramref name="tierWhenRowCarriesNone"/> is what such a row means: Warning for that family, null for
-    /// every other.</para>
+    /// Tier of the newest fire row (<paramref name="contextJson"/>, read as <c>AlertHistoryRowSeverity.FiredAt</c> does). Null
+    /// with no fire or tier, or a resolution as new or newer: a tie goes to the resolution, else a finished incident bypasses
+    /// a cooldown. Volume Free Space stores a tier only for Critical: <paramref name="tierWhenRowCarriesNone"/> is Warning for it.
     /// </summary>
     public static AlertSeverityLevel? Resolve(
         DateTime? fireAtUtc, string? contextJson, DateTime? resolvedAtUtc, AlertSeverityLevel? tierWhenRowCarriesNone = null)

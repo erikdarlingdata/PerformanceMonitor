@@ -213,13 +213,9 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Releases the lock entry its constructor was handed.
-    /// <para>Thread affinity is a latent hazard (#2463): <c>ExitReadLock</c> throws <see cref="SynchronizationLockException"/>
-    /// on a thread that did not enter, and these locks are held across <c>await</c>. It holds because DuckDB.NET 1.5.5's
-    /// async methods complete synchronously. <c>DuckDbLockModelTests.DuckDbAsyncStillCompletesOnTheCallingThread</c> is the
-    /// tripwire after a driver bump.</para>
-    /// <para>Do not add an <c>IsReadLockHeld</c> guard: on the wrong thread it is false, the exit is skipped and the entry
-    /// is held forever, which wedges every maintenance operation. The loud exception is the better failure.</para>
+    /// Releases the lock entry. <c>ExitReadLock</c> throws off the entering thread and these locks span <c>await</c> (#2463).
+    /// It holds because DuckDB.NET 1.5.5 async completes synchronously (<c>DuckDbLockModelTests</c> is the tripwire).
+    /// <para>Do not add an <c>IsReadLockHeld</c> guard: on the wrong thread it skips the exit and wedges all maintenance.</para>
     /// </summary>
     private sealed class LockReleaser : IDisposable
     {

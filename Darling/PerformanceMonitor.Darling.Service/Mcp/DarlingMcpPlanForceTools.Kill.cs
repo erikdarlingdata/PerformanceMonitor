@@ -20,11 +20,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The kill tool as a prepare step and a write step (#7108, child of #6980). The prepare step runs every check after the gate and the dry run from stored
-/// facts, never <c>agent_action</c>. The write step takes the returned binding and sends the kill. <c>kill_session</c> calls both in order.
-/// <para>The executor refuses a call without the permit. The write checks the binding (#7109): SQL Server and Azure compare the session id, login time and
-/// <c>last_request_end_time</c>, PostgreSQL compares the pid, start second, <c>xact_start</c> and <c>state_change</c>. A session that ran something new since
-/// the dry run is refused as <c>session_changed</c> and nothing is killed.</para>
+/// <c>kill_session</c> as a prepare step then a write step (#7108, #6980). Prepare runs every check and the dry run from
+/// stored facts, never <c>agent_action</c>. The executor refuses a call without the permit.
+/// <para>The write checks the binding (#7109): session id, login time and <c>last_request_end_time</c> on SQL Server and Azure,
+/// pid, start second, <c>xact_start</c> and <c>state_change</c> on PostgreSQL. A session that ran something new since the
+/// dry run is refused as <c>session_changed</c> and nothing is killed.</para>
 /// </summary>
 public sealed partial class DarlingMcpPlanForceTools
 {
@@ -71,14 +71,14 @@ public sealed partial class DarlingMcpPlanForceTools
     internal const string SessionNotCollected = "session_not_collected";
 
     /// <summary>
-    /// One row when the session is part of what Darling collected for the server since the request's window opened. $1 server_id, $2 request_id, $3 session id,
-    /// $4 login_time as the server's clock stored it, $5 login_time in UTC, $6 the Azure SQL Database the kill is aimed at, or NULL for SQL Server.
-    /// <para>The window opens a day before the request (falling back to the last day when the request is unknown). <c>opened_at</c> is a timestamptz, so the
-    /// start is converted to UTC once, while <c>collection_time</c> is a naive UTC timestamp.</para>
-    /// <para>A head blocker counts when its stored sign-in time is the one named (the <c>blocking_login_time</c> from <c>get_blocking</c>). Blocked sessions,
-    /// blocked-process reports and active queries store no sign-in time, so they count by session id and only a row collected at or after the login, so an
-    /// earlier holder of the same id cannot vouch. The kill batch still compares the login time with the engine's.</para>
-    /// <para>On Azure SQL Database a session id is unique only inside one database, so every arm also needs <c>database_name</c> to equal $6. A row with none cannot be placed.</para>
+    /// One row when Darling collected the session for the server since the window opened. $1 server_id, $2 request_id,
+    /// $3 session id, $4 login_time (server clock), $5 login_time UTC, $6 Azure SQL Database name, NULL for SQL Server.
+    /// <para>The window opens a day before the request (last day if unknown). <c>opened_at</c> is timestamptz, so it converts
+    /// to UTC once: <c>collection_time</c> is naive UTC.</para>
+    /// <para>A head blocker counts when its stored sign-in time is the named one (<c>get_blocking</c>'s <c>blocking_login_time</c>).
+    /// Blocked sessions, blocked-process reports and active queries store none, so they count by session id and only when
+    /// collected at or after the login, so an earlier holder cannot vouch. The kill batch still compares the engine's login time.</para>
+    /// <para>Azure SQL Database session ids are unique only per database, so every arm needs <c>database_name</c> = $6.</para>
     /// </summary>
     internal const string SessionCollectedSql = @"
 WITH w AS (SELECT (COALESCE((SELECT r.opened_at FROM config.investigation_requests AS r WHERE r.request_id = $2), now()) AT TIME ZONE 'UTC') - interval '1 day' AS since)
@@ -168,11 +168,11 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_blocking_edges AS e, w
     }
 
     /// <summary>
-    /// Prepare step, SQL Server and Azure SQL Database: the server's clock, its settings row, the Azure database checks, the dry-run batch and, on SQL Server, the
-    /// exclusion list against the database the batch read the session in.
-    /// The caller records <see cref="KillPrepareStop.RecordReason"/> as a refusal on its request, then answers <see cref="KillPrepareStop.FixedAnswer"/>, or renders
-    /// <see cref="KillPrepareStop.NotDone"/> with its own dry-run flag. <paramref name="knownClock"/> is the clock when the caller already read it.
-    /// <paramref name="azureDatabaseChecked"/> is true when the caller already ran and passed the Azure database checks (#11770).
+    /// Prepare step, SQL Server and Azure: clock, settings row, Azure database checks, dry run, then (SQL Server) the
+    /// exclusion list against the database the dry run read the session in. The caller records
+    /// <see cref="KillPrepareStop.RecordReason"/> as a refusal, then answers <see cref="KillPrepareStop.FixedAnswer"/> or renders
+    /// <see cref="KillPrepareStop.NotDone"/> with its own dry-run flag. <paramref name="knownClock"/> is a clock already read,
+    /// <paramref name="azureDatabaseChecked"/> says the Azure checks already passed (#11770).
     /// </summary>
     internal static async Task<SqlKillPrepared> PrepareKillSessionAsync(NpgsqlDataSource postgres, NpgsqlDataSource owner, ILogger logger, ServerActionPermit permit,
         int serverId, string displayName, bool azure, int sessionId, DateTime loginUtc, string? targetDatabase, CancellationToken ct, ServerClock? knownClock = null,

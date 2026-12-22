@@ -17,15 +17,11 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's typed wrapper over the <c>execute_actual_plan</c> command, the "Get Actual Plan" path. Where <c>fetch_plan</c>
-/// (<see cref="FetchLivePlanAsync"/>) READS a cached plan, this RE-EXECUTES the stored query on the target (SET STATISTICS XML ON)
-/// so the plan carries runtime stats. The request rides the command channel to the SERVICE, which holds the live connection.
-///
-/// <para>Identifier-only payload (security): the args carry ONLY the stored-row key (query_hash + database_name), never SQL text.
-/// The service resolves the text and estimated plan from its own store before re-executing, so a command writer cannot make it
-/// run arbitrary SQL against a target (see <c>ActualPlanRequest</c>). Enqueuing is a config write, so a read-only <c>viewer</c>
-/// seat throws <see cref="ViewerReadOnlyException"/>. The command row is DELETED after its terminal result is read (the plan XML
-/// can be large).</para>
+/// "Get Actual Plan": <c>execute_actual_plan</c> RE-EXECUTES the stored query on the target (SET STATISTICS XML ON) via the
+/// service, where <see cref="FetchLivePlanAsync"/> reads a cached plan.
+/// <para>Security: args carry only the stored-row key (query_hash + database_name), never SQL text. The service resolves
+/// the text from its own store (<c>ActualPlanRequest</c>). Read-only <c>viewer</c> seats throw
+/// <see cref="ViewerReadOnlyException"/>. The command row is deleted once its result is read.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -48,11 +44,9 @@ public sealed partial class ViewerDataService
             s_planFetchArgsOptions);
 
     /// <summary>
-    /// Reads the query text (and stored estimated plan) the SERVICE will run for a <c>query_stats</c> actual-plan request, with the
-    /// same SQL (<see cref="ActualPlanStoredQuery.QueryStatsResolveSql"/>) and key as the service (a blank database binds as the
-    /// empty string). A grid row can hold a different text (an older capture or a sample), so the confirm prompt shows THIS text
-    /// and the request carries ITS digest (#5639). Returns null when the store holds no text for the key, and a failed read throws.
-    /// The plan falls back to the history windows' plan lookup, which also finds an oversized plan in the backlog.
+    /// The text and estimated plan the service will run (<see cref="ActualPlanStoredQuery.QueryStatsResolveSql"/>, blank
+    /// database = empty string). The confirm prompt shows THIS text and the request carries ITS digest, as a grid row can
+    /// differ (#5639). Null when the store holds no text, a failed read throws. The plan falls back to the history lookup.
     /// </summary>
     public async Task<StoredActualPlanQuery?> ResolveQueryStatsActualPlanQueryAsync(
         int serverId, string? databaseName, string queryHash, CancellationToken cancellationToken = default)

@@ -11,15 +11,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The ambient snapshot of the FILE half of the #3712 route knob, for the static MCP tools (the <see cref="DarlingPeerDirectory"/> shape).
-/// The knob has two homes since V137: <c>config_alert_settings.analysis_uncorroborated_route</c>, which wins when it holds a route, and
-/// darling.json's <c>analysis.uncorroboratedRoute</c>, which governs when the column is NULL. <c>get_alert_settings</c> reports the
-/// effective route and which home decided it. The resolver is <c>DarlingAlertSettings.ResolveUncorroboratedRoute</c>.
-///
-/// <para>Both config-loading hosts (the worker and the MCP host) publish it, because either may reach its config first. The worker
-/// publishes the file's value whether or not the store has swapped its section in: <c>AnalysisConfig.UncorroboratedRoute</c> stays the
-/// file half across the swap (<c>StoreConfigProvider.LoadViewAsync</c>). Until something publishes, <see cref="UncorroboratedRoute"/> is
-/// null, meaning "the file holds no route", which resolves to <c>default</c>.</para>
+/// The FILE half of the #3712 route knob for the static MCP tools. Since V137 the store column wins when set, else
+/// darling.json's <c>analysis.uncorroboratedRoute</c> (<c>DarlingAlertSettings.ResolveUncorroboratedRoute</c>).
+/// <para>The worker and MCP host both publish, as either may load config first, and the file value survives the store swap.
+/// Null until then ("no file route") resolves to <c>default</c>.</para>
 /// </summary>
 internal static class DarlingFileLevelAlertSettings
 {

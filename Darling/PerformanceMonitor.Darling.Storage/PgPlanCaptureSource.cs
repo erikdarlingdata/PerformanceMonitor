@@ -9,15 +9,12 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V393 (#12361): where each stored PostgreSQL plan came from, on <c>collect.pg_plan_capture</c>. <c>auto_explain</c> is a plan the server ran and logged,
-/// with its real row counts and timings. <c>generic</c> is an estimated plan from <c>EXPLAIN (GENERIC_PLAN)</c>, which never ran the statement, so it has no
-/// duration and no actual rows. One column, NOT NULL with a constant default and a CHECK: PostgreSQL 11 and later add such a column without rewriting the table,
-/// and every row stored before the rung (and every row the <c>pg_plan_capture</c> writer stores, which does not name the column) reads <c>auto_explain</c>, which is
-/// what it is. No backfill. An older build never names the column, so a rollback keeps working, but it would show a <c>generic</c> row as if auto_explain captured it.
-///
-/// <para>The rung also widens <c>ck_config_server_actions_action</c> to accept <c>estimated_plans</c>, the per-server switch of the estimated-plan phase (a server action,
-/// turned on with <c>set_server_action</c>, no row means off). Planning a statement text a database user chose can run that user's STABLE or IMMUTABLE functions as the
-/// hypothetical-index login, so the phase runs only where an operator turned it on. An older build never writes the word, so a rollback needs nothing but the delete in the admin note.</para>
+/// V393 (#12361): where each plan in <c>collect.pg_plan_capture</c> came from: <c>auto_explain</c> (ran and logged) or
+/// <c>generic</c> (<c>EXPLAIN (GENERIC_PLAN)</c>, never ran). The constant default avoids a rewrite on PostgreSQL 11+, and
+/// unnamed rows read <c>auto_explain</c>. A rolled-back build shows a <c>generic</c> row as auto_explain's.
+/// <para>The rung also allows the <c>estimated_plans</c> server action (no row means off). Planning a database user's
+/// statement text can run their STABLE or IMMUTABLE functions as the hypothetical-index login, so it runs only where an
+/// operator enabled it. Rollback needs only the delete in the admin note.</para>
 /// </summary>
 public static class PgPlanCaptureSource
 {

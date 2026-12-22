@@ -7,13 +7,10 @@ using System.Text;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Computes the stable, trackable incident id for an analysis run. v1 treats one run (one time window) as one
-/// incident, so every non-absolution finding in the run shares the id. The id fingerprints the run's primary
-/// (highest-severity) finding, its root key and database scoped to the server, so the same recurring incident keeps the
-/// same id across runs instead of a per-run GUID.
-///
-/// <para>Finer time-clustering within a run and cross-database focus are later slices. Nothing reads the id for
-/// behavior yet.</para>
+/// The stable incident id of an analysis run. v1 treats one run as one incident, so every non-absolution finding shares the id. It
+/// fingerprints the
+/// highest-severity finding (root key and database, scoped to the server), so a recurring incident keeps its id across runs.
+/// <para>Nothing reads the id for behavior yet.</para>
 /// </summary>
 public static class IncidentId
 {
