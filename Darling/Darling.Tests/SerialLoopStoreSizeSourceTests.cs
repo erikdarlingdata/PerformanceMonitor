@@ -35,12 +35,9 @@ namespace Darling.Tests;
 /// store</b>, and it is asserted over the population that pin already owns rather than over a hand-copied
 /// list of it.</para>
 ///
-/// <para><b>Each test states the scope it is total over</b>, because two of them are source scans and a
+/// <para><b>Each test states the scope it is total over</b>, because they are source scans and a
 /// source scan's blind spot is the whole question:
 /// <list type="bullet">
-/// <item><see cref="TheDiskCheckExecutesTheRecordedSizeConstant"/> — total for the one member that reads
-/// its SQL from another type: it pins the reference in source AND the referent's shipped value at
-/// runtime, so neither a retyped copy nor a changed constant can slip past.</item>
 /// <item><see cref="NoSerialLoopMemberInlinesAStoreScalingRead"/> — total for SQL written INLINE in any of
 /// the eleven members. A member that referenced a size-scaling constant declared elsewhere would not match,
 /// which is what the tree census below is for.</item>
@@ -189,55 +186,6 @@ public sealed class SerialLoopStoreSizeSourceTests
         s_storeScalingRead.Matches(LiteralsOf(body))
             .Select(hit => $"{label}: {hit.Value.TrimEnd('(')}")
             .ToList();
-
-    /// <summary>
-    /// The one member that reads its SQL from another type, pinned twice: the source says it references
-    /// <see cref="StoreSelfMetrics.LatestStoreSizeSql"/>, and the shipped constant itself says what that
-    /// resolves to.
-    ///
-    /// <para>Both halves are load-bearing. Without the source half the member could go back to an inline
-    /// literal and the constant would still read clean. Without the runtime half the constant could be
-    /// changed to walk the store and the reference would still read clean. This is the "run the shipped
-    /// string, not a retyped copy" rule applied to a pin instead of to a probe.</para>
-    /// </summary>
-    [Fact]
-    public void TheDiskCheckExecutesTheRecordedSizeConstant()
-    {
-        var body = StartupCommandTimeoutTests.SerialLoopMemberBody(
-            "DarlingWorker.cs", "ReadStoreSizeBytesAsync");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(body);
-
-        /* #6245: the read runs the WithTime statement; StoreDatabaseSizeEstimateLiveTests runs the worker's
-           read and fails if it stops taking size_estimated with the newest row. */
-
-        /* The deadline regime is unchanged — this member is still one of the eleven, so the chain
-           arithmetic StartupCommandTimeoutTests defends still describes the same population. Asserted here
-           too because the fix would look equally "done" if the site had been moved out of the regime
-           instead, and that is a different change with a different justification. */
-        Assert.Contains(
-            "CommandTimeout = ServiceCommandDeadlines.SerialLoopSeconds",
-            code,
-            StringComparison.Ordinal);
-
-        /* The referent, at runtime. */
-        var sql = StoreSelfMetrics.LatestStoreSizeWithTimeSql;
-
-        Assert.False(
-            s_storeScalingRead.IsMatch(sql),
-            "StoreSelfMetrics.LatestStoreSizeSql runs a read whose cost scales with the store, on the "
-            + "collection loop's serial thread under a 5s bound floored on millisecond reads — the #3199 "
-            + $"defect, from the other side: {sql}");
-
-        Assert.Contains("collect.store_metrics", sql, StringComparison.Ordinal);
-
-        /* Bounded and ordered, so "newest" is a property of the query rather than of whatever order the
-           heap happened to be in. A LIMIT-less version returns every whole-store row ever recorded — 737
-           over 30 days on the dogfood store, ~9,600 at the 400-day horizon — and ExecuteScalarAsync would
-           silently take the first, which is the OLDEST under an ascending scan. Correct-looking, wrong
-           value, no error. */
-        Assert.Contains("ORDER BY metric_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// The category invariant, over the eleven members

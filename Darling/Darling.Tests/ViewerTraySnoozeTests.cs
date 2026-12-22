@@ -193,7 +193,9 @@ public sealed class ViewerTraySnoozeTests
     [Fact]
     public void ServiceReloadTickSeconds_IsTheServicesSweepTick()
     {
-        var sweepTick = CommandPlaneCommandTimeoutTests.SecondsOfPrivateTimeSpan("DarlingWorker.cs", "s_sweepInterval");
+        var sweepTick = (int)((TimeSpan)typeof(PerformanceMonitor.Darling.Service.DarlingWorker)
+            .GetField("s_sweepInterval", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .GetValue(null)!).TotalSeconds;
 
         Assert.Equal(ViewerDataService.ServiceReloadTickSeconds, sweepTick);
     }

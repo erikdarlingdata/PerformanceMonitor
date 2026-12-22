@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.PlanAnalysis;
 using PerformanceMonitor.Ui;
@@ -383,6 +384,9 @@ public class ServerPropertyRow : System.ComponentModel.INotifyPropertyChanged
     public long? PhysicalMemoryMb { get => HostHardware ? null : _physicalMemoryMb; set => _physicalMemoryMb = value ?? 0L; }
     public int? SocketCount { get => HostHardware ? null : _socketCount; set => _socketCount = value; }
     public int? CoresPerSocket { get => HostHardware ? null : _coresPerSocket; set => _coresPerSocket = value; }
+    /// <summary><c>sys.dm_os_sys_info.virtual_machine_type_desc</c> from the live read. Null on a row built from the store.</summary>
+    public string? VirtualMachineType { get; set; }
+
     /// <summary>The server's start time on the SERVER's own clock, shown as-is. Never subtract it from the client's clock (#7176).</summary>
     public DateTime? SqlServerStartTime { get; set; }
 
@@ -546,17 +550,9 @@ public class ServerPropertyRow : System.ComponentModel.INotifyPropertyChanged
     public decimal AnnualCost => MonthlyCost * 12m;
 
     // License warning (Increment 5)
-    public string? LicenseWarning
-    {
-        get
-        {
-            if (!Edition.Contains("Standard", StringComparison.OrdinalIgnoreCase)) return null;
-            var warnings = new List<string>();
-            if (CpuCount > 24) warnings.Add($"CPU: {CpuCount} cores (Standard limited to 24)");
-            if (PhysicalMemoryMb > 131072) warnings.Add($"RAM: {PhysicalMemoryMb / 1024}GB (Standard limited to 128GB)");
-            return warnings.Count > 0 ? string.Join("; ", warnings) : null;
-        }
-    }
+    public string? LicenseWarning => StandardEditionLicenseWarning.For(Edition, EngineEdition,
+        StandardEditionLicenseWarning.MajorVersionOf(ProductVersion), _cpuCount, _socketCount, _coresPerSocket,
+        VirtualMachineType, PhysicalMemoryMb);
 
     // Health score (Increment 6)
     /// <summary>The Server Inventory health score, or null when the last 24 hours hold no CPU sample for the server or it has no memory
@@ -694,7 +690,7 @@ public static class FinOpsHealthCalculator
     public static int Overall(int? cpu, int memory, int storage)
     {
         if (cpu is int cpuScore)
-            return (int)(cpuScore * 0.40 + memory * 0.30 + storage * 0.30);
+            return (cpuScore * 40 + memory * 30 + storage * 30) / 100;
 
         /* integer weights, so no floating-point error can truncate 100 to 99 */
         return (memory * 30 + storage * 30) / 60;

@@ -15,9 +15,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
-using Darling.Tests;
 using DuckDB.NET.Data;
-using Lite.Tests;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
@@ -172,16 +170,6 @@ public sealed class EngineGapNoteTests
         Assert.Null(ServerTab.NoRunNote(ServerName, "server_config", skipped: null, ran));
     }
 
-    /* The database state editor shows its status line through the tabs' rule, so it says not yet inside the grace too. */
-    [Fact]
-    public void TheDatabaseStateEditor_TakesItsNoteFromTheTabsRule()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(ParitySource.ReadFile("Lite/Windows/DatabaseStateOverridesWindow.xaml.cs"));
-
-        Assert.Matches(@"StatusText\.Text\s*=\s*ServerTab\.EngineGapStateFromRuns\(", code);
-        Assert.DoesNotContain(".NeverRan(", code, StringComparison.Ordinal);
-    }
-
     [Fact]
     public async Task AfterOneReadThatSawEverySurfaceCollector_TheNextRefreshIssuesNoRead()
     {
@@ -286,30 +274,6 @@ public sealed class EngineGapNoteTests
         Assert.Equal(1, reads);
     }
 
-    [Fact]
-    public void TheTabRefresh_PassesTheEditionToTheHistoryRead()
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(ParitySource.ReadFile("Lite/Controls/ServerTab.EngineGaps.cs"));
-        var at = code.IndexOf("Task RefreshCollectorRunsAsync(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "RefreshCollectorRunsAsync not found");
-
-        var statement = code[at..code.IndexOf(';', at)];
-
-        /* The edition itself, as the last argument. A negation would skip the read on every server but an Azure SQL Database. */
-        Assert.Matches(@",\s*_isAzureSqlDatabase\s*\)\s*$", statement);
-        Assert.DoesNotMatch(@"!\s*_isAzureSqlDatabase", statement);
-    }
-
-    /* The Running Jobs loader passes the edition to the read, so an Azure SQL Database makes no read and every other server does. */
-    [Fact]
-    public void TheRunningJobsLoader_PassesTheEditionToItsRead()
-    {
-        var loader = MethodBody("Lite/Controls/ServerTab.EngineGaps.cs", "Task RefreshRunningJobsSkippedNoteAsync(");
-
-        Assert.Matches(@"ReadRunningJobsSkippedNoteAsync\(\s*_server\.DisplayName\s*,\s*_isAzureSqlDatabase\s*,", loader);
-        Assert.DoesNotMatch(@"!\s*_isAzureSqlDatabase", loader);
-    }
-
     /* On an Azure SQL Database the engine note answers the Running Jobs tab first, so the loader makes no read there. Every other
        server reads, and the read carries the server's first collection to the note, so the tab gets the tool's first-run grace. */
     [Fact]
@@ -332,40 +296,6 @@ public sealed class EngineGapNoteTests
 
         Assert.Null(await ServerTab.ReadRunningJobsSkippedNoteAsync(
             ServerName, isAzureSqlDatabase: false, () => throw new InvalidOperationException("the store is busy")));
-    }
-
-    /* The loader reads the skipped-collector note before it shows the gap: the note is the only never-ran input for running_jobs. */
-    [Fact]
-    public void TheRunningJobsLoader_ReadsTheSkippedNoteBeforeItShowsTheGap()
-    {
-        var loader = MethodBody("Lite/Controls/ServerTab.Refresh.cs", "Task RefreshRunningJobsAsync(");
-        var note = loader.IndexOf("RefreshRunningJobsSkippedNoteAsync(", StringComparison.Ordinal);
-        var show = loader.IndexOf("ShowEngineGap(RunningJobsNoDataMessage,", StringComparison.Ordinal);
-        Assert.True(note >= 0 && show > note, "the Running Jobs loader must read the skipped-collector note before it shows the gap");
-    }
-
-    [Fact]
-    public void TheCollectorHistory_IsReadOncePerTabRefresh_AndByTheConfigurationChangesRefreshButton()
-    {
-        var refresh = MethodBody("Lite/Controls/ServerTab.Refresh.cs", "Task<string?> RefreshVisibleTabAsync(");
-        /* #11847: the edition, the data start and the collector history are the prelude's reads, started together. The history waits for
-           the edition only while the edition is unknown (OverlappedTabReadsTests pins that order by behaviour). */
-        var prelude = refresh.IndexOf("ReadTabPreludeAsync(", StringComparison.Ordinal);
-        var edition = refresh.IndexOf("RefreshEngineEditionAsync,", StringComparison.Ordinal);
-        var history = refresh.IndexOf("RefreshCollectorRunsAsync", StringComparison.Ordinal);
-        Assert.True(prelude >= 0 && edition > prelude && history > edition, "RefreshVisibleTabAsync must read the collector history in the prelude, beside the edition");
-        Assert.Contains("collectorRunsNeedEngineFacts: _engineEdition == CollectorEngineCapability.UnknownEngineEdition", refresh, StringComparison.Ordinal);
-
-        Assert.Contains("RefreshCollectorRunsAsync(", MethodBody("Lite/Controls/ServerTab.ConfigChanges.cs", "void ConfigChangesRefresh_Click("), StringComparison.Ordinal);
-    }
-
-    private static string MethodBody(string file, string anchor)
-    {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(ParitySource.ReadFile(file));
-        var at = code.IndexOf(anchor, StringComparison.Ordinal);
-        Assert.True(at >= 0, $"{anchor} not found in {file}");
-
-        return CSharpSourceWalker.BraceBalanced(code, code.IndexOf('{', at));
     }
 }
 

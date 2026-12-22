@@ -53,7 +53,7 @@ public sealed record PerfCastTenantDatabaseSize(
 /// <item><see cref="ExcludedDatabases"/>: the server's <c>config.config_monitored_servers.excluded_databases</c>, names and patterns the collector never reads.
 /// Null where the server has no registry row.</item>
 /// <item><see cref="RunsCut"/> and <see cref="RowsCut"/>: <c>collect.collection_log</c> query_stats runs in the window whose <c>drain_rows_read</c> exceeds <c>rows_collected</c>,
-/// and the rows between them (statements read and not stored: idle rows and the per-ranking cut). <see cref="RunsAtCandidateCap"/>: runs that read the collector's own candidate
+/// and the rows between them (statements read and not stored: idle rows and the per-ranking cut). <see cref="RunsAtCandidateCap"/>: runs at or near the collector's candidate
 /// cap, its TOP (<see cref="DarlingPerfCastTenantReader.CandidateCap"/> for query stats, the procedure stats collector's for the schema read), so rows past it were not read.
 /// <see cref="RunsWithoutDrainCount"/>: runs with no drain count, whose cut is not known.</item>
 /// </list>
@@ -101,6 +101,9 @@ public static class DarlingPerfCastTenantReader
 
     /// <summary>The query stats collector's candidate TOP: a run reads at most this many statements, by last execution time.</summary>
     public const int CandidateCap = QueryStatsCollector.MaxCandidateRows;
+
+    /// <summary>A query_stats run with this many drained rows is at or near <see cref="CandidateCap"/>: the collector drops its own statements after its TOP.</summary>
+    public const int CapBoundRows = QueryStatsCollector.CapBoundRowThreshold;
 
     /// <summary>The query stats collector's fixed filters, which no store row records: what the attributed share can never include.</summary>
     public static readonly IReadOnlyList<string> CollectorFixedFilters =
@@ -421,7 +424,7 @@ ORDER BY 1, 2";
     internal sealed record RunFacts(IReadOnlyList<string>? ExcludedDatabases, long RunsCut, long RowsCut, long RunsAtCap, long RunsWithoutDrain);
 
     private static Task<RunFacts> ReadRunsAsync(NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, int timeoutSeconds, CancellationToken ct) =>
-        ReadRunsAsync(postgres, CollectorFactsSql, CandidateCap, serverId, start, end, timeoutSeconds, ct);
+        ReadRunsAsync(postgres, CollectorFactsSql, CapBoundRows, serverId, start, end, timeoutSeconds, ct);
 
     /// <summary>The collector run facts <paramref name="sql"/> reads, <see cref="CollectorFactsSql"/> or its procedure stats twin (#10539),
     /// with <paramref name="candidateCap"/> the most candidate rows that collector reads a run: a run that read that many is at its cap.</summary>

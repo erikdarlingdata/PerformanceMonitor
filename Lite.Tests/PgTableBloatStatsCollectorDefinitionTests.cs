@@ -151,7 +151,7 @@ public class PgTableBloatStatsCollectorDefinitionTests
     /// did not fail: it returned a confident 88.59% for a table whose true bloat is 0.50%.</para>
     /// </summary>
     [Theory]
-    [InlineData("bool_or(att.atttypid = 'pg_catalog.name'::regtype)")]
+    [InlineData("bool_or(att.atttypid = 'pg_catalog.name'::regtype AND NOT gen.is_virtual)")]
     [InlineData("count(sts.attname) <> count(att.attname)")]
     [InlineData("MAX(tbl.reltuples) < 0")]
     public void CarriesEveryConditionThatSetsEstimateUnavailable(string condition)

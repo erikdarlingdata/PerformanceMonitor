@@ -151,6 +151,13 @@ public sealed class DarlingMcpPgSessionStatesTools
                 : note;
         }
 
+        /* #12643: only a plain VACUUM is stored with a snapshot or xid age and no horizon age. */
+        if (r.PeakHorizonAge < 0 && (r.PeakXminAge >= 0 || r.PeakXidAge >= 0))
+        {
+            return "Pinned nothing - a plain VACUUM, which PostgreSQL leaves out when it works out what cleanup "
+                 + "may remove.";
+        }
+
         if (r.PeakHorizonAge < 0)
         {
             return "Pinned nothing - no snapshot and no transaction id in any sample. Held a transaction "

@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.PlanAnalysis;
 using PerformanceMonitor.Darling.Storage.FinOps;
@@ -498,6 +499,7 @@ public sealed class ServerPropertyRow
         HardwareUnavailableReason = dto.HardwareUnavailableReason,
         SocketCount = dto.SocketCount,
         CoresPerSocket = dto.CoresPerSocket,
+        VirtualMachineType = dto.VirtualMachineType,
         IsHadrEnabled = dto.IsHadrEnabled,
         IsClustered = dto.IsClustered,
         /* #2359: the CONFIG SNAPSHOT time, not a freshness heartbeat. */
@@ -520,6 +522,8 @@ public sealed class ServerPropertyRow
     public long? PhysicalMemoryMb { get => FinOpsInventoryFigures.PhysicalMemoryMb(EngineEdition, _physicalMemoryMb); set => _physicalMemoryMb = value ?? 0L; }
     public int? SocketCount { get => FinOpsInventoryFigures.SocketCount(EngineEdition, _socketCount); set => _socketCount = value; }
     public int? CoresPerSocket { get => FinOpsInventoryFigures.CoresPerSocket(EngineEdition, _coresPerSocket); set => _coresPerSocket = value; }
+    /// <summary><c>sys.dm_os_sys_info.virtual_machine_type_desc</c>, which the license warning reads. Null when not collected.</summary>
+    public string? VirtualMachineType { get; set; }
     /// <summary>The server's LOCAL start clock (sys.dm_os_sys_info), stored verbatim. The grid shows <see cref="StartTimeText"/>.</summary>
     public DateTime? SqlServerStartTime { get; set; }
 
@@ -658,7 +662,8 @@ public sealed class ServerPropertyRow
     public string? ProvisioningNote => string.IsNullOrEmpty(ProvisioningStatus) ? ProvisioningVerdict.NoStatusNote : null;
 
     /// <summary>License-limit warning for Standard edition (CPU/RAM caps). Same math as Lite.</summary>
-    public string? LicenseWarning => FinOpsInventoryFigures.LicenseWarning(Edition, EngineEdition, _cpuCount, _physicalMemoryMb);
+    public string? LicenseWarning => FinOpsInventoryFigures.LicenseWarning(Edition, EngineEdition,
+        StandardEditionLicenseWarning.MajorVersionOf(ProductVersion), _cpuCount, _socketCount, _coresPerSocket, VirtualMachineType, _physicalMemoryMb);
 
     /// <summary>The Server Inventory health score, or null when the last 24 hours hold no CPU sample for the server or it has no memory
     /// sample: the grid says which (<see cref="HealthDisplay"/>), not a score built from the memory and storage defaults (<see cref="FinOpsUtilizationFigures.HealthScore(bool, decimal, int, int, decimal)"/>).</summary>

@@ -89,7 +89,9 @@ public static class PgQueryTagRules
                 QueryTagRuleField.Host => identity.ClientAddr,
                 _ => identity.DatabaseName,
             };
-            if (QueryTagPattern.MatchesWhole(rule.Pattern, value))
+            if (QueryTagPattern.MatchesWhole(rule.Pattern, value)
+                || (rule.Field == QueryTagRuleField.Host && value is not null
+                    && QueryTagPattern.MatchesWhole(rule.Pattern, value + HostMask(value))))
             {
                 return rule;
             }
@@ -97,4 +99,7 @@ public static class PgQueryTagRules
 
         return null;
     }
+
+    /* A rule written as 10.0.0.5/32, the form stored before #12643, still matches the bare address. */
+    private static string HostMask(string address) => address.Contains(':') ? "/128" : "/32";
 }

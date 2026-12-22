@@ -173,7 +173,7 @@ public sealed class DarlingWebEndpointsTests
     /// the parameter; without the dispatch argument the page's filter is silently ignored and shows every wait.
     /// </summary>
     [Fact]
-    public void ReadEndpoints_ActiveQueries_DeclaresWaitType()
+    public async Task ReadEndpoints_ActiveQueries_DeclaresAndReadsWaitType()
     {
         var read = DarlingWebEndpoints.CatalogDescriptors["get_active_queries"];
         Assert.Equal(
@@ -184,8 +184,41 @@ public sealed class DarlingWebEndpointsTests
         Assert.False(waitType.Required);
         Assert.Null(waitType.Default);
 
-        var source = RepoFile.ReadRepoFileLf("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs");
-        Assert.Contains("Str(c, \"wait_type\"), Rows(c, \"limit\", 50), 2000, AsOf(c)", source, StringComparison.Ordinal);
+        /* The dispatch binds the filter: a declared wait_type that is never read returns every wait's rows. There is no
+           store, so only the keys asked of the query are checked. */
+        var query = new KeyRecordingQuery();
+        var context = new DefaultHttpContext();
+        context.Request.Query = query;
+        await Record.ExceptionAsync(() => DarlingWebEndpoints.BuildReadDispatch()["get_active_queries"](context, null!, null!));
+        Assert.Contains("wait_type", query.Asked);
+    }
+
+    private sealed class KeyRecordingQuery : IQueryCollection
+    {
+        public HashSet<string> Asked { get; } = new(StringComparer.Ordinal);
+
+        public Microsoft.Extensions.Primitives.StringValues this[string key]
+        {
+            get { Asked.Add(key); return default; }
+        }
+
+        public bool TryGetValue(string key, out Microsoft.Extensions.Primitives.StringValues value)
+        {
+            Asked.Add(key);
+            value = default;
+            return false;
+        }
+
+        public bool ContainsKey(string key) { Asked.Add(key); return false; }
+
+        public int Count => 0;
+
+        public ICollection<string> Keys => Array.Empty<string>();
+
+        public IEnumerator<KeyValuePair<string, Microsoft.Extensions.Primitives.StringValues>> GetEnumerator() =>
+            Enumerable.Empty<KeyValuePair<string, Microsoft.Extensions.Primitives.StringValues>>().GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     /* ── response-kind mapping (the error envelope -> 500, the invalid envelope -> 400 as the body, the '{'-sniff -> 200, miss envelope -> 200) ── */

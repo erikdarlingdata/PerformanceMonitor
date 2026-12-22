@@ -218,9 +218,8 @@ SELECT @count;";
                 else
                 {
                     /*
-                    Pre-2019: TDE is the only commonly-used feature still restricted
-                    to Enterprise Edition since 2016 SP1. Use dm_db_persisted_sku_features
-                    to detect it — the DMV correctly reports TDE on these versions.
+                    Pre-2019: only TDE is checked (dm_db_persisted_sku_features reports
+                    it on these versions), so the confidence stays down.
                     */
                     using var featCmd = new SqlCommand(@"
 DECLARE
@@ -265,12 +264,13 @@ END;", sqlConn);
                         {
                             Category = "Licensing",
                             Severity = "High",
-                            Confidence = advancedAgCount > 0 ? "Medium" : "High",
+                            Confidence = advancedAgCount > 0 ? "Low" : "Medium",
                             Finding = advancedAgCount > 0
                                 ? "Enterprise Edition: review Availability Group requirements before downgrading"
-                                : "Enterprise Edition with no Enterprise-only features detected",
-                            Detail = "No databases use Transparent Data Encryption (TDE), the only feature " +
-                                     "still restricted to Enterprise Edition since SQL Server 2016 SP1. " +
+                                : "Enterprise Edition: no database uses TDE (only TDE was checked)",
+                            Detail = "No databases use Transparent Data Encryption (TDE). Only TDE was checked: other features, " +
+                                     "such as Resource Governor, online index operations, or more cores or memory than Standard Edition can use, " +
+                                     "can also need Enterprise Edition on this version. " +
                                      "Review whether Standard Edition would meet workload requirements for potential license savings." +
                                      agDowngradeCaveat,
                             EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null
@@ -327,6 +327,8 @@ END;", sqlConn);
         var cpuWindowCoversDay = CpuWindowCoversEnough(await GetOldestCpuSampleAgeAsync(serverId, TimeSpan.FromHours(24)));
         RecommendationRow? computeCpuRow = null;
         var computeCpuTarget = 0;
+        RecommendationRow? computeMemoryRow = null;
+        int? computeMemoryTarget = null;
 
         /* #11777: rules 2, 3 and 12 share one utilization read, started by the first rule that asks. Each awaits it inside
            its own try block, so a failed read still reports under all three rule labels. */
@@ -416,11 +418,12 @@ AND   collection_time >= $2";
                 if (sampleCount >= 16)
                 {
                     var memRatio = (decimal)p95Mb / util.PhysicalMemoryMb;
-                    var targetMb = Math.Max(8192, p95Mb * 2);
+                    var targetMb = MemoryRightSizingTargetMb(p95Mb);
                     // Compared in the whole GB the text prints, so the advice never reads "of 8GB RAM ... reducing to ~8GB".
                     if (memRatio < 0.50m && targetMb / 1024 < util.PhysicalMemoryMb / 1024)
                     {
-                        recommendations.Add(new RecommendationRow
+                        computeMemoryTarget = targetMb;
+                        recommendations.Add(computeMemoryRow = new RecommendationRow
                         {
                             Category = "Memory",
                             Severity = memRatio < 0.30m ? "High" : "Medium",
@@ -762,31 +765,25 @@ AND   collection_time >= $2";
                     }
                 }
 
-                // Memory prescription: needs >= 4 GB physical and a handful of samples
-                if (physMb >= 4096 && physMb > 0 && memSampleCount >= 16)
+                // Memory prescription. One memory row per server, by the CPU pair's rule.
+                if (VmMemoryTargetMb(physMb, p95MemMb, memSampleCount) is int targetMb
+                    && PrescriptiveMemoryRowWins(computeMemoryTarget, targetMb))
                 {
                     var memRatio = (decimal)p95MemMb / physMb;
-                    int targetMb = 0;
-                    if (memRatio < 0.25m)
-                        targetMb = Math.Max(4096, physMb / 4);
-                    else if (memRatio < 0.40m)
-                        targetMb = Math.Max(4096, physMb / 2);
-
-                    if (targetMb > 0 && targetMb / 1024 < physMb / 1024)
+                    if (computeMemoryRow != null)
+                        recommendations.Remove(computeMemoryRow);
+                    recommendations.Add(new RecommendationRow
                     {
-                        recommendations.Add(new RecommendationRow
-                        {
-                            Category = "Hardware",
-                            Severity = "Medium",
-                            Confidence = "Medium",
-                            Finding = $"Memory: reduce from {physMb / 1024}GB to {targetMb / 1024}GB (P95 SQL memory uses {PercentText.Of(memRatio)})",
-                            Detail = $"P95 SQL Server memory from {memWindow} is {p95MemMb:N0} MB of {physMb:N0} MB physical RAM ({PercentText.Of(memRatio)}). " +
-                                     $"Reducing to {targetMb / 1024}GB would still leave headroom.",
-                            EstMonthlySavings = monthlyCost > 0
-                                ? monthlyCost * (1m - (decimal)targetMb / physMb) * 0.30m
-                                : null
-                        });
-                    }
+                        Category = "Hardware",
+                        Severity = "Medium",
+                        Confidence = "Medium",
+                        Finding = $"Memory: reduce from {physMb / 1024}GB to {targetMb / 1024}GB (P95 SQL memory uses {PercentText.Of(memRatio)})",
+                        Detail = $"P95 SQL Server memory from {memWindow} is {p95MemMb:N0} MB of {physMb:N0} MB physical RAM ({PercentText.Of(memRatio)}). " +
+                                 $"Reducing to {targetMb / 1024}GB would still leave headroom.",
+                        EstMonthlySavings = monthlyCost > 0
+                            ? monthlyCost * (1m - (decimal)targetMb / physMb) * 0.30m
+                            : null
+                    });
                 }
             }
         }
@@ -930,6 +927,23 @@ HAVING COUNT(*) >= 24";
     /// </summary>
     internal static bool PrescriptiveCpuRowWins(int? computeTargetCores, int prescriptiveTargetCores) =>
         computeTargetCores is not int compute || prescriptiveTargetCores > compute;
+
+    /// <summary>The memory the compute row advises keeping, and the floor of the prescriptive row.</summary>
+    internal static int MemoryRightSizingTargetMb(int p95Mb) => Math.Max(8192, p95Mb * 2);
+
+    /// <summary>The memory the prescriptive row advises keeping, or null when it advises nothing.</summary>
+    internal static int? VmMemoryTargetMb(int physMb, int p95MemMb, long memSampleCount)
+    {
+        if (physMb < 4096 || memSampleCount < 16) return null;
+        var memRatio = (decimal)p95MemMb / physMb;
+        if (memRatio >= 0.40m) return null;
+        var targetMb = Math.Max(memRatio < 0.25m ? physMb / 4 : physMb / 2, MemoryRightSizingTargetMb(p95MemMb));
+        return targetMb / 1024 < physMb / 1024 ? targetMb : null;
+    }
+
+    /// <summary>The memory twin of <see cref="PrescriptiveCpuRowWins"/>: more memory kept wins, and a tie keeps the compute row.</summary>
+    internal static bool PrescriptiveMemoryRowWins(int? computeTargetMb, int prescriptiveTargetMb) =>
+        computeTargetMb is not int compute || prescriptiveTargetMb > compute;
 
     /// <summary>How long ago the oldest CPU sample inside the last <paramref name="window"/> was taken (rule 2 reads the last 24 hours): zero when there is none or the read fails.</summary>
     private async Task<TimeSpan> GetOldestCpuSampleAgeAsync(int serverId, TimeSpan window)

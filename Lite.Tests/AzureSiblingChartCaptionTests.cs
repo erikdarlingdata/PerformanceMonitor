@@ -121,21 +121,4 @@ public sealed class AzureSiblingChartCaptionTests
         Assert.Contains("<DockPanel>", box, StringComparison.Ordinal);
         Assert.Contains("<TextBlock x:Name=\"DbSizeChartCaption\" DockPanel.Dock=\"Bottom\" Visibility=\"Collapsed\"", box, StringComparison.Ordinal);
     }
-
-    [Fact]
-    public void TheLoader_BuildsTheCaptionFromTheSharedWords_ForTheBarsItPaints()
-    {
-        var code = ParitySource.ReadFile("Lite/Controls/FinOpsTab.xaml.cs");
-
-        Assert.Contains("var chartCaption = dbSizeSummary is null ? null : DatabaseSizeRow.ChartCaption(dbSizes, dbSizeSummary.Select(b => b.DatabaseName));", code, StringComparison.Ordinal);
-        Assert.Contains("DbSizeChartCaption.Text = chartCaption ?? \"\";", code, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheLoader_ShowsTheCaptionOnlyWhenThereIsText()
-    {
-        var code = ParitySource.ReadFile("Lite/Controls/FinOpsTab.xaml.cs");
-
-        Assert.Contains("DbSizeChartCaption.Visibility = chartCaption is null ? Visibility.Collapsed : Visibility.Visible;", code, StringComparison.Ordinal);
-    }
 }

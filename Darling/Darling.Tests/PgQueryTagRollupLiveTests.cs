@@ -73,11 +73,11 @@ public sealed class PgQueryTagRollupLiveTests
 
     private static string Quote(string? text) => text is null ? "NULL" : "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'";
 
-    private static Task SampleAsync(Ctx c, DateTime at, string? app, string state, string? waitEventType = null, string? user = "svc", string? db = "sales") =>
+    private static Task SampleAsync(Ctx c, DateTime at, string? app, string state, string? waitEventType = null, string? user = "svc", string? db = "sales", string client = "10.0.0.5") =>
         ExecAsync(c.Store,
             "INSERT INTO collect.pg_session_states (collection_id, collection_time, server_id, server_name, pid, database_name, username, application_name, "
             + "client_addr, backend_type, state, wait_event_type) VALUES ("
-            + $"{CollectionIdGenerator.Next()}, {Literal(at)}, {PgServer}, 'pg-one', 100, {Quote(db)}, {Quote(user)}, {Quote(app)}, '10.0.0.5', "
+            + $"{CollectionIdGenerator.Next()}, {Literal(at)}, {PgServer}, 'pg-one', 100, {Quote(db)}, {Quote(user)}, {Quote(app)}, {Quote(client)}, "
             + $"'client backend', {Quote(state)}, {Quote(waitEventType)})", c.Ct);
 
     private static async Task<int> TagAsync(Ctx c, string name)
@@ -127,6 +127,33 @@ public sealed class PgQueryTagRollupLiveTests
             Assert.Equal(2, section.GetProperty("untagged").GetProperty("active_session_samples").GetDouble());
             Assert.Equal(4, section.GetProperty("total").GetProperty("active_session_samples").GetDouble());
             Assert.Contains("not CPU time", section.GetProperty("unit").GetString() ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
+    /// <summary>A sample stored with a /32 or /128 suffix and one without are one client, and a host rule written either way matches both (#12643).</summary>
+    [Fact]
+    public async Task AClientAddressStoredWithAndWithoutItsMask_IsOneClient()
+    {
+        await WithStoreAsync(async c =>
+        {
+            var at = DateTime.UtcNow.AddMinutes(-30);
+            var tag = await TagAsync(c, "billing");
+            await RuleAsync(c, "host", "10.0.0.5/32", tag);
+            await RuleAsync(c, "host", "2001:db8::5", tag);
+            foreach (var client in new[] { "10.0.0.5/32", "10.0.0.5", "2001:db8::5/128", "2001:db8::5" })
+            {
+                await SampleAsync(c, at, "billing-api", "active", client: client);
+            }
+
+            var identities = await new QueryTagRuleStore(c.Source).ReadPgSessionIdentitiesAsync(PgServer, at.AddHours(-1), at.AddHours(1), c.Ct);
+            Assert.Equal(
+                [("10.0.0.5", 2L), ("2001:db8::5", 2L)],
+                identities.Select(i => (i.Identity.ClientAddr!, i.Samples)).OrderBy(i => i.Item1, StringComparer.Ordinal));
+
+            using var doc = JsonDocument.Parse(await DarlingMcpQueryTagRollupTools.GetResourceUseByTagCore(
+                c.Source, "pg-one", 2, null, 25, null, null, c.Ct));
+            var row = PgSection(doc).GetProperty("tag_rows").EnumerateArray().Single(r => r.GetProperty("tag").GetString() == "billing");
+            Assert.Equal(4, row.GetProperty("own").GetProperty("active_session_samples").GetDouble());
         });
     }
 
