@@ -233,9 +233,10 @@ FROM generate_series(1, 20) AS g",
             {
                 await SeedAsync(connection, ct, MinutesAgo(40 - i * 10), "capped", deadTuples: 70_000 + i * 1_000, vacuumThreshold: 60_050);
                 await SeedAsync(connection, ct, MinutesAgo(40 - i * 10), "below", deadTuples: 70_000 + i * 1_000, vacuumThreshold: 55_050);
+                await SeedAsync(connection, ct, MinutesAgo(40 - i * 10), "above", deadTuples: 70_000 + i * 1_000, vacuumThreshold: 65_050);
             }
 
-            foreach (var table in new[] { "capped", "below" })
+            foreach (var table in new[] { "capped", "below", "above" })
             {
                 await SeedLogRunsAsync(connection, ct, table, isAnalyze: false, fromMinute: 1, toMinute: 20);
             }
@@ -262,6 +263,9 @@ FROM generate_series(1, 20) AS g",
             Assert.Contains("Raise the trigger to about 60,050 dead rows instead of 55,050. The server's autovacuum_vacuum_max_threshold stops it there.",
                 items["\"public\".\"below\""].GetProperty("summary").GetString(), StringComparison.Ordinal);
             Assert.DoesNotContain(OwnCap, items["\"public\".\"capped\""].GetProperty("summary").GetString(), StringComparison.Ordinal);
+            /* A line above the server cap comes from a higher cap of the table's own, so the server cap does not stop it. */
+            Assert.Contains("Raise the trigger to about 130,100 dead rows instead of 65,050. Cost:",
+                items["\"public\".\"above\""].GetProperty("summary").GetString(), StringComparison.Ordinal);
 
             bodySucceeded = true;
         }

@@ -414,8 +414,8 @@ public static class PgVacuumRecommendations
 
             if (raisedTrigger > current)
             {
-                /* The server cap also stops a raise that would pass it, so the figure shown is the line the table will get. */
-                var stop = t.VacuumMaxThreshold is { } max && max > 0 && raisedTrigger > max ? max : (long?)null;
+                /* The server cap also stops a raise that would pass it. A line already above it has a cap of its own, which the note below names. */
+                var stop = t.VacuumMaxThreshold is { } max && max > current && raisedTrigger > max ? max : (long?)null;
                 var stopNote = stop is null ? string.Empty : " The server's autovacuum_vacuum_max_threshold stops it there.";
                 raisedTrigger = stop ?? raisedTrigger;
                 var raiseNumbers = new Dictionary<string, double>(numbers, StringComparer.Ordinal)
