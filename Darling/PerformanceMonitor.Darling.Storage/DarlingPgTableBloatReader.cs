@@ -392,6 +392,9 @@ public static class DarlingPgTableBloatReader
     /// </summary>
     public const double StaleStatisticsChurnRatio = 0.2;
 
+    /// <summary>
+    /// Whether this row's bloat estimate may be shown. The one copy of the rule in C#: the MCP tool and the WPF grid both use
+    /// it, so the two surfaces agree on what is publishable.
     /// <para>Suppressed when any of these holds:</para>
     /// <list type="number">
     /// <item><c>estimate_unavailable</c>: no column statistics, usually permissions (<c>pg_stats</c> needs SELECT, which
