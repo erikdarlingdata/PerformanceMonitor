@@ -1512,7 +1512,7 @@ internal static class PgDisplay
            orthogonal fact the horizon columns already carry. */
         var longIdleTransaction = !unknown
             && r.IdleInTransactionSamples > 0
-            && r.PeakStateDurationMs >= IdleWithoutHorizonAttentionMs;
+            && r.PeakIdleInTransactionDurationMs >= IdleWithoutHorizonAttentionMs;
 
         var caveats = new List<string>();
         if (r.StateWasRedacted)
