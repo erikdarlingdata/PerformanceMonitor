@@ -143,6 +143,26 @@ public static class DarlingPgCapacityForecastReader
 
     public const string EngineSql = "SELECT engine_kind FROM servers WHERE server_id = $1";
 
+    /// <summary>Only what the disk forecast reads (engine, host and cloud rows), for the analysis pass. The other sections are empty.</summary>
+    public static async Task<Data> ReadDiskAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        string? engine = null;
+        await using (var command = Command(postgres, EngineSql, serverId))
+        {
+            engine = await command.ExecuteScalarAsync(cancellationToken) as string;
+        }
+
+        var host = await ReadSectionAsync(postgres, HostSql, serverId, asOfUtc.AddDays(-DiskDays), asOfUtc,
+            r => new HostDay(Utc(r.GetDateTime(0)), Text(r, 1), Number(r, 2), Number(r, 3), Text(r, 4)), cancellationToken);
+        var cloud = await ReadSectionAsync(postgres, CloudSql, serverId, asOfUtc.AddDays(-DiskDays), asOfUtc,
+            r => new CloudDay(Text(r, 0) ?? string.Empty, r.GetString(1), r.GetDouble(2), Utc(r.GetDateTime(3))), cancellationToken);
+
+        return new Data(engine, host, cloud, new([], null), new([], null), new([], null), new([], null), new([], null), new([], null));
+    }
+
     public static async Task<Data> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, CancellationToken cancellationToken = default)
     {

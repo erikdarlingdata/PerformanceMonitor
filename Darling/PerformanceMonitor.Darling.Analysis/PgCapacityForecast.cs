@@ -109,6 +109,9 @@ public static class PgCapacityForecast
     public static readonly Windows ConnectionWindows = new(14, 7, 30, 18);
     public static readonly Windows SizeWindows = new(14, 7, 60, 30);
 
+    /// <summary>The disk section alone.</summary>
+    public static PgDiskForecast BuildDisk(Data data, DateTime asOfUtc) => Disk(data, asOfUtc);
+
     public static PgCapacityForecastResult Build(Data data, DateTime asOfUtc)
     {
         var disk = Disk(data, asOfUtc);
