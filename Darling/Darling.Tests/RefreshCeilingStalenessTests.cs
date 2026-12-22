@@ -689,20 +689,4 @@ public sealed class RefreshCeilingStalenessTests
         logger.Joined == "(no log lines captured)"
             ? 0
             : logger.Joined.Split(" | ", StringSplitOptions.None).Length;
-
-    /// <summary>
-    /// A sibling project's REAL source, resolved from <c>[CallerFilePath]</c> — no fixture copy to go stale,
-    /// which is the whole point of parsing source in the first place.
-    /// </summary>
-    private static string ReadSibling(string thisFile, string project, string file)
-    {
-        var path = Path.GetFullPath(Path.Combine(
-            Path.GetDirectoryName(thisFile)!, "..", project, file));
-
-        Assert.True(File.Exists(path),
-            $"{file} was not found at '{path}'. This guard parses the REAL file (resolved from "
-            + "[CallerFilePath], so there is no copy to go stale); restore the path rather than pointing it "
-            + "at a fixture.");
-        return RepoFile.ReadRepoFile(path);
-    }
 }
