@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using PerformanceMonitor.Collectors;
+
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
@@ -23,6 +25,8 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// 0 for transports without a zone-stamped prefix and when the setting could not be read.</param>
 /// <param name="CsvRecordsDiscarded">#4053 part c1: records the csv parser discarded as a resync fragment or bad shape, the twin of
 /// <see cref="PerformanceMonitor.Collectors.PgLogEventsCollector.CsvRecordsDiscardedMeasurement"/>. 0 outside the csvlog-aware ingestors.</param>
+/// <param name="CsvDiscards">#12603: the same discards split by cause, counted only for a read whose carry committed. Its
+/// <see cref="CsvDiscardCounts.Total"/> is <paramref name="CsvRecordsDiscarded"/> for the ingestors that report it.</param>
 /// <param name="ForgedCaptures">#4053 part c3: captures the plan ingestor's csvlog route skipped because the query id or
 /// duration did not match the shape a real <c>auto_explain</c> capture has, the twin of
 /// <see cref="PerformanceMonitor.Collectors.PgPlanCaptureCollector.ForgedCaptureMeasurement"/>. 0 outside that ingestor.</param>
@@ -47,7 +51,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 public readonly record struct RdsIngestOutcome(
     int Rows, bool SourceReached, int ForeignZoneLines = 0, int CsvRecordsDiscarded = 0, int ForgedCaptures = 0,
     int RaiseShapedSkipped = 0, int FilesSkipped = 0, bool ResumeFileMissing = false, long StoreMs = 0,
-    bool ErrorVerbosityReread = false, int SlowStatementsDropped = 0)
+    bool ErrorVerbosityReread = false, int SlowStatementsDropped = 0, CsvDiscardCounts CsvDiscards = default)
 {
     /// <summary>
     /// The source was never asked — this target's host is not an RDS or Aurora endpoint, so this transport
@@ -62,10 +66,10 @@ public readonly record struct RdsIngestOutcome(
     public static RdsIngestOutcome Read(
         int rows, int foreignZoneLines = 0, int csvRecordsDiscarded = 0, int forgedCaptures = 0,
         int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, bool errorVerbosityReread = false,
-        int slowStatementsDropped = 0)
+        int slowStatementsDropped = 0, CsvDiscardCounts csvDiscards = default)
         => new(rows, true, foreignZoneLines, csvRecordsDiscarded, forgedCaptures, raiseShapedSkipped,
             filesSkipped, resumeFileMissing, ErrorVerbosityReread: errorVerbosityReread,
-            SlowStatementsDropped: slowStatementsDropped);
+            SlowStatementsDropped: slowStatementsDropped, CsvDiscards: csvDiscards);
 
     /// <summary>
     /// This cycle's outcome after another read pass (#4708): counts add, the source was reached if either pass reached it,
@@ -83,5 +87,6 @@ public readonly record struct RdsIngestOutcome(
             ResumeFileMissing || next.ResumeFileMissing,
             StoreMs + next.StoreMs,
             ErrorVerbosityReread || next.ErrorVerbosityReread,
-            SlowStatementsDropped + next.SlowStatementsDropped);
+            SlowStatementsDropped + next.SlowStatementsDropped,
+            CsvDiscards.Plus(next.CsvDiscards));
 }

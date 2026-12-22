@@ -294,7 +294,8 @@ public sealed partial class DarlingCollectorRunner
             (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, readinessMs + outcome.StoreMs);
 
         var measurements = MeasurementsFor(server, foreignZoneLines: 0, outcome.CsvRecordsDiscarded,
-            outcome.ForgedCaptures, filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing);
+            outcome.ForgedCaptures, filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing,
+            csvDiscards: outcome.CsvDiscards);
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, measurements,
             RdsIngestNote(outcome, RdsPlanLogNotReachedNote, RdsPlanLogEmptyNote));
@@ -430,7 +431,7 @@ LIMIT 1";
 
         var measurements = MeasurementsFor(
             server, outcome.ForeignZoneLines, outcome.CsvRecordsDiscarded, raiseShapedSkipped: outcome.RaiseShapedSkipped,
-            filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing);
+            filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing, csvDiscards: outcome.CsvDiscards);
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, measurements,
             RdsIngestNote(outcome, RdsDeadlockLogNotReachedNote, RdsDeadlockLogEmptyNote));
@@ -541,7 +542,8 @@ LIMIT 1";
     /// self-hosted collectors.</summary>
     private IReadOnlyList<CollectorMeasurement> MeasurementsFor(
         ServerRuntime server, int foreignZoneLines, int csvRecordsDiscarded = 0, int forgedCaptures = 0,
-        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, int slowStatementsDropped = 0)
+        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, int slowStatementsDropped = 0,
+        CsvDiscardCounts csvDiscards = default)
     {
         if (foreignZoneLines <= 0 && csvRecordsDiscarded <= 0 && forgedCaptures <= 0 && raiseShapedSkipped <= 0
             && filesSkipped <= 0 && !resumeFileMissing && slowStatementsDropped <= 0)
@@ -565,6 +567,8 @@ LIMIT 1";
         {
             context.Measure(PgLogEventsCollector.CsvRecordsDiscardedMeasurement, csvRecordsDiscarded);
         }
+
+        MeasureCsvDiscardCauses(context, csvDiscards);
 
         /* #4053 part c3: the RDS plan ingestor's forged-capture count, under the label the self-hosted collector records.
            DarlingWorker's WithForgedCaptureNote reads that label off any collector's measurements, so this attaches the
@@ -592,6 +596,52 @@ LIMIT 1";
         }
 
         return context.Measurements;
+    }
+
+    /// <summary>Records that failed the csvlog shape check (#12603). The five per-cause counts sit beside the unchanged
+    /// <c>csv_records_discarded</c> total, each written only when it fired.</summary>
+    internal const string CsvDiscardShapeMeasurement = "csv_discard_shape";
+
+    /// <summary>Records cut at the head of a read that began inside a record (#12603).</summary>
+    internal const string CsvDiscardHeadFragmentMeasurement = "csv_discard_head_fragment";
+
+    /// <summary>Carried unfinished records dropped for passing the carry bound (#12603).</summary>
+    internal const string CsvDiscardCarryBoundMeasurement = "csv_discard_carry_bound";
+
+    /// <summary>Portions RDS cut at its size limit and ended with its truncation notice (#12603).</summary>
+    internal const string CsvDiscardTruncationNoticeMeasurement = "csv_discard_truncation_notice";
+
+    /// <summary>Carried unfinished records dropped when their file rotated away (#12603).</summary>
+    internal const string CsvDiscardRotationMeasurement = "csv_discard_rotation";
+
+    internal static void MeasureCsvDiscardCauses(CollectorContext context, CsvDiscardCounts discards)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (discards.ShapeRejected > 0)
+        {
+            context.Measure(CsvDiscardShapeMeasurement, discards.ShapeRejected);
+        }
+
+        if (discards.HeadFragment > 0)
+        {
+            context.Measure(CsvDiscardHeadFragmentMeasurement, discards.HeadFragment);
+        }
+
+        if (discards.CarryOverBound > 0)
+        {
+            context.Measure(CsvDiscardCarryBoundMeasurement, discards.CarryOverBound);
+        }
+
+        if (discards.TruncationNotice > 0)
+        {
+            context.Measure(CsvDiscardTruncationNoticeMeasurement, discards.TruncationNotice);
+        }
+
+        if (discards.RotationDrop > 0)
+        {
+            context.Measure(CsvDiscardRotationMeasurement, discards.RotationDrop);
+        }
     }
 
     /// <summary>
@@ -653,7 +703,7 @@ LIMIT 1";
 
         var measurements = MeasurementsFor(server, outcome.ForeignZoneLines, outcome.CsvRecordsDiscarded,
             filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing,
-            slowStatementsDropped: outcome.SlowStatementsDropped);
+            slowStatementsDropped: outcome.SlowStatementsDropped, csvDiscards: outcome.CsvDiscards);
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, measurements,
             RdsIngestNote(outcome, RdsLogEventsNotReachedNote, RdsLogEventsEmptyNote));
