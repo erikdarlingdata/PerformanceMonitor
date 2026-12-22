@@ -20,7 +20,7 @@ namespace PerformanceMonitor.Alerting;
 /// </param>
 /// <param name="ObservedWindowCount">
 /// The window count already counted. Separate from <c>RollingCountAlertGate</c>'s watermark, which advances only on
-/// an alert; this advances on every observation, so no event counts twice.
+/// an alert. This advances on every observation, so no event counts twice.
 /// </param>
 /// <param name="IncidentStartedUtc">
 /// When the incident was first observed. A change marks a new incident.

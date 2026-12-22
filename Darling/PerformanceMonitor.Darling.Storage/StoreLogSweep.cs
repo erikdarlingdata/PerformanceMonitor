@@ -22,7 +22,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para>A collector, not an on-demand read, because the log is a weekday ring that truncates
 /// (<c>log_truncate_on_rotation</c>). It stores a census (see <see cref="StoreLogClassifier"/>).</para>
 /// <para>Internal self-telemetry (#2068, #2674): plain tables absent from <c>CollectorCatalog.All</c>, so no purge
-/// recurses onto them and no <c>collection_log</c> row exists; <c>collect.store_log_captures</c> is the denominator.</para>
+/// recurses onto them and no <c>collection_log</c> row exists, so <c>collect.store_log_captures</c> is the denominator.</para>
 /// <para>Parses no timestamp: <c>%m</c> renders in the host's <c>log_timezone</c>, so it bins on the UTC capture
 /// instant.</para>
 /// </summary>

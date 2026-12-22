@@ -90,7 +90,7 @@ public static class ViewerCommandDeadlines
 
     /// <summary>
     /// The store-service command plane (<c>ViewerDataService.Commands.cs</c>: enqueue, poll, delete). Single-row
-    /// operations on <c>config_command</c>; the delete removes a credential-bearing row and should not give up early.
+    /// operations on <c>config_command</c>. The delete removes a credential-bearing row and should not give up early.
     /// <para>Short so <c>PollCommandResultAsync</c>'s budget, checked only between iterations, is the binding one. Too
     /// short and the poll throws where the caller expects null.</para>
     /// </summary>

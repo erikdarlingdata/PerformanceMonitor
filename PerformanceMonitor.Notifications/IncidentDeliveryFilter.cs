@@ -18,7 +18,7 @@ namespace PerformanceMonitor.Notifications;
 /// <para>Delivery filters, persistence does not: returns a copy, so the <c>config_alert_log</c> row (read by MCP,
 /// triage, Viewer and <c>AlertMuteContext.PopulateFromDetailText</c>) keeps every incident. Same split as
 /// #3317.</para>
-/// <para>Per-event mode (#1141) is unchanged; its "+N more" overflow message is filtered here (#3330).</para>
+/// <para>Per-event mode (#1141) is unchanged, and its "+N more" overflow message is filtered here (#3330).</para>
 /// </summary>
 public static class IncidentDeliveryFilter
 {

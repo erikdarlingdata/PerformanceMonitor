@@ -541,7 +541,7 @@ internal readonly record struct HeldSlotMark(DateTime Due, long Counted, TimeSpa
 /// would clear "Collection Falling Behind" during an outage.
 /// <para>The due stamp does not move in a hold, so the loss is a function of the clock (<see cref="Lost"/>) and a
 /// <see cref="HeldSlotMark"/> keeps what was counted (<see cref="Newly"/>). A slot is lost once the next is due
-/// (a run-time collector's once the grace passes); the stamp's own slot is the run after the hold.</para>
+/// (a run-time collector's once the grace passes). The stamp's own slot is the run after the hold.</para>
 /// <para>On release the loop calls <see cref="SkipCreditFloor.Resume"/> so nothing counts twice.</para>
 /// </summary>
 internal static class HeldSlots

@@ -49,7 +49,7 @@ public sealed class IncidentCooldown
 
     /// <summary>
     /// Decides whether to send, seeding unseen keys and evicting stale ones. Does not stamp: call <see cref="Stamp"/> only
-    /// after a successful send, which stamps every candidate key. Sends when any key is fresh; the per-key verdicts are
+    /// after a successful send, which stamps every candidate key. Sends when any key is fresh. The per-key verdicts are
     /// <see cref="Decision.DeliverableDedupKeys"/> (#3313).
     /// </summary>
     /// <param name="scope">

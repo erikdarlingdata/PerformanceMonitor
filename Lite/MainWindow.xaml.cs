@@ -357,7 +357,7 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// The one window-restore path, for every restore entry point. Only <see cref="Window.Show"/> reconciles the
-    /// Visibility that <see cref="Window.Hide"/> sets; a raw Win32 ShowWindow leaves a blank window (#1050).
+    /// Visibility that <see cref="Window.Hide"/> sets. A raw Win32 ShowWindow leaves a blank window (#1050).
     /// Must be called on the UI thread.
     /// </summary>
     public void RestoreFromTray()
@@ -2159,7 +2159,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// "Dismiss All" in Alert History also acknowledges the matching tab badges (#1092); a null id means all servers.
+    /// "Dismiss All" in Alert History also acknowledges the matching tab badges (#1092). A null id means all servers.
     /// The badge counts blocking/deadlocks, so this uses acknowledge-until-new-event.
     /// </summary>
     private void OnAlertHistoryDismissed(int? dbServerId)

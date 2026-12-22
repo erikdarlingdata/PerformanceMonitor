@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <para>The one place the product acts on a monitored PostgreSQL server. <c>EXPLAIN</c> without <c>ANALYZE</c> does
 /// not run the statement, but planning can evaluate an IMMUTABLE or STABLE function (#6170). So it connects as
 /// <see cref="HypotheticalIndexLogin"/>, never the monitoring login, accepts only SELECT, and rolls back.</para>
-/// <para>Needs <c>EXPLAIN (GENERIC_PLAN)</c> (PostgreSQL 16) because <c>pg_stat_statements</c> text is normalized; older
+/// <para>Needs <c>EXPLAIN (GENERIC_PLAN)</c> (PostgreSQL 16) because <c>pg_stat_statements</c> text is normalized. Older
 /// versions refuse rather than invent parameters. A "no" is a result, not a failure.</para>
 /// </summary>
 public static class HypotheticalIndexExperiment
@@ -572,8 +572,8 @@ public static class HypotheticalIndexExperiment
     /// <c>EXPLAIN (GENERIC_PLAN)</c> command reads <c>$1</c> as a required parameter (08P01).
     /// <para>The binding is NOT the safety (#3385): the text is untrusted (<c>pg_stat_statements</c>) and concatenated into
     /// <c>EXECUTE</c>. Barriers: (1) no <c>ANALYZE</c>, and the planner's function calls run as the low-privilege
-    /// hypothetical-index login (#6170), the strong one; (2) one normalized entry; (3) <c>FOR IN EXECUTE</c> rejects
-    /// multiple statements; (4) rolled back. <see cref="IsSingleStatement"/> is defence in depth. Do not simplify this to
+    /// hypothetical-index login (#6170), the strong one, (2) one normalized entry, (3) <c>FOR IN EXECUTE</c> rejects
+    /// multiple statements, (4) rolled back. <see cref="IsSingleStatement"/> is defence in depth. Do not simplify this to
     /// <c>EXECUTE</c> of a bound value or drop the <c>GENERIC_PLAN</c>/no-<c>ANALYZE</c> shape.</para>
     /// <para>#6143: search_path is pinned to pg_catalog, so the block sets the database's own just before
     /// <c>EXECUTE</c> and restores it. Every function and operator it calls is schema-qualified.</para>

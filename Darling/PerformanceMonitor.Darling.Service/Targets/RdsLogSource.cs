@@ -25,7 +25,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// Fetches PostgreSQL log text from the RDS API, for targets with no filesystem (#2538): <c>auto_explain</c> plans are
 /// only in the log, reached by <c>DownloadDBLogFilePortion</c>. No credentials: the SDK's default chain.
 /// <para>Resume positions are held in memory and saved to <c>collect.collector_state</c> (<see cref="RdsResumeStore"/>,
-/// #4704). An unresumable one falls back to the newest file's tail; re-reading is harmless because rows dedup.</para>
+/// #4704). An unresumable one falls back to the newest file's tail. Re-reading is harmless because rows dedup.</para>
 /// <para>A position names one file and RDS rotates, so the marked file is finished first, then the newest. Files
 /// between are counted, not read.</para>
 /// <para>The marker moves only on <see cref="CommitResume"/>, after the rows are stored. Advancing in the fetch would
@@ -567,7 +567,7 @@ public sealed class RdsLogSource
     }
 
     /// <summary>
-    /// The PostgreSQL log files of one kind, newest first; older ones are finished before the read moves on (#4708).
+    /// The PostgreSQL log files of one kind, newest first. Older ones are finished before the read moves on (#4708).
     /// Filtered by name (the list carries other logs) and sorted by last-written (name order puts 2026-08-9 after
     /// 2026-08-10). Reads every page. Excludes <c>.csv</c>/<c>.json</c> siblings (#3997): the parsers expect stderr format.
     /// <para>No openable log raises instead of answering "nothing", which would read as an opened, empty log (#2633,
