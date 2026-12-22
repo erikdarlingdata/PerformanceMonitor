@@ -245,8 +245,8 @@ public sealed class ViewTemplatesTests
     {
         var js = ViewsJs;
 
-        Assert.Contains("The ready-made dashboards are scoped to a server, so they appear once the fleet has one.", js, StringComparison.Ordinal);
-        Assert.Contains("Scoped to a server", js, StringComparison.Ordinal);
+        Assert.Contains("Add a server to use the ready-made dashboards.", js, StringComparison.Ordinal);
+        Assert.Contains("Add a server to use this.", js, StringComparison.Ordinal);
         Assert.Contains("mount(status, errorStrip(\"Pick a server first.\"));", js, StringComparison.Ordinal);
         Assert.Contains("res.message || \"Could not create this dashboard.\"", js, StringComparison.Ordinal);
 

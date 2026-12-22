@@ -34,7 +34,7 @@ export function buildViewMetaFields({ meta, view, session, views, onChange }) {
   const folderInput = el("input", {
     class: "editor-input",
     type: "text",
-    placeholder: "Folder (optional)",
+    placeholder: "Folder",
     "aria-label": "Folder",
     maxlength: String(MAX_FOLDER_LENGTH),
     list: listId,
@@ -42,7 +42,7 @@ export function buildViewMetaFields({ meta, view, session, views, onChange }) {
   folderInput.value = typeof meta.folder === "string" ? meta.folder : "";
   const datalist = el("datalist", { id: listId }, folderNames(views).map((name) => el("option", { value: name })));
 
-  const personalBox = el("input", { class: "editor-check", type: "checkbox", "aria-label": "Personal (listed only for you)" });
+  const personalBox = el("input", { class: "editor-check", type: "checkbox", "aria-label": "Personal view" });
   if (choice.disabled && !access.personal) meta.personal = false;
   personalBox.checked = meta.personal === true;
   personalBox.disabled = choice.disabled || access.readOnly;
@@ -75,8 +75,8 @@ export function buildViewMetaFields({ meta, view, session, views, onChange }) {
     el("div", { class: "editor-meta" }, [
       el("label", { class: "editor-field" }, [el("span", { class: "field-label", text: "Folder" }), folderInput, datalist]),
       el("div", { class: "editor-field field-enabled" }, [
-        el("label", { class: "editor-check-row" }, [personalBox, el("span", { text: " Personal (listed only for you)" })]),
-        el("div", { class: "muted view-meta-note", text: "Personal views are listed only for you, but anyone who can sign in can still open one by its number, and MCP lists it." }),
+        el("label", { class: "editor-check-row" }, [personalBox, el("span", { text: " Personal view" })]),
+        el("div", { class: "muted view-meta-note", text: "Listed only for you. Others can still open it by number, and MCP lists it." }),
         choice.disabled && !access.readOnly
           ? el("div", { class: "muted view-meta-note", ...(choice.signOut ? {} : { text: choice.reason }) },
             choice.signOut ? [choice.reason, el("a", { href: "/auth/logout", text: "sign out" }), " and sign in again."] : [])

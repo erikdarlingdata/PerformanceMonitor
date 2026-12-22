@@ -250,7 +250,7 @@ function section(title, children) {
 function reportBlock(rep) {
   const found = rep.root_cause_found === true ? "Root cause found" : rep.root_cause_found === false ? "Root cause not found" : null;
   const head = [rep.agent_id ? "Agent " + rep.agent_id : null, rep.submitted_at ? "reported " + localTime(rep.submitted_at) : null, found]
-    .filter(Boolean).join(" · ");
+    .filter(Boolean).join(", ");
   const parts = [el("div", { class: "muted", text: head })];
   if (rep.verdict != null) parts.push(el("div", {}, [el("strong", { text: "Verdict: " }), el("span", { text: valueText(rep.verdict) })]));
   if (rep.summary != null) parts.push(el("div", {}, [el("strong", { text: "Summary: " }), el("pre", { class: "jh-detail-message", text: valueText(rep.summary) })]));
@@ -296,7 +296,7 @@ function detailPane(row, data, access, single, offNote) {
     row.claimed_by ? "agent " + row.claimed_by : "no agent",
     claimed ? "claimed " + localTime(claimed) : "never claimed",
     row.reported_at ? "reported " + localTime(row.reported_at) : "not reported",
-  ].join(" · ");
+  ].join(", ");
   const parts = [
     el("div", { class: "jh-detail-head" }, [
       el("strong", { class: "jh-detail-title", tabindex: "-1", text: "Request on " + (serverLabel(row) || "?") + " (" + (row.family || "?") + ")" }),
@@ -312,7 +312,7 @@ function detailPane(row, data, access, single, offNote) {
   if (closer) parts.push(closer);
 
   if (reports.length) {
-    parts.push(noticeStrip("A report is an agent's own claim: unreviewed and self-attributed, not a finding."));
+    parts.push(noticeStrip("An agent wrote this report, and nobody has reviewed it."));
     parts.push(section("Report" + (reports.length > 1 ? "s" : ""), reports.map(reportBlock)));
   } else {
     parts.push(section("Report", [emptyStrip("No agent has reported on this request.")]));
@@ -385,7 +385,7 @@ function changesSection(res) {
   if (!changes.length) return section("Agent changes", [emptyStrip("No agent change on this request."), link]);
   return section("Agent changes (" + changes.length + ")", [
     VIZ.table({ changes }, { id: "request-agent-changes", rowsKey: "changes", columns: REQUEST_CHANGE_COLUMNS, emptyText: "No agent changes." }),
-    el("div", { class: "muted", text: "Undo is a person's action, on the Agent changes tab." }),
+    el("div", { class: "muted", text: "To undo, use the Agent changes tab." }),
     link,
   ]);
 }
@@ -461,7 +461,7 @@ export function renderInvestigations(main, requestId) {
   const family = select("Family", FAMILIES, choices.family, (v) => { choices.family = v; reload(); });
   mount(main, [
     el("div", { class: "page-head" }, [el("h2", { text: "Investigations" }), el("div", { class: "spacer" }), state, family]),
-    el("div", { class: "muted", text: "Requests the service opened for agents to look into, newest first. Pick a request to read its report and journal; a sign-in that can make changes can also close it." }),
+    el("div", { class: "muted", text: "Requests opened for agents, newest first. Pick one to read its report and journal." }),
     body,
     slot,
   ]);

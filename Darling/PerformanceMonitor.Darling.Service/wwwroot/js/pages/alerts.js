@@ -29,7 +29,7 @@ import { el, mount, readTool, apiSend, buildQuery, loadingStrip, errorStrip, emp
 import { VIZ, reapplyGridSort, gridRowOf, gridRowShown } from "../panels.js";
 import { copyText } from "../grid-tools.js";
 import { pageRangePicker, windowResultOfSpec } from "../page-range.js";
-import { relativeSpec, specName } from "../time-range.js";
+import { relativeSpec } from "../time-range.js";
 import { mutePrefillParams } from "../mute-context.js";
 import { orderServers } from "../server-order.js";
 import { getSession, peekSession } from "../views-api.js";
@@ -139,7 +139,7 @@ function muteCell(a) {
   const link = (text, params) => el("a", { href: storeHash("#/mute-rules") + buildQuery(params), text });
   return el("span", {}, [
     link("Mute this alert", mutePrefillParams(a)),
-    " · ",
+    ", ",
     link("Mute similar", { metric_name: a.metric_name }),
   ]);
 }
@@ -151,8 +151,8 @@ function muteCell(a) {
  * is what the map says about the name. The tone classes are the status cell's own. */
 const SEVERITY_TONE = { critical: "Critical", warning: "Warning", resolution: "Healthy", info: "Unknown" };
 const SEVERITY_SOURCE_TITLE = {
-  fired: "The tier this alert fired at, read from the row",
-  metric_name: "Implied by the metric name; this row carries no fired tier",
+  fired: "The severity this alert fired at",
+  metric_name: "Implied by the metric name. This alert has no recorded severity",
 };
 
 function severityCell(a) {
@@ -533,10 +533,6 @@ export function trimAlertsToStart(alerts, startMs) {
   });
 }
 
-function windowLabel() {
-  return specName(choices.spec).toLowerCase();
-}
-
 /* The server names list_servers reported on the last successful read; the picker keeps the chosen server in the
  * list even when that read fails or no longer names it, so the choice stays visible. */
 let serverNames = [];
@@ -865,7 +861,7 @@ export function investigationRows(listData, reportsData) {
 /* One journal row as a line: time, event, actor and the reason when there is one. */
 function journalLine(j) {
   const when = parseUtc(j.event_time);
-  return [when ? when.toLocaleString() : String(j.event_time || ""), j.event, j.actor, j.reason].filter((x) => x != null && x !== "").join(" · ");
+  return [when ? when.toLocaleString() : String(j.event_time || ""), j.event, j.actor, j.reason].filter((x) => x != null && x !== "").join(", ");
 }
 
 /* The row's journal, read on the first expand for this request only. A failed read is not kept: opening it again asks again. */
@@ -891,7 +887,7 @@ function journalCell(r) {
 function buildInvestigationsPanel() {
   const box = el("div", {});
   const panel = el("details", { class: "disclosure investigations-panel" }, [
-    el("summary", { class: "disc-summary", text: "Investigations (agent requests, read only)" }),
+    el("summary", { class: "disc-summary", text: "Investigations" }),
     box,
   ]);
   const state = { panel, box, seq: 0 };
@@ -953,8 +949,8 @@ async function refreshAlerts(state) {
     return;
   }
   /* #7945: the picked server is named as the Server picker names it (its display name), not by the raw value. */
-  const pickedServer = choices.server ? (serverNames.find((r) => r.name === choices.server) || { label: choices.server }).label : "fleet-wide";
-  state.meta.textContent = pickedServer + " · " + windowLabel();
+  const pickedServer = choices.server ? (serverNames.find((r) => r.name === choices.server) || { label: choices.server }).label : "";
+  state.meta.textContent = pickedServer;
   mount(state.noticeBox, []);
   if (res.kind === "error" || res.kind === "empty") {
     state.alerts = [];

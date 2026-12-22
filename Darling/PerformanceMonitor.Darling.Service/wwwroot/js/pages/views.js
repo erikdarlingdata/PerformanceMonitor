@@ -246,8 +246,7 @@ function firstRunHero(canEdit, servers) {
       el("div", {
         class: "hero-pitch",
         text:
-          "Your session couldn't be confirmed, so the composer is read-only right now — reload the page to create a " +
-          "view. Once created, custom views appear here for every seat to open and export.",
+          "Couldn't confirm your session, so you can't create views. Reload the page to try again.",
       }),
     ]);
   }
@@ -256,9 +255,7 @@ function firstRunHero(canEdit, servers) {
     el("div", {
       class: "hero-pitch",
       text:
-        "Build a DASHBOARD: pick a metric, aggregate it, group and filter it, and chart it as a line, bar, pie, " +
-        "stacked area, or stat. Or build a NOTEBOOK that mixes markdown notes with those same charts into a guided " +
-        "investigation. Both save for every seat and re-scope live by server and time range. No SQL to write.",
+        "A dashboard charts metrics. A notebook adds notes between the charts. Everyone who signs in can open them.",
     }),
     el("div", { class: "hero-ctas" }, [
       el("a", { class: "btn primary hero-cta", href: storeHash("#/view/new"), text: "New view" }),
@@ -282,7 +279,7 @@ function starterRow(servers) {
       el("span", { class: "hero-suggest-label", text: "Starting points" }),
       el("div", {
         class: "muted",
-        text: "The ready-made dashboards are scoped to a server, so they appear once the fleet has one.",
+        text: "Add a server to use the ready-made dashboards.",
       }),
     ]);
   }
@@ -331,7 +328,7 @@ function templateMenu(servers) {
     list.push(
       el("div", {
         class: "template-note",
-        text: "Scoped to a server — available once the fleet has one.",
+        text: "Add a server to use this.",
       })
     );
   } else {
@@ -414,9 +411,9 @@ function viewCard(v) {
   const isNotebook = v.kind === "notebook";
   /* #6214: where the view sits. A personal view says whose it is; a shared one names its folder. */
   const folder = folderOf(v);
-  const placed = v.personal === true ? "personal: " + (v.created_by || "unknown") + " · " : folder !== null ? "folder " + folder + " · " : "";
+  const placed = v.personal === true ? "personal: " + (v.created_by || "unknown") + ", " : folder !== null ? "folder " + folder + ", " : "";
   const meta =
-    placed + "v" + v.version + " · updated " + relTime(v.updated_at) + (v.updated_by ? " by " + v.updated_by : "");
+    placed + "v" + v.version + ", updated " + relTime(v.updated_at) + (v.updated_by ? " by " + v.updated_by : "");
   const chips = el("div", { class: "vc-chips" });
   /* The list summary carries a concrete `kind` (backend #56), so the link + "Notebook" badge are set SYNCHRONOUSLY
      here — no wait on the per-card definition fetch (which only fills in the count chips). */
@@ -483,7 +480,7 @@ function importPanel() {
   const textarea = el("textarea", {
     class: "import-box",
     rows: "4",
-    placeholder: 'Paste exported view or notebook JSON — {"name": "...", "definition": { ... }}',
+    placeholder: 'Paste exported view or notebook JSON, like {"name": "...", "definition": { ... }}',
     "aria-label": "Paste exported view or notebook JSON",
   });
   const status = el("div", { class: "import-status" });
@@ -1160,7 +1157,7 @@ function renderAlertHeaderCell(cell, opts) {
         /* #7918: a dismissed firing is still the firing the link names. The card says it was dismissed, so the reader
            knows the alert was acknowledged and why Alert History does not list it. */
         a.dismissed === true
-          ? noticeStrip("This alert was dismissed. It still fired; dismissal only hides it from Alert History unless Show dismissed is on.")
+          ? noticeStrip("This alert was dismissed. It still fired, and Alert History hides it unless Show dismissed is on.")
           : null,
         el("div", { class: "detail-fields" }, rows.map(([k, v]) =>
           el("div", { class: "detail-field" }, [el("span", { class: "fk", text: k }), el("span", { class: "fv", text: v })])

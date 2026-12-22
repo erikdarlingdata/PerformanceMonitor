@@ -355,7 +355,7 @@ public sealed class QueryTagUsageBehaviourTests
         Assert.Equal(new[] { "plan_cache", "deadlocks", "pg_active_sessions" }, sections);
         Assert.Contains("PostgreSQL", mixed.GetProperty("headings").EnumerateArray().Select(h => h.GetString()!.Split(' ')[0]));
         Assert.Equal(new[] { "Tag", "Sampled active sessions", "Of which waiting" }, mixed.GetProperty("pgHeads").EnumerateArray().Select(h => h.GetString()).ToArray());
-        Assert.Equal("Counts of session samples in the window, not CPU or time.", Assert.Single(mixed.GetProperty("pgMuted").EnumerateArray()).GetString());
+        Assert.Equal("Counts session samples in the window. They do not measure CPU or time.", Assert.Single(mixed.GetProperty("pgMuted").EnumerateArray()).GetString());
         var rows = Rows(mixed.GetProperty("pgRows"));
         Assert.Contains(new[] { "Prod / Web", "30", "4" }, rows, new RowComparer());
         Assert.Contains(new[] { "untagged", "12", "1" }, rows, new RowComparer());

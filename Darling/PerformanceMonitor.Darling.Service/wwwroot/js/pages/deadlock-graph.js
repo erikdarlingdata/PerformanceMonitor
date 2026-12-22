@@ -96,7 +96,7 @@ export function deadlockGraphCell(server, row) {
   const graph = row.graph;
   if (!graph) {
     if (row.deadlock_graph_xml_truncated === true) {
-      return document.createTextNode("The graph needs the full XML; this read sent a preview.");
+      return document.createTextNode("The graph needs the full XML, and only a preview was sent.");
     }
     return document.createTextNode("—");
   }
@@ -259,7 +259,7 @@ export function drawDeadlockGraph(graph, row) {
       ay = 0.25 * sy + 0.5 * my + 0.25 * ey;
     }
     if (d) canvas.appendChild(svg("path", { class: "dlg-edge", d, "marker-end": "url(#" + markerId + ")" }));
-    const label = [shortResource(e.resource_label) || e.resource_kind || "", e.request_mode || ""].filter(Boolean).join(" · ");
+    const label = [shortResource(e.resource_label) || e.resource_kind || "", e.request_mode || ""].filter(Boolean).join(", ");
     if (label) {
       const t = svgText({ class: "dlg-edge-label", x: round1(ax), y: round1(ay), "text-anchor": "middle" }, label);
       const tip = svg("title");
@@ -333,7 +333,7 @@ export function drawDeadlockGraph(graph, row) {
     const lines = [
       p.proc_name || "",
       p.contended_object || "",
-      [p.lock_mode ? "lock " + p.lock_mode : "", p.wait_time_ms != null ? "wait " + p.wait_time_ms + " ms" : ""].filter(Boolean).join(" · "),
+      [p.lock_mode ? "lock " + p.lock_mode : "", p.wait_time_ms != null ? "wait " + p.wait_time_ms + " ms" : ""].filter(Boolean).join(", "),
       clip(withheldDisplayText(p.sql_text), SQL_PREVIEW),
     ];
     let y = 46;

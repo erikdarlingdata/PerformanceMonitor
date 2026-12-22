@@ -33,7 +33,7 @@ export const READ_FIELDS = {
   get_top_queries_by_cpu: {
     table: {
       rowsKey: "queries",
-      emptyText: "No query stats in this window. Delta-based collection needs at least two cycles (~30 minutes).",
+      emptyText: "No query stats in this window. It needs two samples, about 30 minutes.",
       /* #4231: raw query_stats is dropped at 4 days once the rollups are armed; `noteKey` (#3278)
          surfaces the read's own `truncation_note` when this panel's 24-hour default (or an edited,
          wider one) outran what the raw tier still holds. */
@@ -52,7 +52,7 @@ export const READ_FIELDS = {
   get_top_procedures_by_cpu: {
     table: {
       rowsKey: "procedures",
-      emptyText: "No procedure stats in this window. Delta-based collection needs at least two cycles (~30 minutes).",
+      emptyText: "No procedure stats in this window. It needs two samples, about 30 minutes.",
       noteKey: "truncation_note",
       columns: [
         { key: "full_name", label: "Procedure" },
@@ -143,7 +143,7 @@ export const READ_FIELDS = {
   get_deadlock_detail: {
     table: {
       rowsKey: "deadlocks",
-      emptyText: "No deadlock graph XML captured in this window.",
+      emptyText: "No deadlock graph XML in this window.",
       columns: [
         { key: "deadlock_time", label: "Deadlock Time", format: "time" },
         { key: "victim_process_id", label: "Victim" },
@@ -164,7 +164,7 @@ export const READ_FIELDS = {
       rowsKey: "trend",
       xKey: "time",
       format: "int",
-      emptyText: "No deadlocks in this window: an empty trend here means none happened, not that nothing was collected.",
+      emptyText: "No deadlocks happened in this window.",
       series: [{ key: "count", label: "Deadlocks" }],
     },
   },
@@ -201,7 +201,7 @@ export const READ_FIELDS = {
   get_pg_blocking: {
     table: {
       rowsKey: "chains",
-      emptyText: "No blocking was sampled in this window. Captures are periodic, so a shorter episode leaves no trace.",
+      emptyText: "No blocking was sampled in this window. A short episode can be missed.",
       columns: [
         { key: "captured_at", label: "Captured", format: "time" },
         { key: "root_pid", label: "Root PID", format: "int" },
@@ -230,7 +230,7 @@ export const READ_FIELDS = {
   get_waiting_tasks: {
     table: {
       rowsKey: "tasks",
-      emptyText: "No waiting tasks were captured in this window.",
+      emptyText: "No waiting tasks were sampled in this window.",
       columns: [
         { key: "collection_time", label: "Time", format: "time" },
         { key: "session_id", label: "SPID", format: "int" },

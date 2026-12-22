@@ -30,15 +30,15 @@ import * as api from "../alerts-api.js";
 
 /** The editable text scope/pattern fields, in form order, with their labels. `reason` and the expiry follow. */
 export const TEXT_FIELDS = [
-  { key: "server_name", label: "Server name (exact)" },
+  { key: "server_name", label: "Server name is" },
   { key: "metric_name", label: "Metric" },
   /* #5654: limits the rule to alerts one external source raised; empty (the default) leaves it unlimited. */
   { key: "external_source", label: "External source (lower case, e.g. nagios)" },
-  { key: "database_pattern", label: "Database (substring)" },
-  { key: "wait_type_pattern", label: "Wait type (substring)" },
-  { key: "query_text_pattern", label: "Query text (substring)" },
-  { key: "job_name_pattern", label: "Job name (substring)" },
-  { key: "client_app_pattern", label: "Client application (substring)" },
+  { key: "database_pattern", label: "Database contains" },
+  { key: "wait_type_pattern", label: "Wait type contains" },
+  { key: "query_text_pattern", label: "Query text contains" },
+  { key: "job_name_pattern", label: "Job name contains" },
+  { key: "client_app_pattern", label: "Client application contains" },
   { key: "reason", label: "Reason" },
 ];
 const EXPIRY = "expires_at_utc";
@@ -426,7 +426,7 @@ function formNode() {
   const empty = form.mode === "create" && isEmptyCreate(formToCreateBody(form.values));
   return el("div", { class: "card mute-form" }, [
     el("h3", { text: form.mode === "create" ? "New mute rule" : "Edit mute rule" }),
-    el("div", { class: "meta", text: "Alerts matching ALL filled fields are handled by the action below. Blank fields match anything." }),
+    el("div", { class: "meta", text: "An alert must match every filled field. Blank fields match anything." }),
     form.fromLink ? el("div", { class: "strip notice", role: "note", text: LINK_FILLED_NOTICE }) : null,
     form.banner ? el("div", { class: "strip error", text: form.banner }) : null,
     form.exists ? existsNode() : null,
@@ -470,7 +470,7 @@ function actionNode() {
   return el("label", { class: "mute-field" }, [
     el("span", { class: "mute-label", text: "Action" }),
     select,
-    el("span", { class: "meta", text: "Mute records a matching alert as muted and sends nothing. The daily digest holds it back from paging, records it, and lists it in the daily digest. Pair the digest action with a repeating window." }),
+    el("span", { class: "meta", text: "Mute records the alert and sends nothing. Daily digest lists it in the digest instead of paging. Use it with a repeating window." }),
   ]);
 }
 
@@ -500,8 +500,8 @@ function scheduleNode() {
     }
   }
   return el("fieldset", { class: "mute-schedule" }, [
-    el("legend", { text: "Repeats (optional)" }),
-    el("div", { class: "meta", text: "Mute only inside a daily window. Leave the times blank for a one-off rule. With no day ticked, every day counts. A window that ends before it starts crosses midnight and belongs to the day it starts." }),
+    el("legend", { text: "Repeats" }),
+    el("div", { class: "meta", text: "Leave times blank for a one-off rule. No day ticked means every day. A window can cross midnight." }),
     el("div", { class: "mute-days" }, boxes),
     form.errors[RECUR_DAYS] ? el("span", { class: "mute-rules-field-error", text: form.errors[RECUR_DAYS] }) : null,
     fieldRow(RECUR_START, "From (daily start, HH:mm)", "time"),

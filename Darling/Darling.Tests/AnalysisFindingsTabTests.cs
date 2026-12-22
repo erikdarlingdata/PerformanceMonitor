@@ -68,7 +68,7 @@ public sealed class AnalysisFindingsTabTests
     public void Findings_GroupByIncident_MostSevereFirst_WithBadgesFromTheExistingBandClasses()
     {
         var r = Run("grouping");
-        Assert.Equal(new[] { "Major · 2 findings · CRITICAL", "Config · CRITICAL", "Solo info · INFO" }, Strings(r.GetProperty("headers")));
+        Assert.Equal(new[] { "Major, 2 findings, Critical", "Config, Critical", "Solo info, Info" }, Strings(r.GetProperty("headers")));
         // #6159: a group of one finding does not repeat the title its summary line carries; a group of two keeps each card's heading.
         Assert.Equal(new[] { 2, 0, 0 }, r.GetProperty("cardsPerGroup").EnumerateArray().Select(x => x.GetInt32()).ToArray());
         // The lone finding's title appears once in its group (the summary line); the two-finding group names "Major" on the summary and on its card.
@@ -230,7 +230,7 @@ public sealed class AnalysisFindingsTabTests
         Assert.Equal(1, r.GetProperty("cards").GetInt32());
         /* #7696: one root fact is one row whatever its headlines say, so the two chains' occurrences add up and both chains are named in words. */
         Assert.Contains("Seen 7×", text, StringComparison.Ordinal);
-        Assert.Contains("Seen as 2 chains: Latch ex, then Cxpacket · Warning · 5 occurrences; Latch ex, then Tempdb usage · Info · 2 occurrences", text, StringComparison.Ordinal);
+        Assert.Contains("Seen as 2 chains: Latch ex, then Cxpacket, Warning, 5 occurrences; Latch ex, then Tempdb usage, Info, 2 occurrences", text, StringComparison.Ordinal);
         Assert.DoesNotContain("→", text, StringComparison.Ordinal);
         Assert.DoesNotContain("TEMPDB_USAGE", text, StringComparison.Ordinal);
     }
@@ -242,7 +242,7 @@ public sealed class AnalysisFindingsTabTests
         var text = r.GetProperty("text").GetString()!;
         Assert.Equal(2, Strings(r.GetProperty("cards")).Length);
         Assert.Contains("Seen 7×", text, StringComparison.Ordinal);
-        Assert.Contains("Seen as 2 chains: Latch ex, then Cxpacket · Warning · 5 occurrences; Latch ex, then Tempdb usage · Info · 2 occurrences", text, StringComparison.Ordinal);
+        Assert.Contains("Seen as 2 chains: Latch ex, then Cxpacket, Warning, 5 occurrences; Latch ex, then Tempdb usage, Info, 2 occurrences", text, StringComparison.Ordinal);
         Assert.DoesNotContain("→", text, StringComparison.Ordinal);
     }
 
@@ -252,9 +252,9 @@ public sealed class AnalysisFindingsTabTests
         var r = Run("sameSentence");
         var headers = Strings(r.GetProperty("headers"));
         var text = r.GetProperty("text").GetString()!;
-        Assert.Equal(new[] { "Read latency spiked to 155 ms · CRITICAL", "Something else · INFO" }, headers);
+        Assert.Equal(new[] { "Read latency spiked to 155 ms, Critical", "Something else, Info" }, headers);
         Assert.Contains("Seen 21×", text, StringComparison.Ordinal);
-        Assert.Contains("Seen as 2 chains: Anomaly read latency, then Lck m s · Critical · 4 occurrences; Anomaly read latency · Warning · 17 occurrences", text, StringComparison.Ordinal);
+        Assert.Contains("Seen as 2 chains: Anomaly read latency, then Lck m s, Critical, 4 occurrences; Anomaly read latency, Warning, 17 occurrences", text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -263,7 +263,7 @@ public sealed class AnalysisFindingsTabTests
         var r = Run("sameRootOtherFigure");
         var text = r.GetProperty("text").GetString()!;
         Assert.Equal(1, r.GetProperty("rows").GetInt32());
-        Assert.Equal(new[] { "Write latency spiked to 4935.5 ms · CRITICAL" }, Strings(r.GetProperty("headers")));
+        Assert.Equal(new[] { "Write latency spiked to 4935.5 ms, Critical" }, Strings(r.GetProperty("headers")));
         Assert.Equal("Write latency spiked to 4935.5 ms", r.GetProperty("title").GetString());
         Assert.Equal("Critical", r.GetProperty("label").GetString());
         Assert.Equal("2026-01-01T00:11:00Z", r.GetProperty("start").GetString());
@@ -344,7 +344,7 @@ public sealed class AnalysisFindingsTabTests
     [Fact]
     public void ARowWhosePeakWasWarning_ButWhoseNewestOccurrenceWasInfo_ReadsWarning()
     {
-        Assert.Equal(new[] { "Wait profile shifted · WARNING" }, Strings(Run("peakSeverity").GetProperty("headers")));
+        Assert.Equal(new[] { "Wait profile shifted, Warning" }, Strings(Run("peakSeverity").GetProperty("headers")));
     }
 
     [Fact]
