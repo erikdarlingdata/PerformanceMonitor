@@ -17,25 +17,15 @@ using System.Security.Principal;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Restrictive Windows ACLs for the DPAPI credential files (V8 security hardening, #1262). DPAPI LocalMachine scope is
-/// deliberate: the service account writes the credential and a different interactive user's Viewer reads it, so any local code
-/// that can read the file can decrypt it, and the in-source entropy is no secret. The file ACL is the real access boundary:
-/// without it any local user could unprotect <c>pg-credential.dpapi</c> and connect as the <c>darling</c> superuser
-/// (<c>COPY ... TO PROGRAM</c> is RCE as the service account). This class strips inherited world-readable access and re-grants
-/// it narrowly.
-///
-/// <para>Principal model:
+/// Restrictive Windows ACLs for the DPAPI credential files (#1262). LocalMachine DPAPI is deliberate (the service
+/// writes, another user's Viewer reads), so any local code that can read a file can decrypt it. The file ACL is the
+/// real boundary: an unprotected <c>pg-credential.dpapi</c> gives the superuser, and <c>COPY ... TO PROGRAM</c> is RCE.
 /// <list type="bullet">
-/// <item>The superuser credential (<c>pg-credential.dpapi</c>) and the transient init password file are readable only by
-/// <c>SYSTEM</c>, <c>Administrators</c> and the service account, never an interactive user.</item>
-/// <item>The admin/viewer credentials and <c>darling.json</c> also grant read to the local group
-/// <see cref="OperatorGroupName"/>. The Viewer and CLI run as an interactive operator whose identity is unknown at
-/// provisioning time, so an administrator fills the group. It replaced <c>NT AUTHORITY\INTERACTIVE</c>, which every account
-/// that logs on holds, so on a jump host that grant handed every user the admin store credential.</item>
+/// <item>The superuser credential and init password file: SYSTEM, Administrators and the service account only.</item>
+/// <item>Admin/viewer credentials and <c>darling.json</c> also grant read to <see cref="OperatorGroupName"/>, not
+/// <c>INTERACTIVE</c>, which every logon holds.</item>
 /// </list>
-/// The installer creates the group (empty) and the service grants it on every start. When it does not exist (a hand install)
-/// the files stay readable by SYSTEM, Administrators and the service account only, and the Viewer and CLI fail to read them
-/// until the group is created and the service restarted.</para>
+/// Without that group the Viewer and CLI cannot read them until it exists and the service restarts.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public static class DarlingFileSecurity
@@ -151,20 +141,15 @@ public static class DarlingFileSecurity
     private static SecurityIdentifier? _serviceAccountOverride;
 
     /// <summary>
-    /// Harden for <paramref name="account"/> rather than for whoever runs this process (#2371).
-    ///
-    /// <para>Every original caller runs inside the service, where the current identity is the service account. <c>--harden-files</c>
-    /// exists because a virtual service account cannot re-ACL a file it does not own, so somebody else runs it. Resolving from the
-    /// caller there would grant the operator and drop the service, turning a working install into one that fails on its next start.</para>
+    /// Harden for <paramref name="account"/>, not whoever runs this process (#2371). <c>--harden-files</c> is run by
+    /// someone else, and resolving from the caller would grant the operator and drop the service.
     /// </summary>
     public static void HardenForAccount(SecurityIdentifier account) => _serviceAccountOverride = account;
 
     /// <summary>
-    /// The account the service is registered under, read from its SCM entry (`ObjectName`) rather than from this process. Null when
-    /// the service is not registered (a console run, or hardening a tree before install), leaving the caller to fall back.
-    ///
-    /// <para>Handles the well-known aliases the SCM stores unqualified: <c>LocalSystem</c> has no <see cref="NTAccount"/> spelling to
-    /// translate, while a virtual account (<c>NT SERVICE\...</c>), a domain account and a gMSA translate directly.</para>
+    /// The service's registered account from its SCM <c>ObjectName</c>, or null when not registered (console run,
+    /// pre-install). Handles the unqualified aliases, such as <c>LocalSystem</c>, that <see cref="NTAccount"/> cannot
+    /// translate.
     /// </summary>
     public static SecurityIdentifier? RegisteredServiceAccount(string serviceName)
     {
@@ -259,23 +244,17 @@ public static class DarlingFileSecurity
     }
 
     /// <summary>
-    /// Locks a directory to SYSTEM, Administrators and the service account (full control, inherited by children), removing all
-    /// inherited access. When <paramref name="allowInteractiveTraverse"/> is set and the operator group exists, the group gets
-    /// traverse (not list) on this folder only, so the operator's Viewer can reach the admin/viewer credential files beside the data
-    /// directory without that access flowing into its subtree. The parameter keeps its old name: the grant is still the interactive
-    /// operator's, only the principal changed.
+    /// Locks a directory to SYSTEM, Administrators and the service account (inherited by children), removing inherited
+    /// access. With <paramref name="allowInteractiveTraverse"/> the operator group gets traverse (not list) on this
+    /// folder only, so the Viewer reaches the credential files without access flowing into the subtree.
     /// </summary>
     public static void HardenDirectory(string path, bool allowInteractiveTraverse) =>
         new DirectoryInfo(path).SetAccessControl(HardenedDirectorySecurity(allowInteractiveTraverse));
 
     /// <summary>
-    /// <see cref="HardenDirectory"/> that reads the folder's ACL first (Access section only) and writes only when it is not already
-    /// the hardened one (#11674). A write pushes its inheritable rules to every file and folder below, which costs as long as the
-    /// tree is big, so an ACL that is already right is left alone. Equal means the DACL is protected and its ACEs, as a multiset of
-    /// their binary forms, are the hardened ACEs and nothing else: an inherited, extra, missing, duplicate, deny, conditional
-    /// (callback) or object ACE, a NULL DACL and an empty one all differ. A read or compare that fails is a difference, so a failed
-    /// read never skips the write. A file or folder below whose own ACL changed while this folder's stayed hardened is not re-pushed
-    /// by a call that does not write. The per-file checks on the store's own files do not depend on this call.
+    /// <see cref="HardenDirectory"/> that writes only when the ACL differs (#11674), since a write re-pushes inheritable
+    /// rules to the whole tree. Equal means protected DACL with exactly the hardened ACEs, and a failed read counts as
+    /// different. Children whose own ACL changed are not re-pushed. Per-file checks do not depend on this.
     /// </summary>
     /// <returns>Whether the ACL was written.</returns>
     public static bool HardenDirectoryIfDifferent(string path, bool allowInteractiveTraverse) =>
@@ -384,31 +363,23 @@ public static class DarlingFileSecurity
     }
 
     /// <summary>
-    /// <see cref="HardenFile"/> or <see cref="HardenDirectory"/>, applied through a handle to exactly the object at
-    /// <paramref name="path"/>, never through a junction or symbolic link (#4004). An ACL set by path follows every link on it, so a
-    /// planted link would have an elevated caller rewrite whatever it points at. The object is opened without following a link at
-    /// its own name (<c>FILE_FLAG_OPEN_REPARSE_POINT</c>) and kept open while checked and changed. It must not be a link itself, and
-    /// its final path must be <paramref name="anchorDirectory"/>'s own final path followed by the same names, which a link between
-    /// the two would change.
-    ///
-    /// <para>A hard link passes both of those: it is not a reparse point and the final path is the name it was opened by. But the
-    /// DACL belongs to the file, not the name, so hardening a planted <c>darling.json.bak-x</c> hard-linked to someone else's file
-    /// would rewrite that file's access. A file with more than one name is refused.</para>
+    /// Hardens through a handle to exactly the object at <paramref name="path"/>, never through a junction or symlink
+    /// (#4004): a planted link would make an elevated caller rewrite its target. The final path must be
+    /// <paramref name="anchorDirectory"/>'s plus the same names. A file with more than one name is also refused, since
+    /// the DACL belongs to the file and a planted hard link would rewrite someone else's access.
     /// </summary>
-    /// <returns>Null once the ACL is applied; otherwise why it was not, and nothing was changed.</returns>
+    /// <returns>Null once applied, else why not, with nothing changed.</returns>
     public static string? HardenWithoutFollowingLinks(string path, bool isDirectory, bool allowInteractive, string anchorDirectory) =>
         ApplyWithoutFollowingLinks(
             path, anchorDirectory,
             () => isDirectory ? HardenedDirectorySecurity(allowInteractive) : HardenedFileSecurity(allowInteractive));
 
     /// <summary>
-    /// <see cref="HardenWithoutFollowingLinks"/> for a directory that reads the folder's ACL first and writes only when it is not
-    /// already the hardened one (#11674), the compare of <see cref="HardenDirectoryIfDifferent(string, bool)"/>. The ACL is read
-    /// through the handle the write goes through (<c>GetSecurityInfo</c>), after the link checks, so the read never re-opens the path
-    /// by name. A read that fails is a difference.
+    /// <see cref="HardenWithoutFollowingLinks"/> for a directory, writing only when the ACL differs (#11674). The ACL is
+    /// read through the same handle as the write, after the link checks. A failed read is a difference.
     /// </summary>
-    /// <param name="wrote">Whether the ACL was written; false when it already matched or when the call refused.</param>
-    /// <returns>Null once the ACL is right; otherwise why it was not applied, and nothing was changed.</returns>
+    /// <param name="wrote">Whether the ACL was written.</param>
+    /// <returns>Null once the ACL is right, else why not, with nothing changed.</returns>
     public static string? HardenDirectoryWithoutFollowingLinksIfDifferent(
         string path, bool allowInteractive, string anchorDirectory, out bool wrote)
     {
@@ -420,13 +391,11 @@ public static class DarlingFileSecurity
     }
 
     /// <summary>
-    /// The TLS key-file ACL (<see cref="HardenedKeyFileSecurity"/>) applied like <see cref="HardenWithoutFollowingLinks"/>: through a
-    /// handle to exactly the checked file, refused when the leaf or a folder up to <paramref name="anchorDirectory"/> is a junction
-    /// or symbolic link, when the handle's final path is not the path asked for, or when the file has more than one name (#5700).
-    /// Before the key is opened, every folder from the volume root down to its parent is opened without following a link and held
-    /// until the ACL is set (<see cref="PinFolderChain"/>), so none can be renamed, deleted or replaced while the change runs.
+    /// The TLS key-file ACL applied like <see cref="HardenWithoutFollowingLinks"/> (#5700). Every folder from the volume
+    /// root to the parent is pinned (<see cref="PinFolderChain"/>) before the key opens and until the ACL is set, so none
+    /// can be renamed or replaced meanwhile.
     /// </summary>
-    /// <returns>Null once the ACL is applied; otherwise why it was not, and nothing was changed.</returns>
+    /// <returns>Null once applied, else why not, with nothing changed.</returns>
     public static string? HardenKeyFileWithoutFollowingLinks(string path, string anchorDirectory, KeyFileKind kind) =>
         ApplyWithoutFollowingLinks(path, anchorDirectory, HardenedKeyFileSecurity, kind);
 
@@ -659,11 +628,9 @@ public static class DarlingFileSecurity
     }
 
     /// <summary>
-    /// Opens every folder from the volume root down to <paramref name="folder"/> without following a link, adds each handle to
-    /// <paramref name="held"/> (the caller closes them after the change), and returns why the chain cannot be trusted: the first
-    /// folder that is a junction or symbolic link. Each is opened for traverse, which counts as read access in a share check, with a
-    /// share mode that excludes delete, so a rename or delete is a sharing violation. They are opened root down, each through
-    /// folders already held, so none can be swapped after its check. An open for attributes only takes no part in a share check.
+    /// Opens every folder root-down to <paramref name="folder"/> without following links into <paramref name="held"/>
+    /// (caller closes), refusing a junction or symlink. Traverse access with no delete sharing blocks rename and delete.
+    /// Root-down order means none can be swapped after its check. An attributes-only open would not enforce sharing.
     /// </summary>
     private static string? PinFolderChain(string folder, List<Microsoft.Win32.SafeHandles.SafeFileHandle> held)
     {
@@ -1082,14 +1049,9 @@ public static class DarlingFileSecurity
     }
 
     /// <summary>
-    /// The accounts beyond SYSTEM, Administrators and the service account that hold any Allow entry on <paramref name="path"/>, as
-    /// one line for a refusal, or null when none (#4028). An allowlist, where <see cref="IsReadableByOrdinaryUsers"/> is a denylist of
-    /// four broad groups. Used for the log-hash key, which only the service reads. The credential files keep the denylist their DACLs
-    /// were built against. A DACL that cannot be read is reported, not passed, because a key is trusted on this check.
-    ///
-    /// <para>Any right counts, not only <see cref="FileSystemRights.ReadData"/> (#4044): WriteData lets an account put a key of its own
-    /// in place (any local user can DPAPI-protect one, since the protection is LocalMachine with entropy in the source), and
-    /// ChangePermissions or TakeOwnership lets it grant itself the read.</para>
+    /// Accounts beyond SYSTEM, Administrators and the service account with any Allow entry, or null. An allowlist (the
+    /// log-hash key, #4028), unlike the denylist in <see cref="IsReadableByOrdinaryUsers"/>. An unreadable DACL is
+    /// reported, not passed. Any right counts (#4044): WriteData plants a key, ChangePermissions grants the read.
     /// </summary>
     public static string? AccessBeyondTrusted(string path)
     {
@@ -1422,14 +1384,11 @@ public static class DarlingFileSecurity
     }
 
     /// <summary>
-    /// Opens <paramref name="path"/>, a file only the service reads, and judges it through that one handle (#4044): not a junction,
-    /// symbolic link or directory, one name only, owned by SYSTEM, Administrators or the service account, and no Allow entry for anyone
-    /// else (<see cref="AccessBeyondTrusted(string)"/>). A check by path followed by a read by path could each find a different file,
-    /// since whoever can write the directory can swap one in between. The handle shares read only, so what was judged is what the
-    /// returned stream reads.
+    /// Opens a service-only file and judges it through that one handle (#4044): not a link or directory, one name,
+    /// trusted owner, no other Allow entry. A check then read by path could see different files. The handle shares read
+    /// only, so what was judged is what the stream reads.
     /// </summary>
-    /// <returns>The stream, unbuffered, at the start of the file; or null, with <paramref name="refusal"/> saying why
-    /// nothing may be read from the path.</returns>
+    /// <returns>The unbuffered stream, or null with <paramref name="refusal"/> set.</returns>
     public static FileStream? OpenForServiceOnlyRead(string path, out string? refusal)
     {
         var handle = CreateFileW(path, GenericRead, FileShare.Read, IntPtr.Zero, FileMode.Open, FileFlagOpenReparsePoint, IntPtr.Zero);
@@ -1504,26 +1463,17 @@ public static class DarlingFileSecurity
     }
 
     /// <summary>
-    /// Can an ordinary local user read this file's bytes? True when the effective DACL carries an Allow ACE granting
-    /// <see cref="FileSystemRights.ReadData"/> to <c>Users</c>, <c>Authenticated Users</c> or <c>Everyone</c>, explicit or inherited.
-    /// The verification half of <see cref="HardenFile"/>: for LocalMachine-DPAPI content read access is the secret, so the caller
-    /// reports a still-readable file as Critical.
-    ///
-    /// <para>It tests <see cref="FileSystemRights.ReadData"/>, not the composite <see cref="FileSystemRights.Read"/>, which ORs in
-    /// ReadPermissions and ReadAttributes and would call a metadata-only grant "readable".</para>
-    ///
-    /// <para>False when the DACL cannot be read: the harden attempt already logs loudly on failure.</para>
+    /// True when the DACL grants <see cref="FileSystemRights.ReadData"/> to Users, Authenticated Users or Everyone. For
+    /// LocalMachine-DPAPI content read access is the secret, so callers report it Critical. Tests ReadData, not
+    /// <see cref="FileSystemRights.Read"/>, which includes metadata rights. False when the DACL cannot be read.
     /// </summary>
     public static bool IsReadableByOrdinaryUsers(string path) =>
         /* On a directory the same bit is ListDirectory, and everything created in it inherits the grant. */
         GrantsOrdinaryUsers(path, FileSystemRights.ReadData);
 
     /// <summary>
-    /// Can an ordinary local user change this file (#8006)? True when the effective DACL carries an Allow ACE granting <c>Users</c>,
-    /// <c>Authenticated Users</c>, <c>Everyone</c> or <c>INTERACTIVE</c> any of <see cref="FileSystemRights.WriteData"/>,
-    /// <see cref="FileSystemRights.AppendData"/>, <see cref="FileSystemRights.ChangePermissions"/> or
-    /// <see cref="FileSystemRights.TakeOwnership"/>. Same denylist and same "false when the DACL cannot be read" as
-    /// <see cref="IsReadableByOrdinaryUsers"/>.
+    /// True when an Allow ACE lets Users, Authenticated Users, Everyone or INTERACTIVE write, append, change permissions
+    /// or take ownership (#8006). False when the DACL cannot be read.
     /// </summary>
     public static bool IsWritableByOrdinaryUsers(string path) =>
         GrantsOrdinaryUsers(
@@ -1566,14 +1516,9 @@ public static class DarlingFileSecurity
     }
 
     /// <summary>
-    /// Who owns this path and which ordinary-user group can read it, the two facts a harden failure needs.
-    ///
-    /// <para>The owner is usually the root cause: <c>SetAccessControl</c> needs WRITE_DAC, which comes with ownership or FullControl,
-    /// so a service account holding only inherited Modify on a file owned by someone else can never re-ACL it. That failure is
-    /// permanent, and restarting does not fix it.</para>
-    ///
-    /// <para>Returns a short parenthetical for log interpolation, or an empty string when neither fact can be read. A diagnostic must
-    /// not throw inside a catch block.</para>
+    /// The owner and ordinary-user readability for a harden failure log. The owner is usually the cause:
+    /// <c>SetAccessControl</c> needs WRITE_DAC, so a service with only Modify on another's file can never re-ACL it.
+    /// Never throws, empty when neither is readable.
     /// </summary>
     public static string DescribeOwnerAndExposure(string path)
     {
