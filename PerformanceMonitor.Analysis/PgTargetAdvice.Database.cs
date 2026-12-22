@@ -15,13 +15,13 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the per-database counter facts (<c>pg_database_stats</c>). The deadlock card says "the engine counted N;
-/// M were captured from the log" because the counter is complete and the log tail is lossy. <c>PG_TPS</c> composes a
-/// context block, and <c>PG_HIT_RATIO</c> is never emitted and points at the buffer composite.
+/// Advice for the per-database counter facts (<c>pg_database_stats</c>). The deadlock card gives the engine's count and the
+/// log-captured count because the counter is complete and the log tail is lossy. <c>PG_TPS</c> composes a context block,
+/// and <c>PG_HIT_RATIO</c> is never emitted and points at the buffer composite.
 /// </summary>
 /// <remarks>
-/// The frozen deadlock prose is composed from facts alone, so <see cref="WithDeadlockExemplars"/> is a second composer
-/// that re-freezes the card from a <see cref="PgTargetDeadlockExemplarSummary"/> built by the Darling drill-down (#3691).
+/// <see cref="WithDeadlockExemplars"/> re-freezes the deadlock card from the Darling drill-down's
+/// <see cref="PgTargetDeadlockExemplarSummary"/> (#3691), since the frozen prose is composed from facts alone.
 /// </remarks>
 public static partial class PgTargetAdvice
 {
@@ -570,12 +570,10 @@ public static partial class PgTargetAdvice
 }
 
 /// <summary>
-/// What the deadlock exemplar drill-down found (#3691), handed to the advice composer so words and numbers share one
-/// object. <paramref name="EngineCounted"/> is the root fact's counter delta (null when the finding carried no
-/// metadata). <paramref name="LogCaptured"/> is the rows the log capture holds for the window and
-/// <paramref name="LogCapturedSource"/> which read said so. <paramref name="ReportsCaptured"/> is the distinct
-/// <c>deadlock_hash</c> count. <paramref name="DistinctShapes"/> counts <c>(participant_count, lock_modes, resources)</c>
-/// groups, of which <paramref name="Exemplars"/> carries the most-recurrent few.
+/// The deadlock exemplar drill-down's findings (#3691), so the advice words and numbers share one object.
+/// <paramref name="EngineCounted"/> is the root fact's counter delta (null without metadata). <paramref name="LogCaptured"/>
+/// is the captured rows for the window, from <paramref name="LogCapturedSource"/>. <paramref name="ReportsCaptured"/> counts
+/// distinct <c>deadlock_hash</c>. <paramref name="Exemplars"/> are the most recurrent <paramref name="DistinctShapes"/> groups.
 /// </summary>
 public sealed record PgTargetDeadlockExemplarSummary(
     int? EngineCounted,

@@ -15,22 +15,15 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the top statements and for the statement's own-normal deviation (ruling 2026-09-20). The share is the
-/// card's number, the statement's OWN hour-of-week routine beside it is the number that DECIDES, and the per-call
-/// figures are the lever. The caveat is that <c>queryid</c> is not stable across major upgrades.
+/// Advice for the top statements and for a statement's deviation from its own normal. The card shows the share, the
+/// statement's own hour-of-week routine decides, per-call figures are the lever. <c>queryid</c> is unstable across major upgrades.
 /// </summary>
 /// <remarks>
-/// When the pass emitted <c>ANOMALY_PG_BAD_ACTOR_SHARE</c>, the card states that fact's verdict on THIS statement
-/// (<c>own_normal_&lt;queryid&gt;</c>: no trustworthy own-normal yet, within it, or beyond it). A card with no anomaly
-/// in its pass cannot tell "within its normal" from "no normal yet", because the verdicts ride on the anomaly fact, and
-/// says that. The anomaly card (<see cref="ComposeBadActorShareAnomaly"/>) leads with the deviation and borrows the
-/// card's per-call figures when present.
-/// The absolute share bars are measured-ROUTINE lines (2026-09-20, §C4: top-1 share ≥ 0.25 on 85 % of hours, ≥ 0.60 on
-/// 44 %), so every card calls them "routine on this fleet".
-/// The two levers are stated as arithmetic (total = calls × mean) with figures beside them, because the split point is
-/// a judgment about THIS statement's mean against THIS workload and a constant in prose would be a threshold the
-/// lineage rule could not see. Running it less often trades freshness. A cheaper call via an index trades write
-/// amplification and vacuum work and can change OTHER statements' plans, so no DDL is written.
+/// With <c>ANOMALY_PG_BAD_ACTOR_SHARE</c> in the pass, the card states that fact's verdict on this statement
+/// (<c>own_normal_&lt;queryid&gt;</c>). Without it, a card cannot tell "within normal" from "no normal yet" and says so.
+/// The absolute share bars are routine lines, so every card calls them "routine on this fleet".
+/// Both levers are arithmetic with figures (total = calls x mean), since a split point in prose would be an unsourced
+/// threshold. No DDL is written: an index adds write and vacuum cost and can change other statements' plans.
 /// </remarks>
 public static partial class PgTargetAdvice
 {

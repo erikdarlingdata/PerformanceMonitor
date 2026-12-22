@@ -13,21 +13,18 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Schema tracking (#7643): the Extended Events session that records committed table, view, index and trigger DDL, so the schema
-/// pass re-reads only changed objects. One per install, named from the install's id, so two installs monitoring the same server
-/// never share one.
+/// Schema tracking (#7643): the Extended Events session recording committed table, view, index and trigger DDL, so the schema
+/// pass re-reads only changed objects. Named from the install id, so two installs never share one.
 ///
-/// <para>No <c>sql_text</c> action: nothing a user typed leaves the monitored server. The pass reads the new definition from the
-/// catalog.</para>
+/// <para>No <c>sql_text</c> action: nothing a user typed leaves the monitored server.</para>
 ///
-/// <para>Events: <c>object_created</c>, <c>object_altered</c> and <c>object_deleted</c> at <c>ddl_phase = 1</c> (commit, so a
-/// rolled-back ALTER leaves none), outside the system databases, never for a statistics object (<c>object_type</c> 21587, which
-/// auto-created statistics raise on every query). <c>sp_rename</c>, <c>sp_refreshview</c> and <c>sp_refreshsqlmodule</c> raise
-/// none of those, so <c>module_end</c> of those procedures stands in and the pass reads that database in full.</para>
+/// <para>Events: <c>object_created</c>, <c>object_altered</c>, <c>object_deleted</c> at <c>ddl_phase = 1</c> (commit, so a
+/// rolled-back ALTER leaves none), outside system databases, never for statistics objects (<c>object_type</c> 21587).
+/// <c>sp_rename</c>, <c>sp_refreshview</c> and <c>sp_refreshsqlmodule</c> raise none, so their <c>module_end</c> stands in
+/// and that database is read in full.</para>
 ///
-/// <para>SQL Server cuts a ring buffer's XML at about 4 MB and keeps the oldest events (#6441). The buffer drops its oldest event
-/// only once it holds <see cref="MaxEventsLimit"/>, so a cap above the cut line would truncate every read after one busy night.
-/// A burst past the cap loses its oldest events, the pass reconciles once, and the next read is whole.</para>
+/// <para>SQL Server cuts ring buffer XML at about 4 MB and keeps the oldest events (#6441), so the cap stays below that
+/// line. A burst past <see cref="MaxEventsLimit"/> loses its oldest events and the pass reconciles by a full read.</para>
 /// </summary>
 public static class SchemaChangesXeSession
 {

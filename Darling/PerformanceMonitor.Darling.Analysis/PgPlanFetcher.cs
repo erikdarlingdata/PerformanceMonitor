@@ -18,22 +18,10 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Darling's <see cref="IPlanFetcher"/>: fetches execution plan XML live from the MONITORED SQL Server (the plan cache, on demand, never
-/// stored in Postgres). It is the Dashboard's SqlServerPlanFetcher with one seam change: Darling monitors many servers from one service, so
-/// the constructor takes a <c>Func&lt;int serverId, string?&gt;</c> resolver.
-///
-/// <para>
-/// THE SEAM: Darling's worker supplies the resolver from its per-server runtimes (each connected <c>ServerRuntime</c> carries the built
-/// connection string, keyed by the storage-name-hash ServerId the findings persist). This project does NOT reference
-/// PerformanceMonitor.Darling.Service, so the dependency points service to analysis and the resolver is the only bridge. Null for an
-/// unknown or disconnected serverId degrades the fetch to null, as Lite's ServerManager miss does.
-/// </para>
-///
-/// <para>
-/// Same query, timeouts, and degrade semantics as the Dashboard implementation: 10-second connect / 15-second command budgets clamped onto
-/// the resolved connection string, null for a plan no longer in cache, and any failure logs and returns null, so a plan fetch never fails
-/// an analysis run.
-/// </para>
+/// Darling's <see cref="IPlanFetcher"/>: fetches plan XML live from the MONITORED SQL Server's plan cache, never stored in Postgres.
+/// The constructor takes a <c>Func&lt;int serverId, string?&gt;</c> resolver because this project does not reference the Service
+/// project. A null (unknown or disconnected server), a plan missing from the cache, or any failure gives null, so a plan fetch never
+/// fails an analysis run. Connect and command budgets are clamped onto the resolved connection string.
 /// </summary>
 public sealed class PgPlanFetcher : IPlanFetcher
 {
@@ -166,11 +154,9 @@ ORDER BY
 OPTION(RECOMPILE);";
 
     /// <summary>
-    /// Fetches a cached plan BY SQL_HANDLE + statement offsets, the second live-cache key <see cref="FetchPlanXmlAsync"/>'s plan_handle path
-    /// cannot serve (deadlock-graph and blocked-process-report XE payloads carry only a sql_handle). Same seam and degrade semantics as
-    /// <see cref="FetchPlanXmlAsync"/>: resolves <paramref name="serverId"/> to the connected runtime's connection string (null for
-    /// unknown or disconnected gives null), validates the database name to QUOTENAME (falls back to <c>[master]</c> like Lite), and returns
-    /// null (never throws) for a plan no longer in cache or any error.
+    /// Fetches a cached plan BY SQL_HANDLE + statement offsets, for deadlock-graph and blocked-process-report XE payloads that carry only
+    /// a sql_handle. Same degrade semantics as <see cref="FetchPlanXmlAsync"/> for <paramref name="serverId"/>. Validates the database
+    /// name to QUOTENAME (falls back to <c>[master]</c>) and never throws.
     /// </summary>
     public async Task<string?> FetchPlanBySqlHandleAsync(
         int serverId, string? databaseName, string sqlHandleHex,

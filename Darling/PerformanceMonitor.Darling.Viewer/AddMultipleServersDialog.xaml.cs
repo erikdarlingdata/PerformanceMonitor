@@ -21,20 +21,14 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// "Add Multiple Servers": paste a server list, set one shared authentication + encryption block, optionally probe
-/// every server through the service, and write all non-duplicate rows to <c>config.config_monitored_servers</c> via
-/// <see cref="ViewerDataService.AddMonitoredServerAsync"/>, which never overwrites a different server that hashes to the
-/// same <c>server_id</c> (#4789).
-/// The shared credential is resolved ONCE and each row seals the password for its own connection settings (#5366). The
-/// service has no store-side profile concept, so a picked profile is resolved to concrete creds here. Test All runs
-/// SEQUENTIALLY through the service's <c>test_connect</c> command because the service drains commands serially.
-/// Duplicates are skipped via the shared <see cref="ServerIdHelper"/> identity, case-folded.
+/// "Add Multiple Servers": paste a server list, set one shared authentication and encryption block, optionally probe each through
+/// the service, and add non-duplicates with <see cref="ViewerDataService.AddMonitoredServerAsync"/>, which never overwrites a
+/// different server with the same <c>server_id</c> (#4789). Each row seals the password for its own connection settings (#5366).
+/// Test All runs sequentially because the service drains commands serially.
 ///
-/// <para>SQL Server only (#3499): the paste grammar already spends the numeric field on the SQL Server port convention
-/// (sql01,2433) while a PostgreSQL port is a separate registry column and identity discriminator, so one shared block
-/// would make one number mean two things. Bulk PostgreSQL onboarding stays with MCP <c>add_servers</c>. The dedupe gate
-/// keys on the full #2218 identity (engine + port, via <see cref="GateKey"/>) because the store it seeds from carries
-/// PostgreSQL rows, and a narrower key would refuse a valid SQL Server + PostgreSQL pair on one host.</para>
+/// <para>SQL Server only (#3499): the numeric field in the paste grammar is the SQL Server port, while a PostgreSQL port is a
+/// separate identity column. Bulk PostgreSQL onboarding is MCP <c>add_servers</c>. Dedupe keys on the full #2218 identity
+/// (engine and port, <see cref="GateKey"/>, case-folded), so a SQL Server and PostgreSQL pair on one host is allowed.</para>
 /// </summary>
 public partial class AddMultipleServersDialog : Window
 {

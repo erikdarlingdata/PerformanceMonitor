@@ -17,21 +17,12 @@ namespace PerformanceMonitor.Darling.Storage;
 internal sealed record QueryTagRebuildMergeResult(IReadOnlyList<QueryTagMapRow> Rows, IReadOnlyList<QueryTagChangedKey> KeysNeedingOrder);
 
 /// <summary>
-/// Resolves one server's rows of the two sightings tables as they arrive, in any order (#9705). Pure: no store, no I/O. A
-/// rebuild reads both tables in heap order, so it hands each row to <see cref="AddSlim"/> or <see cref="Add"/> and holds one small
-/// state per tagged key.
-/// <para>A key with a sighting is resolved from its sightings alone, a key with none from its slim rows. The first sighting of a
-/// key drops the state its slim rows left.</para>
-/// <para>The resolver returns the hit of the lowest precedence step any row matches, on the first row in order that matches it.
-/// Each row is resolved alone here with its step number (rank), and the rows matching the winning step are those with the lowest
-/// rank seen. When they give an equal resolution the order cannot matter. When they differ, the first row in order decides: for
-/// sightings that order is <see cref="SlimRowOrder"/>, so the key is listed in <see cref="KeysNeedingOrder"/> and the builder
-/// reads its sightings back through the unique index, sorts them and calls <see cref="SetOrdered"/>. Slim rows have no key index,
-/// so the merge keeps the first of them itself, by the same order.</para>
-/// <para>Memory per tagged key is one dictionary entry and the key's text once. Equal resolutions are one object
-/// (<see cref="_resolutions"/>), and the slim row that won a key keeps three numbers into shared entries (<see cref="_texts"/>,
-/// <see cref="_callers"/>). No sighting, text sample or map row is kept: <see cref="MapRows"/> makes each map row as the write
-/// takes it.</para>
+/// Resolves one server's rows of the two sightings tables, arriving in any order (#9705). Pure: no I/O.
+/// <para>A key with a sighting resolves from sightings alone, else from slim rows.</para>
+/// <para>The lowest precedence step any row matches wins. When those rows' resolutions differ, the first in
+/// <see cref="SlimRowOrder"/> decides: sightings keys go to <see cref="KeysNeedingOrder"/> for the builder to re-read, sort
+/// and pass to <see cref="SetOrdered"/>. Slim rows have no key index, so the merge keeps the first itself.</para>
+/// <para>Memory stays small: no sighting, text sample or map row is kept, and <see cref="MapRows"/> builds rows as written.</para>
 /// </summary>
 internal sealed class QueryTagRebuildMerge
 {

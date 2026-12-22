@@ -22,20 +22,17 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Schema tracking (#7643), the <c>schema_objects</c> pass of one server. Ensures the change-tracking session, reads the stored cursor,
-/// the databases and the session's events, lets <see cref="SchemaWorkPlanner"/> decide what each database needs, reads the catalog of
-/// the ones that need it, writes the versions, and logs one pass row per database read.
+/// Schema tracking (#7643), one server's <c>schema_objects</c> pass: <see cref="SchemaWorkPlanner"/> decides what each database needs.
 ///
 /// <para><b>Order.</b> Databases that need work go oldest first (the later of the stored "seen in scope" stamp and when this process
-/// last started it), a never-seen one before any, so neither a failing database nor the pass budget leaves the same databases
-/// unread pass after pass.</para>
+/// last started it), never-seen first, so neither a failing database nor the budget starves the same ones.</para>
 ///
-/// <para><b>Budgets.</b> A database's read and the pass are budgeted, checked before a database starts, so one slow database cannot
-/// hold the sweep. A database whose work did not finish is not stamped as seen in scope and its state row is not advanced, so the
-/// planner reconciles it next pass. The server's event position still advances, because the events it passed are not read again.</para>
+/// <para><b>Budgets.</b> A database's read and the pass are budgeted, checked before a database starts. An unfinished database is not
+/// stamped as seen and its state row is not advanced, so the next pass reconciles it. The server's event position still advances,
+/// because the events it passed are not read again.</para>
 ///
-/// <para><b>Azure SQL Database</b> has one session per database, so each database gets its own connection. The server row (empty
-/// database name) holds the pass stamp and each database row holds that database's own session position.</para>
+/// <para><b>Azure SQL Database</b> has one session per database, so each gets its own connection. The server row (empty database
+/// name) holds the pass stamp and each database row holds that database's session position.</para>
 /// </summary>
 public static class DarlingSchemaCapture
 {

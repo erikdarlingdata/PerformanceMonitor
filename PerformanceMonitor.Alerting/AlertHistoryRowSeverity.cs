@@ -12,21 +12,12 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The one place an alert-history row's severity is decided for the grids and <c>get_alert_history</c> (#3539 A8e):
-/// the tier the alert fired at where the row carries one, else the by-name <see cref="AlertMetricClassifier"/>.
-///
-/// <para>The name alone misleads: Poison Wait is graded at its fire site (#2711, #3539 A4), so a Warning-graded fire
-/// would render red, and a Critical-graded low-disk fire (#1136) would render amber. The tier is read from the
-/// context JSON both SKUs already persist (<see cref="AlertContextSerializer.TryReadSeverity"/>), so no column
-/// or migration is needed.</para>
-///
-/// <para>The by-name fallback serves rows with no tier: written before the member existed, fired with no
-/// override (the name is the tier), or a resolution row (null context). It must not grade old rows on their
-/// stored value, because the value's unit changed under #3539 A4 and the bar it crossed is not in the row.</para>
-///
-/// <para><see cref="AlertMetricClassifier.IsResolution"/> is a suffix convention, not a tier, and
-/// <see cref="AlertMetricClassifier.IsInformational"/> names reports that fire with no override on purpose. Neither
-/// is consulted against a persisted tier because neither has one.</para>
+/// The one place an alert-history row's severity is decided, for the grids and <c>get_alert_history</c> (#3539 A8e):
+/// the fired tier from the context JSON (<see cref="AlertContextSerializer.TryReadSeverity"/>), else <see cref="AlertMetricClassifier"/>.
+/// <para>The name alone misleads, as Poison Wait and low-disk fires are graded at the fire site (#2711, #1136).</para>
+/// <para>A row with no tier is never graded on its stored value: the unit changed (#3539 A4) and the bar is not in the row.</para>
+/// <para><see cref="AlertMetricClassifier.IsResolution"/> and <see cref="AlertMetricClassifier.IsInformational"/> are not
+/// checked against a tier, as neither has one.</para>
 /// </summary>
 public static class AlertHistoryRowSeverity
 {

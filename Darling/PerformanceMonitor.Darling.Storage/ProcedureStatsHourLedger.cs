@@ -9,21 +9,13 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The hourly row-count ledger of <c>collect.procedure_stats</c> (#9357), the twin of <see cref="QueryStatsHourLedger"/> (#4605).
-/// The hourly-plus-raw-edges read of a procedure cell takes its middle hours from
-/// <c>collect.procedure_stats_interval_hourly</c> only when that rollup holds every raw row those hours have.
-/// <see cref="IntervalRollupCountGuard"/> proves it per (server, hour) by comparing this ledger with the rollup's
-/// <c>sum(sample_count)</c> instead of counting raw. The collector adds each batch's count in the COPY's transaction
-/// (<see cref="QueryStatsHourLedgerWriter.AddProcedureStatsBatchAsync"/>).
-///
-/// <para>Counted: the rollup's population (<see cref="TimescaleSupport.CreateProcedureStatsIntervalHourlySql"/>), rows whose
-/// <c>sample_interval_seconds</c> is not 0, so a NULL interval is counted. An hour with no counted rows has no ledger row.</para>
-///
-/// <para>Rows written before V300 are not in the ledger. The state table's <c>counted_since</c> is the first whole hour from
-/// which every row is counted, and a reader treats a window that starts before it as uncounted and stays on raw.</para>
-///
-/// <para>Plain tables in the <c>collect</c> schema, not hypertables and not collectors. The key leads with <c>bucket</c>, so
-/// the guard's range of hours and the retention prune are index range scans.</para>
+/// The hourly row-count ledger of <c>collect.procedure_stats</c> (#9357), twin of <see cref="QueryStatsHourLedger"/> (#4605).
+/// Middle hours come from <c>collect.procedure_stats_interval_hourly</c> only when <see cref="IntervalRollupCountGuard"/> proves
+/// per (server, hour) that the rollup holds every raw row. Counts are added in the COPY's transaction.
+/// <para>Counts rows whose <c>sample_interval_seconds</c> is not 0 (NULL counts), as
+/// <see cref="TimescaleSupport.CreateProcedureStatsIntervalHourlySql"/> does. An hour with none has no row.</para>
+/// <para>Rows before V300 are not counted: a window starting before <c>counted_since</c> stays on raw.</para>
+/// <para>Plain tables, not hypertables or collectors. The key leads with <c>bucket</c> for the guard's and prune's range scans.</para>
 /// </summary>
 public static class ProcedureStatsHourLedger
 {

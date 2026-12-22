@@ -32,11 +32,9 @@ public sealed record BlockingDurationStatsPoint(
 public partial class LocalDataService
 {
     /// <summary>
-    /// Blocking-duration aggregate per minute, the severity companion to <see cref="GetBlockingTrendAsync"/>'s count trend
-    /// with the same XE-preferred / DMV-fallback selection so the two reconcile. XE reports (<c>v_blocked_process_reports</c>)
-    /// bucket on <c>event_time</c>. The DMV snapshot (<c>v_dmv_blocking_snapshots</c>) contributes only when the XE source
-    /// has no rows in the window (<c>WHERE NOT EXISTS</c>), so both sources never double-count. Honors the #1319 database
-    /// filter on both arms.
+    /// Blocking duration per minute, the companion to <see cref="GetBlockingTrendAsync"/> with the same source selection, so the
+    /// two reconcile: XE reports, or the DMV snapshots only when XE has no rows in the window (no double count). Both arms
+    /// honor the #1319 database filter.
     /// </summary>
     public async Task<List<BlockingDurationStatsPoint>> GetBlockingDurationStatsAsync(
         int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
@@ -102,12 +100,9 @@ ORDER BY bucket";
     }
 
     /// <summary>
-    /// Deadlock-severity buckets for one server over the window (Blocking Stats sub-tab): victim count and total, max and
-    /// avg deadlock wait per minute. The graph parse runs off the UI thread (<see cref="Task.Run"/>), since it is CPU-bound
-    /// XML work (#1193). Windows on <c>deadlock_time</c> and reads <c>StoredEventCopies.Deadlocks</c>, the predicate
-    /// <see cref="GetDeadlockTrendAsync"/> uses, so the summary strip's count and these aggregates reconcile. No LIMIT: a
-    /// cap would drop rows the uncapped count trend keeps, so this does not reuse the capped
-    /// <see cref="GetRecentDeadlocksAsync"/>.
+    /// Deadlock severity per minute (victims, total, max and avg wait). Reads <c>StoredEventCopies.Deadlocks</c> on
+    /// <c>deadlock_time</c> like <see cref="GetDeadlockTrendAsync"/>, with no LIMIT, so the counts reconcile.
+    /// The graph parse runs off the UI thread (#1193).
     /// </summary>
     public async Task<List<DeadlockSeverityStatsPoint>> GetDeadlockSeverityStatsAsync(
         int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
@@ -147,13 +142,9 @@ ORDER BY deadlock_time";
     }
 
     /// <summary>
-    /// Parses each deadlock graph via <see cref="DeadlockProcessDetail.ParseFromRows"/> (the Deadlocks grid's parse) and
-    /// rolls the processes up into per-minute buckets on <c>deadlock_time</c> truncated to the minute, matching the count
-    /// trend's <c>DATE_TRUNC('minute', deadlock_time)</c>. Per bucket: <c>victim_count</c> is the SUM of
-    /// <see cref="DeadlockProcessDetail.IsVictim"/>, and total, max and avg wait cover every process's
-    /// <see cref="DeadlockProcessDetail.WaitTime"/> (avg is total / process count), the Dashboard
-    /// <c>collect.blocking_deadlock_stats</c> semantics. A process with a null <c>deadlock_time</c> contributes nothing. The
-    /// ORDER BY is re-applied because the dictionary rollup does not preserve read order.
+    /// Parses deadlock graphs like the Deadlocks grid and rolls processes up per minute of <c>deadlock_time</c>: victim count is
+    /// the sum of <see cref="DeadlockProcessDetail.IsVictim"/>, waits cover every process (avg is total / processes). A null
+    /// <c>deadlock_time</c> contributes nothing. Re-sorted because the dictionary loses read order.
     /// </summary>
     internal static List<DeadlockSeverityStatsPoint> AggregateDeadlockSeverity(List<DeadlockRow> rows)
     {

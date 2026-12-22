@@ -11,21 +11,14 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V371 (#12050): <c>collect.pg_statement_text.statement_fingerprint</c>, the first 16 bytes of the sha256 of the statement text with comments
-/// removed and whitespace collapsed (<see cref="NormalizedTextExpression"/>), stored as a <c>uuid</c>, so one statement matches across databases and servers.
-///
-/// <para>A hash of the text and not the <c>queryid</c>: through PostgreSQL 17 the query id is computed from object OIDs, so it differs per database and server.
-/// <c>sha256</c> is built in and, unlike <c>md5</c>, works on a store in FIPS mode.</para>
-///
-/// <para>Not stable across PostgreSQL major versions (16 normalizes utility statements, 18 shortens <c>IN</c> lists), nor over a reset or eviction
-/// (the stored text is the first one seen for a <c>queryid</c>). Comments are removed first so a sqlcommenter tag does not split callers.</para>
-///
-/// <para>Withheld text has no fingerprint: the sensitive filter stores one shared placeholder
-/// (<see cref="PgSensitiveStatementFilter.PlaceholderText"/>), which would put every withheld statement under one fingerprint, so the column is NULL.</para>
-///
-/// <para>No backfill in the migration: the table can reach millions of rows and a backfill rewrites all of them in one transaction.
-/// <see cref="PgStatementText.UpsertSql"/> writes the fingerprint of every fetched row still NULL, and <see cref="PgStatementTextStamp"/> stamps the rest
-/// in short batches on the hourly tick. A row written by an older build after a server's stamp finished stays NULL until fetched again.</para>
+/// V371 (#12050): <c>collect.pg_statement_text.statement_fingerprint</c>, the first 16 bytes of the sha256 of the normalized
+/// text (<see cref="NormalizedTextExpression"/>) as a <c>uuid</c>, so one statement matches across databases and servers.
+/// <para>Not <c>queryid</c>, which is built from OIDs through PostgreSQL 17. <c>sha256</c>, unlike <c>md5</c>, works under FIPS.</para>
+/// <para>Not stable across major versions, nor over a reset or eviction. Comments go first so sqlcommenter tags do not split
+/// callers.</para>
+/// <para>Withheld text (<see cref="PgSensitiveStatementFilter.PlaceholderText"/>) is NULL, or all of it would share one fingerprint.</para>
+/// <para>No migration backfill: it would rewrite millions of rows in one transaction. <see cref="PgStatementText.UpsertSql"/> and
+/// <see cref="PgStatementTextStamp"/> fill NULL rows. A row from an older build after its server's stamp stays NULL until refetched.</para>
 /// </summary>
 public static class PgStatementFingerprint
 {
@@ -52,11 +45,10 @@ public static class PgStatementFingerprint
             : @"/\*(?:" + BlockCommentPlain + "|" + ClosedBlockComment(depth - 1) + @")*\*/";
 
     /// <summary>
-    /// The regex <see cref="NormalizedTextExpression"/> acts on, as plain regex text. Group 1 keeps a string literal, quoted identifier or dollar-quoted body
-    /// (the scan reaches the opening quote before any comment marker inside it), and a comment is dropped. PostgreSQL nests block comments, so one is
-    /// matched to <see cref="BlockCommentDepth"/> levels (#12121), and one that never closes runs to the end. No non-greedy quantifier, because an ARE with
-    /// alternation is always greedy. A dollar-quoted body is matched up to the next dollar tag (an ARE cannot put a backreference inside a lookahead),
-    /// so a body that holds another dollar tag is not matched as a body and its comments are removed.
+    /// The regex <see cref="NormalizedTextExpression"/> uses. Group 1 keeps literals, quoted identifiers and dollar-quoted bodies,
+    /// and comments are dropped. Block comments nest, matched to <see cref="BlockCommentDepth"/> levels (#12121), unclosed to the end.
+    /// No non-greedy quantifier: an ARE with alternation is always greedy. A dollar body holding another dollar tag is not
+    /// matched as a body, so its comments are removed (an ARE cannot backreference inside a lookahead).
     /// </summary>
     internal static readonly string CommentOrLiteralPattern =
         @"('(?:[^']|'')*'|""(?:[^""]|"""")*""|\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$(?:[^$]|\$(?![A-Za-z_]|\$))*\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$)"

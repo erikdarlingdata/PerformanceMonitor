@@ -49,20 +49,15 @@ public sealed record QueryTextScan(bool Parsed, IReadOnlyList<ScannedReference> 
 }
 
 /// <summary>
-/// Finds the objects a Query Store statement names as table sources (#8784 part 2), for the view usage read. A view that is not
-/// indexed is expanded at compile time, so the statement text is the one place its name is left.
-/// <para>The statement is parsed with ScriptDom and every <c>NamedTableReference</c> and <c>SchemaObjectFunctionTableReference</c> is
-/// collected, so a name in a comment, a string literal, a column or a variable never counts.</para>
-/// <para>Local names are dropped: CTEs, aliases, derived tables, temp tables and table variables. A reference with its own alias is
-/// kept, and a schema-qualified one is never local. Where a name could be either, it is kept, since a wrongly counted reference only
-/// makes a view look used.</para>
-/// <para>Query Store stores a parameterised statement as <c>(@p1 int,@p2 nvarchar(50))SELECT ...</c>, so the leading list is stripped
-/// first. It keeps the condition of an <c>IF</c> or <c>WHILE</c> as a statement with no body, so that is parsed again with an empty
-/// <c>BEGIN RETURN; END</c> after it. Parsing tries <c>QUOTED_IDENTIFIER ON</c>, then OFF, since a statement written for OFF can
-/// use double quotes for strings.</para>
-/// <para>A statement that does not parse, or is longer than <see cref="MaxParseLength"/>, comes back with
-/// <see cref="QueryTextScan.Parsed"/> false and the caller searches its text. A partial parse tree is not used: a missed name could
-/// make a used view look unused, the one answer this read must not give.</para>
+/// Finds the objects a Query Store statement names as table sources (#8784), for the view usage read. A non-indexed view is
+/// expanded at compile time, so the statement text is the only place its name remains.
+/// <para>ScriptDom collects every <c>NamedTableReference</c> and <c>SchemaObjectFunctionTableReference</c>, so comments,
+/// literals, columns and variables never count. CTEs, aliases, derived tables, temp tables and table variables are dropped.
+/// A reference with its own alias or a schema is kept, and an ambiguous name is kept: a false count only makes a view look used.</para>
+/// <para>The leading parameter list of a parameterised statement is stripped. A bare <c>IF</c> or <c>WHILE</c> condition is
+/// reparsed with <c>BEGIN RETURN; END</c>. Parsing tries <c>QUOTED_IDENTIFIER ON</c>, then OFF.</para>
+/// <para>An unparsed or over-<see cref="MaxParseLength"/> statement returns <see cref="QueryTextScan.Parsed"/> false and the
+/// caller searches its text. A partial tree is never used: a missed name would make a used view look unused.</para>
 /// </summary>
 public static class QueryTextReferenceScanner
 {

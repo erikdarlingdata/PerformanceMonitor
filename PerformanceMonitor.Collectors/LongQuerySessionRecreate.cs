@@ -28,13 +28,10 @@ public sealed record LongQuerySessionRecreateRequest(string? DatabaseName, long 
 public static class LongQuerySessionRecreate
 {
     /// <summary>
-    /// Stages a recreate request with the item (<see cref="CollectorContext.StagedItemSessionRecreate"/>) when the session runs
-    /// and its limit is above 0 and below the setting. Staged, not applied: the host recreates only after the item's rows
-    /// are written, so the events just read are stored before the session that held them is dropped.
-    ///
-    /// <para>A session that does not run asks for nothing. The position fragment reports 1000 for a session it cannot find
-    /// (<see cref="RingBufferXml"/>), so only <see cref="RingBufferObservation.Created"/> tells a real limit from that default.
-    /// A limit of 0 is no count limit at all.</para>
+    /// Stages a recreate request (<see cref="CollectorContext.StagedItemSessionRecreate"/>) when the session runs with a limit
+    /// above 0 and below the setting. Staged so the host drops the session only after this pass's events are stored.
+    /// <para>A missing session reads as limit 1000 (<see cref="RingBufferXml"/>), so only
+    /// <see cref="RingBufferObservation.Created"/> tells a real limit from that default. A limit of 0 means no count limit.</para>
     /// </summary>
     public static void StageWhenBelowSetting(CollectorContext context, RingBufferObservation observation)
     {
@@ -58,11 +55,9 @@ public static class LongQuerySessionRecreate
 
 /// <summary>
 /// #8146: when a recreate of the own long-query session may run, held in memory per server, database and target limit.
-///
-/// <para>A completed attempt is final for its key for the life of the process: an engine that refuses or ignores the
-/// option leaves the session below the setting, and recreating again would lose the events in between for nothing. A
-/// failed attempt may run again after <see cref="Interval"/>. The target limit is part of the key, so a changed setting
-/// starts fresh.</para>
+/// <para>A completed attempt is final for the process: an engine that refuses or ignores the option stays below the setting,
+/// and recreating again would only lose events. A failed attempt may retry after <see cref="Interval"/>. A changed target
+/// limit starts a new key.</para>
 /// </summary>
 public sealed class LongQuerySessionRecreateThrottle
 {

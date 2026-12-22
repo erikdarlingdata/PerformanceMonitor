@@ -21,12 +21,10 @@ namespace PerformanceMonitorLite.Services;
 public sealed partial class QueryStoreSliceRepairService
 {
     /// <summary>
-    /// The dedup key at its FULLEST: the read side's partition plus the two columns every stored row carries. <c>collection_time</c>
-    /// makes it the pre-fix signature rather than merely "the same interval", since the collector emits at most one SLICE per interval
-    /// per cycle (#1907), so no correctly-collected row can join such a group as a slice.
-    /// <para>Copies are not slices (#9352). A batch written twice stores an EXACT COPY of a row, equal in every column but
-    /// <c>collection_id</c>. It joins the group but must be dropped, not summed. <see cref="BuildDistinctSliceSource"/> reduces each set
-    /// of copies to one row before any sum, which keeps a re-run safe, since summing copies doubled the counts.</para>
+    /// The dedup key at its fullest. <c>collection_time</c> limits a group to one collection cycle, which holds at most one
+    /// slice per interval (#1907).
+    /// <para>Exact copies (a batch written twice) join the group but must be dropped, not summed, or counts double (#9352):
+    /// see <see cref="BuildDistinctSliceSource"/>.</para>
     /// </summary>
     private static readonly string[] FullKeyColumns =
     [
@@ -125,11 +123,9 @@ public sealed partial class QueryStoreSliceRepairService
     }
 
     /// <summary>
-    /// The FROM source of the collapse: one row per DISTINCT slice of each key group (#9352), carrying the lowest row identity of the
-    /// copies it stands for (<c>pm_row</c>) and how many rows that was (<c>pm_copies</c>). Rows equal in the key and every measurement
-    /// reduce to one before the outer aggregate sums them, so a group of pure copies keeps its <c>execution_count</c> and a mixed group
-    /// sums only its distinct slices. <c>SUM(pm_copies)</c> is still the group's row count, which decides whether it has anything to remove.
-    /// <paramref name="rowColumn"/> is the source's row identity (<c>rowid</c> against a table, <c>file_row_number</c> against a parquet file).
+    /// The collapse's FROM source: one row per DISTINCT slice of each key group (#9352), so copies are not summed.
+    /// <c>pm_row</c> is the copies' lowest <paramref name="rowColumn"/>, <c>pm_copies</c> their number.
+    /// <c>SUM(pm_copies)</c> is still the group's row count, which decides whether it has anything to remove.
     /// </summary>
     internal static string BuildDistinctSliceSource(
         IReadOnlyList<string> columns, IReadOnlyList<string> key, string rowColumn, string fromSource)
@@ -142,13 +138,10 @@ public sealed partial class QueryStoreSliceRepairService
     }
 
     /// <summary>
-    /// The NARROW staging projection (#2771): the key, a surviving row's identity, and the recombined measurements, and no attribute column.
-    /// <para>The full projection materializes every column of every collapsed group, and <c>query_plan_text</c> holds full showplan XML. On
-    /// a large store that aggregate does not fit in Lite's 1 GB <c>memory_limit</c> and DuckDB raises <c>Out of Memory Error</c> (on
-    /// Windows x64 the same pressure fast-fails the process natively, so the catch never ran). Attributes are identical across the slices
-    /// of one interval, so they stay on the surviving row and only the numbers move.</para>
-    /// <para><paramref name="rowIdentity"/> names the surviving row (<c>MIN(rowid)</c> against a table). Which row survives is arbitrary,
-    /// but it must be ONE row that the delete and the update agree on.</para>
+    /// The NARROW staging projection (#2771): key, surviving row's identity and recombined measurements, no attribute column.
+    /// <para>Materializing <c>query_plan_text</c> exceeds Lite's DuckDB memory limit on a large store, which on Windows x64
+    /// can kill the process. Attributes match across slices, so they stay on the surviving row.</para>
+    /// <para>Which row <paramref name="rowIdentity"/> picks is arbitrary, but delete and update must agree on it.</para>
     /// </summary>
     internal static string BuildMeasurementProjection(
         IReadOnlyList<string> columns, IReadOnlyList<string> key, string rowIdentity, string keepAlias)

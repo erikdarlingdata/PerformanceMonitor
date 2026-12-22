@@ -16,21 +16,12 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// SQL Server Agent alert definitions and their counters (#6874, part of #6872): one row per alert in
-/// <c>msdb.dbo.sysalerts</c>, with the number of operators it notifies (<c>msdb.dbo.sysnotifications</c>), every 15 minutes.
-/// An alert that fired in a window is one whose <c>occurrence_count</c> rose between two passes.
-///
-/// <para>An empty <c>sysalerts</c> still writes one marker row (NULL <c>alert_id</c>, a LEFT JOIN from a one-row source),
-/// because a pass that wrote nothing looks like a pass that never ran, and "no alerts for severities 19 to 25 or errors
-/// 823 to 825" is the reader's main finding.</para>
-///
-/// <para><see cref="AppliesTo"/> starts from the <see cref="AgentStatusCollector"/> gate (no Azure SQL Database, no Amazon
-/// RDS) and also leaves out Azure SQL Managed Instance: <c>sysalerts</c> is empty and <c>sp_add_alert</c> fails with
-/// "SQL Server Agent feature alerting is not supported in SQL Database Managed Instance". All three answer
-/// <c>not_collected</c> through the engine-capability path.</para>
-///
-/// <para>Cost: tens of rows from msdb, read uncommitted with a one-second lock timeout (a 1222 is a yield, not a
-/// failure) and a short command timeout. Darling only (<see cref="IsDarlingOnly"/>).</para>
+/// SQL Agent alert definitions and counters (#6874, part of #6872), one row per <c>msdb.dbo.sysalerts</c> alert with its operator
+/// count. An alert fired in a window when <c>occurrence_count</c> rose between two passes.
+/// <para>An empty <c>sysalerts</c> still writes one marker row (NULL <c>alert_id</c>), so "no alerts" differs from "never ran".</para>
+/// <para><see cref="AppliesTo"/> is the <see cref="AgentStatusCollector"/> gate minus Managed Instance, where Agent alerting is
+/// not supported. Azure SQL Database, RDS and Managed Instance answer <c>not_collected</c>.</para>
+/// <para>Read uncommitted with a one-second lock timeout (a 1222 is a yield, not a failure). Darling only.</para>
 /// </summary>
 public sealed class AgentAlertsCollector : CollectorDefinitionBase<AgentAlertsCollector.Row>
 {

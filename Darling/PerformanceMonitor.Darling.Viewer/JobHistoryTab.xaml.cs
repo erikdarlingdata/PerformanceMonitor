@@ -95,13 +95,10 @@ public partial class JobHistoryTab : UserControl
     internal const int RowCap = 2000;
 
     /// <summary>
-    /// The "Showing since" note of the grid (#4966), through the event-surface step the server tab's grids share
-    /// (<see cref="ViewerServerTab.ShowEventDataStartAsync"/>). A server's first collection copies the history msdb already
-    /// holds, so a run can sit long before the coverage the probe found. The note names the earlier of the coverage start and
-    /// the earliest run in <paramref name="read"/>. The read lists the newest <see cref="RowCap"/> runs, so a full page names its
-    /// oldest run. The Status and Category filters apply in the read, ahead of the row cap (#5703), so the cap label counts the same
-    /// rows. The time prints in the zone of the Run Time column (<see cref="ViewerJobHistoryRow.RunTimeLocal"/>). A step of its own so
-    /// tests run the tab's banner call.
+    /// The grid's "Showing since" note (#4966), through <see cref="ViewerServerTab.ShowEventDataStartAsync"/>. The first collection
+    /// copies msdb's history, so a run can predate the coverage start: the note names the earlier of the coverage start and the earliest
+    /// run in <paramref name="read"/>. The read lists the newest <see cref="RowCap"/> runs, so a full page names its oldest run. Status
+    /// and Category filter in the read, ahead of the cap (#5703), so the cap label counts the same rows. A separate step so tests run it.
     /// </summary>
     internal static Task ShowJobHistoryDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<ViewerJobHistoryRow> read) =>
         ViewerServerTab.ShowEventDataStartAsync(banner, probe, "Job History", startUtc, read.Select(r => r.RunDateTimeUtc), RowCap);
@@ -127,12 +124,10 @@ public partial class JobHistoryTab : UserControl
             : ViewerServerTab.Timed(timer, "oldest retained read", _dataService.GetJobHistoryOldestRetainedAsync(serverId, cancellationToken));
 
     /// <summary>
-    /// Points the picker's "Data starts" note at the oldest job history the store holds for the scope on screen, from the read
-    /// <see cref="StartPickerDataStartRead"/> started or the last read. The note previews any range a reader types, so it cannot
-    /// take the "Showing since" probe's floor (a probe reads the oldest row inside the window it was asked about). One read per
-    /// scope, at most once per <see cref="ViewerServerTab.ServerDataStartMaxAge"/>, because the start only moves later when old
-    /// rows are purged. A failed read hides the note and leaves the read time old, so the next load reads again. A superseded
-    /// load writes nothing.
+    /// Points the picker's "Data starts" note at the oldest job history stored for the scope on screen. It previews any typed range, so
+    /// it cannot use the "Showing since" probe's floor. One read per scope, at most once per
+    /// <see cref="ViewerServerTab.ServerDataStartMaxAge"/>, since the start moves only later (purge). A failed read hides the note and
+    /// leaves the read time old so the next load retries. A superseded load writes nothing.
     /// </summary>
     private async Task RefreshPickerDataStartAsync(int? serverId, int gen, Task<DateTime?>? read)
     {
