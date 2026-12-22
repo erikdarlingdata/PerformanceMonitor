@@ -20,30 +20,19 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #10224: the query-tag sightings whose next flush is known to change nothing, so the writer sends the store no probe for them.
-/// A flush's two statements (<see cref="QueryTagSightingWriter.UpsertSql"/>, <see cref="QueryTagSightingStamps.StampSql"/>) each probe
-/// the seven-part identity index for every identity, and nearly every identity is a re-sighting with nothing to write.
-///
-/// <para>An entry says the identity has a sighting row, whether the row has an object name and a text sample
-/// (<see cref="Misses"/> compares that with the flush row), and that the stamp cannot be written before a known time. A row the entry
-/// covers would be filtered out of both statements by the store, so skipping it leaves the table as the full path would. Any other
-/// row takes the full path, which writes what is due and learns the identity again.</para>
-///
-/// <para>Entries come only from a read of the store after the batch's own writes (<see cref="ReadSql"/>, <see cref="LearnAsync"/>),
-/// never from the flush's contents. The due time is a duration in the store's clock, kept as a reading of the host's monotonic clock
-/// taken before the read and shortened by <see cref="EarlyBy"/>, so an entry ends before the stamp it vouches for is due.</para>
-///
-/// <para>Last-seen only moves forward, so an entry's due time can only be too early. The purge is the one writer that removes sighting
-/// rows (<see cref="QueryTagSlimSightings.MoveSliceSql"/>). It calls <see cref="Clear"/> before and after its pass, and
-/// <see cref="Clear"/> advances <see cref="Generation"/>: a flush that began before a clear learns nothing from its later read, so no
-/// entry survives a purge that could delete its row.</para>
-///
-/// <para>Memory: an entry is a 128-bit hash of the identity plus 16 bytes, capped at <see cref="MaxEntries"/>. A full cache drops its
-/// expired entries (at most once a minute) and then stops learning. It never evicts a live entry.</para>
-///
-/// <para>The hash is SHA-256 of the identity text (parts separated by a NUL no part can hold, an empty field and a missing one the same
-/// as the unique index reads them) cut to 128 bits. A collision would last only until that entry ends, after which the identity takes
-/// the full path.</para>
+/// #10224: the query-tag sightings whose next flush would change nothing, so the writer skips the store probes of
+/// <see cref="QueryTagSightingWriter.UpsertSql"/> and <see cref="QueryTagSightingStamps.StampSql"/>.
+/// <para>An entry says the identity has a sighting row, whether it has an object name and a text sample (<see cref="Misses"/>),
+/// and that the stamp is not due before a known time. The store would filter a covered row out of both statements.</para>
+/// <para>Entries come only from a store read after the batch's own writes (<see cref="ReadSql"/>, <see cref="LearnAsync"/>),
+/// never from the flush's contents. The time to the stamp is measured on the store's clock, added to a host monotonic reading
+/// taken before the read, and shortened by <see cref="EarlyBy"/>, so an entry ends before its stamp is due.</para>
+/// <para>Last-seen only moves forward, so a due time can only be too early. The purge (<see cref="QueryTagSlimSightings.MoveSliceSql"/>)
+/// is the one writer that removes sighting rows. It calls <see cref="Clear"/> before and after its pass, and a flush that began
+/// before a clear (<see cref="Generation"/>) learns nothing, so no entry survives a purge that could delete its row.</para>
+/// <para>An entry is keyed by a truncated SHA-256 of the identity (NUL-separated, empty and missing fields alike, as the unique
+/// index reads them), capped at <see cref="MaxEntries"/>. A full cache drops expired entries, never a live one, then stops
+/// learning. A collision lasts only until that entry ends.</para>
 /// </summary>
 public sealed class QueryTagSightingSeenCache
 {
@@ -85,11 +74,9 @@ public sealed class QueryTagSightingSeenCache
     }
 
     /// <summary>
-    /// The identities and columns one read needs: the unique index's seven parts of each flushed row, as the stamp statement takes them
-    /// (<c>$1</c> server ids, then kind, key, database, application, login and host). One row comes back for each identity with a sighting
-    /// row: its ordinal, whether it has an object name and a text sample, the later of its last-seen and its stamp (<c>GREATEST</c> skips
-    /// a missing stamp), and the store's clock, so the due time is a duration inside the store's clock. Only reads, after the batch's
-    /// writes have committed.
+    /// Reads one row per flushed identity that has a sighting row. The parameters are the unique index's parts in the stamp
+    /// statement's order. <c>GREATEST</c> skips a missing stamp, and the store's clock is returned so the due time is a duration
+    /// inside it. Read only, after the batch's writes have committed.
     /// </summary>
     public const string ReadSql = """
 SELECT u.ord, s.object_name IS NOT NULL, s.text_sample IS NOT NULL, GREATEST(s.last_seen, p.last_seen), clock_timestamp()
@@ -194,9 +181,9 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// Reads the store's state of <paramref name="length"/> rows of <paramref name="rows"/> (from <paramref name="start"/>) on
-    /// <paramref name="connection"/>, which has just committed their writes, and holds each row that has a sighting row and whose stamp is
-    /// not due for more than <see cref="EarlyBy"/>. <paramref name="generation"/> is <see cref="Generation"/> before the batch's lookups:
-    /// a clear since then (the purge) makes this learn nothing. A store failure does not throw (the identities take the full path next
+    /// <paramref name="connection"/>, which has just committed their writes, and holds each with a sighting row whose stamp is not due
+    /// within <see cref="EarlyBy"/>. <paramref name="generation"/> is <see cref="Generation"/> as read before the batch's lookups: after
+    /// a later clear (the purge) this learns nothing. A store failure does not throw (those identities take the full path next
     /// flush). A cancellation escapes.
     /// </summary>
     internal async Task LearnAsync(

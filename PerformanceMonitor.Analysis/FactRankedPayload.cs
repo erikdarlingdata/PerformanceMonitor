@@ -14,30 +14,21 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// How a fact's <see cref="Fact.Ranked"/> list reaches an MCP caller (#3691), the payload half of the seam whose model
-/// half is <see cref="RankedObject"/>. Separate from <c>AnalysisModels.cs</c> because it knows <see cref="JsonObject"/>
-/// and the tools' serializer options.
-///
-/// <para>A fact that ranks one object says everything in <see cref="Fact.ObjectName"/> and <see cref="Fact.Value"/>,
-/// so <see cref="ToPayload"/> returns null below two entries and <see cref="Attach"/> returns the caller's payload
-/// untouched.</para>
-///
-/// <para>Attach rather than a property: the tools' options (<c>McpHelpers.JsonOptions</c>) do not ignore nulls, so an
-/// anonymous-object <c>ranked = ToPayload(...)</c> would write <c>"ranked": null</c> onto every card. The SQL Server
-/// exit checks pin those bytes. This follows <see cref="StorySideLeaves.Attach"/> and <c>CollectionCaveats.Attach</c>.</para>
+/// How a fact's <see cref="Fact.Ranked"/> list reaches an MCP caller (#3691), the payload half of <see cref="RankedObject"/>.
+/// Separate from <c>AnalysisModels.cs</c> because it knows <see cref="JsonObject"/> and the tools' serializer options.
+/// <para><see cref="ToPayload"/> returns null below two entries (<see cref="Fact.ObjectName"/> and <see cref="Fact.Value"/> say
+/// it all), and <see cref="Attach"/> then leaves the payload untouched. Attach rather than a property: <c>McpHelpers.JsonOptions</c>
+/// keeps nulls, so an anonymous-object <c>ranked = ToPayload(...)</c> would write <c>"ranked": null</c> on every card, and the SQL
+/// Server exit checks pin those bytes. Same pattern as <see cref="StorySideLeaves.Attach"/> and <c>CollectionCaveats.Attach</c>.</para>
 /// </summary>
 public static partial class FactRanked
 {
     /// <summary>
-    /// The <c>ranked</c> array <c>[{ object_name, database_name, value, figures }]</c>, worst first in the collector's
-    /// rank order, or null when fewer than two objects are ranked.
-    ///
-    /// <para>Entry [0] is the subject and is emitted, repeating the enclosing payload's <c>ObjectName</c> and
-    /// <c>value</c>, so a client reading <c>ranked</c> as the card's objects need not prepend the subject itself. The
-    /// <see cref="RankedObject"/> invariant keeps the two from disagreeing.</para>
-    ///
-    /// <para><see cref="RankedObject.Figures"/> passes through unrounded, so a caller comparing it with the card's prose
-    /// sees the numbers the prose was composed from.</para>
+    /// The <c>ranked</c> array <c>[{ object_name, database_name, value, figures }]</c>, worst first in the collector's rank order, or
+    /// null when fewer than two objects are ranked.
+    /// <para>Entry [0] is the subject, repeating the payload's <c>ObjectName</c> and <c>value</c> so a client need not prepend it (the
+    /// <see cref="RankedObject"/> invariant keeps them in step). <see cref="RankedObject.Figures"/> passes through unrounded, matching
+    /// the numbers in the card's prose.</para>
     /// </summary>
     public static object? ToPayload(IReadOnlyList<RankedObject>? ranked)
     {

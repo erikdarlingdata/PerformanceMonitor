@@ -65,12 +65,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal Func<DailyHealthReportSchedule>? DailyReportSchedule { get; set; }
 
     /// <summary>
-    /// The scheduled send (#7041), called on every sweep tick (15 seconds): the due check is the only cost until a report is due.
-    /// Due at the first check at or after <c>send_at</c> local time in the report's zone, so a service down at <c>send_at</c>
-    /// sends when it is back the same local day. One report per local day, by the delivered-today stamp
-    /// (<see cref="PgSelfAlertDeliveryStampStore.DailyHealthReportStateKey"/>) compared by local date. A failed delivery writes no
-    /// stamp, so the next attempt (after <see cref="DailyReportRetryDelay"/>) retries the same day. Never backfills a missed day.
-    /// An unanswerable stamp read falls back to process memory, which re-sends once after a restart (the rollup's fail-open rule).
+    /// The scheduled send (#7041), on every sweep tick: the due check is the only cost until a report is due. Due at or after
+    /// <c>send_at</c> local time in the report's zone, so a service down at <c>send_at</c> sends when back the same local day. One per
+    /// local day, by the delivered-today stamp (<see cref="PgSelfAlertDeliveryStampStore.DailyHealthReportStateKey"/>). A failed
+    /// delivery stamps nothing and retries that day after <see cref="DailyReportRetryDelay"/>. Never backfills a missed day. An
+    /// unanswerable stamp read falls back to process memory, which re-sends once after a restart (the rollup's fail-open rule).
     /// </summary>
     public async Task EvaluateDailyHealthReportAsync(CancellationToken cancellationToken)
     {
@@ -273,21 +272,19 @@ internal sealed partial class DarlingSelfAlertEvaluator
         CollectionHistoryAudit.Rollup rollup, DateTime fromUtc, DateTime toUtc, CancellationToken cancellationToken);
 
     /// <summary>
-    /// FLEET-level (#5450): the DAILY RETAINED-HISTORY AUDIT. Once per UTC day, on the first pass at or after 03:00Z, reads each
-    /// source's per-hour counts for the previous UTC day and the seven before it, and raises at most ONE "Collection Gaps In
-    /// History" Warning naming the flagged hour ranges. It catches what the in-service alerts cannot: an outage the service was
-    /// not alive for, and degraded collection whose rows still arrive hourly. Sources and tests are on
-    /// <see cref="CollectionHistoryAudit"/>.
-    /// <para>Once a day across restarts: the <see cref="DocumentDeliveredInsideIntervalAsync"/> gate over the stamp store, slot
-    /// pinned to 03:00Z. A quiet day and a delivered one both stamp, a delivery reported failed does not, so the next tick retries.</para>
-    /// <para>Every source is read, or absent, before the day is done. A source whose read failed (logged, counted in the
-    /// read-failure census), or that has no bucket at or after the audited day's 23:00 bucket, is retried on later ticks and
-    /// nothing is raised or stamped until all are read or absent. At the next day's 03:00Z slot the audit gives up on a source
-    /// with one warning and raises what it has, naming each unread source. A source read but never ready keeps its flagged hours
-    /// (no rows counts as 0), marked not complete. A give-up with nothing flagged raises nothing. Held state is process memory,
-    /// so a restart starts the day over.</para>
-    /// <para>One alert per audited day: the audit day is in the delivery key because the deliverer's cooldown falls back to
-    /// (server key, metric) for a self-alert, which would throttle day D+1's alert after day D's give-up in the same tick (#5461).</para>
+    /// FLEET-level (#5450): the daily retained-history audit. Once per UTC day, on the first pass at or after 03:00Z, compares each
+    /// source's per-hour counts for the previous UTC day with the seven before, and raises at most one "Collection Gaps In History"
+    /// Warning naming the flagged hour ranges. It catches outages the service was not alive for and degraded collection whose rows
+    /// still arrive. Sources and tests are on <see cref="CollectionHistoryAudit"/>.
+    /// <para>Once a day across restarts: the <see cref="DocumentDeliveredInsideIntervalAsync"/> gate over the stamp store, slot pinned
+    /// to 03:00Z. A quiet day and a delivered one both stamp. A delivery reported failed does not, so the next tick retries.</para>
+    /// <para>A source whose read failed (logged, counted in the read-failure census), or with no bucket at or after the audited day's
+    /// 23:00, is retried on later ticks, and nothing is raised or stamped until all are read or absent. At the next day's 03:00Z slot
+    /// the audit gives up on it with one warning and raises what it has, naming each unread source. A source read but never ready
+    /// keeps its flagged hours (no rows counts as 0), marked not complete. A give-up with nothing flagged raises nothing. Held state
+    /// is process memory, so a restart starts the day over.</para>
+    /// <para>One alert per audited day: the day is in the delivery key because the cooldown falls back to (server key, metric) for a
+    /// self-alert, which would throttle day D+1's alert after day D's give-up in the same tick (#5461).</para>
     /// <para>Only the previous UTC day is audited. Collection Gap At Start reports a down window on restart.</para>
     /// </summary>
     public async Task EvaluateCollectionHistoryAuditAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
