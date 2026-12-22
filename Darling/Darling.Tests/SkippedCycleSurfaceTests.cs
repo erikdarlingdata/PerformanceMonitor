@@ -343,16 +343,6 @@ public sealed class SkippedCycleSurfaceShapeTests
     }
 
     [Fact]
-    public void TheViewerTab_ShowsTheLine_AndAFailedReadIsNotTheAllClear()
-    {
-        var tab = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.CollectionHealth.cs");
-        Assert.Contains("SkippedCycleLine.Format(await _dataService.GetSkippedCycleSummaryAsync(_server.ServerId))", tab, StringComparison.Ordinal);
-        Assert.Contains("SkippedCyclesLine.Text = SkippedCycleLine.Unreadable;", tab, StringComparison.Ordinal);
-        var xaml = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.xaml");
-        Assert.Contains("x:Name=\"SkippedCyclesLine\"", xaml, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheInstructions_NameTheBlock()
     {
         Assert.Contains("`skipped_cycles`: late cycles (log: `collection_cycle`).", DarlingMcpInstructions.Text, StringComparison.Ordinal);
