@@ -11,27 +11,19 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_memory</c>: the memory-composition family, does the configuration FIT the host? <c>CONFIG_PG_MEMORY_OVERCOMMIT</c>
-/// is the worst case, formed at the window's peak backend count when one was sampled (<see cref="MemoryOvercommitBasisKey"/>,
-/// the configured figure stated beside it): <c>shared_buffers + max_connections × work_mem × (1 + max_parallel_workers_per_gather)
-/// + autovacuum_max_workers × maintenance_work_mem + wal_buffers</c>, every term from the latest <c>pg_server_config</c>
-/// snapshot through <c>PgSettingValue</c>, as a RATIO of the host's <c>memory_total_bytes</c>. That column rides
-/// <c>pg_cpu_utilization</c> since V136. The window's MINIMUM total is used, because an Aurora Serverless v2 instance
-/// scales and a scaled-down minute is where an overcommitted configuration bites. <c>PG_HOST_MEMORY_PRESSURE</c> is the OS's
-/// reclaimable share, <c>(memory_free_bytes + memory_cached_bytes) / memory_total_bytes</c>, at its worst SUSTAINED point.
-///
-/// <para>The composition check is a CONVENTION reading (D5). <c>work_mem</c> is a per-sort / per-hash-node budget, not a
-/// per-connection allocation, so the product is a CEILING the workload may never approach. The fact roots an ADVISORY card
-/// at <see cref="ConfigAdvisoryBase"/> whenever the sum exceeds the box and reaches the 0.5 incident line ONLY when a
-/// workload co-fire says the arithmetic is being felt: <c>PG_HOST_MEMORY_PRESSURE</c> fired or <c>PG_TEMP_SPILL</c> fired.
-/// Both are amplifiers predicated on the co-firing fact's <see cref="Fact.BaseSeverity"/>. The 2× band is a third amplifier
-/// on the SAME co-fire, so the arithmetic alone never lifts the card however large the ratio (pinned).</para>
-///
-/// <para>Lineage: the 1.0 line is engine-defined (PostgreSQL's documented per-backend allocation model, and the
-/// <c>effective_cache_size</c> plausibility line likewise). Everything else is UNMEASURED: the 2× critical band, the
-/// reclaimable-share bars, the sustain count and the two boosts, because the fleet calibration ran before V136 landed the
-/// memory columns. <c>threshold_lineage</c> is 0 on the pressure fact always, and on the overcommit fact 1 while only the
-/// engine's line decided it and 0 once the chosen 2× band participated.</para>
+/// <c>pg_memory</c>: does the configuration FIT the host? <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> is the worst-case configured memory, at the
+/// window's peak backend count when sampled (<see cref="MemoryOvercommitBasisKey"/>), as a RATIO of the window's MINIMUM
+/// <c>memory_total_bytes</c> (a scaled-down Aurora Serverless v2 is where overcommit bites). <c>PG_HOST_MEMORY_PRESSURE</c> is the
+/// reclaimable (free plus cached) share at its worst SUSTAINED point.
+/// <para>A CONVENTION reading (D5): <c>work_mem</c> is per sort or hash node, so the sum is a CEILING. Over the box it is an ADVISORY card
+/// at
+/// <see cref="ConfigAdvisoryBase"/>, reaching the 0.5 incident line ONLY when <c>PG_HOST_MEMORY_PRESSURE</c> or <c>PG_TEMP_SPILL</c> fired
+/// (amplifiers on that fact's <see cref="Fact.BaseSeverity"/>). The 2× band amplifies the SAME co-fire, so arithmetic alone never lifts
+/// the card (pinned).</para>
+/// <para>Lineage: the 1.0 and <c>effective_cache_size</c> plausibility lines are engine-defined, everything else is UNMEASURED.
+/// <c>threshold_lineage</c> is always 0 on the pressure fact. On overcommit it is 1 while only the engine's line decided, 0 once the 2×
+/// band
+/// participated.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -184,11 +176,11 @@ public static partial class PgTargetScorer
     public const double HostMemoryCauseBoost = 0.3;
 
     /// <summary>
-    /// Layer-1 base for the two memory facts. <c>CONFIG_PG_MEMORY_OVERCOMMIT</c>: <see cref="ConfigAdvisoryBase"/> when the
-    /// ratio is at or past <see cref="OvercommitRatioLine"/>, 0 otherwise (a convention check, D5). <c>PG_HOST_MEMORY_PRESSURE</c>:
-    /// 0 below the warning line, then the shared formula up to the critical line on the SHORTAGE (<c>1 − sustained reclaimable
-    /// share</c>, so the formula's ascending scale reads the right way). The <c>unavailable</c> shape (no host-memory source, or
-    /// sparse columns) scores 0 and stamps its lineage. Any other <c>pg_memory</c> key is 0.
+    /// Base severity. Overcommit: <see cref="ConfigAdvisoryBase"/> at or past <see cref="OvercommitRatioLine"/>, else 0 (D5). Pressure: 0
+    /// below
+    /// the warning line, then the shared formula on the SHORTAGE (1 minus the reclaimable share) so the scale ascends. The
+    /// <c>unavailable</c>
+    /// shape scores 0 and stamps its lineage. Any other <c>pg_memory</c> key is 0.
     /// </summary>
     /* filled by lane 32 of #3691 — the marker stays, as v1's did. */
     private static partial double ScoreMemoryFact(Fact fact)

@@ -14,26 +14,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Which columns are filtered on, how selectively, and where the planner's estimate missed, from
-/// <c>pg_qualstats</c> (#2603).
-///
-/// <para><c>pg_index_usage_stats</c> says which indexes were used. This says which predicates were evaluated, including
-/// those with no index behind them, the index-candidate signal no other collector records.</para>
-///
-/// <para><c>sample_count</c> is a sample, and the rate is stored beside it. <c>pg_qualstats.sample_rate</c> defaults to
-/// <c>1/max_connections</c> (0.01 on a test server), and <c>pg_qualstats()</c> returned zero rows right after the queries
-/// it should record. The rate rides on every row so a reader does not treat the counts as complete.</para>
-///
-/// <para><c>worst_estimate_error_ratio</c> separates a plan built on a wrong row count (57.9x measured) from the planner
-/// doing fine (1.04x). Selectivity says an index might help, the error ratio says the planner misreads the column.</para>
-///
-/// <para>Per database: the function returns cluster-wide rows keyed by <c>dbid</c>, but <c>lrelid</c> and
-/// <c>lattnum</c> are OIDs meaningful only inside their own database, while <c>pg_class</c> and <c>pg_attribute</c> are
-/// per-database. An unscoped join either drops other databases' rows or resolves them to a local object that shares the
-/// OID and reports a wrong column name. Same fix as <c>pg_buffer_usage</c> (#2544) and the class of #2599.</para>
-///
-/// <para>The extension is per database too, so databases without it raise <c>42883</c> and degrade to a named non-fatal
-/// skip, as <c>pg_index_bloat</c> does without pgstattuple.</para>
+/// Which columns are filtered, how selectively, and where the planner's estimate missed, from <c>pg_qualstats</c> (#2603), including
+/// predicates with no index behind them.
+/// <para><c>sample_count</c> is a sample: <c>pg_qualstats.sample_rate</c> defaults to <c>1/max_connections</c>, so the rate rides on every
+/// row. <c>worst_estimate_error_ratio</c> says the planner misreads the column, while selectivity says an index might help.</para>
+/// <para>Per database: rows are cluster-wide but <c>lrelid</c> and <c>lattnum</c> are OIDs local to their database, so an unscoped join
+/// drops
+/// rows or names a wrong column (#2544, #2599). Databases without the extension raise <c>42883</c> and degrade to a named non-fatal
+/// skip.</para>
 /// </summary>
 public sealed class PgPredicateStatsCollector : PostgresCollectorDefinitionBase<PgPredicateStatsCollector.Row>
 {
@@ -43,13 +31,10 @@ public sealed class PgPredicateStatsCollector : PostgresCollectorDefinitionBase<
     {
     }
 
-    /// <param name="SampleCount">Occurrences observed, a sample of the real number. Read
-    /// <paramref name="SampleRate"/> before dividing by this.</param>
-    /// <param name="RowsFiltered">Rows the predicate discarded. High against
-    /// <paramref name="RowsEvaluated"/> with no index is the index-candidate signal.</param>
-    /// <param name="WorstEstimateErrorRatio">How far the planner's row estimate was from reality, at its worst.</param>
-    /// <param name="SampleRate">What fraction of executions the extension recorded. Defaults to
-    /// <c>1/max_connections</c>, so it is usually not 1.</param>
+    /// <param name="SampleCount">A sample of the occurrences. Read <paramref name="SampleRate"/> before dividing.</param>
+    /// <param name="RowsFiltered">Rows discarded. High against <paramref name="RowsEvaluated"/> with no index suggests one.</param>
+    /// <param name="WorstEstimateErrorRatio">The planner's worst row-estimate miss.</param>
+    /// <param name="SampleRate">Fraction of executions recorded, by default <c>1/max_connections</c>.</param>
     public readonly record struct Row(
         string? DatabaseName,
         string? SchemaName,

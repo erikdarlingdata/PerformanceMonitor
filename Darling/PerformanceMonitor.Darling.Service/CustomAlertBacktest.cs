@@ -19,12 +19,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #5911: replays a custom alert rule over history already in the store and reports where it would have fired and
-/// cleared. The value at each step is the evaluator's scalar seam (<see cref="CustomAlertEvaluator.EvaluateScalarNowAsync"/>)
-/// run "as of" that step, and the decision is <see cref="AlertPersistenceGate.Evaluate"/> applied the way
-/// <c>CustomAlertEvaluator.EvaluateRuleForServerAsync</c> applies it: a no-data step freezes the streak.
-/// <para><b>Load.</b> One call is bounded by <see cref="MaxSpan"/>, <see cref="MaxServers"/>, <see cref="MaxQueries"/> and
-/// <see cref="MaxElapsed"/> (<see cref="StepFor"/> says how fine the steps are). A replay a cap stops is answered partial.</para>
+/// #5911: replays a custom alert rule over stored history. Each step's value is <see cref="CustomAlertEvaluator.EvaluateScalarNowAsync"/>
+/// "as of" that step, decided by <see cref="AlertPersistenceGate.Evaluate"/> as <c>CustomAlertEvaluator.EvaluateRuleForServerAsync</c>
+/// does:
+/// a no-data step freezes the streak.
+/// <para><b>Load:</b> bounded by <see cref="MaxSpan"/>, <see cref="MaxServers"/>, <see cref="MaxQueries"/> and <see cref="MaxElapsed"/>
+/// (step size: <see cref="StepFor"/>). A capped replay is answered partial.</para>
 /// </summary>
 public static class CustomAlertBacktest
 {
@@ -293,17 +293,17 @@ public static class CustomAlertBacktest
         Target target, IReadOnlyList<DateTime> steps, TimeSpan remaining, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Runs the steps across the servers, always the least advanced server next (ties in the order given), so a replay a cap stops has
-    /// covered about the same stretch of history on each server. With <paramref name="sampleSet"/> a visit is one set of steps, so a cap
-    /// can leave servers apart by at most the largest set read so far (<see cref="MaxSetSteps"/>). <paramref name="sample"/> is one panel
-    /// query. The query cap is checked before each query, and the time cap both before each query and as a cancellation on the query in
-    /// flight, and a query the time cap cancels is not counted. A query that throws anything else ends that server's replay
-    /// (<see cref="ServerReplay.FailureReason"/> says why) and the others carry on.
-    /// <para>#11777: a server's first set is <see cref="FirstSetSteps"/> steps in one round trip, and each later set is sized by the last
-    /// visit's cost per step and the time left on the cap (<see cref="NextSetSteps"/>). Every step still counts against
-    /// <paramref name="maxQueries"/>. A set that throws, including one past its own deadline, sends that server to
-    /// <paramref name="sample"/>, one step per visit. Only the time cap's own cancellation of a set stops the replay, and it discards
-    /// that set.</para>
+    /// Runs the steps, always the least advanced server next (ties in order given), so a capped replay covers about the same stretch on
+    /// each.
+    /// With <paramref name="sampleSet"/> a visit is one set of steps, so servers can differ by up to the largest set
+    /// (<see cref="MaxSetSteps"/>).
+    /// <paramref name="sample"/> is one panel query. The query cap is checked before each query, the time cap before each and as
+    /// cancellation
+    /// of the one in flight, which is not counted. Any other throw ends that server's replay (<see cref="ServerReplay.FailureReason"/>)
+    /// only.
+    /// <para>#11777: the first set is <see cref="FirstSetSteps"/> steps in one round trip, later ones sized by <see cref="NextSetSteps"/>.
+    /// Every step counts against <paramref name="maxQueries"/>. A set that throws, even past its own deadline, sends that server to
+    /// <paramref name="sample"/>, one step per visit. Only the time cap cancelling a set stops the replay, discarding that set.</para>
     /// </summary>
     public static async Task<Run> ReplayAsync(
         IReadOnlyList<ServerReplay> servers,

@@ -105,14 +105,14 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         """;
 
     /// <summary>
-    /// The interval table's twin of <see cref="HistorySql"/> (#5300), the tier below raw retention. <c>query_store_interval_wide</c> already
-    /// holds one row per interval, so this reads it directly. $4 is the gate's <c>ReadStart</c>. The <c>first_execution_time</c> floor is the
-    /// grid's (#4605). Its upper bound (#5523, <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/>) stops a window that ended days ago from
-    /// walking newer rows, and drops a row only for a clock skew over the slack (<see cref="QueryStoreIntervalWide.FirstExecUpperSlack"/>).
-    /// Static readonly because the interval literal derives from a TimeSpan. <c>$$"""</c> keeps <c>$1</c> literal.
-    /// <para>#5807: the three equalities and the <c>first_execution_time</c> range are the key of
-    /// <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/>. Keep every predicate on the bare column (no cast or expression), or the
-    /// planner loses the index and the pruning.</para>
+    /// <see cref="HistorySql"/> over <c>query_store_interval_wide</c> (#5300), one row per interval. $4 is the gate's <c>ReadStart</c>.
+    /// The <c>first_execution_time</c> floor is the grid's (#4605). The upper bound (#5523,
+    /// <see cref="QueryStoreIntervalWide.FirstExecUpperSlackSql"/>) stops an old window walking newer rows, and drops a row only when clock
+    /// skew
+    /// exceeds the slack. Static readonly: the interval literal derives from a TimeSpan.
+    /// <para>#5807: the equalities and the <c>first_execution_time</c> range are the key of
+    /// <see cref="QueryStoreBackgroundIndexes.WideDatabaseQueryFirstExec"/>. Keep predicates on the bare column, or the index and pruning
+    /// are lost.</para>
     /// </summary>
     internal static readonly string HistoryTableSql = $$"""
         SELECT plan_id, collection_time, execution_count,
@@ -122,15 +122,15 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         """ + "\n" + HistoryTableFromWhere + " " + HistoryOrder;
 
     /// <summary>
-    /// #11340: <see cref="HistoryTableSql"/> for an <c>as_of</c> end before the interval table's applied point. The table keeps the newest snapshot
-    /// of an interval, so a row collected after the end must not answer an as-of read. The first half keeps rows collected at or before the end.
-    /// <c>asof_late</c> takes every interval whose table row was collected after the end at its newest raw snapshot in the window ($4 to $5).
-    /// Where raw holds none and does not reach the end, the table row stands and <c>from_after_end</c> marks it. Where raw reaches the end and
-    /// holds none, the interval is left out, as the raw read leaves it out. Same rules as <see cref="QueryStoreRegressionBaseline.AsOfLateSelectSql"/>.
-    /// The probe has two lower bounds: the literal floor <c>$5 - margin - AsOfProbeClockSlack</c> and the per-row floor
-    /// <c>w.first_execution_time - AsOfProbeClockSlack</c>, which excludes raw chunks at run time. Both clocks are stored as UTC, so the slack is one
-    /// hour, not the wide gate's twelve, which made a cold first call read two older raw chunks per probed row. Columns 9 to 11 are the interval id,
-    /// the outcome and the flag. The first eight are <see cref="HistoryTableSql"/>'s.
+    /// #11340: <see cref="HistoryTableSql"/> for an <c>as_of</c> end before the table's applied point. The table keeps an interval's newest
+    /// snapshot, so a row collected after the end must not answer. <c>asof_late</c> reads each such interval at its newest raw snapshot in
+    /// $4 to $5.
+    /// Where raw holds none and does not reach the end, the table row stands, marked <c>from_after_end</c>. Where raw reaches the end and
+    /// holds
+    /// none, the interval is left out, as in the raw read. Same rules as <see cref="QueryStoreRegressionBaseline.AsOfLateSelectSql"/>.
+    /// The probe has a literal and a per-row floor (both less <c>AsOfProbeClockSlack</c>). The per-row one excludes raw chunks at run time. Both clocks are UTC, so the slack
+    /// is far
+    /// smaller than the wide gate's. After <see cref="HistoryTableSql"/>'s columns come the interval id, the outcome and the flag.
     /// </summary>
     internal static readonly string HistoryTableAsOfSql = $$"""
         WITH asof_late AS MATERIALIZED (
@@ -283,11 +283,12 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     }
 
     /// <summary>
-    /// The grid's tier choice (#5300), mirroring <c>DarlingDataReader.TryGetQueryStoreTopFromTableAsync</c>: the same pre-check
-    /// (<see cref="DarlingDataReader.QueryStoreTopMayReadTable"/>) and gate (<see cref="QueryStoreIntervalWide.ResolveReadAsync"/>), in one read-only
-    /// REPEATABLE READ transaction so the decision and the read see one snapshot. The window's end is the gate's literal end, because for an end
-    /// before <c>applied_through</c> the table's newest snapshot of an interval can sit past the end. Null when the gate says raw or anything before
-    /// the table read fails, as the grid does. Cancellation propagates.
+    /// The grid's tier choice (#5300): the pre-check and gate of <c>DarlingDataReader.TryGetQueryStoreTopFromTableAsync</c> in one
+    /// read-only
+    /// REPEATABLE READ transaction, so decision and read see one snapshot. The window's end is the gate's literal end, because before
+    /// <c>applied_through</c> the table's newest snapshot can sit past it. Null when the gate says raw or anything before the table read
+    /// fails.
+    /// Cancellation propagates.
     /// </summary>
     internal static Task<(List<HistoryRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan)?> TryReadFromTableAsync(
         NpgsqlDataSource postgres, int serverId, string databaseName, long queryId, DateTime start, DateTime end, CancellationToken cancellationToken) =>

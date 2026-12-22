@@ -19,28 +19,25 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Composer + analyze_*_plan performance tuning, runtime setup and deliberately not a versioned migration: results-invariant covering indexes plus a per-table autovacuum-insert override.
-/// The reads return the same rows without them, so they must not bump <see cref="StorageVersion"/>, which would gate the Viewer's connect-time schema check.
-/// Applied at startup after migrations and the TimescaleDB block and before collectors, so a fresh store's tables are already hypertables and a first build on a large adopted store never contends with live inserts.
-/// The hourly convergence tick never builds an index (a build's ShareLock queues every writer): a missing index is logged once per process.
-/// On the start path a CREATE is issued only when the catalog shows the index absent (<c>IF NOT EXISTS</c> takes its table locks before it looks), under a bounded <c>lock_timeout</c> (<see cref="GuardedCreate"/>).
-///
-/// <para>The composer indexes are covering (INCLUDE the measure-catalog columns) for an Index Only Scan: filtering by <c>object_name</c> / <c>query_hash</c> timed out at the statement_timeout,
-/// and a plain index still paid a Bitmap Heap Scan. The <c>_server_..._time</c> indexes back the single-row analyze_*_plan lookups.
-/// <c>autovacuum_vacuum_insert_scale_factor = 0.02</c> keeps the visibility map current on pure-insert chunks, because the default 0.2 degrades the Index Only Scan to heap fetches.
-/// The fourth covering index (#3573) serves <c>DarlingAlertReadAdapter.ForcePlanFailuresSql</c> (derivation on the statement).</para>
-///
-/// <para>#4247: five of the original eight indexes are drops. A random-key index on these hypertables costs close to a WAL page image per inserted row (data checksums on, 5-minute checkpoints).
-/// Rule: drop an index only if its slowest reader, without it, stays under half that reader's deadline. The numbers are on each DROP statement.</para>
-///
-/// <para>A drop is <c>DROP INDEX IF EXISTS</c> through <see cref="GuardedDrop"/> (its own <c>BEGIN; SET LOCAL lock_timeout; DROP; COMMIT;</c> under <see cref="DropLockTimeoutSeconds"/>),
-/// so a drop stuck behind a live reader does not hold ACCESS EXCLUSIVE for up to <see cref="SetupTimeoutSeconds"/>. A blocked drop raises <c>55P03</c> and leaves the connection in an aborted implicit transaction
-/// (Npgsql's simple-query protocol never reaches the trailing <c>COMMIT</c>), so <see cref="ApplyAsync"/> issues a best-effort <c>ROLLBACK</c> after every caught failure.</para>
-///
-/// <para>#6539: every <c>ALTER TABLE ... SET (...)</c> goes through <see cref="GuardedAlter"/> under <see cref="AlterLockTimeoutSeconds"/>. A busy table (<c>55P03</c>) is skipped until the next pass.</para>
-///
-/// <para>#8949: a literal ALTER is issued only when the catalog shows a difference (<see cref="AlterIsConvergedAsync"/>). It takes SHARE UPDATE EXCLUSIVE even when it changes nothing,
-/// which cancels an autovacuum and recurses to every chunk and TOAST table, so an hourly ALTER keeps a multi-hour vacuum of a large table from finishing.</para>
+/// Composer and analyze_*_plan tuning: covering indexes and a per-table autovacuum-insert override. Runtime setup, not a versioned
+/// migration:
+/// results do not depend on it, so it must not bump <see cref="StorageVersion"/> (that gates the Viewer's connect-time schema check).
+/// Applied at startup after migrations and the TimescaleDB block and before collectors. The hourly tick never builds an index (a build's
+/// ShareLock queues every writer). A start-path CREATE runs only when the catalog shows the index absent (<c>IF NOT EXISTS</c> locks before
+/// it looks), under a bounded <c>lock_timeout</c> (<see cref="GuardedCreate"/>).
+/// <para>Composer indexes are covering for an Index Only Scan, the <c>_server_..._time</c> indexes back the analyze_*_plan lookups, the low
+/// insert scale factor keeps the visibility map current, and the #3573 index serves
+/// <c>DarlingAlertReadAdapter.ForcePlanFailuresSql</c>.</para>
+/// <para>#4247: drop an index only if its slowest reader, without it, stays under half that reader's deadline.</para>
+/// <para>A drop goes through <see cref="GuardedDrop"/> (own transaction, <see cref="DropLockTimeoutSeconds"/>) so it never holds ACCESS
+/// EXCLUSIVE behind a live reader. A blocked drop (<c>55P03</c>) leaves the implicit transaction aborted, so <see cref="ApplyAsync"/>
+/// issues
+/// a best-effort <c>ROLLBACK</c> after every caught failure.</para>
+/// <para>#6539: every <c>ALTER TABLE ... SET</c> goes through <see cref="GuardedAlter"/>, and a busy table is skipped until the next
+/// pass.</para>
+/// <para>#8949: ALTER only when the catalog differs (<see cref="AlterIsConvergedAsync"/>). Even a no-op takes SHARE UPDATE EXCLUSIVE on
+/// every
+/// chunk and TOAST table and cancels autovacuum, so an hourly ALTER starves a long vacuum.</para>
 /// </summary>
 public static class PgTableTuning
 {
@@ -1569,11 +1566,12 @@ JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = h.hypertable_schem
 WHERE COALESCE(array_to_string(c.reloptions, ','), '') NOT LIKE '%insert_scale_factor%'";
 
     /// <summary>
-    /// Applies the insert tuning to every hypertable still missing it, derived from the catalog and not the hand-written list above (#2405),
-    /// because a list that must be remembered when a collector lands gets missed and every append-only collector target needs it.
-    /// Scoped to hypertables: insert-driven autovacuum governs the visibility map and freezing on append-only data, while a plain table whose churn is DELETEs needs <c>autovacuum_vacuum_scale_factor</c>.
-    /// The 10,000-row threshold keeps it safe on small hypertables, since the scale factor is not consulted until that many inserts accumulate.
-    /// Per-table failure isolation matches <see cref="ApplyAsync"/>, and a store without TimescaleDB finds no catalog and no-ops.
+    /// Insert tuning for every hypertable missing it, derived from the catalog and not the hand-written list above, which gets missed
+    /// (#2405).
+    /// Hypertables only: insert-driven autovacuum governs append-only data, while a DELETE-churn table needs
+    /// <c>autovacuum_vacuum_scale_factor</c>.
+    /// Safe on small hypertables: the scale factor is not consulted until the threshold of inserts accumulates.
+    /// Failures are isolated per table as in <see cref="ApplyAsync"/>, and a store without TimescaleDB no-ops.
     /// </summary>
     public static async Task<int> ApplyHypertableInsertTuningAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)

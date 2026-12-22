@@ -13,27 +13,23 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V337 (#10530): the hourly CPU rollups kept 13 months, so a CPU lookback can reach past the 30 days of raw minute CPU.
-/// <c>collect.cpu_utilization_hourly</c> over <c>collect.cpu_utilization_stats</c> (SQL Server) and <c>collect.pg_cpu_utilization_hourly</c>
-/// over <c>collect.pg_cpu_utilization</c> (PostgreSQL).
-/// <para>Key (server_id, bucket, sample_hour). The aggregate's <c>time_bucket</c> is on <c>collection_time</c>, but a poll that catches up
-/// after a gap writes earlier minutes under a later one, and a five minute PostgreSQL poll carries minutes of the hour before. The
-/// sample's own hour keeps each minute in the hour it measures, so one sample hour can sit in several bucket rows, which
-/// <see cref="CpuHourlyRollupReader"/> adds back together.</para>
-/// <para>Each row holds combinable pieces: the count, sum and max of CPU, and a 130-slot count from TimescaleDB's
-/// <c>histogram(cpu, 0, 128, 128)</c> (slot 1 below 0, slot k + 2 for [k, k + 1), slot 130 for 128 and above). The bounds are a power
-/// of two so bucket arithmetic is exact for every whole percent: with bounds of 0 to 101 the double rounding puts 29, 57, 58 and 59 one
-/// bucket low. SQL Server CPU is a whole percent, so its p95 is exact. PostgreSQL CPU is fractional, so its p95 is the whole percent at
-/// or below the exact value. #10524's hourly p95 projection reads the histogram. The SQL Server rollup also keeps the other-process CPU's
-/// non-NULL count, sum and max.</para>
-/// <para>No CPU count is stored. The reader takes it from <c>collect.server_properties</c>, whose retention the rung moves to the
-/// rollups' 396 days where it still holds the 365 day default (<see cref="ServerPropertiesRetentionSql"/>).</para>
-/// <para>A minute stored twice is counted twice: the raw tables have no key on the sample minute (<c>PgSchemaGenerator</c>), and a step of
-/// the monitored clock past the SQL Server collector's 20 s watermark tolerance, or two writers for one server, can store one again. The
-/// reader flags a sample hour with more rows than its engine writes (<see cref="MaxRowsPerSampleHourFor"/>) and never trims it.</para>
-/// <para>A continuous aggregate (materialized only, <c>WITH NO DATA</c>) where the raw table is a hypertable, else a plain view
-/// (<see cref="CreateSqlServerFallbackViewSql"/>) that the ensure sweep replaces once the table is a hypertable. Off the hourly phase
-/// grid (<see cref="TimescaleSupport.OffGridAggregates"/>), with <c>wait_stats_hourly</c>'s refresh policy. Retention is
+/// V337 (#10530): long-kept hourly CPU rollups, so a lookback can reach past the raw minute CPU. <c>collect.cpu_utilization_hourly</c> (SQL
+/// Server) and <c>collect.pg_cpu_utilization_hourly</c> (PostgreSQL).
+/// <para>Key (server_id, bucket, sample_hour): <c>time_bucket</c> is on <c>collection_time</c>, but a late or catch-up poll carries earlier
+/// hours' minutes, so one sample hour can sit in several bucket rows, which <see cref="CpuHourlyRollupReader"/> adds back together.</para>
+/// <para>Rows hold the count, sum, max and a <c>histogram(cpu, 0, 128, 128)</c> (slot 1 below 0, slot k + 2 for [k, k + 1), last slot 128
+/// and
+/// above). Power-of-two bounds keep bucket arithmetic exact, where 0 to 101 misplaces some whole percents. SQL Server's p95 is exact,
+/// PostgreSQL's is the whole percent at or below it (#10524). SQL Server also keeps the other-process CPU's non-NULL count, sum and
+/// max.</para>
+/// <para>No CPU count is stored: the reader takes it from <c>collect.server_properties</c>, whose default retention the rung raises to the
+/// rollups' (<see cref="ServerPropertiesRetentionSql"/>).</para>
+/// <para>A minute stored twice (no key on it in raw: a clock step past the watermark tolerance, or two writers) is counted twice. The
+/// reader
+/// flags such a sample hour (<see cref="MaxRowsPerSampleHourFor"/>) and never trims it.</para>
+/// <para>A continuous aggregate (materialized only, <c>WITH NO DATA</c>) over a hypertable, else a plain view
+/// (<see cref="CreateSqlServerFallbackViewSql"/>) the ensure sweep replaces once the table is a hypertable. Off the hourly phase grid
+/// (<see cref="TimescaleSupport.OffGridAggregates"/>) with <c>wait_stats_hourly</c>'s refresh policy. Retention is
 /// <see cref="RetentionInterval"/> through the registry's retention list.</para>
 /// </summary>
 public static class CpuHourlyRollup

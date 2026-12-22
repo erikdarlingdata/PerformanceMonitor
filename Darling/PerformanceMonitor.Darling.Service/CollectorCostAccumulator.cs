@@ -18,26 +18,16 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The tool's own per-collector cost on the monitored servers (#2674), stored as a series so a collector that is a performance
-/// hog on a target shows up without a log-scrape.
-///
-/// <para>Every collector run reports its cost as a <see cref="CollectorRunResult"/> (rows, sql_ms on the TARGET, storage_ms on
-/// our store). This accumulates those in memory per (server, collector), and the worker flushes an HOURLY aggregate row to
-/// <c>collect.collector_cost</c> (V105) on the store self-metrics sweep tick. <see cref="Bucket.MaxSqlMs"/> preserves the tail,
-/// which an hourly average would hide.</para>
-///
-/// <para>sql_ms is a DURATION that includes waits, not pure CPU.</para>
-///
-/// <para>"On the target" is not true of every collector (#3192). On the ENUMERATED path the driver's SQL slice wraps the per-item
-/// watermark refresh and the deferred plan/text fetches, which touch the STORE, and for <c>query_store</c> the store probe and
-/// write are the majority of it. The series aggregates the blended figure in memory, so there is no phase split to subtract. The
-/// number is left alone and named instead: <c>get_collector_cost</c> carries the caveat and <c>get_collection_log</c>'s
-/// <c>sql_store_ms</c> carries the per-run attribution.</para>
-///
-/// <para>The four AWS-API collectors book their AWS calls as sql_ms (#9523): <c>pg_deadlocks</c>, <c>pg_log_events</c> and
-/// <c>pg_plan_capture</c> on an RDS or Aurora target, and <c>pg_cpu_utilization</c>, fetch through the RDS log API and
-/// Performance Insights. Their sql_ms is that fetch and their storage_ms is the store's own time
-/// (<c>DarlingCollectorRunner.RdsRunPhases</c>).</para>
+/// Each collector's cost on the monitored servers (#2674), accumulated per (server, collector) from <see cref="CollectorRunResult"/> and
+/// flushed hourly to <c>collect.collector_cost</c> (V105). <see cref="Bucket.MaxSqlMs"/> keeps the tail an average hides.
+/// sql_ms is a DURATION including waits, not CPU.
+/// <para>Not all on the target (#3192): on the ENUMERATED path it includes store work (watermark refresh, deferred plan/text fetches), and
+/// for <c>query_store</c> mostly the store probe and write. <c>get_collector_cost</c> carries the caveat and <c>get_collection_log</c>'s
+/// <c>sql_store_ms</c> the per-run split.</para>
+/// <para>AWS-API collectors book their AWS calls as sql_ms (#9523): <c>pg_deadlocks</c>, <c>pg_log_events</c> and <c>pg_plan_capture</c> on
+/// an
+/// RDS or Aurora target, and <c>pg_cpu_utilization</c>, via the RDS log API and Performance Insights. Their storage_ms is the store's own
+/// time (<c>DarlingCollectorRunner.RdsRunPhases</c>).</para>
 /// </summary>
 public sealed class CollectorCostAccumulator
 {

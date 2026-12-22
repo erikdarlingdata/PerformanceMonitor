@@ -12,28 +12,19 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_growth</c>: object growth. <c>PG_DATABASE_GROWTH</c> reads the hourly <c>pg_database_size_stats</c> samples
-/// (V136). A trend, never a spot size, because the only thing an operator can act on is how fast a database is changing.
-///
-/// <para>Per database, the latest <c>size_bytes</c> inside the lookback against the earliest sample inside it: growth in
-/// bytes, as a fraction of where it started, per day, and the straight-line days-to-double. The instance total
-/// (<c>total_bytes</c>, NULL on every row when any database could not be sized) gets the same arithmetic where it exists.
-/// Databases the monitoring role may not size (NULL <c>size_bytes</c>) are EXCLUDED and COUNTED
-/// (<see cref="GrowthDatabasesUnsizedKey"/>), never read as zero growth. A database with fewer than three samples is not
-/// graded, and a fact with nothing to grade says which gate withheld it.</para>
-///
-/// <para>Lineage: the bars are measured by the 14-day read of #4404, so every fact carries <c>threshold_lineage = 1</c>.
-/// The two co-fire boosts are severity lifts, not bars, and stay <b>unmeasured</b>. No bar reuses a SQL Server constant.</para>
-///
-/// <para>Two arms on each line: bytes alone would name a large warehouse's routine week, and a fraction alone would name
-/// a small sandbox doubling. Both must hold, and the grade is the WEAKER arm's ramp, so a large-bytes, small-fraction
-/// growth reads as a warning.</para>
-///
-/// <para>Metadata contract with the collector (<c>PgTargetFactCollector.Growth.cs</c>): the keys below are the whole
-/// interface between the read and the grade, and the advice partial reads the same names. A missing key reads as 0 through
-/// <c>GetValueOrDefault</c>, which every gate here treats as "does not fire". The top databases ride as
-/// <c>growth_bytes_&lt;database&gt;</c> / <c>growth_pct_&lt;database&gt;</c>, the name in the KEY, because
-/// <see cref="Fact.Metadata"/> is doubles-only.</para>
+/// <c>pg_growth</c>: <c>PG_DATABASE_GROWTH</c>, a trend (never a spot size) over the hourly <c>pg_database_size_stats</c> samples (V136).
+/// Per database and for the instance total (<c>total_bytes</c>, NULL when any database could not be sized): latest against earliest in the
+/// lookback.
+/// Unsizable databases (NULL <c>size_bytes</c>) are EXCLUDED and COUNTED (<see cref="GrowthDatabasesUnsizedKey"/>), never read as zero
+/// growth.
+/// Too few samples are not graded, and a fact with nothing to grade says which gate withheld it.
+/// <para>Bars are measured (#4404), so every fact carries <c>threshold_lineage = 1</c>. The two co-fire boosts are severity lifts, not
+/// bars,
+/// and stay <b>unmeasured</b>. No bar reuses a SQL Server constant.</para>
+/// <para>Both bytes and fraction must hold, and the grade is the WEAKER arm's ramp.</para>
+/// <para>The metadata keys are the whole interface between <c>PgTargetFactCollector.Growth.cs</c>, the grade and the advice. A missing key
+/// reads as 0, which does not fire. Top databases ride as <c>growth_bytes_&lt;database&gt;</c> / <c>growth_pct_&lt;database&gt;</c>,
+/// because <see cref="Fact.Metadata"/> is doubles-only.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -180,11 +171,10 @@ public static partial class PgTargetScorer
     };
 
     /// <summary>
-    /// The trend grade: nothing without a graded subject, otherwise the BEST of the named databases' and the instance
-    /// total's two-arm grades (<see cref="GrowthGrade"/>), with <see cref="GrowthGradedSubjectKey"/> stamped so the advice
-    /// can say which it was. Every exit stamps <c>threshold_lineage = 1</c>, since every bar is measured. The fraction arm
-    /// reads the earliest size from metadata, so an earliest zero passes it and the bytes line decides alone (a database
-    /// created inside the lookback).
+    /// The BEST of the named databases' and the instance total's <see cref="GrowthGrade"/>, or 0 without a graded subject. Stamps
+    /// <see cref="GrowthGradedSubjectKey"/> for the advice. An earliest size of zero passes the fraction arm, so the bytes line decides
+    /// alone
+    /// (a database created inside the lookback).
     /// </summary>
     private static double ScoreDatabaseGrowth(Fact fact)
     {
@@ -225,11 +215,9 @@ public static partial class PgTargetScorer
     }
 
     /// <summary>
-    /// The two-arm grade for one subject: 0 under EITHER line, otherwise the weaker of the two ramps (bytes from
-    /// <see cref="GrowthConcerningBytes"/> to <see cref="GrowthCriticalBytes"/>, fraction from
-    /// <see cref="GrowthConcerningFraction"/> to <see cref="GrowthCriticalFraction"/>), so both must reach critical for 1.0.
-    /// A null <paramref name="pct"/> (earliest size zero) passes the fraction arm and the bytes ramp decides alone. Public
-    /// because the collector's count of databases over the line and the advice's "crossed / did not cross" sentence use it.
+    /// 0 under EITHER line, otherwise the weaker of the bytes and fraction ramps, so both must reach critical for 1.0. A null
+    /// <paramref name="pct"/> (earliest size zero) passes the fraction arm. Public: the collector's over-the-line count and the advice use
+    /// it.
     /// </summary>
     public static double GrowthGrade(double growthBytes, double? pct)
     {
