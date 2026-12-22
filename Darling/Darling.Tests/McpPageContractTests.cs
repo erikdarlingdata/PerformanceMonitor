@@ -1042,9 +1042,6 @@ public sealed class McpPageContractTests
     /// <summary>A LINQ filter over the rows a reader returned — the shape that puts the cut before the filter.</summary>
     private static readonly Regex PostReadWhere = new(@"\.Where\(", RegexOptions.Compiled);
 
-    /// <summary>A parameter read as its absolute value — the shape that answers a negative window with a
-    /// positive one and says nothing.</summary>
-
     [Fact]
     public void NoFilteredTool_FiltersItsRowsAfterTheRead_OnEitherSku()
     {

@@ -703,8 +703,7 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
                     if (name.StartsWith("get_pg_", StringComparison.Ordinal)) overrides["server_name"] = McpWindowMatrixStore.PgServerFor(name);
                     foreach (var (argName, argValue) in ArgumentsBeforeTheBound(name, parameter.Name!)) overrides[argName] = argValue;
                     overrides[parameter.Name!] = value;
-                    /* These two declare `top` and refuse it in the words of the shared cap check, which names `limit`. */
-                    var refused = parameter.Name == "top" && name is "get_latch_stats" or "get_spinlock_stats" ? "limit" : parameter.Name;
+                    var refused = parameter.Name;
                     calls++;
 
                     string answer;
