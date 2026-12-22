@@ -250,9 +250,21 @@ public static class DarlingPgServerConfigReader
         FROM ordered
         WHERE prev_time IS NOT NULL
         AND   setting IS DISTINCT FROM prev_setting
-        /* #12642: an older row could hold the collector's own role or database value where a newer one holds the
-           ALTER ROLE ALL value. That is the collector reading it differently, not a change. */
-        AND   NOT (coalesce(source, '') = 'global' AND coalesce(prev_source, '') IN ('database', 'user', 'database user'))
+        /* #12642: beside the second ALTER ROLE ALL row, an older snapshot could hold the collector's own role or
+           database value where a newer one holds the ALTER ROLE ALL value. That is the collector reading it
+           differently, not a change. With no second row in the previous snapshot the move is a real one. */
+        AND   NOT (coalesce(source, '') = 'global'
+                   AND coalesce(prev_source, '') IN ('database', 'user', 'database user')
+                   AND EXISTS (
+                       SELECT 1
+                       FROM pg_server_config AS older
+                       WHERE older.server_id = $1
+                       AND   older.collection_time = ordered.prev_time
+                       AND   older.name = ordered.name
+                       AND   older.database_name IS NULL
+                       AND   older.role_name IS NULL
+                       AND   older.source = 'database'
+                       AND   older.vartype IS NULL))
         ORDER BY collection_time DESC, name
         LIMIT $4
         """;

@@ -30,6 +30,12 @@ internal static class PgSettingUnits
             };
         }
 
+        /* pg_settings reports an enum in lower case however it was typed, for every enum a role can set. */
+        if (varType == "enum")
+        {
+            return value.ToLowerInvariant();
+        }
+
         if (varType is not ("integer" or "real") || string.IsNullOrEmpty(unit))
         {
             return value;

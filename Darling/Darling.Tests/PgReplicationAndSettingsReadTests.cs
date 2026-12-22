@@ -128,6 +128,7 @@ public sealed class PgReplicationAndSettingsReadTests
     [InlineData("integer", "kB", "4096", "4096")]
     [InlineData("real", "ms", "1500us", "1.5")]
     [InlineData("bool", null, "true", "on")]
+    [InlineData("enum", null, "ALL", "all")]
     [InlineData("string", null, "64MB", "64MB")]
     public async Task AnAllRolesValue_IsStoredInTheSettingsOwnUnit(string varType, string? unit, string written, string expected)
     {
@@ -180,7 +181,7 @@ public sealed class PgReplicationAndSettingsReadTests
     }
 
     [Fact]
-    public async Task HistoryHoldingTheSecondAllRolesRow_ReportsNoChange()
+    public async Task HistoryHoldingTheSecondAllRolesRow_ReportsOnlyTheRealChange()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
@@ -214,17 +215,23 @@ public sealed class PgReplicationAndSettingsReadTests
             /* The collector's role had its own value. */
             await SeedAsync(hour, "lock_timeout", "0", "user", "integer");
             await SeedAsync(hour, "lock_timeout", "5s", "database", null);
+            /* The same, with no ALTER ROLE ALL value yet: hour 2 sets one, which is a real change. */
+            await SeedAsync(hour, "deadlock_timeout", "2000", "user", "integer");
         }
 
         await SeedAsync(2, "work_mem", "65536", "global", "integer");
         await SeedAsync(2, "statement_timeout", "60000", "global", "integer");
         await SeedAsync(2, "lock_timeout", "5000", "global", "integer");
+        await SeedAsync(2, "deadlock_timeout", "3000", "global", "integer");
 
         var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath };
         await using var dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
         var changes = await DarlingPgServerConfigReader.GetConfigChangesAsync(dataSource, -12642, start.AddMinutes(-1), start.AddHours(3), 50, ct);
 
-        Assert.Empty(changes);
+        var change = Assert.Single(changes);
+        Assert.Equal("deadlock_timeout", change.Name);
+        Assert.Equal("2000", change.OldValue);
+        Assert.Equal("3000", change.NewValue);
     }
 
     [Fact]
