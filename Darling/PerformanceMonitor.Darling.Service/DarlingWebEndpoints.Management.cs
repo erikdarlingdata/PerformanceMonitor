@@ -429,9 +429,8 @@ public static partial class DarlingWebEndpoints
     /// <see cref="SingleReleaseSlot"/>.
     /// The handler frees it in <c>finally</c> before the answer is written, so an immediate resend finds it free. A core past
     /// <paramref name="timeout"/> answers 503, keeps the slot and can still commit: <paramref name="auditLateAnswer"/> gets its answer for
-    /// the
-    /// audit line and must not touch the HttpContext. Only the exception type is logged or answered, as its message could quote a request
-    /// value.
+    /// the audit line and must not touch the HttpContext. Only the exception type is logged or answered, as its message
+    /// could quote a request value.
     /// </summary>
     private static async Task<ServerWriteRun> RunInServerWriteSlotAsync(
         SemaphoreSlim gate, Func<Task<string>> start, TimeSpan timeout, ServerWriteSlotLabels labels, ILogger logger,

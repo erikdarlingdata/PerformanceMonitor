@@ -79,13 +79,12 @@ internal readonly record struct McpTimingLine(
 /// The MCP request timing log (#10446): one line per MCP HTTP request in <c>darling-mcp-timing_yyyyMMdd.log</c> (UTC date), to tell
 /// whether the service saw a slow request late, answered it late, or the time went outside it. With <c>mcp.requestTimingLog</c> off,
 /// there is no instance and no middleware.
-/// <para>A line is <c>arrived=&lt;UTC ms&gt; first_byte_ms=&lt;offset&gt; end_ms=&lt;offset&gt; status=&lt;code&gt; method=&lt;MCP
-/// method&gt;
-/// tool=&lt;tool name&gt; route=&lt;path&gt; conn=&lt;connection id&gt;</c>, plus <c>aborted=1</c> if the client had gone. Offsets are ms
-/// from
-/// the first middleware. A response not started when the request ended (the SDK's 202 for a notification) has <c>first_byte_ms</c>
-/// equal to <c>end_ms</c>. An unseen field is <c>-</c>. Only method and tool come from the body, cut to <see cref="MaxTextLength"/> with
-/// anything outside letters, digits and <c>_ - . / :</c> replaced by <c>?</c>, so a client cannot add a line or an argument.</para>
+/// <para>A line is <c>arrived=&lt;UTC ms&gt; first_byte_ms=&lt;offset&gt; end_ms=&lt;offset&gt; status=&lt;code&gt;
+/// method=&lt;MCP method&gt; tool=&lt;tool name&gt; route=&lt;path&gt; conn=&lt;connection id&gt;</c>, plus <c>aborted=1</c> if the client had gone. Offsets are ms
+/// from the first middleware. A response not started when the request ended (the SDK's 202 for a notification) has
+/// <c>first_byte_ms</c> equal to <c>end_ms</c>. An unseen field is <c>-</c>. Only method and tool come from the body,
+/// cut to <see cref="MaxTextLength"/> with anything outside letters, digits and <c>_ - . / :</c> replaced by <c>?</c>,
+/// so a client cannot add a line or an argument.</para>
 /// <para>A request ended 400, 401, 403, 415 or 429 before <see cref="PeekAsync"/> (Host, address, token or media type refusal) gets
 /// no line, so a scanner cannot blind the log. It is counted per status and written as <c># refused status=&lt;code&gt; n=&lt;count&gt;</c>
 /// at most once a minute, on dispose, and before the UTC day rolls over.</para>
