@@ -162,7 +162,7 @@ public sealed class WebhookPayloadDeliveryTests
         var context = new AlertContext();
         AlertIncidentRenderer.Apply(context, new[]
         {
-            new AlertIncident("k", Enumerable.Range(0, 40).Select(i => $"db.dbo.a_long_object_name_to_fill_the_field_{i:000}").ToArray()),
+            new AlertIncident("k", Enumerable.Range(0, 80).Select(i => $"db.dbo.a_long_object_name_to_fill_the_field_{i:000}").ToArray()),
         });
 
         var json = WebhookAlertService.BuildSlackPayload("Deadlocks Detected", Server, "1", "1", DarlingAlertDeliverer.Branding, context: context);
