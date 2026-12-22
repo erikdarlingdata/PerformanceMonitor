@@ -15,14 +15,10 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Names directories in the INSTALL directory that are not part of the product's layout, with their disk cost. Deletes none, ever.
-/// <para>The store-copy report (#1775) only sees store-shaped directories beside the DATA directory, so it could not see
-/// hand-made snapshots here. This report identifies by elimination against a known layout, with no store semantics.
-/// A directory it cannot account for may be anything, so reporting is the only safe verdict.</para>
-/// <para>Rollback backups are recognised but not owned (#2525): a box carried 46 <c>_rollback_manual_*</c> directories that each
-/// got a line, burying real layout problems. A directory in the deploy procedure's namespace (<see cref="DarlingRollbackBackups"/>)
-/// gets one line for the set: count, total size, oldest age and the prune command. At or under
-/// <see cref="DarlingRollbackBackups.DefaultRetained"/> that line is informational, past it a warning.</para>
+/// Names directories in the INSTALL directory outside the product's layout, with their disk cost. Deletes none, ever: an
+/// unaccounted directory may be anything. The store-copy report (#1775) only sees store-shaped ones beside the DATA directory.
+/// <para>Rollback backups (<see cref="DarlingRollbackBackups"/>) are recognised but not owned (#2525) and get one line for the
+/// set: informational at or under <see cref="DarlingRollbackBackups.DefaultRetained"/>, a warning past it.</para>
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class DarlingInstallDirectoryReport
@@ -34,16 +30,16 @@ internal static class DarlingInstallDirectoryReport
     private static readonly TimeSpan s_sizeProbeBudget = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// The directories the product's own layout puts at the top level of the install directory:
+    /// The top-level install directories of the product's layout:
     /// <list type="bullet">
-    /// <item><c>viewer</c>: the packaging step copies the viewer publish into it (<c>build.yml</c> "Stage Darling for signing", <c>nightly.yml</c>).</item>
-    /// <item><c>runtimes</c>: .NET's native-asset directory.</item>
-    /// <item><c>wwwroot</c>: the dashboard's static assets (<c>PerformanceMonitor.Darling.Service.csproj</c>).</item>
+    /// <item><c>viewer</c>: the packaging step copies the viewer publish here (<c>build.yml</c>, <c>nightly.yml</c>).</item>
+    /// <item><c>runtimes</c>: .NET native assets.</item>
+    /// <item><c>wwwroot</c>: the dashboard's static assets.</item>
     /// <item><c>pg-runtime</c>: extracted from <c>pg-runtime.zip</c> on first run (<c>DarlingManagedPostgres</c>).</item>
     /// <item><c>pg-runtime-prev</c>: the rescued previous runtime (<see cref="DarlingStoreUpgrade.PreviousRuntimeSuffix"/>).</item>
     /// </list>
-    /// Satellite-resource directories are not listed (see <see cref="IsSatelliteResourceDirectory"/>). Logs live under
-    /// <c>%ProgramData%\PerformanceMonitorDarling\logs</c>, not here.
+    /// Satellite-resource directories are not listed (<see cref="IsSatelliteResourceDirectory"/>). Logs live under
+    /// <c>%ProgramData%</c>, not here.
     /// </summary>
     private static readonly string[] s_productDirectories =
     [
@@ -189,11 +185,10 @@ internal static class DarlingInstallDirectoryReport
     }
 
     /// <summary>
-    /// The whole set of deploy rollback backups in one line: count, total cost, oldest, and the prune command (#2525).
-    /// No per-directory lines, since the name says what they are.
-    /// <para>Severity follows the retention decision, not disk cost: at or under retention it is the intended state, past it one warning per start.</para>
-    /// <para>The total says "at least" when the budget ran out. When an error ended a walk the line says the size could not be read
-    /// and names the error type and directory (#11675).</para>
+    /// One line for all deploy rollback backups: count, total cost, oldest, prune command (#2525).
+    /// <para>Severity follows retention, not disk cost: informational at or under it, one warning per start past it.</para>
+    /// <para>The total says "at least" when the budget ran out. An errored walk says the size could not be read and names the
+    /// error type and directory (#11675).</para>
     /// </summary>
     private static void ReportRollbackBackups(
         string root,
@@ -263,11 +258,9 @@ internal static class DarlingInstallDirectoryReport
     }
 
     /// <summary>
-    /// True for a .NET satellite-resource directory, one holding nothing but <c>*.resources.dll</c>.
-    /// <para>Structural, not a list of culture names: the set depends on which cultures our dependencies localize into, so a package
-    /// update can add one, and a hardcoded list would report the product's own directory as foreign.</para>
-    /// <para>An empty directory is not one, so it is reported. A dependency shipping a non-satellite file inside a culture-named
-    /// directory is also reported as foreign. That is one wrong line in a report that never deletes, and the alternative is trusting a name.</para>
+    /// True for a .NET satellite-resource directory (nothing but <c>*.resources.dll</c>). Structural, not a culture list: a
+    /// package update can add a culture. An empty directory is not one. A culture directory holding any other file is reported
+    /// as foreign: one wrong line in a report that never deletes, rather than trusting a name.
     /// </summary>
     private static bool IsSatelliteResourceDirectory(string candidate)
     {

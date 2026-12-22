@@ -29,15 +29,13 @@ public sealed record BlockingDurationStatsPoint(
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Blocking-duration aggregate per minute, the SEVERITY companion to <see cref="BlockingTrendSql"/>'s count-only trend, on the
-    /// same XE-preferred / DMV-fallback source selection so the two reconcile. The XE source is bucketed on <c>event_time</c>, and
-    /// the DMV snapshot contributes only when the XE source has no rows in the window. Postgres: COUNT(*) is <c>bigint</c> (read
-    /// via GetInt64, narrowed to int), SUM of a bigint is <c>numeric</c> and is CAST back to <c>bigint</c>, AVG is CAST to
-    /// <c>double precision</c>. $1 server_id, $2 window start, $3 window end (naive UTC). $4 is the <see cref="EventWindowFloor"/>
-    /// for $2: both tables are hypertables partitioned on <c>collection_time</c>, so the event-time window alone gives the planner
-    /// nothing to exclude a chunk on (#4229). $5 is the database filter (#5244), bound on BOTH arms so the severity reconciles with
-    /// the count trend. The last column names the arm that answered. Both arms leave out a parallel query waiting on itself
-    /// (<see cref="BlockingWaits.NotSelfWaitSql"/>, #6645, #6705), so the severity is the blocking's, not the query's own.
+    /// Blocking-duration aggregate per minute, the severity companion to <see cref="BlockingTrendSql"/> with the same
+    /// XE-preferred / DMV-fallback selection, so the two reconcile: XE buckets on <c>event_time</c>, and the DMV snapshot counts
+    /// only when XE has no rows in the window. COUNT(*) is <c>bigint</c> (GetInt64), SUM of a bigint is <c>numeric</c> (cast back)
+    /// and AVG is cast to <c>double precision</c>. $1 server_id, $2 window start, $3 window end (naive UTC), $4 the
+    /// <see cref="EventWindowFloor"/> for $2 (the hypertables partition on <c>collection_time</c>, so an event-time window alone
+    /// excludes no chunk, #4229), $5 the database filter on BOTH arms (#5244). The last column names the arm that answered. Both
+    /// arms leave out a parallel query waiting on itself (<see cref="BlockingWaits.NotSelfWaitSql"/>, #6645, #6705).
     /// </summary>
     public const string BlockingDurationStatsSql = $"""
         WITH bpr AS (
@@ -114,14 +112,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The deadlock graphs in the window, for the deadlock-severity aggregate. Parses nothing in SQL: the victim and wait-time
-    /// signal lives inside <c>deadlock_graph_xml</c>, which only <see cref="DeadlockGraphParser"/> can read, so this hands back the raw
-    /// (<c>deadlock_time</c>, <c>deadlock_graph_xml</c>) pairs and the C# aggregate parses and buckets.
-    ///
-    /// <para>Windows on <c>deadlock_time</c> and reads <c>v_deadlocks</c>, the same row selection as <see cref="DeadlockTrendSql"/>,
-    /// so the summary-strip count and the severity aggregate reconcile. Unlike <see cref="RecentDeadlocksSql"/> the view exposes
-    /// <c>deadlock_graph_xml</c>, which predates the V7 <c>victim_query_plan_xml</c>. No LIMIT: a cap would drop rows the count
-    /// trend keeps. $1 server_id, $2 window start, $3 window end (naive UTC), $4 the <see cref="EventWindowFloor"/> for $2
+    /// The deadlock graphs in the window, for the severity aggregate. Victim and wait time live only in
+    /// <c>deadlock_graph_xml</c>, which only <see cref="DeadlockGraphParser"/> reads, so this returns raw (time, graph) pairs.
+    /// <para>Same rows as <see cref="DeadlockTrendSql"/> (<c>v_deadlocks</c> on <c>deadlock_time</c>) so the counts reconcile,
+    /// hence no LIMIT. $1 server_id, $2 window start, $3 window end (naive UTC), $4 the <see cref="EventWindowFloor"/> for $2
     /// (no upper bound, so a late-collected deadlock still counts).</para>
     /// </summary>
     public const string DeadlockSeverityGraphsSql = """
