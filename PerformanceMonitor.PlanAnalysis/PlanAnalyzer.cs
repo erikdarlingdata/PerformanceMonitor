@@ -986,22 +986,25 @@ public static partial class PlanAnalyzer
         if (!cfg.IsRuleDisabled(7))
         foreach (var w in node.Warnings.ToList())
         {
-            if (w.SpillDetails == null)
+            if (!IsSpillWarning(w))
                 continue;
 
-            var isExchangeSpill = w.SpillDetails.SpillType == "Exchange";
-
-            if (isExchangeSpill)
+            if (IsExchangeSpill(w, node))
             {
                 // Exchange spills: severity based on write count since timing is unreliable
-                var writes = w.SpillDetails.WritesToTempDb;
+                // A bare SpillToTempDb has no count of its own: it takes the one beside it.
+                var writes = w.SpillDetails?.WritesToTempDb
+                    ?? node.Warnings.Max(x => x.SpillDetails?.SpillType == "Exchange" ? x.SpillDetails.WritesToTempDb : 0);
                 if (writes >= 1_000_000)
                     w.Severity = PlanWarningSeverity.Critical;
                 else if (writes >= 10_000)
                     w.Severity = PlanWarningSeverity.Warning;
 
-                // Surface Parallelism operator time when available (actual plans)
-                if (node.ActualElapsedMs > 0)
+                // Surface Parallelism operator time when available (actual plans). A bare SpillToTempDb
+                // beside an Exchange Spill is the same spill, and that line says it.
+                var saidBeside = w.SpillDetails == null
+                    && node.Warnings.Any(x => x.SpillDetails?.SpillType == "Exchange");
+                if (!saidBeside && node.ActualElapsedMs > 0)
                 {
                     var operatorMs = GetParallelismOperatorElapsedMs(node);
                     var stmtMs = stmt.QueryTimeStats?.ElapsedTimeMs ?? 0;
@@ -1952,7 +1955,10 @@ public static partial class PlanAnalyzer
         // "this pattern is absent": if nothing is found, the predicate is reported as not fully checked.
         var incomplete = false;
 
-        if (PlanRegex.TryIsMatch(CaseInPredicateRegex, predicate, "non-SARGable CASE expression", out var hasCase))
+        // Code is looked for in the masked copy, at the same positions. Names are read from predicate.
+        var code = MaskQuotedText(predicate);
+
+        if (PlanRegex.TryIsMatch(CaseInPredicateRegex, code, "non-SARGable CASE expression", out var hasCase))
         {
             if (hasCase)
                 return "CASE expression in predicate";
@@ -1972,10 +1978,10 @@ public static partial class PlanAnalyzer
         // parameter side is a runtime constant and seeks fine; flagging it contradicted this
         // warning's own "wrapping a column" message. col = ISNULL(@p, col) is still caught,
         // because the column sits inside the function, on its side of the comparison.
-        var isnullRun = PlanRegex.Matches(IsNullCoalesceRegex, predicate, "non-SARGable ISNULL/COALESCE");
+        var isnullRun = PlanRegex.Matches(IsNullCoalesceRegex, code, "non-SARGable ISNULL/COALESCE");
         foreach (Match isnullMatch in isnullRun)
         {
-            if (IsFunctionOnColumnSide(predicate, isnullMatch, identity, out var undecided))
+            if (IsFunctionOnColumnSide(predicate, code, isnullMatch, identity, out var undecided))
                 return "ISNULL/COALESCE wrapping column";
             incomplete |= undecided; // a side that could not be read is not reported as a column
         }
@@ -1985,14 +1991,14 @@ public static partial class PlanAnalyzer
         // which side it is on. Predicate format: [db].[schema].[table].[col]>func(...)
         // Every match, not just the first: a benign parameter-side CONVERT_IMPLICIT to the left of a real
         // function-on-column would hide it.
-        var funcRun = PlanRegex.Matches(FunctionInPredicateRegex, predicate, "non-SARGable function call");
+        var funcRun = PlanRegex.Matches(FunctionInPredicateRegex, code, "non-SARGable function call");
         foreach (Match funcMatch in funcRun)
         {
             var funcName = funcMatch.Groups[1].Value.ToUpperInvariant();
             if (funcName == "CONVERT_IMPLICIT")
                 continue;
 
-            if (IsFunctionOnColumnSide(predicate, funcMatch, identity, out var undecided))
+            if (IsFunctionOnColumnSide(predicate, code, funcMatch, identity, out var undecided))
                 return $"Function call ({funcName}) on column";
             incomplete |= undecided;
         }
@@ -2119,36 +2125,62 @@ public static partial class PlanAnalyzer
     /// </summary>
     private static void FindMemoryConsumers(PlanNode node, List<string> consumers)
     {
-        // Collect all consumers first, then sort by row count descending
-        var raw = new List<(string Label, double Rows)>();
+        // Collect all consumers first, then sort by the size of what each holds, descending
+        var raw = new List<(string Label, double Bytes)>();
         FindMemoryConsumersRecursive(node, raw);
 
-        foreach (var (label, _) in raw.OrderByDescending(c => c.Rows))
+        foreach (var (label, _) in raw.OrderByDescending(c => c.Bytes))
             consumers.Add(label);
     }
 
-    private static void FindMemoryConsumersRecursive(PlanNode node, List<(string Label, double Rows)> consumers)
+    private static void FindMemoryConsumersRecursive(PlanNode node, List<(string Label, double Bytes)> consumers)
     {
-        if (node.PhysicalOp.Contains("Sort", StringComparison.OrdinalIgnoreCase) &&
-            !node.PhysicalOp.Contains("Spool", StringComparison.OrdinalIgnoreCase))
+        var isSort = node.PhysicalOp.Contains("Sort", StringComparison.OrdinalIgnoreCase) &&
+                     !node.PhysicalOp.Contains("Spool", StringComparison.OrdinalIgnoreCase);
+        var isHash = node.PhysicalOp.Contains("Hash", StringComparison.OrdinalIgnoreCase);
+        var isAdaptiveJoin = node.PhysicalOp == "Adaptive Join";
+        // A batch hash join holds what its Build operator built, so the join's line says it.
+        var saidByItsJoin = node.PhysicalOp == "Batch Hash Table Build" && node.Parent?.PhysicalOp == "Hash Match";
+
+        if ((isSort || isHash || isAdaptiveJoin) && !saidByItsJoin)
         {
-            var rowCount = node.HasActualStats ? node.ActualRows : node.EstimateRows;
-            var rows = node.HasActualStats
-                ? string.Create(CultureInfo.InvariantCulture, $"{node.ActualRows:N0} actual rows")
-                : string.Create(CultureInfo.InvariantCulture, $"{node.EstimateRows:N0} estimated rows");
-            consumers.Add(($"Sort (Node {node.NodeId}, {rows})", rowCount));
-        }
-        else if (node.PhysicalOp.Contains("Hash", StringComparison.OrdinalIgnoreCase))
-        {
-            var rowCount = node.HasActualStats ? node.ActualRows : node.EstimateRows;
-            var rows = node.HasActualStats
-                ? string.Create(CultureInfo.InvariantCulture, $"{node.ActualRows:N0} actual rows")
-                : string.Create(CultureInfo.InvariantCulture, $"{node.EstimateRows:N0} estimated rows");
-            consumers.Add(($"Hash Match (Node {node.NodeId}, {rows})", rowCount));
+            /* What the memory holds is not always what the operator returns (#12797). A join holds its
+               build input, the first child. A sort holds its input, except a Top N Sort of 100 rows or
+               fewer, which keeps only the rows it returns. A hash aggregate holds its groups, its output. */
+            var isJoin = isAdaptiveJoin || (isHash && node.LogicalOp.Contains("Join", StringComparison.OrdinalIgnoreCase));
+            var isSmallTopSort = node.LogicalOp == "TopN Sort" && node.EstimateRows <= 100;
+            var held = (isJoin || (isSort && !isSmallTopSort)) && node.Children.Count > 0
+                ? node.Children[0]
+                : node;
+            var kind = held == node ? "" : isJoin ? "build " : "input ";
+
+            // A Compute Scalar has no counters of its own, and returns as many rows as it reads.
+            var measured = node.HasActualStats ? FindFirstNodeWithStats(held) : null;
+            var rowCount = measured?.ActualRows ?? held.EstimateRows;
+            var rows = string.Create(CultureInfo.InvariantCulture,
+                $"{rowCount:N0} {(measured != null ? "actual" : "estimated")} {kind}rows");
+
+            consumers.Add(($"{node.PhysicalOp} (Node {node.NodeId}, {rows})",
+                rowCount * Math.Max(1, held.EstimatedRowSize)));
         }
 
         foreach (var child in node.Children)
             FindMemoryConsumersRecursive(child, consumers);
+    }
+
+    private static PlanNode? FindFirstNodeWithStats(PlanNode node)
+    {
+        if (node.HasActualStats)
+            return node;
+
+        foreach (var child in node.Children)
+        {
+            var found = FindFirstNodeWithStats(child);
+            if (found != null)
+                return found;
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -2222,9 +2254,7 @@ public static partial class PlanAnalyzer
     /// </summary>
     private static bool HasOwnSpill(PlanNode node)
     {
-        return node.SpillOccurredDetail
-            || node.Warnings.Any(w => w.SpillDetails != null
-                || w.WarningType is "Spill to TempDb" or "Spill Occurred");
+        return node.SpillOccurredDetail || HasSpillWarning(node);
     }
 
     /// <summary>
@@ -2320,8 +2350,8 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// Per-thread CPU sum across a contiguous batch-mode zone, stopping at
-    /// exchanges. The CPU twin of <see cref="AddBatchSubtreeElapsedByThread"/>.
+    /// Per-thread CPU sum across a contiguous batch-mode zone. An exchange under the zone comes off as
+    /// it does directly under a row-mode parent (#12797). The CPU twin of <see cref="AddBatchSubtreeElapsedByThread"/>.
     /// </summary>
     private static void AddBatchSubtreeCpuByThread(PlanNode node, Dictionary<int, long> acc)
     {
@@ -2333,8 +2363,6 @@ public static partial class PlanAnalyzer
 
         foreach (var child in node.Children)
         {
-            if (child.PhysicalOp == "Parallelism") continue; // zone boundary
-
             var childMode = child.ActualExecutionMode ?? child.ExecutionMode;
             if (childMode == "Batch" && child.HasActualStats)
                 AddBatchSubtreeCpuByThread(child, acc);
@@ -2343,10 +2371,23 @@ public static partial class PlanAnalyzer
         }
     }
 
+    /// <summary>
+    /// What a child takes off the CPU of a parent that has one thread's counters.
+    /// </summary>
     private static long GetEffectiveChildCpuMs(PlanNode child)
     {
+        /* A serial operator above an exchange has thread 0's CPU. What ran on workers below the exchange
+           was never in it, so only the exchange's own thread 0 comes off (#11605, #12797). A parallel
+           plan that ran with no workers has the branch on the parent's thread, and it does come off. */
         if (child.PhysicalOp == "Parallelism" && child.Children.Count > 0)
-            return child.Children.Max(GetEffectiveChildCpuMs);
+            return child.Children.Any(RanOnWorkers)
+                ? child.PerThreadStats.Where(t => t.ThreadId == 0).Sum(t => t.ActualCPUMs)
+                : child.Children.Max(GetEffectiveChildCpuMs);
+
+        var mode = child.ActualExecutionMode ?? child.ExecutionMode;
+        if (mode == "Batch" && child.HasActualStats)
+            return SumBatchSubtreeCpuMs(child);
+
         if (child.ActualCPUMs > 0)
             return child.ActualCPUMs;
         if (child.Children.Count == 0)
@@ -2356,6 +2397,33 @@ public static partial class PlanAnalyzer
             sum += GetEffectiveChildCpuMs(grandchild);
         return sum;
     }
+
+    /// <summary>
+    /// The CPU twin of <see cref="SumBatchSubtreeElapsedMs"/>.
+    /// </summary>
+    private static long SumBatchSubtreeCpuMs(PlanNode node)
+    {
+        var sum = node.ActualCPUMs;
+        foreach (var child in node.Children)
+        {
+            var childMode = child.ActualExecutionMode ?? child.ExecutionMode;
+            if (childMode == "Batch" && child.HasActualStats)
+                sum += SumBatchSubtreeCpuMs(child);
+            else
+                sum += GetEffectiveChildCpuMs(child);
+        }
+
+        return sum;
+    }
+
+    /// <summary>
+    /// True when a worker thread ran the operator. One with no counters of its own, such as a Compute
+    /// Scalar, ran where the operators below it did.
+    /// </summary>
+    private static bool RanOnWorkers(PlanNode node) =>
+        node.PerThreadStats.Count > 0
+            ? node.PerThreadStats.Any(t => t.ThreadId > 0)
+            : node.Children.Any(RanOnWorkers);
 
     /// <summary>
     /// A child's contribution to the parent's per-thread elapsed. It looks through batch-mode children (standalone time) and
@@ -2410,8 +2478,9 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// Per-thread sum across a contiguous batch-mode zone, stopping at exchanges.
-    /// Batch operators pipeline, so their times add rather than nest.
+    /// Per-thread sum across a contiguous batch-mode zone. Batch operators pipeline, so their times add
+    /// rather than nest. An exchange under the zone comes off as it does directly under a row-mode
+    /// parent (#12797).
     /// </summary>
     private static void AddBatchSubtreeElapsedByThread(PlanNode node, Dictionary<int, long> acc, ref long everyThreadMs, bool parentSpilled)
     {
@@ -2423,8 +2492,6 @@ public static partial class PlanAnalyzer
 
         foreach (var child in node.Children)
         {
-            if (child.PhysicalOp == "Parallelism") continue; // zone boundary
-
             var childMode = child.ActualExecutionMode ?? child.ExecutionMode;
             if (childMode == "Batch" && child.HasActualStats)
                 AddBatchSubtreeElapsedByThread(child, acc, ref everyThreadMs, parentSpilled);
@@ -2477,16 +2544,15 @@ public static partial class PlanAnalyzer
     }
 
     /// <summary>
-    /// Sums ActualElapsedMs across a contiguous batch-mode zone, stopping at exchanges. Batch elapsed times
-    /// are standalone, so the sum is the work the zone did, which a row-mode parent subtracts.
+    /// Sums ActualElapsedMs across a contiguous batch-mode zone. Batch elapsed times are standalone, so the
+    /// sum is the work the zone did. A child outside the zone, an exchange included, adds what it would add
+    /// to a row-mode parent, which holds that time too (#12797).
     /// </summary>
     private static long SumBatchSubtreeElapsedMs(PlanNode node)
     {
         var sum = node.ActualElapsedMs;
         foreach (var child in node.Children)
         {
-            if (child.PhysicalOp == "Parallelism") continue; // zone boundary
-
             var childMode = child.ActualExecutionMode ?? child.ExecutionMode;
             if (childMode == "Batch" && child.HasActualStats)
                 sum += SumBatchSubtreeElapsedMs(child);
@@ -2648,10 +2714,23 @@ public static partial class PlanAnalyzer
     /// <summary>
     /// Checks if a node has any spill-related warnings (Sort/Hash/Exchange spills).
     /// </summary>
-    private static bool HasSpillWarning(PlanNode node)
-    {
-        return node.Warnings.Any(w => w.SpillDetails != null);
-    }
+    internal static bool HasSpillWarning(PlanNode node) => node.Warnings.Any(IsSpillWarning);
+
+    /// <summary>
+    /// The one test for "this warning says an operator spilled", shared by the analyzer and the scorer.
+    /// A Sort, Hash or Exchange detail element carries <see cref="PlanWarning.SpillDetails"/>. A bare
+    /// SpillToTempDb and SpillOccurred carry none (#12797).
+    /// </summary>
+    internal static bool IsSpillWarning(PlanWarning warning) =>
+        warning.SpillDetails != null
+        || warning.WarningType is "Spill to TempDb" or "Spill Occurred";
+
+    /// <summary>
+    /// True when a spill warning is an exchange's spill. A bare SpillToTempDb on a Parallelism operator
+    /// is one too: it comes beside the ExchangeSpillDetails that describe the same spill.
+    /// </summary>
+    internal static bool IsExchangeSpill(PlanWarning warning, PlanNode node) =>
+        warning.SpillDetails?.SpillType == "Exchange" || node.PhysicalOp == "Parallelism";
 
     private static string Truncate(string value, int maxLength)
     {
@@ -2953,7 +3032,7 @@ public static partial class PlanAnalyzer
     /// side is still SARGable). Reads one comparison, so an AND/OR does not drag in later columns.
     /// <paramref name="identity"/> goes to <see cref="IsColumnReference"/> for unaliased table variables.
     /// </summary>
-    private static bool IsFunctionOnColumnSide(string predicate, Match funcMatch, ScanIdentity? identity, out bool undecided)
+    private static bool IsFunctionOnColumnSide(string predicate, string code, Match funcMatch, ScanIdentity? identity, out bool undecided)
     {
         // True only when a column is shown on the function's side. A step that was cut short sets undecided and
         // returns false: the caller reports the predicate as not fully checked, never as holding a column.
@@ -2961,7 +3040,7 @@ public static partial class PlanAnalyzer
         if (undecided)
             return false;
 
-        var compMatch = PlanRegex.Match(ComparisonOperatorRegex, comparison, "comparison operator in a predicate", out var compDone);
+        var compMatch = PlanRegex.Match(ComparisonOperatorRegex, code.Substring(offset, comparison.Length), "comparison operator in a predicate", out var compDone);
         if (!compDone)
         {
             undecided = true;
@@ -3033,7 +3112,8 @@ public static partial class PlanAnalyzer
     {
         const string check = "CONVERT_IMPLICIT in a predicate";
         incomplete = false;
-        var conversions = PlanRegex.Matches(ConvertImplicitRegex, predicate, check);
+        var code = MaskQuotedText(predicate);
+        var conversions = PlanRegex.Matches(ConvertImplicitRegex, code, check);
         foreach (Match match in conversions)
         {
             // The scan to each closing parenthesis is not a regex call, so the plan's time limit is checked
@@ -3047,7 +3127,7 @@ public static partial class PlanAnalyzer
             // The regex ends at the opening paren, so its last character is where the args start. The
             // arguments are read in place, between the parentheses, with no copy of the text.
             var open = match.Index + match.Length - 1;
-            var close = FindClosingParenthesis(predicate, open, check);
+            var close = FindClosingParenthesis(code, open, check);
             if (close == ScanTimedOut)
             {
                 incomplete = true;
@@ -3185,6 +3265,34 @@ public static partial class PlanAnalyzer
 
     private const int NoClosingParenthesis = -1;
     private const int ScanTimedOut = -2;
+
+    /// <summary>
+    /// <paramref name="text"/> with the inside of every string literal and bracketed name, and its
+    /// delimiters, overwritten: same length, so a position in one is the same position in the other. A
+    /// comparison sign, a parenthesis or a function name in there is text, not code (#12797).
+    /// </summary>
+    private static string MaskQuotedText(string text)
+    {
+        var masked = text.ToCharArray();
+        for (var i = 0; i < text.Length; i++)
+        {
+            var closer = text[i] == '\'' ? '\'' : text[i] == '[' ? ']' : '\0';
+            if (closer == '\0')
+                continue;
+
+            // A doubled closer is an escaped one.
+            var end = text.IndexOf(closer, i + 1);
+            while (end >= 0 && end + 1 < text.Length && text[end + 1] == closer)
+                end = text.IndexOf(closer, end + 2);
+            if (end < 0)
+                break;
+
+            Array.Fill(masked, '_', i, end - i + 1);
+            i = end;
+        }
+
+        return new string(masked);
+    }
 
     /// <summary>
     /// The index of the parenthesis that closes the one at <paramref name="openParenIndex"/>,

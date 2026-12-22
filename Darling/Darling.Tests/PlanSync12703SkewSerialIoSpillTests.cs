@@ -121,8 +121,8 @@ public sealed class PlanSync12703SkewSerialIoSpillTests
         Assert.Equal(PlanWarningSeverity.Warning, warning.Severity);
 
         // PAGEIOLATCH is a read from disk, so a spill alone does not claim it: with no operator reading a
-        // page, the wait keeps its plain share of elapsed time.
+        // page, the wait is split over every operator that is not an exchange (#12797).
         var latch = Assert.Single(stmt.WaitBenefits, b => b.WaitType == "PAGEIOLATCH_EX");
-        Assert.Equal(3.3, latch.MaxBenefitPercent);
+        Assert.Equal(0.4, latch.MaxBenefitPercent);
     }
 }
