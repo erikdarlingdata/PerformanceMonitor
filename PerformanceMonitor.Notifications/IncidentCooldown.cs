@@ -24,15 +24,10 @@ public sealed class IncidentCooldown
 {
     private readonly ConcurrentDictionary<string, DateTime> _cooldowns = new();
 
-    /* ClearMetric's sticky half: the clear instant per metric-level key. Written ONLY by ClearMetric
-       (the key shape is "{prefix}{server}:{metric}" for the fallback key, or "{prefix}{server}:{metric}:{scope}"
-       for a #5469 replica-scoped one; a scoped key is never seeded, so the seed never reads it back. A
-       fingerprinted key shares the scoped shape and is never found here either: the pairs carry no
-       incidents, and the seed's lookup of one is a miss feeding the "no clear" answer). Read by
-       EvaluateAsync to keep a pre-clear history row from re-seeding an entry the clear just removed:
-       the PR review's point 2, which reproduced as "down, back, down" where the DOWN that follows a
-       delivered resolve still met the first outage's in-memory stamp that ClearMetric deleted — until
-       the seed rebuilt it from the alert history. */
+    /* When a delivered resolve cleared a key. ClearMetric writes the metric-level and replica-scoped keys
+       ("{prefix}{server}:{metric}" and "{prefix}{server}:{metric}:{scope}"), and ClearIncident writes one incident's key
+       ("{prefix}{server}:{metric}:{dedupKey}"). EvaluateAsync reads it so a history row from before the clear does not
+       seed the cooldown again, which would suppress the next alert after "down, back, down". */
     private readonly ConcurrentDictionary<string, DateTime> _clearedAtUtc = new();
 
     private readonly string _keyPrefix;
