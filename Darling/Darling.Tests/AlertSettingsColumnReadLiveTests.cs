@@ -23,6 +23,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: the fact mints its own scratch database through ScratchPostgres and never touches the shared one. */
 /// <summary>
 /// The alert settings row is read by column position, so two columns of one type read in the wrong order change a
 /// user's setting with no error. Every column of <c>config_alert_settings</c>, listed from the store's catalog, gets its
