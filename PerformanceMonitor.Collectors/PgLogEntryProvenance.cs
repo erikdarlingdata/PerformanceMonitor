@@ -11,18 +11,14 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #4058: whether a log entry that LOOKS like a deadlock report or an <c>auto_explain</c> plan capture was written by
-/// one of those subsystems, rather than by a client's PL/pgSQL <c>RAISE</c> built to imitate one. A client controls its
-/// message, detail and SQLSTATE completely, so what distinguishes the forgery is WHO wrote it. Two signals:
-/// <see cref="RaisedByPlpgsql"/> reads <c>Context</c>, whose INNERMOST frame is " line N at RAISE" for a RAISE, while a
-/// genuine report has an SPI or lock-wait frame. <see cref="ReportedByOther"/> reads <c>Location</c> (filled only under
-/// <c>log_error_verbosity = verbose</c>), which names the writing C function: <c>DeadLockReport</c>,
-/// <c>explain_ExecutorEnd</c> or <c>exec_stmt_raise</c>.
-///
-/// <para>The check is PARTIAL. A RAISE from PL/Perl, PL/Tcl or a C function has no PL/pgSQL <c>Context</c> line, and
-/// <c>Location</c> is empty at any verbosity but verbose and on the stderr deadlock route (its text ends before
-/// <c>LOCATION:</c>). At <c>terse</c> PostgreSQL drops <c>Context</c> too, so a forged record passes. Under a non-English
-/// <c>lc_messages</c> the frame does not start "PL/pgSQL function " and the context check fails open.</para>
+/// #4058: whether a log entry that looks like a deadlock report or <c>auto_explain</c> plan was written by that subsystem, not by
+/// a client's PL/pgSQL <c>RAISE</c> imitating it (the client controls message, detail and SQLSTATE).
+/// <see cref="RaisedByPlpgsql"/> reads the innermost <c>Context</c> frame. <see cref="ReportedByOther"/> reads <c>Location</c>,
+/// which names the writing C function: <c>DeadLockReport</c>, <c>explain_ExecutorEnd</c> or <c>exec_stmt_raise</c>.
+/// <para>The check is PARTIAL. A RAISE from PL/Perl, PL/Tcl or C has no PL/pgSQL <c>Context</c> line, and <c>Location</c> is empty
+/// below <c>log_error_verbosity = verbose</c> and on the stderr deadlock route (its text ends before <c>LOCATION:</c>). At
+/// <c>terse</c> <c>Context</c> is dropped too, so a forged record passes. A non-English <c>lc_messages</c> fails the context
+/// check open.</para>
 /// </summary>
 internal static class PgLogEntryProvenance
 {
@@ -33,17 +29,14 @@ internal static class PgLogEntryProvenance
     private const string RaiseKind = "RAISE";
 
     /// <summary>
-    /// True when the INNERMOST frame of <paramref name="e"/>'s <c>Context</c> is a PL/pgSQL function or DO block (named
-    /// <c>inline_code_block</c>) whose statement kind is exactly <c>RAISE</c>. False when <c>Context</c> is empty, and for a
-    /// genuine deadlock raised BY a statement inside a function, whose innermost frame is an SPI frame
-    /// (<c>SQL statement ".."</c>, <c>SQL expression ".."</c>) or a lock-wait frame.
-    ///
-    /// <para>The signature is walked character by character with a quote toggle rather than split on the first '\n',
-    /// because a quoted function name can contain a newline, or text shaped like " line 1 at SQL statement", and a
-    /// quoted type name can contain '(' or ')'. Only an UNQUOTED paren changes depth.</para>
-    ///
-    /// <para>Anything that does not parse returns false (fail open). <see cref="ReportedByOther"/> covers a RAISE from
-    /// PL/Perl, PL/Tcl or C only under verbose logging, and <c>errhidecontext</c> can blank <c>Context</c> below ERROR.</para>
+    /// True when the innermost <c>Context</c> frame of <paramref name="e"/> is a PL/pgSQL function or DO block
+    /// (<c>inline_code_block</c>) whose statement is exactly <c>RAISE</c>. False on empty <c>Context</c>, and for a real deadlock
+    /// raised by a statement inside a function (innermost frame is SPI, <c>SQL statement ".."</c> or <c>SQL expression ".."</c>, or
+    /// lock-wait).
+    /// <para>The signature is walked with a quote toggle, not split on the first '\n': a quoted function name can hold a newline or
+    /// text like " line 1 at SQL statement", and a quoted type name '(' or ')'. Only an unquoted paren changes depth.</para>
+    /// <para>Unparseable input returns false (fail open). <see cref="ReportedByOther"/> covers a PL/Perl, PL/Tcl or C RAISE only
+    /// under verbose logging, and <c>errhidecontext</c> can blank <c>Context</c> below ERROR.</para>
     /// </summary>
     internal static bool RaisedByPlpgsql(PgLogEntry e)
     {

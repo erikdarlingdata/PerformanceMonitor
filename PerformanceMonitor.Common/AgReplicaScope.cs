@@ -19,31 +19,18 @@ namespace PerformanceMonitor.Common;
 public readonly record struct AgDatabaseMembership(string AgName, string DatabaseName, bool? IsLocal);
 
 /// <summary>
-/// Which databases this node holds only as a SECONDARY copy in an Availability Group (#5558). A secondary's
-/// database-level settings replicate from the primary, so the primary reports a finding once and the Recommendations
-/// skip it elsewhere.
-///
-/// <para>Read from the store's <c>ag_replica_states</c> / <c>ag_database_replica_states</c> snapshots, not a live
-/// <c>sys.fn_hadr_is_primary_replica</c> call: no new query on the monitored server, it works for an AsOf pass, and it
-/// fails open where the AG views do not exist (Azure SQL Database). See
-/// https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-hadr-database-replica-states-transact-sql
-/// and
-/// https://learn.microsoft.com/en-us/sql/relational-databases/system-functions/sys-fn-hadr-is-primary-replica-transact-sql.</para>
-///
-/// <para>Fail open, always. A database is skipped only when both snapshots exist and are fresh, the database has a local
-/// row in the database snapshot, and the local replica's role for its group is explicitly SECONDARY. No rows, stale
-/// rows, a NULL role or <c>is_local</c>, RESOLVING, a standalone database and an engine without the AG views skip
-/// nothing. The role is per group, so <c>server_properties.ag_replica_role</c> (one value per instance) is never used.</para>
-///
-/// <para>On a distributed AG's forwarder, a database is the local PRIMARY of its own group and a SECONDARY under the
-/// distributed group. A database with any non-secondary local role is kept, so the forwarder skips nothing. Do not treat
-/// the distributed group's secondary role as decisive.</para>
-///
-/// <para>Database names match ordinally, with no case folding, here and in the SQL predicates built from the set
-/// (<c>FactReplicaScope</c>, <c>PgSecondaryReplicaScope</c>). Both sides come from <c>sys.databases.name</c>, and on a
-/// case-sensitive collation a secondary <c>SalesDb</c> and a separate <c>salesdb</c> are different databases. A
-/// case-only rename (<c>ALTER DATABASE ... MODIFY NAME</c>) between a stored row and the snapshot is not matched until
-/// re-collected, which only shows a finding.</para>
+/// Databases this node holds only as an Availability Group SECONDARY (#5558). Database settings replicate from the primary,
+/// so Recommendations report a finding there only.
+/// <para>Read from the stored <c>ag_replica_states</c> / <c>ag_database_replica_states</c> snapshots, not a live call: no
+/// new query on the monitored server, it works for an AsOf pass, and it fails open without the AG views. See
+/// https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-hadr-database-replica-states-transact-sql</para>
+/// <para>Fail open, always: skip only when both snapshots are fresh, the database has a local row, and the local replica's
+/// role for its group is explicitly SECONDARY. The role is per group, so never use
+/// <c>server_properties.ag_replica_role</c> (one per instance).</para>
+/// <para>A distributed AG forwarder's database is local PRIMARY in its own group and SECONDARY in the distributed one. Any
+/// non-secondary local role keeps it.</para>
+/// <para>Names match ordinally, here and in <c>FactReplicaScope</c> and <c>PgSecondaryReplicaScope</c>: on a case-sensitive
+/// collation <c>SalesDb</c> and <c>salesdb</c> differ. A case-only rename not yet re-collected only shows a finding.</para>
 /// </summary>
 public static class AgReplicaScope
 {

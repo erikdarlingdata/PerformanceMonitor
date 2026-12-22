@@ -12,17 +12,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis.Baselines;
 
 /// <summary>
-/// #3653 A8 option B: the precomputed (hour, dow) baseline map bundled with the window clock it is looked up against, for
-/// <c>AnomalyGate.EvaluateTiles</c> scoring a window split into per-target-local-hour tiles.
-/// <para>
-/// The keys are LOCAL (hour, dow), the same key the provider's baseline SQL wrote (see <c>BaselineLocalClock</c>). A tile's own
-/// <c>WindowTile.LocalHour</c> is already local, so <see cref="For"/> does not resolve anything. <see cref="WindowClock"/> is for a caller that
-/// converts a tile's local hour back to a UTC instant.
-/// </para>
-/// <para>
-/// The providers (<c>PgBaselineProvider.GetBucketMapAsync</c>, <c>Lite/Analysis/BaselineProvider.cs</c>) re-resolve <see cref="BaselineLocalClock.Resolve"/>
-/// over the ANALYSIS window rather than the cached 30-day window, because a DST step can fall inside one and not the other. This type only carries the result.
-/// </para>
+/// #3653: the (hour, dow) baseline map plus the window clock, for <c>AnomalyGate.EvaluateTiles</c>.
+/// <para>Keys are target-LOCAL (hour, dow), as the baseline SQL wrote them (<c>BaselineLocalClock</c>).
+/// <see cref="WindowClock"/> converts a tile's local hour back to UTC.</para>
+/// <para>The providers (<c>PgBaselineProvider.GetBucketMapAsync</c>, <c>Lite/Analysis/BaselineProvider.cs</c>) resolve the
+/// clock over the ANALYSIS window, not the cached baseline window, because a DST step can fall in one and not the other.</para>
 /// </summary>
 public sealed record BaselineBucketMap(
     IReadOnlyDictionary<(int HourOfDay, int DayOfWeek), BaselineBucket> Buckets,
@@ -43,19 +37,17 @@ public sealed record BaselineBucketMap(
 }
 
 /// <summary>
-/// #3653 A8 option B: one target-local hour's slice of an analysis window, as the tiled window SQL returns it
-/// (<c>local_hour, peak, mean, samples</c>, plus <c>peak_time</c> where the family has one). <see cref="LocalHour"/> is Kind Unspecified like every
-/// other local time here, and its <c>Hour</c> and <c>DayOfWeek</c> key <see cref="BaselineBucketMap.For"/>.
+/// #3653: one target-local hour of an analysis window, as the tiled window SQL returns it. <see cref="LocalHour"/>'s hour and
+/// day of week key <see cref="BaselineBucketMap.For"/>.
 /// </summary>
 /// <param name="LocalHour">The tile's target-local hour boundary. Kind Unspecified.</param>
-/// <param name="Peak">The tile's MAX for the family's statistic, judged by <c>AnomalyGate</c>'s peak clause.</param>
-/// <param name="Mean">The tile's MEAN, judged by the mean clause under the same corrected cutoff as the peak.</param>
-/// <param name="Samples">Samples observed in this tile. Below <c>AnomalyThresholds.MinTileSamples</c> the tile is not scored.</param>
-/// <param name="PeakTimeUtc">The UTC instant the peak was observed at, or <c>null</c> for families with no per-tile peak time.</param>
-/// <param name="Collections">#8293: distinct collector instants in this tile (the <c>tile_collections</c> column of <see cref="WindowTiles.CoverageColumnsSql"/>),
-/// idle ones included. Instants, not rows: the I/O families carry several file rows per collection. A tile under
-/// <c>AnomalyThresholds.MinTileCoverage</c> is not scored. 0 when the row carries no coverage columns, which also leaves the tile unscored.</param>
-/// <param name="CollectionSpan">#8293: the tile's first collection instant to its last (<c>tile_span_seconds</c>). Zero for a single instant.</param>
+/// <param name="Peak">MAX of the family's statistic, judged by <c>AnomalyGate</c>'s peak clause.</param>
+/// <param name="Mean">The MEAN, judged by the mean clause under the same corrected cutoff as the peak.</param>
+/// <param name="Samples">Below <c>AnomalyThresholds.MinTileSamples</c> the tile is not scored.</param>
+/// <param name="PeakTimeUtc">The UTC instant of the peak, or <c>null</c> for families with no per-tile peak time.</param>
+/// <param name="Collections">#8293: distinct collector instants, idle ones included (instants, not rows: I/O families have
+/// several rows each). Under <c>AnomalyThresholds.MinTileCoverage</c>, or 0 (no coverage columns), the tile is not scored.</param>
+/// <param name="CollectionSpan">#8293: first to last collection instant (<c>tile_span_seconds</c>). Zero for one instant.</param>
 public readonly record struct WindowTile(
     DateTime LocalHour,
     double Peak,

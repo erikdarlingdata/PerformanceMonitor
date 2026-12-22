@@ -13,29 +13,17 @@ using System.Text.Json.Serialization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// What the store already knows about one force-plan target at read time (#3652): the forcing state of the plan the
-/// advice proposes, whether automatic plan correction (APC) has a live recommendation on the query, and whether
-/// FORCE_LAST_GOOD_PLAN is on for the database. Two collectors write these facts: <c>query_store_stats</c>
-/// (QueryStoreCollector: <c>is_forced_plan</c>, <c>plan_forcing_type</c>, <c>force_failure_count</c>,
-/// <c>last_force_failure_reason</c>) and <c>plan_correction</c> (PlanCorrectionCollector:
-/// <c>recommendation_state</c>, <c>recommendation_state_reason</c>, <c>last_good_plan_id</c>,
-/// <c>last_good_plan_forcing_type</c>, <c>last_good_plan_is_forced</c>, <c>force_last_good_plan_actual_state</c>).
-/// Without them an incident can list force targets as <c>eligible: true,
-/// blockers: []</c> that the same server's <c>plan_correction</c> snapshot contraindicated.
-///
-/// <para>Read at read time and never persisted, because forcing and APC state moves after the analysis ran (APC completes
-/// a verification in minutes). Each half carries the <c>collection_time</c> of its snapshot so a reader can see how stale
-/// the evidence is.</para>
-///
-/// <para>Nullable means "not observed", never "false". <see cref="PlanIsForced"/> is null when the target plan had no
-/// <c>query_store_stats</c> row inside the lookback, which is ordinary for a best plan that is not executing and is not
-/// evidence that it is unforced. The blockers fire only on observed values and the projection reports the absence as
-/// a note.</para>
-///
-/// <para>Serialized as the target's <c>forcing_state</c> so the raw facts behind every blocker are on the wire. snake_case
-/// by attribute, like <see cref="StructuredRemediation"/>, including the derived members (<c>is_empty</c>,
-/// <c>apc_is_on</c>, #7417): the MCP serializer has no naming policy, so a member without the attribute goes out in C#
-/// casing.</para>
+/// What the store knows about one force-plan target at read time (#3652): the proposed plan's forcing state, whether automatic
+/// plan correction (APC) has a live recommendation on the query, and whether FORCE_LAST_GOOD_PLAN is on for the database. The
+/// <c>query_store_stats</c> and <c>plan_correction</c> collectors write these. Without them an incident can list as eligible a
+/// target the server's own <c>plan_correction</c> snapshot contraindicates.
+/// <para>Read at read time and never persisted, since forcing and APC state move after the analysis. Each half carries its
+/// snapshot's <c>collection_time</c> to show staleness.</para>
+/// <para>Nullable means "not observed", never "false": <see cref="PlanIsForced"/> is null when the plan had no
+/// <c>query_store_stats</c> row in the lookback (ordinary for a best plan that is not executing). Blockers fire only on observed
+/// values, and an absence is reported as a note.</para>
+/// <para>Serialized as <c>forcing_state</c>. snake_case by attribute, like <see cref="StructuredRemediation"/>, derived members
+/// too (<c>is_empty</c>, <c>apc_is_on</c>, #7417): the MCP serializer has no naming policy.</para>
 /// </summary>
 public sealed record ForcePlanTargetState(
     /* ---- query_store_stats: the TARGET plan's newest row inside the lookback ---- */

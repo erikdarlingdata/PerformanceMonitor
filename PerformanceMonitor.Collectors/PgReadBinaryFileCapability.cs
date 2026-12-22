@@ -16,41 +16,23 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Whether a target has granted <c>pg_read_binary_file</c> (#4046), cached per target so the grant is checked at most
-/// once an hour rather than every cycle of each of the three log-tail collectors.
-///
-/// <para>A failed login can plant one byte that is not valid UTF-8 (0xFF) in the FATAL message <c>%u</c>/<c>%d</c> echo
-/// into the log. <c>pg_read_file</c> returns <c>text</c>, which PostgreSQL validates against the database encoding, so
-/// that byte throws 22021 for the whole 4 MB tail read and every reader sharing <see cref="PgServerLogTail.TailCteSql"/>
-/// goes blind while it sits in the window. <c>pg_read_binary_file</c> returns <c>bytea</c> and has no such check. A
-/// target that has not granted it must never be sent a query that references it: PostgreSQL checks a function's
-/// permission at executor init, so even a <c>CASE</c> branch that is not taken throws. The two routes are therefore two
-/// query texts, chosen by a check made first on its own round trip.</para>
-///
-/// <para><see cref="ProbeSql"/> is <c>has_function_privilege</c> against the exact argument types
-/// <see cref="PgServerLogTail.TailCteSql"/> and <see cref="PgServerLogTail.TailCteBinarySql"/> use, so the answer is
-/// exact for the overload actually called.</para>
-///
-/// <para>The binary route decodes in the database's own <c>server_encoding</c> (#4062), not hard-coded UTF-8.
-/// SQL_ASCII is served although <see cref="PgServerEncoding"/> does not resolve it to a distinct code page: PostgreSQL
-/// checks the text as UTF-8 on the way out, so the text route meets 22021 there too, and any text it returns is valid
-/// UTF-8. <see cref="ProbeSql"/> answers the grant unconditionally and C# decides whether the encoding is served.
-/// <see cref="IsGrantedAsync"/> returns granted-and-mapped, and <see cref="IsCachedAsUnsupportedEncoding"/> means
-/// granted but unmapped (EUC_TW, LATIN6, LATIN8, LATIN10, MULE_INTERNAL, anything this runtime cannot resolve), so a
-/// fault message can say the grant does not help.</para>
-///
-/// <para>The cache, not the connect-time <see cref="CollectorTargetInfo"/> facts: those live for the connection, which
-/// can be days, and suit an extension that needs a restart. A <c>GRANT EXECUTE</c> takes effect immediately, so an hour
-/// bounds how long an operator's fix goes unnoticed, as <c>PgBaselineProvider.CacheTtl</c> does.</para>
+/// Whether a target granted <c>pg_read_binary_file</c> (#4046), cached per target for the log-tail collectors.
+/// <para>A failed login can plant a non-UTF-8 byte in the log through <c>%u</c>/<c>%d</c>. <c>pg_read_file</c> returns
+/// <c>text</c>, so encoding validation throws 22021 for the whole tail read and every <see cref="PgServerLogTail.TailCteSql"/>
+/// reader goes blind. The <c>bytea</c> route has no check, but an ungranted target must never be sent a query naming the
+/// function: permission is checked at executor init, even in an untaken <c>CASE</c> branch. So there are two query texts,
+/// chosen by a probe on its own round trip.</para>
+/// <para>The binary route decodes in <c>server_encoding</c> (#4062), and serves SQL_ASCII too, since its text route checks UTF-8 on the
+/// way out and hits 22021 as well. <see cref="ProbeSql"/> answers the grant and C# decides the encoding: <see cref="IsGrantedAsync"/> is granted and
+/// mapped, <see cref="IsCachedAsUnsupportedEncoding"/> granted but unmapped, so a fault message can say a grant won't help.</para>
+/// <para>Cached here, not in <see cref="CollectorTargetInfo"/>, which lasts for the connection: a <c>GRANT EXECUTE</c> takes
+/// effect immediately.</para>
 /// </summary>
 public static class PgReadBinaryFileCapability
 {
     /// <summary>
-    /// The database's <c>server_encoding</c> and the privilege check against the exact argument types
-    /// <see cref="PgServerLogTail.TailCteBinarySql"/> calls <c>pg_read_binary_file</c> with (PostgreSQL grants are
-    /// per-overload). C# decides whether the binary route serves the encoding via <see cref="PgServerEncoding"/> (#4062).
-    /// Both values ride back as one scalar joined with a colon, which no <c>server_encoding</c> name contains. Callable
-    /// by any role.
+    /// The <c>server_encoding</c> and the privilege check against the exact argument types of the binary tail (grants are
+    /// per-overload), joined by a colon, which no encoding name contains. Callable by any role. C# picks the route (#4062).
     /// </summary>
     public const string ProbeSql =
         "SELECT pg_catalog.current_setting('server_encoding') || ':' || "

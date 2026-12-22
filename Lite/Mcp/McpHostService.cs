@@ -41,19 +41,19 @@ public sealed class McpHostService : BackgroundService
     /// </summary>
     public int Port => _port;
 
-    /// <param name="investigationStore">#5820: the one investigation store, required: <c>get_notification_routes</c> is served in every
-    /// configuration and takes it as a service parameter.</param>
-    /// <param name="scheduleManager">#3896: the collector schedules, so the analysis tools bound each latest-value read by its
-    /// collector's cadence. Null bounds by the shipped defaults.</param>
-    /// <param name="bearerToken">The MCP token every request must carry. Required: null or empty is refused (an
-    /// <see cref="ArgumentException"/>) unless <paramref name="allowTokenlessLoopback"/> is on.</param>
-    /// <param name="allowTokenlessLoopback">The explicit opt-out (<see cref="McpSettings.AllowTokenlessLoopback"/>): no gate is
-    /// installed, only the read tools are served, and <paramref name="bearerToken"/> is ignored. See <see cref="DecideServing"/>.</param>
-    /// <param name="allowServerAdmin">Whether the server admin tools (<see cref="McpWritePolicy.ServerAdminTools"/>) are asked for as well
-    /// (<see cref="McpSettings.AllowServerAdmin"/>, #9640). They need <paramref name="allowWrites"/> and a usable token too.</param>
-    /// <param name="serverAdminHooks">The running Lite's own server removal and list refresh, for the server admin tools (#9640). Null in a host with no window.</param>
-    /// <param name="allowWrites">Whether the write tools are asked for (<see cref="McpSettings.AllowWrites"/>). Default off: a write
-    /// tool is absent from the served set. They are served only with a usable token too. See <see cref="McpWritePolicy"/>.</param>
+    /// <param name="investigationStore">#5820: the one investigation store, required because <c>get_notification_routes</c>
+    /// takes it in every configuration.</param>
+    /// <param name="scheduleManager">#3896: collector schedules, bounding latest-value reads by cadence. Null uses shipped
+    /// defaults.</param>
+    /// <param name="bearerToken">The MCP token every request must carry. Null or empty throws <see cref="ArgumentException"/>
+    /// unless <paramref name="allowTokenlessLoopback"/> is on.</param>
+    /// <param name="allowTokenlessLoopback">The opt-out (<see cref="McpSettings.AllowTokenlessLoopback"/>): no gate, read tools
+    /// only, <paramref name="bearerToken"/> ignored. See <see cref="DecideServing"/>.</param>
+    /// <param name="allowServerAdmin">The server admin tools (<see cref="McpWritePolicy.ServerAdminTools"/>, #9640) are asked for.
+    /// They also need <paramref name="allowWrites"/> and a usable token.</param>
+    /// <param name="serverAdminHooks">Lite's server removal and list refresh (#9640). Null in a host with no window.</param>
+    /// <param name="allowWrites">The write tools are asked for (<see cref="McpSettings.AllowWrites"/>). Default off, and absent
+    /// from the served set unless a usable token exists too. See <see cref="McpWritePolicy"/>.</param>
     public McpHostService(LocalDataService dataService, ServerManager serverManager, MuteRuleService muteRuleService, DuckDbInitializer duckDb, int port, IInvestigationRequestStore investigationStore,
         string? bearerToken, bool allowTokenlessLoopback, ScheduleManager? scheduleManager = null, bool allowWrites = false,
         bool allowInvestigations = false, McpDataDetail dataDetail = McpDataDetail.Full,
@@ -120,13 +120,13 @@ public sealed class McpHostService : BackgroundService
         services.AddSingleton(new McpCollectorRunTimes(schedules, serverManager));
     }
 
-    /// <summary>What a start serves, decided once from the token and the settings by <see cref="DecideServing"/>.</summary>
+    /// <summary>What a start serves, decided once by <see cref="DecideServing"/>.</summary>
     /// <param name="Token">The token every request must carry, or null with the opt-out on (no gate).</param>
     /// <param name="Writes">The write tools are served.</param>
     /// <param name="Investigations">The investigation tools are served.</param>
     /// <param name="AskedWrites">The settings asked for the write tools.</param>
     /// <param name="AskedInvestigations">The settings asked for the investigation tools.</param>
-    /// <param name="ServerAdmin">The server admin tools are served (#9640): the writes are served and the setting is on.</param>
+    /// <param name="ServerAdmin">The server admin tools are served (#9640): writes are served and the setting is on.</param>
     /// <param name="AskedServerAdmin">The settings asked for the server admin tools.</param>
     internal readonly record struct McpServing(string? Token, bool Writes, bool Investigations, bool AskedWrites, bool AskedInvestigations,
         bool ServerAdmin = false, bool AskedServerAdmin = false)
@@ -147,11 +147,10 @@ public sealed class McpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The one decision of what a start serves, the same rule as Darling's (<c>DarlingMcpWritePolicy.ResolveForStart</c>). With
-    /// <paramref name="allowTokenlessLoopback"/> on there is no token and only the read tools are served. Otherwise the token is
-    /// required (empty throws). The write tools need <paramref name="allowWrites"/> and a usable token (<see cref="McpTokenStore.IsUsableToken"/>).
-    /// The investigation tools need their setting, a usable token and <paramref name="allowWrites"/> off (the setting, not whether the
-    /// writes are served). It lives in the host's constructor path so no caller can skip it.
+    /// What a start serves, the same rule as Darling's <c>DarlingMcpWritePolicy.ResolveForStart</c>. With the tokenless opt-out
+    /// there is no token and only reads. Otherwise empty throws, writes need <paramref name="allowWrites"/> and a usable token
+    /// (<see cref="McpTokenStore.IsUsableToken"/>), and investigations need their setting, a usable token and
+    /// <paramref name="allowWrites"/> off (the setting, not what is served). The constructor calls it, so no caller can skip it.
     /// </summary>
     internal static McpServing DecideServing(string? bearerToken, bool allowTokenlessLoopback, bool allowWrites, bool allowInvestigations,
         bool allowServerAdmin = false)
@@ -413,12 +412,9 @@ public sealed class McpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The request pipeline, in order: the Host guard (#1648), the token gate, the JSON POST guard, then <c>MapMcp</c>. Extracted from
-    /// <c>ExecuteAsync</c> so a test drives the same pipeline production runs.
-    ///
-    /// <para>The Host guard runs the shared decision (<see cref="HostHeaderGuard"/>). A browser on this machine that loads hostile
-    /// content could be DNS-rebound to 127.0.0.1:{port} and reach every tool same-origin without a CORS preflight, so only loopback
-    /// Hosts and an absent Host pass, and a rebound hostname is rejected 400 before the token gate.</para>
+    /// The request pipeline, in order: Host guard (#1648), token gate, JSON POST guard, <c>MapMcp</c>. A test drives the same one.
+    /// <para>The Host guard (<see cref="HostHeaderGuard"/>) passes only loopback and absent Hosts, rejecting 400 before the token
+    /// gate: a hostile page could DNS-rebind to 127.0.0.1 and reach every tool same-origin with no CORS preflight.</para>
     /// </summary>
     internal static void ConfigurePipeline(WebApplication app, McpServing serving, Func<string?>? currentToken = null)
     {

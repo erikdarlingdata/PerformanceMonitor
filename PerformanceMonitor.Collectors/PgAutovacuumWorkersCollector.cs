@@ -15,22 +15,16 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The autovacuum workers running on a PostgreSQL server right now and how far each has got (#12132). A worker can stay on one huge
-/// table for hours while the rest of the schedule waits, which the hourly table sample (<c>pg_autovacuum_stats</c>) cannot show.
-/// One server-level statement reads <c>pg_stat_activity</c> for the workers and <c>pg_stat_progress_vacuum</c> for their progress,
-/// every minute.
-/// <para>One row per running worker, and one row when none runs. Every row carries the sample's <c>workers_running</c> and
-/// <c>max_workers</c>, and a sample with no worker is one row with a NULL <c>pid</c>, so the read can tell "autovacuum idle" from
-/// "no sample". A worker that only analyzes has no progress row, so its phase and block counts are NULL and <c>is_analyze</c> is true.</para>
-/// <para>The relation name comes from the worker's own activity text (<c>autovacuum: VACUUM schema.table</c>), because <c>pg_class</c>
-/// answers only for the connected database and a worker can be in any of them. <c>relid</c> is stored beside it. Only the relation name
-/// and whether the text says <c>to prevent wraparound</c> (the run a conflicting lock request cannot cancel) are stored.</para>
-/// <para>Without <c>pg_monitor</c> (or <c>pg_read_all_stats</c>) PostgreSQL does not deny the read: <c>backend_type</c> is NULL for every
-/// backend that is not the login's own, so a count would be a false zero. <c>readable</c> is stamped on every row off
-/// <c>pg_has_role</c>, and the read answers <c>precondition</c> naming the grant when it is false.</para>
-/// <para><c>backend_type</c> is PostgreSQL 10 and later, so the collector does not run below it. PostgreSQL 17 replaced
-/// <c>max_dead_tuples</c> and <c>num_dead_tuples</c> with <c>max_dead_tuple_bytes</c> and <c>dead_tuple_bytes</c> in
-/// <c>pg_stat_progress_vacuum</c>: each pair is a typed NULL on the other side, never zero. A standby runs no autovacuum, so it is skipped.</para>
+/// The autovacuum workers running now and their progress (#12132), every minute. The hourly table sample cannot show a worker
+/// stuck on one huge table.
+/// <para>One row per worker, and one row with a NULL <c>pid</c> when none runs, so "idle" differs from "no sample". An
+/// analyze-only worker has no progress row.</para>
+/// <para>The relation comes from the worker's activity text, since <c>pg_class</c> answers only for the connected database.
+/// Only the name and whether it says <c>to prevent wraparound</c> (a lock request cannot cancel it) are stored.</para>
+/// <para>Without <c>pg_monitor</c> or <c>pg_read_all_stats</c> nothing is denied: other backends' <c>backend_type</c> is NULL,
+/// a false zero. <c>readable</c> (from <c>pg_has_role</c>) makes the read answer <c>precondition</c>.</para>
+/// <para>Needs PostgreSQL 10 (<c>backend_type</c>). The 17 tuple-byte columns replaced the old pair, so each is a typed NULL
+/// on the other side, never zero. Standbys run no autovacuum and are skipped.</para>
 /// </summary>
 public sealed class PgAutovacuumWorkersCollector : PostgresCollectorDefinitionBase<PgAutovacuumWorkersCollector.Row>
 {
@@ -40,18 +34,18 @@ public sealed class PgAutovacuumWorkersCollector : PostgresCollectorDefinitionBa
     {
     }
 
-    /// <param name="Pid">The worker's backend pid, NULL on the one row of a sample with no worker.</param>
-    /// <param name="Relation"><c>schema.table</c> cut from the worker's activity text, NULL when the text is not the autovacuum shape.</param>
-    /// <param name="IsAnalyze">True when the worker only analyzes, which has no vacuum progress row.</param>
-    /// <param name="MaxDeadTuples">PostgreSQL 16 and earlier: the dead tuples one index pass can hold. NULL from 17.</param>
-    /// <param name="NumDeadTuples">PostgreSQL 16 and earlier: the dead tuples collected so far. NULL from 17.</param>
-    /// <param name="MaxDeadTupleBytes">PostgreSQL 17 and later: the memory one index pass can use, in bytes. NULL before 17.</param>
-    /// <param name="DeadTupleBytes">PostgreSQL 17 and later: the memory the dead tuples use so far, in bytes. NULL before 17.</param>
-    /// <param name="ToPreventWraparound">True when the activity text says <c>to prevent wraparound</c>.</param>
-    /// <param name="WorkersRunning">The count of autovacuum workers in the sample, the same on every row of it.</param>
+    /// <param name="Pid">The worker's pid, NULL on the row of a sample with no worker.</param>
+    /// <param name="Relation"><c>schema.table</c> from the activity text, NULL when not the autovacuum shape.</param>
+    /// <param name="IsAnalyze">The worker only analyzes, so has no vacuum progress row.</param>
+    /// <param name="MaxDeadTuples">PostgreSQL 16 and earlier: dead tuples one index pass can hold. NULL from 17.</param>
+    /// <param name="NumDeadTuples">PostgreSQL 16 and earlier: dead tuples collected so far. NULL from 17.</param>
+    /// <param name="MaxDeadTupleBytes">PostgreSQL 17+: bytes one index pass can use. NULL before.</param>
+    /// <param name="DeadTupleBytes">PostgreSQL 17+: bytes the dead tuples use so far. NULL before.</param>
+    /// <param name="ToPreventWraparound">The activity text says <c>to prevent wraparound</c>.</param>
+    /// <param name="WorkersRunning">Autovacuum workers in the sample, the same on every row.</param>
     /// <param name="MaxWorkers"><c>autovacuum_max_workers</c>.</param>
     /// <param name="AutovacuumOn">The <c>autovacuum</c> setting.</param>
-    /// <param name="Readable">False when the login cannot see other backends' <c>backend_type</c>, so a zero count is not a measurement.</param>
+    /// <param name="Readable">False when the login cannot see other backends' <c>backend_type</c>, so zero is not a measurement.</param>
     public readonly record struct Row(
         int? Pid,
         string? Datname,

@@ -19,16 +19,13 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12187: the <c>error</c> family of <c>pg_log_events</c> sorted into the five exhaustion classes, one row per class: the
-    /// events in the window (counted once each by <c>raw_line_hash</c>, the corruption read's window test), first and last
-    /// <c>occurred_at</c>, how many matched on English message because no SQLSTATE was stored, for 53300 how many were a role or
-    /// database CONNECTION LIMIT versus the server-wide slots, and for 28P01 the most events inside any one minute (a RANGE frame,
-    /// half open, so an event exactly 60 seconds before the newest does not count). <c>$1</c> server_id, <c>$2</c>/<c>$3</c>
-    /// window (naive UTC).
-    ///
-    /// <para>The SQLSTATE decides when the row has one, so a message in any <c>lc_messages</c> counts. Only a row with no SQLSTATE
-    /// (stderr without <c>%e</c> and without <c>log_error_verbosity = verbose</c>) falls back to English wording.
-    /// <c>could not fork</c> is the exception: the postmaster writes it at LOG, code 00000, so text is the only signal.</para>
+    /// #12187: the <c>error</c> family of <c>pg_log_events</c> by exhaustion class, one row per class: window events (counted
+    /// once by <c>raw_line_hash</c>), first and last <c>occurred_at</c>, how many matched on English text, the role or database
+    /// CONNECTION LIMIT versus server-wide split of 53300, and for 28P01 the most events in one minute (half-open RANGE frame:
+    /// exactly 60 seconds before the newest does not count). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
+    /// <para>The SQLSTATE decides when the row has one, so any <c>lc_messages</c> counts. Only a row without one (stderr with
+    /// neither <c>%e</c> nor verbose errors) falls back to English wording. <c>could not fork</c> is logged at LOG with code
+    /// 00000, so text is the only signal.</para>
     /// </summary>
     public const string PgTargetLogExhaustionSql = @"
 WITH in_window AS (
@@ -144,17 +141,13 @@ AND   c.name IN ('lc_messages', 'temp_file_limit', 'work_mem', 'hash_mem_multipl
     }
 
     /// <summary>
-    /// #12187: <c>PG_LOG_DISK_FULL</c>, <c>PG_LOG_OUT_OF_MEMORY</c>, <c>PG_LOG_TOO_MANY_CONNECTIONS</c>, <c>PG_LOG_FORK_FAILED</c>
-    /// and <c>PG_LOG_AUTH_BURST</c> from <see cref="PgTargetLogExhaustionSql"/>: one fact per class with an event in the window
-    /// (28P01 only at a burst of <see cref="PgTargetScorer.LogAuthBurstPerMinute"/> in one minute), the count as
-    /// <see cref="Fact.Value"/>, first and last time seen as Unix seconds.
-    ///
-    /// <para>A class with no event that could only be matched on English text, on a server whose <c>lc_messages</c> snapshot is not
-    /// English, is emitted as <c>unavailable</c> = 1 with <c>reason_lc_messages</c> = 1: the log may hold the event in a language
-    /// the match does not read. A server with no <c>lc_messages</c> snapshot is treated as English.</para>
-    ///
-    /// <para>The error family stores no client address, so the 28P01 fact carries <c>client_addresses_stored</c> = 0 and the advice
-    /// points to the log's own <c>%h</c>.</para>
+    /// #12187: the <c>PG_LOG_*</c> exhaustion facts from <see cref="PgTargetLogExhaustionSql"/>, one per class with an event in
+    /// the window (28P01 only at <see cref="PgTargetScorer.LogAuthBurstPerMinute"/> in one minute). The count is
+    /// <see cref="Fact.Value"/>, first and last time are Unix seconds.
+    /// <para>On a server whose <c>lc_messages</c> is not English (no snapshot counts as English), a class with no event that only
+    /// English text could have matched is emitted with <c>unavailable</c> = 1 and <c>reason_lc_messages</c> = 1.</para>
+    /// <para>No client address is stored, so the 28P01 fact carries <c>client_addresses_stored</c> = 0 and the advice points to
+    /// the log's <c>%h</c>.</para>
     /// </summary>
     private async Task AddLogExhaustionFactsAsync(AnalysisContext context, List<Fact> facts)
     {

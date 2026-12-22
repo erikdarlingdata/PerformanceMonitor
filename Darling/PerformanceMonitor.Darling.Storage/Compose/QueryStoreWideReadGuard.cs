@@ -20,29 +20,21 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5582: refuses, before it runs, a composed Query Store panel that would read more of <c>collect.query_store_interval_wide</c>
-/// than the compose statement timeout allows. A refusal in milliseconds that says what to change beats a read that runs to the timeout.
-/// <para>The estimate is each server's most recent built day's <c>source_rows</c> (<c>collect.query_store_top_daily_built</c>, #5094)
-/// times the days in the counted range. A server with no built day is counted from the collection log (#6115,
-/// <see cref="PerServerRowsSql"/>). With no data, or a fault in the lookup, the guard fails open.</para>
-/// <para>The counted range is an input of <see cref="EstimateAsync"/> and <see cref="Refusal"/>, not the window.</para>
-/// <para>#5811: a <c>query_stats</c> or <c>procedure_stats</c> panel read raw for its whole window is estimated from the collection log
-/// (<see cref="RawCollectorRowsSql"/>, <see cref="RawEstimate"/>) and refused by <see cref="RawRefusal"/>.</para>
+/// #5582: refuses a composed Query Store panel before it runs if it would read more of <c>collect.query_store_interval_wide</c>
+/// than the compose statement timeout allows. The estimate is each server's latest built day's <c>source_rows</c> (#5094)
+/// times the counted days, or the collection log for a server with none (#6115). With no data or a lookup fault it fails open.
+/// The counted range is an input, not the window. #5811: <c>query_stats</c> and <c>procedure_stats</c> panels read raw for their
+/// whole window are refused by <see cref="RawRefusal"/>.
 /// </summary>
 internal static class QueryStoreWideReadGuard
 {
     /// <summary>
-    /// The servers in scope ($1 the scoped names, or NULL for the fleet), each with one day's rows on the wide table. A server with a built
-    /// day contributes its most recent built day's <c>source_rows</c>. Returns the sum and the number of servers that contributed. No
-    /// <c>is_enabled</c> predicate: the compiled wide read (ComposeCompiler.BuildFactRelation) joins <c>collect.servers</c> with none, so it
-    /// reads a disabled server's retained rows too.
-    /// <para>#6115: a server with no built day (the daily builder plans only days after its coverage <c>filled_since</c>) is counted from
-    /// the collection log like <see cref="RawCollectorRowsSql"/>: the <c>query_store</c> collector's rows over the day ending at the
-    /// server's newest log row. <c>rows_collected</c> over-counts the interval table a little, which leans toward refusing. $2 are the
-    /// servers a split panel reads raw (NULL for none).</para>
-    /// <para>The log's rows count only inside the panel's window, $3 to $4, spread over its days so
-    /// <see cref="Estimate.RowsOver(DateTime, DateTime)"/> gives back exactly those rows. With no window the figure is the day ending
-    /// at the server's newest log row.</para>
+    /// Servers in scope ($1 names, or NULL for the fleet) with each one's daily rows on the wide table. Returns the sum and the
+    /// server count. $2 excludes the servers a split panel reads raw (NULL for none). No <c>is_enabled</c> predicate, because the
+    /// wide read joins <c>collect.servers</c> with none.
+    /// <para>A server with a built day gives its latest built day's <c>source_rows</c>. #6115: one with none is counted from its
+    /// <c>query_store</c> log rows within $3 to $4 (with no window, the day ending at its newest log row), as a daily rate so
+    /// <see cref="Estimate.RowsOver(DateTime, DateTime)"/> returns them. <c>rows_collected</c> over-counts, leaning to refusal.</para>
     /// </summary>
     internal const string PerServerRowsSql = @"
 SELECT COALESCE(SUM(t.day_rows), 0)::bigint, COUNT(*)::integer
@@ -109,11 +101,10 @@ FROM
             RowsOver(countedStart, countedEnd, stampThrough, null);
 
         /// <summary>
-        /// #7285: <see cref="RowsOver(DateTime, DateTime, DateTime?)"/> for a panel that reads the fleet rollup. The hours the fleet table
-        /// serves (<see cref="FleetServing.Hours"/>) count from its own row count at <see cref="ComposeLimits.FleetRowWeight"/> each.
-        /// Stamp hours it does not serve stay at the stamp weight. The tail after <paramref name="stampThrough"/> counts at
-        /// <see cref="ComposeLimits.FleetTailRowWeight"/> (#7353) only when <see cref="FleetServing.TailAnalyzed"/>: without statistics the
-        /// same read measured about four times that weight. With no <paramref name="fleet"/> the tail stays at 1.0.
+        /// #7285: <see cref="RowsOver(DateTime, DateTime, DateTime?)"/> for a fleet-rollup panel. The <see cref="FleetServing.Hours"/>
+        /// count the fleet table's rows at <see cref="ComposeLimits.FleetRowWeight"/>, other stamp hours at the stamp weight. The tail
+        /// after <paramref name="stampThrough"/> counts at <see cref="ComposeLimits.FleetTailRowWeight"/> only when
+        /// <see cref="FleetServing.TailAnalyzed"/> (#7353: without statistics the read costs about four times that), else at 1.0.
         /// </summary>
         public long RowsOver(DateTime countedStart, DateTime countedEnd, DateTime? stampThrough, FleetServing? fleet)
         {
@@ -241,13 +232,11 @@ CROSS JOIN LATERAL
     }
 
     /// <summary>
-    /// #5811: the raw-route twin of <see cref="PerServerRowsSql"/>. The raw collector tables have no daily summary, so each server's daily
-    /// rows are the rows its collector ($2) stored over the day ending at its newest log row. A server counts only for the part of the
-    /// range ($3 to $4) its collection covers: <code>rows = daily_rows * days(LEAST($4, anchor) - GREATEST($3, now - RawRetentionInterval))</code>,
-    /// and an empty covered part adds nothing. Raw rows older than <see cref="TimescaleSupport.RawRetentionInterval"/> are gone even while
-    /// the collection log still holds their log rows. Reads <c>idx_collection_log_watermark</c>. No <c>is_enabled</c> predicate, for the
-    /// reason <see cref="PerServerRowsSql"/> gives. Returns the rows over the range, the daily rows of the servers that cover any of it,
-    /// and how many servers those are.
+    /// #5811: the raw-route twin of <see cref="PerServerRowsSql"/>. Raw tables have no daily summary, so a server's daily rows are
+    /// what its collector ($2) stored in the day ending at its newest log row, counted only for the covered part of $3 to $4: raw
+    /// rows older than <see cref="TimescaleSupport.RawRetentionInterval"/> are gone though their log rows remain. Returns the rows
+    /// over the range, the daily rows of the servers that cover any of it, and their count. No <c>is_enabled</c> predicate, as
+    /// above. Reads <c>idx_collection_log_watermark</c>.
     /// </summary>
     internal const string RawCollectorRowsSql = @"
 SELECT COALESCE(CEIL(SUM(b.daily_rows * c.covered_days)), 0)::bigint,

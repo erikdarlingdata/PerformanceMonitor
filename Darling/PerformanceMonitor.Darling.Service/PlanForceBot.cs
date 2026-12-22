@@ -17,25 +17,16 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The auto force-plan bot's orchestration (#2138 phase 1): runs after each scheduled analysis pass, re-judges the
-/// pass's force-plan targets through the same policy gate the MCP surfaces show
-/// (<see cref="FactRemediation.ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/>, wrapped by
-/// <see cref="ForcePlanBotPolicy.Blockers"/> and feeding <see cref="ForcePlanBotPolicy.Evaluate"/>), and journals every
-/// decision to <c>collect.plan_force_actions</c> with its evidence.
+/// The auto force-plan bot (#2138 phase 1): after each scheduled analysis pass it re-judges the force-plan targets through the policy
+/// gate the MCP surfaces show (<see cref="FactRemediation.ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/>,
+/// <see cref="ForcePlanBotPolicy.Evaluate"/>) and journals every decision to <c>collect.plan_force_actions</c>. Current forcing state is
+/// read once per pass in one statement (#3652, #3654).
 ///
-/// <para>The state half is read here once per pass (#3654): what the store knows about each target's forcing and
-/// automatic-plan-correction state now, the <c>query_store_stats</c> / <c>plan_correction</c> read the MCP tools make
-/// (#3652), batched into one statement through the store seam.</para>
+/// <para>Phase 1 cannot write to a monitored server: it holds no <see cref="IPlanForceExecutor"/> and none ships
+/// (<c>PlanForceNoWritePathTests</c>). The write path is #2731.</para>
 ///
-/// <para>Phase 1 cannot write to a monitored server: this class holds no <see cref="IPlanForceExecutor"/> and no
-/// implementation ships in this build (see <c>PlanForceNoWritePathTests</c>). Its output is journal rows: would-force,
-/// blocked-with-named-reasons, and a force decision journaled as withheld if an operator opens all three gates. The write
-/// path and self-review execution arm are #2731.</para>
-///
-/// <para>Shipped state is globally off, and dry run when enabled. Dry run is the same policy, cooldowns and budget with
-/// the executor absent, so the would-force rows are the decisions a live bot would execute.</para>
-///
-/// <para>A journal fault logs and moves on: the bot never takes an analysis pass or a sweep down.</para>
+/// <para>Off by default, and dry run when enabled: the same policy, cooldowns and budget, so would-force rows are what a live bot would
+/// do. A journal fault is logged and never takes down a pass or sweep.</para>
 /// </summary>
 public sealed class PlanForceBot
 {
@@ -257,12 +248,9 @@ public sealed class PlanForceBot
     }
 
     /// <summary>
-    /// Every gate the operator controls is open and this build has no write path, so the decision is journaled as WITHHELD
-    /// rather than executed.
-    ///
-    /// <para>Journaling it, rather than downgrading it to would_force, tells an operator who believes the bot is live that it
-    /// is not. The row spends the same per-server daily budget and per-query cooldown a live force would, does not count as
-    /// a failed force, and never surfaces as a force owed a self-review, because no plan was pinned.</para>
+    /// All operator gates are open but this build has no write path, so the decision is journaled as WITHHELD, not would_force: an
+    /// operator who thinks the bot is live learns it is not. It spends the daily budget and per-query cooldown a live force would, is not
+    /// a failed force, and owes no self-review.
     /// </summary>
     private async Task JournalWithheldForceAsync(
         ServerRuntime runtime, ForcePlanTarget target, DateTime nowUtc, CancellationToken ct)

@@ -32,12 +32,12 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingManagedPostgres
 {
     /// <summary>
-    /// Marker-guarded conf append, re-checked on EVERY start, which heals the crash window between initdb and the first append that would
-    /// otherwise cost TimescaleDB (no shared_preload_libraries, CREATE EXTENSION fails).
+    /// Marker-guarded conf append, re-checked on EVERY start to heal a crash between initdb and the first append (without
+    /// shared_preload_libraries, CREATE EXTENSION fails).
     ///
-    /// <para>Takes the data directory because the store upgrade (#1706) must apply the SAME blocks to the new cluster BEFORE pg_upgrade
-    /// runs: restoring TimescaleDB into a server that has not preloaded its library fails. Windows-attributed because the v12 heal reads the
-    /// major through <see cref="DarlingStoreUpgrade.TryReadDataDirectoryMajor"/>.</para>
+    /// <para>Takes the data directory because the store upgrade (#1706) must apply the same blocks to the new cluster BEFORE
+    /// pg_upgrade: TimescaleDB cannot restore into a server that has not preloaded it. Windows-only for
+    /// <see cref="DarlingStoreUpgrade.TryReadDataDirectoryMajor"/>.</para>
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal void EnsureConfAppended(string dataDirectory) => EnsureConfAppended(dataDirectory, null);
@@ -293,12 +293,9 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The v12 ALTER SYSTEM check (#3802): logs ONE warning per WAL key <c>postgresql.auto.conf</c> assigns, naming the key, the value as
-    /// written, the figure the product derived and the precedence that makes the file's value the one that runs. It edits nothing
-    /// (<c>ALTER SYSTEM RESET</c> is the operator's move). Split from <see cref="EnsureConfAppended"/> so a fake auto.conf can pin the line.
-    ///
-    /// <para>Never throws: an unreadable auto.conf is logged at Debug and treated as "no overrides". Warning, not Information, because the
-    /// block is inert for that key while the override stands.</para>
+    /// The v12 ALTER SYSTEM check (#3802): one Warning per WAL key <c>postgresql.auto.conf</c> assigns, since that file wins
+    /// over the block. It edits nothing (<c>ALTER SYSTEM RESET</c> is the operator's move). Never throws: an unreadable
+    /// auto.conf counts as no overrides. Separate from <see cref="EnsureConfAppended"/> so a test can fake the file.
     /// </summary>
     internal void LogWalSizingAutoConfOverrides(string dataDirectory, WalSettings derived)
     {
@@ -329,14 +326,10 @@ public sealed partial class DarlingManagedPostgres
     }
 
     /// <summary>
-    /// The AUTHORITATIVE free/total read of the volume holding <paramref name="dataDirectory"/> (#3802), through
-    /// <see cref="DarlingStoreUpgrade.ReadVolumeSpace"/>, the call the store upgrade's headroom check makes. A data directory on a volume
-    /// mounted at a folder is sized from that volume. The free figure is the one available to the caller, which honours a service-account
-    /// quota and bounds what the postmaster can write.
-    ///
-    /// <para>False, with both figures zero, when the directory cannot be asked, the volume reports no size or the read throws. It is logged at
-    /// Warning so the skip in <see cref="EnsureConfAppended"/> has its cause beside it. <paramref name="readVolumeSpace"/> replaces the read
-    /// for tests.</para>
+    /// The AUTHORITATIVE free/total read of the volume holding <paramref name="dataDirectory"/> (#3802), the call the upgrade's
+    /// headroom check makes (<see cref="DarlingStoreUpgrade.ReadVolumeSpace"/>). Honours mounted folders, and free is what
+    /// the service account can use (quotas). False with zeros, logged at Warning, when it cannot be read.
+    /// <paramref name="readVolumeSpace"/> replaces the read for tests.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal bool TryReadDataVolumeSpace(

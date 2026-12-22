@@ -24,17 +24,11 @@ public static partial class SensitiveStatements
     private const int MinTextChars = 5;
 
     /// <summary>
-    /// Walks <paramref name="output"/> and returns it with every statement-naming string replaced by what the
-    /// judges return.
-    /// <list type="bullet">
-    /// <item>A string value starting with <c>&lt;</c> goes to <paramref name="xml"/>, any other value of 5 or more
-    /// characters to <paramref name="text"/>.</item>
-    /// <item>A key is judged with <paramref name="text"/>. A replaced key becomes the replacement plus <c>#n</c>
-    /// (n = its 0-based position in its object) so the keys of one object stay unique.</item>
-    /// <item>When nothing changed, the ORIGINAL string instance comes back.</item>
-    /// <item>Output that is not JSON (raw plan XML, plain text) is judged whole.</item>
-    /// <item>Any exception returns <paramref name="refusal"/>, never the input.</item>
-    /// </list>
+    /// Returns <paramref name="output"/> with every statement-naming string replaced by what the judges return. A value starting with
+    /// <c>&lt;</c> goes to <paramref name="xml"/>, any other value of at least <see cref="MinTextChars"/> characters to
+    /// <paramref name="text"/>, which also judges keys (a replaced key gets <c>#n</c>, its position in the object, so
+    /// keys stay unique). Non-JSON output is judged whole. Unchanged output is the ORIGINAL instance. Any exception
+    /// returns <paramref name="refusal"/>, never the input.
     /// </summary>
     internal static string JsonCore(string output, Func<string?, string?> text, Func<string?, string?> xml, string refusal) =>
         JsonCore(
@@ -46,15 +40,11 @@ public static partial class SensitiveStatements
             refusal);
 
     /// <summary>
-    /// The keyed form of the walk above (#5632): each value judge also receives the value's key.
-    /// <list type="bullet">
-    /// <item>The key is the property the value sits under. An array element takes its array's key, a bare string
-    /// root the empty key, a whole non-JSON output null.</item>
-    /// <item>A <c>value</c> beside a string <c>label</c> (an alert context field) takes the label as its key.</item>
-    /// <item>Every string value reaches a judge, however short (a login can be two characters).</item>
-    /// <item>A key of 5 or more characters is judged by <paramref name="keyText"/> and renamed as the unkeyed form
-    /// renames it.</item>
-    /// </list>
+    /// The keyed form of the walk above (#5632): each value judge also gets the value's key. That is its property, an array element
+    /// taking the array's key, a bare string root the empty key, a whole non-JSON output null, and a <c>value</c> beside a string
+    /// <c>label</c> (an alert context field) the label. Every string value reaches a judge, however short (a login can be two
+    /// characters). A key of at least <see cref="MinTextChars"/> is judged by <paramref name="keyText"/> and renamed as the unkeyed form
+    /// does.
     /// </summary>
     internal static string JsonCore(
         string output,

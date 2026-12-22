@@ -90,14 +90,9 @@ public partial class WebhookAlertService
         _destinationHealth.GetOrAdd((channel, routeId), _ => new DestinationHealth());
 
     /// <summary>
-    /// The health entries a send to <paramref name="destination"/> is counted against, on every send path (the fan-out's
-    /// four channels, a resolution, a notice, a report notice, a PagerDuty resolve): every entry that names the
-    /// destination. That is the settings row's own (null) when the destination is its URL or key for
-    /// <paramref name="channel"/>, and each route's, enabled or not, whose destination it is: an alert that fired through a
-    /// route is resolved after the operator turns the route off, and its outcome is still the route's. A failure raises
-    /// each of these counts and a delivery clears each (<see cref="ClearDestination"/>), so each reaches
-    /// <see cref="FailingChannelThreshold"/> at the cadence of the sends to the place. Empty for a destination no
-    /// configured channel names (a route's URL that was edited away): its outcome is logged and counted nowhere.
+    /// The health entries a send to <paramref name="destination"/> counts against, on every send path: the settings row (null) and
+    /// every route naming it, disabled ones too, because a resolution follows an alert that fired before the route was turned off.
+    /// Empty for a destination no configured channel names: its outcome is logged and counted nowhere.
     /// </summary>
     private static List<int?> EntriesNaming(IAlertSettings delivery, string channel, string destination)
     {
@@ -219,11 +214,9 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// A send was delivered: clear the count and last error of every entry that names its destination
-    /// (<paramref name="entries"/>, from <see cref="EntriesNaming"/>), creating each so a destination a send has gone to is
-    /// listed. These are the entries a failure is counted against, so no count survives a working delivery and raises the
-    /// failing signal. Returns the label and count of each cleared entry that was failing. A destination with no entry
-    /// clears nothing.
+    /// After a delivery, clears the count and last error of every entry in <paramref name="entries"/> (<see cref="EntriesNaming"/>),
+    /// creating each so a used destination is listed. Failures count against the same entries, so none survives a working delivery.
+    /// Returns the label and count of each entry that was failing.
     /// </summary>
     private List<(string Label, int Failures)> ClearDestination(string channel, List<int?> entries)
     {
@@ -243,13 +236,11 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// Posts a JSON payload to a webhook URL, giving up after <paramref name="postTimeout"/>. Returns null on success, else
-    /// the error message. A timeout is an error message, and a cancelled <paramref name="cancellationToken"/> propagates
-    /// as the cancellation. A test can hang an endpoint and wait 200 ms instead of <see cref="WebhookPostTimeout"/>.
+    /// Posts JSON to a webhook, giving up after <paramref name="postTimeout"/>. Returns null on success, else the error message.
+    /// A timeout is an error message, but a cancelled <paramref name="cancellationToken"/> propagates.
     /// </summary>
     /// <param name="headers">
-    /// The generic channel's operator-authored request headers. <c>null</c> (Teams and Slack) sends no custom headers and
-    /// no User-Agent.
+    /// The generic channel's operator-authored headers. <c>null</c> (Teams and Slack) sends no custom headers and no User-Agent.
     /// </param>
     /// <param name="cancellationToken">
     /// #4752: the caller's token, so a stopping service can end a post in flight.
@@ -283,22 +274,17 @@ public partial class WebhookAlertService
     }
 
     /// <summary>
-    /// What one post came back with (#8244): the error text to record (null when delivered), whether the endpoint answered
-    /// HTTP 429, and the wait its <c>Retry-After</c> asks for (<see cref="DefaultRetryAfter"/> when it sent none). A 429
-    /// within the caller's retry bound is reported with its body unread, so the caller can hold the destination and post
-    /// once more before anything is counted or logged. Any other 429 is a failed post, body read and logged, and the ask
-    /// rides along so the caller can hold the destination.
+    /// What one post came back with (#8244): the error to record (null when delivered), whether it was HTTP 429, and the
+    /// <c>Retry-After</c> wait (<see cref="DefaultRetryAfter"/> if none). A 429 within the retry bound leaves its body unread, so the
+    /// caller can retry once before counting or logging anything. Any other 429 is a failed post that still carries the wait.
     /// </summary>
     private readonly record struct WebhookPostOutcome(string? Error, bool RateLimited, TimeSpan RetryAfter, int? StatusCode = null);
 
     /// <summary>
-    /// One post, with the client stated: <paramref name="client"/> null picks the pooled client for the proxy and the
-    /// redirect rule, and a caller with its own client (the rate-limit test seam) passes it. Otherwise
-    /// <see cref="PostWebhookAsync(string, string, string?, IReadOnlyDictionary{string, string}?, TimeSpan, WebhookSendSigning?, CancellationToken, ILogger?, bool)"/>'s
-    /// contract, except an HTTP 429 within <paramref name="retryBound"/> comes back as
-    /// <see cref="WebhookPostOutcome.RateLimited"/> with nothing read or logged. With no bound (the interactive Test buttons,
-    /// a retry's own answer) a 429 is a failed post. <paramref name="clock"/> is what a date-form <c>Retry-After</c> is
-    /// read against, and null reads the wall clock.
+    /// One post. A null <paramref name="client"/> picks the pooled client, and the rate-limit test passes its own. Same contract as
+    /// <see cref="PostWebhookAsync(string, string, string?, IReadOnlyDictionary{string, string}?, TimeSpan, WebhookSendSigning?, CancellationToken, ILogger?, bool)"/>,
+    /// except a 429 within <paramref name="retryBound"/> returns <see cref="WebhookPostOutcome.RateLimited"/> with nothing read or
+    /// logged. With no bound (Test buttons, a retry's answer) a 429 is a failed post. A null <paramref name="clock"/> is wall clock.
     /// </summary>
     private static async Task<WebhookPostOutcome> PostOnceAsync(
         HttpClient? client,

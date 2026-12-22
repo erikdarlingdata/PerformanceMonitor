@@ -42,14 +42,10 @@ public static class McpPlanAnalysisFormatter
     public const string StatisticsNotInPlanNote = "This plan has no record of the statistics it loaded (SQL Server before 2017 / 2016 SP2, or a plan that loaded none), so their state at compile is unknown.";
 
     /// <summary>
-    /// The two <c>top_operators</c> ranking bases, published per statement as <c>operators_ranked_by</c> (#3653 A15/A16).
-    /// A plan with runtime statistics ranks by each operator's OWN elapsed time (#7887), because a row-mode operator's
-    /// <c>ActualElapsedMs</c> is cumulative over its subtree and a rank on it lists the root path.
-    /// <see cref="PlanAnalyzer.GetOperatorOwnElapsedMs"/> takes the children off (per thread in a parallel plan, nothing
-    /// in batch mode), and the result rides on every row as <c>self_elapsed_ms</c> beside <c>actual_elapsed_ms</c>.
-    /// An exchange has no own time (#4690, why rule 35 skips exchanges), so its row carries a null
-    /// <c>self_elapsed_ms</c>, the <see cref="ExchangeSelfElapsedNote"/>, and ranks after every operator with an own
-    /// time. An estimated plan ranks by the optimizer's cost SHARE.
+    /// The two <c>top_operators</c> ranking bases, published per statement as <c>operators_ranked_by</c> (#3653). With runtime
+    /// statistics each operator ranks by its OWN elapsed time (#7887, <see cref="PlanAnalyzer.GetOperatorOwnElapsedMs"/>), because
+    /// a row-mode <c>ActualElapsedMs</c> is cumulative over its subtree. An exchange has no own time (#4690): its row has a null
+    /// <c>self_elapsed_ms</c> and <see cref="ExchangeSelfElapsedNote"/>, and ranks last. An estimated plan ranks by cost share.
     /// </summary>
     public const string RankedBySelfElapsed = "self_elapsed_ms";
 
@@ -72,15 +68,10 @@ public static class McpPlanAnalysisFormatter
     public const string MissingIndexImpactBasis = "estimated percent reduction of this statement's cost (showplan MissingIndexGroup/@Impact; optimizer estimate, statement-scoped, not additive)";
 
     /// <summary>
-    /// The one caveat sentence every <c>missing_indexes[]</c> row carries as <c>caveat</c>, beside its
-    /// <c>create_statement</c> (#3805). The same string on every emitter of a missing-index suggestion:
-    /// <c>FactAdvice.MissingIndexCaveat</c> is a duplicated literal because <c>PerformanceMonitor.Analysis</c> references
-    /// no project, and <c>McpPlanAnalysisEnvelopeTests</c> pins the two byte-identical.
-    /// <para>A missing-index request is the optimizer noticing, while costing one statement, that an index would have
-    /// lowered that statement's estimated cost. Its counters are plan-cache-bounded and its <c>impact</c> is statement
-    /// scoped, so it corroborates a statement already measured slow and never drives a finding. An index is a per-table
-    /// commitment: every write pays for it and other statements' plans can change for the worse. <c>create_statement</c>
-    /// (<see cref="ShowPlanParser"/>) is the statement the operator tests, delivered only with this sentence.</para>
+    /// The caveat every <c>missing_indexes[]</c> row carries (#3805). <c>FactAdvice.MissingIndexCaveat</c> duplicates it because
+    /// <c>PerformanceMonitor.Analysis</c> references no project, and <c>McpPlanAnalysisEnvelopeTests</c> keeps them byte-identical.
+    /// A request only corroborates a statement already measured slow: its impact is statement-scoped, and an index costs every
+    /// write and can regress other plans. <c>create_statement</c> (<see cref="ShowPlanParser"/>) is delivered only with it.
     /// </summary>
     public const string MissingIndexCaveat = "Missing-index requests are weak evidence: uses are plan-cache-bounded and \"impact\" is one operator's estimated cost. A request corroborates a measured-slow plan; it never drives a finding. Any new index can regress other statements and adds write cost: test it.";
 
@@ -491,13 +482,10 @@ public static class McpPlanAnalysisFormatter
     }
 
     /// <summary>
-    /// Holds the reply to <see cref="McpResponseBudget.DefaultBytes"/> (#11486). A reply that fits is returned as built,
-    /// otherwise warning groups are left off until it fits: lowest severity first, then lowest <c>max_benefit_percent</c> (none counts as lowest), then the
-    /// latest statement, then the latest group. The cut is found by bisection because size only falls as more are left
-    /// off. <c>top_operators</c> and <c>statement_text</c> are never cut. Only when every warning group is off and the
-    /// reply is still over are trailing statements left off, down to one, and the kept statements get their groups back
-    /// by a second bisection. <c>budget_truncated</c> and <c>budget_note</c> say what was left off, and the counts keep
-    /// counting the whole plan.
+    /// Holds the reply to <see cref="McpResponseBudget.DefaultBytes"/> (#11486) by leaving off warning groups: lowest severity, then
+    /// lowest <c>max_benefit_percent</c> (none is lowest), then latest statement and group. <c>top_operators</c> and
+    /// <c>statement_text</c> are never cut. Only with every group off are trailing statements dropped (down to one), and the kept
+    /// ones then regain groups. <c>budget_truncated</c> and <c>budget_note</c> report it, and the counts stay whole-plan.
     /// </summary>
     internal static string FitWarningsToBudget(JsonObject root, int budgetBytes = McpResponseBudget.DefaultBytes)
     {

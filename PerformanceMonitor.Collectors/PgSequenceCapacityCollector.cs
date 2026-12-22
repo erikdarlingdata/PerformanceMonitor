@@ -15,23 +15,17 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// PostgreSQL sequence and key headroom (#12052), the twin of <c>identity_capacity</c>. A sequence that reaches its
-/// maximum stops every insert that draws from it, and a <c>serial</c> or identity column stops earlier when its own
-/// type is narrower than the sequence (an <c>int4</c> key ends at 2,147,483,647). One row per sequence per database per
-/// day. The percent used, rows left and days to exhaustion are computed in the read and never stored.
-///
-/// <para><c>readable</c> separates "never used" from "not allowed to look": <c>last_value</c> is NULL both for an unused
-/// sequence and for a role without SELECT or USAGE. The query asks <c>has_sequence_privilege</c> with the test
-/// <c>pg_sequences</c> applies, so the read reports the second case as not readable, with the fixing grant.</para>
-///
-/// <para>The owning column comes from <c>pg_depend</c>: a <c>serial</c> sequence has an automatic dependency and an
-/// identity sequence an internal one, and <c>pg_attribute.attidentity</c> says which. A column whose
-/// <c>DEFAULT nextval('s')</c> names the sequence with no <c>OWNED BY</c> feeds it too (<c>owner_kind</c>
-/// <c>default</c>), and with several such columns the narrowest type is reported. A sequence nothing feeds has NULL owner
-/// columns and is judged by its own type.</para>
-///
-/// <para>Cycling sequences are collected with their <c>cycle</c> flag and left out of the headroom by the read. Another
-/// session's temporary sequences are skipped. Per database, because the catalogs describe the connected database only.</para>
+/// PostgreSQL sequence and key headroom (#12052), the twin of <c>identity_capacity</c>. An exhausted sequence stops every insert
+/// that draws from it, and a <c>serial</c> or identity column stops earlier if its type is narrower. One row per sequence per
+/// database per day. Percent used, rows left and days to exhaustion are computed in the read and never stored.
+/// <para><c>readable</c> separates "never used" from "not allowed to look": <c>last_value</c> is NULL for both, so the query asks
+/// <c>has_sequence_privilege</c> with the test <c>pg_sequences</c> applies, and the read names the fixing grant.</para>
+/// <para>The owning column comes from <c>pg_depend</c> (serial automatic, identity internal, told apart by
+/// <c>pg_attribute.attidentity</c>). A column whose <c>DEFAULT nextval('s')</c> has no <c>OWNED BY</c> feeds it too
+/// (<c>owner_kind</c> <c>default</c>), the narrowest such type reported. An unfed sequence has NULL owner columns and is judged
+/// by its own type.</para>
+/// <para>The read leaves cycling sequences (collected with their <c>cycle</c> flag) out of the headroom. Other sessions'
+/// temporary sequences are skipped. Per database: the catalogs describe only the connected one.</para>
 /// </summary>
 public sealed class PgSequenceCapacityCollector : PostgresCollectorDefinitionBase<PgSequenceCapacityCollector.Row>
 {
@@ -41,13 +35,11 @@ public sealed class PgSequenceCapacityCollector : PostgresCollectorDefinitionBas
     {
     }
 
-    /// <param name="DatabaseName">The database the sequence lives in, so two databases sharing a schema and sequence name
-    /// stay apart (#2599).</param>
-    /// <param name="OwnerKind"><c>identity</c> or <c>serial</c> for a sequence a column owns, NULL otherwise.</param>
-    /// <param name="ColumnType">The owning column's type as <c>format_type</c> prints it, which can be narrower
-    /// than <paramref name="DataType"/>.</param>
+    /// <param name="DatabaseName">Keeps two databases sharing a schema and sequence name apart (#2599).</param>
+    /// <param name="OwnerKind"><c>identity</c>, <c>serial</c> or <c>default</c> (a column's default feeds it), NULL with no column.</param>
+    /// <param name="ColumnType">The column's type (<c>format_type</c>), possibly narrower than <paramref name="DataType"/>.</param>
     /// <param name="DataType">The sequence's own type: <c>smallint</c>, <c>integer</c> or <c>bigint</c>.</param>
-    /// <param name="LastValue">NULL when the sequence has never been used or when <paramref name="Readable"/> is false.</param>
+    /// <param name="LastValue">NULL when never used or when <paramref name="Readable"/> is false.</param>
     /// <param name="Readable">Whether the monitoring role holds SELECT or USAGE on the sequence.</param>
     public readonly record struct Row(
         string? DatabaseName,

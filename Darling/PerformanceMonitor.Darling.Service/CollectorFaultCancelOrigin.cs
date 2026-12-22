@@ -12,12 +12,9 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Whose deadline cancelled a PostgreSQL statement, which decides which machine an operator goes to. Three-valued because the
-/// evidence is: a bool would force every unproven cancel into a confident answer that names a machine and a knob.
-///
-/// <para><see cref="CollectorFaultCancelOrigin"/> is a struct, so <c>default</c>, <c>new()</c> and a dictionary miss all produce
-/// the first member. It is explicitly ZERO so an unexamined default claims nothing instead of stating that the target's
-/// <c>statement_timeout</c> fired. The values are written out so reordering cannot move the zero.</para>
+/// Whose deadline cancelled a PostgreSQL statement. Three-valued, because a bool would force an unproven cancel into a confident
+/// answer. <see cref="CollectorFaultCancelOrigin"/> is a struct, so <c>Unproven</c> is written as ZERO: an unexamined default
+/// claims nothing instead of blaming the target's <c>statement_timeout</c>.
 /// </summary>
 internal enum PostgresCancelSource
 {
@@ -33,24 +30,11 @@ internal enum PostgresCancelSource
 }
 
 /// <summary>
-/// Who cancelled a PostgreSQL statement, carried with the evidence that decided it (#3118).
-///
-/// <para>The SQLSTATE cannot answer this. <c>57014</c> is <c>query_canceled</c>, which PostgreSQL raises for the target's own
-/// <c>statement_timeout</c>, a <c>pg_cancel_backend()</c> from elsewhere, and a client CancelRequest (what Npgsql sends when its
-/// own <c>CommandTimeout</c> expires). <c>PgBaselineProvider.IsCommandTimeout</c> unions <c>57014</c> with
-/// <c>TimeoutException</c> correctly for "did it run out of time", but "whose clock ran out" needs more.</para>
-///
-/// <para>The message text discriminates: <c>canceling statement due to statement timeout</c> against <c>canceling statement due
-/// to user request</c>. <see cref="For"/> reads it, and only the <c>statement_timeout</c> wording earns
-/// <see cref="PostgresCancelSource.TargetStatementTimeout"/>.</para>
-///
-/// <para>The allow-list of one wording is deliberately narrow: everything else lands on
-/// <see cref="PostgresCancelSource.Unproven"/>, so a wrong match costs a weaker sentence rather than a confidently wrong
-/// machine. PostgreSQL translates its messages under <c>lc_messages</c> (<c>pg_plan_capture_readiness</c>'s
-/// <c>message_locale</c> facet reports that), <c>user request</c> is also what an external <c>pg_cancel_backend()</c> says, and a
-/// future version may reword any of it.</para>
-///
-/// <para>One value rather than an origin and a message, so a caller cannot pass one and drop the other.</para>
+/// Who cancelled a PostgreSQL statement, with the evidence (#3118). SQLSTATE <c>57014</c> cannot say: the target's
+/// <c>statement_timeout</c>, <c>pg_cancel_backend()</c> and Npgsql's CancelRequest on <c>CommandTimeout</c> all raise it. The
+/// message text discriminates, so <see cref="For"/> gives <see cref="PostgresCancelSource.TargetStatementTimeout"/> only to the
+/// statement_timeout wording. That allow-list is narrow because <c>lc_messages</c> translates messages, <c>user request</c>
+/// also means an external cancel, and wording can change. One value, so a caller cannot pass the origin and drop the evidence.
 /// </summary>
 internal readonly record struct CollectorFaultCancelOrigin(PostgresCancelSource Source, string? ServerText)
 {
@@ -65,11 +49,8 @@ internal readonly record struct CollectorFaultCancelOrigin(PostgresCancelSource 
     internal const string StatementTimeoutWording = "statement timeout";
 
     /// <summary>
-    /// Reads the origin off <paramref name="exception"/>.
-    ///
-    /// <para>Total, and not resting on the caller's filter: the client-side deadline is identified by the
-    /// <see cref="TimeoutException"/> Npgsql wraps, and a fault carrying neither that nor <c>57014</c> is
-    /// <see cref="PostgresCancelSource.Unproven"/>, not ours by default.</para>
+    /// Reads the origin off <paramref name="exception"/>, without relying on the caller's filter. Npgsql's own deadline is a
+    /// <see cref="TimeoutException"/>, and a fault with neither that nor <c>57014</c> is <see cref="PostgresCancelSource.Unproven"/>.
     /// </summary>
     internal static CollectorFaultCancelOrigin For(Exception exception)
     {

@@ -226,18 +226,16 @@ WHERE ses.name = @session_name;", connection))
     }
 
     /// <summary>
-    /// Azure SQL DB ensure driver, shared by the deadlock and blocked-process paths (#1535): one database-scoped XE session per
-    /// monitored database. Master is skipped (no database-scoped sessions in logical master). ExcludedDatabases is honored by
-    /// <see cref="GetAzureDatabaseListAsync(ServerConnection, CancellationToken)"/>.
-    ///
-    /// <para>A benign "already exists" or "already started" (#1251) proves the session is there, not that this principal can see it
-    /// in <c>sys.dm_xe_database_sessions</c>, the DMV the reader joins. An invisible session reads zero rows forever while the
-    /// collector records SUCCESS (#1346, #1535). So only the long-query trace's own session is probed after a benign error, and
-    /// dropped and recreated when invisible (<see cref="BuildRecreateDropSql"/>). The deadlock and blocked-process ensures pass
-    /// their own per-database routine, which never drops a shared session. On-prem keeps the plain benign log.</para>
-    ///
-    /// <para>One database failing to ensure is warn-logged and the cycle proceeds. When no database could be ensured this throws
-    /// (SqlException failures as <see cref="XeSessionEnsureException"/>, #1086) so a zero-row read cannot record SUCCESS.</para>
+    /// Azure SQL DB ensure driver shared by the deadlock and blocked-process paths (#1535): one database-scoped XE session per
+    /// monitored database, skipping master and ExcludedDatabases
+    /// (<see cref="GetAzureDatabaseListAsync(ServerConnection, CancellationToken)"/>).
+    /// <para>A benign "already exists/started" (#1251) does not prove this principal sees the session in
+    /// <c>sys.dm_xe_database_sessions</c>,
+    /// the DMV the reader joins, and an invisible one reads zero rows while SUCCESS is recorded (#1346, #1535). So only the long-query
+    /// trace's own session is probed then, and dropped and recreated (<see cref="BuildRecreateDropSql"/>). Deadlock and blocked-process
+    /// pass their own per-database routine, which never drops a shared session. On-prem keeps the plain benign log.</para>
+    /// <para>One failed database is warn-logged and the cycle proceeds. If none could be ensured this throws (SqlException failures as
+    /// <see cref="XeSessionEnsureException"/>, #1086), so a zero-row read cannot record SUCCESS.</para>
     /// </summary>
     private async Task EnsureDatabaseScopedXeSessionsAsync(
         ServerConnection server,
@@ -430,16 +428,12 @@ WHERE ses.name = @session_name;", connection))
 
     /// <summary>
     /// <see cref="EnsureDatabaseScopedXeSessionsAsync(ServerConnection, string, string, Func{SqlConnection, CancellationToken, Task}, CancellationToken)"/>
-    /// over a list the caller already planned. The always-on sessions pass none and follow the inventory. The long-query trace passes
-    /// its plan's create list (<see cref="LongQueryTraceDatabases.Plan"/>). An empty plan ensures nothing and does not throw.
-    ///
-    /// <para><paramref name="repeatsAtDebug"/>: true once a create has warned for this server and session (#4964). The
-    /// per-database failure lines, the all-refused line and the listing failure then log at Debug. The retry and the exception
-    /// are the same either way.</para>
-    ///
-    /// <para><paramref name="ensureInDatabase"/>: the work in one database, in place of the open and ensure below. The always-on
-    /// ensures pass it in production and a test passes one for the long-query trace. A failure from it reaches the per-database
-    /// catch. Null for the long-query trace in production.</para>
+    /// over a planned list: the always-on sessions pass none and follow the inventory, the long-query trace passes its create list
+    /// (<see cref="LongQueryTraceDatabases.Plan"/>). An empty plan ensures nothing and does not throw.
+    /// <para><paramref name="repeatsAtDebug"/>: true once a create has warned for this server and session (#4964), so per-database,
+    /// all-refused and listing failures log at Debug. The retry and exception are the same either way.</para>
+    /// <para><paramref name="ensureInDatabase"/> replaces the per-database open and ensure, and its failure reaches the per-database
+    /// catch. Always-on ensures pass it in production, the long-query trace only in a test.</para>
     /// </summary>
     private async Task EnsureDatabaseScopedXeSessionsAsync(
         ServerConnection server,

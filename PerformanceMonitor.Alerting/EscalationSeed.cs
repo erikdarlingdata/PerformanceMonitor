@@ -11,36 +11,32 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// One question the engine asks the alert history once per server key per process (#5715 part B): what tier did the
-/// newest fire of <see cref="MetricName"/> reach in [<see cref="SinceUtc"/>, <see cref="UntilUtc"/>), unless a
-/// <see cref="ResolutionTitle"/> row closed it since.
+/// Asked once per server key per process (#5715 part B): the tier of the newest <see cref="MetricName"/> fire in
+/// [<see cref="SinceUtc"/>, <see cref="UntilUtc"/>), unless a <see cref="ResolutionTitle"/> row closed it since.
 /// </summary>
-/// <param name="ServerKey">The engine's server key, which is the history row's server id.</param>
+/// <param name="ServerKey">The engine's server key, the history row's server id.</param>
 /// <param name="MetricName">The fire's metric name ("High CPU").</param>
-/// <param name="ResolutionTitle">The resolution row's metric name ("CPU Resolved"): resolution rows are written under
-/// their title, not under the fire's metric name.</param>
-/// <param name="SinceUtc">The start of the family's cooldown window. Older than this the bypass changes nothing.</param>
-/// <param name="UntilUtc">EXCLUSIVE upper bound: the engine's start instant. A row at or after it was written by this
-/// process, whose in-memory tier already covers it.</param>
+/// <param name="ResolutionTitle">The resolution row's metric name ("CPU Resolved"): those rows are written under their title.</param>
+/// <param name="SinceUtc">The start of the family's cooldown window. Older than this, the bypass changes nothing.</param>
+/// <param name="UntilUtc">EXCLUSIVE: the engine's start instant. This process's in-memory tier covers later rows.</param>
 /// <param name="CountMuted">False for the one family whose fire site does not record a muted fire's tier.</param>
-/// <param name="TierlessRowIsWarning">True for the one family whose Warning fire rows are tierless by design (Volume Free
-/// Space persists a tier only for a Critical fire): a tierless row there means Warning. For every other family a
-/// tierless row seeds nothing.</param>
+/// <param name="TierlessRowIsWarning">True for Volume Free Space, which persists a tier only for Critical, so a tierless row
+/// means Warning. For every other family a tierless row seeds nothing.</param>
 public sealed record EscalationSeedQuery(
     string ServerKey, string MetricName, string ResolutionTitle, DateTime SinceUtc, DateTime UntilUtc, bool CountMuted,
     bool TierlessRowIsWarning);
 
 /// <summary>
-/// #7068: one question the engine asks the alert history once per server key per process, when a worsening-gated alert
-/// (Volume Free Space, Version Store (PVS)) first sees its condition: the newest fire of <see cref="MetricName"/> before
-/// <see cref="UntilUtc"/> that no row under <see cref="ResolutionTitles"/> closed. There is no lower bound, because an
-/// incident that has stood for days is still the same incident after a restart.
+/// Asked once per server key per process (#7068) when a worsening-gated alert (Volume Free Space, Version Store (PVS)) first sees
+/// its condition: the newest <see cref="MetricName"/> fire before <see cref="UntilUtc"/> that no
+/// <see cref="ResolutionTitles"/> row closed. No lower bound: an incident standing for days is the same one after a restart.
 /// </summary>
 /// <param name="ServerKey">The engine's server key.</param>
 /// <param name="MetricName">The fire's metric name.</param>
 /// <param name="ResolutionTitles">The resolution rows' metric names.</param>
 /// <param name="UntilUtc">EXCLUSIVE upper bound: the engine's start instant.</param>
-/// <param name="CountMuted">False leaves muted fires out, for an alert whose in-process tier is the tier DELIVERED (High CPU, #7085).</param>
+/// <param name="CountMuted">False leaves muted fires out, for an alert whose in-process tier is the DELIVERED one (High CPU,
+/// #7085).</param>
 public sealed record OpenFireQuery(
     string ServerKey, string MetricName, IReadOnlyList<string> ResolutionTitles, DateTime UntilUtc, bool CountMuted = true);
 

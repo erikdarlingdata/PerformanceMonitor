@@ -27,29 +27,21 @@ internal readonly record struct DatabaseWatermarkEntry(DateTime? Value, DateTime
 internal readonly record struct StagedDatabaseWatermark(DateTime? BatchMax, bool Foreign, DateTime CollectionTime);
 
 /// <summary>
-/// Exact per-(server, database) cache of the Query Store per-item watermark. On a hit it returns what the bounded store read
-/// (<c>MAX(last_execution_time) WHERE collection_time &gt; floor</c>) would return. When that cannot be proven it misses and
-/// the caller reads the store.
-///
-/// <para>Hit rule, for this cycle's floor F: no entry misses. F below the seeding floor misses. Seeded at least
-/// <see cref="ReseedInterval"/> ago misses. Value null hits with null, because every write since the seed went through
-/// <see cref="Advance"/> and none carried a value. Value set and witness above F hits with the value, because the witness
-/// row is inside the read. Value set and witness null or not above F misses.</para>
-///
-/// <para>Assumption: the only writers of <c>query_store_stats</c> are the runner's live path (both arms advance this cache,
-/// #5514), the backfill (which invalidates it) and retention (whole days, so it never removes a witness row inside a
-/// three-hour floor). A new writer must invalidate this cache. A point-in-time restore or an async-replica failover of an
-/// external store can leave the cached value too high for up to <see cref="ReseedInterval"/>, and the hourly re-seed limits
-/// it. The same re-seed makes an unsupported second writer's deletion non-fatal. Age is measured on the run's collection
-/// clock, and only a store read (<see cref="Seed"/>) resets it.</para>
-///
-/// <para>Values are truncated to microseconds and returned with Kind Unspecified, as the store read returns them.
-/// <see cref="Advance"/> on a missing entry never seeds, and bumps that key's generation so an earlier store read cannot land
-/// after a newer batch committed.</para>
-///
-/// <para>Generations are per key, plus a per-server epoch. A seed lands only if the token captured before its store read
-/// (<see cref="TokenFor"/>) still equals the key's current token. A bump on one server or database must not reject another's
-/// seed, or a mixed fleet would never fill the cache.</para>
+/// Exact per-(server, database) cache of the Query Store per-item watermark. A hit returns what the bounded store read
+/// (<c>MAX(last_execution_time) WHERE collection_time &gt; floor</c>) would, and when that cannot be proven it misses.
+/// <para>For this cycle's floor F it misses on no entry, F below the seeding floor, or a seed at least <see cref="ReseedInterval"/>
+/// old. Otherwise a null value hits (every write since the seed went through <see cref="Advance"/> and none carried a value), and a
+/// set value hits only when its witness row is above F, inside the read.</para>
+/// <para>Assumption: the only writers of <c>query_store_stats</c> are the runner's live path (both arms advance this cache, #5514),
+/// the backfill (which invalidates it) and retention (whole days, so it never removes a witness row inside the floor). A new writer
+/// must invalidate this cache. A point-in-time restore or async-replica failover of an external store can leave the value too high
+/// for up to <see cref="ReseedInterval"/>, and the same re-seed makes an unsupported second writer's deletion non-fatal. Age is on
+/// the run's collection clock and only <see cref="Seed"/> resets it.</para>
+/// <para>Values are truncated to microseconds with Kind Unspecified, as the store read returns them. <see cref="Advance"/> on a
+/// missing entry never seeds, and bumps the key's generation so an earlier store read cannot land after a newer batch committed.</para>
+/// <para>Generations are per key, plus a per-server epoch. A seed lands only if the token captured before its read
+/// (<see cref="TokenFor"/>) is still current. A bump elsewhere must not reject another's seed, or a mixed fleet never fills the
+/// cache.</para>
 /// </summary>
 internal sealed class DatabaseWatermarkCache
 {
