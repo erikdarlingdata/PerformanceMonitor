@@ -13,7 +13,7 @@ public sealed partial class PgTargetBaselineProvider
     /// <summary>
     /// <c>pg_cpu_burn_cores</c>: cores busy per collection from <c>pg_kernel_stats</c>, the reset-aware differences of
     /// <c>exec_user_time_ms + exec_system_time_ms + plan_cpu_time_ms</c> (<c>stats_since</c> is the reset witness) summed
-    /// across statements over the collection's own gap. /* filled by lane 28 */
+    /// across statements over the collection's own gap.
     ///
     /// <para>Same differencing as <c>PgTargetFactCollector.PgTargetKernelCpuSql</c> with the half-open upper bound
     /// (<c>&lt; $3</c>), so the fact, the detector window and this bucket share one unit. A reset takes the current value

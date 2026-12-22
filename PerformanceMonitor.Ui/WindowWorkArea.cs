@@ -14,17 +14,11 @@ using System.Windows.Interop;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// The work area of the monitor a window is actually on, and the clamp that keeps a growing <c>SizeToContent</c> dialog
-    /// inside it (#1891).
-    ///
-    /// <para><see cref="SystemParameters.WorkArea"/> always reports the primary monitor, so clamping against it (#1828, #1829)
-    /// lets a dialog on a shorter second monitor grow to the primary's height and push its footer off-screen.</para>
-    ///
-    /// <para>Two Win32 P/Invokes rather than <c>System.Windows.Forms.Screen.FromHandle</c>: neither app references WinForms,
-    /// and <c>UseWindowsForms</c> would add a second UI framework for one lookup.</para>
-    ///
-    /// <para>Never throws. A window with no HWND yet makes <c>MonitorFromWindow</c> answer about the wrong thing, so every
-    /// path without a real answer returns <see cref="SystemParameters.WorkArea"/>.</para>
+    /// The work area of the monitor a window is on, and the clamp that keeps a growing <c>SizeToContent</c> dialog inside it (#1891).
+    /// <para><see cref="SystemParameters.WorkArea"/> is always the primary monitor's, so clamping against it pushes a dialog's
+    /// footer off a shorter second monitor (#1828, #1829). P/Invoke, not <c>Screen.FromHandle</c>: neither app references WinForms.</para>
+    /// <para>Never throws. A window with no HWND makes <c>MonitorFromWindow</c> answer about the wrong thing, so any path without a
+    /// real answer returns <see cref="SystemParameters.WorkArea"/>.</para>
     /// </summary>
     public static class WindowWorkArea
     {
@@ -56,12 +50,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// The work area (screen minus taskbar and appbars) of the monitor <paramref name="window"/> is on, in WPF device-independent
-        /// units, or <see cref="SystemParameters.WorkArea"/> when that cannot be determined (no HWND yet, or a Win32 call fails).
-        ///
-        /// <para>The DIP conversion is required: <c>GetMonitorInfo</c> answers in physical pixels while <c>Top</c> and
-        /// <c>MaxHeight</c> are DIPs, so at 150% scaling an unconverted 2160-pixel work area lets a dialog claim 3240 physical
-        /// pixels. The transform comes off the window's own <see cref="PresentationSource"/>, not a process-wide DPI.</para>
+        /// The work area of the monitor <paramref name="window"/> is on, in DIPs, or <see cref="SystemParameters.WorkArea"/> when
+        /// unknown (no HWND yet, or a Win32 failure). <c>GetMonitorInfo</c> answers in physical pixels while <c>Top</c> and
+        /// <c>MaxHeight</c> are DIPs, so convert with the window's own <see cref="PresentationSource"/>, not a process-wide DPI.
         /// </summary>
         public static Rect ForWindow(Window window)
         {
@@ -142,11 +133,10 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Where the window's top edge belongs given its height and work area: unchanged while the bottom edge fits, otherwise
-        /// pulled up just enough, and never above the work area's top, since a dialog taller than the screen must lose its bottom
-        /// rather than its title bar. The fits case needs the floor too (#9093): <c>CenterOwner</c> places a window by its
-        /// declared height before <see cref="Clamp"/> shrinks <c>MaxHeight</c>, so a window can start above the work area.
-        /// Split out of <see cref="Clamp"/> because a WPF <see cref="Window"/> needs an STA thread and this is arithmetic.
+        /// The window's top edge: unchanged while the bottom fits, else pulled up, never above the work area's top (a too-tall dialog
+        /// must lose its bottom, not its title bar). The floor applies when it fits too (#9093): <c>CenterOwner</c> places by the
+        /// declared height before <see cref="Clamp"/> shrinks <c>MaxHeight</c>. Split from <see cref="Clamp"/> because a WPF
+        /// <see cref="Window"/> needs an STA thread.
         /// </summary>
         internal static double ClampTop(double top, double actualHeight, Rect workArea) =>
             Math.Max(

@@ -22,7 +22,6 @@ public sealed partial class PgTargetRelationshipGraph
 {
     private const string BlockingCategory = "blocking";
 
-    /* filled by lane 17 of #3691 — the chain's edges. The marker stays, as v1's did. */
     private partial void BuildBlockingEdges()
     {
         /* Cause by name: the head was idle in transaction AND the idle fact fired — the chain is that parked

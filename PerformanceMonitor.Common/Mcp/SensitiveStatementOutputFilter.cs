@@ -22,17 +22,13 @@ namespace PerformanceMonitor.Common;
 internal sealed record StatementSweepBudget(Func<SensitiveStatements.JudgeBudget> Create);
 
 /// <summary>
-/// #4348: the statement filter's one choke point for MCP output. A call-tool filter that runs each tool's result through
-/// <see cref="SensitiveStatements"/> before it leaves the host, so every tool is covered without a per-tool change. Error results are
-/// swept too, because an error sentence can echo a statement.
-///
-/// <para>The first filter added is the outermost, so a host registers this one last: it sits next to the tool and reads its own JSON
-/// before a re-encoder (GCF) reshapes it. A re-encoder turns a line feed between two tokens into two characters and the judge would no
-/// longer see the statement.</para>
-///
-/// <para>One budget covers every block of one result: 1.5 s, plus 0.5 s per 1,048,576 characters of each distinct block, up to 10 s
-/// (#5477). Past it, every later value comes back as the marker. A result the sweep cannot read is replaced by
-/// <see cref="SensitiveStatements.JsonRefusal"/> as an error result, never passed through.</para>
+/// #4348: the one choke point for MCP output. Every tool result, errors included (they can echo a statement), runs through
+/// <see cref="SensitiveStatements"/> before it leaves the host.
+/// <para>A host registers this filter LAST: the first added is outermost, so this one sits next to the tool and reads its JSON before a
+/// re-encoder (GCF) reshapes it. A re-encoded line feed between tokens becomes two characters and the judge misses the statement.</para>
+/// <para>One time budget, scaled by size and capped, covers every block of one result (#5477). Past it, every later value comes back as the
+/// marker. A result the sweep cannot read is replaced by <see cref="SensitiveStatements.JsonRefusal"/> as an error, never passed
+/// through.</para>
 /// </summary>
 public static class SensitiveStatementOutputFilter
 {
@@ -54,14 +50,12 @@ public static class SensitiveStatementOutputFilter
         };
 
     /// <summary>
-    /// #11112: the same sweep for a resource read. The reading-guide skill's files are resources, so a guide the judge names is withheld here
-    /// like a <c>get_tool_guide</c> answer: the contents run through <see cref="Sweep"/> as embedded resource blocks. A content the sweep
-    /// cannot read (a blob) or a result it refuses is replaced whole by the refusal text, so the file's manifest digest differs
-    /// and a skills client refuses it.
-    ///
-    /// <para>#11140: the result's own <c>_meta</c> is swept and kept (see <see cref="SweepResource"/>), and a thrown <see cref="McpException"/>
-    /// is rethrown with its message swept, because the SDK writes that message into the error response outside this filter's result sweep.
-    /// The request is read null-conditionally so a test can drive the filter without an SDK request context.</para>
+    /// #11112: the same sweep for a resource read, so a skill guide file the judge names is withheld like a <c>get_tool_guide</c> answer.
+    /// An unreadable content (blob) or refused result is replaced whole by the refusal text, so the manifest digest differs and a skills
+    /// client refuses it.
+    /// <para>#11140: the result's <c>_meta</c> is swept and kept (<see cref="SweepResource"/>). A thrown <see cref="McpException"/> is
+    /// rethrown with its message swept, because the SDK writes it into the error response outside the result sweep. The
+    /// request is read null-conditionally so a test can run the filter without an SDK request context.</para>
     /// </summary>
     public static McpRequestFilter<ReadResourceRequestParams, ReadResourceResult> ReadResourceInstance =>
         next => async (request, cancellationToken) =>

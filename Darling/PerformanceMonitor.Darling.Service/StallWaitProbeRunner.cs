@@ -23,13 +23,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Takes the one out-of-band, server-wide wait sample <see cref="StallProbeArm"/> decided to spend, and stores it
-/// (#2880). One connection, one query, one row, and no retry path.
-/// <para>Pool bound: <see cref="StallProbeGate"/> allows one probe per server, so +1 concurrent connection per
-/// monitored server for at most <see cref="StallWaitProbePolicy.HardBudget"/>, whatever the fleet size or stall
-/// rate.</para>
-/// <para>Every failure is an outcome, not an exception: the arm does not await this task, and a probe that could not
-/// connect is a measurement #2880 wants. See <see cref="StallWaitProbePolicy.OutcomeConnectFailed"/>.</para>
+/// Takes the one out-of-band, server-wide wait sample <see cref="StallProbeArm"/> decided to spend, and stores it (#2880).
+/// No retry. <see cref="StallProbeGate"/> bounds it to one extra connection per server for <see cref="StallWaitProbePolicy.HardBudget"/>.
+/// <para>Every failure is an outcome, not an exception: the arm does not await this task, and a failed connect is itself
+/// a measurement (<see cref="StallWaitProbePolicy.OutcomeConnectFailed"/>).</para>
 /// </summary>
 internal static class StallWaitProbeRunner
 {
@@ -64,12 +61,10 @@ DELETE FROM collect.collector_stall_probes WHERE probe_time < $1;";
     /// <summary>
     /// Runs one probe and stores its result. Never throws.
     /// </summary>
-    /// <param name="wallClockBudget">The stalled collector's own budget, recorded so <c>trigger_elapsed_ms</c> can be
-    /// read as a fraction of it later.</param>
-    /// <param name="observation">The client-side state <see cref="StallProbeArm"/> decided on, not a re-reading.</param>
+    /// <param name="wallClockBudget">The stalled collector's budget, recorded to read <c>trigger_elapsed_ms</c> against.</param>
+    /// <param name="observation">The state <see cref="StallProbeArm"/> decided on, not a re-reading.</param>
     /// <param name="cancellationToken">The service's token, linked to <see cref="StallWaitProbePolicy.HardBudget"/>.
-    /// The store write runs on <see cref="CancellationToken.None"/> so a shutdown does not discard the measurement.
-    /// </param>
+    /// The store write uses <see cref="CancellationToken.None"/> so a shutdown does not discard the measurement.</param>
     internal static async Task RunAsync(
         NpgsqlDataSource postgres,
         ServerRuntime server,
@@ -287,11 +282,10 @@ DELETE FROM collect.collector_stall_probes WHERE probe_time < $1;";
 }
 
 /// <summary>
-/// The per-server single-flight gate for <see cref="StallWaitProbeRunner"/> (#2880), which enforces the pool bound.
+/// The per-server single-flight gate for <see cref="StallWaitProbeRunner"/> (#2880).
 /// <para>Keyed by server, not (server, collector) like <see cref="DetachedCollectorGate"/>: two collectors stalling
-/// together must not buy two probes against an instance already struggling.</para>
-/// <para>Never-blocking <c>CompareExchange</c>, no waiters: a refused probe is simply not taken. Never pruned, one
-/// flag per monitored server for the process lifetime.</para>
+/// together must not buy two probes against a struggling instance.</para>
+/// <para>Never blocks: a refused probe is not taken. Never pruned.</para>
 /// </summary>
 internal static class StallProbeGate
 {

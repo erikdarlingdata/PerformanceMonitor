@@ -14,23 +14,17 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Reloads the viewer's server list when a server was added or removed outside this window (another viewer, the web
-/// viewer, the MCP add and remove tools). Only the fleet refresh tick calls <see cref="ApplyAsync"/>.
+/// Reloads the viewer's server list when a server was added or removed outside this window. Only the fleet refresh
+/// tick calls <see cref="ApplyAsync"/>.
 ///
-/// <para>Compared by server id, and only the set. The registry side is the config list
-/// (<c>GetConfigManagedServersAsync</c>), so a differing id is a real add or remove. Order, favorites and observed facts
-/// are not compared, or the sidebar would rebuild after every collection.</para>
+/// <para>Only the set of server ids is compared (registry: <c>GetConfigManagedServersAsync</c>), or the sidebar would
+/// rebuild after every collection. No config list (unseeded store or failed seeded check) means no change: the
+/// observed-list fallback lacks servers that never collected and would forget them.</para>
 ///
-/// <para>No config list, no change. When the store is not seeded or the seeded check failed this tick (a dead pooled
-/// connection after a store restart), the read reports null and the pass does nothing. The observed-list fallback lacks
-/// configured servers that never collected, so comparing it would forget them.</para>
+/// <para>A server removed elsewhere gets the local remove's cleanup before the reload, and its open tab stays.</para>
 ///
-/// <para>A server removed elsewhere gets what a local remove gives it: the caller's cleanup runs for it before the reload,
-/// and its open tab stays, showing the history already collected.</para>
-///
-/// <para><see cref="PickerSelectionAfterReload"/> picks the Recommendations picker's server after a rebuild. The FinOps
-/// picker follows the same rule through <see cref="FinOpsServerChoice.Selection"/>, which also skips PostgreSQL targets
-/// when it must choose.</para>
+/// <para><see cref="PickerSelectionAfterReload"/> picks the Recommendations picker's server. The FinOps picker follows
+/// the same rule via <see cref="FinOpsServerChoice.Selection"/>, which also skips PostgreSQL targets when choosing.</para>
 /// </summary>
 internal static class ViewerServerSetSync
 {

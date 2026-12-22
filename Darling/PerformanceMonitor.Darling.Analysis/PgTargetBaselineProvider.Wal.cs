@@ -12,7 +12,7 @@ public sealed partial class PgTargetBaselineProvider
 {
     /// <summary>
     /// <c>pg_wal_bytes_per_sec</c>: the reset-aware WAL counter difference over the collection's own gap from
-    /// <c>pg_write_stats</c>, the <c>PgTps</c> arm's shape on the write table. /* filled by lane 15 */
+    /// <c>pg_write_stats</c>, the <c>PgTps</c> arm's shape on the write table.
     ///
     /// <para><c>sampled</c> is <c>PgTargetFactCollector.PgTargetWalVolumeSql</c>'s differencing with the half-open upper
     /// bound (<c>&lt; $3</c>): per-sample <c>LAG</c> on <c>wal_bytes</c> and <c>GREATEST(raw, 0)</c>, so a rewound counter

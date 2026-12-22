@@ -14,23 +14,19 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Derives each RAW hypertable's <c>chunk_time_interval</c> from its ingest rate and a RAM budget (#4211). Pure: every input is a plain value.
-/// <see cref="TimescaleSupport.CompressAfterDays"/> stays 1 day for every table (#4211 ruling, issuecomment-5836205190), because a shorter
-/// delay below the hourly refresh window removes the gap the product's lock safety relies on.
-/// <para>The ladder is 24 h (<see cref="TimescaleSupport.ChunkIntervalDays"/>), 12 h and 6 h. Rungs under 6 h wait until the reads that plan
-/// every chunk of a table are time bounded (#4211 finding M2).</para>
-/// <para>Invariant: over every raw hypertable passed in, ingest rate times its own interval sums to at most the budget B, the cost of one
-/// open chunk per table with indexes (#4211 finding H3). B comes from <see cref="ManagedBudgetBytes"/> or
-/// <see cref="BringYourOwnBudgetBytes"/>.</para>
-/// <para>When the sum exceeds B, tables narrow one rung at a time, heaviest rate first (ties by ordinal name), until it fits, all reach the
-/// floor, or <see cref="PerTableChunkCountCap"/> refuses. A table changed within <see cref="MinimumDaysBetweenMoves"/> day is left alone,
-/// so a restart loop cannot move it twice.</para>
-/// <para>A table not narrowed today widens one rung, lightest rate first, only when the store-wide total after the move stays at or under
-/// B/2 (#4211 ruling, issuecomment-5836734285), so a store near the line never flaps.</para>
-/// <para>The cap forecasts a table's chunk count at the narrower rung (<c>NumChunks * CurrentIntervalHours / narrowerHours</c>, rounded up)
-/// and holds the table with a reason when it exceeds the cap. Widening is never capped.</para>
-/// <para>A current interval outside the ladder (a hand-set bring-your-own store) is reported unchanged with a reason, never snapped to a
-/// rung.</para>
+/// Derives each RAW hypertable's <c>chunk_time_interval</c> from its ingest rate and a RAM budget (#4211). Pure.
+/// <see cref="TimescaleSupport.CompressAfterDays"/> stays 1 day for every table, because a shorter delay below the hourly
+/// refresh window removes the gap the product's lock safety relies on (#4211 issuecomment-5836205190).
+/// <para>Rungs under 6 h wait until the reads that plan every chunk of a table are time bounded (#4211 finding M2).</para>
+/// <para>Invariant: the sum over all raw hypertables of ingest rate times own interval is at most the budget B, one open
+/// chunk per table with indexes (#4211 finding H3).</para>
+/// <para>Over B, tables narrow one rung at a time, heaviest rate first (ties by ordinal name), until it fits, all reach the
+/// floor, or <see cref="PerTableChunkCountCap"/> refuses. A table changed within <see cref="MinimumDaysBetweenMoves"/> day
+/// is left alone, so a restart loop cannot move it twice.</para>
+/// <para>A table not narrowed today widens one rung, lightest rate first, only when the store-wide total afterwards stays
+/// at or under B/2, so a store near the line never flaps (#4211 issuecomment-5836734285).</para>
+/// <para>The cap holds a table whose forecast chunk count at the narrower rung exceeds it. Widening is never capped.</para>
+/// <para>A current interval outside the ladder (a hand-set bring-your-own store) is reported unchanged, never snapped.</para>
 /// </summary>
 public static class RawChunkIntervalPlanner
 {
@@ -53,13 +49,14 @@ public static class RawChunkIntervalPlanner
     /// forecast chunk count for that table exceeds this (#4457).</summary>
     public const long PerTableChunkCountCap = 1_000;
 
-    /// <summary>One raw hypertable's planning inputs, all plain values.</summary>
+    /// <summary>One raw hypertable's planning inputs.</summary>
     /// <param name="TableName">Used for the reason text and as the tie-break when two tables share a rate.</param>
-    /// <param name="IngestBytesPerHour">Heap and indexes together, as <c>chunk_compression_stats()</c> reports for a closed chunk (#4211 finding H3).</param>
-    /// <param name="CurrentIntervalHours">The table's <c>chunk_time_interval</c> today. Normally one of <see cref="RungHours"/>.</param>
+    /// <param name="IngestBytesPerHour">Heap and indexes together, as <c>chunk_compression_stats()</c> reports for a closed chunk (#4211
+    /// finding H3).</param>
+    /// <param name="CurrentIntervalHours">The table's <c>chunk_time_interval</c> today.</param>
     /// <param name="IntervalLastChangedUtc">When the interval last moved a rung, or <c>null</c> if never (eligible to move today).</param>
-    /// <param name="NumChunks">The table's own chunk count from <c>timescaledb_information.hypertables.num_chunks</c> (#4457). A table with
-    /// no compressed chunk drops out of the JOIN that builds <see cref="TableInput"/> before <see cref="Plan"/> sees it.</param>
+    /// <param name="NumChunks">From <c>timescaledb_information.hypertables.num_chunks</c> (#4457). A table with no compressed
+    /// chunk drops out of the JOIN that builds <see cref="TableInput"/> before <see cref="Plan"/> sees it.</param>
     public readonly record struct TableInput(
         string TableName,
         double IngestBytesPerHour,

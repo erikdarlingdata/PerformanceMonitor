@@ -12,26 +12,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The shape of a SQL statement, for matching the text <c>pg_stat_statements</c> stored against the text the service sent
-/// (#7681). The server stores the statement with every literal replaced by a numbered placeholder, while the C# source has
-/// the literals or its own <c>$n</c> parameters. Both sides go through one tokenizer and the token lists are compared.
-///
-/// <para>Ignored, as measured on PostgreSQL 18.6: whitespace and comments (including the <c>/*, ... */</c> the server writes
-/// into a squashed constant list), the case of an unquoted identifier or keyword (a quoted one keeps its case), and a
-/// trailing semicolon, which the server cuts from a statement in a batch.</para>
-///
-/// <para>Every literal becomes one wildcard token: a number, a string (<c>''</c>, <c>E''</c>, <c>B''</c>, <c>X''</c>,
-/// <c>N''</c>), a dollar-quoted string, a <c>$n</c> parameter, and <c>true</c>, <c>false</c> and <c>null</c>. A <c>-</c>
-/// before a wildcard is dropped: the server folds a unary minus into its constant (<c>-2</c> is stored as <c>$2</c>) and
-/// keeps a binary one (<c>5 - -4</c> is <c>$6 - $7</c>), and a source text cannot tell them apart. Two wildcards in a row
-/// are one (adjacent string literals). The exception is the dollar-quoted body of a <c>DO</c> statement, which the server
-/// does not normalize (each body is its own entry), so the body stays in the shape.</para>
-///
-/// <para>PostgreSQL 18 squashes a constant list to <c>($1 /*, ... */)</c> and earlier versions write every element out.
-/// Only the two lists it squashes collapse to one wildcard: the parentheses after <c>IN</c> and the brackets after
-/// <c>ARRAY</c>. Elsewhere a comma stays, so <c>SELECT 1</c> and <c>SELECT 1, 2</c> are different shapes, as they are
-/// different entries in <c>pg_stat_statements</c>. A statement with a <c>;</c> is several statements, which the server
-/// stores one by one (<see cref="Keys"/>).</para>
+/// A statement's token shape, to match <c>pg_stat_statements</c> text against the text the service sent (#7681). Ignored: whitespace,
+/// comments (including <c>/*, ... */</c> in squashed lists), unquoted case, a trailing semicolon. Literals, <c>$n</c>,
+/// <c>true</c>, <c>false</c> and <c>null</c> are one wildcard and adjacent ones merge. A <c>-</c> before one is dropped, as source text cannot
+/// tell a unary minus the server folds from a binary one it keeps. A <c>DO</c> body is kept. PostgreSQL 18 squashes only <c>IN (</c> and <c>ARRAY [</c> lists, so
+/// only those collapse. A <c>;</c> splits into separately stored statements (<see cref="Keys"/>).
 /// </summary>
 public static class PgStatementShape
 {

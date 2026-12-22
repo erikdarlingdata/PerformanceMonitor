@@ -26,18 +26,18 @@ namespace PerformanceMonitor.Darling.Service;
 public static partial class DarlingManagedRoles
 {
     /// <summary>
-    /// The <c>SECURITY DEFINER</c> function (#5654) a registered external alert source calls to queue a fire or a clear, plus the
+    /// The <c>SECURITY DEFINER</c> function (#5654) a registered external alert source calls to queue a fire or clear, plus
     /// <c>REVOKE ALL ... FROM PUBLIC</c>. The caller adds the narrow <c>GRANT EXECUTE</c> (section 10c). Built after
     /// <see cref="BuildCustomAlertResolveFunctionSql"/>.
     /// <list type="bullet">
-    /// <item>The body runs as the owner with <c>SET search_path = pg_catalog, pg_temp</c> and schema-named tables, so no temporary object can
-    /// stand in for a table or <c>clock_timestamp()</c>.</item>
-    /// <item>The source is <c>session_user</c> in the registry, never an argument. No enabled row gets <c>DL403</c>, bad input <c>DL400</c>, a
-    /// source over its rate or waiting-row cap <c>DL429</c>.</item>
-    /// <item>The registry row is locked <c>FOR NO KEY UPDATE</c>, so count and insert are atomic per source without blocking the service's
-    /// key-share writes.</item>
-    /// <item>Carriage returns and line feeds in the title and server name become spaces, so a text cannot forge lines in the mute pre-fill.
-    /// The detail keeps its line breaks, stored as one line feed (#9576).</item>
+    /// <item>Runs as owner with <c>SET search_path = pg_catalog, pg_temp</c> and schema-named tables, so no temporary object
+    /// can stand in for a table or <c>clock_timestamp()</c>.</item>
+    /// <item>The source is <c>session_user</c> in the registry, never an argument. No enabled row gets <c>DL403</c>, bad
+    /// input <c>DL400</c>, over its rate or waiting-row cap <c>DL429</c>.</item>
+    /// <item>The registry row is locked <c>FOR NO KEY UPDATE</c>: count and insert are atomic per source without blocking
+    /// the service's key-share writes.</item>
+    /// <item>CR and LF in title and server name become spaces so text cannot forge lines in the mute pre-fill. The detail
+    /// keeps its line breaks, stored as LF (#9576).</item>
     /// </list>
     /// </summary>
     internal static string BuildExternalAlertSubmitFunctionSql(string config) => $@"
@@ -128,12 +128,12 @@ $fn$;
 REVOKE ALL ON FUNCTION {config}.submit_external_alert({ExternalAlertSubmitSignature}) FROM PUBLIC;";
 
     /// <summary>
-    /// Re-asserts the grants of every registered external alert source login on every start (#5654, section 10c), only for a login the
-    /// registry names, whose role exists and carries <see cref="AlertSourceRoleMarker"/>: CONNECT, USAGE on the config schema and EXECUTE on the
-    /// submit function, nothing else. Kept out of the replayed batch because a test replays every GRANT and REVOKE naming viewer on a store with
-    /// no such function. It also owns <see cref="AlertSourceGroupRoleName"/>: revokes it from every member that is not a registered, marked
-    /// source login and grants it to each source login WITH INHERIT FALSE, SET FALSE from PostgreSQL 16.
-    /// <see cref="ExternalAlertSourceAdmin"/> runs this in the transaction that creates a login.
+    /// Re-asserts grants on every start (#5654, section 10c) only for a login the registry names whose role exists and
+    /// carries <see cref="AlertSourceRoleMarker"/>: CONNECT, USAGE on the config schema and EXECUTE on the submit function,
+    /// nothing else. Kept out of the replayed batch, which a test replays on a store lacking the function. It also owns
+    /// <see cref="AlertSourceGroupRoleName"/>: revokes it from non-registered or unmarked members and grants it to each
+    /// source login WITH INHERIT FALSE, SET FALSE from PostgreSQL 16. <see cref="ExternalAlertSourceAdmin"/> runs this in
+    /// the transaction that creates a login.
     /// </summary>
     internal static string BuildExternalAlertSourceRolesSql(string config) => $@"
 DO $do$

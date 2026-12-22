@@ -12,30 +12,15 @@ using System.Globalization;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #3648: the human sentence behind a query-stats drill-down row's DOP, composed once so Lite and Darling say the
-/// byte-identical thing. Sibling of <see cref="QueryStatExtremes"/>.
-/// <para><c>v_query_stats.max_dop</c> is <c>sys.dm_exec_query_stats.max_dop</c>, a PER-PLAN high-water mark: the highest DOP
-/// one cached plan has run at since it entered the cache. A <c>MAX(max_dop)</c> over <c>(database_name, query_hash)</c>
-/// folds every plan the statement ever had in the window into one number, which can name a plan compiled before the
-/// instance was pinned to MAXDOP 1 and still cached with its old counter.</para>
-/// <para><c>max_dop</c> is therefore the NEWEST plan's reading (the latest <c>collection_time</c> among rows that spent CPU
-/// in the window). The cross-plan maximum is <c>max_dop_any_plan</c>, with <c>max_dop_any_plan_last_seen</c> and
-/// <c>plan_count</c> (distinct <c>query_plan_hash</c> values) beside it. <see cref="Note"/> prints one sentence when, and
-/// only when, that history disagrees with the headline.</para>
-/// <para>0 is not a DOP: a serial plan reports 1 and the DMV never reports 0. Every DOP parameter here is nullable and NULL
-/// means "unknown", which the note says in words.</para>
+/// #3648: the DOP sentence for a query-stats drill-down row, shared by Lite and Darling. The DMV's <c>max_dop</c> is a per-plan
+/// high-water mark, so a MAX over plans can name a stale one. The headline is the newest plan's reading and <see cref="Note"/>
+/// speaks only when the history disagrees. 0 is not a DOP, NULL means unknown.
 /// </summary>
 public static class QueryDopProvenance
 {
     /// <summary>
-    /// The conditional provenance sentence for one drill-down row, or null when the headline tells the whole story. Fires only
-    /// when a plan in the group ran at a HIGHER degree of parallelism than the newest plan reports, or when the newest plan's
-    /// reading is unknown and a parallel plan is on record.
+    /// Null unless a plan ran at a HIGHER DOP than the newest reports, or the newest is unknown and a parallel plan is on record.
     /// </summary>
-    /// <param name="newestPlanMaxDop">The newest plan's <c>max_dop</c>; null when the DMV row carried none.</param>
-    /// <param name="maxDopAnyPlan">The cross-plan maximum over the window; null when no row carried a reading.</param>
-    /// <param name="maxDopAnyPlanLastSeen">The latest <c>collection_time</c> at which a row reported that maximum.</param>
-    /// <param name="planCount">Distinct <c>query_plan_hash</c> values in the group.</param>
     public static string? Note(int? newestPlanMaxDop, int? maxDopAnyPlan, DateTime? maxDopAnyPlanLastSeen, long planCount)
     {
         if (maxDopAnyPlan is null)

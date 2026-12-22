@@ -21,20 +21,15 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetAnomalyDetector
 {
     /// <summary>
-    /// The CPU-burn window read: <see cref="PgTargetFactCollector.PgTargetKernelCpuSql"/> BY ALIAS, the same text the <c>PG_CPU_BURN_CORES</c>
-    /// fact is built from, so the peak and mean this detector judges and the figures the fact states are one number from one differencing
-    /// (per-identity delta over each collection's own gap, reset-aware on <c>stats_since</c>, summed per collection, the
-    /// <c>pg_cpu_burn_cores</c> bucket's unit). Declared here as well so the detector census (<c>PgTargetAnomalyTests</c>: every
-    /// <c>public const string ...Sql</c> on this type is PostgreSQL dialect, server-scoped, window-bound, collector tables only) reflects it.
+    /// The CPU-burn window read is the text the <c>PG_CPU_BURN_CORES</c> fact is built from, so detector and fact share one
+    /// differencing. Declared here so <c>PgTargetAnomalyTests</c>, which checks every <c>public const string ...Sql</c> on this type
+    /// (PostgreSQL dialect, server-scoped, window-bound, collector tables only), covers it.
     /// </summary>
     public const string CpuBurnWindowSql = PgTargetFactCollector.PgTargetKernelCpuSql;
 
     /// <summary>
-    /// #3653 A8 option B: <see cref="CpuBurnWindowSql"/>'s tile twin. It keeps every upstream CTE (<c>ranked</c>/<c>series</c>/<c>deltas</c>/<c>rated</c>,
-    /// which already expose <c>collection_time</c> under that name) and groups the <c>per_collection</c> aggregation, and the outer select, by
-    /// target-local hour instead of collapsing the whole window. Column order per tile: 0 local_hour, 1 peak_cores_busy, 2 mean_cores_busy,
-    /// 3 rated_samples, 4 peak_time, 5 top_query_id. The top query rides per tile and the worst tile's is what the detector reports. Binds
-    /// <c>$4..$6</c> from the analysis window's clock.
+    /// #3653 A8 option B: <see cref="CpuBurnWindowSql"/> grouped by target-local hour, with the same upstream CTEs. The top query
+    /// rides per tile, and a tiled verdict reports its own tile's. Binds <c>$4..$6</c> from the analysis window's clock.
     /// </summary>
     public const string CpuBurnTileWindowSql = @"
 WITH ranked AS (
@@ -129,27 +124,12 @@ GROUP BY local_hour
 ORDER BY 1";
 
     /// <summary>
-    /// <c>ANOMALY_PG_CPU_BURN</c>: the window's peak AND mean cores busy per collection against the <c>pg_cpu_burn_cores</c> bucket, through the /* filled by lane 28 */
-    /// shared gate: robust modified-z at the standard 3.5 cutoff when the bucket carries median/MAD, classical 2 sigma otherwise,
-    /// <see cref="AnomalyThresholds.PgCpuBurnCoresFloor"/> as the magnitude floor on the trusted path and
-    /// <see cref="AnomalyThresholds.PgCpuBurnCoresFallback"/> as the bar on an untrustworthy one (both unmeasured, since Aurora has no
-    /// <c>pg_stat_kcache</c> and the fleet calibration had no population, which the fact says with <c>threshold_lineage = 0</c>). The detector
-    /// behind the CONTEXT fact <c>PG_CPU_BURN_CORES</c>: that fact states the cores and this one grades them. There is no absolute bar because no
-    /// core count is collected: a server whose routine is 2 cores busy and today burns 6 is the finding. Registered as deviation-scored, folds
-    /// onto <c>PG_CPU_BURN_CORES</c> through <c>PgTargetFactKeys.AnomalyToFamilies</c>, and lifts <c>PG_CPU_DECOMPOSITION</c> to the incident
-    /// line through the kernel scorer's compute-bound amplifier when both fire.
-    ///
-    /// <para><b>The PAIR gate (#3653), as the blocking detector.</b> A cores-busy series is spiky by nature (one collection in which a
-    /// maintenance statement ran hot is a 4 against a routine of 1) and the peak alone would fire on every such minute in a long window.
-    /// Requiring the window's MEAN to clear the same cutoff (trusted path) or the magnitude floor (fallback path) makes the finding "the server
-    /// was burning well above its routine for much of this window". A one-hour storm inside a 24-hour anchored pass may not fire here:
-    /// <c>PG_CPU_BURN_CORES</c> still states the peak, and <c>get_pg_kernel_stats</c> ranks the statements.</para>
-    ///
-    /// <para><b>Window first, bucket second</b>, the WAL detector's order. On every PostgreSQL target the fleet monitors today the extension is
-    /// absent and <c>pg_kernel_stats</c> is empty, and a detector that fetched a thirty-day bucket before finding the window had nothing to judge
-    /// would run the largest read in the family for nothing on every pass. So the four-hour window is read first, and a window with no rated
-    /// collection returns without asking for the bucket and without a fact. That is "nothing to judge", not an inference of absence (the
-    /// collector reads <c>pg_extension_availability</c> for that and says so on its fact).</para>
+    /// <c>ANOMALY_PG_CPU_BURN</c>: cores busy against the <c>pg_cpu_burn_cores</c> bucket through the shared gate.
+    /// Each local hour is judged against its own bucket, with a whole-window fallback. Floor and fallback bar are
+    /// unmeasured (Aurora has no <c>pg_stat_kcache</c>), hence <c>threshold_lineage = 0</c>. No absolute bar: no core count is
+    /// collected. It grades <c>PG_CPU_BURN_CORES</c>, folds onto it and lifts <c>PG_CPU_DECOMPOSITION</c> when both fire.
+    /// <para>Pair gate (#3653): the mean must clear too (same cutoff, or the floor on the fallback path), because a cores-busy
+    /// series is spiky and one hot collection would fire on the peak alone. A zero-history bucket judges the peak alone.</para>
     /// </summary>
     private async partial Task DetectCpuBurnAnomalies(AnalysisContext context, List<Fact> anomalies)
     {
@@ -168,10 +148,8 @@ ORDER BY 1";
             await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken))
             {
                 using var cmd = WindowCommand(CpuBurnTileWindowSql, connection, context);
-                /* #3653 A8 option B (lane L3c): the tiled read's GROUP BY key (WindowTiles.LocalHourSql) binds
-                   $4..$6 from the ANALYSIS window's clock — bound here, not in PgTargetAnomalyDetector.cs, per this
-                   lane's brief. WindowCommand only binds $1..$3, so this family silently never fired live (lesson 1)
-                   until this fix. */
+                /* #3653 A8 option B: the tiled read's GROUP BY key (WindowTiles.LocalHourSql) binds $4..$6 from the
+                   ANALYSIS window's clock. WindowCommand only binds $1..$3. */
                 cmd.Parameters.AddWithValue(AsNaive(map.WindowClock.TransitionAtUtc));
                 cmd.Parameters.AddWithValue(map.WindowClock.OffsetBeforeMinutes);
                 cmd.Parameters.AddWithValue(map.WindowClock.OffsetAfterMinutes);

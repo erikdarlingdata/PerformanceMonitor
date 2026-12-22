@@ -15,26 +15,23 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the plan family. Value-stated from the facts, with the counter-objective on every recommendation, and it
-/// must say that <c>queryid</c> is not stable across major upgrades. PostgreSQL has no plan cache to force a plan in,
-/// so a regression's remedy is the statement's or the statistics' shape, never a forced plan.
+/// Advice for the plan family: value-stated from the facts, with the counter-objective on every recommendation, and saying that
+/// <c>queryid</c> is not stable across major upgrades. PostgreSQL has no plan cache to force a plan in, so a regression's
+/// remedy is the statement's or the statistics' shape, never a forced plan.
 /// </summary>
 /// <remarks>
-/// The Seq-Scan card is evidence FIRST and carries an index suggestion with its cost only where <c>pg_qualstats</c>
-/// KNOWS the predicate columns and every gate holds. DDL is allowed there (maintainer ruling 2026-09-20), but never an
-/// index text guessed from a plan's redacted <c>Filter</c> (#3691).
-/// <see cref="Fact.ObjectName"/> carries the top pair's relation as <c>schema.table</c> (bare <c>Relation Name</c> when
-/// there is no predicate witness) and, when named, the predicate columns in parentheses, most selective first:
-/// <c>public.orders (customer_id, status)</c>. <see cref="SeqScanRelationAndColumns"/> splits it back. Statement ids ride
-/// as two 32-bit halves per pair (<see cref="PgTargetScorer.SeqScanQueryId"/>) because one double is not exact. Lower
-/// ranked pairs have ids and figures but no relation name, and the advice points at <c>get_pg_plans</c>.
-/// Levers, none emitted as a statement: <c>plan_cache_mode = force_custom_plan</c> removes the generic-plan flip and
-/// costs planning time on every call. A larger per-column statistics target (described, never written out) gives a
-/// longer most-common-values list and costs ANALYZE time and <c>pg_statistic</c> space. Rewriting the statement trades
-/// an application change. <c>ANALYZE</c> after a bulk load costs one read of the table's sample.
-/// <c>Fact.Metadata</c> is doubles-only, so the statement TEXT is in <c>get_pg_top_queries</c>, the plan hashes travel
-/// as their leading 48 bits (12 hex characters, a prefix to match against <c>get_pg_plans</c>), and the node shapes are
-/// <c>get_pg_plans</c>' to show.
+/// The Seq-Scan card is evidence FIRST and suggests an index with its cost only where <c>pg_qualstats</c> KNOWS the predicate
+/// columns and every gate holds. DDL is allowed there (maintainer ruling 2026-09-20), but never an index text guessed from a
+/// plan's redacted <c>Filter</c> (#3691). <see cref="Fact.ObjectName"/> carries the top pair's relation and predicate columns,
+/// most selective first, e.g. <c>public.orders (customer_id, status)</c> (the bare <c>Relation Name</c> with no predicate
+/// witness). <see cref="SeqScanRelationAndColumns"/> splits it. Statement ids ride as two 32-bit halves per pair
+/// (<see cref="PgTargetScorer.SeqScanQueryId"/>) because one double is not exact. Lower ranked pairs have no relation name, and
+/// the advice points at <c>get_pg_plans</c>.
+/// Levers, none emitted as a statement: <c>plan_cache_mode = force_custom_plan</c> (costs planning time on every call), a
+/// larger per-column statistics target (described only, costs ANALYZE time and <c>pg_statistic</c> space), a rewrite
+/// (an application change), or <c>ANALYZE</c> after a bulk load.
+/// <c>Fact.Metadata</c> is doubles-only: statement TEXT is in <c>get_pg_top_queries</c>, plan hashes travel as their leading
+/// 48 bits (12 hex characters, a prefix to match in <c>get_pg_plans</c>), and node shapes are <c>get_pg_plans</c>' to show.
 /// </remarks>
 public static partial class PgTargetAdvice
 {
@@ -85,7 +82,6 @@ public static partial class PgTargetAdvice
     /// <c>PG_SEQ_SCAN_ADVISORY</c>), or the family's static block when the fact set lacks the key (the
     /// <see cref="Static"/> path).
     /// </summary>
-    /* filled by lane 27 (PG_PLAN_REGRESSION, PG_PARAMETER_SENSITIVITY) and lane 30 (PG_SEQ_SCAN_ADVISORY) */
     private static partial AdviceBlock? ComposePlan(string key, IReadOnlyDictionary<string, Fact> factsByKey) => key switch
     {
         PgTargetFactKeys.PlanRegression => factsByKey.TryGetValue(key, out var regression)
@@ -284,7 +280,7 @@ public static partial class PgTargetAdvice
     /// statement has a trustworthy bucket yet) it is the server-wide mean, and the block says the server's statements got
     /// slower, not that one statement did. The per-statement flip is <c>PG_PLAN_REGRESSION</c>'s.
     /// </summary>
-    /* filled by lane 27, keyed by lane 39 — the ANOMALY_PG_PLAN_REGRESSION arm of ComposeAnomaly delegates here
+    /* The ANOMALY_PG_PLAN_REGRESSION arm of ComposeAnomaly delegates here
        (PgTargetAdvice.Anomaly.cs), so the anomaly's prose lives with its family and the shared prefix routing never
        reaches a SQL Server composer. */
     private static partial AdviceBlock? ComposePlanRegressionAnomaly(IReadOnlyDictionary<string, Fact> factsByKey)

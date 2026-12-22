@@ -213,11 +213,10 @@ ORDER BY lower(database_name), database_name, lower(configuration_name), configu
     }
 
     /// <summary>
-    /// Gets the latest trace flags snapshot, anchored on the newest SUCCESSFUL trace_flags run, not the newest row (#3999).
-    /// A capture that finds every flag off writes zero rows, so <c>capture_time = MAX(capture_time)</c> alone falls back to an older capture
-    /// with a flag on. The second <c>AND</c> decides on the row count of the newest SUCCESS in <c>v_collection_log</c>: 0 rows means every flag was off.
-    /// Not on timestamps, because Lite stamps collection_log when a run starts and Darling when it ends.
-    /// No SUCCESS row, or a NULL count, keeps the newest-row reading.
+    /// The latest trace flags snapshot, anchored on the newest SUCCESSFUL trace_flags run, not the newest row (#3999): every
+    /// flag off writes zero rows, so <c>MAX(capture_time)</c> alone would show an older capture with a flag on. The newest
+    /// SUCCESS's row count in <c>v_collection_log</c> decides (0 means all off), not timestamps (Lite stamps at run start,
+    /// Darling at end). No SUCCESS row or a NULL count keeps the newest-row reading.
     /// Twin: <c>DarlingCurrentConfigReader.TraceFlagsSql</c> and <c>ViewerDataService.Config.TraceFlagsSql</c>.
     /// </summary>
     public async Task<List<TraceFlagRow>> GetLatestTraceFlagsAsync(int serverId)
@@ -336,13 +335,11 @@ public class DatabaseConfigRow
 
 /// <summary>
 /// One database's Query Store health row (#2319), the latest sys.database_query_store_options snapshot.
-/// <see cref="StateDisplay"/> shows both states when actual and desired disagree: desired READ_WRITE with actual READ_ONLY is the silent
-/// failure this collector surfaces. <see cref="ReadonlyReasonDisplay"/> decodes the known bitmask values and shows the raw number for unknown bits.
-///
-/// <para>v64 (#3796) added the two capture modes. <see cref="QueryCaptureMode"/> is the plan-churn option: <c>ALL</c> captures one-off
-/// ad hoc statements, so the store fills toward its cap on an ad hoc workload. Both modes are the DMV's <c>*_desc</c> text and nullable:
-/// NULL means the row predates v64 or (wait stats) the engine is SQL Server 2016, which lacks the column. The <c>*Display</c>
-/// properties render NULL as the grid's absence glyph.</para>
+/// <see cref="StateDisplay"/> shows both states when they disagree: desired READ_WRITE with actual READ_ONLY is the silent
+/// failure. <see cref="ReadonlyReasonDisplay"/> decodes known bits and shows the raw number for unknown ones.
+/// <para>v64 (#3796) capture modes are the DMV's <c>*_desc</c> text, NULL when the row predates v64 or (wait stats) on SQL
+/// Server 2016. <see cref="QueryCaptureMode"/> <c>ALL</c> captures one-off ad hoc statements and fills the store to its cap.
+/// <c>*Display</c> renders NULL as the absence glyph.</para>
 /// </summary>
 public class QueryStoreHealthRow
 {

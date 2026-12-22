@@ -43,17 +43,19 @@ public enum QueryStoreDailyCopyOutcome
     Refused = 5,
 }
 
-/// <summary>The corrected daily copy's marker (#10227), one <c>collect.collector_state</c> row. <paramref name="Floor"/> is F,
-/// <paramref name="Low"/> the lowest day copied. <paramref name="BatchDays"/> and <paramref name="Slices"/> (#10560) set the
-/// batch size. <paramref name="SliceDay"/>, <paramref name="SliceNext"/> and <paramref name="SliceMaterialization"/> are the
-/// slice cursor, restarted for another materialization. <paramref name="BoundaryRewrite"/>, <paramref name="BoundaryDigest"/>,
-/// <paramref name="BoundaryMaterialization"/>, <paramref name="NewBoundaryRewrite"/>, <paramref name="NewBoundaryDigest"/> and
-/// <paramref name="NewBoundaryMaterialization"/> are up to two owed rewrites (#10637), dropped unrun if the digest
-/// matches. <paramref name="HealedMaterialization"/>, <paramref name="HealedFloor"/> and
-/// <paramref name="HealedDay"/> are the last heal check. <paramref name="AnalyzeFrom"/>, <paramref name="AnalyzeCut"/> and
+/// <summary>The corrected daily copy's marker (#10227), one <c>collect.collector_state</c> row. <paramref name="Floor"/>
+/// is F, <paramref name="Low"/> the lowest day copied. <paramref name="BatchDays"/> and <paramref name="Slices"/>
+/// (#10560) size the batch. <paramref name="SliceDay"/>, <paramref name="SliceNext"/> and
+/// <paramref name="SliceMaterialization"/> are the slice cursor, restarted for a new materialization.
+/// <paramref name="BoundaryRewrite"/>, <paramref name="BoundaryDigest"/>, <paramref name="BoundaryMaterialization"/>,
+/// <paramref name="NewBoundaryRewrite"/>, <paramref name="NewBoundaryDigest"/> and
+/// <paramref name="NewBoundaryMaterialization"/> are up to two owed rewrites (#10637), dropped unrun on a digest match.
+/// <paramref name="HealedMaterialization"/>, <paramref name="HealedFloor"/> and <paramref name="HealedDay"/> are the
+/// last heal check. <paramref name="AnalyzeFrom"/>, <paramref name="AnalyzeCut"/> and
 /// <paramref name="AnalyzeCutMaterialization"/> track unanalyzed chunks. <paramref name="LongDay"/> and
-/// <paramref name="LongDayFailures"/> (#10580, #10649) belong to the long-batch step, counted apart because the hourly pass
-/// clears the pass failure count. No <paramref name="BoundaryRewritten"/> means the boundary day is owed a rewrite (#10581).</summary>
+/// <paramref name="LongDayFailures"/> (#10580, #10649) are the long-batch step's, counted apart since the hourly pass
+/// clears the pass failure count. No <paramref name="BoundaryRewritten"/> means the boundary day is owed a rewrite
+/// (#10581).</summary>
 public sealed record QueryStoreDailyCopyMarker(
     DateTime Floor, DateTime LegacyFirst, DateTime Low, string State, int BatchDays = TimescaleSupport.QueryStoreDailyCopyBatchDays,
     string? HealedMaterialization = null, DateTime? HealedFloor = null, DateTime? HealedDay = null, DateTime? AnalyzeFrom = null,
@@ -245,15 +247,13 @@ public sealed record QueryStoreDailyCopyMarker(
 }
 
 /// <summary>
-/// The Query Store corrected daily copy (#10227): copies the legacy daily's days below F (the corrected daily's first
-/// whole day) into the corrected daily, newest first, so the router reads it alone and the legacy hourly can freeze.
-/// <para>Each batch commits with the marker's low edge, so the daily stays contiguous. While the legacy daily exists, days
-/// missing from a rebuilt corrected daily are copied again.</para>
-/// <para>Dailies bucket by day, so an over-budget 1-day batch is split into server_id ranges, the compression segmentby,
-/// which decompresses only those batches (#10560).</para>
-/// <para>A session advisory lock (<see cref="QueryStoreDailyCopyLockKey"/>), also taken by
-/// <see cref="RollupBackfill.RunSliceAsync"/>, spans every batch and the marker write.</para>
-/// <para>A day or slice that cannot be cut smaller counts no failed pass (#10580, #10649).</para>
+/// The Query Store corrected daily copy (#10227): copies legacy daily days below F (the corrected daily's first whole
+/// day) into the corrected daily, newest first, so the router reads it alone and the legacy hourly can freeze.
+/// <para>Each batch commits with the marker's low edge, so the daily stays contiguous. While the legacy daily exists,
+/// days missing from a rebuilt corrected daily are copied again.</para>
+/// <para>An over-budget 1-day batch splits into server_id ranges (the compression segmentby) (#10560). A session
+/// advisory lock (<see cref="QueryStoreDailyCopyLockKey"/>), also taken by <see cref="RollupBackfill.RunSliceAsync"/>,
+/// spans every batch and the marker write. An uncuttable day or slice counts no failed pass (#10580, #10649).</para>
 /// </summary>
 public static partial class TimescaleSupport
 {

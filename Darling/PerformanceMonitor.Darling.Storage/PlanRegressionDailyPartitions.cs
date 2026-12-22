@@ -9,23 +9,17 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V360 (#11220): <c>collect.plan_regression_daily</c> becomes a table partitioned by <c>day</c>, with the existing table attached whole as
-/// <c>plan_regression_daily_legacy</c> (<c>MINVALUE</c> to <c>MAXVALUE</c>). No row is copied, moved or scanned. It is the catalog-only first step of the
-/// conversion the interval tables went through in V171 and V172. The later steps are <see cref="QueryStoreIntervalPartitions"/>'s, which registers this table
-/// as <see cref="QueryStoreIntervalPartitions.Daily"/>. The reasons for partitioning are on #11220.
-///
-/// <para><b>The rung.</b> It renames the table and both indexes to <c>_legacy</c>, creates the empty partitioned parent <c>LIKE</c> the live table (keeping
-/// the attnum order the positional readers use), and attaches the legacy table. The parent's indexes are <c>CREATE INDEX ... ON ONLY</c> then
-/// <c>ALTER INDEX ... ATTACH PARTITION</c>, because a plain <c>CREATE INDEX</c> on the parent would build a child on the whole heap. The
-/// <c>MINVALUE</c> to <c>MAXVALUE</c> constraint is <c>day IS NOT NULL</c>, which the column's <c>NOT NULL</c> proves, so the ATTACH scans nothing. A table
-/// already partitioned is left alone. The lock timeout is <see cref="PgMigrations.MigrationCommandTimeoutSeconds"/> less 20 s, as V171's.</para>
-///
-/// <para><b>An older build</b> reads and writes the parent as it did the table, a day with no partition lands in DEFAULT, and the newer build moves
-/// DEFAULT's rows when it creates the partition. Two things fail. The older BuildSliceSql ends in <c>RETURNING (t.xmax = 0)</c>, and PostgreSQL refuses a
-/// system column in the RETURNING of a partitioned table (0A000), so an open day's slice rolls back, the day keeps its last watermark and the read takes
-/// the rest from raw rows. The older PgTableTuning runs <c>ALTER TABLE ... SET (autovacuum_...)</c> on the parent because its reloptions read has no
-/// <c>relkind &lt;&gt; 'p'</c> filter, PostgreSQL refuses it, and each pass logs "Composer performance-tuning statement failed". Nothing is lost. No Lite
-/// twin: Lite has no table of this name.</para>
+/// V360 (#11220): <c>collect.plan_regression_daily</c> becomes partitioned by <c>day</c>, the existing table attached whole
+/// as <c>plan_regression_daily_legacy</c> (<c>MINVALUE</c> to <c>MAXVALUE</c>), no row copied or scanned. Later steps are
+/// <see cref="QueryStoreIntervalPartitions"/>'s (<see cref="QueryStoreIntervalPartitions.Daily"/>).
+/// <para><b>The rung.</b> Renames the table and indexes to <c>_legacy</c>, creates the parent <c>LIKE</c> the live table
+/// (keeps the attnum order positional readers use) and attaches it. Parent indexes are <c>ON ONLY</c> then attached, as a
+/// plain create would build a child on the whole heap. The range constraint is proven by <c>day NOT NULL</c>, so ATTACH
+/// scans nothing. An already partitioned table is left alone. Lock timeout: migration command timeout less 20 s, as V171.</para>
+/// <para><b>An older build</b> still reads and writes the parent. A day with no partition lands in DEFAULT, and the newer
+/// build moves those rows when it creates the partition. Two things fail, losing nothing: its slice's
+/// <c>RETURNING (t.xmax = 0)</c> is refused on a partitioned table (0A000), so the slice rolls back and the read takes raw
+/// rows, and its PgTableTuning <c>SET (autovacuum_...)</c> on the parent is refused and logged each pass. No Lite twin.</para>
 /// </summary>
 public static class PlanRegressionDailyPartitions
 {

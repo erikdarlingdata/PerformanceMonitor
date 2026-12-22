@@ -48,11 +48,9 @@ internal sealed class DataRootMigrationResult
 }
 
 /// <summary>
-/// #1832: moves Lite's per-user data out of <c>%LOCALAPPDATA%\PerformanceMonitorLite</c>, which is also Velopack's
-/// install root, into the sibling <c>%LOCALAPPDATA%\PerformanceMonitorLite-Data</c>. Re-running Setup.exe renames the
-/// install root aside and deletes it.
-/// An explicit allow-list, not "move the folder contents": the legacy root also holds Velopack's <c>Update.exe</c>,
-/// <c>current\</c>, <c>packages\</c> and <c>velopack.log</c>, and moving those breaks the app and its updater.
+/// #1832: moves Lite's data out of the Velopack install root (Setup.exe renames that root aside and deletes it) into
+/// <c>%LOCALAPPDATA%\PerformanceMonitorLite-Data</c>.
+/// An explicit allow-list: moving Velopack's <c>Update.exe</c>, <c>current\</c> or <c>packages\</c> breaks the app.
 /// </summary>
 internal static class DataRootMigration
 {
@@ -89,11 +87,9 @@ internal static class DataRootMigration
         && File.Exists(Path.Combine(root, "monitor.duckdb"));
 
     /// <summary>
-    /// The <c>logs</c> folder a start that fails before <see cref="Migrate"/> (the single-instance check, #9197) writes to.
-    /// A <c>logs</c> folder with a file in it under the new root, while a legacy root still holds data, would collide with
-    /// the legacy one and send it to <see cref="RescuedDirName"/>. So when the legacy root has something to move, the new
-    /// root is incomplete and has no logs, the line goes in the legacy <c>logs</c> and <see cref="Migrate"/> moves it.
-    /// Otherwise the new root's <c>logs</c> is used.
+    /// The <c>logs</c> folder a start that fails before <see cref="Migrate"/> (single-instance check, #9197) writes to.
+    /// It is the legacy one when the legacy root has something to move and the new root is incomplete with no logs,
+    /// because a new <c>logs</c> file would send the legacy logs to <see cref="RescuedDirName"/>. Else the new root's.
     /// </summary>
     internal static string LogDirectoryForStart(string legacyRoot, string newRoot)
     {
@@ -125,16 +121,14 @@ internal static class DataRootMigration
         || s_files.Any(name => File.Exists(Path.Combine(legacyRoot, name)));
 
     /// <summary>
-    /// Moves everything Lite owns from <paramref name="legacyRoot"/> to <paramref name="newRoot"/>, then leaves a marker.
-    /// Never deletes the legacy root (Velopack owns it) and never overwrites the new root. Per-artifact, so a run
-    /// interrupted halfway (locked store file, killed process) finishes on the next launch.
-    /// <para>An artifact in BOTH roots is resolved, not accepted (#1842): "already at the target" cannot be told from
-    /// "recreated at the target after the move failed" (a locked <c>monitor.duckdb</c> gets a fresh empty one, a locked
-    /// <c>config\</c> gets one seeded with defaults). An EMPTY directory or zero-byte file at the target is a placeholder
-    /// and is moved over. Anything with content stays live and the legacy copy goes to <see cref="RescuedDirName"/>. A
-    /// bigger legacy store is never swapped in, since bytes do not show which one the user wants.</para>
-    /// Runs before the logger exists, so <paramref name="log"/> is the only channel out. Never throws: a failed
-    /// migration must not stop startup.
+    /// Moves what Lite owns from <paramref name="legacyRoot"/> to <paramref name="newRoot"/> and leaves a marker. Never
+    /// deletes the legacy root (Velopack's) or overwrites the new one. Per artifact, so an interrupted run finishes
+    /// on the next launch.
+    /// <para>In BOTH roots (#1842, a failed move can leave a fresh or default copy at the target): an EMPTY directory or
+    /// zero-byte file at the target is moved over. Content stays live and the legacy copy goes to
+    /// <see cref="RescuedDirName"/>, so a bigger legacy store is never swapped in.</para>
+    /// Runs before the logger exists, so <paramref name="log"/> is the only output. Never throws: a failed migration
+    /// must not stop startup.
     /// </summary>
     internal static DataRootMigrationResult Migrate(string legacyRoot, string newRoot, Action<string> log)
     {
@@ -414,12 +408,10 @@ internal static class DataRootMigration
     }
 
     /// <summary>
-    /// Drops a plain-text signpost in the legacy root, which is NOT deleted (Velopack's install directory).
-    /// <para>Lists what is at each of the three locations under its own heading, so someone hunting one artifact whose
-    /// <c>settings.json</c> was quarantined does not read the marker as proof it was never touched.</para>
-    /// <para>The lists are read off the filesystem, not from the run's <c>moved</c>/<c>rescued</c> (#1842): those are
-    /// local to one <c>Migrate</c> call, and the marker is written on the first run that leaves nothing pending, which
-    /// may not be the run that moved most of it.</para>
+    /// Drops a plain-text signpost in the legacy root (Velopack's, not deleted), listing each of the three locations
+    /// under its own heading so a quarantined file does not read as never touched.
+    /// <para>Lists come from the filesystem (#1842): the run's <c>moved</c> and <c>rescued</c> cover one call, and an
+    /// earlier run may have moved most.</para>
     /// </summary>
     private static void TryWriteMarker(string legacyRoot, string newRoot, Action<string> log)
     {

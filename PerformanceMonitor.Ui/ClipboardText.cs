@@ -16,19 +16,13 @@ using System.Windows;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Guarded clipboard reads and writes for the shared Plan Viewer paste/copy paths. Another process momentarily holding the
-/// clipboard (a clipboard manager, Office, a browser, an RDP session) makes <see cref="Clipboard.GetText()"/> and
-/// <see cref="Clipboard.SetText(string)"/> throw <see cref="COMException"/> (<c>CLIPBRD_E_CANT_OPEN</c>, 0x800401D0), which
-/// is transient and must not take the app down (reads: #2833, writes: #4582). Each call is a short bounded retry that returns
-/// failure instead of throwing, and each caller chooses what to do.
+/// Guarded clipboard reads and writes for the Plan Viewer. Another process holding the clipboard makes WPF throw
+/// <c>CLIPBRD_E_CANT_OPEN</c>, which must not take the app down (reads #2833, writes #4582). Calls retry briefly and return
+/// failure instead of throwing.
 /// </summary>
 /// <remarks>
-/// The worst case is seconds (#4624): each attempt calls into WPF, whose own internal OLE retry loop runs before it throws
-/// and takes about 1.1 s. Nothing here can shorten that loop, so the bound is an attempt count plus a <c>Stopwatch</c> budget
-/// checked between attempts. The budget only skips an attempt, never cuts one short, so the worst case is the budget plus one
-/// attempt. <see cref="TryRead"/> sleeps between attempts. <see cref="TryReadAsync"/> awaits <see cref="Task.Delay(int)"/>
-/// so a UI-thread caller keeps its message pump between attempts (#2837), though each attempt still blocks.
-/// <see cref="TrySetText"/> sleeps like <see cref="TryRead"/> because every call site is a synchronous handler.
+/// WPF's own OLE retry makes each attempt slow (#4624), so attempts and a time budget bound the loop. The budget skips an
+/// attempt and never cuts one short: worst case is the budget plus one attempt.
 /// </remarks>
 public static class ClipboardText
 {
@@ -56,11 +50,9 @@ public static class ClipboardText
         attempt < MaxAttempts && stopwatch.Elapsed < RetryBudget;
 
     /// <summary>
-    /// Synchronously reads the clipboard's text, retrying briefly if it cannot be opened. Returns <c>true</c> with the text
-    /// (possibly empty, so callers keep their own "no text" handling), or <c>false</c> with an empty string after the bounded
-    /// retries. Only the clipboard-open failure family (<see cref="COMException"/> / <see cref="ExternalException"/>) is
-    /// swallowed. Blocks with <see cref="Thread.Sleep(int)"/> between attempts, so a UI-thread caller should use
-    /// <see cref="TryReadAsync"/>.
+    /// Reads the clipboard's text with a bounded retry. <c>true</c> with the text (possibly empty, so callers keep their own "no text"
+    /// handling), else <c>false</c> with an empty string. Only <see cref="COMException"/> / <see cref="ExternalException"/> are
+    /// swallowed. Blocks between attempts, so a UI-thread caller should use <see cref="TryReadAsync"/>.
     /// </summary>
     public static bool TryRead(out string text)
     {
@@ -86,12 +78,10 @@ public static class ClipboardText
     }
 
     /// <summary>
-    /// Async sibling of <see cref="TryRead"/> for UI-thread callers: the same bounded retry, but the backoff awaits
-    /// <see cref="Task.Delay(int)"/> so the message pump stays responsive (#2837). <c>Ok = true</c> with the text (possibly
-    /// empty) on success, <c>Ok = false</c> with an empty string after the bounded retries. Only the clipboard-open failure family
-    /// (<see cref="COMException"/> / <see cref="ExternalException"/>) is swallowed. A first-attempt success completes
-    /// synchronously but the retry path yields, so a key handler that suppresses the gesture sets <c>e.Handled</c> BEFORE
-    /// awaiting this, or the key finishes routing unsuppressed on retry (#2837).
+    /// <see cref="TryRead"/> for UI-thread callers: the backoff awaits so the message pump stays responsive (#2837). <c>Ok = false</c>
+    /// with an empty string after the retries. Only <see cref="COMException"/> / <see cref="ExternalException"/> are swallowed. A
+    /// first-attempt success completes synchronously but a retry yields, so a key handler sets <c>e.Handled</c> BEFORE awaiting this,
+    /// or the key finishes routing unsuppressed (#2837).
     /// </summary>
     public static async Task<(bool Ok, string Text)> TryReadAsync()
     {
@@ -144,11 +134,8 @@ public static class ClipboardText
     }
 
     /// <summary>
-    /// Writes <paramref name="text"/> to the clipboard, retrying briefly if it cannot be opened (#4582: an unguarded
-    /// <see cref="Clipboard.SetText(string)"/> or <see cref="Clipboard.SetDataObject(object, bool)"/> throws when another
-    /// process holds the clipboard). Returns <c>true</c> on success, <c>false</c> after the bounded retries. Only the
-    /// clipboard-open failure family is swallowed. Blocks with <see cref="Thread.Sleep(int)"/> like <see cref="TryRead"/>,
-    /// since every call site is a synchronous handler.
+    /// Writes <paramref name="text"/> to the clipboard with a bounded retry, returning <c>false</c> instead of throwing (#4582).
+    /// Only the clipboard-open failure family is swallowed. Blocks between attempts like <see cref="TryRead"/>.
     /// </summary>
     public static bool TrySetText(string text)
     {

@@ -190,7 +190,6 @@ public static partial class PgTargetScorer
     /// absolute delta or call floor. The others sit at the advisory base when their gates clear. An <c>unavailable</c>
     /// fact is not graded. Graded facts get <c>threshold_lineage = 0</c>.
     /// </summary>
-    /* filled by lane 27 — the marker stays, as v1's did; lane 30 added the Seq-Scan arm below it. */
     private static partial double ScorePlanFact(Fact fact) => fact.Key switch
     {
         PgTargetFactKeys.PlanRegression => ScorePlanRegression(fact),
@@ -303,7 +302,6 @@ public static partial class PgTargetScorer
     /// halves, since <see cref="Fact.ObjectName"/> holds the relation) is the bad actor or regressed.</description></item>
     /// </list>
     /// </summary>
-    /* filled by lane 27 — the marker stays; lane 30 added the Seq-Scan case. */
     private static partial List<AmplifierDefinition> PlanAmplifiers(string key)
     {
         switch (key)
