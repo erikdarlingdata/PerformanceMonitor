@@ -59,17 +59,18 @@ public sealed class PgCapacityForecastTests
         string engine = "postgres",
         IReadOnlyList<R.CloudDay>? cloud = null,
         IReadOnlyList<DarlingPgWraparoundReader.PgWraparoundRow>? wraparound = null,
-        IReadOnlyList<R.AgeDay>? ages = null) =>
+        IReadOnlyList<R.AgeDay>? ages = null,
+        IReadOnlyList<R.ConnectionDay>? connections = null) =>
         new(engine,
-            new([], null), new(cloud ?? [], null), new([], null), new([], null), new([], null),
+            new([], null), new(cloud ?? [], null), new([], null), new(connections ?? [], null), new([new R.ConnectionSettings("203", "3", null)], null),
             new(wraparound ?? [], null), new(ages ?? [], null), new([], null));
 
-    /// <summary>One database over 8 days: its age rises a million ids a day, with a freeze <paramref name="freezeDaysAgo"/> days back.</summary>
+    /// <summary>One database over 8 days: its age rises a million ids a day and half of that on the as-of day so far, with a freeze <paramref name="freezeDaysAgo"/> days back.</summary>
     private static R.Data Ids(long latestAge, long windowPeak, int? freezeDaysAgo = null)
     {
         var ages = Enumerable.Range(0, 8).Select(ago => new R.AgeDay(
             "app", AsOf.Date.AddDays(-ago),
-            freezeDaysAgo is { } f && ago >= f ? latestAge + 50_000_000 - (ago - f) * 1_000_000L : latestAge - ago * 1_000_000L,
+            freezeDaysAgo is { } f && ago >= f ? latestAge + 50_000_000 - (ago - f) * 1_000_000L : latestAge - (ago == 0 ? 0 : ago * 1_000_000L - 500_000),
             0)).ToList();
         var row = new DarlingPgWraparoundReader.PgWraparoundRow(
             "app", AsOf.AddMinutes(-5), latestAge, 0, 200_000_000, 400_000_000, 0, 0, 0, 0,
@@ -97,6 +98,18 @@ public sealed class PgCapacityForecastTests
         Assert.Equal(100, forecast.TransactionIds.DaysLeft);
         Assert.Null(forecast.TransactionIds.DateUtc);
         Assert.Null(forecast.Soonest);
+    }
+
+    [Theory]
+    [InlineData(0, PgCapacityReasons.NotGrowing)]
+    [InlineData(1, PgCapacityReasons.Dated)]
+    public void QuietWeekends_AreNeitherAFallNorASlope(int perDay, string expected)
+    {
+        /* 30 finished days. The newest 14 start on a Saturday, where the low days alone would tilt the line up. */
+        var days = Enumerable.Range(0, 30).Select(i => (At: AsOf.Date.AddDays(i - 30), Day: i))
+            .Select(d => new R.ConnectionDay(d.At, d.Day % 7 is 2 or 3 ? 50 : 100 + d.Day * perDay)).ToList();
+
+        Assert.Equal(expected, PgCapacityForecast.Build(Data(connections: days), AsOf).Connections.Reason);
     }
 
     [Fact]

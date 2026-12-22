@@ -31,7 +31,7 @@ public sealed class DarlingMcpPgCapacityForecastTools
         "Each resource has its own reason word and sentence: dated, at_limit, more_than_a_year, growth_uneven, not_growing, too_little_history, stale (nothing in 3 days), " +
         "no_data, read_failed, aurora_storage_grows, no_host_statistics, limit_not_collected, freeze_not_due, freezing_keeping_up, setting_not_collected, no_limit. " +
         "A date is a UTC day, at most 365 days ahead, given only when the short and long lines agree (disk and connections 14 and 30 days, database size 14 and 60). " +
-        "A fall of 10% or more between days starts the history again. Disk is used bytes per volume (RDS: allocated minus free against the autoscaling maximum), connections the daily peak " +
+        "A fall of 10% or more between days starts the history again. Disk is used bytes per volume (RDS: allocated minus free against the autoscaling maximum), connections the highest daily peak of the last 7 days " +
         "against max_connections less the reserved slots. Transaction IDs and MultiXacts give days_left at the average daily rise, and a date only when a freeze is due and the age is not falling. " +
         "Databases have growth and a size in 90 days, never a full date. Sequences use the get_pg_sequence_capacity rate. Lists are capped at 10 and say how many were left out.")]
     public static async Task<string> GetPgCapacityForecast(

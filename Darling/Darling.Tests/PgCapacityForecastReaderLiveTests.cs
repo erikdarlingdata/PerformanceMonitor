@@ -34,7 +34,7 @@ public sealed class PgCapacityForecastReaderLiveTests
         await DarlingMcpTestData.RegisterServerAsync(connection, serverId, "capacity", ct);
         await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
 
-        var asOf = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        var asOf = DateTime.UtcNow.Date.AddHours(-12);
         const long gb = 1024L * 1024 * 1024;
         for (var ago = 29; ago >= 0; ago--)
         {

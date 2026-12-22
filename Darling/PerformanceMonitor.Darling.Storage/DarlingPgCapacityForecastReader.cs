@@ -75,7 +75,7 @@ public static class DarlingPgCapacityForecastReader
         AND   metric_time > $2
         AND   metric_time <= $3
         AND   collection_time >= $2
-        AND   metric_name IN ('FreeStorageSpace', 'FreeLocalStorage', 'AllocatedStorage', 'MaxAllocatedStorage')
+        AND   metric_name IN ('FreeStorageSpace', 'AllocatedStorage', 'MaxAllocatedStorage')
         ORDER BY source_id, metric_name, metric_time::date, metric_time DESC
         """;
 
@@ -163,7 +163,7 @@ public static class DarlingPgCapacityForecastReader
             r => new ConnectionDay(Utc(r.GetDateTime(0)), r.GetInt64(1)), ct);
         var settings = await ReadSectionAsync(postgres, SettingsSql, serverId, asOfUtc, null,
             r => new ConnectionSettings(Text(r, 0), Text(r, 1), Text(r, 2)), ct);
-        var ages = await ReadSectionAsync(postgres, AgeSql, serverId, today.AddDays(-WraparoundRiseDays), asOfUtc,
+        var ages = await ReadSectionAsync(postgres, AgeSql, serverId, today.AddDays(-WraparoundRiseDays - 1), asOfUtc,
             r => new AgeDay(r.GetString(0), Utc(r.GetDateTime(1)), Long(r, 2), Long(r, 3)), ct);
         var wraparound = await GuardAsync(() => DarlingPgWraparoundReader.GetPgWraparoundAsync(
             postgres, serverId, asOfUtc.AddHours(-FreezeWindowHours), asOfUtc, cancellationToken: ct), ct);

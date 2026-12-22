@@ -90,6 +90,7 @@ public static class PgCapacityForecast
     public const int MaxListed = 10;
     public const int DatabaseSizeLookaheadDays = 90;
     public const int MinBurnDays = 3;
+    public const int ConnectionPeakDays = 7;
 
     /// <summary>A fall of this share or more from one sample to the next starts the history again.</summary>
     public const double RestartFall = 0.10;
@@ -104,7 +105,7 @@ public static class PgCapacityForecast
     public sealed record Windows(int ShortDays, double ShortSpan, int LongDays, double LongSpan);
 
     public static readonly Windows DiskWindows = new(14, 7, 30, 21);
-    public static readonly Windows ConnectionWindows = new(14, 7, 30, 21);
+    public static readonly Windows ConnectionWindows = new(14, 7, 30, 18);
     public static readonly Windows SizeWindows = new(14, 7, 60, 30);
 
     public static PgCapacityForecastResult Build(Data data, DateTime asOfUtc)
@@ -416,14 +417,15 @@ public static class PgCapacityForecast
         return new(name, reason, sentence, date, days, perDay, remaining, oldest.DatabaseName, age);
     }
 
-    /// <summary>The mean, over the days that have one, of the largest rise in age any database made from the day before.</summary>
+    /// <summary>The mean, over the days that have one, of the largest rise in age any database made from the day before.
+    /// The as-of day is not finished, so its part of a day's rise is left out.</summary>
     private static double? Burn(IReadOnlyList<DarlingPgCapacityForecastReader.AgeDay> ages, DateTime today, bool multiXact)
     {
         var byDay = ages
             .Where(a => (multiXact ? a.MultiXidAge : a.XidAge) is not null)
             .ToDictionary(a => (a.DatabaseName, a.DayUtc.Date), a => (multiXact ? a.MultiXidAge : a.XidAge)!.Value);
         var rises = byDay
-            .Where(a => a.Key.Item2 > today.AddDays(-DarlingPgCapacityForecastReader.WraparoundRiseDays))
+            .Where(a => a.Key.Item2 < today && a.Key.Item2 >= today.AddDays(-DarlingPgCapacityForecastReader.WraparoundRiseDays))
             .Select(a => (Day: a.Key.Item2, Rise: byDay.TryGetValue((a.Key.DatabaseName, a.Key.Item2.AddDays(-1)), out var before) ? a.Value - before : 0))
             .Where(r => r.Rise > 0)
             .GroupBy(r => r.Day)
@@ -497,7 +499,21 @@ public static class PgCapacityForecast
 
         /* reserved_connections is PostgreSQL 16 and later, where 0 is its default. */
         _ = long.TryParse(settings?.Reserved, NumberStyles.Integer, CultureInfo.InvariantCulture, out var reserved);
-        var samples = data.Connections.Rows.Select(c => (c.DayUtc, (double)c.Peak)).ToList();
-        return Project(Name, "connections", samples, max - superuser - reserved, ConnectionWindows, FlatConnectionsPerDay, asOfUtc);
+        return Project(Name, "connections", WeeklyPeaks(data.Connections.Rows), max - superuser - reserved, ConnectionWindows, FlatConnectionsPerDay, asOfUtc);
+    }
+
+    /// <summary>Each day's value is the highest daily peak of the 7 days that end on it, so quiet weekends are neither a fall that starts the
+    /// history again nor a slope. The first 6 days have no full week behind them and give no value.</summary>
+    private static List<(DateTime At, double Value)> WeeklyPeaks(IReadOnlyList<DarlingPgCapacityForecastReader.ConnectionDay> days)
+    {
+        if (days.Count == 0)
+        {
+            return [];
+        }
+
+        var weekly = days.Where(d => d.DayUtc >= days[0].DayUtc.AddDays(ConnectionPeakDays - 1))
+            .Select(d => (d.DayUtc, (double)days.Where(p => p.DayUtc <= d.DayUtc && p.DayUtc > d.DayUtc.AddDays(-ConnectionPeakDays)).Max(p => p.Peak)))
+            .ToList();
+        return weekly.Count > 0 ? weekly : [(days[^1].DayUtc, days.Max(d => d.Peak))];
     }
 }
