@@ -270,6 +270,11 @@ public sealed class DiagnosticsBundleSecretTests
     [InlineData("""{"password":"ab\"cd","n":1}""", """{"password":[redacted],"n":1}""")]
     [InlineData("""{"token":"ab\\","n":"v"}""", """{"token":[redacted],"n":"v"}""")]
     [InlineData("""body {\"password\":\"abc\",\"n\":1}""", """body {\"password\":[redacted],\"n\":1}""")]
+    [InlineData("""body {\"password\":\"ab\\\"cd\",\"n\":1}""", """body {\"password\":[redacted],\"n\":1}""")]
+    [InlineData("""body {\"token\":\"ab\\\\\",\"n\":1}""", """body {\"token\":[redacted],\"n\":1}""")]
+    [InlineData("""body {\"password\":\"ab\\\"cd""", """body {\"password\":[redacted]""")]
+    [InlineData("""{"password":"ab\"cd""", """{"password":[redacted]""")]
+    [InlineData("""{"password":"ab\""", """{"password":[redacted]""")]
     [InlineData("open PWD='ab cd", "open PWD=[redacted]")]
     [InlineData("""{"n":1,"password":"ab cd""", """{"n":1,"password":[redacted]""")]
     /* A backslash before the closing quote of a connection string value is part of the value, not an escape. */
