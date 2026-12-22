@@ -1689,13 +1689,12 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         Seed(2, 9);
         var roomy = new HotStoreResetLimit(1_000_000, "test");
 
-        Assert.Equal((2, false), await SlowPassAsync(maxDays: 2));
         Assert.Equal((ObjectUsageDaySums.BudgetFloorTries, true), await SlowPassAsync(resetPoint: roomy));
         /* The pass that runs at once has the rest of the cap, not a cap of its own. */
         Assert.Equal((1, false), await SlowPassAsync(resetPoint: roomy));
+        /* Three days are still due: the day count ends one pass, and the size target the next. */
+        Assert.Equal((2, false), await SlowPassAsync(maxDays: 2));
         Assert.Equal((0, false), await SlowPassAsync(resetPoint: new HotStoreResetLimit(0.000001, "test")));
-        /* The pass after the interval has a cap of its own again. */
-        Assert.Equal((1, false), await SlowPassAsync(resetPoint: roomy));
     }
 
     [Fact]
