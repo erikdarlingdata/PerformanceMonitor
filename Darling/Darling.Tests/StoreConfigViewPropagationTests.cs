@@ -47,6 +47,7 @@ public sealed class StoreConfigViewPropagationTests
     private static readonly Dictionary<string, string> ExpectedUnmatched = new(StringComparer.Ordinal)
     {
         ["ConfigVersion"] = "the reload baseline; the worker holds it in _lastConfigVersion, not the config",
+        ["ImportRecorded"] = "whether the first-run import is done; StartupServers reads it, and it is no setting",
         ["Paused"] = "the worker holds it in _paused; the collection loop reads that, not the config",
         ["McpEnabled"] = "nested as config.Mcp.Enabled -- assigned, just not name-matched at the top level",
         ["McpPort"] = "nested as config.Mcp.Port",

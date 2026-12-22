@@ -494,6 +494,12 @@ public sealed record CustomAlertRuleDefinition(
                 return (null, "'scope.mode' is required when 'scope.servers' or 'scope.tagId' is given: 'servers' for a servers list, 'tag' for a tagId.");
             }
 
+            // #12597: a list or an object as the mode is refused too. Only a missing key or JSON null means every server.
+            if (scope["mode"] is JsonArray or JsonObject)
+            {
+                return (null, "'scope.mode' must be 'all', 'servers', or 'tag'.");
+            }
+
             var mode = (scope["mode"] as JsonValue)?.ToString() ?? "all";
             switch (mode.ToLowerInvariant())
             {

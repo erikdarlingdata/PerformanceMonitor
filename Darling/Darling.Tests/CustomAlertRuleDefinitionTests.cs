@@ -754,6 +754,18 @@ public class CustomAlertRuleDefinitionTests
         Assert.StartsWith("'" + key + "' must be an object, such as {", error);
     }
 
+    [Theory]
+    [InlineData("[\"sql1\"]")]
+    [InlineData("{\"servers\":[\"sql1\"]}")]
+    public void AScopeModeThatIsAListOrAnObject_IsRefused(string mode)
+    {
+        var (def, error) = CustomAlertRuleDefinition.TryParse(
+            "{" + Metric + ",\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1},\"scope\":{\"mode\":" + mode + "}}");
+
+        Assert.Null(def);
+        Assert.StartsWith("'scope.mode' must be ", error);
+    }
+
     [Fact]
     public void NullScopeAndHysteresis_KeepTheDefaults()
     {
