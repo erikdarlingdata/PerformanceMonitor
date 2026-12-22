@@ -16,32 +16,24 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The plans Query Store has forced (#5632), per database, every pass. The <c>query_store</c> collector reads only
-/// plans that ran since its last pass, so a forced plan the engine ignores never reaches the store. This reads
-/// <c>sys.query_store_plan</c> where <c>is_forced_plan = 1</c> so the store can say whether a force works.
+/// The plans Query Store has forced, per database, every pass (#5632). The <c>query_store</c> collector reads only plans that ran since its
+/// last
+/// pass, so an ignored force never reaches the store otherwise.
 ///
-/// <para><b>Marker row.</b> One row per database per pass with every payload column but <c>database_name</c> NULL,
-/// written even when no plan is forced. A reader tells a removed force from a database that was not captured by it
-/// (same shape as <see cref="PlanCorrectionCollector"/>'s enablement-only row).</para>
+/// <para>Every pass writes a marker row per database (every payload column but <c>database_name</c> NULL), even with no forced plan, so a
+/// reader
+/// tells a removed force from a database not captured. Databases are those <see cref="QueryStoreCollector"/> collects.</para>
 ///
-/// <para><b>Databases.</b> The ones <see cref="QueryStoreCollector"/> collects. The Query Store state check runs
-/// inside each database's own statement.</para>
+/// <para>Never join <c>sys.query_store_plan</c> and <c>sys.query_store_query</c> in one statement, since that join is expensive on a
+/// primary
+/// (#6221). The plan read is bounded by <see cref="MaxRowsPerDatabase"/> and no XML is read. The variant check is in the store
+/// (<c>DarlingForcedPlanStateReader</c>). Plain table (<see cref="StaysPlainTable"/>, #3035, #3044, #3107).</para>
 ///
-/// <para><b>Load (#6221).</b> One statement over <c>sys.query_store_plan</c> alone, bounded by
-/// <see cref="MaxRowsPerDatabase"/>, then a second that takes object ids from <c>sys.query_store_query</c>. The two
-/// views are never joined in one statement: on a primary that join was most of the pass time. No plan XML is read.
-/// The variant check lives in the store (<c>DarlingForcedPlanStateReader</c>). Plain table on every store
-/// (<see cref="StaysPlainTable"/>, #3035, #3044, #3107).</para>
+/// <para>An OBJECT-scoped <c>USE PLAN</c> guide in the query's own database is found by <c>scope_object_id</c> alone. One named in a later
+/// plan's
+/// XML is found store-side. <see cref="Row.VariantPlanIds"/> is always NULL, but the reader honors stored values.</para>
 ///
-/// <para><b>Plan guides.</b> An OBJECT-scoped <c>USE PLAN</c> guide is read from <c>sys.plan_guides</c> by
-/// <c>scope_object_id</c> alone, with no query text compared. A guide named in a later plan's XML
-/// (<c>PlanGuideName</c>) is found store-side. Only guides in the query's own database are seen here.</para>
-///
-/// <para><b>Variants.</b> <see cref="Row.VariantPlanIds"/> is always NULL. The column stays, and the reader honors a
-/// value an older collector wrote.</para>
-///
-/// <para><b>Version gate.</b> <c>plan_forcing_type_desc</c> needs SQL Server 2017 and later (always on Azure), so it
-/// reads as a typed NULL below that, as in <see cref="QueryStoreCollector"/>.</para>
+/// <para><c>plan_forcing_type_desc</c> needs SQL Server 2017 or Azure, else it is a typed NULL.</para>
 /// </summary>
 public sealed class QueryStoreForcedPlansCollector : CollectorDefinitionBase<QueryStoreForcedPlansCollector.Row>
 {

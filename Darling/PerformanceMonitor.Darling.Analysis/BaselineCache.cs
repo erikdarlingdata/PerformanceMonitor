@@ -17,22 +17,22 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// The process's shared tier of baseline buckets (#3941): every successful compute any <see cref="PgBaselineProvider"/>
-/// handed this object has made, so the scheduled pass, <c>analyze_server</c> and <c>compare_analysis</c> ask the store
-/// for a (server, metric[, member]) series once per analysis hour.
+/// The process's shared tier of baseline buckets (#3941), so one (server, metric[, member]) series is computed once per analysis hour
+/// across
+/// every caller.
 ///
-/// <para>A cache and not shared providers, because the hosts read the store as different roles (worker owner, MCP
-/// <c>mcp</c>, web <c>viewer</c>, #3914) and a provider carries its data source. Each provider keeps its own first tier
-/// and consults this one on a miss. One instance per process.</para>
+/// <para>A cache, not shared providers, because hosts read the store as different roles (#3914) and a provider carries its data
+/// source.</para>
 ///
-/// <para>An entry answers only the analysis hour it was computed for (the compute's window ends at that hour) and is dead
-/// <see cref="PgBaselineProvider.CacheTtl"/> after the compute. Except (#4248, #4298, #4731): a daily-cache arm
-/// (<see cref="PgBaselineProvider.IsDailyCacheArm"/>) is bounded by its key's analysis day, not the TTL.
-/// <see cref="PgBaselineProvider.IsFresh"/> serves both the live check and the sweep so neither evicts a fresh daily entry.</para>
+/// <para>An entry answers only the analysis hour it was computed for and dies <see cref="PgBaselineProvider.CacheTtl"/> after the compute,
+/// except a
+/// daily-cache arm (<see cref="PgBaselineProvider.IsDailyCacheArm"/>), bounded by its analysis day (#4248).
+/// <see cref="PgBaselineProvider.IsFresh"/>
+/// serves the live check and the sweep.</para>
 ///
-/// <para>Only a successful compute is shared, so one caller's timeout never blanks another's baselines. The provider's
-/// type is part of the key, so the two engines never answer for each other. Thresholds and registration do not
-/// invalidate: the buckets are statistics of stored rows, and removing a server leaves its history and hash id.</para>
+/// <para>Only a successful compute is shared, so one caller's timeout blanks nobody else. The provider type is part of the key. Threshold
+/// and
+/// registration changes do not invalidate.</para>
 /// </summary>
 public sealed class BaselineCache
 {
@@ -126,14 +126,12 @@ public sealed class BaselineCache
 }
 
 /// <summary>
-/// #9972: baseline computes that run on a provider's own token (<see cref="PgBaselineProvider.GetOrComputeKeptAsync"/>,
-/// <see cref="PgBaselineProvider.GetKeyedChunkKeptAsync"/>), so the detector deadline of an on-demand pass stops the
-/// detector's wait and not the compute. One compute runs per <see cref="FlightKey"/>: a later caller joins it.
+/// Baseline computes on a provider's own token (<see cref="PgBaselineProvider.GetOrComputeKeptAsync"/>,
+/// <see cref="PgBaselineProvider.GetKeyedChunkKeptAsync"/>), so a detector deadline stops the wait, not the compute (#9972). One per
+/// <see cref="FlightKey"/>, joined by later callers.
 ///
-/// <para>A compute that outlives its pass holds one pooled store connection for at most
-/// <see cref="PgBaselineProvider.SharedComputeTimeout"/>, so without a limit a run of calls could hold more than the pool
-/// has. <see cref="MaxInFlight"/> computes run at once across every provider sharing this object. A caller past it gets
-/// null and computes on its own token.</para>
+/// <para>Each holds a pooled store connection, so at most <see cref="MaxInFlight"/> run across providers. A caller past that gets null and
+/// computes on its own token.</para>
 /// </summary>
 internal sealed class KeptBaselineComputes
 {

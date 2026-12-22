@@ -59,15 +59,10 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #4197 part b: the watermark cache hit/miss/seed block, extracted from <see cref="RunCoreAsync"/> so a live-Postgres-only
-    /// test can exercise it without a live SQL Server target.
-    ///
-    /// <para>The #2797 gate is called in here, not passed in as a bool: this body reaches
-    /// <see cref="GetLastCollectedTimeAsync"/>/<see cref="GetLastCollectedTimeWithFrameAsync"/>, so
-    /// <see cref="ServerWatermarkDispatchGateTests"/>' invariant (every body that does the server-scoped read also calls the
-    /// gate) holds with one call site. <paramref name="dispatchProbe"/> is the probe context <see cref="RunCoreAsync"/> already
-    /// builds for the same question. The discarded flag comes back in the tuple because <c>RunCoreAsync</c> needs it for
-    /// <c>hasCollectedBefore</c>.</para>
+    /// The watermark cache block of <see cref="RunCoreAsync"/>, separate so a live-PostgreSQL test can run it (#4197). The #2797 gate is
+    /// called in
+    /// here, not passed as a bool, because <see cref="ServerWatermarkDispatchGateTests"/> requires every body doing the server-scoped read
+    /// to call it.
     /// </summary>
     internal async Task<(DateTime? Watermark, bool WatermarkFromUtcColumn, long? NumericWatermark, long ServerWatermarkMs, bool WatermarkCacheEligible, bool ServerWatermarkDiscarded)> ResolveServerWatermarkAsync<TRow>(
         ServerRuntime server,
@@ -152,12 +147,11 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #4487: the post-write regressed-vs-honest branch, extracted from the plain write path in <see cref="RunCoreAsync"/> so a
-    /// live test can reach it. A batch with an identity regression (job_history's guarded filter fell back to its bounded-window
-    /// arm because the target's MAX(instance_id) dropped below the store's watermark: a reseed, an msdb restore, or a failover
-    /// to a lower-identity replica) must not be MAXed against the stale cached value. Advance keeps the greater, the old epoch's
-    /// number, and every later cycle would keep taking the regressed arm. So it invalidates, and the next run re-seeds from the
-    /// store, which by then holds the new epoch's rows.
+    /// A batch with an identity regression (the target's MAX(instance_id) fell below the store's watermark: reseed, msdb restore or
+    /// failover)
+    /// must invalidate the cached watermark, not advance it (#4487). Advance keeps the greater old value, so every later cycle would take
+    /// the
+    /// regressed arm.
     /// </summary>
     internal void CommitServerWatermark<TRow>(
         ServerRuntime server,
@@ -279,11 +273,10 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// A failed item: drop its staged contribution, and its cache entry only if a batch was staged (#5684, as the Azure
-    /// per-database arm's #5514 gate does). A fault with nothing staged came before any write of this database's
-    /// <c>query_store_stats</c> rows, so the stored maximum did not move and the cached value is still exact. A database that
-    /// fails every cycle must not become a store read every cycle. With a staged batch the write may or may not have
-    /// committed, so the key goes.
+    /// A failed item: drop its staged contribution, and its cache entry only if a batch was staged, since the write may or may not have
+    /// committed
+    /// (#5684). With nothing staged the cached value is still exact, and a database failing every cycle must not become a store read every
+    /// cycle.
     /// </summary>
     internal void DiscardQueryStoreDatabaseWatermark(
         ServerRuntime server, string database, Dictionary<string, StagedDatabaseWatermark> staged)
@@ -307,16 +300,12 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
-    /// #4735 item 1: a text read of the log tail that starts inside a multi-byte character is refused by PostgreSQL (22021),
-    /// and it says the same about a real bad byte. The read is repeated in the same cycle with its start moved forward 1, 2,
-    /// then 3 bytes, which reaches a character boundary when the start was the cause. Only the last refusal leaves this
-    /// method, and the general handler records that one. Recognised by SQLSTATE, on the text route of the three log-tail
-    /// collectors, never for a proven write to the store.
+    /// PostgreSQL refuses (22021) a log-tail text read that starts inside a multi-byte character, as for a real bad byte (#4735), so the read
+    /// is retried with its start moved 1, 2, then 3 bytes. Only the last refusal is recorded. Recognised by SQLSTATE, on the text route only,
+    /// never for a proven store write.
     ///
-    /// <para>A byte invalid in the database encoding anywhere in the 4 MB window is refused at all four starts on every cycle,
-    /// so a cycle refused at every start is remembered (<c>_pgLogRefusedAtEveryShift</c>). Until a read succeeds, that server
-    /// makes one read at shift 0 and no retries. A start inside a character still gets its retries the first time, because
-    /// nothing is remembered until every start has been refused.</para>
+    /// <para>A bad byte in the window refuses all four starts every cycle, so that is remembered (<c>_pgLogRefusedAtEveryShift</c>) and the
+    /// server makes one read at shift 0 with no retries until a read succeeds.</para>
     /// </summary>
     private Task<CollectorRunResult> RunWithSplitCharacterRetryAsync<TRow>(
         ICollectorDefinition<TRow> definition,

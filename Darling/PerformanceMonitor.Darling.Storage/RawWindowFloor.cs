@@ -14,17 +14,13 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The raw-tier window floor probe (#4231), generalized from #2364's <c>DarlingDataReader.QueryStoreWindowFloorSql</c> to
-/// <c>query_stats</c>, <c>procedure_stats</c> and <c>query_store_stats</c>. These hypertables drop raw rows at 4 days when TimescaleDB
-/// rollups are armed, so a top-N read over a longer window silently serves what the raw tier still holds.
-/// <para>A separate probe, because these reads rank by cost, so the returned rows' timestamps say nothing about how far back the window
-/// reached. The floor belongs to the tier, not the result set.</para>
-/// <para>The floor is the oldest row at or before the window's end, not bounded below, as <see cref="DataWindowFloor"/> asks for Custom
-/// Views. A floor found only inside the window read a quiet start as a cut. It is one walk of the <c>(server_id, collection_time)</c>
-/// index, so TimescaleDB stops at the first row. It is null when the window holds nothing (a bounded existence check). It is unfiltered
-/// by database or module, so a caller's filter cannot narrow it.</para>
-/// <para>It lives in Storage because the viewer's Queries grids and the MCP tools need the same SQL and the viewer does not reference the
-/// service assembly (#1661, #2530).</para>
+/// The raw-tier window floor probe (#4231). Raw rows drop at 4 days when TimescaleDB rollups are armed, so a longer top-N window silently
+/// serves
+/// less, and its cost-ranked rows say nothing about how far back it reached.
+/// <para>The floor is the oldest row at or before the window's end, not bounded below, or a quiet start reads as a cut. Null when the
+/// window holds
+/// nothing. It is unfiltered by database or module, so a caller's filter cannot narrow it.</para>
+/// <para>In Storage because the viewer and MCP tools share the SQL and the viewer does not reference the service (#1661, #2530).</para>
 /// </summary>
 public static class RawWindowFloor
 {
@@ -75,14 +71,14 @@ public static class RawWindowFloor
         """;
 
     /// <summary>
-    /// #5449: the <c>procedure_stats</c> probe. The table stores a row only for a procedure that did work in a cycle (or a first sighting or
-    /// counter reset), so a window the collector covered with every procedure idle holds no row. A SUCCESS run of the collector in
-    /// <c>collection_log</c> inside the window proves coverage, so it satisfies the existence check too (the <c>OR EXISTS</c>).
-    /// <para>The floor is the earlier of the oldest row and the first run the retention cut left standing. SQL cannot read the raw tier's
-    /// policy, so the cut comes from the log: G is the newest SUCCESS run with <c>rows_collected &gt; 0</c> inside the window and before the
-    /// oldest row, and coverage starts after G. With no row at or before $3 the "before the oldest row" bound is infinity. With no G the
-    /// floor is the oldest run. Idle runs (<c>rows_collected = 0</c>) are never a G, since they stored nothing to lose.
-    /// $1 server_id, $2/$3 window (naive UTC).</para>
+    /// The <c>procedure_stats</c> probe (#5449). Only procedures that did work get rows, so a SUCCESS run in <c>collection_log</c> inside
+    /// the window
+    /// also proves coverage.
+    /// <para>The floor is the earlier of the oldest row and the first run retention left standing. SQL cannot read the raw policy, so the
+    /// cut comes
+    /// from the log: G is the newest SUCCESS run with <c>rows_collected &gt; 0</c> inside the window and before the oldest row (no bound
+    /// when no row),
+    /// and coverage starts after G. With no G it is the oldest run. $1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
     private static string ProcedureFloorSql() => $"""
         SELECT o.t
@@ -147,13 +143,12 @@ public static class RawWindowFloor
         """;
 
     /// <summary>
-    /// The oldest <c>collection_time</c> <paramref name="table"/> holds for <paramref name="serverId"/> at or before
-    /// <paramref name="endUtc"/>, so it can sit before <paramref name="startUtc"/>. Null when the window holds nothing, which the caller
-    /// reports as "nothing was read".
-    /// <para>No short-window skip here (#4966): the viewer skips for a window within <see cref="DurationTrendRouting.TruncationSlack"/>
-    /// ahead of this call, but Darling's MCP tools read this null as "nothing was read", so a skip here would misreport short windows.</para>
+    /// The floor for <paramref name="serverId"/> at or before <paramref name="endUtc"/>, so it can precede <paramref name="startUtc"/>.
+    /// Null when
+    /// the window holds nothing, which the MCP tools report as "nothing was read", so there is no short-window skip here (#4966).
     /// </summary>
-    /// <param name="commandTimeoutSeconds">The caller's deadline class: the MCP read deadline by default, the interactive one for the viewer.</param>
+    /// <param name="commandTimeoutSeconds">The caller's deadline class: the MCP read deadline by default, the interactive one for the
+    /// viewer.</param>
     public static async Task<DateTime?> GetAsync(
         NpgsqlDataSource postgres, Table table, int serverId, DateTime startUtc, DateTime endUtc,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,

@@ -14,19 +14,16 @@ using System.Net;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one rule every path that takes a SQL Server host for a NEW or EDITED registration applies to the text (#6352):
-/// the web routes, the MCP <c>add_servers</c> and <c>edit_server</c> tools, the command-line add, and the Viewer's
-/// and Lite's dialogs.
+/// The rule for SQL Server host text in a new or edited registration (#6352), on every path: web, MCP, command line, Viewer and Lite.
 ///
-/// <para>SqlClient reads a protocol prefix (<c>np:</c>, <c>lpc:</c>, <c>admin:</c>) or a path-looking host
-/// (<c>\\host\pipe\...</c>, <c>\host</c>, <c>//host/...</c>) as a named pipe, shared memory or a dedicated admin
-/// connection instead of TCP. A named pipe is opened over SMB with the Windows credentials of the process, even for a
-/// registration that uses SQL authentication. So a host is refused when it starts with <c>\</c> or <c>/</c>, or with
-/// letters followed by <c>:</c>, except <c>tcp:</c>, which names the protocol the connection uses anyway. An IPv6
-/// literal is not a prefix (<c>abcd::1</c> starts with letters), so text that parses as an IP address is allowed.</para>
+/// <para>SqlClient reads a protocol prefix (<c>np:</c>, <c>lpc:</c>, <c>admin:</c>) or a path-like host (<c>\\host\pipe\...</c>) as a named
+/// pipe,
+/// shared memory or DAC, and a named pipe opens over SMB with the process's Windows credentials even for SQL authentication. So a host is
+/// refused
+/// when it starts with <c>\</c>, <c>/</c> or letters and <c>:</c>, except <c>tcp:</c>. Text that parses as an IP address is allowed
+/// (IPv6).</para>
 ///
-/// <para>Existing rows are never rewritten and collecting from them is not blocked. #6254's replica field can call
-/// <see cref="Refusal"/> too.</para>
+/// <para>Existing rows are never rewritten and stay collected.</para>
 /// </summary>
 public static class ServerHostSetting
 {
@@ -178,20 +175,14 @@ public static class ServerHostSetting
     static ServerHostSetting() => AppContext.SetSwitch(IgnoreServerProvidedFailoverPartnerSwitch, true);
 
     /// <summary>
-    /// The Data Source to hand SqlClient for a connection to a MONITORED SQL Server (#6352): the host with <c>tcp:</c>
-    /// in front, so the connection is TCP and never falls back to a named pipe.
+    /// The Data Source for every SqlClient connection to a monitored server: the host with <c>tcp:</c> in front (#6352). Without it
+    /// SqlClient falls
+    /// back to a named pipe, which sends the process's Windows credentials over SMB even for SQL authentication. The stored host is not
+    /// rewritten.
     ///
-    /// <para>With no protocol prefix and no port, Microsoft.Data.SqlClient tries TCP and, when that fails, a named pipe
-    /// (opened over SMB with the process's Windows credentials, even for SQL authentication). <c>tcp:</c> opens only the
-    /// TCP port. Every SqlClient connection to a monitored server takes its Data Source from here. The stored host is
-    /// never rewritten, the prefix is added when the connection string is built.</para>
-    ///
-    /// <para>Two kinds of host are returned as typed. One that already starts with a protocol prefix (matched the way
-    /// <see cref="Refusal"/> matches them), so an existing explicit-protocol row keeps working. And a host on this
-    /// machine, which cannot send credentials off the machine and should keep reaching a local instance over shared
-    /// memory, where TCP is off by default (Developer and Express): <c>(localdb)\...</c>, <c>.</c>, <c>(local)</c>,
-    /// <c>localhost</c>, <c>127.0.0.1</c>, <c>::1</c> and this machine's own name, with or without <c>\instance</c> or
-    /// <c>,port</c>, in any case.</para>
+    /// <para>Returned as typed: a host with a protocol prefix (matched as <see cref="Refusal"/> matches), and a local-machine host, which
+    /// keeps
+    /// shared memory (TCP is off by default on Developer and Express) and cannot send credentials off the machine.</para>
     /// </summary>
     public static string TcpDataSource(string host)
     {

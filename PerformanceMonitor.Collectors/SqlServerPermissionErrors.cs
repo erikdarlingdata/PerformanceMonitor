@@ -9,36 +9,26 @@
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The SQL Server error numbers that mean "the monitoring login lacks a grant this collector needs", in ONE place. Both runners
-/// and <c>ITargetProvider.Classify</c> ask this rather than carrying their own copy, so the lists cannot drift apart. What
-/// each caller DOES with the answer is its own business (collector catches record PERMISSIONS instead of ERROR, failed-jobs reads
-/// return an empty list, the XE catch marks the capture unavailable). What counts as a denial is not.
+/// The SQL Server error numbers that mean the monitoring login lacks a grant, in one place for both runners and
+/// <c>ITargetProvider.Classify</c>.
+/// Callers choose what to do, not what counts.
 ///
-/// <para>262 (#2512): "%ls permission denied in database '%.*ls'" is what a database-scoped DMV read raises when the login lacks
-/// the permission IN that database (#2150: "VIEW DATABASE PERFORMANCE STATE ... 'tempdb'" on an Azure SQL Database elastic pool).
-/// An unclassified 262 would be ERROR every cycle, polluting collection health with an operator-actionable state.</para>
+/// <para>262 is included (#2512), or a database-scoped DMV denial would be ERROR every cycle.</para>
 ///
-/// <para>Not here: 208 (invalid object name) is <see cref="CollectorTargetFault.ObjectMissing"/> because the remedy is install or
-/// upgrade, and 1222 is a lock-timeout yield. 297 is here although it can ALSO mean "the Extended Events session is gone": the
-/// worker raises its own exception type for that before any classification runs.</para>
+/// <para>Not here: 208 (<see cref="CollectorTargetFault.ObjectMissing"/>, needs install or upgrade) and 1222 (a lock-timeout yield). 297
+/// can also
+/// mean the XE session is gone, but the worker raises its own exception type for that before classification.</para>
 /// </summary>
 public static class SqlServerPermissionErrors
 {
     /// <summary>
     /// True when <paramref name="sqlErrorNumber"/> is a permission denial rather than a fault.
-    /// <list type="bullet">
-    /// <item>229: EXECUTE/SELECT permission denied on an object.</item>
-    /// <item>262: permission denied IN a database (the #2150/#2512 tempdb DMV case).</item>
-    /// <item>297: the user does not have permission to perform this action.</item>
-    /// <item>15247: what CREATE or ALTER EVENT SESSION raises for a login without ALTER ANY EVENT SESSION (#5378):
+    /// <para>15247 is CREATE or ALTER EVENT SESSION without ALTER ANY EVENT SESSION (#5378):
     /// https://learn.microsoft.com/sql/relational-databases/errors-events/database-engine-events-and-errors-15000-to-15999
-    /// Left out: 1088 (object missing, not a denial) and 15151 (cannot find the object OR no permission, ambiguous, so the Darling
-    /// XE read classifies it by message).</item>
-    /// <item>300: VIEW SERVER STATE denied. On Azure SQL Database a service-objective limit rather than a missing grant, which is
-    /// what <c>AzureDmvPermissionHint</c> says.</item>
-    /// <item>916: the principal cannot access the database under the current security context.</item>
-    /// <item>8189: sys.traces' own denial (ALTER TRACE missing), a legitimate least-privilege choice (#1823).</item>
-    /// </list>
+    /// 300 on Azure SQL Database is a service-objective limit (<c>AzureDmvPermissionHint</c>). 8189 is sys.traces without ALTER TRACE
+    /// (#1823).</para>
+    /// <para>Left out: 1088 (object missing) and 15151 (not found or no permission, so the Darling XE read classifies it by
+    /// message).</para>
     /// </summary>
     public static bool IsPermissionDenied(int sqlErrorNumber)
         => sqlErrorNumber is 229 or 262 or 297 or 300 or 916 or 8189 or 15247;
