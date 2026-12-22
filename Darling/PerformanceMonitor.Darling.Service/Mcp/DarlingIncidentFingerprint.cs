@@ -15,12 +15,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Recomputes the #1140 alert fingerprint (the <b>Dedup Key</b>) for stored incident rows, so the incident readers can
-/// filter by it (#2159). Nothing persists the key on the incident row, so it is derived on read, which covers all retained history.
-/// <para>It calls the same groupers the alert path calls. The key is a SHA-256 over normalized identity members, and
-/// any divergence makes the filter silently match nothing, which reads like "outside the window".</para>
-/// <para>The key hashes the server's display name (<c>runtime.Config.DisplayName</c>), not the storage name
-/// (<c>servers.server_name</c>). Callers must pass <see cref="DarlingServerResolver.FingerprintNameOf"/>'s value.</para>
+/// Recomputes the #1140 alert fingerprint (the <b>Dedup Key</b>) for stored incident rows, for the readers that filter by it (#2159).
+/// <para>It calls the alert path's groupers: any divergence makes the filter silently match nothing.</para>
+/// <para>The key hashes the display name, not <c>servers.server_name</c>: pass
+/// <see cref="DarlingServerResolver.FingerprintNameOf"/>.</para>
 /// </summary>
 internal static class DarlingIncidentFingerprint
 {
@@ -66,10 +64,10 @@ internal static class DarlingIncidentFingerprint
 
     /// <summary>
     /// The dedup key for every blocked-process row, in input order.
-    /// <para>Unlike deadlocks this cannot be done row at a time: a blocking key comes from the identity bucket's first event
-    /// and falls back to a normalized query-pair key when no object resolved. So the set is grouped once, as the alert path does,
-    /// and each row is matched back by identity.</para>
-    /// <para>The grouper also normalizes the contentious-object label (#1876), and the alert's key is over the normalized form.</para>
+    /// <para>A blocking key comes from the identity bucket's first event, or a query-pair key when no object resolved, so the set is
+    /// grouped
+    /// once as the alert path does and rows are matched back by identity. The grouper normalizes the contentious-object label
+    /// (#1876).</para>
     /// </summary>
     public static List<string?> BlockingKeys(
         string fingerprintName,

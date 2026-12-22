@@ -13,12 +13,9 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The user-set <c>memory_limit</c> of Lite's main DuckDB connection (#5457).
-/// <para>Stored in settings.json as <see cref="SettingsKey"/>, a whole number of GB: default <see cref="DefaultGb"/>
-/// (#5381), minimum 1, maximum 80% of physical memory rounded down. A missing, unparsable or out-of-range value falls
-/// back to the default and says so in the log. Applied once at startup (<see cref="LoadAtStartup"/>) because
-/// <c>memory_limit</c> belongs to a DuckDB instance.</para>
-/// <para>Compaction's in-memory instance and the data importer's connection are separate and do not follow it.</para>
+/// The user-set <c>memory_limit</c> (whole GB) of Lite's main DuckDB connection (#5457, default #5381). Maximum 80% of physical memory.
+/// A bad value falls back to the default with a log line. Applied once at startup because it belongs to a DuckDB instance.
+/// Compaction's in-memory instance and the data importer's connection do not follow it.
 /// </summary>
 internal static class DuckDbMemoryLimitSetting
 {

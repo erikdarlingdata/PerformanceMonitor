@@ -95,12 +95,9 @@ public static class QueryStatsWindow
     internal static string DuckDbTypeFor(string column) => RawColumnTypes[column];
 
     /// <summary>
-    /// Opens a fresh on-disk DuckDB file and streams the raw window from the store into `query_stats_raw`. Runs
-    /// <see cref="QueryStoreWindow.AssertCCollationAsync"/> first on the same connection, before any row is read: the DuckDB
-    /// rollup and key queries group and min/max text columns, and every consumer of the window passes through here, so one check
-    /// covers all. The window is an in-memory database (<see cref="DuckDbSession.CreateWindowDatabase(string)"/>) that consumers open
-    /// through <see cref="DuckDbSession.Open"/> with the returned path. The caller owns and must delete it
-    /// (<see cref="TryDeleteTempFile"/>), and a failed build deletes it here.
+    /// Streams the raw window from the store into <c>query_stats_raw</c> in a fresh DuckDB file.
+    /// <see cref="QueryStoreWindow.AssertCCollationAsync"/> runs first: the rollup and key queries group and min/max text columns.
+    /// The caller owns and must delete the file (<see cref="TryDeleteTempFile"/>). A failed build deletes it here.
     /// </summary>
     public static async Task<string> BuildRawWindowFileAsync(
         NpgsqlConnectionStringBuilder connectionStringBuilder, ExportOptions options, CancellationToken ct)

@@ -147,12 +147,11 @@ public static class FinOpsRecommendationFigures
     }
 
     /// <summary>
-    /// Builds the Edition / license audit recommendations from the collected facts (check 1 plus Lite's check 10 license-cost math). Returns an empty list for non-Enterprise editions.
-    /// The Enterprise branching is Lite's: 2019+ (TDE moved to Standard) vs pre-2019 (TDE is the last Enterprise-only blocker, read from <paramref name="tdeDbNames"/>), the downgrade
-    /// estimate and the list-price core math, including the AG-aware branches driven by <paramref name="agReplicaRole"/> and <paramref name="isHadrEnabled"/>:
-    /// a secondary replica gets no savings estimate (a downgrade is decided for the whole group on the primary), and the advanced-AG caveat and confidence downgrades apply.
-    /// Lite gates those on <c>GetAdvancedAgCountAsync() &gt; 0</c> (non-basic <c>sys.availability_groups</c>, which Darling does not collect). On an Enterprise instance a hosted AG
-    /// (role = <c>Primary</c>) is effectively always advanced, since Basic AGs are Standard-only, so the collected primary role plus the HADR flag stands in. Standalone or feature-off adds no caveat.
+    /// Edition / license audit recommendations (check 1 plus Lite's check 10 cost math), empty for non-Enterprise editions.
+    /// A secondary replica gets no savings estimate (the downgrade is decided on the primary). Lite gates the advanced-AG caveats on
+    /// non-basic <c>sys.availability_groups</c>, which Darling does not collect. A hosted Enterprise AG (role <c>Primary</c>) is
+    /// effectively
+    /// advanced, since Basic AGs are Standard-only, so primary role plus HADR stands in.
     /// </summary>
     public static List<FinOpsRecommendation> EditionAudit(
         string edition,
