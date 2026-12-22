@@ -7,9 +7,11 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -132,6 +134,164 @@ public sealed class DeadlockRateBandRungTests
         behind[ProbeOrdinal] = false;
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
+
+    /* ─────────────────────── the seam actually reaches the band ─────────────────────── */
+
+    /// <summary>
+    /// EVERY production metric bundle declares BOTH the deadlock window and the tiers.
+    ///
+    /// <para><b>This is the pin that stops the fallback being taken in production.</b>
+    /// <c>ServerHealthMetrics.DeadlockRateThresholds</c> is nullable so a path written before the knobs
+    /// existed behaves like a store at its defaults — but a PRODUCTION bundle taking that fallback bands on
+    /// numbers <c>get_alert_settings</c> does not report, which is the "the setting did not stick" reading.
+    /// And a bundle omitting the WINDOW bands every deadlocking server Warning, because
+    /// <c>default(TimeSpan)</c> is unrateable.</para>
+    ///
+    /// <para><b>Keyed on the MEMBER, not on the type name</b>, which is the #3281 finding this reuses: a
+    /// scan for <c>new ServerHealthMetrics</c> finds one of the three production sites, because the other
+    /// two are target-typed <c>ToHealthMetrics() =&gt; new() { ... }</c> where the type appears only in the
+    /// return signature. That is precisely why both survived a review and a file-level census.</para>
+    ///
+    /// <para><b>And the member is <see cref="ServerHealthMetrics.CpuPercentForAlert"/>, NOT
+    /// <see cref="ServerHealthMetrics.DeadlockCount"/>, even though deadlocks are the subject.</b>
+    /// <c>DeadlockCount</c> is declared on FOUR types — this bundle, the fleet card DTO, the viewer's
+    /// <c>ServerSummaryItem</c> and Lite's overview row — so keying on it matched eight initializers and
+    /// reported three files as offenders that do not build this bundle at all. <c>CpuPercentForAlert</c> is
+    /// declared here and computed (<c>=&gt;</c>) everywhere else, so an <c>=</c> assignment to it is this
+    /// bundle and nothing else; that is the member #3281's own scan uses, and it matches exactly three
+    /// sites.</para>
+    ///
+    /// <para>Comments and strings are stripped with the shared walker first, per the repo pin about
+    /// hand-rolled maskers giving different wrong answers.</para>
+    ///
+    /// <para><b>Widened by #3539 A3/A8d</b> to the two denominators that landed beside this rung's: the
+    /// blocking window (a bundle omitting it bands every blocking server Warning-by-count and never
+    /// Critical) and the collector count (a bundle omitting it grades a failing count presence-flat again).
+    /// Same census, four members.</para>
+    /// </summary>
+    [Fact]
+    public void EveryProductionMetricBundleDeclaresTheWindowAndTheTiers()
+    {
+        var offenders = new List<string>();
+        var found = 0;
+
+        foreach (var file in ProductionCSharpFiles())
+        {
+            var code = CSharpSourceWalker.StripCommentsAndStrings(System.IO.File.ReadAllText(file));
+
+            foreach (var initializer in MetricBundleInitializers(code))
+            {
+                found++;
+
+                if (!AssignsMember(initializer, "DeadlockWindow")
+                    || !AssignsMember(initializer, "DeadlockRateThresholds")
+                    || !AssignsMember(initializer, "BlockingWindow")
+                    || !AssignsMember(initializer, "CollectorCount"))
+                {
+                    offenders.Add(System.IO.Path.GetFileName(file));
+                }
+            }
+        }
+
+        /* The scan has to have FOUND the bundles, or "no offenders" is vacuous. Three production sites,
+           the same three #3281's census names: the fleet reader's build, the fleet card's
+           ToHealthMetrics, and the viewer card's. Pinned as an exact count rather than a floor — a FOURTH
+           bundle is a new surface that has to be looked at, and a floor would let it in silently, while a
+           count below three means the regex stopped matching and not that the code got better. */
+        Assert.Equal(3, found);
+
+        Assert.True(
+            offenders.Count == 0,
+            "these production metric bundles carry a count with no denominator beside it (deadlock window, "
+          + "deadlock tiers, blocking window or collector count), so they band a bare count, band on the "
+          + "shipped pair, or grade presence-flat: "
+          + string.Join(", ", offenders.Distinct().OrderBy(f => f, StringComparer.Ordinal)));
+    }
+
+    /* ─────────────────────── helpers ─────────────────────── */
+
+    /// <summary>
+    /// Assignments of <see cref="ServerHealthMetrics.CpuPercentForAlert"/> in an object initializer,
+    /// brace-matched outward to the enclosing <c>{ ... }</c> — #3281's regex, unchanged, because it is the
+    /// one proven to select exactly the three production bundle sites.
+    ///
+    /// <para>The declaration is excluded by requiring an <c>=</c> that is not <c>=&gt;</c>, which is also
+    /// what excludes the computed <c>CpuPercentForAlert</c> properties on the two card types; a READ is
+    /// excluded by refusing a preceding <c>.</c>.</para>
+    /// </summary>
+    private static readonly Regex AssignsCpuReading =
+        new(@"(?<![.\w])CpuPercentForAlert\s*=(?!=|>)", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Every shipping C# file in the repo — the WHOLE repo, not just <c>Darling/</c>.
+    ///
+    /// <para>Scoping this to one subtree is how a scan of this shape goes quietly wrong: the bundle type
+    /// lives in <c>PerformanceMonitor.Common</c> and its <c>InternalsVisibleTo</c> reaches Lite, so a Lite
+    /// surface that starts rendering a card would build the bundle outside any subtree a Darling-shaped
+    /// census would look in. Tests are excluded because a fixture deliberately omitting the window is a
+    /// legitimate pin (the unrateable-window arm is tested that way); <c>deprecated/</c> is excluded because
+    /// the old Dashboard has its own frozen copy of this banding.</para>
+    /// </summary>
+    private static IEnumerable<string> ProductionCSharpFiles()
+    {
+        foreach (var file in System.IO.Directory.EnumerateFiles(
+            RepoFile.Root, "*.cs", System.IO.SearchOption.AllDirectories))
+        {
+            var segments = file.Split(System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar);
+            if (segments.Contains("bin") || segments.Contains("obj")
+                || segments.Contains("deprecated")
+                || segments.Any(s => s.EndsWith("Tests", StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            yield return file;
+        }
+    }
+
+    private static IEnumerable<string> MetricBundleInitializers(string code)
+    {
+        foreach (var match in AssignsCpuReading.Matches(code).Cast<Match>())
+        {
+            var depth = 0;
+            var open = -1;
+
+            for (var i = match.Index; i >= 0; i--)
+            {
+                if (code[i] == '}')
+                {
+                    depth++;
+                }
+                else if (code[i] == '{' && depth-- == 0)
+                {
+                    open = i;
+                    break;
+                }
+            }
+
+            if (open < 0)
+            {
+                continue;
+            }
+
+            depth = 0;
+            for (var i = open; i < code.Length; i++)
+            {
+                if (code[i] == '{')
+                {
+                    depth++;
+                }
+                else if (code[i] == '}' && --depth == 0)
+                {
+                    yield return code[open..(i + 1)];
+                    break;
+                }
+            }
+        }
+    }
+
+    private static bool AssignsMember(string initializer, string member) =>
+        Regex.IsMatch(initializer, $@"(?<![.\w]){Regex.Escape(member)}\s*=(?!=|>)");
 
     /// <summary>Non-overlapping occurrences of <paramref name="needle"/>.</summary>
     private static int CountOf(string haystack, string needle)

@@ -466,8 +466,10 @@ public sealed class DeadlockRateBandTests
     /// A bundle that declares NO tiers bands on the shipped pair — the unsupplied-seam fallback its #3297
     /// sibling uses, so a path written before the knobs existed behaves like a store at its V120 defaults
     /// rather than banding on zeros.
-    /// <para>A production card carries the store's saved tiers, not this fallback
-    /// (<c>ViewerOverviewFleetReadLiveTests</c>).</para>
+    ///
+    /// <para>What stops a PRODUCTION path taking that fallback is
+    /// <c>DeadlockRateBandRungTests.EveryProductionMetricBundleDeclaresTheWindowAndTheTiers</c>, not this
+    /// pin.</para>
     /// </summary>
     [Fact]
     public void ABundleWithNoTiers_BandsOnTheShippedPair()
