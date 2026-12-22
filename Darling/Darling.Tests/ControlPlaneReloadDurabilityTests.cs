@@ -11,6 +11,8 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using Npgsql;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
 
@@ -193,91 +195,43 @@ public sealed class ControlPlaneReloadDurabilityTests
     }
 
     /// <summary>
-    /// The watermark ordering, pinned by parsing the beacon because there is no other way to reach it: it
-    /// lives inside <c>RunCollectionLoopAsync</c>, a private member of a <c>BackgroundService</c> that
-    /// needs a configured host, a store and a fleet to run at all — the same reason
-    /// <c>HostHeaderGuardTests</c> and <c>DarlingStoreUpgrade</c>'s post-commit-catch ordering are parsed
-    /// rather than exercised. It is a WIRING invariant, and wiring is invisible to a logic test.
-    ///
-    /// <para>Asserted structurally, not by string equality: the assignment to <c>_lastConfigVersion</c>
-    /// must sit INSIDE the braces of the <c>if (appliedVersion.HasValue)</c> that guards it, and the
-    /// <c>appliedVersion</c> it reads must come from the <c>ReloadFromStoreAsync</c> call immediately
-    /// above. A scan for "does the assignment appear after the call" would pass on the defect the moment
-    /// someone moved the call one line up, which is exactly the count-invariant relocation this sweep
-    /// keeps finding.</para>
-    ///
-    /// <para>It also pins WHICH version is stamped, not merely that one is. The version of this fix that
-    /// #2946 shipped stamped <c>configVersion.Value</c> — the beacon's own earlier read — while
-    /// <c>ReloadFromStoreAsync</c> re-reads <c>config_version</c> inside <c>LoadViewAsync</c>, so a write
-    /// landing between the two left the watermark behind a config that was already live. This test froze
-    /// that imprecision until review caught it, which is why the negative against the outer read is here
-    /// and is positive-controlled.</para>
+    /// The watermark side of #2918: a reload that applied nothing is tried again on the next pass, and the version
+    /// recorded is the one the reload applied, which can be newer than the beacon read.
     /// </summary>
     [Fact]
-    public void TheConfigVersionWatermark_AdvancesOnlyInsideTheReloadSuccessBranch()
+    public async Task AReloadThatFailsOnce_IsTriedAgainOnTheNextPass()
     {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(SourceText("DarlingWorker.cs"));
+        var watermark = new DarlingWorker.ConfigVersionWatermark();
+        watermark.Seed(1);
+        var reloads = 0;
+        long? reloadResult = null;
+        Task<long?> Reload()
+        {
+            reloads++;
+            return Task.FromResult(reloadResult);
+        }
 
-        var guard = new Regex(
-            @"var appliedVersion = await ReloadFromStoreAsync\s*\([^)]*\)\s*;\s*if\s*\(\s*appliedVersion\.HasValue\s*\)\s*\{",
-            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        Assert.False(await watermark.ReloadIfBumpedAsync(2, Reload));
 
-        var match = guard.Match(code);
-        Assert.True(
-            match.Success,
-            "the reload beacon no longer guards on ReloadFromStoreAsync's applied version, so a reload "
-            + "that read nothing can record its config_version as applied and will never be retried");
+        reloadResult = 3;
+        Assert.True(await watermark.ReloadIfBumpedAsync(2, Reload));
+        Assert.Equal(3, watermark.Applied);
 
-        var branch = CSharpSourceWalker.BraceBalanced(code, code.IndexOf('{', match.Index + match.Length - 1));
+        Assert.False(await watermark.ReloadIfBumpedAsync(3, Reload));
+        Assert.Equal(2, reloads);
+    }
 
-        /* Stamped from the APPLIED version, not from the beacon's own earlier read. Review caught that the
-           first version of this fix used `configVersion.Value` — correct about ordering, imprecise about
-           WHICH version: LoadViewAsync re-reads config_version, so a write landing between the two makes
-           the applied view newer than the beacon saw, and the older stamp leaves the watermark behind a
-           live config. Self-healing rather than lossy, but the same class of imprecision as the defect
-           this class exists for, and the startup path already stamped it correctly. */
-        Assert.Contains("_lastConfigVersion = appliedVersion.Value;", branch, StringComparison.Ordinal);
+    /// <summary>A reload that cannot read the store reports no applied version, which is what holds the watermark back.</summary>
+    [Fact]
+    public async Task AReloadThatCannotReadTheStore_ReportsNoAppliedVersion()
+    {
+        await using var unreachable = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=nobody;Password=nobody;Database=nothing;Timeout=3");
 
-        /* The beacon's own outer read must NOT be what lands on the watermark anywhere — this is the
-           assertion that would have failed on the first version of the fix. */
-        Assert.Empty(Regex.Matches(code, @"_lastConfigVersion\s*=\s*configVersion\.Value\s*;"));
+        /* The unreadable-view path returns before the worker or the other arguments are touched. */
+        var worker = (DarlingWorker)RuntimeHelpers.GetUninitializedObject(typeof(DarlingWorker));
 
-        /* And exactly one assignment from the applied version, so a second one outside the branch cannot
-           re-introduce the early advance alongside the correct one. */
-        Assert.Single(Regex.Matches(code, @"_lastConfigVersion\s*=\s*appliedVersion\.Value\s*;"));
-
-        /* Positive control on the negative above, through the identical pattern: an assertion that can
-           only pass is not an assertion. */
-        Assert.Single(Regex.Matches(
-            "_lastConfigVersion = configVersion.Value;",
-            @"_lastConfigVersion\s*=\s*configVersion\.Value\s*;"));
-
-        /* ReloadFromStoreAsync has to REPORT failure for the guard to mean anything — a method that
-           always returned true would satisfy every assertion above, which is why the signature check is
-           not the end of it. */
-        var reload = code.IndexOf("private async Task<long?> ReloadFromStoreAsync(", StringComparison.Ordinal);
-        Assert.True(reload > 0, "ReloadFromStoreAsync no longer reports WHICH config_version it applied");
-
-        var reloadBody = CSharpSourceWalker.BraceBalanced(code, code.IndexOf('{', code.IndexOf(')', reload)));
-
-        /* The unreadable-view branch must return FALSE. This is the assertion that separates "the plumbing
-           is shaped right" from "the plumbing carries the answer". */
-        var nullBranch = new Regex(
-            @"if\s*\(\s*view is null\s*\)\s*\{[^}]*return null\s*;[^}]*\}",
-            RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-        Assert.True(
-            nullBranch.IsMatch(reloadBody),
-            "ReloadFromStoreAsync does not return null when LoadViewAsync could not read the store, so the "
-            + "caller's guard always succeeds and the config_version watermark advances on a reload that "
-            + "applied nothing — the original defect, reachable again through the new return value");
-
-        Assert.Single(Regex.Matches(reloadBody, @"return null\s*;"));
-
-        /* And what it returns on SUCCESS is the view's own version, so the watermark, the log line and the
-           applied config can never disagree. A method returning any other long would satisfy every
-           assertion above. */
-        Assert.Contains("return view.ConfigVersion;", reloadBody, StringComparison.Ordinal);
+        Assert.Null(await worker.ReloadFromStoreAsync(
+            new StoreConfigProvider(unreachable), new DarlingConfig(), null!, null!, null!, TestContext.Current.CancellationToken));
     }
 
     private static string SourceText(string fileName)

@@ -654,7 +654,8 @@ public partial class App : Application
 
             /* #12563: the logger is not initialized yet, so a headless hand-off exit writes the lines the check buffered. */
             _startupPlan.WritesStartLogAfterHandoffExit(startLogDirectory);
-            Shutdown();
+            /* #12590: a headless start ends with its own code, so a scheduled task does not record success. */
+            Shutdown(_startupPlan.ExitCodeAfterHandoff());
             return;
         }
 
@@ -1843,12 +1844,12 @@ public partial class App : Application
         if (exception != null && IsTrayToolTipCrash(exception))
         {
             AppLogger.Warn("AppDomain", "Suppressed Hardcodet TrayToolTip crash (issue #422)");
-            AppLogger.Flush();
+            AppLogger.FlushBeforeExit();
             return;
         }
 
         AppLogger.Error("AppDomain", "Unhandled exception (terminating=" + e.IsTerminating + ")", exception);
-        AppLogger.Flush();
+        AppLogger.FlushBeforeExit();
 
         if (HeadlessUi.Skips("the fatal-error dialog (the log holds the exception)"))
             return;

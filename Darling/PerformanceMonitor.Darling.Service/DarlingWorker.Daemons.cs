@@ -1201,7 +1201,7 @@ public sealed partial class DarlingWorker
     /// <c>LoadViewAsync</c> is the atomic gate: it reads all five <c>config</c> rows under one try/catch. Every step after the
     /// swap isolates its own failure, so a retry re-applies idempotently.
     /// </summary>
-    private async Task<long?> ReloadFromStoreAsync(
+    internal async Task<long?> ReloadFromStoreAsync(
         StoreConfigProvider provider, DarlingConfig config, List<ServerLoopState> servers,
         MuteRuleService muteRuleService, DarlingCollectorRunner runner, CancellationToken cancellationToken)
     {
@@ -1283,8 +1283,8 @@ public sealed partial class DarlingWorker
         await LoadMuteRulesAsync(muteRuleService);
         await LoadThresholdOverridesAsync();
 
-        /* view.ConfigVersion rather than _lastConfigVersion: the caller has not advanced the watermark yet
-           (it advances from this method's RETURN value), so the field still holds the PREVIOUS version
+        /* view.ConfigVersion rather than _configWatermark.Applied: the watermark has not advanced yet
+           (it advances from this method's RETURN value), so it still holds the PREVIOUS version
            here — and the returned version is this same one, so the log line and the watermark can never
            disagree about what was applied. */
         _logger.LogInformation(

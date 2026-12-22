@@ -15,8 +15,10 @@ using System.Security.Principal;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Windows;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -58,15 +60,18 @@ internal static class AddServerCommand
     internal sealed record Entry(
         string Host, string? DisplayName, string AuthenticationType, string? Username, string? Password, string? Database,
         string? EncryptMode = null, bool? TrustServerCertificate = null, bool? ReadOnlyIntent = null, bool? MultiSubnetFailover = null,
-        IReadOnlyList<UnreadServerKey>? UnreadKeys = null);
+        IReadOnlyList<UnreadServerKey>? UnreadKeys = null,
+        bool? IsEnabled = null, IReadOnlyList<string>? ExcludedDatabases = null, string? ManagedIdentityClientId = null,
+        string? AzureTenantId = null, string? QueryStoreReplica = null, decimal? MonthlyCostUsd = null);
 
     /// <summary>Every key <see cref="ReadEntries"/> reads from a JSON entry, matched in any letter case. A key the parse starts to read is added here,
-    /// or the answer names it as unread (#9780). Darling's port, aws_role_arn, aws_external_id, query_store_replica, capture_plans and
+    /// or the answer names it as unread (#9780). Darling's port, aws_role_arn, aws_external_id, capture_plans and
     /// alert_delivery_mode_override are not read here, so an entry that carries one is told so.</summary>
     internal static readonly string[] ReadKeys =
     [
         "host", "display_name", "database", "engine", "auth", "username", "password",
         "encrypt_mode", "trust_server_certificate", "read_only_intent", "multi_subnet_failover",
+        "is_enabled", "excluded_databases", "managed_identity_client_id", "azure_tenant_id", "query_store_replica", "monthly_cost_usd",
     ];
 
     private static readonly AddServerEntryKeys s_entryKeys = new(ReadKeys, StringComparer.OrdinalIgnoreCase);
@@ -351,8 +356,8 @@ internal static class AddServerCommand
                     return Refused($"Entry {number}: {EncryptRefusal(encryptText)}");
             }
 
-            var switches = new bool?[3];
-            var switchNames = new[] { "trust_server_certificate", "read_only_intent", "multi_subnet_failover" };
+            var switches = new bool?[4];
+            var switchNames = new[] { "trust_server_certificate", "read_only_intent", "multi_subnet_failover", "is_enabled" };
             for (var f = 0; f < switchNames.Length; f++)
             {
                 var kind = ValueKind(item, switchNames[f]);
@@ -363,8 +368,51 @@ internal static class AddServerCommand
                 switches[f] = kind == JsonValueKind.True;
             }
 
+            /* #12595: the settings remove_server's undo carries back. A JSON null or a blank is not given, as above. */
+            foreach (var textName in new[] { "managed_identity_client_id", "azure_tenant_id", "query_store_replica" })
+            {
+                if (ValueKind(item, textName) is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.String))
+                    return Refused($"Entry {number}: {textName} must be text.");
+            }
+
+            var managedIdentity = NullIfBlank(Field("managed_identity_client_id"));
+            if (managedIdentity is not null && auth != AuthenticationTypes.ManagedIdentity)
+                return Refused($"Entry {number}: managed_identity_client_id applies to ManagedIdentity authentication only.");
+            var tenant = NullIfBlank(Field("azure_tenant_id"));
+            if (tenant is not null && auth != AuthenticationTypes.ServicePrincipal)
+                return Refused($"Entry {number}: azure_tenant_id applies to ServicePrincipal authentication only.");
+
+            List<string>? excluded = null;
+            decimal? cost = null;
+            foreach (var property in item.EnumerateObject())
+            {
+                if (property.Value.ValueKind == JsonValueKind.Null)
+                    continue;
+
+                if (property.Name.Equals("excluded_databases", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (property.Value.ValueKind != JsonValueKind.Array
+                        || property.Value.EnumerateArray().Any(n => n.ValueKind != JsonValueKind.String))
+                        return Refused($"Entry {number}: excluded_databases must be an array of database names.");
+                    var names = property.Value.EnumerateArray().Select(n => n.GetString()!).ToArray();
+                    if (ExcludedDatabaseNames.Refusal(names, "excluded_databases") is { } excludedRefusal)
+                        return Refused($"Entry {number}: {excludedRefusal}");
+                    excluded = names.Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                }
+                else if (property.Name.Equals("monthly_cost_usd", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (property.Value.ValueKind != JsonValueKind.Number)
+                        return Refused($"Entry {number}: monthly_cost_usd must be a number, zero or more.");
+                    var (parsed, costError) = AddServerDialog.ParseMonthlyCostText(property.Value.GetRawText());
+                    if (costError is not null)
+                        return Refused($"Entry {number}: {costError}");
+                    cost = parsed;
+                }
+            }
+
             entries.Add(new Entry(host, NullIfBlank(Field("display_name")), auth, NullIfBlank(Field("username")), Field("password"), NullIfBlank(Field("database")),
-                encrypt, switches[0], switches[1], switches[2], unread.Count == 0 ? null : unread));
+                encrypt, switches[0], switches[1], switches[2], unread.Count == 0 ? null : unread,
+                switches[3], excluded, managedIdentity, tenant, NullIfBlank(Field("query_store_replica")), cost));
         }
 
         return entries.Count == 0 ? (null, "The array is empty, so no server was added.") : (entries, null);
@@ -569,6 +617,14 @@ internal static class AddServerCommand
                 continue;
             }
 
+            /* #12595: the Edit Server window's replica rule, before anything connects. A replica the listed entry already has is kept. */
+            if (ServerManager.ReplicaRefusal(entry.QueryStoreReplica, existing is null ? null : existing.QueryStoreReplica ?? "") is { } replicaRefusal)
+            {
+                error.WriteLine($"{label}: {replicaRefusal}");
+                refused++;
+                continue;
+            }
+
             if (existing is not null)
             {
                 /* The storage name joins the host and the database, so a host such as "tcp:sql01" matches an entry for host "tcp" and
@@ -603,8 +659,10 @@ internal static class AddServerCommand
 
                 /* The entry's own settings are in a file any local account can change. The connection test below and the stored password
                    would use them, so one this Windows account has not confirmed is refused here, before anything connects. */
-                var unconfirmed = UnconfirmedSettings(existing, manager.HostChangeIfSaved(existing), keepsManagedIdentityClientId: entry.AuthenticationType == AuthenticationTypes.ManagedIdentity,
-                    replacesEncryption: entry.EncryptMode is not null, replacesCertificate: entry.TrustServerCertificate is not null);
+                var unconfirmed = UnconfirmedSettings(existing, manager.HostChangeIfSaved(existing),
+                    keepsManagedIdentityClientId: entry.AuthenticationType == AuthenticationTypes.ManagedIdentity && entry.ManagedIdentityClientId is null,
+                    replacesEncryption: entry.EncryptMode is not null, replacesCertificate: entry.TrustServerCertificate is not null,
+                    replacesReplica: entry.QueryStoreReplica is not null);
                 if (unconfirmed.Count > 0)
                 {
                     error.WriteLine($"{label}: the listed entry for this server holds {string.Join(", ", unconfirmed)} that this Windows account has not confirmed, so nothing was changed. "
@@ -636,6 +694,18 @@ internal static class AddServerCommand
             server.AzureClientId = entry.AuthenticationType == AuthenticationTypes.ServicePrincipal ? entry.Username : null;
             if (entry.AuthenticationType != AuthenticationTypes.ManagedIdentity)
                 server.ManagedIdentityClientId = null;
+            if (entry.ManagedIdentityClientId is not null)
+                server.ManagedIdentityClientId = entry.ManagedIdentityClientId;
+            if (entry.AzureTenantId is not null)
+                server.AzureTenantId = entry.AzureTenantId;
+            if (entry.QueryStoreReplica is not null)
+                server.QueryStoreReplica = entry.QueryStoreReplica;
+            if (entry.IsEnabled is not null)
+                server.IsEnabled = entry.IsEnabled.Value;
+            if (entry.MonthlyCostUsd is not null)
+                server.MonthlyCostUsd = entry.MonthlyCostUsd.Value;
+            if (entry.ExcludedDatabases is not null)
+                server.ExcludedDatabases = entry.ExcludedDatabases.ToList();
 
             var failure = await env.TestConnection(server, entry.Username, entry.Password);
             if (failure is not null)
@@ -758,7 +828,7 @@ internal static class AddServerCommand
     /// </summary>
     internal static List<string> UnconfirmedSettings(
         ServerConnection server, ServerHostChange? change, bool keepsManagedIdentityClientId,
-        bool replacesEncryption = false, bool replacesCertificate = false)
+        bool replacesEncryption = false, bool replacesCertificate = false, bool replacesReplica = false)
     {
         var names = new List<string>();
         if (change is null)
@@ -768,7 +838,7 @@ internal static class AddServerCommand
         var neverConfirmed = change.HostChanged;
         bool Asked(string setting) => change.Settings.Any(s => s.Name == setting);
 
-        if (change.ReplicaChanged || (neverConfirmed && !string.IsNullOrWhiteSpace(server.QueryStoreReplica)))
+        if (!replacesReplica && (change.ReplicaChanged || (neverConfirmed && !string.IsNullOrWhiteSpace(server.QueryStoreReplica))))
             names.Add("a Query Store replica");
         if (!string.IsNullOrWhiteSpace(server.UtilityDatabase) && (neverConfirmed || Asked(ServerHostBindings.UtilityDatabaseSetting)))
             names.Add("a utility database");

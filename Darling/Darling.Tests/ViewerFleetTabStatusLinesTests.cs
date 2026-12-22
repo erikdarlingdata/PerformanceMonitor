@@ -136,7 +136,7 @@ public sealed class ViewerFleetTabStatusLinesTests
             case FinOpsTab t:
                 var server = new DarlingServer(5, "srv-e", "srv-e", true, null);
                 t.SetServers(new[] { server }, server.ServerId);
-                t.Initialize(service);
+                t.Initialize(service, serverStore: null);
                 break;
             default:
                 throw new InvalidOperationException($"no fleet tab content of type {content.GetType().Name}");

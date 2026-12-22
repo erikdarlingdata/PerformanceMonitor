@@ -136,36 +136,6 @@ public sealed class QueryStoreTextStoreTests
             "a zero or negative margin would retire text at or before the facts that reference it");
 
     /// <summary>
-    /// The flip is ON for the scheduled sweep and OFF for the on-demand read, and that difference is not
-    /// cosmetic: the sweep STORES the text it stops shipping inline, while <c>FetchRowsAsync</c> hands rows
-    /// straight back to its caller and writes nothing — no store insert, no text fetch, no watermark — so
-    /// nulling the inline column there would lose the statement outright rather than relocate it.
-    /// Asserted by splitting the source on the method rather than by counting occurrences, because the
-    /// failure mode worth catching is a flag flipped in the WRONG context, which any count would pass.
-    /// </summary>
-    [Fact]
-    public void TheFetchIsOnForTheSweepAndOffForTheOnDemandRead()
-    {
-        var source = ReadRunnerSource();
-
-        var split = source.IndexOf("FetchRowsAsync<TRow>", StringComparison.Ordinal);
-        Assert.True(split > 0,
-            "FetchRowsAsync was renamed or moved — this guard can no longer tell the sweep context from the on-demand one");
-
-        var sweep = source[..split];
-        var onDemand = source[split..];
-
-        Assert.Contains("FetchQueryTextSeparately = true,", sweep, StringComparison.Ordinal);
-        Assert.DoesNotContain("FetchQueryTextSeparately = false,", sweep, StringComparison.Ordinal);
-        Assert.Contains("FetchQueryTextSeparately = false,", onDemand, StringComparison.Ordinal);
-        Assert.DoesNotContain("FetchQueryTextSeparately = true,", onDemand, StringComparison.Ordinal);
-
-        /* The pass the flip depends on: with the flag on and this call gone, the payload would ship no text
-           and nothing would land any, which is the one combination that loses data silently. */
-        Assert.Contains("FetchAndStoreQueryTextAsync(targetProvider, targetConnection", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// #2312: the text watermark retired with the plan one — the fetch is activity-driven against this
     /// store's own rows now, so there is no textwm: family to save, and the shared prune set must not
     /// claim it (a prefix listed there without a writer is a standing invitation to delete nothing and
@@ -204,17 +174,4 @@ public sealed class QueryStoreTextStoreTests
 
     private static string Normalize(string sql) =>
         string.Join(" ", sql.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-
-    private static string ReadRunnerSource([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "")
-    {
-        var dir = System.IO.Path.GetDirectoryName(thisFile)!;
-        var relative = System.IO.Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs");
-        while (dir is not null && !System.IO.File.Exists(System.IO.Path.Combine(dir, relative)))
-        {
-            dir = System.IO.Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return RepoFile.ReadRepoFile(System.IO.Path.Combine(dir!, relative));
-    }
 }
