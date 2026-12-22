@@ -106,6 +106,11 @@ public sealed class AgDatabaseReplicaStatesCollector : CollectorDefinitionBase<A
 SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
+/* An unparameterised batch runs at session scope, so a #temp table left on this connection is dropped first (#12725). */
+DROP TABLE IF EXISTS #pm_ag_database_replica_states;
+DROP TABLE IF EXISTS #pm_ag_replicas;
+DROP TABLE IF EXISTS #pm_ag_groups;
+
 SELECT /* PerformanceMonitorLite */
     database_id = CONVERT(integer, hdrs.database_id),
     group_id = CONVERT(uniqueidentifier, hdrs.group_id),
@@ -179,7 +184,11 @@ ORDER BY
     ag.name,
     ar.replica_server_name,
     d.name
-OPTION(RECOMPILE);";
+OPTION(RECOMPILE);
+
+DROP TABLE IF EXISTS #pm_ag_groups;
+DROP TABLE IF EXISTS #pm_ag_replicas;
+DROP TABLE IF EXISTS #pm_ag_database_replica_states;";
 
     public override string Name => "ag_database_replica_states";
 

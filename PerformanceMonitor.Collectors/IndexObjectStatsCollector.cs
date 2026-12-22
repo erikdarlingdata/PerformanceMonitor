@@ -139,6 +139,16 @@ SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 SET LOCK_TIMEOUT " + LockTimeoutMilliseconds.ToString(CultureInfo.InvariantCulture) + @";
 
+/* A body that runs directly on a connection (an Azure database) can find its #temp tables from an earlier run, so they are dropped first (#12725). */
+IF OBJECT_ID(N'tempdb..#sizes') IS NOT NULL DROP TABLE #sizes;
+IF OBJECT_ID(N'tempdb..#usage') IS NOT NULL DROP TABLE #usage;
+IF OBJECT_ID(N'tempdb..#ops') IS NOT NULL DROP TABLE #ops;
+IF OBJECT_ID(N'tempdb..#index_columns') IS NOT NULL DROP TABLE #index_columns;
+IF OBJECT_ID(N'tempdb..#index_definitions') IS NOT NULL DROP TABLE #index_definitions;
+IF OBJECT_ID(N'tempdb..#foreign_key_supporting') IS NOT NULL DROP TABLE #foreign_key_supporting;
+IF OBJECT_ID(N'tempdb..#foreign_key_referenced') IS NOT NULL DROP TABLE #foreign_key_referenced;
+IF OBJECT_ID(N'tempdb..#index_compression') IS NOT NULL DROP TABLE #index_compression;
+
 /* #9526: the two DMV stagings below wait behind a schema modification lock (a DDL open on any user object). A lock timeout there is
    rethrown as it is, so the host sees error 1222 and records a yield. Without the TRY the failed SELECT INTO is only a statement error:
    the batch carries on and ends on a missing temp table instead. */
@@ -480,7 +490,16 @@ LEFT JOIN #index_compression AS comp
 WHERE o.is_ms_shipped = 0
 AND   o.type IN (N'U', N'V')
 AND   o.name NOT LIKE N'#%' /* #5633 item 15: tempdb temp tables (this collector's own #usage, #ops, #index_columns and the rest) are not user tables */
-OPTION(RECOMPILE);";
+OPTION(RECOMPILE);
+
+IF OBJECT_ID(N'tempdb..#index_compression') IS NOT NULL DROP TABLE #index_compression;
+IF OBJECT_ID(N'tempdb..#foreign_key_referenced') IS NOT NULL DROP TABLE #foreign_key_referenced;
+IF OBJECT_ID(N'tempdb..#foreign_key_supporting') IS NOT NULL DROP TABLE #foreign_key_supporting;
+IF OBJECT_ID(N'tempdb..#index_definitions') IS NOT NULL DROP TABLE #index_definitions;
+IF OBJECT_ID(N'tempdb..#index_columns') IS NOT NULL DROP TABLE #index_columns;
+IF OBJECT_ID(N'tempdb..#ops') IS NOT NULL DROP TABLE #ops;
+IF OBJECT_ID(N'tempdb..#usage') IS NOT NULL DROP TABLE #usage;
+IF OBJECT_ID(N'tempdb..#sizes') IS NOT NULL DROP TABLE #sizes;";
     }
 
     /// <summary>

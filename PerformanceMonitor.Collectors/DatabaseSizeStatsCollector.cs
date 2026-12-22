@@ -84,6 +84,10 @@ public sealed class DatabaseSizeStatsCollector : CollectorDefinitionBase<Databas
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 SET NOCOUNT ON;
 
+/* An unparameterised batch runs at session scope, so a #temp table left on this connection is dropped first (#12725). */
+DROP TABLE IF EXISTS #file_space;
+DROP TABLE IF EXISTS #tempdb_filegroups;
+
 CREATE TABLE #file_space
 (
     database_id integer NOT NULL,
@@ -266,7 +270,10 @@ SELECT /* PerformanceMonitorLite */
     error_text
 FROM @probe_failures
 ORDER BY
-    name;";
+    name;
+
+DROP TABLE IF EXISTS #tempdb_filegroups;
+DROP TABLE IF EXISTS #file_space;";
 
     /* sys.database_files is database-scoped, so this query reports the CONNECTED database and nothing else.
        That is by design since #5498: the host runs it once per database (RunsPerDatabase), so every database

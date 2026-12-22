@@ -69,6 +69,10 @@ public sealed class DmvBlockingSnapshotCollector : CollectorDefinitionBase<DmvBl
 SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
+/* An unparameterised batch runs at session scope, so a #temp table left on this connection is dropped first (#12725). */
+IF OBJECT_ID(N'tempdb..#blocking') IS NOT NULL DROP TABLE #blocking;
+IF OBJECT_ID(N'tempdb..#locked_objects') IS NOT NULL DROP TABLE #locked_objects;
+
 SELECT /* PerformanceMonitorLite */
     database_name = DB_NAME(der_b.database_id),
     blocked_spid = CONVERT(integer, wt.session_id),
@@ -368,7 +372,10 @@ FROM #blocking AS b
 LEFT JOIN #locked_objects AS lo
   ON  lo.database_id = b.object_database_id
   AND lo.object_id = b.object_id
-OPTION(RECOMPILE);";
+OPTION(RECOMPILE);
+
+IF OBJECT_ID(N'tempdb..#locked_objects') IS NOT NULL DROP TABLE #locked_objects;
+IF OBJECT_ID(N'tempdb..#blocking') IS NOT NULL DROP TABLE #blocking;";
 
     public override string Name => "dmv_blocking_snapshot";
 
