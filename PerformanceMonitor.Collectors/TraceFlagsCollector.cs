@@ -31,7 +31,7 @@ public sealed class TraceFlagsCollector : CollectorDefinitionBase<TraceFlagsColl
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
 /* An unparameterised batch runs at session scope, so a #temp table left on this connection is dropped first (#12725). */
-DROP TABLE IF EXISTS #trace_flags;
+IF OBJECT_ID(N'tempdb..#trace_flags') IS NOT NULL DROP TABLE #trace_flags;
 
 CREATE TABLE
     #trace_flags
@@ -61,7 +61,7 @@ FROM #trace_flags AS tf
 ORDER BY tf.trace_flag
 OPTION(RECOMPILE);
 
-DROP TABLE IF EXISTS #trace_flags;";
+IF OBJECT_ID(N'tempdb..#trace_flags') IS NOT NULL DROP TABLE #trace_flags;";
 
     public override string Name => "trace_flags";
 

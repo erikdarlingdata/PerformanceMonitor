@@ -202,9 +202,9 @@ public sealed class BlockedProcessReportCollector : CollectorDefinitionBase<Bloc
         string query = $@"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
-/* An unparameterised batch runs at session scope, so a #temp table left on this connection is dropped first (#12725). */
-DROP TABLE IF EXISTS #bpr;
-DROP TABLE IF EXISTS #locked_objects;
+/* A #temp table of the same name left on this connection is dropped first (#12725). */
+IF OBJECT_ID(N'tempdb..#bpr') IS NOT NULL DROP TABLE #bpr;
+IF OBJECT_ID(N'tempdb..#locked_objects') IS NOT NULL DROP TABLE #locked_objects;
 
 DECLARE
     @product_version integer =
@@ -872,8 +872,8 @@ FROM @probe_failures
 ORDER BY
     name;
 
-DROP TABLE IF EXISTS #locked_objects;
-DROP TABLE IF EXISTS #bpr;";
+IF OBJECT_ID(N'tempdb..#locked_objects') IS NOT NULL DROP TABLE #locked_objects;
+IF OBJECT_ID(N'tempdb..#bpr') IS NOT NULL DROP TABLE #bpr;";
 
         /* The newest stored event, or with none the last successful read less the window. */
         var cutoffTime = context.Watermark ?? LastReadState.CutoffWithNoStoredEvent(context);

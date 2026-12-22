@@ -70,8 +70,8 @@ SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
 /* An unparameterised batch runs at session scope, so a #temp table left on this connection is dropped first (#12725). */
-DROP TABLE IF EXISTS #blocking;
-DROP TABLE IF EXISTS #locked_objects;
+IF OBJECT_ID(N'tempdb..#blocking') IS NOT NULL DROP TABLE #blocking;
+IF OBJECT_ID(N'tempdb..#locked_objects') IS NOT NULL DROP TABLE #locked_objects;
 
 SELECT /* PerformanceMonitorLite */
     database_name = DB_NAME(der_b.database_id),
@@ -374,8 +374,8 @@ LEFT JOIN #locked_objects AS lo
   AND lo.object_id = b.object_id
 OPTION(RECOMPILE);
 
-DROP TABLE IF EXISTS #locked_objects;
-DROP TABLE IF EXISTS #blocking;";
+IF OBJECT_ID(N'tempdb..#locked_objects') IS NOT NULL DROP TABLE #locked_objects;
+IF OBJECT_ID(N'tempdb..#blocking') IS NOT NULL DROP TABLE #blocking;";
 
     public override string Name => "dmv_blocking_snapshot";
 
