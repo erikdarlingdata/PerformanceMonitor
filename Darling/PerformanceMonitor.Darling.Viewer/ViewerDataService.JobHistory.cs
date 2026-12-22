@@ -310,7 +310,7 @@ public sealed partial class ViewerDataService
     /// </summary>
     internal static List<ViewerJobHistoryRow> ApplyJobHistoryWindow(List<ViewerJobHistoryRow> rows, DateTime sinceUtc, int limit)
     {
-        var kept = DarlingJobHistoryReader.ApplyWindow(rows.ConvertAll(ViewerJobHistoryRow.ToDto), sinceUtc, limit);
+        var kept = DarlingJobHistoryReader.ApplyWindow(rows.ConvertAll(ViewerJobHistoryRow.ToDto), sinceUtc, limit, untilUtc: null);
         return kept.ConvertAll(ViewerJobHistoryRow.From);
     }
 

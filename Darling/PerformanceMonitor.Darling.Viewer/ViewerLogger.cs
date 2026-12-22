@@ -7,11 +7,10 @@
  */
 
 using System;
-using System.Collections.Concurrent;
 using System.IO;
-using System.Text;
 using System.Threading;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -22,11 +21,10 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public static class ViewerLogger
 {
-    private static readonly ConcurrentQueue<string> s_buffer = new();
+    private static readonly SharedLogFile s_logFile = new(message => FormatLine("WARN", "ViewerLogger", message));
     private static readonly Timer s_flushTimer;
     private static string s_logDirectory = "";
     private static bool s_initialized;
-    private static readonly object s_flushLock = new();
 
     static ViewerLogger()
     {
@@ -102,38 +100,27 @@ public static class ViewerLogger
             return;
         }
 
-        s_buffer.Enqueue(LogLineText.Clean($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level,-5}] [{source}] {message}"));
+        s_logFile.Enqueue(FormatLine(level, source, message));
     }
 
-    /// <summary>Drains the buffer to today's log file. Serialized so the timer and shutdown never collide.</summary>
+    private static string FormatLine(string level, string source, string message) =>
+        LogLineText.Clean($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level,-5}] [{source}] {message}");
+
+    /// <summary>Appends the buffer to today's log file. A failed write keeps its lines for the next flush (#12590).</summary>
     public static void Flush()
     {
-        if (!s_initialized || s_buffer.IsEmpty)
-        {
-            return;
-        }
+        if (!s_initialized || s_logFile.HasNothingToWrite) return;
 
-        lock (s_flushLock)
-        {
-            try
-            {
-                var sb = new StringBuilder();
-                while (s_buffer.TryDequeue(out var line))
-                {
-                    sb.AppendLine(line);
-                }
+        s_logFile.Write(GetCurrentLogFile());
+    }
 
-                if (sb.Length > 0)
-                {
-                    /* #4281 review: AppendAllText's strict UTF-8 encoder throws on a lone surrogate, dropping the whole batch. */
-                    File.AppendAllText(GetCurrentLogFile(), sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                }
-            }
-            catch
-            {
-                /* Never let a logging failure crash the app. */
-            }
-        }
+    /// <summary><see cref="Flush"/> for a process about to exit: a failed write is tried again, because there is no
+    /// next flush (#12590). It waits for a flush that is mid-write.</summary>
+    public static void FlushBeforeExit()
+    {
+        if (!s_initialized) return;
+
+        s_logFile.WriteBeforeExit(GetCurrentLogFile());
     }
 
     /// <summary>Stops the flush timer, writes what is queued and stops logging until the next <see cref="Initialize"/>. The timer is
@@ -142,7 +129,7 @@ public static class ViewerLogger
     public static void Shutdown()
     {
         s_flushTimer.Change(Timeout.Infinite, Timeout.Infinite);
-        Flush();
+        FlushBeforeExit();
         s_initialized = false;
     }
 

@@ -386,33 +386,76 @@ public class MuteRule
         if (MetricName != null && !NamesMetric(context.MetricName))
             return false;
 
-        if (DatabasePattern != null &&
-            (context.DatabaseName == null ||
-             !context.DatabaseName.Contains(DatabasePattern, StringComparison.OrdinalIgnoreCase)))
-            return false;
-
-        if (QueryTextPattern != null &&
-            (context.QueryText == null ||
-             !context.QueryText.Contains(QueryTextPattern, StringComparison.OrdinalIgnoreCase)))
-            return false;
-
-        if (WaitTypePattern != null &&
-            (context.WaitType == null ||
-             !context.WaitType.Contains(WaitTypePattern, StringComparison.OrdinalIgnoreCase)))
-            return false;
-
-        if (JobNamePattern != null &&
-            (context.JobName == null ||
-             !context.JobName.Contains(JobNamePattern, StringComparison.OrdinalIgnoreCase)))
-            return false;
-
         if (ClientAppPattern != null &&
             (context.ClientAppName == null ||
              !context.ClientAppName.Contains(ClientAppPattern, StringComparison.OrdinalIgnoreCase)))
             return false;
 
-        return true;
+        /* #12626: an alert that covers several events is muted only when the rule covers every one of them. */
+        if (context.Events is { Count: > 0 } events)
+        {
+            foreach (var e in events)
+            {
+                if (!CoversEvent(e.DatabaseName, e.QueryTexts, e.WaitType, e.JobName))
+                    return false;
+            }
+
+            return true;
+        }
+
+        return CoversEvent(context.DatabaseName, new[] { context.QueryText }, context.WaitType, context.JobName);
     }
+
+    private bool CoversEvent(string? database, IReadOnlyList<string?> queryTexts, string? waitType, string? jobName) =>
+        Covers(DatabasePattern, database)
+        && (QueryTextPattern == null || CoversQuery(queryTexts))
+        && Covers(WaitTypePattern, waitType)
+        && Covers(JobNamePattern, jobName);
+
+    private static bool Covers(string? pattern, string? value) =>
+        pattern == null || (value != null && value.Contains(pattern, StringComparison.OrdinalIgnoreCase));
+
+    /* #12626: alert text holds a statement with its line breaks turned into spaces, so both sides are compared that way. */
+    private bool CoversQuery(IReadOnlyList<string?> queryTexts)
+    {
+        var pattern = CollapseWhitespace(QueryTextPattern!);
+        foreach (var text in queryTexts)
+        {
+            if (text != null && CollapseWhitespace(text).Contains(pattern, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static string CollapseWhitespace(string value)
+    {
+        var builder = new StringBuilder(value.Length);
+        var inRun = false;
+        foreach (var c in value)
+        {
+            if (char.IsWhiteSpace(c))
+            {
+                if (!inRun)
+                    builder.Append(' ');
+                inRun = true;
+                continue;
+            }
+
+            builder.Append(c);
+            inRun = false;
+        }
+
+        return builder.ToString();
+    }
+}
+
+/// <summary>One event of an alert that covers several (#12626): a blocked session, a deadlock, a long-running statement, a job.
+/// An event with no values is one the alert cannot describe, so no rule that names a dimension covers it.</summary>
+public sealed record AlertMuteEvent(
+    string? DatabaseName = null, IReadOnlyList<string?>? Queries = null, string? WaitType = null, string? JobName = null)
+{
+    public IReadOnlyList<string?> QueryTexts => Queries ?? Array.Empty<string?>();
 }
 
 public class AlertMuteContext
@@ -434,6 +477,10 @@ public class AlertMuteContext
     public string? QueryText { get; set; }
     public string? WaitType { get; set; }
     public string? JobName { get; set; }
+
+    /// <summary>The events the alert covers (#12626). When set, a rule's database, query, wait type and job patterns must
+    /// match every one of them, and the single values above are only what a mute dialog pre-fills.</summary>
+    public IReadOnlyList<AlertMuteEvent>? Events { get; set; }
 
     /// <summary>The source name inside an external alert's metric name (<c>External:&lt;source&gt;:&lt;key&gt;</c>,
     /// #5654), or null for any other metric name. For a surface that holds the stored metric name and not the
@@ -506,37 +553,77 @@ public class AlertMuteContext
            line breaks (#9576), so a title or a detail line that begins "Database: x" would read as a label line, so no dimension is pre-filled for it either. */
         if (metricName is not null && metricName.StartsWith(AlertFamily.ExternalMetricPrefix, StringComparison.Ordinal)) return;
 
+        var events = new List<AlertMuteEvent>();
+        var block = new List<string>();
+        var blankBefore = false;
+
+        foreach (var raw in detailText.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                blankBefore = true;
+            }
+            else if (blankBefore && !line.StartsWith("  ", StringComparison.Ordinal))
+            {
+                ParseItem(block, metricName, events);
+                block.Clear();
+                blankBefore = false;
+            }
+
+            block.Add(line);
+        }
+
+        ParseItem(block, metricName, events);
+        Events = events.Count > 0 ? events : null;
+    }
+
+    /* #12626: one item of the flattened detail, a heading line and its "  Label: Value" lines. */
+    private void ParseItem(List<string> lines, string? metricName, List<AlertMuteEvent> events)
+    {
+        if (lines.Count == 0) return;
+
+        var heading = lines[0].Trim();
+        string? database = null, waitType = null, jobName = null;
+        var queries = new List<string?>();
         System.Text.StringBuilder? queryBuilder = null;
-        var lines = detailText.Split('\n');
 
         foreach (var line in lines)
         {
             var trimmed = line.TrimStart();
 
-            if (DatabaseName == null && trimmed.StartsWith("Database: ", StringComparison.Ordinal))
+            if (database == null && trimmed.StartsWith("Database: ", StringComparison.Ordinal))
             {
-                FlushQuery(ref queryBuilder);
-                DatabaseName = trimmed.Substring("Database: ".Length).Trim();
+                FlushQuery(ref queryBuilder, queries);
+                database = trimmed.Substring("Database: ".Length).Trim();
             }
-            else if (WaitType == null && trimmed.StartsWith("Wait Type: ", StringComparison.Ordinal))
+            else if (waitType == null && trimmed.StartsWith("Wait Type: ", StringComparison.Ordinal))
             {
-                FlushQuery(ref queryBuilder);
-                WaitType = trimmed.Substring("Wait Type: ".Length).Trim();
+                FlushQuery(ref queryBuilder, queries);
+                waitType = trimmed.Substring("Wait Type: ".Length).Trim();
             }
-            else if (JobName == null && trimmed.StartsWith("Job Name: ", StringComparison.Ordinal))
+            else if (jobName == null && TryExtractJobName(trimmed, out var job))
             {
-                FlushQuery(ref queryBuilder);
-                JobName = trimmed.Substring("Job Name: ".Length).Trim();
+                FlushQuery(ref queryBuilder, queries);
+                jobName = job;
+            }
+            else if (jobName == null && metricName is null or "Long-Running Job"
+                && trimmed.StartsWith("Current Duration: ", StringComparison.Ordinal))
+            {
+                /* The Long-Running Job item names its job in the heading only. */
+                FlushQuery(ref queryBuilder, queries);
+                jobName = heading;
             }
             else if (ClientAppName == null && trimmed.StartsWith("Client Application: ", StringComparison.Ordinal))
             {
                 /* #5640: the Client Timeouts alert lists its client applications top first, and the FIRST line is the one a
                    mute dialog pre-fills (the same first-wins rule as Database). */
-                FlushQuery(ref queryBuilder);
+                FlushQuery(ref queryBuilder, queries);
                 ClientAppName = trimmed.Substring("Client Application: ".Length).Trim();
             }
-            else if (QueryText == null && queryBuilder == null && TryExtractQueryValue(trimmed, out var qv))
+            else if (TryExtractQueryValue(trimmed, out var qv))
             {
+                FlushQuery(ref queryBuilder, queries);
                 queryBuilder = new System.Text.StringBuilder(qv);
             }
             else if (queryBuilder != null)
@@ -545,7 +632,7 @@ public class AlertMuteContext
                 // with the two-space indent used by ContextToDetailText fields.
                 if (string.IsNullOrWhiteSpace(trimmed) || line.StartsWith("  ", StringComparison.Ordinal))
                 {
-                    FlushQuery(ref queryBuilder);
+                    FlushQuery(ref queryBuilder, queries);
                 }
                 else
                 {
@@ -554,14 +641,43 @@ public class AlertMuteContext
             }
         }
 
-        FlushQuery(ref queryBuilder);
+        FlushQuery(ref queryBuilder, queries);
+
+        DatabaseName ??= database;
+        WaitType ??= waitType;
+        JobName ??= jobName;
+        QueryText ??= queries.Count > 0 ? queries[0] : null;
+
+        /* "+N more ..." and a chain or session with no named values are events the text cannot describe. */
+        if (database != null || waitType != null || jobName != null || queries.Count > 0
+            || heading.StartsWith('+')
+            || heading.StartsWith("Blocking chain", StringComparison.Ordinal)
+            || heading.StartsWith("Session ", StringComparison.Ordinal)
+            || heading.StartsWith("Deadlock Victim", StringComparison.Ordinal))
+        {
+            events.Add(new AlertMuteEvent(database, queries, waitType, jobName));
+        }
     }
 
-    private void FlushQuery(ref System.Text.StringBuilder? builder)
+    private static void FlushQuery(ref System.Text.StringBuilder? builder, List<string?> queries)
     {
-        if (builder != null && QueryText == null)
-            QueryText = builder.ToString();
+        if (builder != null)
+            queries.Add(builder.ToString());
         builder = null;
+    }
+
+    private static bool TryExtractJobName(string trimmed, out string value)
+    {
+        foreach (var prefix in new[] { "Job: ", "Job Name: " })
+        {
+            if (trimmed.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                value = trimmed.Substring(prefix.Length).Trim();
+                return true;
+            }
+        }
+        value = "";
+        return false;
     }
 
     private static bool TryExtractQueryValue(string trimmed, out string value)

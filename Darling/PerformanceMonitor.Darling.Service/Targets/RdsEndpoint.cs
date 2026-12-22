@@ -32,15 +32,16 @@ public static class RdsEndpoint
 
        The suffix is matched loosely on purpose: commercial AWS, China (.com.cn) and GovCloud all differ
        there, and pinning the exact tail would silently refuse to parse a perfectly valid GovCloud endpoint.
-       What must be exact is the SECOND label, because that is what separates a cluster from an instance. */
+       What must be exact is the SECOND label, because that is what separates a cluster from an instance.
+       The AWS China regions put "rds" before the region (name.hash.rds.region.amazonaws.com.cn); both orders are accepted there. */
     private static readonly Regex s_endpoint = new(
-        @"^(?<name>[a-z0-9][a-z0-9-]*)\.(?<second>cluster-ro-[a-z0-9]+|cluster-custom-[a-z0-9]+|cluster-[a-z0-9]+|[a-z0-9]+)\.(?<region>[a-z]{2}(?:-[a-z]+)+-\d)\.rds\.",
+        @"^(?<name>[a-z0-9][a-z0-9-]*)\.(?<second>cluster-ro-[a-z0-9]+|cluster-custom-[a-z0-9]+|cluster-[a-z0-9]+|[a-z0-9]+)\.(?:(?<region>[a-z]{2}(?:-[a-z]+)+-\d)\.rds\.|rds\.(?<region>cn-[a-z]+-\d)\.amazonaws\.com\.cn)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /* RDS Proxy:   name.proxy-hash.region.rds.amazonaws.com, and a proxy's own endpoints add a label in front
        (endpointname.endpoint.proxy-hash.region.rds.amazonaws.com). */
     private static readonly Regex s_proxy = new(
-        @"(?:^|\.)proxy-[a-z0-9]+\.[a-z]{2}(?:-[a-z]+)+-\d\.rds\.",
+        @"(?:^|\.)proxy-[a-z0-9]+\.(?:[a-z]{2}(?:-[a-z]+)+-\d\.rds\.|rds\.cn-[a-z]+-\d\.amazonaws\.com\.cn)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>

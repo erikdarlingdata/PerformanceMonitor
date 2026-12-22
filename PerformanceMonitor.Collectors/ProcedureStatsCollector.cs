@@ -128,8 +128,7 @@ public sealed class ProcedureStatsCollector : CollectorDefinitionBase<ProcedureS
     public readonly record struct PlanPhaseResult(
         string? PlanXml, long? PlanBytes, long? StatementCount, DateTime? LastStatementCompile, long? GenerationSum);
 
-    /* The seven delta group names. ComputeDeltas spells each as a literal at its call site, because the
-       DeltaFamilySeedingCensusTests census reads the groups a collector passes from its source text; these constants
+    /* The seven delta group names. ComputeDeltas spells each as a literal at its call site; these constants
        are what the idle skip PEEKS, and ProcedureStatsIdleSkipTests fails if a name here drifts from a call site. */
     private const string ExecGroup = "proc_stats_exec";
     private const string WorkerGroup = "proc_stats_worker";

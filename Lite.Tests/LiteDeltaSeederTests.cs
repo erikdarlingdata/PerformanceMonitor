@@ -7,6 +7,9 @@
  */
 
 using System;
+using PerformanceMonitor.Common;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -30,9 +33,7 @@ namespace PerformanceMonitorLite.Tests;
 ///
 /// <para><see cref="DarlingDeltaSeederTests"/> pins the same properties on the Postgres side. The
 /// two apps hold their own copy of these queries by deliberate design, so each side pins its
-/// own; a change to one that is not mirrored fails the other's suite — and
-/// <see cref="DeltaFamilySeedingCensusTests"/> reads both sources and asserts the shared ones are
-/// byte-identical.</para>
+/// own; a change to one must be mirrored in the other.</para>
 ///
 /// <para>#3540 A4 widened the seed from four families to every delta family Lite monitors, plus the
 /// per-group pass window the #2235 series-age rescue reads. The end-to-end tests below run the real
@@ -61,6 +62,58 @@ public sealed class LiteDeltaSeederTests : IClassFixture<SharedDuckDbFixture>, I
     }
 
     public void Dispose() => _seedConn?.Dispose();
+
+    /// <summary>
+    /// Every delta family Lite stores is read back after a restart (#3540): a family that is not seeded takes the
+    /// first-sighting path and stores one interval of quiet per restart. One row per family, each under its own
+    /// server, so a baseline under a server can only have come from that family's table.
+    /// </summary>
+    [Fact]
+    public async Task Seed_EveryDeltaFamilyLiteStores_HasABaselineAfterARestart()
+    {
+        var liteTables = DuckDbSchemaGenerator.CollectorTableNames().ToHashSet(StringComparer.Ordinal);
+        var families = CollectorDeltaCalculator.DeltaFamilyCollectors.Select(f => CollectorCatalog.Find(f)!)
+            .Where(d => liteTables.Contains(d.TargetTable)).ToArray();
+        Assert.NotEmpty(families);
+
+        _seedConn = _duckDb.CreateConnection();
+        await _seedConn.OpenAsync(TestContext.Current.CancellationToken);
+        for (var i = 0; i < families.Length; i++)
+        {
+            var columns = new List<(string Name, string Type)>();
+            using (var read = _seedConn.CreateCommand())
+            {
+                read.CommandText = $"SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '{families[i].TargetTable}' ORDER BY ordinal_position";
+                using var reader = read.ExecuteReader();
+                while (reader.Read())
+                {
+                    columns.Add((reader.GetString(0), reader.GetString(1)));
+                }
+            }
+
+            var collected = DateTime.UtcNow.AddMinutes(-1).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+            var values = columns.Select(c =>
+                c.Name == "server_id" ? (-700000 - i).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : c.Type.StartsWith("TIMESTAMP", StringComparison.Ordinal) ? $"'{collected}'"
+                : c.Type == "VARCHAR" ? "'x'"
+                : c.Type == "BLOB" ? "'x'::BLOB"
+                : c.Type == "BOOLEAN" ? "false"
+                : "1");
+            using var insert = _seedConn.CreateCommand();
+            insert.CommandText = $"INSERT INTO {families[i].TargetTable} ({string.Join(", ", columns.Select(c => c.Name))}) VALUES ({string.Join(", ", values)})";
+            insert.ExecuteNonQuery();
+        }
+
+        var deltas = new DeltaCalculator();
+        await deltas.SeedFromDatabaseAsync(_duckDb);
+
+        var cache = (System.Collections.IDictionary)typeof(CollectorDeltaCalculator)
+            .GetField("_cache", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(deltas)!;
+        var unseeded = families.Where((_, i) => cache[-700000 - i] is not System.Collections.ICollection { Count: > 0 })
+            .Select(d => d.Name).ToArray();
+        Assert.True(unseeded.Length == 0, "No baseline was seeded for: " + string.Join(", ", unseeded));
+    }
 
     public static TheoryData<string, string> SeedQueries() => new()
     {

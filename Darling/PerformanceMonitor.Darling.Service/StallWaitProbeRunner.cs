@@ -11,6 +11,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
@@ -133,20 +134,7 @@ DELETE FROM collect.collector_stall_probes WHERE probe_time < $1;";
         }
         catch (Exception ex)
         {
-            /* Classified on the PHASE and on the TOKEN, never on the exception type — the
-               ItemBudgetExpired reasoning: cancelling a SqlClient operation does not reliably surface as
-               OperationCanceledException, and a service shutdown must not be mislabelled as the probe's own
-               deadline. Whether the connection opened is what separates the connect outcomes from the query
-               ones, which is the split #2880 asks to be able to see. */
-            var timedOut = budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested;
-
-            outcome = (connected, timedOut) switch
-            {
-                (false, true) => StallWaitProbePolicy.OutcomeConnectTimedOut,
-                (false, false) => StallWaitProbePolicy.OutcomeConnectFailed,
-                (true, true) => StallWaitProbePolicy.OutcomeQueryTimedOut,
-                (true, false) => StallWaitProbePolicy.OutcomeQueryFailed,
-            };
+            outcome = FailureOutcome(ex, connected, budget.IsCancellationRequested, cancellationToken.IsCancellationRequested);
 
             error = Truncate(ex.Message);
 
@@ -174,6 +162,25 @@ DELETE FROM collect.collector_stall_probes WHERE probe_time < $1;";
         await StoreAsync(
             postgres, server, collectorName, wallClockBudget, observation, probeTime,
             outcome, connectMs, queryMs, sample, error, logger).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The outcome of a probe that threw. Whether the connection opened separates the connect outcomes from the query ones, the split
+    /// #2880 asks to be able to see. A timeout is either the probe's own budget, read from the TOKEN (cancelling a SqlClient operation
+    /// does not reliably surface as <see cref="OperationCanceledException"/>), or SqlClient's own command or connect timeout (error
+    /// -2), which fires first for a slow query because it is shorter than the budget (#12597). A service stop is neither.
+    /// </summary>
+    internal static string FailureOutcome(Exception exception, bool connected, bool budgetExpired, bool serviceStopping)
+    {
+        var timedOut = !serviceStopping && (budgetExpired || exception is SqlException { Number: -2 });
+
+        return (connected, timedOut) switch
+        {
+            (false, true) => StallWaitProbePolicy.OutcomeConnectTimedOut,
+            (false, false) => StallWaitProbePolicy.OutcomeConnectFailed,
+            (true, true) => StallWaitProbePolicy.OutcomeQueryTimedOut,
+            (true, false) => StallWaitProbePolicy.OutcomeQueryFailed,
+        };
     }
 
     private static async Task StoreAsync(
