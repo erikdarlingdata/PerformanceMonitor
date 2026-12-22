@@ -1928,4 +1928,4 @@ table.data tr[aria-pressed]:focus-visible { outline: 2px solid var(--accent); ou
 .store-health-measure table.kv td { padding: 0.15rem 0; }
 
 /* A routine late data start: the caption's look on a notice (util.js noticeStrip). */
-.strip.notice.quiet { border-color: transparent; background: none; color: var(--muted); padding-top: 0.15rem; padding-bottom: 0.15rem; }
+.strip.notice[data-quiet] { border-color: transparent; background: none; color: var(--muted); padding-top: 0.15rem; padding-bottom: 0.15rem; }

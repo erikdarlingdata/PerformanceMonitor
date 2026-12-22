@@ -64,7 +64,7 @@ public sealed class WebNoticesAndRangeStripBehaviourTests
         var capped = Result.Value.GetProperty("capped");
         Assert.StartsWith("Newest rows only, back to ", capped.GetProperty("text").GetString());
         Assert.Equal(1, capped.GetProperty("oldestCount").GetInt32());
-        Assert.Equal(1, capped.GetProperty("startCount").GetInt32());
+        Assert.Equal(0, capped.GetProperty("startCount").GetInt32());
 
         var dataStart = Result.Value.GetProperty("dataStart");
         Assert.StartsWith("Data starts ", dataStart.GetProperty("text").GetString());

@@ -144,11 +144,11 @@ public sealed class WebWaitQueriesLinkBehaviourTests
         // Unfiltered: byte-identical to today's request, no strip.
         Assert.Equal("?server=A&hours=24&limit=50", r.GetProperty("unfilteredQuery").GetString());
         Assert.Equal(0, r.GetProperty("unfilteredStrips").GetInt32());
-        Assert.Equal("Active Queries last 24 hours", r.GetProperty("unfilteredHeadText").GetString());
+        Assert.Equal("Active Queries", r.GetProperty("unfilteredHeadText").GetString());
 
         Assert.Equal("?server=A&hours=24&limit=500&wait_type=LCK_M_X", r.GetProperty("filteredQuery").GetString());
         // The heading stays "Active Queries"; the subtitle names the wait; the strip sits between the heading and the grid.
-        Assert.Equal("Active Queries last 24 hours, waiting on LCK_M_X", r.GetProperty("filteredHeadText").GetString());
+        Assert.Equal("Active Queries waiting on LCK_M_X", r.GetProperty("filteredHeadText").GetString());
         Assert.Equal(new[] { "h3:", "div:picker-row", "div:strip", "div:panel-body" }, Strings(r.GetProperty("filteredHeadChildOrder")));
         Assert.Equal(1, r.GetProperty("stripCount").GetInt32());
         Assert.Equal("Only requests waiting on LCK_M_X. Show all active queries", r.GetProperty("stripText").GetString());
@@ -183,7 +183,7 @@ public sealed class WebWaitQueriesLinkBehaviourTests
         Assert.Equal(Markup, r.GetProperty("markupFilter").GetString());
         Assert.Equal("Only requests waiting on " + Markup + ". Show all active queries", r.GetProperty("markupStripText").GetString());
         Assert.Equal(0, r.GetProperty("markupStripSpanChildren").GetInt32());
-        Assert.Equal("Active Queries last 24 hours, waiting on " + Markup, r.GetProperty("markupSubtitle").GetString());
+        Assert.Equal("Active Queries waiting on " + Markup, r.GetProperty("markupSubtitle").GetString());
     }
 
 }

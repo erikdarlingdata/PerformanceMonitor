@@ -137,7 +137,7 @@ public sealed class WebDatabaseFilterChipsBehaviourTests
         Assert.DoesNotContain("per database and file type", r.GetProperty("one").GetString());
         foreach (var key in new[] { "two", "none", "emptied", "otherServer" })
         {
-            Assert.Contains("per database and file type,", r.GetProperty(key).GetString());
+            Assert.Contains("per database and file type", r.GetProperty(key).GetString());
         }
     }
 

@@ -344,7 +344,7 @@ export function noValuesText(data) {
 export function noticeStrip(message) {
   const text = startOfSentence(localizeIsoText(plainText(message)));
   /* A late data start is a routine fact, so it is the quiet caption. */
-  return el("div", { class: text.startsWith("Data starts ") ? "strip notice quiet" : "strip notice", role: "status" }, [text]);
+  return el("div", { class: "strip notice", role: "status", ...(text.startsWith("Data starts ") ? { "data-quiet": "1" } : {}) }, [text]);
 }
 
 /**
