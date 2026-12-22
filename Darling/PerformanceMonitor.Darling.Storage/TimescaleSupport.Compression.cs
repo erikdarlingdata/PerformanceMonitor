@@ -122,10 +122,8 @@ public static partial class TimescaleSupport
     public const string QueryStatsOrderBy = "query_hash, collection_time DESC";
 
     /// <summary>
-    /// The orderby the enable statement sets for <paramref name="table"/> and the convergence read compares against, or <c>null</c>
-    /// for TimescaleDB's default (every table but query_stats, #11404). Spelled as <see cref="CompressionEnabledStateSql"/> reads it
-    /// back from <c>compression_settings</c>: <c> DESC</c> when <c>orderby_asc</c> is false, NULLS FIRST or LAST only when it differs
-    /// from the direction's default. A schema-qualified name matches by its last part.
+    /// The orderby for <paramref name="table"/>, or <c>null</c> for the default (#11404), spelled as
+    /// <see cref="CompressionEnabledStateSql"/> reads it back so the two compare equal.
     /// </summary>
     public static string? CompressionOrderByFor(string table)
     {
@@ -167,12 +165,8 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// One collector table's background compression policy, <c>if_not_exists</c> so a re-apply is a no-op.
-    /// <para>Alone it only fixes fresh stores: <c>if_not_exists</c> returns <c>-1</c> and does not reconcile a different
-    /// <c>schedule_interval</c> (measured on 2.28.1), so <see cref="ConvergeCompressionScheduleAsync"/> exists (#1778). Omitting the
-    /// argument is not the same as passing it.</para>
-    /// <para><c>initial_start</c> puts the job on this table's slot on the <see cref="CompressionPhaseMinutes"/> grid (#3035). The
-    /// <c>-1</c> skip keys on the policy existing, so the phase reaches a deployed store only through the converge.</para>
+    /// One collector table's compression policy. <c>if_not_exists</c> returns <c>-1</c> without reconciling a different
+    /// schedule or phase, so existing stores need <see cref="ConvergeCompressionScheduleAsync"/> (#1778, #3035).
     /// </summary>
     public static string AddCompressionPolicySql(ICollectorSchemaInfo schema)
     {
@@ -185,14 +179,9 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// The raw-name compression-policy overload: the collection_log path (see <see cref="CreateHypertableSql(string, string)"/>),
-    /// and the one that carries the phase.
-    /// <para><c>initial_start</c> puts the job on a fixed schedule (#3035): without it TimescaleDB computes each next start from the
-    /// previous finish, so a policy drifts by its own runtime and crosses each fixed refresh slot in turn. A table outside
-    /// <see cref="CompressionPhaseOrder"/> gets the statement without it.</para>
-    /// <para>The bare name is a caller invariant: <c>add_compression_policy</c> resolves it through the search path, so both callers
-    /// pass names this product owns (<see cref="ApplyCompressionPolicyAsync"/> walks <see cref="HypertableTables"/>,
-    /// <see cref="EnsureCollectionLogHypertableAsync"/> passes <see cref="CollectionLogTable"/>).</para>
+    /// The raw-name compression-policy overload. <c>initial_start</c> puts the job on a fixed schedule (#3035), so it does
+    /// not drift across the refresh slots. A table outside <see cref="CompressionPhaseOrder"/> gets none.
+    /// <para>The bare name resolves through the search path, so callers pass only names this product owns.</para>
     /// </summary>
     public static string AddCompressionPolicySql(string table)
     {
@@ -204,10 +193,8 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// <c>compress_after</c> for <paramref name="table"/> as an INTERVAL literal: <see cref="CompressAfterDays"/> plus the table's
-    /// <see cref="HeavyCompressAfterOffsetHours"/> entry. Accepts a bare or <c>collect.</c>-qualified name, as
-    /// <see cref="TryCompressionPhaseMinutesFor"/> does.
-    /// <para>Rendered as <c>'N days M hours'</c> so <c>timescaledb_information.jobs.config</c> shows the day and the stagger separately.</para>
+    /// <c>compress_after</c> for <paramref name="table"/>: <see cref="CompressAfterDays"/> plus its
+    /// <see cref="HeavyCompressAfterOffsetHours"/> entry. Accepts a bare or <c>collect.</c>-qualified name.
     /// </summary>
     public static string CompressAfterFor(string table)
     {
@@ -234,10 +221,8 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// Converts every collector table to a hypertable (<see cref="ConvertedTables"/> scope, <see cref="CreateHypertableSql"/>
-    /// per table). Failure-isolated per table: a failed conversion warns and the sweep continues, and the table stays a plain
-    /// PG table (COPY and DELETE-based retention are hypertable-agnostic) and is retried on the next start. Returns the number
-    /// of tables that converted or no-op'd cleanly.
+    /// Converts every collector table to a hypertable, failure-isolated per table. A failed one stays a plain table and is
+    /// retried on the next start. Returns the number converted or already converted.
     /// </summary>
     public static Task<int> ConvertToHypertablesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default) =>
         ConvertToHypertablesAsync(connection, logger, AttentionConversionMaxHeapBytes, cancellationToken);
@@ -249,10 +234,8 @@ public static partial class TimescaleSupport
     internal const long AttentionConversionMaxHeapBytes = 64L * 1024 * 1024;
 
     /// <summary>
-    /// The conversion walk with the attention heap limit given. <c>attention_events</c> is converted when its own heap is under
-    /// <paramref name="attentionMaxHeapBytes"/>, read from the table and not from what the swap did: a hypertable's parent has
-    /// no heap, a swapped table is empty, and a populated plain table the swap could not move (a busy lock) is big. The hourly
-    /// pass skips that table until the swap succeeds.
+    /// <c>attention_events</c> is converted only when its heap is under <paramref name="attentionMaxHeapBytes"/>. A
+    /// populated plain table that the swap could not move is big, and the hourly pass skips it until the swap succeeds.
     /// </summary>
     internal static async Task<int> ConvertToHypertablesAsync(
         NpgsqlConnection connection, ILogger? logger, long attentionMaxHeapBytes, CancellationToken cancellationToken = default)
@@ -335,11 +318,8 @@ public static partial class TimescaleSupport
     internal const string AttentionSwapLockTimeout = "5s";
 
     /// <summary>
-    /// Runs <see cref="PgMigrations.AttentionSwapSql"/> in its own transaction (#8967): on a store with TimescaleDB and a
-    /// populated plain <c>collect.attention_events</c>, renames it to <c>_legacy</c> and puts an empty table in its place for
-    /// the conversion. A no-op for an empty, fresh, plain-PostgreSQL, converted or swapped table. Failure-isolated: a busy lock
-    /// or other fault warns, rolls back and leaves the table as it was. Whether the conversion may then copy the table is
-    /// decided from its size, not here.
+    /// Runs <see cref="PgMigrations.AttentionSwapSql"/> in its own transaction (#8967), swapping a populated plain
+    /// <c>attention_events</c> to <c>_legacy</c> so an empty table can be converted. A busy lock warns and rolls back.
     /// </summary>
     internal static async Task SwapAttentionEventsAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -407,14 +387,9 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// Runs DDL that takes an AccessExclusiveLock (the compression-settings ALTER on a hypertable or aggregate) without
-    /// queueing indefinitely. The statements run in ONE transaction behind <c>SET LOCAL lock_timeout</c>
-    /// (<see cref="HourlyDdlLockTimeout"/>, or the internal <c>lockTimeoutOverride</c> a test passes), because <c>SET LOCAL</c>
-    /// outside a transaction is a no-op and a waiting AccessExclusiveLock request holds up every collector write behind it.
-    /// A busy lock (<c>55P03</c>) costs one Information line and the next hourly pass retries. The same <paramref name="what"/>
-    /// busy <see cref="BoundedDdlBusyStreaks.EscalateAfter"/> passes in a row costs ONE Warning, and the Information line after
-    /// its eventual success says how long it was busy. Any other failure rolls back, costs one Warning and clears the streak.
-    /// Neither throws, so the caller keeps its per-table isolation. Cancellation propagates.
+    /// Runs AccessExclusiveLock DDL in one transaction behind <c>SET LOCAL lock_timeout</c>, because a waiting lock request
+    /// holds up every collector write behind it. A busy lock (55P03) is retried next pass, with one Warning after
+    /// <see cref="BoundedDdlBusyStreaks.EscalateAfter"/> passes. Only cancellation throws.
     /// </summary>
     internal static Task<BoundedDdlOutcome> TryRunBoundedDdlAsync(
         NpgsqlConnection connection, IReadOnlyList<string> statements, ILogger? logger, string what, CancellationToken cancellationToken,
@@ -432,14 +407,11 @@ public static partial class TimescaleSupport
             logger, what, cancellationToken, streaks: streaks);
 
     /// <summary>
-    /// <see cref="TryRunBoundedDdlAsync(NpgsqlConnection, IReadOnlyList{string}, ILogger, string, CancellationToken, BoundedDdlBusyStreaks)"/>
-    /// for a body that needs a statement's result (#5574: the chunk re-group counts its rows between the decompress and the
-    /// compress). <paramref name="body"/> runs in the same transaction behind the same <c>SET LOCAL lock_timeout</c>. The list
-    /// overload is this one with a loop for a body.
+    /// The list overload of <c>TryRunBoundedDdlAsync</c> with a <paramref name="body"/> that can use a statement's result
+    /// (#5574), in the same transaction and lock timeout.
     /// </summary>
     /// <param name="streaks">
-    /// #5672: the test seam for the busy streak. Production passes null and shares <see cref="BusyStreaks"/>. A test that counts
-    /// passes gives its own registry, because another class's <c>BusyStreaks.Reset()</c> clears every key.
+    /// Test seam for the busy streak (#5672). Null shares <see cref="BusyStreaks"/>.
     /// </param>
     internal static async Task<BoundedDdlOutcome> TryRunBoundedDdlAsync(
         NpgsqlConnection connection, Func<NpgsqlTransaction, Task> body, ILogger? logger, string what, CancellationToken cancellationToken,
@@ -522,19 +494,11 @@ public static partial class TimescaleSupport
             || (ex is PostgresException { SqlState: PostgresErrorCodes.QueryCanceled }));
 
     /// <summary>
-    /// Enables compression and adds the <see cref="CompressAfterDays"/>-day background policy on every collector table,
-    /// failure-isolated per table (a table that failed hypertable conversion warns and stays uncompressed). Compressed chunks
-    /// stay queryable: this is Darling's archival tier. Returns the number of tables with a policy in place.
-    ///
-    /// <para>The enable ALTER runs through <see cref="TryRunBoundedDdlAsync"/>: it takes an AccessExclusiveLock, so behind a
-    /// long reader it gives up after <see cref="HourlyDdlLockTimeout"/> instead of queueing every collector write. A table
-    /// whose ALTER was busy or failed gets no policy call this pass and the next hourly pass retries. The policy call stays
-    /// outside that transaction because it takes no exclusive lock on the hypertable.</para>
-    ///
-    /// <para><paramref name="hourly"/> is true on the hourly maintenance pass, which runs beside live collection, and false on
-    /// the start path, where none runs. When the settings read fails (<see cref="ReadTablesNeedingCompressionEnableAsync"/>
-    /// returns <c>null</c>), the start path issues every enable ALTER, bounded, and the hourly pass skips them with one Warning
-    /// and reads again next pass.</para>
+    /// Enables compression and adds the background policy on every collector table, failure-isolated per table. Returns the
+    /// number of tables with a policy.
+    /// <para>The ALTER takes AccessExclusiveLock, so it is bounded (<see cref="TryRunBoundedDdlAsync"/>). When the settings
+    /// read fails, the start path issues every ALTER, and the <paramref name="hourly"/> pass, which runs beside collection,
+    /// skips them.</para>
     /// </summary>
     public static Task<int> ApplyCompressionPolicyAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default) =>
         ApplyCompressionPolicyAsync(connection, logger, hourly: false, cancellationToken);
@@ -631,11 +595,9 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// #11955: the per-batch sparse entries <c>collect.query_stats</c> compresses with. <c>minmax(sample_interval_seconds)</c>
-    /// lets a read of the restart rows (value 0) skip a batch that has none. An explicit list replaces the entries
-    /// TimescaleDB derives from the table's indexes, so the bloom from <c>idx_query_stats_server_hash_time</c> is named again.
-    /// <see cref="ConvergeRestartRowSparseIndexAsync"/> looks only for the minmax entry, so a change to this list or to
-    /// <see cref="ProcedureStatsSparseIndex"/> needs its own step to reach a store that has it.
+    /// The sparse entries <c>query_stats</c> compresses with (#11955). An explicit list replaces the derived ones, so the
+    /// index's bloom is named again. <see cref="ConvergeRestartRowSparseIndexAsync"/> checks only for the minmax entry, so
+    /// a change to this list or <see cref="ProcedureStatsSparseIndex"/> needs its own step to reach an existing store.
     /// </summary>
     public const string QueryStatsSparseIndex = "minmax(sample_interval_seconds), bloom(query_hash, collection_time)";
 
@@ -690,11 +652,8 @@ AND   h.compression_enabled
 AND   h.hypertable_name = ANY($1)";
 
     /// <summary>
-    /// #11955: gives <c>query_stats</c> and <c>procedure_stats</c> the restart-row sparse entry
-    /// (<see cref="QueryStatsSparseIndex"/>) on a TimescaleDB that takes one (<see cref="RestartRowSparseIndexMinVersion"/>),
-    /// once. An older release, a plain PostgreSQL store and a table with the entry are left alone, so the statement (an
-    /// AccessExclusiveLock like every settings ALTER) runs once per table. A busy table is retried next pass. Chunks already
-    /// compressed are not touched. Returns how many tables the statement was applied to.
+    /// Adds the restart-row sparse entry (#11955) once, on TimescaleDB from <see cref="RestartRowSparseIndexMinVersion"/>,
+    /// because the ALTER takes AccessExclusiveLock. Compressed chunks are not touched. Returns tables applied.
     /// </summary>
     public static async Task<int> ConvergeRestartRowSparseIndexAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {
@@ -753,22 +712,9 @@ AND   h.hypertable_name = ANY($1)";
     }
 
     /// <summary>
-    /// Which hypertables in <c>collect</c> already have compression enabled, and with which <c>segmentby</c>: ONE read for the
-    /// whole sweep, so the enable ALTER can be skipped on tables that carry it (#3817).
-    ///
-    /// <para><c>ALTER TABLE ... SET (timescaledb.compress ...)</c> is idempotent in effect but not in cost: it takes an
-    /// <c>AccessExclusiveLock</c> even when every setting matches (TimescaleDB 2.28.1). Behind a session holding a plain
-    /// <c>SELECT</c>, the no-op ALTER waits and an <c>INSERT</c> queues behind it, a convoy where one long reader plus one
-    /// no-op DDL blocks every writer. #3817 put these statements on the hourly tick, inside the window collectors are COPYing,
-    /// so the ALTER is conditional on this read.</para>
-    ///
-    /// <para>Uses <c>timescaledb_information.compression_settings</c> rather than the 2.18+
-    /// <c>hypertable_compression_settings</c>, which is younger than the 2.x floor this file targets. Joined LEFT from
-    /// <c>hypertables</c> so a table with compression enabled and NO segmentby differs from one not enabled. Both need the
-    /// ALTER, and only "enabled AND segmentby is exactly ours" is skippable.</para>
-    ///
-    /// <para>Scoped to <c>collect</c> for the reason <see cref="CompressionPolicyStateSql"/> gives: a bring-your-own store may
-    /// carry its own <c>wait_stats</c> hypertable elsewhere.</para>
+    /// Which <c>collect</c> hypertables have compression enabled and with which <c>segmentby</c>. The enable ALTER takes
+    /// <c>AccessExclusiveLock</c> even when nothing changes, so it is skipped on tables that already match (#3817).
+    /// <para>Uses <c>compression_settings</c> because <c>hypertable_compression_settings</c> needs TimescaleDB 2.18+.</para>
     /// </summary>
     public const string CompressionEnabledStateSql = $@"
 SELECT
@@ -805,13 +751,9 @@ WHERE h.hypertable_schema = 'collect'";
                    ', ' ORDER BY cs.orderby_column_index)";
 
     /// <summary>
-    /// Every <c>collect</c> hypertable that ALREADY has compression enabled with exactly the segmentby
-    /// <see cref="CompressionSegmentByFor"/> gives it, the CONVERGED set. The enable ALTER is issued for every table NOT in it
-    /// (#3817). A table absent from the read (not a hypertable yet, or a catalog too old for the view) needs the ALTER: a
-    /// needless ALTER costs one lock and a skipped one leaves a table that never compresses.
-    ///
-    /// <para>If the read throws, this returns <c>null</c> and the caller issues every ALTER, so a store that cannot answer one
-    /// catalog query keeps converging its compression settings.</para>
+    /// The <c>collect</c> hypertables already compressed with the wanted segmentby, so the rest get the enable ALTER
+    /// (#3817). A needless ALTER costs one lock, a skipped one leaves a table that never compresses. A failed read returns
+    /// <c>null</c> and the caller issues every ALTER.
     /// </summary>
     public static async Task<IReadOnlySet<string>?> ReadTablesNeedingCompressionEnableAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -857,30 +799,12 @@ WHERE h.hypertable_schema = 'collect'";
     }
 
     /// <summary>
-    /// Every COMPRESSION-policy job's schedule, with the three things a converged policy is made of: the cadence it wakes on,
-    /// whether that cadence is a FIXED schedule, and which minute of the hour it starts on.
-    ///
-    /// <para>Unfiltered, with staleness decided in C# (#3035): the wanted minute is PER HYPERTABLE, so no single SQL literal
-    /// can express the phase test, and a job stale only on its phase would be filtered out before the caller saw it. The
-    /// cadence is emitted as SECONDS as well as text so <c>01:00:00</c> and <c>1 hour</c> cannot read as a difference and
-    /// re-alter the same job every start (#1778). The text stays because the operator's log line names the cadence the policy
-    /// LEFT.</para>
-    ///
-    /// <para>Scoped to compression jobs the SAME tolerant way <see cref="ReadStuckPolicyJobsAsync"/> is
-    /// (<c>policy_compression</c> plus the 2.18+ <c>columnstore</c> rebrand). Retention, refresh and reorder jobs are
-    /// untouched, and retention jobs carry an armed/paused state (#1680) this must never disturb.</para>
-    ///
-    /// <para><c>fixed_schedule</c> and <c>initial_start</c> entered <c>timescaledb_information.jobs</c> later than
-    /// <c>schedule_interval</c>, so on an older store this statement throws. The caller retries with
-    /// <see cref="CompressionCadenceOnlyStateSql"/> instead of returning zero.</para>
-    ///
-    /// <para>The phase is a minute-of-hour converted to UTC: a bare <c>EXTRACT(MINUTE FROM initial_start)</c> reads the SESSION
-    /// time zone, a store-wide silent skew on half-hour and quarter-hour zones.</para>
-    ///
-    /// <para><c>hypertable_schema</c> is selected because a bare name is not an identity: <see cref="CompressionPhaseOrder"/>
-    /// holds bare table names, so a bring-your-own <c>wait_stats</c> in another schema would otherwise be given a minute. The
-    /// cadence converge stays unscoped (#1778), so the schema gates the PHASE only. Columns are appended so every ordinal the
-    /// reader uses keeps its position.</para>
+    /// Every compression-policy job's cadence, fixed-schedule flag and start minute. Unfiltered, with staleness decided in
+    /// C#, because the wanted minute is per hypertable (#3035). The cadence is also read as seconds so <c>01:00:00</c> and
+    /// <c>1 hour</c> compare equal (#1778).
+    /// <para><c>fixed_schedule</c> and <c>initial_start</c> are missing on older TimescaleDB, where the caller falls back to
+    /// <see cref="CompressionCadenceOnlyStateSql"/>. The minute is converted to UTC, because a bare <c>EXTRACT</c> reads the
+    /// session time zone. <c>hypertable_schema</c> gates the phase only, so a foreign <c>wait_stats</c> gets no minute.</para>
     /// </summary>
     public const string CompressionPolicyStateSql = @"
 SELECT
@@ -899,18 +823,8 @@ FROM timescaledb_information.jobs AS j
 WHERE (j.proc_name LIKE '%compression%' OR j.proc_name LIKE '%columnstore%')";
 
     /// <summary>
-    /// <see cref="CompressionPolicyStateSql"/> minus the two columns the PHASE needs, the fallback for a store whose
-    /// <c>timescaledb_information.jobs</c> lacks them.
-    ///
-    /// <para>Widening a read can turn a partial capability into a total outage: a store without <c>fixed_schedule</c> and
-    /// <c>initial_start</c> would throw on the wide read, be caught, return 0, and lose the cadence converge (#1778) it
-    /// needs only <c>schedule_interval</c> for. Falling back keeps cadence converged and skips the phase.</para>
-    ///
-    /// <para>No TimescaleDB floor is declared or checked. <see cref="EnableCompressionSql"/> prefers the pre-2.18 vocabulary
-    /// "for compatibility across 2.x", and fixed-schedule jobs are a later 2.x addition than <c>schedule_interval</c>, so
-    /// inside that target the two columns cannot be assumed present.</para>
-    ///
-    /// <para>The first four columns match the wide read's, in order, because the caller reads both with one set of ordinals.</para>
+    /// <see cref="CompressionPolicyStateSql"/> without <c>fixed_schedule</c> and <c>initial_start</c>, for a TimescaleDB
+    /// that lacks them, so the cadence still converges (#1778). The first columns match the wide read's ordinals.
     /// </summary>
     public const string CompressionCadenceOnlyStateSql = @"
 SELECT
@@ -922,30 +836,18 @@ FROM timescaledb_information.jobs AS j
 WHERE (j.proc_name LIKE '%compression%' OR j.proc_name LIKE '%columnstore%')";
 
     /// <summary>
-    /// Retunes one existing compression policy to <see cref="CompressScheduleInterval"/>. The job id is BOUND as <c>$1</c> and
-    /// cast <c>::integer</c>: <c>alter_job</c> takes <c>job_id INTEGER</c> and PostgreSQL does not down-cast bigint during
-    /// function resolution (#1586). The interval is a compile-time constant, so it interpolates.
-    ///
-    /// <para>Only <c>schedule_interval</c> is passed, and every other <c>alter_job</c> parameter defaults to NULL, which
-    /// TimescaleDB reads as "leave unchanged", so this cannot arm a paused job or alter eligibility. The change also
-    /// re-anchors <c>next_start</c> immediately (2.28.1), so the new cadence applies on the next tick.</para>
-    ///
-    /// <para>This is the FOREIGN-hypertable form. A hypertable this product owns takes
-    /// <see cref="SetCompressionSchedulePhaseSql"/>, which also pins the schedule. Leaving a foreign hypertable's
-    /// <c>fixed_schedule</c> alone keeps #1778's reach as wide as it was.</para>
+    /// Retunes a foreign hypertable's compression policy to <see cref="CompressScheduleInterval"/> (#1778). The id is cast
+    /// <c>$1::integer</c> because PostgreSQL does not down-cast bigint in function resolution (#1586). Unnamed
+    /// <c>alter_job</c> parameters stay unchanged, so this cannot arm a paused job. Owned hypertables use
+    /// <see cref="SetCompressionSchedulePhaseSql"/>.
     /// </summary>
     public static string SetCompressionScheduleSql =>
         $"SELECT alter_job($1::integer, schedule_interval => INTERVAL '{CompressScheduleInterval}')";
 
     /// <summary>
-    /// Moves one compression policy onto <see cref="CompressScheduleInterval"/> and its slot on the phase grid.
-    /// <c>$1</c> the job id (<c>::integer</c>, the #1586 trap), <c>$2</c> the minute of the hour.
-    /// <para><c>initial_start</c> is named because TimescaleDB computes the next start from the previous FINISH
-    /// without it, so the minute slides by the job's runtime every cycle. The anchor is the next whole hour in UTC
-    /// (a bare <c>date_trunc('hour', now())</c> truncates in the session time zone), the same way
-    /// <see cref="AddContinuousAggregatePolicySql"/> computes it.</para>
-    /// <para><c>scheduled</c> is not named so this cannot arm a paused job. Compression tests park the policy at
-    /// <c>scheduled = false</c> (#1888) and re-arming it would make them race the scheduler.</para>
+    /// Moves one compression policy onto <see cref="CompressScheduleInterval"/> and its phase minute: <c>$1</c> job id
+    /// (#1586), <c>$2</c> minute. <c>initial_start</c> is named, in UTC, or the next start drifts off the previous finish.
+    /// <c>scheduled</c> is not named, so a paused job stays paused (#1888).
     /// </summary>
     public static string SetCompressionSchedulePhaseSql =>
         $@"SELECT alter_job(
@@ -955,12 +857,8 @@ WHERE (j.proc_name LIKE '%compression%' OR j.proc_name LIKE '%columnstore%')";
     initial_start => date_trunc('hour', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + INTERVAL '1 hour' + ($2::int * INTERVAL '1 minute'))";
 
     /// <summary>
-    /// #4510: retunes one existing raw hypertable's compression policy onto its <see cref="HeavyCompressAfterOffsetHours"/>
-    /// stagger. <see cref="AddCompressionPolicySql(string)"/>'s <c>if_not_exists =&gt; true</c> is a no-op against an
-    /// existing policy, so this is the only path to a deployed store. <c>$1</c> the job id (<c>::integer</c>, #1586),
-    /// <c>$2</c> the <c>compress_after</c> text from <see cref="CompressAfterFor"/>.
-    /// <para><c>jsonb_set</c> on the job's own config keeps its other keys. Never remove and re-add the policy:
-    /// that loses the job's stats history and issues a new job id.</para>
+    /// Moves one policy onto its <see cref="HeavyCompressAfterOffsetHours"/> stagger (#4510): <c>$1</c> job id (#1586),
+    /// <c>$2</c> <see cref="CompressAfterFor"/>. Never remove and re-add a policy: that loses its job stats and job id.
     /// </summary>
     public static string SetCompressAfterSql =>
         @"SELECT alter_job(
@@ -970,29 +868,18 @@ FROM timescaledb_information.jobs AS j
 WHERE j.job_id = $1::integer";
 
     /// <summary>
-    /// Converges existing compression policies onto <see cref="CompressScheduleInterval"/> (#1778) and the
-    /// <see cref="CompressionPhaseMinutes"/> grid on a fixed schedule (#3035). One function owns both because one
-    /// <c>alter_job</c> sets them. Returns how many jobs it moved.
-    /// <para><see cref="AddCompressionPolicySql"/> carries both, but <c>if_not_exists =&gt; true</c> keys on the policy
-    /// existing, not its parameters matching (returns -1, parameters untouched), so the create path reaches fresh
-    /// installs only. That is a quiet skip, unlike the <c>22023</c> raise <c>add_continuous_aggregate_policy</c> gives
-    /// a differing window, so the compression create can run before this converge.</para>
-    /// <para>A fresh store reads back matching and returns 0. A hand-patched minute is re-phased anyway: on a
-    /// finish-to-start job it slides every cycle. Only jobs that differ on cadence or phase are altered. Foreign
-    /// hypertables keep the #1778 cadence converge and stay off the grid, since <see cref="CompressionPhaseOrder"/>
-    /// comes from the collector catalog.</para>
-    /// <para>Failure-isolated per job (#1775): an <c>alter_job</c> that fails, usually because a least-privilege
-    /// login does not own the job, leaves that table on its old schedule.</para>
+    /// Converges existing compression policies onto <see cref="CompressScheduleInterval"/> (#1778) and the phase grid
+    /// (#3035), in one <c>alter_job</c>. Returns how many jobs it moved.
+    /// <para><c>add_compression_policy</c> with <c>if_not_exists</c> leaves an existing policy's parameters untouched, so
+    /// the create path reaches fresh installs only. Foreign hypertables get the cadence but no phase. Failure-isolated per
+    /// job (#1775).</para>
     /// </summary>
     public static Task<int> ConvergeCompressionScheduleAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
         => ConvergeCompressionScheduleAsync(connection, logger, CompressionPolicyStateSql, cancellationToken);
 
-    /// <summary>
-    /// #4510: warns once per converge run when a heavy table (a <see cref="HeavyCompressAfterOffsetHours"/> key) is on
-    /// 6-hour chunks. A table narrowed that far also becomes eligible at N+6 and N+18
-    /// (<see cref="RawChunkIntervalPlanner"/>), which can land on another heavy table's hour. The real chunk widths
-    /// are not visible to this compile-time map, so it logs. A failed read costs only the warning.
+    /// (<see cref="RawChunkIntervalPlanner"/>), which can land on another heavy table's hour. The compile-time map cannot
+    /// see real chunk widths, so it warns. A failed read costs only the warning.
     /// </summary>
     internal static async Task WarnIfHeavyTableOnNarrowChunksAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken)
@@ -1038,11 +925,8 @@ WHERE d.hypertable_schema = 'collect' AND d.dimension_type = 'Time'",
     }
 
     /// <summary>
-    /// Test seam for the fallback direction: <paramref name="phasedStateSql"/> is the wide read, and a test supplies a
-    /// failing one. A probe failure must cost the phase and nothing else, so an old store keeps the
-    /// <see cref="CompressScheduleInterval"/> cadence converge (#1778) instead of returning 0.
-    /// <para>The fallback statement (<see cref="CompressionCadenceOnlyStateSql"/>) is not injectable, so a test never
-    /// proves the degradation against a statement the product does not ship.</para>
+    /// Test seam: <paramref name="phasedStateSql"/> lets a test supply a failing wide read. The fallback
+    /// (<see cref="CompressionCadenceOnlyStateSql"/>) is not injectable, so tests exercise the shipped one (#1778).
     /// </summary>
     internal static async Task<int> ConvergeCompressionScheduleAsync(
         NpgsqlConnection connection, ILogger? logger, string phasedStateSql, CancellationToken cancellationToken)
@@ -1253,25 +1137,13 @@ WHERE d.hypertable_schema = 'collect' AND d.dimension_type = 'Time'",
     public const string CollectionLogTimeColumn = "collection_time";
 
     /// <summary>
-    /// The authoritative conversion and compression of <c>collection_log</c>, a hypertable since V23 but outside the
-    /// collector catalog, so <see cref="ConvertToHypertablesAsync"/> and <see cref="ApplyCompressionPolicyAsync"/> never
-    /// reach it. The worker calls it after <see cref="TryEnableAsync"/> creates the extension. Migrations run before
-    /// <c>CREATE EXTENSION</c>, so a fresh store's V23 guard skips the conversion and this heals it. It uses the
-    /// raw-name overloads (<see cref="CreateHypertableSql(string, string)"/>, <c>migrate_data</c> moves existing rows)
-    /// and compresses by <see cref="CollectionLogSegmentBy"/> at <see cref="CompressAfterDays"/>. Idempotent
-    /// (<c>if_not_exists</c>). <see cref="SetupTimeoutSeconds"/> covers a large first <c>migrate_data</c>.
-    /// <para>Settings change (#4951): a table V23 converts is enabled with <c>server_id</c> alone and V23 adds no
-    /// compression policy (#8275), so this adds it after the ALTER, on the hourly cadence and its phase minute. The
-    /// ALTER moves the hypertable to the new segment-by. Compressed chunks keep their settings, so no chunk is rewritten.
-    /// It runs only when the settings differ, in its own transaction, waiting at most
-    /// <see cref="HourlyDdlLockTimeout"/> (<see cref="TryRunBoundedDdlAsync"/>). Changing settings while compressed
-    /// chunks exist needs TimescaleDB <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>, and on an older
-    /// store the ALTER is not attempted (<see cref="CollectionLogSettingsChangeBlockedAsync"/>).</para>
-    /// <para>Failure-isolated per step: a failed step logs what it left unchanged, the pass returns <c>false</c> and the
-    /// next pass retries. A failed conversion leaves a plain table whose DELETE-based retention (DarlingRetention) still
-    /// honors the horizon. A settings change that fails for any reason but a busy lock still lets the policy step run,
-    /// because no other step adds a missing policy. A busy lock ends the pass before the policy step, which could queue
-    /// behind the same lock.</para>
+    /// Converts and compresses <c>collection_log</c>, which is outside the collector catalog. Migrations run before
+    /// <c>CREATE EXTENSION</c>, so a fresh store's V23 guard skips the conversion and this heals it. Idempotent.
+    /// <para>V23 adds no compression policy (#8275) and segments by <c>server_id</c> alone, so this adds the policy and
+    /// converges the setting (#4951). Changing settings with compressed chunks needs TimescaleDB
+    /// <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>.</para>
+    /// <para>A failed step returns <c>false</c> and the next pass retries. A busy lock ends the pass before the policy step,
+    /// which could queue behind the same lock.</para>
     /// </summary>
     public static async Task<bool> EnsureCollectionLogHypertableAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {
@@ -1346,21 +1218,16 @@ WHERE d.hypertable_schema = 'collect' AND d.dimension_type = 'Time'",
     }
 
     /// <summary>
-    /// Adds the attention_events compression policy (#9267): the <c>compress_after</c> and cadence of
-    /// <see cref="AddCompressionPolicySql(string)"/>, plus an <c>initial_start</c> of
-    /// <see cref="AttentionEventsCompressionFirstRunDelay"/> from now. <c>if_not_exists</c> returns -1 against an
-    /// existing policy, so a running policy keeps its schedule.
+    /// Adds the attention_events compression policy with a delayed first run (#9267). <c>if_not_exists</c> returns -1
+    /// against an existing policy, so that one keeps its schedule.
     /// </summary>
     public static string AddAttentionEventsCompressionPolicySql() =>
         $"SELECT add_compression_policy('{AttentionEventsTable}', compress_after => INTERVAL '{CompressAfterFor(AttentionEventsTable)}', schedule_interval => INTERVAL '{CompressScheduleInterval}', if_not_exists => true, "
         + $"initial_start => now() + INTERVAL '{AttentionEventsCompressionFirstRunDelay.TotalMinutes.ToString(CultureInfo.InvariantCulture)} minutes')";
 
     /// <summary>
-    /// Sets <c>maxchunks_to_compress</c> on the attention_events compression job (#9267), only when it differs from
-    /// <see cref="AttentionEventsCompressionChunkCap"/> (<c>$1</c>, an integer), so a converged store issues no
-    /// <c>alter_job</c>. The policy function has no argument for the key, so it goes into the job's config with
-    /// <c>jsonb_set</c>. Only <c>config</c> is named, so the schedule, <c>next_start</c> and a paused job stay as they
-    /// are (TimescaleDB 2.32.1). Returns a row for each job changed.
+    /// Sets <c>maxchunks_to_compress</c> on the attention_events compression job when it differs from <c>$1</c> (#9267).
+    /// The policy function has no argument for it. Only <c>config</c> is named, so the schedule and a pause stay.
     /// </summary>
     public const string SetAttentionEventsChunkCapSql = @"
 SELECT alter_job(j.job_id, config => jsonb_set(j.config, '{maxchunks_to_compress}', to_jsonb($1::int)))
@@ -1377,22 +1244,10 @@ AND   (j.config ->> 'maxchunks_to_compress') IS DISTINCT FROM $1::int::text";
         "SELECT EXISTS (SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_schema = 'collect' AND hypertable_name = '" + AttentionEventsTable + "')";
 
     /// <summary>
-    /// Compression for <c>collect.attention_events</c> (#9216): settings (segmentby <see cref="AttentionEventsSegmentBy"/>)
-    /// and the policy at <see cref="CompressAfterDays"/>. The table is a hypertable (V277, #8967) but is in no compression
-    /// list: <see cref="ApplyCompressionPolicyAsync"/> walks <see cref="HypertableTables"/>, which leaves out entries that
-    /// declare <see cref="ICollectorSchemaInfo.CompressionOffGrid"/>. This is
-    /// <see cref="EnsureCollectionLogHypertableAsync"/>'s settings and policy steps for a table the grid does not own:
-    /// no phase slot, so the band, worker sizing and <see cref="HypertableCount"/> do not move. The schedule converge still
-    /// keeps its cadence and <c>compress_after</c> (it keys on ownership, not phase).
-    /// <para>Nothing updates or deletes an attention row outside retention, so compressed chunks are never rewritten by a
-    /// writer. The legacy copy (#8967) only inserts, and a compressed chunk takes inserts.</para>
-    /// <para>The ALTER takes an ACCESS EXCLUSIVE lock even when it changes nothing (#3817), so it runs only when settings
-    /// differ, in its own transaction, waiting at most <see cref="HourlyDdlLockTimeout"/> (#4951). A busy lock ends the
-    /// pass before the policy step. Another failure still lets the policy step run, as for collection_log. A table that
-    /// is not a hypertable is left alone, and the conversion step names why.</para>
-    /// <para>#9267: the policy's first run is <see cref="AttentionEventsCompressionFirstRunDelay"/> after it is added, and
-    /// the job takes <see cref="AttentionEventsCompressionChunkCap"/> as <c>maxchunks_to_compress</c>, so weeks of
-    /// uncompressed events compress over several hourly runs and not in one at restart.</para>
+    /// Compression settings and policy for <c>collect.attention_events</c> (#9216). It declares
+    /// <see cref="ICollectorSchemaInfo.CompressionOffGrid"/>, so the grid sweep skips it and it takes no phase slot.
+    /// <para>The ALTER takes ACCESS EXCLUSIVE even when nothing changes (#3817), so it runs only when settings differ
+    /// (#4951). The delayed first run and the chunk cap spread a backlog over several runs (#9267).</para>
     /// <para>Returns true only when the table is a hypertable with the settings and the policy in place.</para>
     /// </summary>
     public static async Task<bool> EnsureAttentionEventsCompressionAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -1467,11 +1322,8 @@ AND   (j.config ->> 'maxchunks_to_compress') IS DISTINCT FROM $1::int::text";
     }
 
     /// <summary>
-    /// Whether the store cannot take a compression-settings change (#4951): only below
-    /// <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/> and only while a chunk is compressed. An unknown
-    /// version is not blocked, the opposite of <see cref="SchedulerRecoversNegativeInfinity"/> for the mirror reason:
-    /// treating a new store as old would keep it on the old setting forever, while trying the ALTER on an old one costs
-    /// a rolled-back statement and a log line. Pure, so the arms pin.
+    /// Whether the store cannot take a compression-settings change (#4951): an old version with a compressed chunk. An
+    /// unknown version is not blocked, because a wrong guess that way would keep the old setting forever.
     /// </summary>
     public static bool CompressionSettingsChangeBlocked(Version? timescaleVersion, bool hasCompressedChunks)
         => hasCompressedChunks && timescaleVersion is not null && timescaleVersion < CompressionSettingsChangeWithCompressedChunksFrom;
@@ -1570,11 +1422,8 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
         AND   cs.segmentby_column_index IS NOT NULL)";
 
     /// <summary>
-    /// The compressed perfmon_stats chunks inside the reach that were compressed with another grouping, newest first:
-    /// $1 the reach in days, $2 the wanted grouping in the per-chunk view's spelling. Each chunk's own setting is read,
-    /// since the hypertable's setting says nothing about a chunk compressed before it changed. <c>range_end</c> is a real
-    /// instant, so it compares to <c>now()</c> without a time zone step. The LEFT JOIN (#5574) counts a compressed chunk
-    /// with no per-chunk settings row as the old grouping, and the drain's done-set stops any loop over it.
+    /// Compressed perfmon_stats chunks in reach compressed with another grouping, newest first: $1 reach in days, $2 wanted
+    /// grouping. Each chunk's own setting is read, and a chunk with no settings row counts as old (#5574).
     /// </summary>
     private const string PerfmonRegroupCandidatesSql = @"
 SELECT format('%I.%I', c.chunk_schema, c.chunk_name), s.segmentby
@@ -1589,11 +1438,8 @@ AND   s.segmentby IS DISTINCT FROM $2
 ORDER BY c.range_start DESC";
 
     /// <summary>
-    /// Why the perfmon chunk re-group cannot run now, or <c>null</c> when it can (#5574). Pure, so the arms pin. In order:
-    /// a TimescaleDB below <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>, no per-chunk settings view
-    /// (<see cref="PerChunkCompressionSettingsViewFrom"/>), and a hypertable without the wanted grouping yet (a chunk
-    /// compressed now would get the old grouping again). An unknown version is not a reason, as in
-    /// <see cref="CompressionSettingsChangeBlocked"/>.
+    /// Why the perfmon re-group cannot run, or <c>null</c> (#5574). The hypertable must already have the wanted grouping, or
+    /// a chunk compressed now gets the old one. An unknown version is not a reason.
     /// </summary>
     internal static string? PerfmonRegroupBlockedReason(
         Version? timescaleVersion, bool hasPerChunkSettingsView, string? hypertableSegmentBy,
@@ -1652,7 +1498,7 @@ ORDER BY c.range_start DESC";
     internal readonly record struct PerfmonRegroupChunkOutcome(PerfmonRegroupChunkResult Result, long Rows, TimeSpan Elapsed);
 
     /// <summary>The longest one re-group statement (the decompress, the compress) may run before the client gives up on it
-    /// (#5574): 30 minutes, far above the ~90-180 s a 13 M-row chunk takes, so only a chunk several times that size, or a
+    /// (#5574): 30 minutes, so only a very large chunk, or a
     /// store that is struggling, reaches it. The service's stopping token cancels a statement long before.</summary>
     internal const int PerfmonRegroupStatementTimeoutSeconds = 1800;
 
@@ -1694,11 +1540,8 @@ ORDER BY c.range_start DESC";
     }
 
     /// <summary>
-    /// The compressed perfmon_stats chunks inside the reach that still have the old grouping, newest first (#5574), as a
-    /// <see cref="PerfmonRegroupRead"/>: the candidates (empty means converged), the gate blocked it
-    /// (<see cref="PerfmonRegroupBlockedReason"/>, one Debug line), or the catalog could not be read.
-    /// <para>The drain repeats this before every chunk. The hypertable's setting is checked each time because compressing
-    /// under the old one would undo the work, and a chunk the policy compressed meanwhile drops out on its own.</para>
+    /// The perfmon_stats re-group candidates, a gate block or a failed catalog read (#5574). The drain repeats it before
+    /// every chunk, so a hypertable setting change or a policy compression is seen.
     /// </summary>
     internal static Task<PerfmonRegroupRead> ReadPerfmonRegroupCandidatesAsync(
         NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
@@ -1730,10 +1573,8 @@ ORDER BY c.range_start DESC";
         => checked((QueryStatsRegroupFreeDiskMultiplier * Math.Max(0, uncompressedBytes)) + QueryStatsRegroupFreeDiskHeadroomBytes);
 
     /// <summary>
-    /// The compressed query_stats chunks inside the reach ($1 days) whose own settings differ from the hypertable's,
-    /// newest first (#11404). Both sides come from the settings views, as <see cref="AggregateRecompressCandidatesSql"/>
-    /// reads them, so they are spelled alike on any TimescaleDB release. Segmentby and orderby are both compared.
-    /// A compressed chunk with no per-chunk settings row counts as old.
+    /// Compressed query_stats chunks in reach ($1 days) whose segmentby or orderby differs from the hypertable's, newest
+    /// first (#11404). Both sides are read from the settings views so they are spelled alike. No settings row counts as old.
     /// </summary>
     private const string QueryStatsRegroupCandidatesSql = $@"
 SELECT format('%I.%I', c.chunk_schema, c.chunk_name),
@@ -1752,11 +1593,8 @@ AND   (s.segmentby IS DISTINCT FROM hs.segmentby OR s.orderby IS DISTINCT FROM h
 ORDER BY c.range_start DESC";
 
     /// <summary>
-    /// Why the query_stats recompress cannot run now, or <c>null</c> when it can (#11404). Pure, so the arms pin. In order:
-    /// a TimescaleDB below <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>, no per-chunk or per-hypertable
-    /// settings view (<see cref="PerChunkCompressionSettingsViewFrom"/>), and a hypertable without
-    /// <see cref="QueryStatsOrderBy"/> yet (a chunk compressed now would get the old order again). An unknown version is
-    /// not a reason, as in <see cref="CompressionSettingsChangeBlocked"/>.
+    /// Why the query_stats recompress cannot run, or <c>null</c> (#11404). The hypertable must already have
+    /// <see cref="QueryStatsOrderBy"/>. An unknown version is not a reason.
     /// </summary>
     internal static string? QueryStatsRegroupBlockedReason(Version? timescaleVersion, bool hasViews, string? hypertableOrderBy)
     {
@@ -1919,29 +1757,13 @@ ORDER BY c.range_start DESC";
     }
 
     /// <summary>
-    /// Re-groups one perfmon_stats chunk that was compressed by <c>server_id</c> alone, so a one-counter trend read skips
-    /// other counters' batches as it does on a chunk compressed after the settings change (#5574).
-    /// <para>The settings change (<see cref="PerfmonStatsSegmentBy"/>) reaches only chunks compressed after it
-    /// (<see cref="EnsureCollectionLogHypertableAsync"/>), and the trend read reaches 30 days while chunks compress after a
-    /// day, so old-shape chunks would be read for most of a month. The drain (<see cref="PerfmonRegroupDrain"/>) calls this
-    /// for chunks inside <see cref="PerfmonRegroupReachDays"/>. Older ones go with retention.</para>
-    /// <para>Two transactions, because of when the lock escalates. <c>decompress_chunk</c> holds EXCLUSIVE, which lets reads
-    /// go on, until it takes ACCESS EXCLUSIVE at the very end to drop the old compressed chunk (TimescaleDB 2.30.1,
-    /// <c>tsl/src/compression/api.c</c>). <c>compress_chunk</c> holds EXCLUSIVE throughout. In one transaction every read
-    /// waited through the compress half (54 s of a 113 s re-group on a 13.1 M-row chunk). Two put the ACCESS EXCLUSIVE at
-    /// the end of the first, so a read waits at most <see cref="HourlyDdlLockTimeout"/>. <c>compress_chunk(..., recompress =&gt; true)</c>
-    /// runs the same two halves in one statement and measured a 34 s wait of 85 s.</para>
-    /// <para>A crash between the two leaves an uncompressed chunk, not a broken one: the compression policy compresses it
-    /// with the current grouping at its next run. The compress half is retried
-    /// <see cref="PerfmonRegroupCompressAttempts"/> times and passes <c>if_not_compressed</c> so a policy run that got there
-    /// first is not an error. Between the calls the chunk's rows are counted for the log line. It needs room for the whole
-    /// chunk uncompressed plus indexes, and writes it to the WAL.</para>
-    /// <para>Marker (#10046): the decompress transaction also writes a <c>collect.collector_state</c> row
-    /// (<see cref="LeftUncompressedMarkerSql"/>: server 0, <see cref="LeftUncompressedMarkerOwner"/>, the chunk's quoted name
-    /// as key), so it commits and rolls back with the decompress. <see cref="CompressRegroupedChunkAsync"/> deletes it in
-    /// the transaction that compresses the chunk. A chunk the compress half left uncompressed keeps its marker, and the next
-    /// start finds the chunk by it (<see cref="ReadLeftUncompressedChunksAsync"/>), the only way the drain takes a chunk it
-    /// did not just decompress. A marker whose chunk was dropped or compressed is deleted by that read.</para>
+    /// Re-groups one perfmon_stats chunk compressed by <c>server_id</c> alone, because the segment-by change
+    /// (<see cref="PerfmonStatsSegmentBy"/>) reaches only chunks compressed after it (#5574).
+    /// <para>Two transactions: <c>decompress_chunk</c> takes ACCESS EXCLUSIVE only at its end, so in one transaction reads
+    /// would wait through the whole compress. A crash between them leaves an uncompressed chunk for the compression policy.
+    /// It needs room for the chunk uncompressed plus indexes, and writes it to the WAL.</para>
+    /// <para>The decompress transaction writes a <c>collect.collector_state</c> marker that the compress transaction deletes,
+    /// so the next start finds a chunk left uncompressed (#10046, <see cref="ReadLeftUncompressedChunksAsync"/>).</para>
     /// <para>Never throws, except for cancellation.</para>
     /// </summary>
     internal static async Task<PerfmonRegroupChunkOutcome> RegroupPerfmonChunkAsync(
@@ -2050,11 +1872,9 @@ ORDER BY c.range_start DESC";
     }
 
     /// <summary>
-    /// What a "relation does not exist" (42P01) from either half of a chunk's re-group means (#5574): the chunk catalog is
-    /// read again. A chunk that is really gone (retention dropped it between the halves) is
-    /// <see cref="PerfmonRegroupChunkResult.Gone"/>, a Debug line. A chunk the catalog still lists failed for another reason
-    /// (a name or quoting bug), so it is <see cref="PerfmonRegroupChunkResult.Failed"/> with a Warning. An unreadable
-    /// catalog proves nothing and counts as Failed.
+    /// Resolves a 42P01 from either half of a re-group (#5574): a chunk missing from the catalog is
+    /// <see cref="PerfmonRegroupChunkResult.Gone"/>. A listed chunk or an unreadable catalog is
+    /// <see cref="PerfmonRegroupChunkResult.Failed"/>.
     /// </summary>
     internal static async Task<PerfmonRegroupChunkResult> ResolveMissingRelationAsync(
         NpgsqlConnection connection, ILogger? logger, string chunk, string half, CancellationToken cancellationToken, string table = PerfmonStatsTable)
@@ -2088,22 +1908,13 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
     }
 
     /// <summary>
-    /// The compress half of a chunk's re-group (#5574): the chunk is uncompressed now, so a busy lock is worth
-    /// <paramref name="attempts"/> tries, <paramref name="retryDelay"/> apart, each behind the lock timeout
-    /// (<see cref="HourlyDdlLockTimeout"/> unless <paramref name="lockTimeoutOverride"/>). Returns
-    /// <see cref="PerfmonRegroupChunkResult.Regrouped"/> when compressed again, <see cref="PerfmonRegroupChunkResult.Gone"/>
-    /// when retention dropped it, and <see cref="PerfmonRegroupChunkResult.LeftUncompressed"/> otherwise (one Warning, and the
-    /// policy compresses it later). <c>if_not_compressed</c> makes a policy run that got there first a success.
-    /// A cancellation leaves the chunk the same way, says so at Information, and propagates.
-    /// <para><paramref name="extraTry"/> (#10046) marks the drain's single attempt on a chunk an earlier re-group left
-    /// uncompressed. A chunk still busy logs Debug, not the Warning, and any other failure returns
-    /// <see cref="PerfmonRegroupChunkResult.Failed"/> so the caller does not repeat a failed compression.</para>
-    /// <para>Every try deletes the chunk's marker (<see cref="LeftUncompressedMarkerOwner"/>) inside the
-    /// <c>compress_chunk</c> transaction, also when <c>if_not_compressed</c> is a no-op. A try that rolls back leaves it for
-    /// the next start.</para>
-    /// <para>Only a busy lock (55P03) is retried. Any other error, a statement that hit its cap included, ends the tries,
-    /// since a retry is another whole compression. Busy tries are not fed to <see cref="BusyStreaks"/> (three tries in ten
-    /// seconds are not three passes).</para>
+    /// The compress half of a chunk's re-group (#5574). Only a busy lock (55P03) is retried, <paramref name="attempts"/>
+    /// times <paramref name="retryDelay"/> apart, because any other retry is another whole compression. The lock timeout is
+    /// <see cref="HourlyDdlLockTimeout"/> unless <paramref name="lockTimeoutOverride"/>. Busy tries are not fed to
+    /// <see cref="BusyStreaks"/>.
+    /// <para><paramref name="extraTry"/> (#10046) is the drain's single attempt on a chunk left uncompressed: busy logs
+    /// Debug, and other failures return <see cref="PerfmonRegroupChunkResult.Failed"/> so they are not repeated.</para>
+    /// <para>The chunk's marker (<see cref="LeftUncompressedMarkerOwner"/>) is deleted in the compress transaction.</para>
     /// </summary>
     internal static async Task<PerfmonRegroupChunkResult> CompressRegroupedChunkAsync(
         NpgsqlConnection connection, ILogger? logger, string chunk, int attempts, TimeSpan retryDelay, CancellationToken cancellationToken,
@@ -2210,18 +2021,11 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
        to_regclass('timescaledb_information.hypertable_compression_settings') IS NOT NULL";
 
     /// <summary>
-    /// The compressed chunks of aggregates whose compression order changed (an <c>applied</c> row in
-    /// <c>collect.aggregate_compression_order_history</c>, from V279, V294 and V324) that were compressed with other
-    /// settings than the materialization hypertable has now, newest first: $1 the reach in days, $2 the clock
-    /// (<c>timestamptz</c>), $3 the retention margin in days (<see cref="AggregateRecompressRetentionMarginDays"/>). Each
-    /// chunk's own settings are read, as <see cref="PerfmonRegroupCandidatesSql"/> does, because a catalog-only settings
-    /// change never touches an earlier chunk. A chunk with no per-chunk settings row counts as a candidate. The reach is
-    /// the smaller of $1 and the retention <c>drop_after</c> less $3 days.
-    /// <para>Both job lookups are by the aggregate's view name (<c>j.hypertable_name = m.view_name</c>), because
-    /// <c>timescaledb_information.jobs</c> lists a continuous aggregate's jobs under the view (trap #3610, as
-    /// <see cref="ConsumerRetentionHorizonSql"/>). The fifth column says whether a scheduled compression policy job
-    /// exists (a paused one compresses nothing). A decompressed chunk is left for that policy, so an aggregate without one
-    /// (a frozen daily whose policy V324 removes once drained) is left out by the reader, which names it once.</para>
+    /// Compressed chunks of reordered aggregates whose per-chunk settings differ from the current ones, newest first: $1
+    /// reach in days, $2 the clock (<c>timestamptz</c>), $3 retention margin in days
+    /// (<see cref="AggregateRecompressRetentionMarginDays"/>). A chunk with no settings row is a candidate.
+    /// <para><c>jobs</c> lists a continuous aggregate's jobs under the view name (#3610). A decompressed chunk is left for
+    /// the compression policy, so the reader leaves out an aggregate without a scheduled one.</para>
     /// </summary>
     private const string AggregateRecompressCandidatesSql = @"
 WITH applied AS (
@@ -2269,12 +2073,8 @@ AND   (s.segmentby IS DISTINCT FROM hs.segmentby OR s.orderby IS DISTINCT FROM h
 ORDER BY c.range_start DESC";
 
     /// <summary>
-    /// Why the aggregate recompress cannot run now, or <c>null</c> when it can (#10007). Pure, so the arms pin. In order:
-    /// a TimescaleDB below <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>, no order history (a store
-    /// before V279), and no per-chunk or per-hypertable settings view (<see cref="PerChunkCompressionSettingsViewFrom"/>).
-    /// An unknown version is not a reason, as in <see cref="CompressionSettingsChangeBlocked"/>. There is no "hypertable not
-    /// yet in the wanted settings" reason as perfmon has: a candidate differs from the hypertable's current settings, and an
-    /// aggregate whose ALTER never applied has no <c>applied</c> row.
+    /// Why the aggregate recompress cannot run, or <c>null</c> (#10007). An unknown version is not a reason. A missing
+    /// wanted setting is not one either, since a candidate is defined by the current settings.
     /// </summary>
     internal static string? AggregateRecompressBlockedReason(Version? timescaleVersion, bool hasHistory, bool hasPerChunkSettingsView, bool hasPerHypertableSettingsView)
     {
@@ -2297,10 +2097,8 @@ ORDER BY c.range_start DESC";
     }
 
     /// <summary>
-    /// The compressed chunks of every aggregate whose compression order changed that still carry their old settings,
-    /// newest first (#10007), shaped like <see cref="ReadPerfmonRegroupCandidatesAsync"/>: the candidates (empty means
-    /// converged), the gate (<see cref="AggregateRecompressBlockedReason"/>), or a failed read. A store without
-    /// TimescaleDB is blocked, never read.
+    /// The aggregate chunks still carrying old compression settings, newest first (#10007): candidates, a gate block
+    /// (<see cref="AggregateRecompressBlockedReason"/>) or a failed read. Without TimescaleDB it is blocked, never read.
     /// </summary>
     internal static async Task<PerfmonRegroupRead> ReadAggregateRecompressCandidatesAsync(
         NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
@@ -2406,14 +2204,9 @@ WHERE server_id = 0 AND collector_name = '{LeftUncompressedMarkerOwner}' AND sta
     internal readonly record struct LeftUncompressedChunk(string Chunk, string Table, string Wanted);
 
     /// <summary>
-    /// The chunks the drain decompressed and has not compressed again, for the perfmon job ($1 false) or the aggregate job
-    /// ($1 true), newest first, at most $2 (#10046). A chunk is in the list when it has a marker
-    /// (<see cref="LeftUncompressedMarkerSql"/>) and the catalog shows it uncompressed, so a chunk an operator decompressed
-    /// is never in it. A marker whose chunk is compressed or gone is deleted by the same statement, through a
-    /// data-modifying CTE.
-    /// <para>The marker is the whole eligibility. The policy's <c>compress_after</c> is not read, since the chunk was
-    /// compressed when the drain took it. The chunk's hypertable is found by the marker's table (a perfmon_stats marker names
-    /// the hypertable, an aggregate marker its view), so the chunk catalog is read for those hypertables only.</para>
+    /// The chunks the drain decompressed and has not recompressed, for the perfmon job ($1 false) or aggregate job (true),
+    /// newest first, at most $2 (#10046). Only marked chunks (<see cref="LeftUncompressedMarkerSql"/>) qualify, so one an
+    /// operator decompressed is never taken. A CTE deletes markers whose chunk is compressed or gone.
     /// </summary>
     private const string LeftUncompressedSql = $@"
 WITH m AS MATERIALIZED (
@@ -2447,11 +2240,9 @@ ORDER BY l.range_start DESC
 LIMIT $2";
 
     /// <summary>
-    /// The chunks the drain decompressed and has not compressed again (#10046), for the perfmon job
-    /// (<paramref name="aggregates"/> false) or the aggregate job: one statement through
-    /// <see cref="JobCatalogReadTimeoutSeconds"/> (<see cref="LeftUncompressedSql"/>) that also deletes markers whose chunk is
-    /// compressed or gone. The marker is durable, so a chunk left by an earlier process or a cancelled compress half is
-    /// found too. A failed read returns an empty list (Debug) and nothing else depends on it.
+    /// The chunks the drain left uncompressed (#10046), for the perfmon or <paramref name="aggregates"/> job
+    /// (<see cref="LeftUncompressedSql"/>). The marker is durable, so an earlier process's chunks are found too. A failed
+    /// read returns an empty list.
     /// </summary>
     internal static async Task<IReadOnlyList<LeftUncompressedChunk>> ReadLeftUncompressedChunksAsync(
         NpgsqlConnection connection, ILogger? logger, bool aggregates, CancellationToken cancellationToken)
