@@ -449,7 +449,7 @@ public sealed class FinOpsUtilizationNoCpuTests : IClassFixture<SharedDuckDbFixt
             Task Paint(int serverId) => (Task)load.Invoke(tab, new object[] { serverId, System.Threading.CancellationToken.None })!;
             string[] CpuTexts() => new[] { "AvgCpuText", "P95CpuText", "MaxCpuText" }.Select(n => ((TextBlock)tab.FindName(n)).Text).ToArray();
             double[] CpuBars() => new[] { "AvgCpuFilled", "P95CpuFilled", "MaxCpuFilled" }.Select(n => ((ColumnDefinition)tab.FindName(n)).Width.Value).ToArray();
-            string Samples() => ((TextBlock)tab.FindName("CpuSamplesText")).Text;
+            string Samples() => ((System.Windows.Documents.Run)tab.FindName("CpuSamplesText")).Text;
             Visibility Chart() => ((FrameworkElement)tab.FindName("DbSizeChartGroup")).Visibility;
 
             /* The sampled server is painted first, so what follows has figures, bars and a chart to clear. */
