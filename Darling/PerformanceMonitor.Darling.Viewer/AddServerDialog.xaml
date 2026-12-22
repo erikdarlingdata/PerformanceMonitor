@@ -59,7 +59,7 @@
             <RadioButton x:Name="PostgresEngineRadio" Content="Postgre_SQL" GroupName="EngineGroup"
                          Foreground="{DynamicResource ForegroundBrush}"
                          Checked="EngineMode_Changed"
-                         ToolTip="PostgreSQL or Amazon Aurora PostgreSQL. Connects with username/password auth; Aurora typically also needs 'Trust server certificate' (it presents an RDS CA a stock trust store does not know)."/>
+                         ToolTip="PostgreSQL or Amazon Aurora PostgreSQL. Connects with username/password auth; Aurora typically also needs 'Trust server certificate' (it presents an RDS CA a stock trust store does not know).&#x0a;PostgreSQL targets connect with username/password authentication. The Database box below&#x0a;is optional: blank connects to the maintenance database ('postgres'), which the cluster-&#x0a;wide collectors read from. Encryption maps to sslmode: Optional → prefer; Mandatory/Strict&#x0a;→ verify-full, or require when 'Trust server certificate' is checked (typically needed for&#x0a;Aurora)."/>
         </StackPanel>
 
         <!-- Server Name -->
@@ -85,7 +85,7 @@
                            FontSize="11" VerticalAlignment="Center" Margin="8,0,0,0"/>
             </StackPanel>
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"
-                       Text="PostgreSQL targets connect with username/password authentication. The Database box below is optional: blank connects to the maintenance database ('postgres'), which the cluster-wide collectors read from. Encryption maps to sslmode: Optional → prefer; Mandatory/Strict → verify-full, or require when 'Trust server certificate' is checked (typically needed for Aurora)."/>
+                       Text="Uses a username and password. A blank database means postgres."/>
 
             <!-- #5452: the per-server AWS role, for an Amazon RDS or Aurora target the service reaches by assuming a
                  role. Blank = the service's own credentials. Clearing the box on an edit clears the stored role. -->
@@ -150,7 +150,7 @@
                              ToolTip="Non-interactive Azure SQL auth using an Entra app registration (client id + secret)."/>
                 <RadioButton x:Name="ManagedIdentityAuthRadio" Content="Azure: _Managed Identity" Foreground="{DynamicResource ForegroundBrush}"
                              Checked="AuthMode_Changed" Margin="0,4,0,0"
-                             ToolTip="Non-interactive Azure SQL auth using the managed identity of the Azure resource running the Darling service."/>
+                             ToolTip="Non-interactive Azure SQL auth using the managed identity of the Azure resource running the Darling service.&#x0a;Managed Identity only works when the Darling service runs on an Azure VM / resource that&#x0a;has a managed identity assigned. Use Service Principal for non-interactive auth from a&#x0a;workstation."/>
             </StackPanel>
         </StackPanel>
 
@@ -180,7 +180,7 @@
             <TextBox x:Name="ManagedIdentityClientIdBox" Margin="0,0,0,8"
                      ToolTip="Leave blank to use the system-assigned managed identity. Set to a client id to use a specific user-assigned identity."/>
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"
-                       Text="Managed Identity only works when the Darling service runs on an Azure VM / resource that has a managed identity assigned. Use Service Principal for non-interactive auth from a workstation."/>
+                       Text="Works only where the Darling service runs on an Azure resource with a managed identity."/>
         </StackPanel>
 
         <!-- Connection Options -->
@@ -194,7 +194,7 @@
                     <ComboBoxItem Content="Strict"/>
                 </ComboBox>
             </StackPanel>
-            <CheckBox x:Name="TrustCertCheckBox" Content="Trust ser_ver certificate (skip certificate validation)"
+            <CheckBox x:Name="TrustCertCheckBox" Content="Trust ser_ver certificate without validating it"
                       Foreground="{DynamicResource ForegroundBrush}" IsChecked="False"/>
             <CheckBox x:Name="EnabledCheckBox" Content="E_nable data collection for this server"
                       Foreground="{DynamicResource ForegroundBrush}" IsChecked="True" Margin="0,6,0,0"/>
@@ -205,10 +205,10 @@
                 <TextBox x:Name="DatabaseNameBox" Width="250"
                          ToolTip="Required for Azure SQL Database. Leave empty for on-premises SQL Server."/>
             </StackPanel>
-            <CheckBox x:Name="ReadOnlyIntentCheckBox" Content="Read-_only intent (for AG listeners and readable replicas)"
+            <CheckBox x:Name="ReadOnlyIntentCheckBox" Content="Read-_only intent"
                       Foreground="{DynamicResource ForegroundBrush}" Margin="0,6,0,0"
                       ToolTip="Sets ApplicationIntent=ReadOnly. Required when connecting via an AG listener or Azure failover group endpoint to route to a readable secondary."/>
-            <CheckBox x:Name="MultiSubnetFailoverCheckBox" Content="Multi-subnet fai_lover (for AG listeners and FCIs)"
+            <CheckBox x:Name="MultiSubnetFailoverCheckBox" Content="Multi-subnet fai_lover"
                       Foreground="{DynamicResource ForegroundBrush}" Margin="0,6,0,0"
                       ToolTip="Sets MultiSubnetFailover=true. Connects to all IPs in parallel during failover. Recommended for AG listeners and failover cluster instances spanning multiple subnets."/>
             <StackPanel x:Name="QueryStoreReplicaPanel" Orientation="Horizontal" Margin="0,6,0,0">

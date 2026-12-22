@@ -138,7 +138,10 @@ public partial class SettingsWindow : Window
         PlanContentRetentionDaysTextBox.Text = ServiceSeedSettings.DefaultRetentionDays.ToString(CultureInfo.InvariantCulture);
         ComposeStatementTimeoutSecondsTextBox.Text = ServiceSeedSettings.DefaultTimeoutSeconds.ToString(CultureInfo.InvariantCulture);
         PlanXmlCompressionComboBox.SelectedItem = ServiceSeedSettings.DefaultCompression;
-        ServiceSeedSettingsHelp.Text = ServiceSeedSettings.HelpText;
+        ServiceSeedSettingsHelp.Text = ServiceSeedSettings.LimitsText;
+        PlanContentRetentionDaysTextBox.ToolTip = ServiceSeedSettings.HelpText;
+        ComposeStatementTimeoutSecondsTextBox.ToolTip = ServiceSeedSettings.HelpText;
+        PlanXmlCompressionComboBox.ToolTip = ServiceSeedSettings.HelpText;
 
         /* Manage Mute Rules writes the shared Postgres config; needs a live store connection. */
         ManageMuteRulesButton.IsEnabled = _dataService is not null;

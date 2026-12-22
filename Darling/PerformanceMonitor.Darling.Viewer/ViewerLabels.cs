@@ -40,6 +40,5 @@ public static class ViewerLabels
     /// <summary>W8: what the Settings window says after the uncorroborated-route choice, in words for a person. The page that shows which
     /// value is in force is Alert Settings; no MCP tool or key name appears here.</summary>
     public const string UncorroboratedRouteNote =
-        "Digest and Page take effect in the running service within one collection sweep, no restart, and win over darling.json's analysis.uncorroboratedRoute; "
-        + "the third choice clears the store column so the file governs again. The Alert Settings page shows which one is in force.";
+        "Digest and Page apply without a restart and override darling.json.";
 }
