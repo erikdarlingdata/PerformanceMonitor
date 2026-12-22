@@ -12,26 +12,20 @@ using System.Net;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The DNS-rebinding guard every embedded HTTP surface installs as its FIRST middleware: Darling's web dashboard
-/// (#1576), Darling's MCP host, and Lite's MCP host (both #1648). Authored once here so the hosts cannot drift.
-///
-/// <para><b>What it defends:</b> a browser running ON the host can be DNS-rebound to <c>127.0.0.1:{port}</c> and
-/// treat it as same-origin, so no CORS preflight applies despite the <c>application/json</c> content type. The Host
-/// header is what is left to check, and per the MCP spec that is the application's job (the SDK does not).</para>
-///
-/// <para>PURE (no HTTP types, no logger), so it unit-tests without a server and this library keeps no ASP.NET Core
-/// dependency. Each host owns only the two lines that read <c>Request.Host.Host</c> and return 400.</para>
+/// The DNS-rebinding guard every embedded HTTP surface installs as its FIRST middleware: Darling's web dashboard (#1576),
+/// Darling's MCP host and Lite's (#1648). Authored once so the hosts cannot drift.
+/// <para>A browser on the host can be rebound to <c>127.0.0.1:{port}</c> as same-origin, with no CORS preflight despite
+/// <c>application/json</c>. The Host header is what is left to check, and the MCP SDK does not.</para>
+/// <para>PURE (no HTTP types or logger), so it needs no ASP.NET Core. Each host only reads <c>Request.Host.Host</c> and returns 400.</para>
 /// </summary>
 public static class HostHeaderGuard
 {
     /// <summary>
-    /// Is this request's <c>Host</c> header one this server binds? Allowed: an absent or empty Host (HTTP/1.0, some
-    /// health probes), <c>localhost</c>, any loopback IP literal (<c>127.0.0.1</c>, <c>::1</c>, the IPv4-mapped form),
-    /// and, only when LAN-exposed, <paramref name="networkListenIp"/>, or any IP literal when that listen is a
-    /// WILDCARD (<c>0.0.0.0</c> or <c>::</c>) since a wildcard names no single address (#2569). Everything else is
-    /// rejected, which is the rebound foreign hostname resolving to 127.0.0.1. Pass <c>null</c> in loopback-only mode.
+    /// Is this request's <c>Host</c> one this server binds? Allowed: absent or empty (HTTP/1.0, probes), <c>localhost</c>, any
+    /// loopback literal (IPv4-mapped too), and, only when LAN-exposed, <paramref name="networkListenIp"/>, or any IP literal
+    /// when that is a wildcard (<c>0.0.0.0</c>, <c>::</c>) (#2569). All else is rejected. Pass <c>null</c> in loopback-only mode.
     /// </summary>
-    /// <param name="host">The request's Host header with any port suffix already split off.</param>
+    /// <param name="host">The Host header with any port split off.</param>
     /// <param name="networkListenIp">The configured LAN listen address, or null in loopback-only mode.</param>
     public static bool IsAllowedHost(string? host, IPAddress? networkListenIp)
     {

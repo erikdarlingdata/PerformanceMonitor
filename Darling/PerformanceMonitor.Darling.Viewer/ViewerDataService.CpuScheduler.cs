@@ -68,26 +68,22 @@ public sealed record CpuSchedulerSnapshot(
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// The CPU Scheduler pressure trend: runnable, blocked and queued task counts per collection, from
-    /// <c>v_cpu_scheduler_stats</c>. $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width in minutes.
-    ///
-    /// <para>#5710: the raw CTE is one row per <c>collection_time</c> (see <see cref="CpuSchedulerCollectionSql"/>), so
-    /// <c>collection_count</c> counts collections, not stored rows.</para>
-    ///
-    /// <para>#4234: the counts are gauges, so a bucket is the plain average of its collections.
-    /// <c>first_collection_time</c> and <c>collection_count</c> let the reader stamp a one-collection bucket at its raw time,
-    /// as <see cref="ViewerDataService.GetCpuUtilizationAsync"/> does.</para>
+    /// The CPU Scheduler pressure trend (runnable, blocked, queued tasks) from <c>v_cpu_scheduler_stats</c>. $1 server_id,
+    /// $2 start, $3 end (naive UTC), $4 bucket minutes.
+    /// <para>#5710: the raw CTE is one row per <c>collection_time</c> (<see cref="CpuSchedulerCollectionSql"/>), so
+    /// <c>collection_count</c> counts collections, not rows.</para>
+    /// <para>#4234: the counts are gauges, so a bucket is a plain average. <c>first_collection_time</c> and
+    /// <c>collection_count</c> let a one-collection bucket keep its raw time, as <see cref="ViewerDataService.GetCpuUtilizationAsync"/>
+    /// does.</para>
     /// </summary>
     public static readonly string CpuSchedulerTrendSql = ServerTrendSql.CpuScheduler;
 
     /// <summary>
     /// The latest cpu_scheduler_stats snapshot in the window, for the metric grid. $1 server_id, $2 start, $3 end (naive UTC).
-    ///
-    /// <para>#5710: the newest <c>collection_time</c> is found first, then all its rows are folded into one
-    /// (<see cref="CpuSchedulerCollectionSql"/>), because a collection written before the collector fix can be split across
-    /// rows that each cover some schedulers. Counts are summed, the average is the summed total over <c>scheduler_count</c>,
-    /// the request and memory column groups each come from one stored row, and other single-row columns take their MAX.
-    /// Folding every same-instant row makes physical row order irrelevant (#3936).</para>
+    /// <para>#5710: all rows of the newest <c>collection_time</c> are folded (<see cref="CpuSchedulerCollectionSql"/>), since
+    /// one written before the collector fix can be split across rows by scheduler. Counts are summed, the average is the summed
+    /// total over <c>scheduler_count</c>, the request and memory groups each come from one stored row and other columns take
+    /// MAX, so physical row order is irrelevant (#3936).</para>
     /// </summary>
     public static readonly string CpuSchedulerSnapshotSql = $"""
         WITH newest AS

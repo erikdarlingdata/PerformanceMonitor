@@ -76,14 +76,14 @@ public partial class ViewerServerTab
         rowCount == 0 && EngineGapNote(serverName, engineEdition, engineKind, collectorName, awsRdsKind, sqlMajorVersion) is null;
 
     /// <summary>
-    /// <see cref="EngineGapState"/> from the <c>collection_log</c> facts: when the collector last ran for this server, and when the
-    /// server last and first collected anything. All null mean no read was made or the read failed.
+    /// <see cref="EngineGapState"/> from <c>collection_log</c> facts. All null mean no read was made or it failed.
     /// <para>running_jobs asks <see cref="CollectorRuntimePrecondition.GatedOffReaderMessage"/> (#6764), first-run grace included.
-    /// Every other collector shows a note only when it has no row at all and the server has one: inside the first-run grace
-    /// <see cref="CollectorRuntimePrecondition.NotYetRunMessage"/>, after it <see cref="NeverRanNote"/>. A row of any age
-    /// means the collector ran. The first collection has no default, so a caller cannot drop the grace by leaving it out.</para>
-    /// <para><paramref name="outcomeNote"/> is <see cref="CollectorOutcomeNote"/> for the latest run, or null. When set it replaces
-    /// the never-ran sentences, because a collector with a latest run has run (#6861).</para>
+    /// Other collectors show a note only with no row at all while the server has one:
+    /// <see cref="CollectorRuntimePrecondition.NotYetRunMessage"/>
+    /// inside the grace, <see cref="NeverRanNote"/> after. A row of any age means it ran. The first collection has no default,
+    /// so a caller cannot drop the grace.</para>
+    /// <para><paramref name="outcomeNote"/> (<see cref="CollectorOutcomeNote"/> of the latest run, or null) replaces the
+    /// never-ran sentences, since that collector has run (#6861).</para>
     /// </summary>
     internal static (string Text, Visibility Visibility) EngineGapStateFromRuns(
         string serverName, int engineEdition, string? engineKind, string collectorName, int rowCount,
@@ -115,11 +115,10 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// <see cref="EngineGapStateFromRuns"/> for one server. It reads <c>collection_log</c> only when
-    /// <see cref="NeedsCollectorRunRead"/> says so, and not for a collector in <paramref name="collectorsSeenToRun"/>.
-    /// A failed read leaves the surface on its own empty state, so a diagnostic note never fails a tab load. A read that sees
-    /// the collector run adds it to <paramref name="collectorsSeenToRun"/> when <see cref="RunSettlesNeverRanRule"/> allows.
-    /// <paramref name="readLastRun"/> is <see cref="ViewerDataService.GetCollectorLastRunAsync"/> on the live path.
-    /// <paramref name="readLatestOutcome"/> (#6861) is <see cref="ViewerDataService.GetLatestCollectorOutcomeAsync"/> and has no default,
+    /// <see cref="NeedsCollectorRunRead"/> says, and not for a collector in <paramref name="collectorsSeenToRun"/>, to which it
+    /// adds when <see cref="RunSettlesNeverRanRule"/> allows. A failed read keeps the surface's empty state.
+    /// <paramref name="readLastRun"/> is <see cref="ViewerDataService.GetCollectorLastRunAsync"/> live.
+    /// <paramref name="readLatestOutcome"/> (#6861, <see cref="ViewerDataService.GetLatestCollectorOutcomeAsync"/>) has no default,
     /// so a caller cannot leave a named skip unexplained.
     /// </summary>
     internal static async Task<(string Text, Visibility Visibility)> ReadEngineGapStateAsync(
