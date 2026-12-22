@@ -26,72 +26,22 @@ using PerformanceMonitor.Darling.Storage;
 namespace Darling.Tests;
 
 /// <summary>
-/// #3653 (from #3541): the eleven-rule MCP payload contract, the four rules that were sentences rather than
-/// tests, and what a census can honestly say about each. Five rules were already pinned when this file was
-/// written — the page dialect (<see cref="McpPageContractTests"/>), percent denominators
-/// (<c>DarlingMcpPgPercentDenominatorTests</c>), latest-is-a-time (<see cref="McpLatestSnapshotStampTests"/>),
-/// zero-is-a-measurement (<c>McpZeroIsAMeasurementTests</c>), filters-in-the-query
-/// (<c>McpFilterSemanticsLivePostgresTests</c> and the A13 region of the page census) — and "writes report
-/// what happened" is pinned per write tool by #3615 (<c>DarlingMcpServerAdminToolsSurfaceTests</c>:
-/// <c>EveryAddStatus_HasExactlyOneSummaryCounter_AndNoCounterIsUnnamed</c>,
-/// <c>Aggregate_CountsEveryResultOnce_AndTheCountersSumToRequested</c>). This file takes the remainder:
+/// #3653 (from #3541): the parts of the MCP payload contract that hold across every tool on both SKUs.
 ///
 /// <list type="bullet">
-/// <item><b>errors one shape</b> — census-able as "every catch returns through ONE helper", and pinned that
-/// way: every <c>catch</c> in every tool body on both SKUs returns <c>McpHelpers.FormatError</c>, which since
-/// #3653 Q11 is the <c>{"status":"error", message, hints}</c> JSON envelope (a WIRE CHANGE for the 214 tools
-/// that answered with the bare sentence <c>Error during …</c> until then). The history this file used to
-/// carry as an inventory: the shared shapes were TWO — the bare sentence on every Lite file and every SQL
-/// Server-family Darling file, <c>McpHelpers.Status("error", "Reading X failed: …")</c> on 21 PostgreSQL-side
-/// files — and a <c>status</c>-keyed client read the first group's failures as successful text. The one ad-hoc
-/// site (<c>list_servers</c>) went through <c>FormatError</c> in the vocabulary lane; the ruling then routed
-/// the 30 PostgreSQL-side catches through the same helper, so ONE helper owns the shape AND the grammar, the
-/// file-grain inventory (<c>FilesReturningTheJsonErrorEnvelope</c>) is retired, and a direct
-/// <c>Status("error", …)</c> inside a catch is now classified AD-HOC — it is the retired dialect coming back,
-/// and it fails by name. The envelope is executed here as a positive control, not trusted from its
-/// doc comment. <b>And the refusal is the fourth outcome, with its own word (#3739):</b> every value a tool
-/// hands back through the <c>if (error != null) return error;</c> idiom — the resolver's miss, a validator's
-/// refusal, roughly four hundred sites on both SKUs — is <c>McpHelpers.Refusal</c>'s <c>{"status":"invalid",
-/// message, hints.parameter}</c> envelope, built in the handful of PRODUCERS rather than at the sites; the
-/// census below walks every guarded pass-through to the value it passes and requires the producer to be a
-/// shared one, walks every bare-string return in a tool body into an exact roster, and holds that the
-/// failure word <c>error</c> has exactly one producer (<c>FormatError</c>) so a refusal can never wear it again
-/// — which is how nine PostgreSQL refusals (the issue counted seven; two more split the literal across a line break) answered HTTP 500 for a bad <c>limit</c> between #3719 and #3739.</item>
-/// <item><b>refuse what you cannot honor</b> — census-able: every bounded parameter reaches a shared validator
-/// (<c>McpHelpers.ValidateDaysBack</c> now covers the day-grained span, so the inline-refusal roster is
-/// empty), and no parameter is clamped against a ceiling. The <c>Math.Abs</c> arm is
-/// <c>McpPageContractTests.NoTool_ReadsAParameterAsItsAbsoluteValue_OnEitherSku</c> and is not repeated here.</item>
-/// <item><b>name = truth</b> — NOT mechanically pinnable in general; two greps approximate it and are pinned
-/// as inventories: every <c>total_*</c> assigned from a <c>.Count</c> names a WHOLE set (rostered, each with
-/// the set it counts), and every reader anchored on <c>MAX(collection_time)</c> projects the anchor so a
-/// stamp is possible (two rostered exceptions). The rest of the rule — does the key say what the number
-/// is — is a review-checklist item, and this file says so rather than pretending a regex reads meaning.</item>
-/// <item><b>one vocabulary</b> — collapsed and CLASSIFIED (#3653 A15/A16, the vocabulary lane): the page cut
-/// has one spelling (<c>truncated</c>, observed) and the keys that are not page cuts are rostered by class
-/// with the reason each keeps its name (a second bound, a source-side cut, the withheld summary, a homonym);
-/// the band canon is one spelling (PascalCase) and every other severity-word literal is rostered with the
-/// vocabulary it actually belongs to; and every statement-terminal literal <c>LIMIT</c> is inventoried. Each
-/// roster is an equality that fails when a spelling appears or disappears without the roster moving. The
-/// residue the vocabulary lane left — <c>truncated</c> carrying two facts, the page cut and, on the #2364 trend
-/// family and <c>get_query_store_top</c>, the WINDOW floor (the store's retention did not reach the whole
-/// window) — is resolved by #3653 item 17: the window floor is <c>window_truncated</c> on both SKUs, classified
-/// below as the second bound it is, and <see cref="TheWindowFloor_IsSpelledWindowTruncated_BesideItsReach_AndNeverBareTruncated_OnBothSkus"/>
-/// fails a bare <c>truncated</c> written beside <c>effective_hours_back</c> by file and line.
-/// <b>Residue, stated rather than hidden:</b> the PostgreSQL severity-token
-/// ladder (<c>ok / info_* / warning[_*] / critical_*</c>) is a different vocabulary from the band, and folding
-/// it in is a reshape (band + reason) for the maintainer; <c>shown</c> survives beside an honest total because
-/// four <c>PgTarget*</c> tests read it and that fence stands.</item>
+/// <item><b>One error shape.</b> Every <c>catch</c> in every tool body returns <c>McpHelpers.FormatError</c>, so no
+/// tool hands back an ad-hoc string built from an exception. The envelope, the refusal and the validators are
+/// executed here through the product.</item>
+/// <item><b>Refuse what you cannot honor.</b> Every bounded parameter reaches a shared validator or a rostered inline
+/// refusal, and no parameter is clamped against a ceiling.</item>
+/// <item><b>A total is a whole set.</b> Every <c>total_*</c> assigned from a <c>.Count</c> is inventoried with the set
+/// it counts.</item>
+/// <item><b>Timestamps parse the same on every host.</b> No tool parses one under the host culture.</item>
 /// </list>
 ///
-/// <para>Every fact states the bound it rests on, in the idiom the sibling censuses use: the population it
-/// sweeps, the floor that proves the marker still matches, and the roster it compares against. Rosters are
-/// EQUALITIES, not subsets — a hit that vanishes without leaving the roster is as red as a new one, because a
-/// roster nobody shrinks is a widened exemption (<see cref="McpLatestSnapshotStampTests"/>' rule). Darling's
-/// tools are read from source rather than reflected because Lite's must be, and one method for both SKUs is
-/// one scope for both.</para>
-///
-/// <para>Files whose names carry <c>ForcePlan</c> are outside every sweep here by standing decision, not by
-/// allowance: the force-plan bot is not this campaign's to census.</para>
+/// <para>Darling's tools are read from source rather than reflected because Lite's must be, and one method for both
+/// SKUs is one scope for both. Files whose names carry <c>ForcePlan</c> are outside every sweep here by standing
+/// decision.</para>
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class McpPayloadContractCensusTests
@@ -270,7 +220,7 @@ public sealed class McpPayloadContractCensusTests
     /// The recognizer the consumers branch on (the web surface's HTTP mapping, the test guards that used to
     /// read <c>StartsWith("Error during")</c>), executed against the producer: it fires on <c>FormatError</c>'s
     /// output (and on a hand-built <c>Status("error", …)</c>, which is exactly why the tree may no longer
-    /// build one outside <c>FormatError</c> — see <see cref="TheFailureWord_HasOneProducer_OnBothSkus"/>),
+    /// build one outside <c>FormatError</c>),
     /// tolerates leading whitespace the way the web sniff does, and does NOT fire on a miss envelope, on the
     /// refusal envelope, on a data payload whose first key begins with <c>status</c>, or on the retired bare
     /// sentence. <c>ErrorMessageOf</c> unwraps the sentence from either status-word envelope and hands anything
