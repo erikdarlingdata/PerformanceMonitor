@@ -42,15 +42,21 @@ public sealed partial class PgTargetFactCollector
     /// line bytes, <c>$6</c> growth line fraction, <c>$7</c> row limit.
     /// </summary>
     public const string PgTargetTableBloatTrendSql = @"
-WITH rows_in AS (
-    SELECT
-        database_name, schema_name, table_name, collection_time,
-        heap_bytes, bloat_bytes_estimate, bloat_pct_estimate, dead_tuples, live_tuples,
-        COALESCE(estimate_unavailable, TRUE) AS unavailable
-    FROM pg_table_bloat_stats
-    WHERE server_id = $1
-    AND   collection_time >= $2
-    AND   collection_time <= $3
+WITH " + PgCurrentCapture.TableBloatCte + @",
+rows_in AS (
+    /* Only tables the newest run still found (#12636). One dropped, or now under the 1 MB floor, is not graded. */
+    SELECT * FROM (
+        SELECT
+            database_name, schema_name, table_name, collection_time,
+            heap_bytes, bloat_bytes_estimate, bloat_pct_estimate, dead_tuples, live_tuples,
+            COALESCE(estimate_unavailable, TRUE) AS unavailable,
+            max(collection_time) OVER (PARTITION BY database_name, schema_name, table_name) AS last_seen
+        FROM pg_table_bloat_stats
+        WHERE server_id = $1
+        AND   collection_time >= $2
+        AND   collection_time <= $3
+    ) AS seen
+    WHERE last_seen > " + PgCurrentCapture.CutSql + @"
 ),
 summary AS (
     SELECT

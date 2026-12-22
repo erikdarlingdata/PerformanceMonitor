@@ -149,6 +149,7 @@ public static class DarlingPgColumnStatsReader
         EnumeratedCollectorDriver.FreshnessSuccessStatuses.Select(status => "'" + status + "'"));
 
     public static readonly string CoverageEvidenceSql = @"
+WITH " + PgCurrentCapture.TableBloatCte + @"
 SELECT
     (
         SELECT EXISTS (
@@ -172,6 +173,7 @@ FROM (
     WHERE server_id = $1
     AND   collection_time > $2
     AND   collection_time <= $3
+    AND   collection_time > " + PgCurrentCapture.CutSql + @"
     ORDER BY database_name, schema_name, table_name, collection_time DESC
 ) AS latest";
 

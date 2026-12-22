@@ -50,18 +50,23 @@ public static class PgCurrentCapture
        is built from the writer's own marker (the one CollectionHealthRollupSupport.PartialFailureRunPredicateSql uses), so a
        reworded note moves the writer and this rule together. The three server-level collectors never write the note.
        A run that enumerated no database read nothing at all, so it is not a capture either (#12636). */
-    private const string Tail = $"""
+    private const string Filters = $"""
         '
                 AND   status = 'SUCCESS'
                 AND   (error_message IS NULL OR error_message NOT LIKE '%{PartialDatabaseFailureNote.Marker}%')
                 AND   (error_message IS NULL OR error_message NOT LIKE '%{EnumeratedCollectorDriver.EmptyEnumerationMessage}%')
-                AND   collection_time > $2
                 AND   collection_time <= $3
+        """;
+
+    private const string Newest = """
+
                 ORDER BY collection_time DESC
                 FETCH FIRST 2 ROWS ONLY
             ) AS runs
         )
         """;
+
+    private const string Tail = Filters + " AND collection_time > $2" + Newest;
 
     /// <summary>The CTE for the xmin horizon collector. Join it as <c>cw</c>.</summary>
     public const string XminCte = Head + "pg_xmin_horizon" + Tail;
@@ -83,6 +88,14 @@ public static class PgCurrentCapture
 
     /// <summary>The CTE for the column statistics collector.</summary>
     public const string ColumnStatsCte = Head + "pg_column_stats" + Tail;
+
+    /* The table bloat collector stores only tables above 1 MB, so a table that shrank below that leaves the list as a dropped one does. */
+
+    /// <summary>The CTE for the table bloat collector.</summary>
+    public const string TableBloatCte = Head + "pg_table_bloat_stats" + Tail;
+
+    /// <summary><see cref="TableBloatCte"/> for a read that looks back <c>$4</c> days before <c>$2</c>.</summary>
+    public const string TableBloatLookbackCte = Head + "pg_table_bloat_stats" + Filters + " AND collection_time > $2 - make_interval(days => $4)" + Newest;
 
     /// <summary>The CTE for the extension availability collector.</summary>
     public const string ExtensionsCte = Head + "pg_extension_availability" + Tail;
