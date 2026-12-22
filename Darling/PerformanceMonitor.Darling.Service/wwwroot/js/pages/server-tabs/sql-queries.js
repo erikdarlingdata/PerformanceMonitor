@@ -15,7 +15,7 @@ import { statsHistoryColumn } from "../stats-history.js";
 import { windowParams } from "../../time-slicer.js";
 import { activePlanColumns, planColumn } from "../plan-viewer.js";
 import { comparePick, compareControl } from "../top-compare.js";
-import { activeQueriesMonitor, codeDisclosure, listCell, panelShell, discontinuityStrip, pickerControl, topRankingLabel, rankedParams, withTagPick, tagFilterPicker, tagColumn, compareDrawn, rankedCard, slicedSlot, tablePanel, linePanel, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS } from "./shared.js";
+import { narrowedLabel, activeQueriesMonitor, codeDisclosure, listCell, panelShell, discontinuityStrip, pickerControl, topRankingLabel, rankedParams, withTagPick, tagFilterPicker, tagColumn, compareDrawn, rankedCard, slicedSlot, tablePanel, linePanel, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS } from "./shared.js";
 
 /**
  * Top Queries by CPU, plus that ONE query's per-collection history — the browser's per-query drill-down (#2520).
@@ -48,7 +48,7 @@ export function topQueriesPanel(server, ctx) {
 function topQueriesCard(server, ctx, ranking, picker, w = ctx, onRow = null) {
   const { panel, body } = panelShell(
     "Top Queries by " + topRankingLabel(ranking),
-    w.label + ", with a per-collection trend for the query you pick",
+    [narrowedLabel(w), "pick a query to see its trend"].filter(Boolean).join(", "),
     2,
     "get_top_queries_by_cpu",
     null,
@@ -111,7 +111,7 @@ function topQueriesCard(server, ctx, ranking, picker, w = ctx, onRow = null) {
       const chartSlot = el("div", {}, [loadingStrip()]);
       const options = trendable.map((t, i) => ({
         value: String(i),
-        label: "#" + t.rank + " · " + t.query.database_name + " · " + truncate(t.query.query_text || "(no statement text captured)", 60),
+        label: "#" + t.rank + " " + t.query.database_name + ", " + truncate(t.query.query_text || "(no statement text captured)", 60),
       }));
       const picker = pickerControl("Query", options, (i) => drawQueryTrend(chartSlot, server, ctx, trendable[Number(i)].query, signal));
       parts.push(el("div", { class: "picker-row" }, [picker]), chartSlot);
@@ -268,7 +268,7 @@ export function activeQueriesPanel(server, ctx) {
     return activeQueriesSnapshotSlot(server, w, wait, withTagPick(activeQueriesMonitor.include ? { include_monitor: true } : {}, "active"), (snapshotTime, snapPicker) =>
       activeQueriesGrid(server, w, wait, snapshotTime, snapPicker ? el("div", {}, [tagPicker, snapPicker]) : tagPicker),
       /* #11930: the card the grid becomes (its title, one picker row under it, a loading body of the grid's reserved height) holds the slot while the snapshot list is read. */
-      () => panelShell("Active Queries", w.label, 2, "get_active_queries", null, el("div", { class: "picker-row picker-row-reserve" }), null, "table").panel
+      () => panelShell("Active Queries", narrowedLabel(w), 2, "get_active_queries", null, el("div", { class: "picker-row picker-row-reserve" }), null, "table").panel
     );
   });
   /* #6386: the live read ("Run live now") sits above the stored snapshots, in the stored grid's columns. */
@@ -289,7 +289,7 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
       : withTagPick(base, "active"),
     "queries",
     [...ACTIVE_COLUMNS, ...activePlanColumns(server)],
-    snapshotTime ? "snapshot at " + localTime(snapshotTime) : wait ? ctx.label + ", waiting on " + wait : ctx.label,
+    snapshotTime ? "snapshot at " + localTime(snapshotTime) : [narrowedLabel(ctx), wait ? "waiting on " + wait : ""].filter(Boolean).join(", "),
     snapshotTime
       ? "No active queries" + (wait ? " waiting on " + wait : "") + " in this snapshot."
       : wait ? "No active queries waiting on " + wait + " were captured in this window." : "No active-query snapshots in this window.",

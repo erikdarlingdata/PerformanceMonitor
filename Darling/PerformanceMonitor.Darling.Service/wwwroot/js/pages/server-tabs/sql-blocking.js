@@ -257,7 +257,7 @@ export function deadlockGraphsPanel(server, ctx) {
     windowParams({ server, hours: ctx.hours, limit: 5 }, ctx, true),
     "deadlocks",
     deadlockXmlColumns(server, scope),
-    ctx.label,
+    "",
     "No deadlock graph XML captured in this window.",
     2,
     null,

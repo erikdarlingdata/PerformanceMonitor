@@ -342,7 +342,9 @@ export function noValuesText(data) {
 /** A non-fatal caveat about otherwise-good data (e.g. the #1665 partial-window notice). The sentence may be one the service
     wrote for an MCP caller (a width note, a truncation note), so it passes through plainText like every message (#5644 W8). */
 export function noticeStrip(message) {
-  return el("div", { class: "strip notice", role: "status" }, [startOfSentence(localizeIsoText(plainText(message)))]);
+  const text = startOfSentence(localizeIsoText(plainText(message)));
+  /* A late data start is a routine fact, so it is the quiet caption. */
+  return el("div", { class: text.startsWith("Data starts ") ? "strip source" : "strip notice", role: "status" }, [text]);
 }
 
 /**
@@ -882,14 +884,12 @@ export function windowNoteText(data) {
   const first = at(data.data_start_utc);
   if (start && end && oldest) {
     return (
-      "Partial window: this grid shows only the newest rows, back to " + oldest + ", because it stops at its row limit. " +
-      "The window you asked for runs from " + start + " to " + end + "."
+      "Newest rows only, back to " + oldest
     );
   }
   if (start && end && first) {
     return (
-      "Partial window: this panel's data starts at " + first + ", after the window's start at " + start + ". " +
-      "It runs to " + end + "."
+      "Data starts " + first
     );
   }
 

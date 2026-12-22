@@ -271,7 +271,7 @@ export function fillPgTimeline(body, server, ctx, tools) {
 
 /** The Timeline tab's one panel: the strips and marker rows for `server` (see fillPgTimeline). */
 export function pgTimelinePanel(server, ctx, tools) {
-  const { panel, body } = panelShell("PostgreSQL timeline", ctx.label + ", drag across the strips to see the top queries for that range", 2, tools.server, null, null, null, "line");
+  const { panel, body } = panelShell("PostgreSQL timeline", "drag across a strip for its top queries", 2, tools.server, null, null, null, "line");
   fillPgTimeline(body, server, ctx, tools);
   return panel;
 }

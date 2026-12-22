@@ -411,7 +411,7 @@ export function compareDrawn(kind, cmp, ranking, title, picker, signal, plain) {
     endMs: cmp.ctx.narrowed ? cmp.ctx.endMs : undefined,
     pick: comparePick.value,
     title,
-    subtitle: cmp.ctx.label,
+    subtitle: narrowedLabel(cmp.ctx),
     picker,
     signal,
     shell: panelShell,
@@ -588,7 +588,7 @@ function overlayOf(kind, server, ctx) {
         const trend = await readToolWithinKeptHistory("get_query_trend", { server, query_hash: row.query_hash, database_name: row.database_name, hours: ctx.hours }, signal);
         if (trend.kind !== "data" || !trend.data) return null;
         const points = (Array.isArray(trend.data.trend) ? trend.data.trend : []).map((r) => ({ t: timeOf(r.collection_time), v: Number(r[metric.key]) }));
-        return { points, label: row.database_name + " · " + truncate(row.query_text || "(no statement text captured)", 40) + " (" + metric.label + ")" };
+        return { points, label: row.database_name + ", " + truncate(row.query_text || "(no statement text captured)", 40) + " (" + metric.label + ")" };
       },
     };
   }
@@ -602,7 +602,7 @@ function overlayOf(kind, server, ctx) {
         const trend = await readToolWithinKeptHistory("get_procedure_duration_trend", { server, hours: ctx.hours, ...historyTarget("procedures", row) }, signal, { plotPx: estimatedPlotPx() });
         if (trend.kind !== "data" || !trend.data) return null;
         const points = procedurePoints(trend.data.trend).map((p) => ({ t: timeOf(p.time), v: p[metric.key] == null ? NaN : Number(p[metric.key]) }));
-        return { points, label: row.database_name + " · " + truncate(row.full_name, 40) + " (" + metric.label + ")" };
+        return { points, label: row.database_name + ", " + truncate(row.full_name, 40) + " (" + metric.label + ")" };
       },
     };
   }
@@ -617,7 +617,7 @@ function overlayOf(kind, server, ctx) {
         const all = Array.isArray(res.data.points) ? res.data.points : [];
         const mine = row.plan_id == null ? all : all.filter((p) => p.plan_id === row.plan_id);
         const points = mine.map((p) => ({ t: timeOf(p.collection_time), v: Number(p.avg_duration_ms) }));
-        return { points, label: row.database_name + " · query " + row.query_id + (row.plan_id == null ? "" : " plan " + row.plan_id) + " (avg duration ms)" };
+        return { points, label: row.database_name + ", query " + row.query_id + (row.plan_id == null ? "" : " plan " + row.plan_id) + " (avg duration ms)" };
       },
     };
   }
@@ -889,6 +889,9 @@ export function linePanel(title, read, params, rowsKey, xKey, series, opts = {})
    most recent collected snapshot — so letting the page's range label sit above them would claim a window the
    data does not have. */
 export const SNAPSHOT = "latest snapshot";
+
+/* The page's range picker names the range, so a subtitle only names a window the picker does not: a slicer's narrowing. */
+export const narrowedLabel = (w) => (w && w.narrowed ? w.label : "");
 
 /* An Azure SQL Database (engine_edition 5) reports the HOST's sockets, cores per socket, hyperthread ratio and physical
    memory, none of which is the database's allocation (a 1-vCore database read "0 sockets, 32 cores/socket, HT ratio 64,
@@ -1223,7 +1226,7 @@ export function withPanelSignal(ctx) {
 export function serverTrendPanel(server, ctx, kind) {
   ctx = withPanelSignal(ctx);
   const spec = SERVER_TRENDS[kind];
-  const { panel, body } = panelShell(spec.title + " Trend", ctx.label, 2, "get_server_trend", null, null, null, "line");
+  const { panel, body } = panelShell(spec.title + " Trend", null, 2, "get_server_trend", null, null, null, "line");
   (async () => {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: spec.metric, hours: ctx.hours }, ctx && ctx.signal, { plotPx: estimatedPlotPx() });
     if (res.kind === "aborted") return;
@@ -1308,7 +1311,7 @@ const SERIES_TRENDS = {
 export function seriesTrendPanel(server, ctx, kind) {
   ctx = withPanelSignal(ctx);
   const spec = SERIES_TRENDS[kind];
-  const { panel, body } = panelShell(spec.title, spec.subtitle + ", " + ctx.label, 2, "get_server_trend", null, null, null, "line");
+  const { panel, body } = panelShell(spec.title, spec.subtitle, 2, "get_server_trend", null, null, null, "line");
   (async () => {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: kind, hours: ctx.hours }, ctx && ctx.signal, { plotPx: estimatedPlotPx() });
     if (res.kind === "aborted") return;
@@ -1388,7 +1391,7 @@ export const FINDING_COLUMNS = [
 /** The Analysis Findings grid of the Overview, its rows merged to one per sentence (#7582; the Recommendations tab merges the same way). */
 export function findingsPanel(server, ctx, emptyText, loadingViz = null) {
   /* #12569: `loadingViz` "grid" is for the SQL Server Overview, whose findings fill the scroll area of a ranked grid, so it holds that height while it loads. */
-  return tablePanel("Analysis Findings", "get_analysis_findings", { server, hours: ctx.hours }, "findings", FINDING_COLUMNS, ctx.label, emptyText, 2, null, null, null, null, null, null, false, null, false, { orderRows: mergeBySentence, ...(loadingViz ? { loadingViz } : {}) });
+  return tablePanel("Analysis Findings", "get_analysis_findings", { server, hours: ctx.hours }, "findings", FINDING_COLUMNS, "", emptyText, 2, null, null, null, null, null, null, false, null, false, { orderRows: mergeBySentence, ...(loadingViz ? { loadingViz } : {}) });
 }
 
 /* #2484: the raw log's columns. The duration SPLIT is the reason this table earns its place beside the

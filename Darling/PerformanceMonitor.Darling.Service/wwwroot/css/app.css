@@ -95,9 +95,8 @@ a:hover { text-decoration: underline; }
   border: 0;
   color: var(--muted);
   font: inherit;
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
+  font-size: 0.76rem;
+ 
   text-align: left;
   cursor: pointer;
 }
@@ -128,9 +127,8 @@ a:hover { text-decoration: underline; }
 
 .server-list-header {
   padding: 0.75rem 1.25rem 0.4rem;
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
+  font-size: 0.76rem;
+ 
   color: var(--muted);
 }
 /* #8578: the Servers heading and the search box stay put; only the rows scroll, and they take every pixel the page links and the
@@ -667,9 +665,8 @@ table.data td {
 table.data th {
   color: var(--muted);
   font-weight: 600;
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
+  font-size: 0.78rem;
+ 
   background: var(--card);
 }
 table.data tbody tr:nth-child(even) { background: var(--row-alt); }
@@ -1018,7 +1015,7 @@ table.data td .disclosure { margin-top: 0; }
   border-radius: var(--radius);
 }
 .view-controls .vc-field { display: flex; flex-direction: column; gap: 0.25rem; min-width: 160px; }
-.view-controls .vc-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); }
+.view-controls .vc-label { font-size: 0.76rem; color: var(--muted); }
 
 /* Server scope picker: a <details> dropdown of checkboxes (single / multi / All). */
 .scope-picker { position: relative; }
@@ -1413,7 +1410,7 @@ pre.code {
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.3px;
-  text-transform: uppercase;
+  text-transform: capitalize;
   background: rgba(46, 174, 241, 0.16);
   color: var(--accent);
   border: 1px solid rgba(46, 174, 241, 0.35);
@@ -1602,7 +1599,7 @@ pre.code {
 .sweep-doc.instruments-dead { border-left-color: var(--err); }
 .sweep-doc-head { display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; }
 .sweep-doc-head h3 { margin: 0; }
-.sweep-section { margin: 1.1rem 0 0.4rem; font-size: 0.85rem; letter-spacing: 0.3px; color: var(--muted); text-transform: uppercase; }
+.sweep-section { margin: 1.1rem 0 0.4rem; font-size: 0.9rem; color: var(--muted); }
 .sweep-line { font-size: 0.85rem; margin: 0.35rem 0; }
 
 /* The two honesty banners. The mute banner is a status (amber — an operator decision being restated);

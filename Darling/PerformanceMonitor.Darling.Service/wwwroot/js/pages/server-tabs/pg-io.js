@@ -61,11 +61,11 @@ export function pgIoTrendSpecs(ctx) {
     {
       ...common,
       title: "I/O Trend",
-      subtitle: ctx.label + ", the busiest backend and context in this window, per second; Writes/sec is left out on a server with no write counters (Amazon Aurora)",
+      subtitle: "busiest backend and context, per second. No Writes/sec on Amazon Aurora",
       /* #7428: names the backend and context the read followed. */
       subtitleFrom: (data) => {
         const subject = trendSubject(data && data.backend_type && data.context ? data.backend_type + " in the " + data.context + " context" : null, data && data.subject_source);
-        return subject ? ctx.label + ", " + subject + ", per second; Writes/sec is left out on a server with no write counters (Amazon Aurora)" : null;
+        return subject ? subject + ", per second. No Writes/sec on Amazon Aurora" : null;
       },
       series: [
         { key: "reads_per_second", label: "Reads/sec" },
@@ -78,12 +78,12 @@ export function pgIoTrendSpecs(ctx) {
       unit: "ops/s",
       emptyText: empty,
     },
-    { ...common, hideWhenNoRows: true, title: "I/O Hit %", subtitle: ctx.label + ", the pair's buffer pool hit ratio per point", series: [{ key: "cache_hit_pct", label: "Hit %" }], format: "pct", unit: "%", emptyText: empty },
+    { ...common, hideWhenNoRows: true, title: "I/O Hit %", subtitle: "", series: [{ key: "cache_hit_pct", label: "Hit %" }], format: "pct", unit: "%", emptyText: empty },
     {
       ...common,
       hideWhenNoRows: true,
       title: "I/O Avg Read (ms)",
-      subtitle: ctx.label + ", drawn only when the server has track_io_timing on, which is off by default",
+      subtitle: "needs track_io_timing, which is off by default",
       series: [{ key: "avg_read_ms", label: "Avg Read (ms)" }],
       format: "num2",
       unit: "ms",
@@ -94,7 +94,6 @@ export function pgIoTrendSpecs(ctx) {
       ...common,
       hideWhenNoRows: true,
       title: "I/O Read Bytes per Second",
-      subtitle: ctx.label,
       series: [{ key: "read_bytes_per_second", label: "Read Bytes/sec" }],
       format: "bytes",
       /* #7555: the tick labels print their own unit (KB, MB), so the caption says only that the axis is per second. */

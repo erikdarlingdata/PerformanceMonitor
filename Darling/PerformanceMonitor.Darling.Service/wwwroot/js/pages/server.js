@@ -283,6 +283,7 @@ export function rangeContext(nowMs = Date.now()) {
          when the span is not a whole number of hours the label says where they begin. */
       const aggregateFrom = w.endMs - w.hours * HOUR_MS;
       const rounded = aggregateFrom < range.startMs ? "; totals and rankings aggregate from " + localTime(new Date(aggregateFrom).toISOString()) : "";
+      const note = aggregateFrom < range.startMs ? "Totals and rankings start at " + localTime(new Date(aggregateFrom).toISOString()) : null;
       const times = localTime(new Date(range.startMs).toISOString()) + " to " + (w.live ? "now" : localTime(new Date(w.endMs).toISOString()));
       const picked = custom.spec.kind === "relative" || custom.spec.kind === "calendar" ? specName(custom.spec).toLowerCase() : "custom";
       const named = cut ? "last " + reachText(reach) + " of " + picked : picked;
@@ -292,7 +293,7 @@ export function rangeContext(nowMs = Date.now()) {
          a tab switch would drop the narrowing (the held window is clamped to each tab's reach instead). */
       const pickedRange = resolved.range;
       const pickedKey = "custom:" + (pickedRange.live ? "live:" + (pickedRange.endMs - pickedRange.startMs) : pickedRange.startMs + "-" + pickedRange.endMs);
-      return { hours: w.hours, label: named + ": " + times + rounded, custom: true, startMs: range.startMs, endMs, rangeKey: pickedKey };
+      return { hours: w.hours, label: named + ": " + times + rounded, custom: true, startMs: range.startMs, endMs, rangeKey: pickedKey, note };
     }
   }
   setActiveRange(null);
@@ -303,7 +304,10 @@ export function rangeContext(nowMs = Date.now()) {
      kept, not dropped: the label says so and names the window shown instead, and the range reads again once it can (#5562 review r1 L3). */
   if (custom) {
     const unresolved = resolveSpec(custom.spec, nowMs, browserZone());
-    if (!unresolved.ok) return { hours: opt.hours, label: specName(custom.spec).toLowerCase() + " cannot be read yet (" + unresolved.error.message + "); showing " + opt.label };
+    if (!unresolved.ok) {
+      const label = specName(custom.spec).toLowerCase() + " cannot be read yet (" + unresolved.error.message + "); showing " + opt.label;
+      return { hours: opt.hours, label, note: label };
+    }
   }
   return { hours: opt.hours, label: opt.label, startMs: nowMs - opt.hours * HOUR_MS, endMs: nowMs, rangeKey: "preset:" + held.hours };
 }
@@ -701,10 +705,13 @@ function applyTabReach() {
     offerReach(rangePicker);
   }
   if (tabNoteSlot && showTabNote(tabNoteSlot, tab, reach)) settleNoteHeight(tabNoteSlot.parentNode, tabNoteSlot, tab, tabNotePostgres);
-  if (reachSlot) {
-    const note = reachNoteText();
-    mount(reachSlot, note ? [noticeStrip(note)] : []);
-  }
+  showRangeNotes();
+}
+
+/* What the range picker does not say: a range cut to the tab's reach, and the last drawn range's own caveat (rangeContext). */
+let rangeNote = null;
+function showRangeNotes() {
+  if (reachSlot) mount(reachSlot, [reachNoteText(), rangeNote].filter(Boolean).map((t) => noticeStrip(t)));
 }
 
 /** (Re)fill the panel grid for the current server + tab at the current range. No refetch of anything else. */
@@ -760,7 +767,10 @@ function redrawPanels() {
   applyDatabaseFilter();
   /* #6793: the batch's signal rides in the tab's ctx too, for the tab files that read `ctx.signal` (the memory-grant charts, the overview strips,
      the recommendations list, the clerk and named trend draws). Without it each of them read on no signal on this page. */
-  const nodes = current.tab.build(current.server, { ...rangeContext(), offline: serverIsOffline(current.server), aurora: serverIsAurora(current.server), placeholderData: serverPlaceholderData(current.server), signal: panelAbort.signal });
+  const range = rangeContext();
+  rangeNote = range.note || null;
+  showRangeNotes();
+  const nodes = current.tab.build(current.server, { ...range, offline: serverIsOffline(current.server), aurora: serverIsAurora(current.server), placeholderData: serverPlaceholderData(current.server), signal: panelAbort.signal });
   /* #11848: a tab drawn from placeholders (lazy-panels.js) starts a panel's read when the panel comes within a screen height of the viewport.
      The first draw of the grid, and a range, filter or tab change, start the ones near at once and the rest as they come near. */
   if (hasLazyPanels(nodes)) {

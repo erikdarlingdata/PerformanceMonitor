@@ -215,7 +215,7 @@ const DEFAULT_CLERKS_CHECKED = 5;
  */
 export function memoryClerksTrendPanel(server, ctx) {
   ctx = withPanelSignal(ctx);
-  const { panel, body } = panelShell("Memory Clerks Trend", ctx.label + ", with a trend for the clerks you check", 2, "get_memory_clerks");
+  const { panel, body } = panelShell("Memory Clerks Trend", "check clerks to see their trend", 2, "get_memory_clerks");
   (async () => {
     const res = await readToolWithinKeptHistory("get_memory_clerks", { server }, ctx && ctx.signal);
     if (res.kind === "aborted") return;
@@ -313,8 +313,8 @@ export async function drawClerkTrends(slot, server, ctx, checked) {
  * recorded, which on a server monitored for less than the range includes the hours before collection started.
  */
 export function memoryPressurePanels(server, ctx) {
-  const chart = panelShell("Memory Pressure Events per Hour", ctx.label, 2, "get_memory_pressure_events", null, null, null, "line");
-  const grid = panelShell("Memory Pressure Events", ctx.label, 2,"get_memory_pressure_events");
+  const chart = panelShell("Memory Pressure Events per Hour", null, 2, "get_memory_pressure_events", null, null, null, "line");
+  const grid = panelShell("Memory Pressure Events", null, 2,"get_memory_pressure_events");
   const signal = getPanelSignal();
   (async () => {
     const res = await readToolWithinKeptHistory("get_memory_pressure_events", { server, hours: ctx.hours }, signal);

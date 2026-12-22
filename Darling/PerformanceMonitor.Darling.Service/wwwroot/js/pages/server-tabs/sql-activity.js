@@ -236,7 +236,7 @@ export const SESSION_TREND_SCOPE = "Counts all sessions on the server, backgroun
 /** Session Stats trend: the server-wide session counts per bucket, with the newest bucket's top application and host as text. */
 export function sessionStatsTrendPanel(server, ctx) {
   ctx = withPanelSignal(ctx);
-  const { panel, body } = panelShell("Session Stats Trend", ctx.label, 2, "get_server_trend", null, null, null, "line");
+  const { panel, body } = panelShell("Session Stats Trend", null, 2, "get_server_trend", null, null, null, "line");
   (async () => {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: "session_stats", hours: ctx.hours }, ctx && ctx.signal);
     if (res.kind === "aborted") return;

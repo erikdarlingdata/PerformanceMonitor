@@ -78,11 +78,11 @@ export function pgQueryDurationTrendSpecs(ctx) {
     {
       ...common,
       title: "Query Duration Trend",
-      subtitle: ctx.label + ", the statement with the most execution time in this window; a step that persists is a plan or index change",
+      subtitle: "the statement with the most execution time",
       /* #7428: names the statement the read followed. */
       subtitleFrom: (data) => {
         const subject = trendSubject(data && data.queryid ? "query ID " + data.queryid : null, data && data.queryid_source);
-        return subject ? ctx.label + ", " + subject + "; a step that persists is a plan or index change" : null;
+        return subject ? subject : null;
       },
       series: [
         { key: "mean_exec_ms", label: "Mean ms/exec" },
@@ -99,8 +99,8 @@ export function pgQueryDurationTrendSpecs(ctx) {
       ...common,
       hideWhenNoRows: true,
       title: "Statement Calls per Second",
-      subtitle: ctx.label + ", the same statement",
-      subtitleFrom: (data) => (data && data.queryid ? ctx.label + ", query ID " + data.queryid : null),
+      subtitle: "the same statement",
+      subtitleFrom: (data) => (data && data.queryid ? "query ID " + data.queryid : null),
       series: [{ key: "calls_per_second", label: "Calls/sec" }],
       format: "num2",
       unit: "calls/s",
@@ -138,7 +138,7 @@ export function pgConnectionTrendSpecs(ctx) {
     {
       ...common,
       title: "Connections by State",
-      subtitle: ctx.label + ", one capture a minute; the ceiling is max_connections less the reserved slots",
+      subtitle: "sampled every minute, ceiling is max_connections less reserved slots",
       pointsFrom: pgConnectionStatePoints,
       series: [
         { key: "active", label: "Active" },
@@ -155,7 +155,7 @@ export function pgConnectionTrendSpecs(ctx) {
     {
       ...common,
       title: "New Sessions per Minute",
-      subtitle: ctx.label + ", from the server's session counter",
+      subtitle: "",
       series: [{ key: "new_sessions_per_minute", label: "New sessions/min" }],
       format: "num2",
       unit: "sessions/min",
@@ -209,7 +209,7 @@ export function pgConnectionBreakdownPanel(read, server, ctx) {
       { server, hours: ctx.hours, group_by: pgConnectionGroupBy, limit: 25 },
       "groups",
       pgConnectionColumns(pgConnectionGroupBy),
-      "newest capture, peak over " + ctx.label,
+      "newest sample, peak over the range",
       "No connections were captured in this window.",
       2,
       null,
@@ -253,11 +253,11 @@ export function pgDatabaseTrendSpecs(ctx) {
     {
       ...common,
       title: "Database Trend",
-      subtitle: ctx.label + ", the biggest temp-file spiller in this window, or the busiest by block access when nothing spilled; each point's hit ratio covers only its own interval, and Worst Hit % is its worst single interval",
+      subtitle: "biggest temp-file spiller, or the busiest database",
       /* #7428: names the database the read followed. */
       subtitleFrom: (data) => {
         const subject = trendSubject(data && data.database, data && data.database_source);
-        return subject ? ctx.label + ", " + subject + "; each point's hit ratio covers only its own interval, and Worst Hit % is its worst single interval" : null;
+        return subject ? subject : null;
       },
       series: [
         { key: "cache_hit_pct", label: "Cache Hit %" },
@@ -269,13 +269,12 @@ export function pgDatabaseTrendSpecs(ctx) {
       unit: "%",
       emptyText: empty,
     },
-    { ...common, hideWhenNoRows: true, title: "Database Transactions per Second", subtitle: ctx.label, series: [{ key: "transactions_per_second", label: "Xact/sec" }], format: "num2", unit: "xact/s", emptyText: empty },
-    { ...common, hideWhenNoRows: true, title: "Database Temp Bytes", subtitle: ctx.label, series: [{ key: "temp_bytes", label: "Temp Bytes" }], format: "bytes", emptyText: empty, allZeroText: "No temp bytes were written in this window." },
+    { ...common, hideWhenNoRows: true, title: "Database Transactions per Second", series: [{ key: "transactions_per_second", label: "Xact/sec" }], format: "num2", unit: "xact/s", emptyText: empty },
+    { ...common, hideWhenNoRows: true, title: "Database Temp Bytes", series: [{ key: "temp_bytes", label: "Temp Bytes" }], format: "bytes", emptyText: empty, allZeroText: "No temp bytes were written in this window." },
     {
       ...common,
       hideWhenNoRows: true,
       title: "Database Temp Files and Deadlocks",
-      subtitle: ctx.label,
       series: [
         { key: "temp_files", label: "Temp Files" },
         { key: "deadlocks", label: "Deadlocks" },
@@ -815,7 +814,7 @@ export function pgTopQueryPanels(read, server, ctx) {
       {
         title: "Statement Evictions",
         emptyLine: "No query statistics were stored for this server in this window.",
-        subtitle: ctx.label + ", pg_stat_statements passes",
+        subtitle: "pg_stat_statements passes",
         viz: "stat",
         stats: PG_EVICTION_STATS,
         span: 1,
@@ -823,7 +822,7 @@ export function pgTopQueryPanels(read, server, ctx) {
       },
       {
         title: "Top Query Shapes",
-        subtitle: ctx.label + (byStatement ? ", by total execution time, one row per statement across databases" : ", by total execution time"),
+        subtitle: (byStatement ? "by total execution time, one row per statement" : "by total execution time"),
         viz: "table",
         rowsKey: "queries",
         /* #12273: the Query ID opens the statement's own page. The by-statement grid has no Query ID column. */

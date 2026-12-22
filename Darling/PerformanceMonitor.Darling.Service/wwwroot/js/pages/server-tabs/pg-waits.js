@@ -25,17 +25,17 @@ export function pgWaitTrendSpecs(ctx) {
      (engine_cumulative, an Aurora target), estimates from a sampling profiler on the sampled arms. The sampler's tail stands
      until an answer arrives. */
   const tail = (data) => data && data.instrument === "engine_cumulative"
-    ? "; measured wait time from the engine's cumulative counters, per second of each interval"
-    : "; estimates from a sampling profiler, so the shape is the finding";
+    ? ", measured, per second"
+    : ", estimated from samples";
   return [
     {
       viz: "line",
       title: "Wait Trend",
-      subtitle: ctx.label + ", the event that dominates this window, over time" + tail(null),
+      subtitle: "top wait event" + tail(null),
       /* #7428: names the event the read followed. */
       subtitleFrom: (data) => {
         const subject = trendSubject(data && data.wait_event, data && data.wait_event_source);
-        return subject ? ctx.label + ", " + subject + ", over time" + tail(data) : null;
+        return subject ? subject + tail(data) : null;
       },
       rowsKey: "points",
       xKey: "collection_time",
@@ -60,14 +60,14 @@ export function pgWaitTrendSpecs(ctx) {
    tool's classes array, which a flat chart cannot draw, so the subtitle says where it is. `counter_reset` marks a sampler profile reset. */
 export function pgWaitLoadTrendSpecs(ctx) {
   const tail = (data) => data && data.instrument === "measured"
-    ? "; measured wait time from the engine's cumulative counters, per second"
-    : "; estimates from a sampling profiler, so the shape is the finding";
+    ? ", measured, per second"
+    : ", estimated from samples";
   return [
     {
       viz: "line",
       title: "Wait Load",
-      subtitle: ctx.label + ", all wait classes added up, over time" + tail(null) + ". get_pg_wait_load_trend gives each class.",
-      subtitleFrom: (data) => ctx.label + ", all wait classes added up, over time" + tail(data) + ". get_pg_wait_load_trend gives each class.",
+      subtitle: "all wait classes" + tail(null),
+      subtitleFrom: (data) => "all wait classes" + tail(data),
       rowsKey: "points",
       xKey: "collection_time",
       series: [{ key: "total_wait_ms_per_second", label: "Wait ms/sec" }],

@@ -173,7 +173,7 @@
 }
 
 .editor-field { display: flex; flex-direction: column; gap: 0.25rem; }
-.editor-field .field-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); }
+.editor-field .field-label { font-size: 0.78rem; color: var(--muted); }
 
 .editor-input,
 .editor-select {
@@ -496,7 +496,7 @@
 .cell-editor-head .cell-kind-tag {
   font-size: 0.64rem;
   font-weight: 700;
-  text-transform: uppercase;
+  text-transform: capitalize;
   letter-spacing: 0.4px;
   color: var(--muted);
   background: var(--bg-dark);
@@ -512,7 +512,7 @@
 }
 .md-cell-body .md-edit-col,
 .md-cell-body .md-preview-col { min-width: 0; display: flex; flex-direction: column; gap: 0.4rem; }
-.md-cell-body .block-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); }
+.md-cell-body .block-label { font-size: 0.78rem; color: var(--muted); }
 .md-textarea {
   width: 100%;
   min-height: 190px;
@@ -542,9 +542,8 @@
    items are <button>s rather than links (they POST a view instead of navigating) — which means undoing the
    browser's button chrome so they sit flush with the notebook links above them. */
 .template-group-label {
-  font-size: 0.68rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 0.74rem;
+ 
   color: var(--muted);
   padding: 0.45rem 0.55rem 0.2rem;
 }
@@ -601,7 +600,7 @@ button.template-item:focus-visible { outline: 2px solid var(--muted); outline-of
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.3px;
-  text-transform: uppercase;
+  text-transform: capitalize;
   background: var(--lighter);
   color: var(--muted);
   border: 1px solid var(--border);

@@ -33,7 +33,7 @@ const WAIT_METRICS = [
  * the metric live in multi-picker.js's module state keyed by server, so the 60 s rebuild keeps them.
  */
 export function waitsPanel(server, ctx) {
-  const { panel, body } = panelShell("Wait Stats", ctx.label + ", with a trend for the waits you check", 2, "get_wait_stats");
+  const { panel, body } = panelShell("Wait Stats", "check waits to see their trend", 2, "get_wait_stats");
   const signal = getPanelSignal();
   (async () => {
     const res = await readToolWithinKeptHistory("get_wait_stats", { server, hours: ctx.hours, limit: 20 }, signal);
@@ -194,7 +194,7 @@ export function waitingTasksPanel(server, ctx) {
       { server, hours: ctx.hours, limit: 30, ...(waitingTasksMonitor.include ? { include_monitor: true } : {}) },
       "tasks",
       withWaitLink(WAITING_TASK_COLUMNS, server, "collection_time"),
-      ctx.label,
+      "",
       "No waiting tasks were captured in this window.",
       2,
       picker
@@ -269,7 +269,7 @@ const DEFAULT_NAMES_CHECKED = 5;
 export function namedTrendPanel(server, ctx, kind) {
   ctx = withPanelSignal(ctx);
   const spec = NAMED_TRENDS[kind];
-  const { panel, body } = panelShell(spec.title, ctx.label + ", with a trend for the " + spec.plural + " you check", 2, spec.optionsTool);
+  const { panel, body } = panelShell(spec.title, "check " + spec.plural + " to see their trend", 2, spec.optionsTool);
   (async () => {
     const res = await readToolWithinKeptHistory(spec.optionsTool, { server, hours: ctx.hours, top: MAX_NAMES_CHARTED }, ctx && ctx.signal);
     if (res.kind === "aborted") return;

@@ -32,7 +32,7 @@ export function fileIoGrain(server) {
  * #3897 the read projected only the database, and nine tempdb files wrote over each other in this pivot.
  */
 export function fileIoPanel(server, ctx) {
-  const { panel, body } = panelShell("File I/O Latency", "avg read and write latency " + fileIoGrain(server) + ", " + ctx.label, 2, "get_file_io_trend", null, null, null, "line");
+  const { panel, body } = panelShell("File I/O Latency", "avg read and write latency " + fileIoGrain(server), 2, "get_file_io_trend", null, null, null, "line");
   const signal = getPanelSignal();
   (async () => {
     const res = await readToolWithinKeptHistory("get_file_io_trend", { server, hours: ctx.hours }, signal, { plotPx: estimatedPlotPx() });
