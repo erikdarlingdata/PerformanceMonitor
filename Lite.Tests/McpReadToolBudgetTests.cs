@@ -839,9 +839,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
             if (p.ParameterType == typeof(ServerManager)) { args[i] = serverManager; continue; }
             if (p.ParameterType == typeof(AnalysisService)) { args[i] = analysisService; continue; }
             if (p.ParameterType == typeof(McpToolGuideCatalog)) { args[i] = catalog; continue; }
-            if (p.Name == "server_name") { args[i] = ServerName; continue; }
             /* #6984: the window matrix sets hours_back and as_of per run; every other parameter keeps its default. */
             if (p.Name is not null && overrides is not null && overrides.TryGetValue(p.Name, out var overridden)) { args[i] = overridden; continue; }
+            if (p.Name == "server_name") { args[i] = ServerName; continue; }
             if (p.HasDefaultValue) { args[i] = p.DefaultValue; continue; }
 
             gaps.Add($"{toolName}: '{p.Name}' ({p.ParameterType.Name}) has no default and is not a known DI service -- placeholder passed, likely answers empty/invalid.");

@@ -19,6 +19,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Investigations;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
@@ -186,6 +187,27 @@ public sealed class McpWindowMatrixTests : IClassFixture<SharedDuckDbFixture>, I
         _ => [],
     };
 
+    /// <summary>The other arguments a tool checks before it reaches the bound under test.</summary>
+    private IEnumerable<KeyValuePair<string, object?>> ArgumentsBeforeTheBound(string tool)
+    {
+        switch (tool)
+        {
+            case "find_hotspots": yield return new("area", "tempdb"); break;
+            case "find_queries_by_text": yield return new("pattern", "SELECT"); break;
+            case "get_finops_inventory": yield return new("view", "server_inventory"); break;
+            case "get_object_usage": yield return new("database_name", "TenantDb00"); break;
+            /* #6074: hours_back is read only by the fleet form. */
+            case "get_collection_health":
+                yield return new("server_name", "*");
+                yield return new("collector_name", "wait_stats");
+                break;
+            case "get_investigation_reports":
+                yield return new("composer", new InvestigationBriefComposer(new DuckDbInvestigationBriefSourceReader(_duckDb, () => DateTime.UtcNow),
+                    new McpDataDetailSetting(McpDataDetail.Full), LiteInvestigationBriefTools.Tools));
+                break;
+        }
+    }
+
     /// <summary>
     /// Every tool that takes a window or a cap refuses, naming the parameter, a value it cannot honor. A tool that clamps it,
     /// reads it as its absolute value or skips the check reads the store and answers a different question than the caller
@@ -206,12 +228,15 @@ public sealed class McpWindowMatrixTests : IClassFixture<SharedDuckDbFixture>, I
             {
                 foreach (var value in UnhonorableValues(name, parameter.Name!))
                 {
+                    var overrides = new Dictionary<string, object?>();
+                    foreach (var (argName, argValue) in ArgumentsBeforeTheBound(name)) overrides[argName] = argValue;
+                    overrides[parameter.Name!] = value;
                     calls++;
                     string answer;
                     try
                     {
                         var args = McpReadToolBudgetTests.BindArgs(method, _dataService, _serverManager, analysisService, catalog,
-                            new List<string>(), name, new Dictionary<string, object?> { [parameter.Name!] = value });
+                            new List<string>(), name, overrides);
                         answer = await McpReadToolBudgetTests.InvokeAsync(method, args);
                     }
                     catch (Exception ex)

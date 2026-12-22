@@ -28,8 +28,9 @@ namespace Darling.Tests;
 /// <item><b>One error shape.</b> Every <c>catch</c> in every tool body returns <c>McpHelpers.FormatError</c>, so no
 /// tool hands back an ad-hoc string built from an exception. The envelope, the refusal and the validators are
 /// executed here through the product.</item>
-/// <item><b>Refuse what you cannot honor.</b> Every bounded parameter reaches a shared validator or a rostered inline
-/// refusal, and no parameter is clamped against a ceiling.</item>
+/// <item><b>Refuse what you cannot honor.</b> The validators are executed here. That every tool with a bounded parameter
+/// refuses a value it cannot honor is executed by <c>EveryTool_RefusesABoundedArgumentItCannotHonor_AndNamesIt</c> in
+/// <see cref="McpWindowMatrixLiveTests"/> and Lite's <c>McpWindowMatrixTests</c>.</item>
 /// <item><b>A total is a whole set.</b> Every <c>total_*</c> assigned from a <c>.Count</c> is inventoried with the set
 /// it counts.</item>
 /// <item><b>Timestamps parse the same on every host.</b> No tool parses one under the host culture.</item>
@@ -380,99 +381,6 @@ public sealed class McpPayloadContractCensusTests
 
     /* ───────────────────────── rule: refuse what you cannot honor ───────────────────────── */
 
-    /// <summary>The parameters whose values a tool can fail to honor: a span, a cap, an anchor.</summary>
-    private static readonly string[] BoundedParameters = ["hours_back", "limit", "top", "days_back", "as_of"];
-
-    /// <summary>
-    /// The tools that refuse a bad <c>days_back</c> INLINE (<c>if (days_back &lt;= 0 || days_back &gt; Max…)
-    /// return "Invalid days_back …"</c>) rather than through a <c>McpHelpers</c> validator. Empty since #3653's
-    /// vocabulary lane added <c>McpHelpers.ValidateDaysBack(daysBack, maxDaysBack)</c> and moved the five sites
-    /// onto it — each keeping its own ceiling (60 / 90 / 366 / 400 days: the retention of the series it reads).
-    /// Kept as a roster so a new inline refusal fails by name.
-    /// </summary>
-    public static readonly (string File, string Tool)[] InlineDaysBackRefusals = [];
-
-    /// <summary>The tools whose only bounded parameter is a <c>limit</c> they refuse inline with the shared sentence
-    /// (<c>if (limit &lt; 1 || limit &gt; Max…)</c>), because the tool has no window to validate beside it.</summary>
-    public static readonly (string File, string Tool)[] InlineLimitRefusals =
-    [
-        ("DarlingMcpFinOpsInventoryTools.cs", "get_finops_inventory"),
-        ("DarlingMcpInvestigationTools.cs", "list_investigation_requests"),
-        ("McpInvestigationTools.cs", "list_investigation_requests"),
-    ];
-
-    private static readonly Regex InlineLimitRefusal = new(
-        @"if \(limit < 1 \|\| limit > [\w.]+\)", RegexOptions.Compiled);
-
-    private static readonly Regex SharedValidatorCall = new(
-        @"\bMcpHelpers\.(ValidateWindow|ValidateUncappedWindow|ValidateHoursBack|ValidateDaysBack|ValidateTop|ResolveAsOf|ParseSummaryDate)\("
-        + @"|\bDarlingReadWindow\.(Validate|ValidateUncapped|ValidateHoursBack|ValidateDaysBack)\(", // #5814: the shared checks plus the window note
-        RegexOptions.Compiled);
-
-    private static readonly Regex InlineDaysBackRefusal = new(
-        @"if \(days_back <= 0 \|\| days_back > [\w.]+\)", RegexOptions.Compiled);
-
-    /// <summary>
-    /// Every tool method that declares a bounded parameter validates it through the shared validators —
-    /// in its own span, or in a same-file private helper the span calls (the nine health-parser tools share
-    /// one <c>CollectAsync</c>) — or is a rostered inline <c>days_back</c> refusal, exactly (none today).
-    ///
-    /// <para>Bound: parameters are read off the method signature (the text before the first member-indent
-    /// brace), matched by declared name; a helper counts when the span names it and its own body carries a
-    /// validator call. 156 tool methods declare a bounded parameter at the time of writing; the floor is 100.</para>
-    /// </summary>
-    [Fact]
-    public void EveryBoundedParameter_ReachesASharedValidator_OrARosteredInlineRefusal()
-    {
-        var examined = 0;
-        var unvalidated = new List<string>();
-        var inlineSeen = new List<(string File, string Tool)>();
-
-        foreach (var (file, tool, span, source) in ToolMethods())
-        {
-            var code = CSharpSourceWalker.StripCommentsAndStrings(span);
-            var brace = code.IndexOf("\n    {", StringComparison.Ordinal);
-            var signature = brace < 0 ? code : code[..brace];
-            var declared = BoundedParameters
-                .Where(p => Regex.IsMatch(signature, @"\b(int|string\?|int\?)\s+" + p + @"\b"))
-                .ToList();
-            if (declared.Count == 0)
-            {
-                continue;
-            }
-
-            examined++;
-            /* Recorded BEFORE the validator test, because get_daily_summary_range refuses days_back inline AND
-               resolves as_of through the shared parser — an early continue would hide the inline site. */
-            var inline = InlineDaysBackRefusal.IsMatch(code);
-            if (inline)
-            {
-                inlineSeen.Add((file, tool));
-            }
-
-            if (declared.SequenceEqual(["limit"]) && InlineLimitRefusal.IsMatch(code)
-                && InlineLimitRefusals.Contains((file, tool)))
-            {
-                continue;
-            }
-
-            if (inline || SharedValidatorCall.IsMatch(code) || CallsAValidatingHelper(code, source))
-            {
-                continue;
-            }
-
-            unvalidated.Add($"{file} {tool} ({string.Join(", ", declared)})");
-        }
-
-        Assert.True(examined >= 100, $"only {examined} tool methods declare a bounded parameter; the signature marker has stopped matching");
-        Assert.True(unvalidated.Count == 0,
-            "these tools take a bounded parameter and neither validate it through McpHelpers nor refuse it inline — a value they cannot honor must be refused, never clamped or ignored: "
-            + string.Join("; ", unvalidated));
-        var newInline = inlineSeen.Where(s => !InlineDaysBackRefusals.Contains(s)).ToList();
-        Assert.True(newInline.Count == 0,
-            "a tool refuses days_back inline instead of through the shared validator and is not in the roster: [" + string.Join(", ", newInline.Select(t => $"{t.File} {t.Tool}")) + "]");
-    }
-
     /// <summary>The day-grained validator, executed at its boundaries: it refuses zero, negatives and one past
     /// the ceiling it is handed, accepts the ceiling itself, and speaks the first sentence of
     /// <c>ValidateHoursBack</c>'s refusal — the sentence the two range-tool tests
@@ -489,78 +397,6 @@ public sealed class McpPayloadContractCensusTests
         Assert.Equal("Invalid days_back value '367'. Must be a positive integer (1-366).", McpHelpers.ErrorMessageOf(McpHelpers.ValidateDaysBack(367, McpHelpers.MaxDailySummaryDaysBack)!));
         /* The sentence shape is ValidateHoursBack's first sentence, word for word but for the parameter. */
         Assert.StartsWith("Invalid hours_back value '0'. Must be a positive integer (1-", McpHelpers.ErrorMessageOf(McpHelpers.ValidateHoursBack(0)!), StringComparison.Ordinal);
-    }
-
-    /// <summary>A same-file <c>private static</c> member the span calls whose own body carries a validator call.</summary>
-    private static bool CallsAValidatingHelper(string toolCode, string source)
-    {
-        var fileCode = CSharpSourceWalker.StripCommentsAndStrings(source);
-        foreach (Match helper in Regex.Matches(fileCode, @"\n    private static [\w<>\[\]?,. ]+\s+(\w+)(?:<\w+>)?\("))
-        {
-            var name = helper.Groups[1].Value;
-            if (!Regex.IsMatch(toolCode, @"\b" + Regex.Escape(name) + @"\s*(<[^>]+>)?\("))
-            {
-                continue;
-            }
-
-            var close = fileCode.IndexOf("\n    }\n", helper.Index + 1, StringComparison.Ordinal);
-            var body = close < 0 ? fileCode[helper.Index..] : fileCode[helper.Index..close];
-            if (SharedValidatorCall.IsMatch(body))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// A parameter clamped against a ceiling or a literal — <c>Math.Clamp(limit, 1, MaxTop)</c>,
-    /// <c>Math.Min(hours_back, 168)</c>, <c>limit = Math.Max(1, limit)</c> — which answers a request the
-    /// tool cannot honor with a quietly different one. NOT <c>Math.Min(rows.Count, limit)</c>: that is the
-    /// page's count, a fact about what came back, and it is matched as such in the witness below.
-    /// </summary>
-    private static readonly Regex ClampOfParameter = new(
-        @"\b(?:limit|top|hours_back|days_back|minutes_back)\s*=\s*Math\.(?:Clamp|Min|Max)\("
-        + @"|\bMath\.(?:Clamp|Min|Max)\(\s*(?:limit|top|hours_back|days_back|minutes_back)\s*,\s*(?:\d+|[\w.]*Max\w*)\b"
-        + @"|\bMath\.(?:Clamp|Min|Max)\(\s*(?:\d+|[\w.]*Max\w*)\s*,\s*(?:limit|top|hours_back|days_back|minutes_back)\b",
-        RegexOptions.Compiled);
-
-    /// <summary>
-    /// No tool on either SKU clamps a bounded parameter. Zero hits at the time of writing, so this fact is a
-    /// negative census and carries its own controls: the population floor, and the witness below that proves
-    /// the matcher fires on the defect shapes and not on the page-count idiom that shares its tokens.
-    /// </summary>
-    [Fact]
-    public void NoTool_ClampsABoundedParameter_OnEitherSku()
-    {
-        var examined = 0;
-        var offenders = new List<string>();
-        foreach (var (file, tool, span, _) in ToolMethods())
-        {
-            examined++;
-            var hit = ClampOfParameter.Match(CSharpSourceWalker.StripCommentsAndStrings(span));
-            if (hit.Success)
-            {
-                offenders.Add($"{file} {tool}: {hit.Value}");
-            }
-        }
-
-        Assert.True(examined >= ToolBodyFloor, $"only {examined} tool methods were examined across both SKUs; the marker has stopped matching");
-        Assert.True(offenders.Count == 0, "these tools clamp a parameter instead of refusing it: " + string.Join("; ", offenders));
-    }
-
-    [Fact]
-    public void TheClampDiscriminator_FlagsTheDefectShapes_AndPassesThePageCount()
-    {
-        Assert.Matches(ClampOfParameter, "            limit = Math.Clamp(limit, 1, McpHelpers.MaxTop);");
-        Assert.Matches(ClampOfParameter, "            var hours = Math.Min(hours_back, 168);");
-        Assert.Matches(ClampOfParameter, "            var effective = Math.Min(McpHelpers.MaxTop, top);");
-        Assert.Matches(ClampOfParameter, "            top = Math.Max(1, top);");
-        /* The page's count is a measurement of the page, not a rewrite of the request. */
-        Assert.DoesNotMatch(ClampOfParameter, "                shown = Math.Min(rows.Count, limit),");
-        Assert.DoesNotMatch(ClampOfParameter, "                withheld = Math.Max(0, databasesTotal - perDatabase.Count),");
-        Assert.DoesNotMatch(ClampOfParameter, "                    bucket_label = labels[Math.Clamp(c.BucketIndex, 0, HeatmapBucketCount - 1)],");
     }
 
     /* ───────────────────────── rule: name = truth — the two greps ───────────────────────── */
