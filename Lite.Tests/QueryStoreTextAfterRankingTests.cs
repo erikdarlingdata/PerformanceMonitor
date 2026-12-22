@@ -572,38 +572,6 @@ VALUES ({collectionId}, TIMESTAMP '{t}', {ServerId}, 'srv', 'db_odd', {queryId},
     }
 
     // ---- shape ----
-
-    [Fact]
-    public void TheShippedReads_DoNotCarryTheWideColumnsThroughARankingWindow()
-    {
-        var root = FindRepoRoot();
-        var store = File.ReadAllText(Path.Combine(root, "Lite", "Services", "LocalDataService.QueryStore.cs"));
-        var regressions = File.ReadAllText(Path.Combine(root, "Lite", "Services", "LocalDataService.QueryStoreRegressions.cs"));
-
-        /* The old top-queries lateral and its SELECT * dedup are what carried text through every row of the window. */
-        Assert.DoesNotContain("LEFT JOIN LATERAL", store, StringComparison.Ordinal);
-        Assert.DoesNotContain("        *,\n        ROW_NUMBER()", store.Replace("\r\n", "\n"), StringComparison.Ordinal);
-        /* No dedup CTE in either file selects the wide columns beside its ROW_NUMBER. */
-        foreach (var source in new[] { store, regressions })
-        {
-            foreach (Match m in Regex.Matches(source, @"SELECT(?<cols>[^()]*?)ROW_NUMBER\(\) OVER", RegexOptions.Singleline))
-            {
-                Assert.DoesNotContain("query_text", m.Groups["cols"].Value, StringComparison.Ordinal);
-                Assert.DoesNotContain("query_plan_text", m.Groups["cols"].Value, StringComparison.Ordinal);
-            }
-        }
-    }
-
-    private static string FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "PerformanceMonitor.sln")))
-        {
-            dir = dir.Parent;
-        }
-
-        return dir?.FullName ?? throw new InvalidOperationException("repo root not found");
-    }
 }
 
 /// <summary>

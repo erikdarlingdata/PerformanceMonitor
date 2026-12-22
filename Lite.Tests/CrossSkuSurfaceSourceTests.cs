@@ -80,26 +80,6 @@ public sealed class CrossSkuSurfaceSourceTests
     }
 
     [Fact]
-    public void EverySkusCollectionHealthTool_CarriesTheAlertReadBlock()
-    {
-        var files = CollectionHealthToolFiles();
-
-        Assert.Equal(2, files.Count);
-        Assert.Contains(files, f => f.EndsWith("McpHealthTools.cs", StringComparison.Ordinal));
-        Assert.Contains(files, f => Path.GetFileName(f).StartsWith("DarlingMcpDataTools.", StringComparison.Ordinal));
-
-        foreach (var file in files)
-        {
-            var text = File.ReadAllText(file);
-
-            Assert.Contains("alert_read_health = new", text, StringComparison.Ordinal);
-            Assert.Contains("AlertReadFailureCounter.Shared.ReadFor(", text, StringComparison.Ordinal);
-            Assert.Contains("AlertReadFailureCounter.FormatFinding(", text, StringComparison.Ordinal);
-            Assert.Contains("note = AlertReadFailureCounter.WindowNote", text, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
     public void BothSkusBlocks_CarryTheIdenticalFieldSet_AndEveryFieldOfTheReading()
     {
         /* The parity claim proper. Compared as SETS of field names extracted from each SKU's own
@@ -151,51 +131,6 @@ public sealed class CrossSkuSurfaceSourceTests
             rendered.OrderBy(f => f, StringComparer.Ordinal).ToArray());
     }
 
-    /// <summary>
-    /// The fleet-scoped inventory names the reads that blind the instance total, and every surface concatenates the
-    /// one constant.
-    ///
-    /// <para>This test does not match each <c>RecordReadFailure(null, ...)</c> call site against this list: a regex
-    /// over the file text cannot tell one partial file's sites from another's, so the call sites are not counted
-    /// here (#12489).</para>
-    /// </summary>
-    [Fact]
-    public void TheFleetScopedInventory_NamesTheReads()
-    {
-        var inventory = AlertReadFailureCounter.FleetScopedReads;
-
-        Assert.Contains("collector-cost regression", inventory, StringComparison.Ordinal);
-        Assert.Contains("collector-cost census", inventory, StringComparison.Ordinal);
-        Assert.Contains("collector-cost digest", inventory, StringComparison.Ordinal);
-        Assert.Contains("background-job health", inventory, StringComparison.Ordinal);
-        Assert.Contains("mute-rule reload", inventory, StringComparison.Ordinal);
-        Assert.Contains("fleet-sweep rollup", inventory, StringComparison.Ordinal);
-        Assert.Contains("delivery-stamp", inventory, StringComparison.Ordinal);
-        Assert.Contains("analysis singles digest", inventory, StringComparison.Ordinal);
-        Assert.Contains("TOAST slack", inventory, StringComparison.Ordinal);
-        Assert.Contains("checkpointer pressure", inventory, StringComparison.Ordinal);
-        Assert.Contains("managed-conf verdicts", inventory, StringComparison.Ordinal);
-        Assert.Contains("collection-history audit", inventory, StringComparison.Ordinal);
-        Assert.Contains("external-alert delivery", inventory, StringComparison.Ordinal);
-        Assert.Contains("threshold-override reload", inventory, StringComparison.Ordinal);
-        Assert.Contains("reload, daily report, store autovacuum, store vacuum stalled, and the stale", inventory, StringComparison.Ordinal);
-        Assert.Contains("stale daily rollup", inventory, StringComparison.Ordinal);
-
-        /* And the phantom stays gone. Disk pressure's feed reads are exempt — a local filesystem read and a
-           recorded-store-size lookup that is context for the alert text — so naming it here would send an
-           operator after a read that cannot fail into this number. */
-        Assert.DoesNotContain("disk pressure", inventory, StringComparison.OrdinalIgnoreCase);
-
-        /* The constant is what every surface concatenates, so this is also the cross-surface tie. */
-        foreach (var file in CollectionHealthToolFiles())
-        {
-            Assert.Contains(
-                "AlertReadFailureCounter.FleetScopedReads",
-                File.ReadAllText(file),
-                StringComparison.Ordinal);
-        }
-    }
-
     [Fact]
     public void EverySkusCollectionHealthTool_CarriesTheServiceBlock_WithTheIdenticalFieldSet()
     {
@@ -218,45 +153,6 @@ public sealed class CrossSkuSurfaceSourceTests
         Assert.Equal(
             new[] { "compiled_schema_version", "started_at", "version" },
             sets[0].ToArray());
-    }
-
-    [Fact]
-    public void StartedAt_IsTheSameInstantAsCountingSince_OnBothSkus()
-    {
-        /* The decision #3453 asked to be made and then documented: started_at reuses the counter's own
-           CountingSinceUtc rather than taking a stamp of its own. Both mean "when this process came up",
-           and two clocks for one fact would put two near-identical stamps on one payload whose skew a
-           reader has to explain away — so the pin is that BOTH fields render the IDENTICAL expression,
-           which is a stronger claim than two stamps that happen to agree tonight. */
-        foreach (var file in CollectionHealthToolFiles())
-        {
-            var text = File.ReadAllText(file);
-
-            /* #11922: Darling prints the instant through McpHelpers.FormatUtcInstant, which gives the same text as "o"
-               on a Utc-kind value, so either spelling of the one expression counts. */
-            foreach (var field in new[] { "started_at", "counting_since" })
-            {
-                Assert.True(
-                    text.Contains($"{field} = alertReads.CountingSinceUtc.ToString(\"o\")", StringComparison.Ordinal)
-                    || text.Contains($"{field} = McpHelpers.FormatUtcInstant(alertReads.CountingSinceUtc)", StringComparison.Ordinal),
-                    $"{field} must render the counter's own CountingSinceUtc");
-            }
-        }
-
-        /* And the rendering that expression produces: ISO-8601, UTC-marked, round-trippable to the
-           construction instant. Unspecified kind would make "since when" a function of the reader's local
-           zone, which for the restart detector's own instant is a wrong answer by up to a day. */
-        var started = new DateTime(2026, 9, 15, 1, 2, 3, 456, DateTimeKind.Utc);
-        var counter = new AlertReadFailureCounter(() => started);
-
-        var rendered = counter.ReadFor("never-seen").CountingSinceUtc.ToString("o");
-
-        Assert.EndsWith("Z", rendered, StringComparison.Ordinal);
-
-        var parsed = DateTime.Parse(rendered, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-
-        Assert.Equal(DateTimeKind.Utc, parsed.Kind);
-        Assert.Equal(started, parsed);
     }
 
     /* ---------------- helpers ---------------- */

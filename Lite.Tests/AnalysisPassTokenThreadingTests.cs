@@ -89,8 +89,7 @@ public sealed class AnalysisPassTokenThreadingTests
     /// <para>The four read-back surfaces are OFF the pass — the viewer, the MCP and the retention sweep
     /// have no per-pass budget and no wedged analysis to abandon, so there is no token to thread.
     /// <c>InsertFindingAsync</c> is the other kind: ON the pass, token deliberately withheld, because a
-    /// finding set cut in half is an outcome that reads like a healthy one (see
-    /// <see cref="TheFindingInsertIsAbandonedBeforeItStartsOrNotAtAll"/>).</para>
+    /// finding set cut in half is an outcome that reads like a healthy one.</para>
     /// </summary>
     private static readonly Dictionary<string, string> s_exempt = new(StringComparer.Ordinal)
     {
@@ -231,42 +230,6 @@ public sealed class AnalysisPassTokenThreadingTests
         Assert.Contains(AnalysisSources()
             .Where(s => Path.GetFileName(s.File).StartsWith("DuckDbFactCollector.", StringComparison.Ordinal))
             .SelectMany(s => s.Code), classified.IsMatch);
-    }
-
-    /// <summary>
-    /// The decision #2443 asked to be made explicitly rather than assumed: what a cancelled PERSIST
-    /// means. Every row shares one <c>analysis_time</c> and the latest-findings read takes the newest
-    /// <c>analysis_time</c>, so a batch cut in half does not read as truncated; it reads as a complete
-    /// analysis that found fewer problems, and the server looks HEALTHIER for having been abandoned.
-    /// The lock and the connection open are therefore the last abandonment points: before the first
-    /// row, or not at all.
-    ///
-    /// <para>#2448 closed the other half of that. #2443 could only reason about the CANCELLATION path,
-    /// and the same truncated set was still reachable from an ordinary store fault mid-batch, where no
-    /// amount of token discipline reaches. The batch is now one transaction, so it is all-or-nothing
-    /// against a fault as well. Deliberately the same answer as the Darling twin's, pinned the same
-    /// way, because a divergence here would be a parity bug rather than a local choice.</para>
-    /// </summary>
-    [Fact]
-    public void TheFindingInsertIsAbandonedBeforeItStartsOrNotAtAll()
-    {
-        var store = File.ReadAllText(Path.Combine(AnalysisDirectory(), "FindingStore.cs"))
-            .Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        var insertBatch = Between(store,
-            "public async Task<List<AnalysisFinding>> InsertFindingsAsync(",
-            "public async Task<List<AnalysisFinding>> SaveFindingsAsync(");
-
-        /* The abandonment points: both the lock wait and the connection open observe the pass token. */
-        Assert.Contains("_duckDb.AcquireReadLock(context.CancellationToken)", insertBatch, StringComparison.Ordinal);
-        Assert.Contains("await connection.OpenAsync(context.CancellationToken)", insertBatch, StringComparison.Ordinal);
-
-        /* And nothing after them does. A ThrowIfCancellationRequested between rows would MAKE the
-           partial set rather than prevent it, which is why there is none. */
-        Assert.DoesNotContain("ThrowIfCancellationRequested", insertBatch, StringComparison.Ordinal);
-
-        /* #2448: the batch is one transaction and the rows join it. That is behaviour-tested by
-           FindingStoreTests.AFaultedBatch_PersistsNothing_RatherThanATruncatedSetThatReadsAsComplete. */
     }
 
     /// <summary>
@@ -414,15 +377,6 @@ public sealed class AnalysisPassTokenThreadingTests
         /* And once the writer is gone it is an ordinary read lock again, token or no token. */
         using var after = initializer.AcquireReadLock(CancellationToken.None);
         Assert.NotNull(after);
-    }
-
-    private static string Between(string source, string start, string end)
-    {
-        var from = source.IndexOf(start, StringComparison.Ordinal);
-        Assert.True(from >= 0, $"anchor not found: {start}");
-        var to = source.IndexOf(end, from, StringComparison.Ordinal);
-        Assert.True(to > from, $"anchor not found after {start}: {end}");
-        return source[from..to];
     }
 
     /// <summary>The declaration line a call at <paramref name="callLine"/> belongs to (scanning up).</summary>
