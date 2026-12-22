@@ -1679,7 +1679,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         /* Five days with sums on disk: a measure of five usable days, so a pass tries five new days. */
         Seed(10, 14);
         await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
-        using (_store!.AcquireWriteLock())
+        using (_store!.AcquireWriteLock(TimeSpan.FromSeconds(30)))
         using (var c = _store.CreateConnection())
         {
             c.Open();
@@ -1722,7 +1722,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             });
             reader.Start();
             reading.Wait();
-            writer = new Thread(() => { using var held = _store!.AcquireWriteLock(); });
+            writer = new Thread(() => { using var held = _store!.AcquireWriteLock(TimeSpan.FromSeconds(30)); });
             writer.Start();
             SpinWait.SpinUntil(() => _store!.WriterIsWaiting);
         });
