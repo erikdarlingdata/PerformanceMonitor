@@ -142,7 +142,7 @@ public partial class LocalDataService
     /// <summary>
     /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold so a writer gets in between them (#12566),
     /// and a large window in slices of days (#12739). A changed plan or archive view, or a Query Store write (#12715), reruns the split read once,
-    /// then the one-transaction read runs. A plan with no sums bounds both reads by the newest finished Query Store run (#12648).
+    /// then the one-transaction read runs. Both reads take their raw rows up to the newest finished Query Store run (#12648, #12758).
     /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/>, <paramref name="betweenBoundReads"/> and <paramref name="beforeSlice"/> are test seams.
     /// </summary>
     internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(
@@ -160,10 +160,10 @@ public partial class LocalDataService
                 await afterPlan();
             }
 
-            /* Without sums both reads scan every row: the newest finished run's collection_time bounds them, so a batch landing between them is outside both (#12648). */
+            /* The newest finished run's collection_time bounds the raw rows of both reads, so a batch landing between them is outside both (#12648), with sums or without (#12758). */
             /* The write counter is read before the bound: a backfill slice or a delete at or below the bound that lands between the reads moves it (#12715). */
-            var writes = plan.UsesSums ? default : _duckDb.QueryStoreRuns.Mark(serverId);
-            var through = plan.UsesSums ? (DateTime?)null : await ReadObjectUsageCollectedThroughTimedAsync(serverId, windowStartUtc, phases, betweenBoundReads);
+            var writes = _duckDb.QueryStoreRuns.Mark(serverId);
+            var through = await ReadObjectUsageCollectedThroughTimedAsync(serverId, windowStartUtc, phases, betweenBoundReads);
             await _duckDb.YieldToPollingWriterAsync(token);
             var slices = await PlanObjectUsageSlicesTiedAsync(serverId, windowStartUtc, planned, phases, token);
             var executions = slices is null
@@ -182,7 +182,7 @@ public partial class LocalDataService
 
             /* The plan is read again under its own short hold: the reads took the days the first plan named, so an equal fingerprint means no day moved. */
             var again = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
-            if (SameReadDays(planned, again) && generation == _duckDb.ArchiveViewGeneration && (plan.UsesSums || _duckDb.QueryStoreRuns.NoWriteSince(serverId, writes)))
+            if (SameReadDays(planned, again) && generation == _duckDb.ArchiveViewGeneration && _duckDb.QueryStoreRuns.NoWriteSince(serverId, writes))
             {
                 return (executions, references);
             }
@@ -204,7 +204,7 @@ WHERE server_id = $1
 AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
 
     /// <summary>
-    /// The upper bound of a read without sums (#12648): the newest <c>collection_time</c> in the window, read under its own short hold,
+    /// The upper bound of the split read's raw rows (#12648, #12758): the newest <c>collection_time</c> in the window, read under its own short hold,
     /// and below the oldest Query Store run still writing. The runs are read after the newest stamp, so a run whose batch that read took is
     /// still listed or has landed every batch. With no row it is the minimum, which no row is at or below.
     /// </summary>
@@ -255,6 +255,12 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
             + (slice is null ? string.Empty : "\n    AND   " + slice.Predicate);
         return limit.Length == 0 ? sql : sql.Replace("/*RESIDUAL*/", limit, StringComparison.Ordinal);
     }
+
+    /// <summary><paramref name="sql"/> with its raw rows limited to the plan's raw days, then as <see cref="ObjectUsageThroughSqlFor"/> limits them.
+    /// The summed days are not limited.</summary>
+    private static string ObjectUsageRawDaysSqlFor(string sql, ObjectUsageDayPlan plan, DateTime? throughUtc, ObjectUsageSlice? slice)
+        => ObjectUsageThroughSqlFor(
+            sql.Replace("/*RESIDUAL*/", "\n    AND   " + plan.RawPredicate + "/*RESIDUAL*/", StringComparison.Ordinal), throughUtc, slice);
 
     /// <summary>The plan, executions and references reads on one connection in one transaction (#12402), so a build of a day between
     /// them cannot change what the reads take from the sums. It holds the read lock for all three reads.</summary>
@@ -307,7 +313,7 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
         }
 
         var days = slice is null ? plan.DayList : slice.DayList(plan);
-        var raw = template.Replace("/*RESIDUAL*/", "\n    AND   " + plan.RawPredicate + (slice is null ? string.Empty : "\n    AND   " + slice.Predicate), StringComparison.Ordinal);
+        var raw = ObjectUsageRawDaysSqlFor(template, plan, throughUtc, slice);
         if (days.Length == 0)
         {
             return raw;
@@ -339,7 +345,7 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
         }
 
         var days = slice is null ? plan.DayList : slice.DayList(plan);
-        var raw = ObjectUsageExecutionsSql.Replace("/*RESIDUAL*/", "\n    AND   " + plan.RawPredicate + (slice is null ? string.Empty : "\n    AND   " + slice.Predicate), StringComparison.Ordinal);
+        var raw = ObjectUsageRawDaysSqlFor(ObjectUsageExecutionsSql, plan, throughUtc, slice);
         if (days.Length == 0)
         {
             return raw;
