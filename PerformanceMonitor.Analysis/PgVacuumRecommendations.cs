@@ -137,10 +137,12 @@ public static class PgVacuumRecommendations
     /// <param name="VacuumThreshold">The newest sample's trigger point in dead tuples, or -1 when the collector could not compute it.</param>
     /// <param name="InsertVacuumThreshold">The newest sample's insert trigger point, or -1 on a server without one (before PostgreSQL 13).</param>
     /// <param name="LogRuns">The table's runs from the server log in the window (#12362 part B), or null when none were read.</param>
+    /// <param name="VacuumMaxThreshold">The server's <c>autovacuum_vacuum_max_threshold</c> (PostgreSQL 18; -1 is off), or null when not stored.
+    /// A table's own option is not stored.</param>
     public sealed record TableBasis(
         string? Database, string? Schema, string? Table, long LiveTuples, long DeadTuples, long VacuumThreshold,
         long InsertsSinceVacuum, long InsertVacuumThreshold, int Samples, int BehindSamples, bool AutovacuumDisabled = false,
-        IReadOnlyList<LogRun>? LogRuns = null);
+        IReadOnlyList<LogRun>? LogRuns = null, long? VacuumMaxThreshold = null);
 
     /// <param name="Relation">The relation the age belongs to. A TOAST table (relkind t) is advised through its owner.</param>
     /// <param name="XidAge">The relation's own <c>age(relfrozenxid)</c> from <c>pg_wraparound_tables</c>, not the database's age.</param>
@@ -351,6 +353,11 @@ public static class PgVacuumRecommendations
         var behind = string.Create(CultureInfo.InvariantCulture,
             $"{qualified} had dead tuples above its own autovacuum trigger in {t.BehindSamples} of {t.Samples} samples ({t.LiveTuples:N0} live rows, {t.DeadTuples:N0} dead now). ");
 
+        /* PostgreSQL 18, a dead row trigger that is not the server cap: the table's own cap is not stored, so scale factor advice names it. */
+        var ownCapNote = !insertHeavy && t.VacuumMaxThreshold is { } serverCap && !PgTargetAdvice.LineIsTheCap(current, serverCap)
+            ? " " + PgTargetAdvice.OwnCapSentence.TrimEnd()
+            : string.Empty;
+
         var log = SummarizeVacuumLogRuns(t.LogRuns);
         var logBasis = TablesBasis;
         var meanTuples = log is { RunsWithTuples: >= MinRunsWithTuples } ? log.MeanTuplesRemoved : null;
@@ -386,8 +393,31 @@ public static class PgVacuumRecommendations
             var raisedTrigger = SizedThreshold + raised * live;
             var why = string.Create(CultureInfo.InvariantCulture,
                 $"{logSentence}That is under {FewTuplesShareOfTrigger:P0} of its dead-tuple trigger ({current:N0} rows), so these runs are not short of triggers and a lower setting would only add more of them. ");
+            /* PostgreSQL 18: a line that is the cap does not move with the scale factor, so the cap is what to raise. */
+            if (t.VacuumMaxThreshold is { } cap && PgTargetAdvice.LineIsTheCap(current, cap))
+            {
+                var newCap = (long)Math.Min(RaiseMultiple * current, int.MaxValue);
+                var capNumbers = new Dictionary<string, double>(numbers, StringComparer.Ordinal)
+                {
+                    ["sized_trigger_rows"] = newCap,
+                    ["max_threshold"] = newCap,
+                };
+                capNumbers.Remove("scale_factor");
+                capNumbers.Remove("threshold");
+                return new Recommendation("per_table_trigger_raise", "table", t.Database, qualified,
+                    behind + why + string.Create(CultureInfo.InvariantCulture,
+                        $"The trigger is the cap (autovacuum_vacuum_max_threshold), so a higher scale factor does not move it. Raise the cap on this table to {newCap:N0}: the trigger then rises to that, or to the table's scale factor line if that is lower. Cost: fewer, larger vacuum runs, so dead rows wait longer between runs, and the ALTER TABLE takes a brief SHARE UPDATE EXCLUSIVE lock. Runs that remove little while the table stays behind often mean something holds back cleanup, so check that first (get_pg_xmin_horizon)."),
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"ALTER TABLE {qualified} SET (autovacuum_vacuum_max_threshold = {newCap});"),
+                    logBasis, capNumbers);
+            }
+
             if (raisedTrigger > current)
             {
+                /* The server cap also stops a raise that would pass it. A line already above it has a cap of its own, which the note below names. */
+                var stop = t.VacuumMaxThreshold is { } max && max > current && raisedTrigger > max ? max : (long?)null;
+                var stopNote = stop is null ? string.Empty : " The server's autovacuum_vacuum_max_threshold stops it there.";
+                raisedTrigger = stop ?? raisedTrigger;
                 var raiseNumbers = new Dictionary<string, double>(numbers, StringComparer.Ordinal)
                 {
                     ["scale_factor"] = raised,
@@ -395,7 +425,7 @@ public static class PgVacuumRecommendations
                 };
                 return new Recommendation("per_table_trigger_raise", "table", t.Database, qualified,
                     behind + why + string.Create(CultureInfo.InvariantCulture,
-                        $"Raise the trigger to about {raisedTrigger:N0} dead rows instead of {current:N0}. Cost: fewer, larger vacuum runs, so dead rows wait longer between runs, and the ALTER TABLE takes a brief SHARE UPDATE EXCLUSIVE lock. Runs that remove little while the table stays behind often mean something holds back cleanup, so check that first (get_pg_xmin_horizon)."),
+                        $"Raise the trigger to about {raisedTrigger:N0} dead rows instead of {current:N0}.{stopNote} Cost: fewer, larger vacuum runs, so dead rows wait longer between runs, and the ALTER TABLE takes a brief SHARE UPDATE EXCLUSIVE lock. Runs that remove little while the table stays behind often mean something holds back cleanup, so check that first (get_pg_xmin_horizon).") + ownCapNote,
                     string.Create(CultureInfo.InvariantCulture,
                         $"ALTER TABLE {qualified} SET ({scaleName} = {raised.ToString("0.####", CultureInfo.InvariantCulture)}, {thresholdName} = {SizedThreshold});"),
                     logBasis, raiseNumbers);
@@ -427,7 +457,7 @@ public static class PgVacuumRecommendations
                 $" {logSentence}Each run removes at least {ManyTuplesShareOfTrigger:P0} of the trigger and the table is still behind, so the log confirms that earlier runs are the lever.");
         }
 
-        return new Recommendation("per_table_trigger", "table", t.Database, qualified, summary, sql, logBasis, numbers);
+        return new Recommendation("per_table_trigger", "table", t.Database, qualified, summary + ownCapNote, sql, logBasis, numbers);
     }
 
     /// <summary>

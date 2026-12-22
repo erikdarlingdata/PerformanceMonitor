@@ -119,6 +119,29 @@ WHERE server_id = $1";
             logReadFailed = true;
         }
 
+        /* The settings are read once, by whichever part asks first. */
+        List<DarlingPgServerConfigReader.PgConfigRow>? config = null;
+        async Task<List<DarlingPgServerConfigReader.PgConfigRow>> ReadConfigAsync() =>
+            config ??= await DarlingPgServerConfigReader.GetCurrentConfigAsync(postgres, serverId, 2000, cancellationToken);
+
+        /* PostgreSQL 18's cap on a table's trigger line. A server without the setting, or a read that fails, leaves the advice as it is without a cap. */
+        long? vacuumMaxThreshold = null;
+        if (named.Count > 0)
+        {
+            try
+            {
+                var setting = (await ReadConfigAsync()).FirstOrDefault(r => string.Equals(r.Name, "autovacuum_vacuum_max_threshold", StringComparison.Ordinal)).Setting;
+                if (long.TryParse(setting, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var max))
+                {
+                    vacuumMaxThreshold = max;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                skipped?.Invoke("the server settings could not be read for the trigger advice", ex, IsFailedRead(ex, false, cancellationToken));
+            }
+        }
+
         var tables = named
             .Select(r =>
             {
@@ -132,7 +155,7 @@ WHERE server_id = $1";
 
                 return new PgVacuumRecommendations.TableBasis(
                     r.DatabaseName, r.SchemaName, r.TableName, r.LiveTuples, r.DeadTuples, r.VacuumThreshold,
-                    r.InsertsSinceVacuum, r.InsertVacuumThreshold, r.Samples, r.BehindSamples, r.AutovacuumDisabled, tableRuns);
+                    r.InsertsSinceVacuum, r.InsertVacuumThreshold, r.Samples, r.BehindSamples, r.AutovacuumDisabled, tableRuns, vacuumMaxThreshold);
             })
             .ToList();
 
@@ -221,7 +244,7 @@ WHERE server_id = $1";
             {
                 long? maxWorkers = null, costLimit = null;
                 onRungTable = false;
-                foreach (var row in await DarlingPgServerConfigReader.GetCurrentConfigAsync(postgres, serverId, 2000, cancellationToken))
+                foreach (var row in await ReadConfigAsync())
                 {
                     /* RDS for PostgreSQL has no engine kind of its own (it is "postgres", like a self-hosted server), and its endpoint is not stored. Its
                        rds.* settings (rds.extensions and the rest) are in the config snapshot, and ALTER SYSTEM is refused there. */
