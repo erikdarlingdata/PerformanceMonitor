@@ -90,6 +90,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- #12531: the build bans a timestamp parse that names no culture (RS0030 is an error, see .editorconfig). -->
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="BannedSymbols.txt" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Resource Include="EDD.ico" />
   </ItemGroup>
 

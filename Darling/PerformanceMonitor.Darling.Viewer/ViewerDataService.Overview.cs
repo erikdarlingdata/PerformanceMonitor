@@ -275,7 +275,7 @@ LIMIT 1";
     public async Task<ServerSummaryItem> GetServerSummaryAsync(
         int serverId,
         string displayName,
-        DeadlockRateThresholds? deadlockTiers = null,
+        DeadlockRateThresholds? deadlockTiers,
         CancellationToken cancellationToken = default)
     {
         SummaryReadHookForTests?.Invoke(serverId);
