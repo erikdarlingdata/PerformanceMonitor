@@ -318,10 +318,12 @@ internal static class PgGenericPlanPhase
                 }
 
                 /* A round that ends with a broken or cancelled connection drops it, and the next round for the database opens a new one. A statement
-                   the planner refused (a PostgresException) leaves the connection usable: its transaction is rolled back. */
+                   the planner refused (a PostgresException) leaves the connection usable: its transaction is rolled back. A connection that
+                   broke ends the round: its statements are not remembered as failed, so the next pass tries them again. */
                 var unusable = false;
-                foreach (var item in items)
+                for (var index = 0; index < items.Count; index++)
                 {
+                    var item = items[index];
                     if (deadline.Spent)
                     {
                         outOfBudget++;
@@ -347,8 +349,9 @@ internal static class PgGenericPlanPhase
                     {
                         failed++;
                         unusable |= ex is not PostgresException;
-                        /* A statement the pass's own deadline cut off did not fail on its own account: it is tried again next pass. */
-                        if (!(ex is OperationCanceledException && deadline.Spent))
+                        /* A statement the pass's own deadline cut off, or one whose connection broke, did not fail on its own account: it is tried
+                           again next pass. */
+                        if (connection.State == System.Data.ConnectionState.Open && !(ex is OperationCanceledException && deadline.Spent))
                         {
                             failures[item.QueryId] = nowUtc;
                         }
@@ -359,6 +362,11 @@ internal static class PgGenericPlanPhase
                     if (connection.State != System.Data.ConnectionState.Open)
                     {
                         unusable = true;
+                        if (!deadline.Spent)
+                        {
+                            failed += items.Count - index - 1;
+                            break;
+                        }
                     }
                 }
 

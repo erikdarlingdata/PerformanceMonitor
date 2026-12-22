@@ -218,7 +218,7 @@ public sealed class RdsPlanIngestor
 
         /* The held plan moves with the marker, and only when it advanced: on a replay the same chunk comes back, and
            holding its tail twice would glue it onto itself (#7186). */
-        if (planKey is not null && resumeAdvanced)
+        if (planKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
             _planCarry.Commit(planKey, planFileName, nextPlan);
         }
