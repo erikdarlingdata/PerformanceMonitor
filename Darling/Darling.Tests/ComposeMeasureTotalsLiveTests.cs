@@ -14,6 +14,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -89,6 +90,11 @@ public sealed class ComposeMeasureTotalsLiveTests
         await AssertAsync(connection, "memory_grant_stats", "\"measure\":\"grant_waiters\",\"aggregate\":\"max\"", ("", 5, null));
         await AssertAsync(connection, "memory_grant_stats", "\"measure\":\"grant_timeouts\",\"aggregate\":\"max\"", ("", 5, null));
 
+        /* A restart stores a 0 delta with a 0 interval. It is no measurement, so it does not lower the average. */
+        await InsertAsync(connection, "memory_grant_stats", C2, ("pool_id", 1), ("resource_semaphore_id", (short)0), ("timeout_error_count_delta", 0L),
+            ("sample_interval_seconds", 0));
+        await AssertAsync(connection, "memory_grant_stats", "\"measure\":\"grant_timeouts\",\"aggregate\":\"avg\"", ("", 5, null));
+
         await InsertAsync(connection, "plan_cache_stats", C1, ("cacheobjtype", "Compiled Plan"), ("objtype", "Adhoc"), ("total_size_mb", 5));
         await InsertAsync(connection, "plan_cache_stats", C1, ("cacheobjtype", "Compiled Plan"), ("objtype", "Proc"), ("total_size_mb", 2));
         await AssertAsync(connection, "plan_cache_stats", "\"measure\":\"plan_cache_size_mb\",\"aggregate\":\"avg\"", ("", 7, null));
@@ -112,8 +118,8 @@ public sealed class ComposeMeasureTotalsLiveTests
         await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
         await using var connection = await OpenAsync(scratch.ConnectionString);
 
-        await InsertAsync(connection, "pg_replication_slot_stats", C1, ("slot_name", "slot_none"), ("safe_wal_size_bytes", -1L), ("xmin_age", -1L));
-        await InsertAsync(connection, "pg_replication_slot_stats", C1, ("slot_name", "slot_real"), ("safe_wal_size_bytes", 500L), ("xmin_age", 40L));
+        await InsertAsync(connection, "pg_replication_slot_stats", C1, ("slot_name", "slot_none"), ("safe_wal_size_bytes", -1L), ("retained_wal_bytes", -1L), ("xmin_age", -1L));
+        await InsertAsync(connection, "pg_replication_slot_stats", C1, ("slot_name", "slot_real"), ("safe_wal_size_bytes", 500L), ("retained_wal_bytes", 0L), ("xmin_age", 40L));
         const string Safe = "\"measure\":\"pg_slot_safe_wal_size_bytes\",\"aggregate\":\"min\",\"unit\":\"bytes\"";
 
         await AssertAsync(connection, "pg_replication_slot_stats",
@@ -122,11 +128,46 @@ public sealed class ComposeMeasureTotalsLiveTests
         await AssertAsync(connection, "pg_replication_slot_stats", Safe + ",\"groupBy\":[\"slot_name\"]", ("slot_none", null, null), ("slot_real", 500, null));
         await AssertAsync(connection, "pg_replication_slot_stats", "\"measure\":\"pg_slot_xmin_age\",\"aggregate\":\"max\",\"groupBy\":[\"slot_name\"]",
             ("slot_none", 0, null), ("slot_real", 40, null));
+        await AssertAsync(connection, "pg_replication_slot_stats",
+            "\"measure\":\"pg_slot_retained_wal_bytes\",\"aggregate\":\"max\",\"unit\":\"bytes\",\"groupBy\":[\"slot_name\"]",
+            ("slot_none", null, null), ("slot_real", 0, null));
 
         await InsertAsync(connection, "pg_session_states", C1, ("xact_duration_ms", -1L), ("xmin_age", -1L));
         await InsertAsync(connection, "pg_session_states", C1, ("xact_duration_ms", 60000L), ("xmin_age", 7L));
         await AssertAsync(connection, "pg_session_states", "\"measure\":\"pg_sess_xact_duration_ms\",\"aggregate\":\"avg\"", ("", 60000, null));
         await AssertAsync(connection, "pg_session_states", "\"measure\":\"pg_sess_xmin_age\",\"aggregate\":\"min\"", ("", 7, null));
+    }
+
+    /// <summary>A slot that has reserved no WAL holds nothing back, which is a measured 0 and not the -1 that means "not measured".</summary>
+    [Fact]
+    public async Task ASlotThatReservedNoWal_IsCollectedAsZeroRetained()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12594 slot test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        /* Slots belong to the whole server. A temporary one goes away with this connection, so it is not pooled. */
+        await using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(baseCs) { Pooling = false }.ConnectionString);
+        await connection.OpenAsync(ct);
+        var slotName = "pm_12594_" + Guid.NewGuid().ToString("N");
+        await using (var create = new NpgsqlCommand("SELECT pg_create_physical_replication_slot($1::name, false, true)", connection))
+        {
+            create.Parameters.AddWithValue(slotName);
+            await create.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var command = new NpgsqlCommand(PgReplicationSlotsCollector.BuildQueryText(connection.PostgreSqlVersion.Major), connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        long? retained = null;
+        while (await reader.ReadAsync(ct))
+        {
+            if (reader.GetString(reader.GetOrdinal("slot_name")) == slotName)
+            {
+                retained = reader.GetInt64(reader.GetOrdinal("retained_wal_bytes"));
+            }
+        }
+
+        Assert.Equal(0L, retained);
     }
 
     private static async Task<NpgsqlConnection> OpenAsync(string connectionString)
