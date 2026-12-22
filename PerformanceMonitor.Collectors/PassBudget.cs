@@ -14,18 +14,13 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// A wall-clock ceiling for one whole per-database pass, and the rotation that lets the next pass pick up where this one
-/// stopped (#6875).
-///
-/// <para><see cref="ICollectorSchemaInfo.PerItemWallClockBudget"/> bounds ONE database, which leaves the sum unbounded on a
-/// server with hundreds. A collector that declares <see cref="ICollectorSchemaInfo.PassWallClockBudget"/> stops starting new
-/// databases once the pass has spent it. Unreached databases are not read and write no "scanned, nothing found" marker. The
-/// pass remembers the last database it started (<see cref="ResumeOrder"/> consumes it), so the next pass starts after it and
-/// wraps.</para>
-///
-/// <para>The check runs BEFORE a database starts, never inside one: a started database finishes or fails on its own per-item
-/// budget, and a started flush is never abandoned. At least one database always runs, so the rotation moves forward even when
-/// the budget is smaller than one database's read.</para>
+/// A wall-clock ceiling for a whole per-database pass, with rotation so the next pass resumes (#6875), since
+/// <see cref="ICollectorSchemaInfo.PerItemWallClockBudget"/> leaves the sum unbounded.
+/// <para>A collector declaring <see cref="ICollectorSchemaInfo.PassWallClockBudget"/> stops starting databases once it is
+/// spent. Unreached ones write no "scanned, nothing found" marker, and the next pass starts after the last one started
+/// (<see cref="ResumeOrder"/>) and wraps.</para>
+/// <para>The check runs before a database starts, never inside: a started database and flush are never abandoned. At least
+/// one always runs, so the rotation advances.</para>
 /// </summary>
 public sealed class PassBudget
 {

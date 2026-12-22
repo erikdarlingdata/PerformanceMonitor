@@ -17,27 +17,18 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Lite's half of the file-growth read (#2349), the DuckDB twin of <c>DarlingAlertReadAdapter.DatabaseFileGrowthSql</c>, so the alert
-/// behaves identically in both SKUs.
-///
-/// <para>Newest row per (database, file), a baseline from the oldest sample inside the window, and growth as the difference. 0 when the
-/// window holds one sample, which reads as "no rise observed" rather than a rise of the whole file. DuckDB has no <c>DISTINCT ON</c>, so
-/// <c>ROW_NUMBER()</c> partitioned by the file key does the selection.</para>
-///
-/// <para>The newest sample's <c>collection_time</c> is the last column, <c>observed_at</c> (#3636): growth reads identically on every alert
-/// pass until the next hourly collection lands (against a 5-minute cooldown), and the engine needs the observation's identity to fire the rise
-/// gate once per collection. It is appended so bound ordinals do not move. Darling's twin carries it at the same position and the Lite.Tests
-/// pin holds both texts to it.</para>
+/// Lite's file-growth read (#2349), the DuckDB twin of <c>DarlingAlertReadAdapter.DatabaseFileGrowthSql</c>.
+/// <para>Growth is the newest row per (database, file) minus the oldest in the window, so one sample reads as 0.</para>
+/// <para>The newest <c>collection_time</c> is appended last as <c>observed_at</c> (#3636), so bound ordinals do not move and
+/// the rise gate fires once per collection. Darling's twin carries it at the same position (pinned in Lite.Tests).</para>
 /// </summary>
 public partial class LocalDataService
 {
-    /// <summary>The file-growth read's text, exposed like <see cref="ForcePlanFailuresSql"/> so the tests can pin its shape against Darling's
-    /// twin without a DuckDB round trip. $1 server_id, $2 window start.
-    ///
-    /// <para>A row from the older Azure SQL Database collector shape holds a sibling database's USED space as its total, where later rows hold
-    /// the ALLOCATED size (<see cref="AzureSiblingDatabaseSize"/>). Beside a later row it would read as a rise of the whole allocation. The window
-    /// leaves those rows out at read time, so the database reads like one with a single sample (growth 0) until a second new-shape sample is
-    /// inside it, and is not listed at all while the window holds only old-shape rows.</para></summary>
+    /// <summary>The file-growth read's text, exposed like <see cref="ForcePlanFailuresSql"/> so tests can pin it against
+    /// Darling's twin. $1 server_id, $2 window start.
+    /// <para>Older-shape Azure SQL Database rows hold a sibling's USED space as total, not ALLOCATED
+    /// (<see cref="AzureSiblingDatabaseSize"/>), and would read as a rise of the whole allocation. The window leaves them out:
+    /// growth 0 until two new-shape samples are inside it, and no row while it holds only old ones.</para></summary>
     public const string DatabaseFileGrowthSql = @"
 WITH windowed AS (
     SELECT

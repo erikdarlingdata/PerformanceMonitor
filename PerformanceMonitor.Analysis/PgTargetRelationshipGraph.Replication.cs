@@ -9,18 +9,14 @@
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The replication chain: <c>PG_SLOT_XMIN</c> ↔ <c>PG_XMIN_HOLD</c> (a mesh, so whichever roots first reaches the
-/// other and the incident stays one card), <c>PG_REPLICATION_LAG</c> → <c>PG_SLOT_RETENTION</c> → <c>PG_SLOT_XMIN</c>,
-/// and <c>ANOMALY_PG_REPLICATION_LAG</c> → <c>PG_REPLICATION_LAG</c>.
-///
-/// <para>No <c>PG_WAL_VOLUME_SHIFT</c> edge: that fact is context at base severity 0, and <c>InferenceEngine</c> walks
-/// edges only from fired facts. The co-fire is an amplifier on the slot-retention fact
-/// (<c>PgTargetScorer.Replication.cs</c>) reading <c>ANOMALY_PG_WAL_VOLUME</c>. The anomaly folds onto
-/// <c>PG_CHECKPOINT_PRESSURE</c> (<c>PgTargetFactKeys.AnomalyToFamilies</c>) and <c>PgTargetWriteTests</c> pins that it
-/// has no edges.</para>
-///
+/// The replication chain: <c>PG_SLOT_XMIN</c> and <c>PG_XMIN_HOLD</c> (a mesh, so the incident stays one card),
+/// <c>PG_REPLICATION_LAG</c> to <c>PG_SLOT_RETENTION</c> to <c>PG_SLOT_XMIN</c>, and <c>ANOMALY_PG_REPLICATION_LAG</c> to
+/// <c>PG_REPLICATION_LAG</c>.
+/// <para>No <c>PG_WAL_VOLUME_SHIFT</c> edge: it has base severity 0 and <c>InferenceEngine</c> walks only from fired facts.
+/// Its co-fire amplifies the slot-retention fact (<c>PgTargetScorer.Replication.cs</c>). The anomaly folds onto
+/// <c>PG_CHECKPOINT_PRESSURE</c> and <c>PgTargetWriteTests</c> pins that it has no edges.</para>
 /// <para>Predicates read the destination's <see cref="Fact.BaseSeverity"/>, never <see cref="Fact.Severity"/>, so an
-/// amplifier cannot open the edge it would then corroborate. The bars live in <see cref="PgTargetScorer"/>.</para>
+/// amplifier cannot open the edge it would corroborate.</para>
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {

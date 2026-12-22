@@ -27,18 +27,14 @@ namespace PerformanceMonitor.Darling.Service.Investigations;
 public sealed record InvestigationExportOutcome(int Cases, int HeldBack, bool Truncated, bool Refused);
 
 /// <summary>
-/// The export of the investigation cases that have feedback (#6236, part of #5632): the test set an operator replays their own agent on. One JSON
-/// object per case, one case per line: <c>request_id</c>, <c>alert</c> (server, family, first metric, when and how often it fired), <c>brief</c>
-/// (the alert and the evidence the agent was given), <c>report</c> (what it wrote) and <c>feedback</c> (verdict, corrected verdict, missed step and
-/// comment).
-///
-/// <para>The command line and the web download both call <see cref="WriteAsync"/>, so the same rows at the same <c>mcp.dataDetail</c> give the
-/// same bytes. A case goes through <see cref="InvestigationToolCore.ReportsAnswer"/> at that level (masked as <c>get_investigation_reports</c>
-/// masks), then the credential-statement check, then the whole-answer masking pass the MCP host applies. A line the check cannot read refuses
-/// the whole export, so a partial file never reads as a smaller test set. Cases are read a page at a time and written one at a time.</para>
-///
-/// <para>A case a live practice request replays is left out, and out of every other case's <c>earlier_reports</c> and <c>prior_links</c>
-/// (<see cref="InvestigationReplayFilter"/>).</para>
+/// Exports the investigation cases that have feedback (#6236, part of #5632) as one JSON line each (<c>request_id</c>,
+/// <c>alert</c>, <c>brief</c>, <c>report</c>, <c>feedback</c>), a test set for replaying an operator's own agent.
+/// <para>The command line and web download both call <see cref="WriteAsync"/>, so the same rows and <c>mcp.dataDetail</c> give
+/// the same bytes. A case goes through <see cref="InvestigationToolCore.ReportsAnswer"/> (masked like
+/// <c>get_investigation_reports</c>), then the credential-statement check, then the MCP host's whole-answer masking. An
+/// unreadable line refuses the whole export, so a partial file never looks like a smaller test set. Cases are paged.</para>
+/// <para>A case a live practice request replays is left out, also from other cases' <c>earlier_reports</c> and
+/// <c>prior_links</c> (<see cref="InvestigationReplayFilter"/>).</para>
 /// </summary>
 public static class InvestigationFeedbackExport
 {

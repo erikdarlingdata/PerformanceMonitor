@@ -7,19 +7,10 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The MCP endpoint's settings (on/off, port, whether the write tools are served), read from the same settings.json as every other Lite setting.
-///
-/// <para>A broken settings.json leaves the endpoint off, Lite still starts, and every reader of this type is told which capability that
-/// cost (#2431).</para>
-///
-/// <para>Off, because these keys are consent, address and permissions for a TCP listener. A file we cannot read supplies none, and the
-/// firewall rule follows the configured port (#2414), so failing closed is the only safe answer.</para>
-///
-/// <para>Not by refusing to start, because Lite is the collector: a process that will not start collects and alerts on nothing, and
-/// the history hole is not backfilled. #2425 made the same call for the other settings.</para>
-///
-/// <para><see cref="Problem"/> leaves this class so each of the three call sites names the lost capability. A disabled endpoint
-/// otherwise surfaces as a refused connection on another machine.</para>
+/// The MCP endpoint's settings (on/off, port, write tools), read from Lite's settings.json.
+/// <para>A broken settings.json leaves the endpoint off (consent, address and permissions come from it, and the firewall rule
+/// follows the port, #2414) while Lite still starts and collects (#2425, #2431).</para>
+/// <para><see cref="Problem"/> lets each of the three call sites name the lost capability.</para>
 /// </summary>
 internal sealed class McpSettings
 {
@@ -55,20 +46,18 @@ internal sealed class McpSettings
     public bool AllowWindowsAuthOverUnverifiedTls { get; set; } = false;
 
     /// <summary>
-    /// Whether the state-changing investigation tools (<see cref="McpInvestigationPolicy.InvestigationTools"/>, #5820) are offered. The two
-    /// investigation reads are ordinary reads (#8461). Default OFF. Read from <c>mcp_allow_investigations</c>
-    /// (<see cref="McpInvestigationPolicy.InvestigationsSetting"/>) at start. Served only when this is on and <see cref="AllowWrites"/> is
-    /// off (<see cref="McpInvestigationPolicy.Served"/>). They also need a token, so they are not served with mcp_allow_tokenless_loopback on.
-    /// File setting only.
+    /// Offers the state-changing investigation tools (<see cref="McpInvestigationPolicy.InvestigationTools"/>, #5820). The two
+    /// investigation reads are ordinary reads (#8461). Default OFF, file setting only (<c>mcp_allow_investigations</c>).
+    /// Served only when <see cref="AllowWrites"/> is off (<see cref="McpInvestigationPolicy.Served"/>), and they need a token,
+    /// so not with mcp_allow_tokenless_loopback on.
     /// </summary>
     public bool AllowInvestigations { get; set; } = false;
 
     /// <summary>
-    /// Default OFF: once the MCP server is on, every request needs the token (<see cref="McpTokenStore"/>), like Darling's. On, the stored
-    /// token is not read and local clients are answered without one, with the read tools only, because the write and investigation tools
-    /// need a token to compare against. Darling's <c>mcp.allowTokenlessLoopback</c> differs: it applies only when no token is configured.
-    /// Import Settings never brings this value in. Read from <c>mcp_allow_tokenless_loopback</c> (<see cref="AllowTokenlessLoopbackSetting"/>)
-    /// at start. File setting only.
+    /// Default OFF: every request needs the token (<see cref="McpTokenStore"/>), like Darling's. On, the stored token is not
+    /// read and local clients get the read tools only, since write and investigation tools need a token to compare against.
+    /// Darling's <c>mcp.allowTokenlessLoopback</c> differs: it applies only when no token is configured.
+    /// File setting only (<c>mcp_allow_tokenless_loopback</c>), and Import Settings never brings it in.
     /// </summary>
     public bool AllowTokenlessLoopback { get; set; } = false;
 

@@ -16,17 +16,9 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads what is resident in shared buffers (<c>pg_buffer_usage</c>, #2544): the latest snapshot, with each relation's share
-/// of the pool.
-///
-/// <para>Latest, not aggregated: buffer residency is a level, and the history is for seeing a relation evicted and re-read.</para>
-///
-/// <para>The share is computed here because the collector repeats the pool totals on every row, so the denominator comes from
-/// the same snapshot.</para>
-///
-/// <para>A NULL relation name means the buffer belongs to another database (the pool is cluster-wide, <c>pg_class</c> is not)
-/// or a shared catalog. Those rows are real occupancy and are kept, or the pool would look emptier than it is.</para>
-///
+/// The latest snapshot of shared buffers (<c>pg_buffer_usage</c>, #2544), with each relation's share of the pool. Not
+/// aggregated, because residency is a level. The share is computed here since every row repeats the pool totals.
+/// <para>A NULL relation name is another database's buffer or a shared catalog: real occupancy, so kept.</para>
 /// <para>Shared by the WPF tab and the MCP surface (#2530).</para>
 /// </summary>
 public static class DarlingPgBufferUsageReader

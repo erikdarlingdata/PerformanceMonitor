@@ -19,17 +19,12 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V343 (#10597): <c>collect.database_size_stats.service_objective</c> and <c>max_size_bytes</c>, an Azure SQL Database's own service
-/// objective (<c>DATABASEPROPERTYEX(DB_NAME(), 'ServiceObjective')</c>) and max size (<c>'MaxSizeInBytes'</c>), stored on the file rows
-/// of the same run so the PerfCast limits check each database against its own limits. NULL means unknown, never no limit: other
-/// engines and rows from before this rung.
-///
-/// <para>A follow-up UPDATE onto the rows the COPY just stored writes them, not payload columns: <c>PayloadColumns</c> are shared
-/// with Lite's DuckDB schema and its positional appender, which lack the columns (as #10573). The stamp keys on server, collection
-/// time and database name, so it touches only the rows of the run that read the values.</para>
-///
-/// <para>Rollback needs no step: two nullable columns with no DEFAULT. An older build's COPY names its own columns and no older
-/// read names these.</para>
+/// V343 (#10597): <c>collect.database_size_stats.service_objective</c> and <c>max_size_bytes</c>, an Azure SQL Database's own
+/// limits on the file rows of the same run, so PerfCast checks each database against them. NULL means unknown, never no
+/// limit (other engines, and rows older than this rung).
+/// <para>A follow-up UPDATE writes them, keyed on server, collection time and database name, because <c>PayloadColumns</c>
+/// are shared with Lite's DuckDB schema and positional appender (#10573). Rollback needs no step: nullable with no DEFAULT,
+/// and older builds name only their own columns.</para>
 /// </summary>
 public static class DatabaseSizeStatsObjective
 {

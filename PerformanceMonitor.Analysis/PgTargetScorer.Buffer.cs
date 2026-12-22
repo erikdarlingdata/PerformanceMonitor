@@ -12,17 +12,12 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_buffer</c>: the buffer-cache pressure composite. Hit ratio, evictions (PG 16+, metadata
-/// <c>evictions_tracked</c>) and bgwriter, with the hit-ratio arm suppressed on Aurora (<c>hit_ratio_suppressed</c>).
-///
-/// <para>Each arm is graded through the shared formula on its OWN dimensionless ratio once it reaches its concerning
-/// line (below it an arm is 0, see <c>GradeArm</c>). The arms combine by MAX, not sum, because they measure one
-/// condition (a working set larger than the cache) three ways. An arm that is unavailable on this flavour or major, or
-/// whose denominator the config snapshot did not supply, is skipped rather than scored 0 and averaged in.
-/// <c>arms_graded</c> is stamped so the advice can say how many legs the finding stands on.</para>
-///
-/// <para>Lineage: every bar is unmeasured and the fact carries <c>threshold_lineage = 0</c>. The denominators are
-/// engine-defined (block size, <c>shared_buffers</c>, <c>bgwriter_delay</c>) and the collector computes them.</para>
+/// <c>pg_buffer</c>: the buffer-cache pressure composite of hit ratio, evictions (PG 16+, <c>evictions_tracked</c>) and
+/// bgwriter, with the hit-ratio arm suppressed on Aurora (<c>hit_ratio_suppressed</c>).
+/// <para>Each arm is graded on its own dimensionless ratio (0 below its concerning line, see <c>GradeArm</c>) and they
+/// combine by MAX, because they measure one condition. An unavailable arm or one without a denominator is skipped, not
+/// averaged in as 0. <c>arms_graded</c> tells the advice how many legs the finding stands on.</para>
+/// <para>Every bar is unmeasured and carries <c>threshold_lineage = 0</c>. The collector computes the denominators.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {

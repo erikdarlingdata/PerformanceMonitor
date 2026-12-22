@@ -21,27 +21,23 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Remediation;
 
 /// <summary>
-/// The Azure SQL Database kill (#5632). Azure scopes <c>KILL</c>, <c>sys.dm_exec_sessions</c> and <c>sys.dm_exec_requests</c> to the
-/// connection's database, so the kill connects to the session's own database (never <c>master</c>), read-write, and the batch
-/// checks the engine is Azure SQL Database, <c>DB_NAME()</c> is the named database, and it is read-write here (on Hyperscale the
-/// primary compute, not a named replica or HA secondary). Then the SQL Server kill's identity rule (session id plus
-/// <c>login_time</c>), and the session's <c>database_id</c> must be <c>DB_ID()</c>.
+/// The Azure SQL Database kill (#5632). Azure scopes <c>KILL</c> and the session DMVs to the connection's database, so the kill
+/// connects read-write to the session's own database, never <c>master</c>. The batch checks the engine, the database and that
+/// it is read-write (on Hyperscale the primary, not a named replica or HA secondary), then session id plus <c>login_time</c>,
+/// and the session's <c>database_id</c> must be <c>DB_ID()</c>.
 /// </summary>
 public sealed partial class SqlServerRemediationExecutor
 {
     /// <summary>
-    /// The Azure SQL Database kill batch (#5632), for a dry run and a write (<c>@dry</c>). Refusals, in order, stop at the first:
-    /// not Azure SQL Database (<c>not_azure_sql_database</c>), connection not in the named database (<c>wrong_database</c>), database
-    /// not read-write (<c>not_primary</c>), no <c>VIEW DATABASE STATE</c> (<c>view_state_permission_denied</c>, else the view shows only
-    /// its own session), own session (<c>own_session</c>), no such session (<c>session_gone</c>), different <c>login_time</c>
-    /// (<c>session_reused</c>), another database (<c>session_in_other_database</c>), not a user session (<c>not_user_session</c>), a
-    /// Darling session (<c>tool_login_session</c>: no login name, the remediation login with any program name, or a
-    /// <c>PerformanceMonitorDarling%</c> program with the monitoring login, or the program alone when none is known), no
-    /// <c>KILL DATABASE CONNECTION</c> (<c>kill_permission_denied</c>). A write whose <c>@expected_last_end</c> differs from
-    /// <c>last_request_end_time</c> when <c>@check_activity</c> is 1 stops at <c>session_changed</c> (#7109), and one whose
-    /// <c>@expected_database_id</c> differs from <c>database_id</c> at <c>database_changed</c>. Then the <c>KILL</c> unless
-    /// <c>@dry</c>, built from the int parameter's decimal form only, and <see cref="KillSql"/>'s TRY/CATCH read of the session's
-    /// request after it. The columns are <see cref="KillSql"/>'s so one reader serves both.
+    /// The Azure SQL Database kill batch (#5632), dry run or write (<c>@dry</c>). Refusals stop at the first, in order:
+    /// <c>not_azure_sql_database</c>, <c>wrong_database</c>, <c>not_primary</c> (not read-write),
+    /// <c>view_state_permission_denied</c> (else the view shows only its own session), <c>own_session</c>, <c>session_gone</c>,
+    /// <c>session_reused</c> (<c>login_time</c> differs), <c>session_in_other_database</c>, <c>not_user_session</c>,
+    /// <c>tool_login_session</c> (no login name, the remediation login with any program, a <c>PerformanceMonitorDarling%</c>
+    /// program with the monitoring login, or that program alone when no login is known), <c>kill_permission_denied</c>.
+    /// A write also stops at <c>session_changed</c> when <c>@check_activity</c> is 1 and <c>last_request_end_time</c> differs
+    /// (#7109), and at <c>database_changed</c> when <c>database_id</c> differs. The <c>KILL</c>, skipped for <c>@dry</c>, is built from the int
+    /// parameter's decimal form only. Columns match <see cref="KillSql"/> so one reader serves both.
     /// </summary>
     internal const string AzureKillSql = @"
 DECLARE @edition bigint = CONVERT(bigint, SERVERPROPERTY('EngineEdition'));

@@ -28,19 +28,12 @@ public enum ActualPlanSource
 }
 
 /// <summary>
-/// The parsed <c>execute_actual_plan</c> command payload (the viewer builds it, the service parses it). It carries an identifier
-/// only, a stored-row key, and no SQL text. Exactly one identifier kind is populated (see <see cref="Source"/>): Top Queries,
-/// Query-Stats history and FinOps High Impact use <see cref="QueryHash"/>, Query Store history <see cref="QueryId"/>, Wait
-/// drill-down <see cref="SnapshotCollectionTime"/> + <see cref="SnapshotSessionId"/>. The service resolves the query text and
-/// estimated plan from its own store before re-executing.
-///
-/// <para>Identifier-only is a security requirement: the query is re-executed as the service's stored monitoring credential, so a
-/// payload that carried SQL text would let any writer of <c>config.config_command</c> run arbitrary SQL on every monitored target.
-/// With a key, the worst a writer can do is re-run a query the collector already captured (and only a read-write seat can enqueue).
-/// A <c>query_stats</c> request, where the service picks the latest stored text for a hash + database, also carries
-/// <see cref="ConfirmedSha256"/>, the digest of the text the operator confirmed, and the service refuses text that does not match
-/// (#5639). Property names are camelCase, parsed case-insensitively. Pure args model and validation (<see cref="TryParse"/>), never
-/// throws.</para>
+/// The parsed <c>execute_actual_plan</c> payload: an identifier only, no SQL text, with exactly one kind set (see
+/// <see cref="Source"/>). The service resolves the text and estimated plan from its own store.
+/// <para>Identifier-only is a security requirement: the query is re-executed with the service's monitoring credential, so SQL
+/// text in the payload would let any writer of <c>config.config_command</c> run arbitrary SQL on every monitored target. A
+/// <c>query_stats</c> request also carries <see cref="ConfirmedSha256"/>, and the service refuses text that does not match it
+/// (#5639). <see cref="TryParse"/> never throws. Property names parse case-insensitively.</para>
 /// </summary>
 public sealed record ActualPlanRequest(
     string? QueryHash,

@@ -4,20 +4,18 @@ using System.Globalization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Where the store's history for an analysis source starts, and what retention it is held to (#8910). The window-empty answer
-/// uses it to tell a window that retention removed from one that collection missed: the first ends before
-/// <see cref="OldestRowUtc"/> and the purge has been running, the second sits inside the span or was never held. One type for
-/// both products.
+/// Where an analysis source's stored history starts, and its retention (#8910). The window-empty answer uses it to tell a
+/// window retention removed (it ends before <see cref="OldestRowUtc"/> with the purge running) from one collection missed.
+/// One type for both products.
 /// </summary>
-/// <param name="OldestRowUtc">The time of the oldest row the store holds for the source.</param>
-/// <param name="RetentionHorizonUtc">The instant retention keeps rows back to (now less the retention in force).</param>
-/// <param name="LatestOldestRowUtc">The latest instant the oldest surviving row can sit at after a purge, from each product's
-/// purge rule: the horizon plus a slack for a chunk purge (Darling), the first month start at or after the cutoff plus a slack
-/// for the whole-month file purge (Lite). A later oldest row means the store never held the window.</param>
-/// <param name="EarliestOldestRowUtc">The earliest instant the oldest surviving row can sit at while the purge runs: the horizon
-/// less what the purge leaves behind. An earlier oldest row means the purge has stalled.</param>
-/// <param name="Source">The collector table the oldest row came from (wait_stats, or pg_database_stats on a PostgreSQL target).</param>
-/// <param name="RetentionDescription">The retention in force, in words (for example "30 days of retention for wait_stats").</param>
+/// <param name="OldestRowUtc">The oldest row the store holds for the source.</param>
+/// <param name="RetentionHorizonUtc">Retention keeps rows back to this instant.</param>
+/// <param name="LatestOldestRowUtc">The latest the oldest surviving row can be after a purge: horizon plus chunk slack
+/// (Darling), or the first month start at or after the cutoff plus slack (Lite). Later means the store never held the window.</param>
+/// <param name="EarliestOldestRowUtc">The earliest it can be while the purge runs. An earlier oldest row means the purge
+/// has stalled.</param>
+/// <param name="Source">The collector table of the oldest row (wait_stats, or pg_database_stats on PostgreSQL).</param>
+/// <param name="RetentionDescription">The retention in words.</param>
 public sealed record RetentionBoundary(
     DateTime OldestRowUtc,
     DateTime RetentionHorizonUtc,

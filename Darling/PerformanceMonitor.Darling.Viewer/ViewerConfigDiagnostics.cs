@@ -16,17 +16,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's startup self-description (#1954): where darling.json came from and what the viewer parsed out of it, minus
-/// credentials. Reading the WRONG file and reading the RIGHT file with a wrong value gave the same generic connect failure.
-///
-/// <para>The certificate path comes from the SAME <see cref="ViewerCertificateAnchor"/> the connection string is rewritten by
-/// (#1970, anchored at darling.json's directory), so the path named is the path Npgsql opens.</para>
-///
-/// <para>Redaction is structural. The summary is built from an ALLOWLIST of properties (host, port, username, database, SSL mode,
-/// search path, root certificate) read off a parsed <see cref="NpgsqlConnectionStringBuilder"/>, and no path copies the caller's
-/// string into the output, so a later <c>Password</c>, <c>Passfile</c> or other credential keyword cannot leak. A string that
-/// will not parse reports only the exception TYPE, because a parse message can quote the fragment.
-/// <c>ViewerConfigDiagnosticsTests</c> feeds a live password through and asserts it never appears.</para>
+/// The viewer's startup self-description (#1954): where darling.json came from and what was parsed from it, minus
+/// credentials, to tell a wrong file from a wrong value.
+/// <para>The certificate path comes from the same <see cref="ViewerCertificateAnchor"/> that rewrites the connection string
+/// (#1970), so it is the path Npgsql opens.</para>
+/// <para>Redaction is structural: an ALLOWLIST of properties from a parsed <see cref="NpgsqlConnectionStringBuilder"/>, never
+/// the caller's string, so no credential keyword can leak. A parse failure reports only the exception TYPE, because the
+/// message can quote the fragment. Tested by <c>ViewerConfigDiagnosticsTests</c>.</para>
 /// </summary>
 public static class ViewerConfigDiagnostics
 {
