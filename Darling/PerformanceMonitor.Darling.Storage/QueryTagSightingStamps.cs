@@ -208,10 +208,11 @@ WHERE w.last_seen >= $2 AND w.last_seen < $3 AND w.last_seen < $1
     public const string PruneSql = "DELETE FROM collect.query_tag_sighting_stamps WHERE last_seen < $1";
 
     /// <summary>
-    /// The sightings last seen since <c>$1</c>, newest first, for server <c>$2</c> or (NULL) every server, at most <c>$3</c>, with each
-    /// row's last-seen the later of its own stamp and its stamp row. The newest <c>$3</c> of each table are enough. The join back reads
-    /// the sighting row (which carries the text sample) and drops a stamp that has none (a key moved out and not yet pruned), so a page
-    /// with fewer than <c>$3</c> rows may have lost places to such a stamp and is read again with <see cref="ReadSightingsOrphanFreeSql"/>.
+    /// The sightings last seen since <c>$1</c> for server <c>$2</c> or (NULL) every server, at most <c>$3</c>, with each row's last-seen
+    /// the later of its own stamp and its stamp row. #12706: the newest <c>$3</c> of each table name the newest keys, and every sighting
+    /// of those keys is then read, the newest key first with its rows together, so a cut lands in one key only. A stamp with no sighting
+    /// row (a key moved out and not yet pruned) names nothing, so when <c>picked</c> (the newest sightings that have a row) is under
+    /// <c>$3</c> the page may have lost places to such a stamp and is read again with <see cref="ReadSightingsOrphanFreeSql"/>.
     /// The stamp arm is a top-N sort with nothing joined above it, since a sightings probe per stamp in the window costs a lookup for each
     /// before the cut.
     /// </summary>
@@ -228,12 +229,27 @@ WITH c AS (
     SELECT server_id, key_kind, key, COALESCE(application_name, '') AS a, COALESCE(login_name, '') AS l, COALESCE(host_name, '') AS h, COALESCE(database_name, '') AS db, max(last_seen) AS last_seen
     FROM c GROUP BY 1, 2, 3, 4, 5, 6, 7
     ORDER BY max(last_seen) DESC, server_id, key_kind, key LIMIT $3
+), k AS (
+    SELECT d.server_id, d.key_kind, d.key, max(d.last_seen) AS key_seen, sum(count(*)) OVER () AS picked
+    FROM d JOIN collect.query_tag_sightings AS w
+      ON w.server_id = d.server_id AND w.key_kind = d.key_kind AND w.key = d.key
+     AND COALESCE(w.application_name, '') = d.a AND COALESCE(w.login_name, '') = d.l AND COALESCE(w.host_name, '') = d.h AND COALESCE(w.database_name, '') = d.db
+    GROUP BY d.server_id, d.key_kind, d.key
 )
-SELECT w.server_id, w.key_kind, w.key, w.database_name, w.object_name, w.application_name, w.login_name, w.host_name, w.text_sample, d.last_seen
-FROM d JOIN collect.query_tag_sightings AS w
-  ON w.server_id = d.server_id AND w.key_kind = d.key_kind AND w.key = d.key
- AND COALESCE(w.application_name, '') = d.a AND COALESCE(w.login_name, '') = d.l AND COALESCE(w.host_name, '') = d.h AND COALESCE(w.database_name, '') = d.db
-ORDER BY d.last_seen DESC, w.server_id, w.key_kind, w.key
+SELECT w.server_id, w.key_kind, w.key, w.database_name, w.object_name, w.application_name, w.login_name, w.host_name, w.text_sample,
+       GREATEST(w.last_seen, p.last_seen), k.picked::bigint
+FROM k JOIN collect.query_tag_sightings AS w
+  ON w.server_id = k.server_id AND w.key_kind = k.key_kind AND w.key = k.key
+LEFT JOIN LATERAL (
+    SELECT s.last_seen FROM collect.query_tag_sighting_stamps AS s
+    WHERE s.server_id = w.server_id AND s.key_kind = w.key_kind AND s.key = w.key
+      AND COALESCE(s.application_name, '') = COALESCE(w.application_name, '') AND COALESCE(s.login_name, '') = COALESCE(w.login_name, '')
+      AND COALESCE(s.host_name, '') = COALESCE(w.host_name, '') AND COALESCE(s.database_name, '') = COALESCE(w.database_name, '')
+    LIMIT 1
+) AS p ON true
+WHERE GREATEST(w.last_seen, p.last_seen) >= $1
+ORDER BY k.key_seen DESC, w.server_id, w.key_kind, w.key, GREATEST(w.last_seen, p.last_seen) DESC
+LIMIT $3
 """;
 
     /// <summary>
@@ -261,11 +277,26 @@ WITH c AS (
     SELECT server_id, key_kind, key, COALESCE(application_name, '') AS a, COALESCE(login_name, '') AS l, COALESCE(host_name, '') AS h, COALESCE(database_name, '') AS db, max(last_seen) AS last_seen
     FROM c GROUP BY 1, 2, 3, 4, 5, 6, 7
     ORDER BY max(last_seen) DESC, server_id, key_kind, key LIMIT $3
+), k AS (
+    SELECT d.server_id, d.key_kind, d.key, max(d.last_seen) AS key_seen, sum(count(*)) OVER () AS picked
+    FROM d JOIN collect.query_tag_sightings AS w
+      ON w.server_id = d.server_id AND w.key_kind = d.key_kind AND w.key = d.key
+     AND COALESCE(w.application_name, '') = d.a AND COALESCE(w.login_name, '') = d.l AND COALESCE(w.host_name, '') = d.h AND COALESCE(w.database_name, '') = d.db
+    GROUP BY d.server_id, d.key_kind, d.key
 )
-SELECT w.server_id, w.key_kind, w.key, w.database_name, w.object_name, w.application_name, w.login_name, w.host_name, w.text_sample, d.last_seen
-FROM d JOIN collect.query_tag_sightings AS w
-  ON w.server_id = d.server_id AND w.key_kind = d.key_kind AND w.key = d.key
- AND COALESCE(w.application_name, '') = d.a AND COALESCE(w.login_name, '') = d.l AND COALESCE(w.host_name, '') = d.h AND COALESCE(w.database_name, '') = d.db
-ORDER BY d.last_seen DESC, w.server_id, w.key_kind, w.key
+SELECT w.server_id, w.key_kind, w.key, w.database_name, w.object_name, w.application_name, w.login_name, w.host_name, w.text_sample,
+       GREATEST(w.last_seen, p.last_seen), k.picked::bigint
+FROM k JOIN collect.query_tag_sightings AS w
+  ON w.server_id = k.server_id AND w.key_kind = k.key_kind AND w.key = k.key
+LEFT JOIN LATERAL (
+    SELECT s.last_seen FROM collect.query_tag_sighting_stamps AS s
+    WHERE s.server_id = w.server_id AND s.key_kind = w.key_kind AND s.key = w.key
+      AND COALESCE(s.application_name, '') = COALESCE(w.application_name, '') AND COALESCE(s.login_name, '') = COALESCE(w.login_name, '')
+      AND COALESCE(s.host_name, '') = COALESCE(w.host_name, '') AND COALESCE(s.database_name, '') = COALESCE(w.database_name, '')
+    LIMIT 1
+) AS p ON true
+WHERE GREATEST(w.last_seen, p.last_seen) >= $1
+ORDER BY k.key_seen DESC, w.server_id, w.key_kind, w.key, GREATEST(w.last_seen, p.last_seen) DESC
+LIMIT $3
 """;
 }
