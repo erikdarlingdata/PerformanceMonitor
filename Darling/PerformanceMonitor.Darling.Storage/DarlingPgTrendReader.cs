@@ -1554,8 +1554,10 @@ public static class DarlingPgTrendReader
     /// <summary>
     /// One database's <c>pg_stat_database</c> counters over time: temp-file spills, cache hit ratio, deadlocks and the rollback share,
     /// interval by interval.
-    /// <para>Same reset rule and the same two reset signals as <see cref="IoTrendSql"/>. One series, so the WHERE pins one database and no
-    /// partition is needed.</para>
+    /// <para>A counter that fell means the database's counters restarted, so the interval takes every new value whole. A moved
+    /// <c>stats_reset</c> alone only sets <c>counter_reset</c>: <c>pg_stat_reset_single_table_counters()</c> moves the database's stamp and
+    /// leaves these counters running, so taking them whole would report the database's lifetime as one interval (#12707). One series, so the
+    /// WHERE pins one database and no partition is needed.</para>
     /// <para><c>database_name IS NOT DISTINCT FROM $2</c>, not <c>=</c>: PostgreSQL emits one row with a NULL <c>datname</c> for
     /// shared-relation activity, and an equality test would make it the one series this read could never follow.</para>
     /// <para>Bucketed (#3897): the final SELECT gathers the per-snapshot <c>per_interval</c> rows into buckets of <c>$5</c> minutes.</para>
@@ -1630,7 +1632,7 @@ public static class DarlingPgTrendReader
                 temp_files    - LAG(temp_files)    OVER series AS raw_temp_files,
                 temp_bytes    - LAG(temp_bytes)    OVER series AS raw_temp_bytes,
                 deadlocks     - LAG(deadlocks)     OVER series AS raw_deadlocks,
-                {StatsResetHereSql} AS reset_here,
+                {StatsResetHereSql} AS stamp_moved,
                 /* The rows after one filled row up to and including the next: a session step spans all of them. */
                 fill_group - CASE WHEN tup_returned IS NULL THEN 0 ELSE 1 END AS session_segment,
                 session_time,
@@ -1656,27 +1658,29 @@ public static class DarlingPgTrendReader
             SELECT
                 collection_time,
                 interval_seconds,
-                CASE WHEN reset_here OR raw_xact_commit   < 0 THEN xact_commit   ELSE raw_xact_commit   END AS d_xact_commit,
-                CASE WHEN reset_here OR raw_xact_rollback < 0 THEN xact_rollback ELSE raw_xact_rollback END AS d_xact_rollback,
-                CASE WHEN reset_here OR raw_blks_read     < 0 THEN blks_read     ELSE raw_blks_read     END AS d_blks_read,
-                CASE WHEN reset_here OR raw_blks_hit      < 0 THEN blks_hit      ELSE raw_blks_hit      END AS d_blks_hit,
-                CASE WHEN reset_here OR raw_temp_files    < 0 THEN temp_files    ELSE raw_temp_files    END AS d_temp_files,
-                CASE WHEN reset_here OR raw_temp_bytes    < 0 THEN temp_bytes    ELSE raw_temp_bytes    END AS d_temp_bytes,
-                CASE WHEN reset_here OR raw_deadlocks     < 0 THEN deadlocks     ELSE raw_deadlocks     END AS d_deadlocks,
-                /* #12053: the same take-it-whole rule per column as the base counters, with a reset on any row since the last
+                CASE WHEN rewound THEN xact_commit   ELSE raw_xact_commit   END AS d_xact_commit,
+                CASE WHEN rewound THEN xact_rollback ELSE raw_xact_rollback END AS d_xact_rollback,
+                CASE WHEN rewound THEN blks_read     ELSE raw_blks_read     END AS d_blks_read,
+                CASE WHEN rewound THEN blks_hit      ELSE raw_blks_hit      END AS d_blks_hit,
+                CASE WHEN rewound THEN temp_files    ELSE raw_temp_files    END AS d_temp_files,
+                CASE WHEN rewound THEN temp_bytes    ELSE raw_temp_bytes    END AS d_temp_bytes,
+                CASE WHEN rewound THEN deadlocks     ELSE raw_deadlocks     END AS d_deadlocks,
+                /* #12053: the same take-it-whole rule per column as the base counters, with a restart on any row since the last
                    filled one. A NULL raw (a server below 14, an unfilled row, a series' first filled row) stays NULL, so a
                    reset invents no value. They are kept OUT of the LEAST below, so a column that never existed cannot flag one. */
-                CASE WHEN raw_session_time IS NOT NULL AND (bool_or(reset_here) OVER segment OR raw_session_time       < 0) THEN session_time       ELSE raw_session_time       END AS d_session_time,
-                CASE WHEN raw_active_time IS NOT NULL AND (bool_or(reset_here) OVER segment OR raw_active_time        < 0) THEN active_time        ELSE raw_active_time        END AS d_active_time,
-                CASE WHEN raw_idle_in_transaction_time IS NOT NULL AND (bool_or(reset_here) OVER segment OR raw_idle_in_transaction_time < 0) THEN idle_in_transaction_time ELSE raw_idle_in_transaction_time END AS d_idle_in_transaction_time,
-                CASE WHEN raw_sessions IS NOT NULL AND (bool_or(reset_here) OVER segment OR raw_sessions           < 0) THEN sessions           ELSE raw_sessions           END AS d_sessions,
-                CASE WHEN raw_sessions_abandoned IS NOT NULL AND (bool_or(reset_here) OVER segment OR raw_sessions_abandoned < 0) THEN sessions_abandoned ELSE raw_sessions_abandoned END AS d_sessions_abandoned,
-                CASE WHEN raw_sessions_fatal IS NOT NULL AND (bool_or(reset_here) OVER segment OR raw_sessions_fatal     < 0) THEN sessions_fatal     ELSE raw_sessions_fatal     END AS d_sessions_fatal,
-                CASE WHEN raw_sessions_killed IS NOT NULL AND (bool_or(reset_here) OVER segment OR raw_sessions_killed    < 0) THEN sessions_killed    ELSE raw_sessions_killed    END AS d_sessions_killed,
-                (reset_here
-                 OR LEAST(raw_xact_commit, raw_xact_rollback, raw_blks_read, raw_blks_hit,
-                          raw_temp_files, raw_temp_bytes, raw_deadlocks) < 0) AS counter_reset
+                CASE WHEN raw_session_time IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_session_time       < 0) THEN session_time       ELSE raw_session_time       END AS d_session_time,
+                CASE WHEN raw_active_time IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_active_time        < 0) THEN active_time        ELSE raw_active_time        END AS d_active_time,
+                CASE WHEN raw_idle_in_transaction_time IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_idle_in_transaction_time < 0) THEN idle_in_transaction_time ELSE raw_idle_in_transaction_time END AS d_idle_in_transaction_time,
+                CASE WHEN raw_sessions IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_sessions           < 0) THEN sessions           ELSE raw_sessions           END AS d_sessions,
+                CASE WHEN raw_sessions_abandoned IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_sessions_abandoned < 0) THEN sessions_abandoned ELSE raw_sessions_abandoned END AS d_sessions_abandoned,
+                CASE WHEN raw_sessions_fatal IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_sessions_fatal     < 0) THEN sessions_fatal     ELSE raw_sessions_fatal     END AS d_sessions_fatal,
+                CASE WHEN raw_sessions_killed IS NOT NULL AND (bool_or(rewound) OVER segment OR raw_sessions_killed    < 0) THEN sessions_killed    ELSE raw_sessions_killed    END AS d_sessions_killed,
+                (stamp_moved OR rewound) AS counter_reset
             FROM sampled
+            CROSS JOIN LATERAL (
+                SELECT coalesce(LEAST(raw_xact_commit, raw_xact_rollback, raw_blks_read, raw_blks_hit,
+                                      raw_temp_files, raw_temp_bytes, raw_deadlocks) < 0, false) AS rewound
+            ) AS step
             WHERE interval_seconds IS NOT NULL
             WINDOW segment AS (PARTITION BY session_segment)
         ),
@@ -1792,8 +1796,8 @@ public static class DarlingPgTrendReader
     /// <summary>
     /// #12276: the server's transactions and temp bytes per second, bucketed. Every database's counters are differenced on their own
     /// series first, then summed per snapshot, so a database that appears or resets inside the window cannot make the total go
-    /// backwards. The shared-relations row (NULL name) is a series like any other. A negative step or a moved <c>stats_reset</c> takes the
-    /// new value whole and flags the interval, as <see cref="DatabaseTrendSql"/> does. The first row of each series has no interval, so a
+    /// backwards. The shared-relations row (NULL name) is a series like any other. The reset rule is
+    /// <see cref="DatabaseTrendSql"/>'s, over the same counters, so the two reads agree on an interval. The first row of each series has no interval, so a
     /// database created inside the window enters the total at its second sample. A snapshot's interval is the SHORTEST any database
     /// reports, the collection cycle, so a database that was away for a while cannot stretch the rate.
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes. Buckets are cut by the same
@@ -1810,7 +1814,11 @@ public static class DarlingPgTrendReader
                 xact_commit   - LAG(xact_commit)   OVER series AS raw_xact_commit,
                 xact_rollback - LAG(xact_rollback) OVER series AS raw_xact_rollback,
                 temp_bytes    - LAG(temp_bytes)    OVER series AS raw_temp_bytes,
-                {StatsResetHereSql} AS reset_here
+                blks_read     - LAG(blks_read)     OVER series AS raw_blks_read,
+                blks_hit      - LAG(blks_hit)      OVER series AS raw_blks_hit,
+                temp_files    - LAG(temp_files)    OVER series AS raw_temp_files,
+                deadlocks     - LAG(deadlocks)     OVER series AS raw_deadlocks,
+                {StatsResetHereSql} AS stamp_moved
             FROM pg_database_stats
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -1821,11 +1829,15 @@ public static class DarlingPgTrendReader
             SELECT
                 collection_time,
                 MIN(interval_seconds) AS interval_seconds,
-                SUM(CASE WHEN reset_here OR raw_xact_commit   < 0 THEN xact_commit   ELSE raw_xact_commit   END) AS xact_commit,
-                SUM(CASE WHEN reset_here OR raw_xact_rollback < 0 THEN xact_rollback ELSE raw_xact_rollback END) AS xact_rollback,
-                SUM(CASE WHEN reset_here OR raw_temp_bytes    < 0 THEN temp_bytes    ELSE raw_temp_bytes    END) AS temp_bytes,
-                bool_or(reset_here OR LEAST(raw_xact_commit, raw_xact_rollback, raw_temp_bytes) < 0) AS counter_reset
+                SUM(CASE WHEN rewound THEN xact_commit   ELSE raw_xact_commit   END) AS xact_commit,
+                SUM(CASE WHEN rewound THEN xact_rollback ELSE raw_xact_rollback END) AS xact_rollback,
+                SUM(CASE WHEN rewound THEN temp_bytes    ELSE raw_temp_bytes    END) AS temp_bytes,
+                bool_or(stamp_moved OR rewound) AS counter_reset
             FROM sampled
+            CROSS JOIN LATERAL (
+                SELECT coalesce(LEAST(raw_xact_commit, raw_xact_rollback, raw_blks_read, raw_blks_hit,
+                                      raw_temp_files, raw_temp_bytes, raw_deadlocks) < 0, false) AS rewound
+            ) AS step
             WHERE interval_seconds IS NOT NULL
             GROUP BY collection_time
         )

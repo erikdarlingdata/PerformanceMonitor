@@ -145,8 +145,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$5,$7,$8,$9)",
         });
     }
 
-    /* The three trends below share one rule for a stats_reset stamp: a moved stamp takes the new value whole, and a NULL stamp that
-       becomes a stamp counts only when the stamp is later than the previous sample. */
+    /* The three trends below read a stats_reset stamp alike: a NULL stamp that becomes a stamp counts only when it is later than the
+       previous sample. The I/O trend takes the new value whole on a moved stamp, the two database reads only when a counter fell. */
     [Fact]
     public async Task IoTrend_AResetThatClimbedPastTheOldValue_IsCountedWhole()
     {
@@ -186,24 +186,24 @@ VALUES ($1,$2,$3,$4,'client backend','relation',$5,$6,8192,$7,$8)",
     }
 
     [Fact]
-    public async Task DatabaseTrend_AResetThatClimbedPastTheOldValue_IsCountedWhole()
+    public async Task DatabaseTrend_AResetThatSomeCountersClimbedPast_IsCountedWhole()
     {
         await RunAsync(async (connection, postgres, ct) =>
         {
             var t0 = new DateTime(2026, 3, 4, 10, 0, 0);
-            var rows = new (string Database, int Minute, long Commits, long TempBytes, DateTime? Reset, long? Sessions)[]
+            var rows = new (string Database, int Minute, long Commits, long TempBytes, long Hits, DateTime? Reset, long? Sessions)[]
             {
-                ("app", 0, 1_000, 5_000, null, 100),
-                ("app", 1, 1_100, 5_100, t0.AddDays(-2), null),    // the row before has no stamp: a difference, not a reset
-                ("app", 2, 1_500, 5_600, t0.AddSeconds(90), null), // reset seen on a row without session counters
-                ("app", 3, 1_600, 5_700, t0.AddSeconds(90), 150),  // the session step spans that reset
-                ("fresh", 0, 2_000, 3_000, null, null),
-                ("fresh", 1, 2_300, 3_300, t0.AddSeconds(30), null), // the first reset ever
-                ("fresh", 2, 2_350, 3_350, t0.AddSeconds(30), 7),    // the first filled row: no session step
+                ("app", 0, 1_000, 5_000, 9_000, null, 100),
+                ("app", 1, 1_100, 5_100, 9_100, t0.AddDays(-2), null),    // the row before has no stamp: a difference, not a reset
+                ("app", 2, 1_500, 5_600, 200, t0.AddSeconds(90), null), // reset (the hits fell), on a row without session counters
+                ("app", 3, 1_600, 5_700, 300, t0.AddSeconds(90), 150),  // the session step spans that reset
+                ("fresh", 0, 2_000, 3_000, 9_000, null, null),
+                ("fresh", 1, 2_300, 3_300, 300, t0.AddSeconds(30), null), // the first reset ever
+                ("fresh", 2, 2_350, 3_350, 350, t0.AddSeconds(30), 7),    // the first filled row: no session step
             };
             foreach (var row in rows)
             {
-                await SeedDatabaseAsync(connection, ct, t0.AddMinutes(row.Minute), row.Database, row.Commits, row.TempBytes, row.Reset, row.Sessions);
+                await SeedDatabaseAsync(connection, ct, t0.AddMinutes(row.Minute), row.Database, row.Commits, row.TempBytes, row.Hits, row.Reset, row.Sessions);
             }
 
             async Task<JsonElement[]> PointsAsync(string database)
@@ -228,23 +228,23 @@ VALUES ($1,$2,$3,$4,'client backend','relation',$5,$6,8192,$7,$8)",
     }
 
     [Fact]
-    public async Task ServerTrend_AResetThatClimbedPastTheOldValue_IsCountedWhole()
+    public async Task ServerTrend_AResetThatSomeCountersClimbedPast_IsCountedWhole()
     {
         await RunAsync(async (connection, postgres, ct) =>
         {
             var t0 = new DateTime(2026, 3, 4, 10, 0, 0);
-            var rows = new (string Database, int Minute, long Commits, long TempBytes, DateTime? Reset)[]
+            var rows = new (string Database, int Minute, long Commits, long TempBytes, long Hits, DateTime? Reset)[]
             {
-                ("app", 0, 1_000, 5_000, null),
-                ("app", 1, 1_100, 5_100, t0.AddDays(-2)),       // the row before has no stamp: a difference
-                ("app", 2, 1_500, 5_600, t0.AddSeconds(90)),    // reset, climbed past the old value
-                ("fresh", 0, 2_000, 3_000, null),
-                ("fresh", 1, 2_300, 3_300, t0.AddSeconds(30)),  // the first reset ever
-                ("fresh", 2, 2_350, 3_350, t0.AddSeconds(30)),
+                ("app", 0, 1_000, 5_000, 9_000, null),
+                ("app", 1, 1_100, 5_100, 9_100, t0.AddDays(-2)),       // the row before has no stamp: a difference
+                ("app", 2, 1_500, 5_600, 200, t0.AddSeconds(90)),    // reset: the hits fell, the rest climbed past
+                ("fresh", 0, 2_000, 3_000, 9_000, null),
+                ("fresh", 1, 2_300, 3_300, 300, t0.AddSeconds(30)),  // the first reset ever
+                ("fresh", 2, 2_350, 3_350, 350, t0.AddSeconds(30)),
             };
             foreach (var row in rows)
             {
-                await SeedDatabaseAsync(connection, ct, t0.AddMinutes(row.Minute), row.Database, row.Commits, row.TempBytes, row.Reset, null);
+                await SeedDatabaseAsync(connection, ct, t0.AddMinutes(row.Minute), row.Database, row.Commits, row.TempBytes, row.Hits, row.Reset, null);
             }
 
             using var doc = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgServerTrend(
@@ -257,14 +257,41 @@ VALUES ($1,$2,$3,$4,'client backend','relation',$5,$6,8192,$7,$8)",
         });
     }
 
+    /* pg_stat_reset_single_table_counters() moves the database's stats_reset and leaves the database's counters running. */
+    [Fact]
+    public async Task DatabaseAndServerTrend_AResetOfOneTable_KeepsTheDifference()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var t0 = new DateTime(2026, 3, 4, 10, 0, 0);
+            await SeedDatabaseAsync(connection, ct, t0, "app", 2_000_000, 7_000_000, 9_000_000, t0.AddDays(-2), 100);
+            await SeedDatabaseAsync(connection, ct, t0.AddMinutes(1), "app", 2_000_600, 7_000_100, 9_000_500, t0.AddSeconds(30), 130);
+
+            using var database = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgDatabaseTrend(
+                postgres, ServerName, "app", 1, "2026-03-04T10:30:00Z", bucket_minutes: 1, include_sessions: true, cancellationToken: ct));
+            var point = Assert.Single(database.RootElement.GetProperty("points").EnumerateArray().ToArray());
+            Assert.Equal(10.0, point.GetProperty("transactions_per_second").GetDouble(), 3);
+            Assert.Equal(100, point.GetProperty("temp_bytes").GetInt64());
+            Assert.Equal(30, point.GetProperty("sessions").GetInt64());
+            Assert.True(point.GetProperty("counter_reset").GetBoolean());
+
+            using var server = JsonDocument.Parse(await DarlingMcpPgTrendTools.GetPgServerTrend(
+                postgres, ServerName, 1, "2026-03-04T10:30:00Z", bucket_minutes: 1, cancellationToken: ct));
+            var total = Assert.Single(server.RootElement.GetProperty("points").EnumerateArray().ToArray());
+            Assert.Equal(600, total.GetProperty("xact_commit").GetInt64());
+            Assert.Equal(100, total.GetProperty("temp_bytes").GetInt64());
+            Assert.True(total.GetProperty("counter_reset").GetBoolean());
+        });
+    }
+
     /* A filled row (sessions not null) carries tup_returned, as the collector stores it. */
     private static Task SeedDatabaseAsync(
-        NpgsqlConnection connection, CancellationToken ct, DateTime at, string database, long commits, long tempBytes, DateTime? reset, long? sessions) =>
+        NpgsqlConnection connection, CancellationToken ct, DateTime at, string database, long commits, long tempBytes, long hits, DateTime? reset, long? sessions) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset, tup_returned, sessions)
-VALUES ($1,$2,$3,$4,$5,$6,0,0,0,0,$7,0,$8,$9,$10)",
+VALUES ($1,$2,$3,$4,$5,$6,0,0,$11,0,$7,0,$8,$9,$10)",
             CollectionIdGenerator.Next(), at, ServerId, ServerName, database, commits, tempBytes, (object?)reset ?? DBNull.Value,
-            sessions is null ? DBNull.Value : 1L, (object?)sessions ?? DBNull.Value);
+            sessions is null ? DBNull.Value : 1L, (object?)sessions ?? DBNull.Value, hits);
 
     internal static async Task SeedSessionAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime at, long backendId, int pid, string state, long stateMs, bool idle,
