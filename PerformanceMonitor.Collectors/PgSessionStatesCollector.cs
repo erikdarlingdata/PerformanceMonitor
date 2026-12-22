@@ -129,7 +129,7 @@ public sealed class PgSessionStatesCollector : PostgresCollectorDefinitionBase<P
 
     /* #12643: the leading letters after white space and comments. A line comment has to reach its line end, or the match could
        stop inside it and take a word from the comment. */
-    private const string LeadingKeywordSql = @"upper(substring(a.query FROM '^(?:\s|--[^\r\n]*[\r\n]|/\*(?:[^*]|\*+[^*\/])*\*+\/)*([A-Za-z]+)'))";
+    internal const string LeadingKeywordSql = @"upper(substring(a.query FROM '^(?:\s|--[^\r\n]*[\r\n]|/\*(?:[^*]|\*+[^*\/])*\*+\/)*([A-Za-z]+)'))";
 
     /* The synthetic backend identity is the same construction pg_blocking uses, for the same reason: a pid is
        reused, so on a busy instance a history keyed on pid alone silently merges two different backends
