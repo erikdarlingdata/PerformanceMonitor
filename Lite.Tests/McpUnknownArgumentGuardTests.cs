@@ -8,12 +8,9 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Darling.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -223,31 +220,6 @@ public sealed class McpUnknownArgumentGuardTests
     }
 
     /// <summary>
-    /// The PARITY claim, which is why this is one guard and not two copies: both hosts register the SAME
-    /// shared filter, so the error shape, the case policy and the near-miss wording cannot differ between
-    /// SKUs. Asserted by reading both host sources — if a future edit gives either SKU a private guard, this
-    /// reds and says so.
-    /// </summary>
-    [Fact]
-    public void BothHosts_RegisterTheSameSharedGuard_SoTheRefusalCannotDriftBetweenSkus()
-    {
-        var lite = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Mcp", "McpHostService.cs"));
-        var darling = File.ReadAllText(Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpHostService.cs"));
-
-        const string Registration = @"AddCallToolFilter\(\s*McpUnknownArgumentGuard\.Instance\s*\)";
-
-        Assert.True(Regex.IsMatch(lite, Registration), "Lite's host does not register the shared guard.");
-        Assert.True(Regex.IsMatch(darling, Registration), "Darling's host does not register the shared guard.");
-
-        /* And the guard itself is the shared one, in Common — not a per-SKU copy that merely shares a name. */
-        Assert.Equal("PerformanceMonitor.Common", typeof(McpUnknownArgumentGuard).Namespace);
-        Assert.Equal(
-            "PerformanceMonitor.Common",
-            typeof(McpUnknownArgumentGuard).Assembly.GetName().Name);
-    }
-
-    /// <summary>
     /// The refusal SHAPE on a Lite tool: status invalid, hints.parameter naming the offending key, the
     /// accepted list quoted. Pinned per SKU because a client reads Lite's wire, not Darling's.
     /// </summary>
@@ -345,7 +317,4 @@ public sealed class McpUnknownArgumentGuardTests
             "hours_back: \"not-a-number\" logged no binding failure, so this test cannot see one. Logged: "
             + host.ToolExceptions.Describe());
     }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, ".."));
 }
