@@ -114,16 +114,16 @@ public sealed class DarlingAlertReadAdapterTests
     [Fact]
     public void FeedQueries_PreserveLitesWindowsCapsAndFilters()
     {
-        /* Blocking: newest-first by event time, both sources capped at 200 (the shared merge
-           re-caps after appending the DMV fallback). */
+        /* Blocking: newest-first by event time, neither source capped, one row
+           per wait. */
         Assert.Contains("ORDER BY event_time DESC", DarlingAlertReadAdapter.BlockedProcessReportsSql);
-        Assert.Contains("LIMIT 200", DarlingAlertReadAdapter.BlockedProcessReportsSql);
+        Assert.DoesNotContain("LIMIT", DarlingAlertReadAdapter.BlockedProcessReportsSql);
         Assert.Contains("ORDER BY event_time DESC", DarlingAlertReadAdapter.DmvBlockingSnapshotsSql);
-        Assert.Contains("LIMIT 200", DarlingAlertReadAdapter.DmvBlockingSnapshotsSql);
+        Assert.DoesNotContain("LIMIT", DarlingAlertReadAdapter.DmvBlockingSnapshotsSql);
 
-        /* Deadlocks: newest-first by deadlock time, capped at 50. */
+        /* Deadlocks: newest-first by deadlock time, up to 5000. */
         Assert.Contains("ORDER BY deadlock_time DESC", DarlingAlertReadAdapter.DeadlocksSql);
-        Assert.Contains("LIMIT 50", DarlingAlertReadAdapter.DeadlocksSql);
+        Assert.Contains("LIMIT 5000", DarlingAlertReadAdapter.DeadlocksSql);
 
         /* Poison waits (#3539 A4): the same wait-type list, a parameterized window floor, and an
            ACCUMULATION per wait type — see PoisonWaitsSql_IsAWindowAccumulation_NotTheNewestDeltas. */

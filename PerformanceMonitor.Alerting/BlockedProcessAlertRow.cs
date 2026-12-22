@@ -67,8 +67,31 @@ public class BlockedProcessAlertRow
 /// </summary>
 public static class BlockedProcessReportMerge
 {
-    /// <summary>Lite's grid LIMIT — both stores fetch and re-cap at 200 rows.</summary>
+    /// <summary>Lite's grid LIMIT — both stores' grid reads fetch and re-cap at 200 rows.</summary>
     public const int DefaultCap = 200;
+
+    /// <summary>
+    /// #12630: the alert read over one blocking source, one row per wait with no row cap, because the alert's count is the
+    /// number of waits in the hour. <paramref name="source"/> selects the alert row's columns, with
+    /// <c>blocked_process_report_xml</c> (NULL for a source that has none). Only the newest <see cref="DefaultCap"/> waits
+    /// carry that XML, which is what the card attaches.
+    /// </summary>
+    public static string AlertWaitsSql(PerformanceMonitor.Common.BlockingWaits.SqlDialect dialect, string source) => @"
+WITH " + PerformanceMonitor.Common.BlockingWaits.WaitsCteSql(dialect, "w", source) + @"
+SELECT
+    event_time,
+    database_name,
+    blocked_spid,
+    blocking_spid,
+    wait_time_ms,
+    lock_mode,
+    blocked_sql_text,
+    blocking_sql_text,
+    CASE WHEN ROW_NUMBER() OVER (ORDER BY event_time DESC) <= " + DefaultCap.ToString(System.Globalization.CultureInfo.InvariantCulture) + @"
+         THEN blocked_process_report_xml END AS blocked_process_report_xml,
+    contentious_object
+FROM w
+ORDER BY event_time DESC";
 
     public static void AppendDmvFallbackRows<TRow>(List<TRow> items, List<TRow> dmvItems, int cap = DefaultCap)
         where TRow : BlockedProcessAlertRow

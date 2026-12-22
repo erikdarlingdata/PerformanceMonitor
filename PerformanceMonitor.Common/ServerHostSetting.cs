@@ -8,6 +8,7 @@
 
 using System;
 using System.Buffers;
+using System.Globalization;
 using System.Net;
 
 namespace PerformanceMonitor.Common;
@@ -102,6 +103,49 @@ public static class ServerHostSetting
 
     private static bool IsBidiControl(char c) =>
         c == '\u061C' || c == '\u200E' || c == '\u200F' || (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069');
+
+    /// <summary>
+    /// One SQL Server engine endpoint as a comparison key, with spellings folded together (#6281, #12630): case, a trailing
+    /// dot, a <c>tcp:</c> prefix, <c>host,port</c> (the port is taken from it when <paramref name="port"/> is 0),
+    /// <c>host\MSSQLSERVER</c> and the default port 1433. Another port or a named instance stays a different key.
+    /// </summary>
+    public static string SqlMachineKey(string host, int port = 0)
+    {
+        var name = host.Trim();
+        var instance = "";
+        if (name.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase))
+        {
+            name = name.Substring(4).TrimStart();
+        }
+
+        var comma = name.LastIndexOf(',');
+        if (comma >= 0
+            && int.TryParse(name.Substring(comma + 1).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var spelled)
+            && spelled is > 0 and <= 65535)
+        {
+            port = port > 0 ? port : spelled;
+            name = name.Substring(0, comma);
+        }
+
+        var slash = name.IndexOf('\\');
+        if (slash >= 0)
+        {
+            instance = name.Substring(slash + 1).Trim();
+            name = name.Substring(0, slash);
+            if (string.Equals(instance, "MSSQLSERVER", StringComparison.OrdinalIgnoreCase))
+            {
+                instance = "";
+            }
+        }
+
+        name = name.Trim().TrimEnd('.');
+        if (port <= 0 && instance.Length == 0)
+        {
+            port = 1433;
+        }
+
+        return string.Create(CultureInfo.InvariantCulture, $"{name.ToLowerInvariant()}\\{instance.ToLowerInvariant()}|{port}");
+    }
 
     private static string Message(string host, string why)
     {

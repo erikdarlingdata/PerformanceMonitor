@@ -68,7 +68,6 @@ public sealed partial class DarlingMcpServerAdminTools
     /// <summary>A check a write runs inside its own transaction, after the identity lock (#6281): non-null is the refusal text.</summary>
     internal delegate Task<string?> HeldCheck(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken);
 
-    private const int DefaultSqlServerPort = 1433;
     private const int DefaultPostgresPort = 5432;
 
     /// <summary>
@@ -78,44 +77,18 @@ public sealed partial class DarlingMcpServerAdminTools
     /// </summary>
     internal static string MachineKeyOf(string host, string? engine, int port)
     {
-        var postgres = ServerIdHelper.BuildStorageName("h", null, false, engine) != "h";
-        var name = host.Trim();
-        var instance = "";
-        if (!postgres)
+        if (ServerIdHelper.BuildStorageName("h", null, false, engine) == "h")
         {
-            if (name.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase))
-            {
-                name = name.Substring(4).TrimStart();
-            }
-
-            var comma = name.LastIndexOf(',');
-            if (comma >= 0
-                && int.TryParse(name.Substring(comma + 1).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var spelled)
-                && spelled is > 0 and <= 65535)
-            {
-                port = port > 0 ? port : spelled;
-                name = name.Substring(0, comma);
-            }
-
-            var slash = name.IndexOf('\\');
-            if (slash >= 0)
-            {
-                instance = name.Substring(slash + 1).Trim();
-                name = name.Substring(0, slash);
-                if (string.Equals(instance, "MSSQLSERVER", StringComparison.OrdinalIgnoreCase))
-                {
-                    instance = "";
-                }
-            }
+            return "sql|" + ServerHostSetting.SqlMachineKey(host, port);
         }
 
-        name = name.Trim().TrimEnd('.');
-        if (port <= 0 && instance.Length == 0)
+        var name = host.Trim().TrimEnd('.');
+        if (port <= 0)
         {
-            port = postgres ? DefaultPostgresPort : DefaultSqlServerPort;
+            port = DefaultPostgresPort;
         }
 
-        return string.Create(CultureInfo.InvariantCulture, $"{(postgres ? "pg" : "sql")}|{name.ToLowerInvariant()}\\{instance.ToLowerInvariant()}|{port}");
+        return string.Create(CultureInfo.InvariantCulture, $"pg|{name.ToLowerInvariant()}\\|{port}");
     }
 
     /// <summary>True when <paramref name="held"/> is a registration of the machine <paramref name="entry"/> names, under any

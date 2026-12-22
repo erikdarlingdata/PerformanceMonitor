@@ -45,6 +45,12 @@ public sealed partial class AlertEngine
 
     public const string DeadlockWatermarkMetric = OpenEngineAlerts.DeadlocksDetectedMetric;
 
+    /// <summary>#12630: the watermark row holding the newest long blocking wait a page covered (<see cref="BlockingPageRule"/>).</summary>
+    public const string BlockingLongWaitMetric = "Blocking Long Wait Paged";
+
+    /// <summary>#12630: the same mark for the newest 15 second wait a page covered, which the count arm reads.</summary>
+    public const string BlockingCountWaitMetric = "Blocking Count Wait Paged";
+
     /* #2362: the remaining fingerprinted alerts. Same names their FireAsync/mute contexts use, so the
        accumulator's per-fingerprint state lives under the metric an operator already knows. Forced Plan
        Failing is deliberately absent: it builds a bare context and never calls AlertIncidentRenderer.Apply,
@@ -385,6 +391,8 @@ public sealed partial class AlertEngine
     /* Rolling-count edge-trigger watermarks (#1091) — Lite's MainWindow.xaml.cs:103-104;
        persisted through IAlertStateStore on change (#1145). */
     private readonly ConcurrentDictionary<string, int> _lastAlertedBlockingCount = new();
+    private readonly ConcurrentDictionary<string, int> _pagedBlockingLongWait = new();
+    private readonly ConcurrentDictionary<string, int> _pagedBlockingCountWait = new();
 
     private readonly ConcurrentDictionary<string, int> _lastAlertedDeadlockCount = new();
 

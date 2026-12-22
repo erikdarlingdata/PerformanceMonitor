@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Globalization;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -14,6 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -272,6 +274,53 @@ public sealed class BlockingDatabaseFilterLiveTests
         Assert.True(first >= 0, "the XE arm of the trend");
         Assert.True(DarlingBlockingTrendReader.BlockingTrendSql.IndexOf(trend, first + trend.Length, StringComparison.Ordinal) > first, "the DMV arm of the trend");
     }
+
+    /// <summary>#12630: an hour with more than 200 reports still counts every wait, the long one included.</summary>
+    [Fact]
+    public Task TheAlertRead_CountsEveryWait_PastTwoHundredReports() => RunAsync(async (postgres, now, ct) =>
+    {
+        await using (var connection = await postgres.OpenConnectionAsync(ct))
+        {
+            /* 60 waits of 5 reports each, then one 169 s wait reported every 5 s, all as one spid pair per wait. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO blocked_process_reports
+    (blocked_report_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocked_ecid, blocking_spid, blocking_ecid, wait_time_ms)
+SELECT 7000000 + w.n * 100 + r, $2, $1, 'w', $2 - interval '30 minutes' + w.n * interval '20 seconds' + r * interval '5 seconds', 'A', 1000 + w.n, 0, 900, 0, r * 5000
+FROM generate_series(0, 59) AS w(n) CROSS JOIN generate_series(1, 5) AS r", ServerId, DarlingMcpTestData.Naive(now.AddMinutes(-1)));
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO blocked_process_reports
+    (blocked_report_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocked_ecid, blocking_spid, blocking_ecid, wait_time_ms)
+SELECT 8000000 + r, $2, $1, 'w', $2 - interval '40 minutes' + r * interval '5 seconds', 'A', 2000, 0, 900, 0, CASE WHEN r = 34 THEN 169000 ELSE r * 5000 - 1000 END
+FROM generate_series(1, 34) AS r", ServerId, DarlingMcpTestData.Naive(now.AddMinutes(-1)));
+        }
+
+        var rows = await new DarlingAlertReadAdapter(postgres)
+            .GetRecentBlockedProcessReportsAsync(ServerId.ToString(CultureInfo.InvariantCulture), 1, ct);
+        var waits = AlertContextBuilders.BlockingWaitRows(rows, Array.Empty<string>());
+
+        Assert.Equal(64, waits.Count); /* the three seeded XE waits and the 61 added here */
+        Assert.Equal(169_000, waits.Max(w => w.WaitTimeMs));
+    });
+
+    /// <summary>#12630: every deadlock is counted, and only the newest 50 carry their graph.</summary>
+    [Fact]
+    public Task TheAlertDeadlockRead_CountsSixty_AndTheFiftyFirstNewestCarriesNoGraph() => RunAsync(async (postgres, now, ct) =>
+    {
+        await using (var connection = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, victim_process_id, victim_sql_text, deadlock_graph_xml)
+SELECT 9000000 + n, $2, $1, 'w', $2 - n * interval '1 second', 'p' || n, 'x', '<deadlock n=""' || n || '""/>'
+FROM generate_series(1, 60) AS n", ServerId, DarlingMcpTestData.Naive(now.AddMinutes(-1)));
+        }
+
+        var rows = await new DarlingAlertReadAdapter(postgres)
+            .GetRecentDeadlocksAsync(ServerId.ToString(CultureInfo.InvariantCulture), 1, ct);
+
+        Assert.Equal(60, rows.Count);
+        Assert.True(rows[49].HasDeadlockXml);
+        Assert.False(rows[50].HasDeadlockXml);
+    });
 
     /// <summary>Seeds A, B and C, then runs the body. XE rows (all with a report XML), newest first: C at -5 min, A at -10, B at -11.
     /// DMV rows, with spid pairs no XE row covers: one each for A, B and C, and a D whose only blocking is DMV-captured.</summary>

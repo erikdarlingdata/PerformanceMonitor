@@ -622,7 +622,7 @@ public static class AlertContextBuilders
     /// </summary>
     public static bool IsDeadlockExcluded(DeadlockAlertRow row, IReadOnlyList<string> excludedDatabases)
     {
-        return PerformanceMonitor.Common.DeadlockGraphDatabases.AllInExcluded(row.DeadlockGraphXml, excludedDatabases);
+        return row.IsInExcluded(excludedDatabases);
     }
     public static AlertContext? BuildPoisonWaitContext(List<PoisonWaitDelta> triggeredWaits)
     {

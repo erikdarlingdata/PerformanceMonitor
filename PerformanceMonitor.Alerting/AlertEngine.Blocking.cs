@@ -134,15 +134,31 @@ public sealed partial class AlertEngine
         int blockingThreshold = Threshold(AlertThresholdKey.BlockingCountThreshold, key);
         int blockingWaitBarSeconds = Threshold(AlertThresholdKey.BlockingWaitSecondsThreshold, key);
         bool wasBlockingActiveBefore = _activeBlockingAlert.TryGetValue(key, out var wasBlockingBefore) && wasBlockingBefore;
-        /* #7083: pages on the count arm (threshold events AND a 15 s worst wait) or on one event at the wait bar. */
+        int blockingLongWaitMark = _pagedBlockingLongWait.TryGetValue(key, out var pagedMark) ? pagedMark : 0;
+        int blockingCountWaitMark = _pagedBlockingCountWait.TryGetValue(key, out var pagedCountMark) ? pagedCountMark : 0;
+        /* #7083: pages on the count arm (threshold events AND a 15 s worst wait) or on an unpaged event at the wait bar. */
         var blockingDecision = _settings.BlockingEnabled
             ? BlockingPageRule.Evaluate(effectiveBlockingCount, blockingThreshold, worstBlockingWaitMs, blockingWaitBarSeconds,
-                blockingWatermark, blockingCooldownElapsed, suppressed, wasBlockingActiveBefore)
-            : new RollingCountAlertGate.Decision(false, false, 0);                  /* :140-142 */
+                blockingWatermark, blockingCooldownElapsed, suppressed, wasBlockingActiveBefore,
+                BlockingPageRule.NewestLongWaitStamp(blockingEvents, blockingWaitBarSeconds), blockingLongWaitMark,
+                BlockingPageRule.NewestCountWaitStamp(blockingEvents), blockingCountWaitMark)
+            : new BlockingPageRule.Decision(false, false, 0, 0, 0);                    /* :140-142 */
         _lastAlertedBlockingCount[key] = blockingDecision.Watermark;                /* :143 */
         if (blockingDecision.Watermark != blockingWatermark)                        /* :147 — persist on change (#1145) */
         {
             await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingWatermarkMetric, blockingDecision.Watermark); /* :149 */
+        }
+
+        _pagedBlockingLongWait[key] = blockingDecision.LongWaitMark;
+        if (blockingDecision.LongWaitMark != blockingLongWaitMark)
+        {
+            await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingLongWaitMetric, blockingDecision.LongWaitMark);
+        }
+
+        _pagedBlockingCountWait[key] = blockingDecision.CountWaitMark;
+        if (blockingDecision.CountWaitMark != blockingCountWaitMark)
+        {
+            await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingCountWaitMetric, blockingDecision.CountWaitMark);
         }
 
         bool wasBlockingActive = _activeBlockingAlert.TryGetValue(key, out var wasBlocking) && wasBlocking; /* :152 */
@@ -200,6 +216,17 @@ public sealed partial class AlertEngine
                 var unannouncedWatermark = Math.Min(blockingWatermark, effectiveBlockingCount);
                 _lastAlertedBlockingCount[key] = unannouncedWatermark;
                 await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingWatermarkMetric, unannouncedWatermark);
+                _pagedBlockingLongWait[key] = blockingLongWaitMark;
+                if (blockingDecision.LongWaitMark != blockingLongWaitMark)
+                {
+                    await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingLongWaitMetric, blockingLongWaitMark);
+                }
+
+                _pagedBlockingCountWait[key] = blockingCountWaitMark;
+                if (blockingDecision.CountWaitMark != blockingCountWaitMark)
+                {
+                    await _stateStore.SaveEdgeTriggerWatermarkAsync(key, BlockingCountWaitMetric, blockingCountWaitMark);
+                }
             }
         }
         else if (!blockingDecision.Active && wasBlockingActive)                     /* :185 */
@@ -492,7 +519,7 @@ public sealed partial class AlertEngine
                    count, the rollup, the occurrence tally and the card. A deadlock where a user session was the
                    victim stays in, even with a monitor session in the graph: the monitor cost the operator work. */
                 deadlockRows = deadlockRows
-                    .Where(r => !PerformanceMonitor.Common.MonitorApplicationNames.VictimIsMonitorSession(r.DeadlockGraphXml, r.VictimProcessId))
+                    .Where(r => !r.IsMonitorVictim)
                     .ToList();
                 effectiveDeadlockCount = deadlockRows.Count;
 
@@ -521,13 +548,16 @@ public sealed partial class AlertEngine
 
         /* #6005: the daily rollup of per-graph signatures, written on every sweep that read the window (not only a fire), so
            the counts the agent gate and the digest read are the day's. A failure is the sink's own to absorb. */
-        if (deadlockRows is not null && _deadlockRollup is not null)
+        /* #12630: the count takes every row. The rollup, the incidents and the card take the newest, which kept their graph. */
+        var deadlockGraphRows = deadlockRows?.Where(r => !r.GraphDropped).ToList();
+
+        if (deadlockGraphRows is not null && _deadlockRollup is not null)
         {
             try
             {
                 var counted = excludedDatabases.Count == 0
-                    ? deadlockRows
-                    : deadlockRows.Where(r => !AlertContextBuilders.IsDeadlockExcluded(r, excludedDatabases)).ToList();
+                    ? deadlockGraphRows
+                    : deadlockGraphRows.Where(r => !AlertContextBuilders.IsDeadlockExcluded(r, excludedDatabases)).ToList();
                 await _deadlockRollup.RecordAsync(key, counted, now, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -580,14 +610,14 @@ public sealed partial class AlertEngine
         {
             deadlockOccurrences = await ObserveOccurrencesAsync(
                 key, DeadlockWatermarkMetric,
-                AlertContextBuilders.DeadlockIncidents(fingerprintServer, deadlockRows, excludedDatabases),
+                AlertContextBuilders.DeadlockIncidents(fingerprintServer, deadlockGraphRows!, excludedDatabases),
                 now);
         }
 
         if (deadlockDecision.Fire)                                                  /* :232 */
         {
             var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = DeadlockWatermarkMetric }; /* :234 */
-            muteCtx.Events = AlertContextBuilders.DeadlockMuteEvents(deadlockRows, excludedDatabases);
+            muteCtx.Events = AlertContextBuilders.DeadlockMuteEvents(deadlockGraphRows, excludedDatabases);
             var mute = JudgeMute(muteCtx);                                  /* :235 */
             _lastDeadlockAlert[key] = now;                                          /* :236 */
             var priorDeadlockTier = _deadlockEscalation.Highest(key);
@@ -595,7 +625,7 @@ public sealed partial class AlertEngine
 
             /* :249-250 — context from this sweep's fetch. */
             var deadlockContext = AlertContextBuilders.BuildDeadlockContext(
-                fingerprintServer, deadlockRows, excludedDatabases, deadlockOccurrences.Decorate);
+                fingerprintServer, deadlockGraphRows, excludedDatabases, deadlockOccurrences.Decorate);
 
             /* #3653 (A8e): GRADE the fire the gate already decided on. Until now this alert carried no tier,
                so every row rendered by NAME — red for one deadlock and red for a hundred — while the fleet
