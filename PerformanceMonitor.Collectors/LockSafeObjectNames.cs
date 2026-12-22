@@ -98,7 +98,6 @@ BEGIN
         @name_object_id;
 END;
 
-/* The cursor is released here so the caller can drop #locked_objects after its last read (#12725). */
 CLOSE locked_objects;
 DEALLOCATE locked_objects;
 ";
