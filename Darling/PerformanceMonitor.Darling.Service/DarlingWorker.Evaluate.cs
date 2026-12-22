@@ -1783,6 +1783,7 @@ public sealed partial class DarlingWorker
                 var seeded = await _seedLoadCap.LoadOrSeedEmptyAsync(
                     async () =>
                     {
+                        readClock.Restart();
                         var countRow = await stateStore.LoadEdgeTriggerWatermarkAsync(key, metricName);
                         readClock.Restart();
                         seededLongWait = await stateStore.LoadEdgeTriggerWatermarkAsync(key, AlertEngine.BlockingLongWaitMetric);
