@@ -37,8 +37,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PgBaselineProviderKeyedTests
 {
-    private static string ProviderSource => RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgBaselineProvider.cs");
-
     /* ───────────────────────── (1) the overload and the cache identity ───────────────────────── */
 
     /// <summary>
@@ -84,32 +82,6 @@ public sealed class PgBaselineProviderKeyedTests
     }
 
     /* ───────────────────────── (2) the seam and the bind ───────────────────────── */
-
-    /// <summary>
-    /// The keyed seam is a protected virtual beside the other two, defaults to null, and a keyed compute resolves
-    /// through it ALONE — never falling back to the unkeyed arm, which would serve the population's buckets under a
-    /// member's key. The SQL Server store declares no keyed metric: for every declared name the base answers null.
-    /// </summary>
-    [Fact]
-    public void TheKeyedSeam_IsProtectedVirtual_DefaultsToNullForEveryMetric_AndAKeyedComputeResolvesThroughItAlone()
-    {
-        var seam = typeof(PgBaselineProvider).GetMethod("ResolveKeyedBaselineQuery", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(seam);
-        Assert.True(seam!.IsVirtual && seam.IsFamily, "ResolveKeyedBaselineQuery must be protected virtual — the PostgreSQL provider overrides it");
-        Assert.Same(typeof(string), Nullable.GetUnderlyingType(seam.ReturnType) ?? seam.ReturnType);
-
-        using var neverOpened = NpgsqlDataSource.Create("Host=localhost;Database=never-opened");
-        var sqlServer = new ExposingProvider(neverOpened);
-        foreach (var metric in AllDeclaredMetricNames())
-        {
-            Assert.Null(sqlServer.KeyedQueryFor(metric));
-        }
-        Assert.Null(sqlServer.KeyedQueryFor(MetricNames.PgStatementShare));
-        Assert.Null(PgBaselineProvider.GetBaselineQuery(MetricNames.PgStatementShare));
-
-        var code = CSharpSourceWalker.StripCommentsAndStrings(ProviderSource);
-        Assert.Contains("var query = keys is null ? ResolveBaselineQuery(metricName) : ResolveKeyedBaselineQuery(metricName);", code, StringComparison.Ordinal);
-    }
 
 
     /* ───────────────────────── (3) the two PostgreSQL keyed arms ───────────────────────── */

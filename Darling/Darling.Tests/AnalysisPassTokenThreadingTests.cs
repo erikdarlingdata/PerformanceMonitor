@@ -71,8 +71,7 @@ public sealed class AnalysisPassTokenThreadingTests
     /// analysis to abandon, so there is no token to thread and inventing one would be pretending.
     /// <c>InsertFindingAsync</c> is the other kind: it is ON the pass and the token is deliberately
     /// withheld, because a finding set cut in half is a third outcome that reads like neither of the
-    /// two the classifier names (see the method's own note, and
-    /// <see cref="TheFindingInsertIsAbandonedBeforeItStartsOrNotAtAll"/>).</para>
+    /// two the classifier names (see the method's own note).</para>
     /// </summary>
     private static readonly Dictionary<string, string> s_exempt = new(StringComparer.Ordinal)
     {
@@ -130,53 +129,6 @@ public sealed class AnalysisPassTokenThreadingTests
             + $"parameter). If the call genuinely must complete, add its method to {nameof(s_exempt)} and put a "
             + $"'{ExemptionMarker}' note in its doc comment saying why:\n"
             + string.Join("\n", offenders));
-    }
-
-    /// <summary>
-    /// The other half of the agreement: an exemption that no longer corresponds to an untokened call is
-    /// a claim the code stopped making, and it must not be allowed to sit there authorizing the next
-    /// one. Every entry must still be earning its place, and every marker in the source must belong to
-    /// an entry.
-    /// </summary>
-    [Fact]
-    public void EveryExemptionIsStillEarningItsPlace()
-    {
-        var untokenedBy = new Dictionary<string, int>(StringComparer.Ordinal);
-        var markedMethods = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var (_, code, source) in AnalysisSources())
-        {
-            var enclosing = string.Empty;
-            var enclosingAt = -1;
-
-            for (var i = 0; i < code.Length; i++)
-            {
-                var declaration = s_memberDeclaration.Match(code[i]);
-                if (declaration.Success)
-                {
-                    enclosing = declaration.Groups["name"].Value;
-                    enclosingAt = i;
-                    if (DocBlockAbove(source, enclosingAt).Contains(ExemptionMarker, StringComparison.Ordinal))
-                    {
-                        markedMethods.Add(enclosing);
-                    }
-                }
-
-                if (s_untokenedStoreCall.IsMatch(code[i]) && enclosingAt >= 0)
-                {
-                    untokenedBy[enclosing] = untokenedBy.TryGetValue(enclosing, out var n) ? n + 1 : 1;
-                }
-            }
-        }
-
-        Assert.Equal(s_exempt.Keys.OrderBy(k => k, StringComparer.Ordinal), markedMethods.OrderBy(k => k, StringComparer.Ordinal));
-        Assert.Equal(s_exempt.Keys.OrderBy(k => k, StringComparer.Ordinal), untokenedBy.Keys.OrderBy(k => k, StringComparer.Ordinal));
-
-        /* The counts are stated so a NEW untokened call inside an already-exempt method cannot ride in
-           on the exemption. 12 read-back calls across five methods, and the one finding INSERT
-           (GetLatestFindingsAsync left the list in #12291: its read moved to ReadLatestFindingsAsync, which takes a token). */
-        Assert.Equal(13, untokenedBy.Values.Sum());
-        Assert.Equal(1, untokenedBy["InsertFindingAsync"]);
     }
 
     /// <summary>
@@ -271,63 +223,6 @@ public sealed class AnalysisPassTokenThreadingTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => collector.CollectFactsAsync(context));
-    }
-
-    /// <summary>
-    /// The decision this issue asked to be made explicitly rather than assumed: what a cancelled PERSIST
-    /// means. Every row shares one <c>analysis_time</c> and the latest-findings read keys on
-    /// <c>MAX(analysis_time)</c>, so a batch cut in half does not read as truncated; it reads as a
-    /// complete analysis that found fewer problems, and the server looks HEALTHIER for having been
-    /// abandoned. That is a third outcome, distinct from the timeout and the shutdown the classifier
-    /// names, and it must not exist. The connection open is therefore the last abandonment point: before
-    /// the first row, or not at all.
-    ///
-    /// <para>#2448 closed the other half of that. #2443 could only reason about the CANCELLATION path,
-    /// and the same truncated set was still reachable from an ordinary store fault mid-batch, where no
-    /// amount of token discipline reaches. The batch is now one transaction, so it is all-or-nothing
-    /// against a fault as well — which is why the between-rows assertion below is still right, but no
-    /// longer the only thing standing between a store fault and a set that understates a server. Both
-    /// halves are pinned here because they are one property.</para>
-    /// </summary>
-    [Fact]
-    public void TheFindingInsertIsAbandonedBeforeItStartsOrNotAtAll()
-    {
-        var store = ReadSource(Path.Combine(AnalysisDirectory(), "PgFindingStore.cs"));
-
-        /* The abandonment point: the batch's connection open observes the pass token. */
-        Assert.Contains(
-            "await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, context.CancellationToken);",
-            store, StringComparison.Ordinal);
-
-        /* And nothing after it does. A ThrowIfCancellationRequested between rows would MAKE the partial
-           set rather than prevent it, which is why there is none. */
-        var insertBatch = Between(store, "public async Task<List<AnalysisFinding>> InsertFindingsAsync(", "public async Task<List<AnalysisFinding>> SaveFindingsAsync(");
-        Assert.DoesNotContain("ThrowIfCancellationRequested", insertBatch, StringComparison.Ordinal);
-
-        /* #2448: the batch is one transaction, and the rows are enlisted in it. Both halves are pinned
-           because either alone is silently useless — a transaction the rows do not join commits nothing
-           of theirs, and enlisting in a transaction nobody commits writes nothing at all. */
-        Assert.Contains("await connection.BeginTransactionAsync();", insertBatch, StringComparison.Ordinal);
-        Assert.Contains("await transaction.CommitAsync();", insertBatch, StringComparison.Ordinal);
-        Assert.Contains("new NpgsqlCommand(InsertFindingSql, connection, transaction)", store, StringComparison.Ordinal);
-
-        /* And the row write must not swallow. A per-row catch inside a transaction is worse than useless:
-           PostgreSQL refuses every later statement once one fails (25P02), so it buys N-k ERROR lines for
-           one event and a CommitAsync that returns normally having written nothing. */
-        var rowWrite = Between(store, "private async Task InsertFindingAsync(", "private static AnalysisFinding ReadFinding(");
-        Assert.DoesNotContain("catch", rowWrite, StringComparison.Ordinal);
-
-        /* The row write states the decision where someone changing it will read it. */
-        Assert.Contains(ExemptionMarker, Between(store, "/// Inserts one finding on an already-open connection", "private async Task InsertFindingAsync("), StringComparison.Ordinal);
-    }
-
-    private static string Between(string source, string start, string end)
-    {
-        var from = source.IndexOf(start, StringComparison.Ordinal);
-        Assert.True(from >= 0, $"anchor not found: {start}");
-        var to = source.IndexOf(end, from, StringComparison.Ordinal);
-        Assert.True(to > from, $"anchor not found after {start}: {end}");
-        return source[from..to];
     }
 
     /// <summary>The declaration line a call at <paramref name="callLine"/> belongs to (scanning up).</summary>

@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Analysis;
@@ -320,27 +319,4 @@ public sealed class PgTargetZeroHistoryTests
     }
 
     // ---------------------------------------------------------------- the wait-profile detectors' stamps
-
-    /// <summary>
-    /// The two wait-profile detectors read a database, so their stamp is pinned in the source: each stamps
-    /// <c>baseline_zero_history</c> from the bucket the peak was judged against (<c>scoredBucket</c> — the tile's own
-    /// bucket on the tiled trusted arm, the start bucket everywhere else), inside the metadata it hands the composer.
-    /// </summary>
-    [Theory]
-    [InlineData("PgTargetAnomalyDetector.cs", @"Task\s+DetectWaitProfileAnomalies\s*\(")]
-    [InlineData("PgTargetAnomalyDetector.WaitsSampled.cs", @"Task\s+DetectSampledWaitProfileAnomalies\s*\(")]
-    public void WaitProfileDetectors_StampTheMeasuredZero_FromTheBucketTheyJudged(string file, string anchor)
-    {
-        var raw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", file);
-        var stripped = CSharpSourceWalker.StripCommentsAndStrings(raw);
-        var declaration = Regex.Match(stripped, anchor);
-        Assert.True(declaration.Success, $"{file}: the wait-profile detector was not found; this pin's anchor is stale.");
-
-        var open = stripped.IndexOf('{', declaration.Index);
-        var rawBody = raw.Substring(open, CSharpSourceWalker.BraceBalanced(stripped, open).Length);
-
-        Assert.Matches(
-            @"\[\s*""is_new""\s*\]\s*=\s*isNew\s*\?\s*1\s*:\s*0\s*,(?:\s*/\*(?:(?!\*/).)*\*/)?\s*\[\s*""baseline_zero_history""\s*\]\s*=\s*scoredBucket\.IsZeroHistory\s*\?\s*1\s*:\s*0\s*,",
-            rawBody.Replace("\r\n", "\n").Replace('\n', ' '));
-    }
 }

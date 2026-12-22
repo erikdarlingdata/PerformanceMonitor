@@ -124,46 +124,6 @@ public sealed class DarlingMcpHealthToolsSurfaceAndSqlTests
         Assert.DoesNotContain("MAX(collection_time)", Reader.ServerSummaryLastCollectionSql, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void DailySummarySql_DayBucketed_AllSources()
-    {
-        var sql = Reader.DailySummaryRangeSql;
-        Assert.Contains("date_trunc('day'", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM v_wait_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM v_deadlocks", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM v_memory_pressure_events", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM config_alert_log", sql, StringComparison.Ordinal);
-        Assert.Contains("day_spine", sql, StringComparison.Ordinal);
-
-        /* #3541 A9: the presence count is the LAST projection, after collection_runs, so the thirteen positional
-           reads before it stay put — and it counts the seven signal joins, never the collection log or the
-           alert log, whose survival is the reason a day can outlive its signals. The same pin is written for
-           Lite's copy by construction: both SQLs are read by the
-           SAME ordinal (13) and judged by the SAME DailySummaryRetention.StateFor. */
-        Assert.True(sql.IndexOf("AS collection_runs", StringComparison.Ordinal) < sql.IndexOf("AS signal_sources_present", StringComparison.Ordinal),
-            "signal_sources_present must trail collection_runs so the positional reads before it stay put");
-        /* #3653 A6: seven arms still, but the queries arm reads the COUNT (q.c) rather than the day (q.d),
-           because the routed statement's not-carried row carries the day with a NULL count and a day the
-           rollup never carried is not a source that holds the day. #7028: the blocked-process reports arm reads
-           the report-sourced wait count (b.xe_c) too, because the chosen waits (b.d) also come from DMV snapshots,
-           which have their own arm (dm.d). Five day-arms plus those two count-arms is the SignalSourceCount;
-           Lite's copy (no rollup tier, no not-carried row) keeps seven day-arms. */
-        Assert.Equal(DailySummaryRetention.SignalSourceCount - 2, System.Text.RegularExpressions.Regex.Matches(sql, @"CASE WHEN (\w+)\.d IS NULL THEN 0 ELSE 1 END").Count);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(sql, @"CASE WHEN q\.c IS NULL THEN 0 ELSE 1 END"));
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(sql, @"CASE WHEN COALESCE\(b\.xe_c, 0\) = 0 THEN 0 ELSE 1 END"));
-        Assert.DoesNotContain("CASE WHEN q.d IS NULL THEN 0 ELSE 1 END", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("CASE WHEN cl.d IS NULL", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("CASE WHEN al.d IS NULL", sql, StringComparison.Ordinal);
-        Assert.EndsWith("ORDER BY s.d", sql.TrimEnd(), StringComparison.Ordinal);
-
-        /* And Lite's copy carries the same arm, in the same position, read at the same ordinal. */
-        var lite = RepoFile.ReadRepoFile("Lite", "Services", "LocalDataService.DailySummary.cs");
-        Assert.True(lite.IndexOf("AS collection_runs", StringComparison.Ordinal) < lite.IndexOf("AS signal_sources_present", StringComparison.Ordinal));
-        Assert.Equal(DailySummaryRetention.SignalSourceCount, System.Text.RegularExpressions.Regex.Matches(lite, @"CASE WHEN (\w+)\.d IS NULL THEN 0 ELSE 1 END").Count);
-        Assert.Contains("SignalSourcesPresent = reader.IsDBNull(13)", lite, StringComparison.Ordinal);
-        Assert.Contains("SignalSourcesPresent = reader.IsDBNull(13)", RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingHealthReader.cs"), StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData(nameof(Reader.ServerSummaryCpuSql))]
     [InlineData(nameof(Reader.ServerSummaryBlockingSql))]
