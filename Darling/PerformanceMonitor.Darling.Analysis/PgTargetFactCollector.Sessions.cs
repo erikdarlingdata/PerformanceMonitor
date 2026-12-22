@@ -19,19 +19,10 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// Session picture of the window from <c>pg_session_states</c> in one read: the PEAK capture (highest denormalised <c>total_sessions</c>, ties to the newest),
-    /// the NEWEST capture, and the window's shape (captures that stored rows, and how many rows were <c>state_is_redacted</c>). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
-    /// The denormalised totals are used, not a row count: the table is an exception table (a capture stores up to a hundred rows for sessions over the collector's
-    /// floors) and the instance-wide counts repeat on every stored row (V86), so <c>MAX()</c> per <c>collection_time</c> is a pick, and counting rows would report the
-    /// reportable subset, never the pool.
-    /// A capture with no session over a floor stores NOTHING, so the peak is over captures that had something to report, and <c>captures_with_rows</c> rides the fact.
-    /// <c>pg_database_stats.numbackends</c> (V133, #3716) is the universal numerator where the store carries it (<see cref="PgTargetNumbackendsPeakSql"/>);
-    /// this peak is the fallback and the only source of the state breakdown.
-    /// <c>total_sessions</c> counts every backend <c>pg_stat_activity</c> reports, background processes included, minus the collector's session and parallel workers
-    /// (<c>backend_type</c> redacts to NULL without <c>pg_read_all_stats</c>, so it cannot be filtered). They hold no <c>max_connections</c> slot, so the ratio reads
-    /// a few points high, the safe direction for a cliff detector, and the advice says so.
-    /// The redacted share is over ROWS: redaction is per backend and ownership-based (V86), so an ungranted login redacts nearly every stored row.
-    /// <c>coalesce(…, false)</c> is the reader's NULL rule for a flag a pre-flag row cannot carry.
+    /// The window's PEAK and NEWEST capture from <c>pg_session_states</c>, plus its shape. $1 server_id, $2/$3 window (UTC).
+    /// <para>Uses the denormalised totals via <c>MAX()</c> per <c>collection_time</c>: the table is an exception table, so
+    /// counting rows gives a subset. <c>total_sessions</c> includes background processes, so the ratio reads slightly high,
+    /// the safe direction. The redacted share is over rows, and <c>coalesce</c> handles pre-flag NULLs.</para>
     /// </summary>
     public const string PgTargetSessionPeakSql = @"
 WITH captures AS (
@@ -84,18 +75,9 @@ CROSS JOIN peak AS p
 CROSS JOIN latest AS l";
 
     /// <summary>
-    /// The window's peak of <c>pg_stat_database.numbackends</c> summed over the databases at ONE instant, from <c>pg_database_stats</c> (V133, #3716).
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC). One row always: distinct <c>collection_time</c>s in the window, how many carried the column,
-    /// and the peak instant's sum and time (NULL when none did).
-    /// SUM per <c>collection_time</c>, then the peak over instants: a sum over the window would be backends × minutes. <c>numbackends</c> is a level, never
-    /// differenced, so the reset-aware machinery is absent on purpose.
-    /// NULL means "not sampled", never 0: a pre-V133 row carries NULL. The shared-relations row (NULL <c>database_name</c>) reads <c>0</c> on PostgreSQL 18
-    /// (<c>pg_stat_get_db_numbackends(0)</c>), so it sums as nothing. An instant is sampled when <c>COUNT(numbackends) &gt; 0</c>, and an all-NULL instant is not a
-    /// peak candidate. The caller decides from the two counts whether coverage suffices (<see cref="ChooseSaturationNumerator"/>).
-    /// The level counts backends attached to a database: clients plus autovacuum, parallel, logical-replication and per-database extension workers
-    /// (a fresh TimescaleDB store reads 2 with one client), and none of the database-less processes <c>pg_session_states.total_sessions</c> counted.
-    /// Workers hold no <c>max_connections</c> slot, so the ratio can still read a hair high, the safe direction.
-    /// <c>LEFT JOIN … ON true</c> against the peak CTE so the shape row survives a window with no sampled instant.
+    /// The window's peak of <c>numbackends</c> summed over databases at ONE instant (#3716). $1 server_id, $2/$3 window (UTC).
+    /// <para>SUM per <c>collection_time</c>, then peak: a window sum would be backends times minutes. NULL means not
+    /// sampled, never 0. <c>LEFT JOIN … ON true</c> keeps the shape row when no instant was sampled.</para>
     /// </summary>
     public const string PgTargetNumbackendsPeakSql = @"
 WITH instants AS (
@@ -151,16 +133,10 @@ LEFT JOIN peak AS p ON true";
     }
 
     /// <summary>
-    /// The window's idle-in-transaction HOLDERS from <c>pg_session_states</c> (#3691): stored rows that were <c>is_idle_in_transaction</c> with <c>xact_duration_ms</c> at
-    /// or over <c>$4</c> (the scorer's WARNING bar, passed so SQL and constant agree), grouped by <c>application_name</c> + <c>username</c> + <c>database_name</c>, with
-    /// the captures each was seen in, longest transaction, largest <c>horizon_age</c> and last seen. The window's shape and peak capture ride every row.
-    /// Longest holder first, at most 25 identities. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
-    /// Identity, not pid: the table stores no query text, and the chronic shape is a code path that parks a transaction on a fresh connection each time.
-    /// <c>COUNT(DISTINCT collection_time)</c> is the recurrence, so three parked sessions in one capture count once. Names are <c>coalesce</c>d to the empty
-    /// string so a client that set no <c>application_name</c> still groups.
-    /// The explicit <c>NOT coalesce(state_is_redacted, false)</c> excludes redacted rows (<c>state</c> is NULL under redaction). The caller skips this read
-    /// for a majority-redacted window and stamps the permissions advisory instead of reading zero holders off blank rows.
-    /// <c>horizon_age</c> keeps the collector's <c>-1</c> sentinel (pins nothing, V86) through <c>coalesce(…, -1)</c> and <c>MAX()</c>. The scorer escalates on <c>&gt; 0</c> only.
+    /// Idle-in-transaction holders (#3691) with <c>xact_duration_ms</c> at or over $4, grouped by application, user and
+    /// database. $1 server_id, $2/$3 window (UTC).
+    /// <para>Redacted rows are excluded (<c>state</c> is NULL there), and the caller skips this read for a majority-redacted
+    /// window. <c>horizon_age</c> keeps the <c>-1</c> sentinel, and the scorer escalates only above 0.</para>
     /// </summary>
     public const string PgTargetIdleInTransactionSql = @"
 WITH holders AS (
@@ -235,28 +211,11 @@ ORDER BY i.max_xact_duration_ms DESC, i.captures_seen DESC, i.application_name, 
 LIMIT 25";
 
     /// <summary>
-    /// <c>PG_CONNECTION_SATURATION</c> (the window's peak backend count over the ceiling from the config facts) or <c>PG_MONITORING_PERMISSIONS</c> when the <c>state_is_redacted</c>
-    /// share says the login could not see session state, plus <c>PG_IDLE_IN_TRANSACTION</c> from <see cref="PgTargetIdleInTransactionSql"/> (#3691).
-    /// Three reads on one connection: <see cref="PgTargetSessionPeakSql"/> first (it decides whether the others can be trusted), the holders, then
-    /// <see cref="PgTargetNumbackendsPeakSql"/> once a ceiling exists. At most two facts: the idle fact and either the ratio or the advisory.
-    /// Numerator: <c>numbackends</c> when the store carries it on at least half of the window's instants (<see cref="ChooseSaturationNumerator"/>), else the capture peak,
-    /// which ran high on servers that capture often and blind on ones that never do. The fact says which (<see cref="PgTargetScorer.SaturationNumeratorSourceKey"/>,
-    /// <see cref="PgTargetScorer.NumbackendsPartialKey"/>). Both readings ride the metadata when both exist: <c>peak_total_sessions</c> for #3713's compare banding and the state
-    /// breakdown, <see cref="PgTargetScorer.PeakNumbackendsKey"/> for the level. <c>peak_idle_in_transaction_share</c> keeps the capture's <c>total_sessions</c> as denominator,
-    /// since <c>numbackends</c> has no state.
-    /// A window with no capture still grades the level (#3691): when the level decides, the fact is emitted with <c>numerator_source = 1</c> and none of the capture-derived keys,
-    /// because a share of 0 would claim "nothing parked" when nothing observed the states. Readers treat an absent key as "not measured": the parked-share amplifier and the
-    /// saturation to idle edge gate need the key, and <c>ComparisonBanding.BaselinedValueFor</c> returns null without <c>peak_total_sessions</c>. No capture means no
-    /// redaction verdict and no idle read. When the level does not decide either, the family is silent.
-    /// The idle read does not need the ceiling: it runs after the redaction gate and before the ceiling lookup. Under a redacted majority it is skipped (state and durations are NULL
-    /// for backends the login does not own, so no rows would read as an all-clear) and the advisory carries <see cref="PgTargetScorer.IdleInTransactionUnobservableKey"/> <c>= 1</c>.
-    /// The ceiling comes from the in-memory fact list (<c>CONFIG_PG_MAX_CONNECTIONS</c> and <c>CONFIG_PG_SUPERUSER_RESERVED</c> from <c>PgTargetFactCollector.Config.cs</c>, emitted first),
-    /// because the scoring seam receives one fact and the ratio must already be on it. The three numbers ride the fact as metadata.
-    /// usable = max_connections - superuser_reserved_connections - reserved_connections: PostgreSQL refuses the connection that would take the last reserved slots, so an ordinary role
-    /// sees the cliff there. <c>reserved_connections</c> is PostgreSQL 16+ and absent counts as 0.
-    /// Redaction comes first: a majority-redacted window emits the advisory and returns with no ratio, because the state columns and the collector's duration floors are NULL for backends
-    /// the login does not own (V86), so what the captures say is the login's blindness. <c>total_sessions</c> is a bare <c>count(*)</c> and survives, so the advisory states a count, never a share.
-    /// No ceiling (no config snapshot, or the rows did not normalise) emits nothing, since a value that is not the ratio would change what <see cref="Fact.Value"/> means. Logged at debug.
+    /// <c>PG_CONNECTION_SATURATION</c> or <c>PG_MONITORING_PERMISSIONS</c>, plus <c>PG_IDLE_IN_TRANSACTION</c> (#3691).
+    /// <para>Numerator: <c>numbackends</c> when at least half the instants carry it, else the capture peak (#3716). With no
+    /// capture, capture-derived keys are omitted, not zeroed: a share of 0 would claim nothing was parked.</para>
+    /// <para>A majority-redacted window emits only the advisory, and the idle read is skipped: no rows would read as an
+    /// all-clear. No ceiling emits nothing. usable = max_connections minus the reserved slots.</para>
     /// </summary>
     private async partial Task CollectSessionFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -487,12 +446,8 @@ LIMIT 25";
     }
 
     /// <summary>
-    /// <c>PG_IDLE_IN_TRANSACTION</c> from <see cref="PgTargetIdleInTransactionSql"/>. No rows over the floor means no fact: the exception table's honest empty, stated by the saturation
-    /// card's state breakdown and not by a zero fact. Otherwise ONE fact named for the longest holder identity (<see cref="Fact.ObjectName"/> <c>application as role</c>,
-    /// <see cref="Fact.DatabaseName"/> its database), <see cref="Fact.Value"/> that holder's longest transaction in seconds, and metadata for the ms the scorer grades, horizon claim,
-    /// recurrence, the most captures any identity recurred in (the amplifier's witness), identity count, window shape and peak capture.
-    /// One fact, not one per identity: the story is "parked transactions on this server" and per-identity facts would be N cards muted one at a time.
-    /// <c>holder_identities</c> states the count read so the 25-identity cap is visible. Ages are from the window end.
+    /// <c>PG_IDLE_IN_TRANSACTION</c>: no rows means no fact. Otherwise ONE fact for the longest holder identity, not one
+    /// per identity, so the story can be muted once. <c>holder_identities</c> shows the cap on identities read.
     /// </summary>
     private async Task ReadIdleInTransactionAsync(
         NpgsqlConnection connection, AnalysisContext context, List<Fact> facts,

@@ -16,60 +16,15 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The Availability Group topology reads (#991) behind the WPF viewer's AG tab, the web dashboard's
-/// <c>/api/ag</c> and <c>/api/ag/count</c>, and the <c>get_ag_health</c> MCP tool — moved here (#4228), like
-/// <see cref="DarlingQueryStoreClutterReader"/> before it, because the Viewer has no route to the Service
-/// assembly and three surfaces were carrying independent copies of the same statement text.
-///
-/// <para><b>The cost problem this replaces (#4228).</b> Every shipped statement found "each server's newest
-/// AG snapshot" by joining to <c>SELECT server_id, MAX(collection_time) ... GROUP BY server_id</c> with no
-/// bound on <c>collection_time</c>. That inner aggregate reads every retained row for every server —
-/// 2,803 ms and 441 k buffers for 398 rows on a production store — because the instant it finds is not known
-/// until the whole table has been read, so TimescaleDB cannot exclude a single chunk. A literal lower bound
-/// on the partition column is what makes the read cheap (2.1 ms + 1.0 ms measured for the same 398 rows), so
-/// every read below is TWO statements: <see cref="ReplicaNewestInstantSql"/> /
-/// <see cref="DatabaseNewestInstantSql"/> find each server's newest instant by an ORDERED DESCENT per server
-/// (index range scan, one chunk), and <see cref="ReplicaStatesSql"/> / <see cref="DatabaseReplicaStatesSql"/>
-/// / <see cref="ReplicaGroupCountSql"/> re-run the original shape with that instant as a literal floor on
-/// BOTH the inner aggregate and the outer scan.</para>
-///
-/// <para><b>Why the floor is a shared MINIMUM, not one server_id at a time.</b> The two-step measurement
-/// that hit 1.0 ms ran ONE statement for the whole fleet with one floor, not a per-server LATERAL join back
-/// (that form was measured too: 2,090 ms, because probing every chunk for a found instant is still probing
-/// every chunk). So step two stays the fleet-wide statement it always was; only the floor changes.</para>
-///
-/// <para><b>Stale servers do not drag the shared floor back (#4228).</b> A server whose AG collection
-/// stopped days ago would otherwise pull the shared floor back to its own ancient instant, reintroducing the
-/// full scan for every OTHER server too. <see cref="StalenessHorizon"/> — one chunk width — splits step
-/// one's per-server instants into CURRENT (within the horizon, feed the shared floor, read together in one
-/// statement) and STALE (older, read on its OWN with its OWN instant as the floor — a single-chunk point
-/// read, same statement text, just scoped to one server_id). Results are identical to the unbounded shape
-/// either way; only the read plan differs. One chunk width keeps the shared floor inside "today plus
-/// yesterday" whenever every server is current, which is what bounds the outer scan to at most two chunks —
-/// a wider horizon would let the shared floor span three.</para>
-///
-/// <para><b>Step one is NOT scoped to <c>servers.is_enabled</c>, on purpose, even though the issue's own
-/// sketch shows that filter.</b> #4236 (the same night) was a by-server read scoped to an enabled/registered
-/// table, which dropped a disabled server's and an unregistered server's own rows when a caller looked THAT
-/// server up directly. Step one plays the same role here — it decides what feeds the floor and what gets its
-/// own point read, not what is VISIBLE. Every statement below keeps the SAME <c>JOIN servers AS s ON
-/// s.server_id = ... AND s.is_enabled</c> the shipped statements always had, unchanged, so a disabled
-/// server's rows are excluded from the OUTPUT exactly as they are today, and a server missing from
-/// <c>servers</c> entirely (no FK ties <c>ag_replica_states.server_id</c> to it) is excluded the same way
-/// today's INNER JOIN already excludes it. Scoping step one to enabled servers would not change either of
-/// those outcomes — the output-side join already decides them — so the only effect of adding it would be to
-/// risk repeating #4236's mistake for no benefit.</para>
-///
-/// <para><b>Bare table names, matching <see cref="DarlingQueryStoreClutterReader"/>.</b> The store session's
-/// <c>search_path</c> is <c>collect, config, public</c> (<see cref="PgSchemaGenerator.SearchPath"/>), so
-/// <c>ag_replica_states</c> and <c>ag_database_replica_states</c> (both <c>collect</c>-schema) and
-/// <c>servers</c> (public-schema) all resolve unqualified. The Viewer's copy of these statements was already
-/// bare; the Service's copy was <c>collect.</c>-qualified. This picks the Storage-layer convention.</para>
-///
-/// <para><b>The database grain selects two columns the Viewer does not currently show</b>
-/// (<c>last_hardened_lsn</c>, <c>last_commit_lsn</c>) because the Service's shipped statement already
-/// selected them and one shared statement has one column list. The Viewer's mapping simply does not read
-/// them, exactly as it does not today.</para>
+/// The Availability Group topology reads (#991) shared by the viewer's AG tab, <c>/api/ag</c> and <c>get_ag_health</c>
+/// (#4228).
+/// <para>Two statements, because an unbounded <c>MAX(collection_time)</c> reads every chunk: find each server's newest
+/// instant by ordered descent, then run the fleet-wide read with that instant as a literal floor.</para>
+/// <para>Only servers within <see cref="StalenessHorizon"/> (one chunk) feed the shared floor. Each stale one is read
+/// alone with its own floor, so it cannot drag the floor back.</para>
+/// <para>Step one is deliberately not scoped to <c>is_enabled</c> (#4236). The output-side <c>JOIN servers</c> decides
+/// visibility.</para>
+/// <para>Table names are bare, resolved by <see cref="PgSchemaGenerator.SearchPath"/>.</para>
 /// </summary>
 public static class DarlingAgStatesReader
 {
