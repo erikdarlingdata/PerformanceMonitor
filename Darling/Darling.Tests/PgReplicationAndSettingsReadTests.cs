@@ -24,9 +24,9 @@ namespace Darling.Tests;
 /// No test here runs on a standby or on an old server: the standby arm is checked by which text is chosen, and the old
 /// catalog shapes are reproduced inside a scratch database.
 /// </summary>
-/* #1776 own-store: each test mints its own scratch database through ScratchPostgres. In the live-postgres collection
+/* #1776 own-store: each test mints its own scratch database through ScratchPostgres. In the cluster-roles collection
    because ALTER ROLE ALL SET and a login role are cluster-wide. */
-[Collection("live-postgres")]
+[Collection("pg-cluster-roles")]
 public sealed class PgReplicationAndSettingsReadTests
 {
     private static CollectorContext Context(int major = 18, bool aurora = false) => new()
