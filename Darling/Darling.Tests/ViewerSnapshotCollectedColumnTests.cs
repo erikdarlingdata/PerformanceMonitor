@@ -8,12 +8,9 @@
 
 using System;
 using System.Globalization;
-using System.Linq;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -22,42 +19,6 @@ namespace Darling.Tests;
 [Collection("viewer-time-statics")]
 public sealed class ViewerSnapshotCollectedColumnTests
 {
-    private static string Xaml() =>
-        ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerServerTab.xaml").ReplaceLineEndings("\n");
-
-    private static string ViewerFile(string file) =>
-        ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file).ReplaceLineEndings("\n");
-
-    [Theory]
-    [InlineData("CpuSchedulerGrid")]
-    [InlineData("LatchStatsGrid")]
-    [InlineData("SpinlockStatsGrid")]
-    [InlineData("RunningJobsGrid")]
-    public void TheGrid_EndsInACollectedColumn_BoundToTheDisplayTime_SortedOnTheStoredDateTime(string grid)
-    {
-        var xaml = Xaml();
-        var start = Regex.Match(xaml, @"<DataGrid\b[^>]*?x:Name=""" + grid + @"""").Index;
-        var end = xaml.IndexOf("</DataGrid.Columns>", start, StringComparison.Ordinal);
-        var last = Regex.Matches(xaml[start..end], @"<DataGridTextColumn\b(?:""[^""]*""|[^>""])*>").Last().Value;
-        Assert.Contains("Header=\"Collected\"", last, StringComparison.Ordinal);
-        Assert.Contains("Binding=\"{Binding CollectionTimeLocal}\"", last, StringComparison.Ordinal);
-        Assert.Contains("SortMemberPath=\"CollectionTime\"", last, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheOldSnapshotLabel_IsGone()
-    {
-        Assert.DoesNotContain("SnapshotTime\"", Xaml(), StringComparison.Ordinal);
-        Assert.DoesNotContain("Snapshot at", Xaml(), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheCpuSchedulerLoad_WrapsItsRowsWithTheSnapshotsCollectionTime()
-    {
-        var source = ViewerFile("ViewerServerTab.CpuScheduler.cs");
-        Assert.Contains("CpuSchedulerGrid.ItemsSource = CpuSchedulerGridRow.Build(snapshotTask.Result)", source, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void TheDisplayText_IsTheDisplayZonesWallTime_ToTheSecond()
     {

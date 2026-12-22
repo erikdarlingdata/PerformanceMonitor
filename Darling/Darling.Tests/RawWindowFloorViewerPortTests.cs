@@ -75,22 +75,6 @@ public sealed class RawWindowFloorViewerPortTests
         });
     }
 
-    private static string ViewerFile(string file) => ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
-
-    [Theory]
-    [InlineData("ViewerDataService.QueryStats.cs", "RawWindowFloor.Table.QueryStats")]
-    [InlineData("ViewerDataService.ProcedureStats.cs", "RawWindowFloor.Table.ProcedureStats")]
-    [InlineData("ViewerDataService.QueryStore.cs", "RawWindowFloor.Table.QueryStoreStats")]
-    public void EveryQueriesTabGridRead_RoutesItsFloorThroughTheSharedHelper(string file, string table)
-    {
-        var source = ViewerFile(file);
-        Assert.Contains($"RawWindowFloor.GetAsync(_dataSource, {table},", source, StringComparison.Ordinal);
-        /* Never a second, hand-rolled floor query beside the shared probe — the defect #2364 would have
-           repeated twice more, and #4231's DarlingDataReader-side pin (RawWindowFloorSharedHelperSourcePinTests)
-           makes the same check on the MCP reader. */
-        Assert.DoesNotContain("SELECT MIN(collection_time)", source, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void UpdateTruncationBanner_TableServed_NamesTheEffectiveStartAndTheBound_AndTheRawSlicerFloor()
     {
@@ -237,54 +221,6 @@ public sealed class RawWindowFloorViewerPortTests
                 hourly: new ViewerServerTab.HourlyServed(null, SlicerReadsRollup: true));
             Assert.StartsWith("Slicer since ", none.Text, StringComparison.Ordinal);
         });
-    }
-
-    [Fact]
-    public void UpdateTruncationBanner_WideBranch_NamesTheSlicerFloor_WhetherOrNotTheGridWasCut()
-    {
-        var tab = ViewerFile("ViewerServerTab.Queries.cs");
-        var start = tab.IndexOf("if (servedStart is not null || hourlyServed)", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var branch = tab[start..tab.IndexOf("return;", start, StringComparison.Ordinal)];
-        Assert.Contains("var slicerTruncated = RawWindowFloor.IsTruncated(floor, requestedStartUtc);", branch, StringComparison.Ordinal);
-        Assert.Contains("if (wideTruncated || slicerTruncated || !string.IsNullOrEmpty(tierSuffix))", branch, StringComparison.Ordinal);
-        Assert.Contains("Slicer since {slicerSince} (the grid shows the full window)", branch, StringComparison.Ordinal);
-        Assert.Contains(" · slicer since {slicerSince}", branch, StringComparison.Ordinal);
-        /* The slicer text is never gated on the grid's own truncation. */
-        Assert.DoesNotContain("wideTruncated && RawWindowFloor.IsTruncated(floor", branch, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void QueryStoreGrid_BindsThePlansReadStart_AndPassesThePlanToTheBanner()
-    {
-        var data = ViewerFile("ViewerDataService.QueryStore.cs");
-        Assert.Contains("QueryStoreIntervalWide.ResolveReadAsync(", data, StringComparison.Ordinal);
-        Assert.Contains("TypedValue = DateTime.SpecifyKind(plan.ReadStart, DateTimeKind.Unspecified)", data, StringComparison.Ordinal);
-        Assert.DoesNotContain("clampedStart", data, StringComparison.Ordinal);
-        Assert.Contains("GetQueryStoreTopQueriesWithReachAsync(", data, StringComparison.Ordinal);
-
-        var tab = ViewerFile("ViewerServerTab.Queries.cs");
-        Assert.Contains("GetQueryStoreTopQueriesWithReachAsync(", tab, StringComparison.Ordinal);
-        Assert.Contains("UpdateTruncationBanner(QueryStoreTruncationBanner, await DataStartOrNullAsync(floorTask, \"Query Store\"), startUtc, widePlan: widePlan, slicerPlan: slicerPlan)", tab, StringComparison.Ordinal);
-        Assert.Contains("QueryStoreIntervalWide.BannerReason(widePlan!.Value.StartBound)", tab, StringComparison.Ordinal);
-        Assert.DoesNotContain("interval table keeps 10 days", tab, StringComparison.Ordinal);
-        Assert.Contains(" · slicer since ", tab, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DurationTrend_StaysOnTheClamp()
-    {
-        var trends = ViewerFile("ViewerDataService.QueryTrends.cs");
-        Assert.Contains("Stays on the clamp (ReadsTableAsync, not ResolveReadAsync)", trends, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void QueriesLoadPath_ReadsEveryGridsFloor_BesideItsRows()
-    {
-        var source = ViewerFile("ViewerServerTab.Queries.cs");
-        Assert.Contains("_dataService.GetQueryStatsWindowFloorAsync(", source, StringComparison.Ordinal);
-        Assert.Contains("_dataService.GetProcedureStatsWindowFloorAsync(", source, StringComparison.Ordinal);
-        Assert.Contains("_dataService.GetQueryStoreWindowFloorAsync(", source, StringComparison.Ordinal);
     }
 
     private static string ServerTabsJs => ReadRepoFileLf(

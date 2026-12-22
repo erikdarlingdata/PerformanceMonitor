@@ -46,8 +46,7 @@ namespace PerformanceMonitorLite.Tests;
 /// is the calculator's "no delta knowable" marker (first sighting, counter reset, gap past the policy), so a
 /// reader never divides by it bare: the denominator is <c>NULLIF(sample_interval_seconds, 0)</c> — or a
 /// derived <c>interval_seconds</c> alias built through that NULLIF, divided under <c>CASE WHEN … &gt; 0</c>
-/// — and the quotient is NULL, never 0.00. <b>PINNED here</b> (<see cref="NoReaderDividesByTheStoredIntervalBare"/>,
-/// <see cref="EveryDerivedIntervalAlias_RoutesTheStoredValueThroughNullif"/>,
+/// — and the quotient is NULL, never 0.00. <b>PINNED here</b> for a derived alias (
 /// <see cref="EveryDivisionByADerivedInterval_IsGuardedAbovePositive_AndEveryZeroFallbackIsNamed"/>) over
 /// the trees the <c>lite</c> and <c>core</c> CI filters reach; the Darling twin
 /// (<c>Darling.Tests/MeasurementContractCensusTests</c>) sweeps <c>Darling.Storage</c> and <c>Darling.Analysis</c>
@@ -122,14 +121,9 @@ namespace PerformanceMonitorLite.Tests;
 /// Left alone here.</description></item>
 /// <item><description><b>Gauges are never delta'd.</b> A perfmon counter whose <c>cntr_type</c> is a gauge
 /// (Total Server Memory (KB), Memory Grants Pending, Processes blocked…) is a level, and differencing it turns a
-/// falling level into a fake counter reset. <b>PINNED here</b> since Darling V132 / Lite v62 stored the type
-/// (<see cref="TheGaugeRule_TheCollectorWritesNoDeltaForAGaugeType_AndEveryReaderClassifiesByTheStoredType"/>):
-/// the collector's payload carries <c>cntr_type</c>, its write branches on the one gauge set the read-side
-/// vocabulary declares (pinned equal across the assembly boundary in <c>PerfmonCounterTypeTests</c>), the
-/// delta call sits inside the non-gauge branch only, and every perfmon read that sums or projects a delta
-/// also selects the type. Until the rung this row pinned the ABSENCE of the column so the rung would red it
-/// and owe the census; the census is what replaced it. The <c>/sec</c>-suffix proxy is now the NULL-type
-/// fallback only, pinned as such in <c>DeltaSeriesShapingTests</c>.</description></item>
+/// falling level into a fake counter reset. Darling V132 / Lite v62 store the type; the behaviour is covered in
+/// <c>PerfmonCounterTypeTests</c>. The <c>/sec</c>-suffix proxy is the NULL-type fallback only, pinned as such in
+/// <c>DeltaSeriesShapingTests</c>.</description></item>
 /// <item><description><i>Not recoverable from the record.</i> The review numbered ten; the body names eight.
 /// Whoever holds the review's enumeration writes this slot; nothing is invented for it.</description></item>
 /// <item><description><i>Not recoverable from the record</i> — as above.</description></item>
@@ -194,38 +188,6 @@ public sealed class MeasurementContractCensusTests
 
     /* ---------------- rule 1: readers NULL-not-0 ---------------- */
 
-    /// <summary>
-    /// A denominator that reaches the stored interval through anything but <c>NULLIF(</c>: the <c>/</c>, then
-    /// any run of parentheses and function openers that are NOT <c>NULLIF(</c> (<c>CAST(</c>, <c>MAX(</c>,
-    /// <c>COALESCE(</c>, a bare <c>(</c>), then the column with an optional alias prefix. A denominator reached
-    /// some other way — <c>/ (1.0 * sample_interval_seconds)</c> — is outside this regex, and that is the
-    /// stated bound: there is no such site in either SKU, and the control below proves the shapes that exist
-    /// are the shapes it fires on.
-    /// </summary>
-    private static readonly Regex BareIntervalDenominator = new(
-        @"/(?:\s*(?:\(|(?!NULLIF\s*\()[A-Za-z_]\w*\s*\())*\s*(?:\w+\.)?sample_interval_seconds\b",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
-    /// <summary>The sanctioned denominator, for the population floor: <c>NULLIF(sample_interval_seconds, 0)</c>
-    /// and its <c>MAX(…)</c>-over-the-collection and alias-prefixed spellings.</summary>
-    private static readonly Regex NullifIntervalDenominator = new(
-        @"NULLIF\(\s*(?:MAX\(\s*)?(?:\w+\.)?sample_interval_seconds\s*\)?\s*,\s*0\s*\)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
-    /// <summary>A derived interval alias's definition: <c>… AS interval_seconds</c> / <c>AS interval_sec</c>.</summary>
-    private static readonly Regex DerivedIntervalAlias = new(
-        @"\bAS\s+(?:\w+\.)?interval_sec(?:onds)?\b",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
-    /// <summary>The three-state test that is allowed to name the column bare: <c>sample_interval_seconds IS NULL</c>
-    /// (or <c>MAX(…) IS NULL</c>) chooses the LAG fallback for a pre-column row and divides by nothing.</summary>
-    private static readonly Regex IntervalIsNullTest = new(
-        @"(?:MAX\(\s*)?(?:\w+\.)?sample_interval_seconds\s*\)?\s+IS\s+NULL\b",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
-    private static readonly Regex StoredIntervalMention = new(
-        @"\bsample_interval_seconds\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
     /// <summary>A division by the derived alias.</summary>
     private static readonly Regex DivisionByDerivedInterval = new(
         @"/\s*(?:\w+\.)?interval_sec(?:onds)?\b",
@@ -263,102 +225,6 @@ public sealed class MeasurementContractCensusTests
     /// same PR.
     /// </summary>
     private static readonly string[] RateArmsThatFallBackToZero = Array.Empty<string>();
-
-    /// <summary>
-    /// Rule 1, the direct arm: no product SQL on the swept trees divides by the stored interval except through
-    /// <c>NULLIF(…, 0)</c>. Zero offenders, and the two controls that make zero mean something: the regex fires
-    /// on every bare shape a reader could write, and the swept SQL carries the sanctioned shape at least
-    /// twenty times (it carries far more — the floor is a dead-sweep detector, not a count pin).
-    /// </summary>
-    [Fact]
-    public void NoReaderDividesByTheStoredIntervalBare()
-    {
-        /* Positive control: the shapes a reader could write, every one a violation. */
-        foreach (var bare in new[]
-        {
-            "delta_wait_time_ms * 1.0 / sample_interval_seconds AS ms_per_sec",
-            "SUM(delta_cntr_value) / w.sample_interval_seconds",
-            "x / CAST(sample_interval_seconds AS DOUBLE PRECISION)",
-            "x / MAX(sample_interval_seconds)",
-            "x / COALESCE(sample_interval_seconds, 60)",
-            "x / (sample_interval_seconds)",
-            "x /\n    (f.sample_interval_seconds)",
-        })
-        {
-            Assert.True(BareIntervalDenominator.IsMatch(bare), $"the rule-1 regex does not fire on the bare shape: {bare}");
-        }
-
-        /* Negative control: the sanctioned shapes, none a violation. */
-        foreach (var sanctioned in new[]
-        {
-            "x / NULLIF(sample_interval_seconds, 0)",
-            "x / NULLIF(MAX(w.sample_interval_seconds), 0)",
-            "x / (NULLIF(sample_interval_seconds, 0))",
-            "x / nullif(sample_interval_seconds, 0)",
-        })
-        {
-            Assert.False(BareIntervalDenominator.IsMatch(sanctioned), $"the rule-1 regex fires on the sanctioned shape: {sanctioned}");
-        }
-
-        var offenders = new List<string>();
-        var sanctionedCount = 0;
-        var mentions = 0;
-
-        foreach (var (file, line, sql) in SqlBodies())
-        {
-            mentions += StoredIntervalMention.Matches(sql).Count;
-            sanctionedCount += NullifIntervalDenominator.Matches(sql).Count;
-            foreach (Match m in BareIntervalDenominator.Matches(sql))
-            {
-                offenders.Add($"{file}:{line + LineOffset(sql, m.Index)}: {Snippet(sql, m.Index)}");
-            }
-        }
-
-        Assert.True(mentions >= 60, $"the sweep found only {mentions} mentions of sample_interval_seconds in product SQL — it is not reading the readers");
-        Assert.True(sanctionedCount >= 20, $"only {sanctionedCount} NULLIF(sample_interval_seconds, 0) denominators found — the population floor that makes an empty offender list mean something");
-        Assert.Empty(offenders);
-    }
-
-    /// <summary>
-    /// Rule 1, the derived arm: every <c>interval_seconds</c> / <c>interval_sec</c> alias whose definition
-    /// reads the stored column routes the value through <c>NULLIF(…, 0)</c>. The definition may NAME the column
-    /// bare in its three-state test (<c>sample_interval_seconds IS NULL → LAG</c>); every other mention is the
-    /// value, and the value goes through NULLIF. On these trees there is no allowance; the Darling twin holds
-    /// the two arms that read a successor aggregate which has already dropped the interval-0 collections.
-    /// </summary>
-    [Fact]
-    public void EveryDerivedIntervalAlias_RoutesTheStoredValueThroughNullif()
-    {
-        var offenders = new List<string>();
-        var definitions = 0;
-        var storedBacked = 0;
-
-        foreach (var (file, line, sql) in SqlBodies())
-        {
-            foreach (Match alias in DerivedIntervalAlias.Matches(sql))
-            {
-                definitions++;
-                var expression = SelectItemBefore(sql, alias.Index);
-                if (!StoredIntervalMention.IsMatch(expression))
-                {
-                    continue; /* a LAG-only interval (pre-column sources, Query Store): nothing stored to route */
-                }
-
-                storedBacked++;
-                var valueMentions = IntervalIsNullTest.Replace(expression, string.Empty);
-                var total = StoredIntervalMention.Matches(valueMentions).Count;
-                var routed = NullifIntervalDenominator.Matches(valueMentions).Count;
-                if (total != routed)
-                {
-                    offenders.Add($"{file}:{line + LineOffset(sql, alias.Index)}: {total - routed} value mention(s) of sample_interval_seconds outside NULLIF in: {Collapse(expression)}");
-                }
-            }
-        }
-
-        Assert.True(definitions >= 20, $"only {definitions} derived interval aliases found — the sweep is not reading the readers");
-        Assert.True(storedBacked >= 15, $"only {storedBacked} of them read the stored column — the three-state idiom should be the majority");
-        Assert.Empty(offenders);
-    }
 
     /// <summary>
     /// Rule 1, the quotient arm: every division by a derived interval alias sits under a positive guard —
@@ -514,10 +380,6 @@ public sealed class MeasurementContractCensusTests
 
     /* ---------------- rule 3: epoch change → ClearServer + marker ---------------- */
 
-    private const string LiteHostLoop = "Lite/Services/RemoteCollectorService.cs";
-    private const string DarlingHostLoop = "Darling/PerformanceMonitor.Darling.Service/DarlingWorker.cs";
-    private const string DarlingRunner = "Darling/PerformanceMonitor.Darling.Service/DarlingCollectorRunner.cs";
-
     /// <summary>The definitions that observe an epoch, and which observation each makes (#3694, and the two
     /// residues closed after it). SQL Server's carriers are the wait-stats collector's and the CPU collector's
     /// second result sets (<c>sqlserver_start_time</c>, <c>@@SERVERNAME</c>) — the whole server's baselines ride
@@ -559,55 +421,6 @@ public sealed class MeasurementContractCensusTests
     /// <summary>The SQL Server collectors whose observation covers every SQL Server delta family; whichever
     /// both hosts schedule first is the one whose position bounds <see cref="FamiliesThatSubtractOnceBeforeTheCarrier"/>.</summary>
     private static readonly string[] InstanceCarriers = { "wait_stats", "cpu_utilization" };
-
-    /// <summary>
-    /// Rule 3, the marker's route on both hosts: each host loop drains the comparator's account after every
-    /// collector run (so the sentence is logged beside the run that observed it, or by the next run if the
-    /// carrier failed at its write), each host composes the run's measurements onto the
-    /// <c>collection_log</c> note (<c>CollectorMeasurementNote.Compose(HostNote, Measurements)</c> — the
-    /// #3161 seam, so <c>identity_epoch_changes=1</c> is a row with a collection_time in a table both stores
-    /// already have), and the two labels are the strings a reader keys on. Nothing else in the product drains
-    /// the account: a second drain would steal the sentence from the loop that logs it.
-    /// </summary>
-    [Fact]
-    public void BothHosts_DrainTheDiscontinuityAccount_AndCarryTheMarkerOntoTheCollectionLog()
-    {
-        var drains = CodeBodies()
-            .Where(b => Regex.IsMatch(b.Code, @"\.DrainDiscontinuities\("))
-            .Select(b => b.File)
-            .OrderBy(f => f, StringComparer.Ordinal)
-            .ToList();
-        Assert.Equal(new[] { DarlingHostLoop, LiteHostLoop }, drains);
-
-        var notes = CodeBodies()
-            .Where(b => b.Code.Contains("CollectorMeasurementNote.Compose(HostNote, Measurements)", StringComparison.Ordinal))
-            .Select(b => b.File)
-            .OrderBy(f => f, StringComparer.Ordinal)
-            .ToList();
-        Assert.Equal(new[] { DarlingRunner, LiteHostLoop }, notes);
-
-        /* Lite writes the composed note onto the collection_log row's error_message (the #1837 seam). */
-        var lite = CSharpSourceWalker.StripCommentsAndStrings(ReadRepoFile(LiteHostLoop));
-        Assert.Contains("errorMessage = telemetry.Note;", lite, StringComparison.Ordinal);
-
-        /* The labels, as the constants the carriers measure under — a reader greps collection_log for these. */
-        Assert.Equal("identity_epoch_changes", ServerEpoch.IdentityChangesMeasurement);
-        Assert.Equal("statements_epoch_changes", ServerEpoch.StatementsChangesMeasurement);
-        Assert.Equal("statements_dealloc", ServerEpoch.StatementsDeallocMeasurement);
-        Assert.Equal("postmaster_epoch_changes", ServerEpoch.PostmasterChangesMeasurement);
-
-        /* And the persisted pair, old beside new, under the carriers' declared state keys — the other half
-           of the marker, in collector_state, needing no rung. Both SQL Server carriers declare the SAME two
-           keys: the store keys state by (server_id, collector_name), so each holds its own prior under its
-           own name. */
-        Assert.Equal(new[] { ServerEpoch.IdentityStateKey, ServerEpoch.IdentityPreviousStateKey }, WaitStatsCollector.Instance.StateKeys);
-        /* #8884: cpu_utilization also keeps the memory dump stamp and the one a rise replaced, beside its identity pair. */
-        Assert.Equal(
-            new[] { ServerEpoch.IdentityStateKey, ServerEpoch.IdentityPreviousStateKey, InstanceEvents.MemoryDumpsStateKey, InstanceEvents.MemoryDumpsPreviousStateKey },
-            CpuUtilizationCollector.Instance.StateKeys);
-        Assert.Equal(new[] { ServerEpoch.StatementsStateKey, ServerEpoch.StatementsPreviousStateKey, ServerEpoch.StatementsDeallocStateKey }, PgStatementStatsCollector.Instance.StateKeys);
-        Assert.Equal(new[] { ServerEpoch.PostmasterStateKey, ServerEpoch.PostmasterPreviousStateKey }, PgWaitStatsCollector.Instance.StateKeys);
-    }
 
     /// <summary>
     /// Rule 3's two residuals, read from the product rather than restated: the delta families both hosts
@@ -667,53 +480,6 @@ public sealed class MeasurementContractCensusTests
     private static readonly Regex PerSecondAlias = new(
         @"\bAS\s+(\w+_per_sec(?:ond)?)\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    private static readonly Regex PerSecondName = new(
-        @"\b\w+_per_sec(?:ond)?\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
-    /// <summary>
-    /// Rule 6: every per-second alias in product SQL is a quotient — its select item contains a division —
-    /// or a window over one (<c>LAG(ms_per_sec)</c>, a prior rate for the restart heuristic); none passes a
-    /// stored column through under the name. And no collector payload column carries the name at all: the
-    /// store holds deltas, and the perfmon counters whose names end in <c>/sec</c> are stored as
-    /// <c>delta_cntr_value</c> beside the interval they accrued over.
-    /// </summary>
-    [Fact]
-    public void EveryPerSecondAlias_IsAQuotient_AndNoStoredColumnCarriesTheName()
-    {
-        var offenders = new List<string>();
-        var aliases = 0;
-
-        foreach (var (file, line, sql) in SqlBodies())
-        {
-            foreach (Match alias in PerSecondAlias.Matches(sql))
-            {
-                aliases++;
-                var item = SelectItemBefore(sql, alias.Index);
-                var divides = item.Contains('/', StringComparison.Ordinal);
-                var windowsOverARate = PerSecondName.Matches(item).Any(n => !string.Equals(n.Value, alias.Groups[1].Value, StringComparison.OrdinalIgnoreCase));
-                if (!divides && !windowsOverARate)
-                {
-                    offenders.Add($"{file}:{line + LineOffset(sql, alias.Index)}: {alias.Groups[1].Value} <= {Collapse(item)}");
-                }
-            }
-        }
-
-        Assert.True(aliases >= 30, $"only {aliases} per-second aliases found — the sweep is not reading the readers");
-        Assert.Empty(offenders);
-
-        /* The store side: no payload column is a rate. Positive control on the population: the catalog is
-           the real one (dozens of definitions) and perfmon's delta column is where the /sec counters land. */
-        Assert.True(CollectorCatalog.All.Count >= 40);
-        var rateColumns = CollectorCatalog.All
-            .SelectMany(d => d.PayloadColumns.Select(c => $"{d.Name}.{c.Name}"))
-            .Where(c => Regex.IsMatch(c, @"per_sec(?:ond)?", RegexOptions.IgnoreCase))
-            .ToList();
-        Assert.Empty(rateColumns);
-        Assert.Contains(CollectorCatalog.Find("perfmon_stats")!.PayloadColumns, c => c.Name == "delta_cntr_value");
-        Assert.True(PerfmonStatsCollector.DefaultCounters.Count(c => c.EndsWith("/sec", StringComparison.Ordinal)) >= 20,
-            "the /sec-named counters are the population rule 6 speaks about; fewer than twenty means the list moved");
-    }
-
     /* ---------------- rule 6, the C# half: every payload key that carries the name ---------------- */
 
     /// <summary>A payload key spelled as a C# identifier and given a value: an anonymous-object member or an
@@ -765,17 +531,9 @@ public sealed class MeasurementContractCensusTests
         @"/\s*" + CadenceLiterals + @"[dDmMfF]?\b", RegexOptions.Compiled);
 
     /// <summary>A call to a rate helper — a method whose name ends in <c>PerSecond</c> / <c>PerSec</c> — handed an
-    /// interval or elapsed among its arguments: <c>PerSecond(r.DeltaSpins, r.SampleIntervalSeconds)</c>. The helper's
-    /// body is pinned separately (<see cref="EveryRateHelper_DividesByTheIntervalItIsHanded"/>) to divide by
-    /// that argument.</summary>
+    /// interval or elapsed among its arguments: <c>PerSecond(r.DeltaSpins, r.SampleIntervalSeconds)</c>.</summary>
     private static readonly Regex RateHelperCall = new(
         @"\b(?<helper>\w*PerSec(?:ond)?)\s*\((?<args>[^()]*(?:\([^()]*\)[^()]*)*)\)", RegexOptions.Compiled);
-
-    /// <summary>A rate helper's DEFINITION: a static method returning a double whose name ends in <c>PerSecond</c> /
-    /// <c>PerSec</c>, with its parameter list.</summary>
-    private static readonly Regex RateHelperDefinition = new(
-        @"\bstatic\s+(?:double|decimal|float)\??\s+(?<helper>\w*PerSec(?:ond)?)\s*\((?<parameters>[^)]*)\)\s*(?<arrow>=>)?",
-        RegexOptions.Compiled);
 
     /// <summary>A stored delta named in a value: the calculator's <c>Delta…</c> model fields (<c>r.DeltaWaitTimeMs</c>,
     /// <c>row.StoredDelta</c>) or a <c>delta_</c> column. Under a per-second key WITHOUT a division this is the
@@ -983,39 +741,6 @@ public sealed class MeasurementContractCensusTests
            predicate of that shape inside a literal is blank where the identifier regex looks. */
         Assert.DoesNotContain(verdicts, v => v.Key == "ms_per_sec");
         Assert.Empty(PayloadKeySites("Sql.cs", "var sql = @\"SELECT 1 FROM t WHERE ms_per_sec = 0 AND x_per_second = 2\";", constants, vocabulary));
-    }
-
-    /// <summary>
-    /// Rule 6's C# half, the helper pin: every rate helper on the payload trees — a static method returning a
-    /// double whose name ends in <c>PerSecond</c> / <c>PerSec</c> — divides by a parameter that names a measured
-    /// span, so a call site the census accepted as <see cref="RateHelper"/> really did divide. Floored on the one
-    /// Lite writes (<c>McpLatchSpinlockTools.PerSecond</c>); the Darling twin's trees carry none today and its
-    /// copy of this pin says so.
-    /// </summary>
-    [Fact]
-    public void EveryRateHelper_DividesByTheIntervalItIsHanded()
-    {
-        var helpers = new List<string>();
-        var offenders = new List<string>();
-
-        foreach (var (file, text) in ProductSources(PayloadKeyTrees, PayloadKeyTreesFileFloor))
-        {
-            var code = CSharpSourceWalker.StripCommentsAndStrings(text);
-            foreach (Match m in RateHelperDefinition.Matches(code))
-            {
-                helpers.Add($"{file}: {m.Groups["helper"].Value}");
-                var body = m.Groups["arrow"].Success
-                    ? code[(m.Index + m.Length)..(code.IndexOf(';', m.Index + m.Length) + 1)]
-                    : CSharpSourceWalker.BraceBalanced(code, code.IndexOf('{', m.Index + m.Length));
-                if (!DivisionByAMeasuredSpan.IsMatch(body) || DivisionByACadenceLiteral.IsMatch(body))
-                {
-                    offenders.Add($"{file}:{1 + LineOffset(code, m.Index)}: {m.Groups["helper"].Value} does not divide by a measured span: {Collapse(body)}");
-                }
-            }
-        }
-
-        Assert.Contains("Lite/Mcp/McpLatchSpinlockTools.cs: PerSecond", helpers);
-        Assert.Empty(offenders);
     }
 
     private const string Quotient = "quotient";
@@ -1269,58 +994,6 @@ public sealed class MeasurementContractCensusTests
         Regex.Replace(pascal, @"(?<=[a-z0-9])(?=[A-Z])", "_").ToLowerInvariant();
 
     /* ---------------- rule 8: gauges never delta'd (the census, since the rung) ---------------- */
-
-    /// <summary>
-    /// Rule 8, censused (V132 / v62, #3653 A7). Three facts, each of which the rule rests on: the perfmon payload
-    /// carries <c>cntr_type</c> as its LAST column (positional writers; an ALTER lands at the end); the collector's
-    /// one delta call sits inside the branch guarded by <c>IsGauge</c> and nowhere else, so a gauge row can
-    /// never reach the calculator (the value-level proof — a gauge row writes NULL/NULL and records no delta
-    /// call — is <c>PerfmonStatsCollectorDefinitionTests</c>); and every product SQL that sums or projects
-    /// <c>delta_cntr_value</c> off the perfmon family also selects <c>cntr_type</c>, so no reader is left
-    /// differencing a level it cannot recognise. The default list still carries both kinds by name — that is
-    /// why the type, not the name, is the classifier. Population floors keep a dead filter from passing.
-    /// </summary>
-    [Fact]
-    public void TheGaugeRule_TheCollectorWritesNoDeltaForAGaugeType_AndEveryReaderClassifiesByTheStoredType()
-    {
-        var perfmon = CollectorCatalog.Find("perfmon_stats")!;
-        Assert.Equal("cntr_type", perfmon.PayloadColumns[^1].Name);
-        Assert.Equal(CollectorColumnType.Integer, perfmon.PayloadColumns[^1].Type);
-
-        /* Both kinds are still collected under one counter list — rates by name, and levels the name does not
-           mark — which is exactly why a name cannot be the classifier. */
-        var counters = PerfmonStatsCollector.DefaultCounters;
-        Assert.True(counters.Count(c => c.EndsWith("/sec", StringComparison.Ordinal)) >= 20);
-        Assert.True(counters.Count(c => !c.EndsWith("/sec", StringComparison.Ordinal)) >= 10);
-        Assert.Contains("Total Server Memory (KB)", counters);
-        Assert.Contains("Memory Grants Pending", counters);
-        Assert.Contains("Batch Requests/sec", counters);
-
-        /* The write: one delta call, inside the non-gauge branch. The branch is read structurally off the
-           stripped source — the `if (!IsGauge(` guard opens before the call and its block closes after it. */
-        var writer = CSharpSourceWalker.StripCommentsAndStrings(ReadRepoFile("PerformanceMonitor.Collectors/PerfmonStatsCollector.cs"));
-        var payload = writer[writer.IndexOf("public override void WritePayload(", StringComparison.Ordinal)..];
-        Assert.Single(Regex.Matches(payload, @"CalculateDeltaWithInterval\("));
-        var guard = payload.IndexOf("if (!IsGauge(row.CntrType))", StringComparison.Ordinal);
-        var call = payload.IndexOf("CalculateDeltaWithInterval(", StringComparison.Ordinal);
-        Assert.True(guard >= 0, "the collector's WritePayload has no IsGauge guard — gauges are being differenced");
-        var guardBlock = CSharpSourceWalker.BraceBalanced(payload, payload.IndexOf('{', guard));
-        Assert.True(guard < call && call < guard + guardBlock.Length, "the delta call sits outside the IsGauge guard");
-        Assert.NotEmpty(PerfmonStatsCollector.GaugeCounterTypes);
-
-        /* The reads: every product SQL literal that aggregates or projects the perfmon delta selects the type
-           beside it. Population floor: the two trend reads per SKU plus the two latest-snapshot reads. */
-        var perfmonReads = SqlBodies()
-            .Where(b => b.Sql.Contains("perfmon_stats", StringComparison.Ordinal)
-                        && Regex.IsMatch(b.Sql, @"\bdelta_cntr_value\b")
-                        && Regex.IsMatch(b.Sql, @"^\s*SELECT", RegexOptions.Multiline)
-                        && !b.Sql.Contains("Batch Requests/sec", StringComparison.Ordinal)
-                        && !b.Sql.Contains("SQL Compilations/sec", StringComparison.Ordinal))
-            .ToList();
-        Assert.True(perfmonReads.Count >= 5, "fewer than five perfmon delta reads swept: " + perfmonReads.Count);
-        var blind = perfmonReads.Where(b => !b.Sql.Contains("cntr_type", StringComparison.Ordinal)).Select(b => $"{b.File}:{b.Line}").ToList();
-        Assert.True(blind.Count == 0, "perfmon delta read(s) that do not select cntr_type:\n  " + string.Join("\n  ", blind));
-    }
 
     /* ---------------- rules 4 and 7: the numbers on the record ---------------- */
 

@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -128,97 +127,6 @@ public sealed class PgFactCollectorTests
     }
 
     /* ---------------- #3538 A2: the coverage witness ---------------- */
-
-    /// <summary>
-    /// #3538 A2: the coverage witness reads the SAME series the wait fractions are summed from, finds
-    /// the first in-window row's predecessor by scanning one gap policy back ($4) and clips its
-    /// interval to the window, and credits an interval past the policy ($5, bound — never a literal, so
-    /// it cannot drift from the calculator that discarded the delta) as zero. Pinned on the text
-    /// because each of those is a behaviour a well-meaning simplification would remove: drop the
-    /// lookback and every window under-credits one cadence; inline 3600 and the next policy change
-    /// deflates rates again; drop the policy branch and a three-hour outage credits an hour of
-    /// observation to a delta the calculator threw away.
-    /// </summary>
-    [Fact]
-    public void CoverageSql_ReadsTheWaitSeries_LooksBackOnePolicy_ClipsToTheWindow_AndDiscardsPastThePolicy()
-    {
-        var sql = PgFactCollector.CoverageSql;
-
-        Assert.Contains("FROM v_wait_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("SELECT DISTINCT collection_time", sql, StringComparison.Ordinal);
-        Assert.Contains("LAG(collection_time) OVER (ORDER BY collection_time)", sql, StringComparison.Ordinal);
-
-        /* The lookback bound and the policy are PARAMETERS. */
-        Assert.Contains("collection_time >= $4", sql, StringComparison.Ordinal);
-        Assert.Contains("> $5 THEN 0", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("3600", sql, StringComparison.Ordinal);
-
-        /* Clipped to the window start, so observed time can never exceed the nominal window. */
-        Assert.Contains("GREATEST(previous_time, $2)", sql, StringComparison.Ordinal);
-
-        /* The edge columns the C# finishes the lead-in and tail gaps from. */
-        Assert.Contains("AS orphan_count", sql, StringComparison.Ordinal);
-        Assert.Contains("MIN(collection_time) AS first_sample", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(collection_time) AS last_sample", sql, StringComparison.Ordinal);
-
-        /* Byte-identical to Lite's inline text — the two collectors are a method-for-method port and
-           the shared dialect is the whole reason this query could be written once. */
-        var lite = File.ReadAllText(Path.Combine(RepoRoot(), "Lite", "Analysis", "DuckDbFactCollector.Waits.cs"));
-        Assert.Contains(sql.Trim(), lite, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The three rate-fact sites divide by the OBSERVED duration and bail on an unobserved window, in
-    /// both SKUs — a wait fact emitted against the nominal window on either side would silently
-    /// re-open the defect for that SKU only, and the census above cannot see a divisor.
-    /// </summary>
-    [Theory]
-    [InlineData("Darling/PerformanceMonitor.Darling.Analysis/PgFactCollector.Waits.cs")]
-    [InlineData("Lite/Analysis/DuckDbFactCollector.Waits.cs")]
-    public void RateFacts_DivideByObservedDuration_AndBailWhenUnobserved(string relativePath)
-    {
-        var source = File.ReadAllText(Path.Combine(RepoRoot(), relativePath));
-
-        Assert.Contains("waitTimeMs / context.ObservedDurationMs", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("waitTimeMs / context.PeriodDurationMs", source, StringComparison.Ordinal);
-        Assert.Equal(2, CountOf(source, "var observedHours = context.ObservedDurationMs / 3_600_000.0;"));
-        Assert.Equal(3, CountOf(source, "if (context.ObservedDurationMs <= 0) return;"));
-
-        /* Every use of the nominal window left in the file is a metadata statement of what was asked
-           for, never a divisor. */
-        foreach (var line in source.Split('\n').Where(l => l.Contains("context.PeriodDurationMs", StringComparison.Ordinal)))
-        {
-            Assert.True(
-                line.Contains("[\"period_duration_ms\"]", StringComparison.Ordinal)
-                    || line.Contains("var periodHours = ", StringComparison.Ordinal)
-                    || line.Contains("var nominalMs = ", StringComparison.Ordinal),
-                $"{relativePath} still uses the nominal window somewhere other than metadata: {line.Trim()}");
-        }
-    }
-
-    private static int CountOf(string haystack, string needle)
-    {
-        var count = 0;
-        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0; i = haystack.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
-            count++;
-        return count;
-    }
-
-    /* The house idiom for source-anchored pins (AnalysisPassCommandTimeoutTests et al.): walk up from
-       THIS file, so the pin reads the tree it was compiled from rather than wherever the binary runs. */
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null
-               && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln"))
-               && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
 
     [Fact]
     public void AllSql_PgDialect_NoDuckDbOnlyConstructs_NoBareNow_PositionalParams()

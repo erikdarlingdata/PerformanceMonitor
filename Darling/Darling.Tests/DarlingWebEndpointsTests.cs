@@ -332,8 +332,7 @@ public sealed class DarlingWebEndpointsTests
     /// exactly why the tree may no longer build one: nine PostgreSQL <c>limit</c> / <c>family</c> /
     /// <c>min_severity</c> refusals wore this word and answered 500 for a typo between #3719 and #3739. They
     /// now return <c>McpHelpers.Refusal</c>'s <c>invalid</c> envelope (the next fact), and
-    /// <c>McpPayloadContractCensusTests.TheFailureWord_HasOneProducer_OnBothSkus</c> holds that <c>FormatError</c>
-    /// is the only thing that builds the failure word.</para>
+    /// <c>FormatError</c> is what builds the failure word.</para>
     /// </summary>
     [Fact]
     public void ClassifyToolResponse_TheErrorEnvelope_IsServerError()

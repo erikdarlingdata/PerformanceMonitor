@@ -21,18 +21,18 @@ Find your change kind, edit every file it names, grep the test names to see what
 - Storage: `Pg<Name>Table.cs` (`Version`, `TableName`, `MigrationSql` equal to what `PgSchemaGenerator` emits), the `Migration`, `StorageVersion`.
 - `ViewerPostgresTabs.cs`: place the table name, even for a panel the WPF Viewer does not draw.
 - Docs: `docs/darling/postgresql-targets.md` and `docs/darling/mcp-tool-tables.md`.
-- Pins: `PgSchemaGeneratorTests` (catalog count, hypertable count, the `(version, collector)` list), `PgLogEventMetricsTests` (PostgreSQL collector count), `DailyCollectorDetachTests` (daily names), `AttentionPlainTableTests`, `JobCountWithinWorkerSizingTests`, `PgRegistryPanelPlacementTests`, `CollectorEngineCapabilityMovingGateTests`, `CollectorEngineCapabilitySweepDimensionTests`, `DarlingMcpToolTablesDocTests`.
+- Pins: `PgSchemaGeneratorTests` (catalog count, hypertable count, the `(version, collector)` list), `PgLogEventMetricsTests` (PostgreSQL collector count), `DailyCollectorDetachTests` (daily names), `AttentionPlainTableTests`, `JobCountWithinWorkerSizingTests`, `CollectorEngineCapabilityMovingGateTests`, `CollectorEngineCapabilitySweepDimensionTests`, `DarlingMcpToolTablesDocTests`.
 - `CollectorEngineCapability`: a collector gated on an engine property (for example `IsAwsRds`) needs the capability sweep to vary that property, or the sweep pins fail.
 - A PostgreSQL collector that runs only on an AWS RDS or Aurora endpoint gates on `CollectorEngineCapability.NeedsAwsRdsEndpoint`, because `servers.is_aws_rds` is a SQL Server fact and is NULL for every PostgreSQL target. Run `RdsControlPlaneRoleFailureTests` and `CollectorReadinessPostgresGateLiveTests`.
 - `RungRewindArtifacts` (`Darling/Darling.Tests/RungRewindArtifacts.cs`): list the new table there with the migration rung.
-- Ship the MCP read (section 5) in the same push as the collector. `ServerPageTabsTests` and `EveryCapturePathEntry_NamesARealCollectorThatIsActuallyGatedSomewhere` are Guard tests that fail for a collector with no served read.
+- Ship the MCP read (section 5) in the same push as the collector. `ServerPageTabsTests` is a Guard test that fails for a collector with no served read.
 - `docs/darling/store-tables.csv`: one row for the new table (`StoreTableInventoryLiveTests`).
-- Viewer loaders name the collector through `PgCollectorIsGatedOff` or `PanelNote`, so its panel explains its own empty state (`PgRegistryPanelPlacementTests`, `ViewerPostgresTabsTests`).
+- Viewer loaders name the collector through `PgCollectorIsGatedOff` or `PanelNote`, so its panel explains its own empty state (`ViewerPostgresTabsTests`).
 - `DarlingCliCommandsTests` (`FormatProbeLine_*`) lists the collectors each engine applies.
 - A read the collector runs stays inside its family's deadline and stops on cancel (`PgTargetStageBudgetLiveTests`).
 - Old majors: the collector works on every major that `PgCollectorsOnOldTargetsLiveTests` runs, down to 10. Gate newer functions and columns on the server version.
 - Its alert metric needs a notification route (`NotificationRoutingTests`, section 8).
-- First run: `PgSchemaGeneratorTests`, `DailyCollectorDetachTests`, `PgLogEventMetricsTests`, `StoreTableInventoryLiveTests`, `PgRegistryPanelPlacementTests`, `DarlingCliCommandsTests`, `PgCollectorsOnOldTargetsLiveTests`.
+- First run: `PgSchemaGeneratorTests`, `DailyCollectorDetachTests`, `PgLogEventMetricsTests`, `StoreTableInventoryLiveTests`, `DarlingCliCommandsTests`, `PgCollectorsOnOldTargetsLiveTests`.
 
 ### 3. A store migration rung
 Only a pre-approved lane adds one. The version bump obligations are in `migrations.md` and are not repeated here. `ViewerDataServiceTests` also holds one `AllTrueExcept(map, "has...")` assertion per rung.
@@ -80,7 +80,7 @@ Copy the eviction fact: grep `ConfigStatStatementsEviction` and `EvictionFinding
 - Storage: `CustomViewValidation.cs` and `CustomViewValidation.ReadParams.cs` (`DarlingCustomViewsTests`, `ReadToolRegistrationTests`).
 - `wwwroot/js/pages`: the panel in `server-tabs.js`, its columns in `server-tabs/pg-activity.js`, the read name in `server-tab-reach.js`. `ServerPageTabsTests` checks each named read exists.
 - WPF Viewer: `ViewerPostgresTabs.cs`, the XAML panel and load path if drawn (`ViewerPostgresTabsTests`), the reader in `ViewerDataService*.cs`.
-- First run: `ServerPageTabsTests`, `WebReadReachTests`, `DarlingCustomViewsTests`, `PgRegistryPanelPlacementTests`.
+- First run: `ServerPageTabsTests`, `WebReadReachTests`, `DarlingCustomViewsTests`.
 
 ### 8. A PostgreSQL alert (#12063)
 - Mirror Replication Slot Retention in `PostgresAlertEvaluator`. Give the new check's read its own helper, so a failed read does not stop the other PostgreSQL alerts.

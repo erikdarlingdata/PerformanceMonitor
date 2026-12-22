@@ -291,8 +291,7 @@ public class ArchiveService
     ];
 
     /* #12526: the share of the hot store reset point that the object usage sums tables may take, measured in the store's own blocks
-       as the reset point is. Past it the reset copies none of them or their catalog. The builder does not cap the sums it
-       rebuilds, so they can pass the share again (#12536). */
+       as the reset point is. Past it the reset copies none of them or their catalog. The builder stops at ObjectUsageDaySums.BuilderHeadroom of it (#12536). */
     internal const double ObjectUsageSumsResetShare = 0.2;
 
     /* The reset point the share is taken of; the process-wide limit unless a test sets another. */
@@ -2897,20 +2896,15 @@ COPY (
 
     /// <summary>
     /// #12526: true when the sums tables and their catalog (<see cref="ObjectUsageDaySums.AllTables"/>) take no more than
-    /// <see cref="ObjectUsageSumsResetShare"/> of the reset point, counted as it is: the distinct blocks their segments and string overflow
-    /// sit in (a shared block counts whole) times the block size. Run after a CHECKPOINT, since a segment not yet in the file has no block.
-    /// A measure that cannot be taken answers false: the sums rebuild, a reset that never runs does not.
+    /// <see cref="ObjectUsageSumsResetShare"/> of the reset point, measured by <see cref="ObjectUsageDaySums.UsedBytes"/>. Run after a CHECKPOINT,
+    /// since a segment not yet in the file has no block. A measure that cannot be taken answers false: the sums rebuild, a reset that never runs does not.
     /// </summary>
-    private async Task<bool> ObjectUsageSumsWithinResetShareAsync(DuckDBConnection connection)
+    private bool ObjectUsageSumsWithinResetShare(DuckDBConnection connection)
     {
         long usedBytes;
         try
         {
-            var blocks = string.Join(" UNION ALL ", ObjectUsageDaySums.AllTables.Select(t =>
-                $"SELECT unnest(list_prepend(block_id, coalesce(additional_block_ids, [])))::BIGINT AS b FROM pragma_storage_info('{t}')"));
-            using var cmd = connection.CreateCommand();
-            cmd.CommandText = $"SELECT (count(DISTINCT b) * (SELECT block_size FROM pragma_database_size() WHERE database_name = current_database()))::BIGINT FROM ({blocks}) WHERE b >= 0";
-            usedBytes = Convert.ToInt64(await cmd.ExecuteScalarAsync(CancellationToken.None), CultureInfo.InvariantCulture);
+            usedBytes = ObjectUsageDaySums.UsedBytes(connection);
         }
         catch (Exception ex)
         {
@@ -2918,7 +2912,7 @@ COPY (
             return false;
         }
 
-        if (usedBytes <= HotStoreReset.Mb * ObjectUsageSumsResetShare * 1024 * 1024)
+        if (ObjectUsageDaySums.WithinResetShare(usedBytes, HotStoreReset.Mb))
         {
             return true;
         }
@@ -3178,7 +3172,7 @@ COPY (
                         }
 
                         /* #12526: measured before any copy is written. */
-                        var keepSums = await ObjectUsageSumsWithinResetShareAsync(copyConnection);
+                        var keepSums = ObjectUsageSumsWithinResetShare(copyConnection);
                         foreach (var table in PreservedConfigTables)
                         {
                             if (!keepSums && ObjectUsageDaySums.AllTables.Contains(table)) continue;

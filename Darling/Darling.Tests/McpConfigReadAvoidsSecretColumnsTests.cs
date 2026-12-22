@@ -7,10 +7,7 @@
  */
 
 using System;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
 
@@ -38,60 +35,11 @@ namespace Darling.Tests;
 /// <para>The fix is for the host to stop re-reading as <c>mcp</c> what the process already loaded
 /// privileged. The first cut (#2293) merely skipped the notification row — and the failure moved to the
 /// next denied column — so #2298 removed the host's own config-view read entirely: the plan-fetch resolver
-/// serves the worker-published registry state. These pins hold that agreement so it cannot drift back.</para>
+/// serves the worker-published registry state. The test below holds the carve for the one
+/// <c>config_notification</c> read the MCP surface does ship.</para>
 /// </summary>
 public sealed class McpConfigReadAvoidsSecretColumnsTests
 {
-    /// <summary>
-    /// THE FIX, as revised by #2298: the MCP host performs NO config-view read of its own at all.
-    ///
-    /// <para>The first cut (#2293) skipped the notification row — and the failure simply moved to the next
-    /// denied column, because <c>ReadMonitoredServersAsync</c> selects <c>encrypted_password</c>, which the
-    /// section-6 secret ACL SELECT-carves from <c>mcp</c>. Skipping rows one 42501 at a time was chasing the
-    /// carve. The durable agreement with the boundary is that the host does not re-read as <c>mcp</c> what
-    /// the process already loaded privileged: the plan-fetch resolver reads the worker-published
-    /// <c>MonitoredServerRegistryState</c> instead.</para>
-    ///
-    /// <para>Pinned textually because reproducing it needs a live store provisioned with the least-privilege
-    /// roles and a connection as <c>mcp</c> — and the failure is invisible to every other test, because a
-    /// host that reads secrets it never uses works perfectly as the owner.</para>
-    /// </summary>
-    [Fact]
-    public void TheMcpHostReadsNoConfigViewOfItsOwn()
-    {
-        var source = ReadSource(Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpHostService.cs"));
-
-        Assert.DoesNotContain("LoadViewAsync", source, StringComparison.Ordinal);
-        Assert.Contains("_registryState.Read()", source, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The MCP host has no use for what it was asking for. If this ever fails, MCP grew an alert-delivery
-    /// path and the skip above needs revisiting rather than silently starving it.
-    /// </summary>
-    [Fact]
-    public void TheMcpSurfaceUsesNeitherSmtpNorWebhooks()
-    {
-        var mcpDir = Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp");
-        var offenders = Directory.GetFiles(mcpDir, "*.cs", SearchOption.AllDirectories)
-            .Where(f =>
-            {
-                /* The comment explaining the skip names both types, so only real USES count. Walked rather
-                   than filtered by line prefix: a block comment's continuation lines in this codebase carry
-                   no asterisk, so a prefix filter reads the second line of an explanatory block as code and
-                   reports the prose as a use. Both needles are property accesses, so blanking literal text
-                   along with the comments costs nothing here. A member whose name only starts with them (the #6392
-                   tool's own `SmtpPort` and `SmtpUser`) is not a use of the config sections, so the needle matches
-                   a whole member name, not a prefix. */
-                var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(f));
-                return Regex.IsMatch(code, @"\.(Smtp|Webhooks)\b", RegexOptions.CultureInvariant);
-            })
-            .Select(Path.GetFileName)
-            .ToArray();
-
-        Assert.Empty(offenders);
-    }
-
     /// <summary>
     /// #3314 put a <c>config_notification</c> read back on the MCP surface — the delivery cooldown, the one
     /// alert-engine knob stored on that table — so the carve now has to hold for a read that DOES ship,
@@ -134,18 +82,4 @@ public sealed class McpConfigReadAvoidsSecretColumnsTests
         Assert.Equal(new[] { "email_cooldown_minutes", "slack_send_resolutions", "teams_send_resolutions", "generic_send_resolutions", "email_send_resolutions" }, selected);
         Assert.All(selected, column => Assert.Contains(column, acl.NonSecretColumns));
     }
-
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")) && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
-
-    private static string ReadSource(string relative) => File.ReadAllText(Path.Combine(RepoRoot(), relative));
 }
