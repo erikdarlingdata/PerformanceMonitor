@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -174,7 +173,7 @@ public static class DarlingPgCapacityForecastReader
         var sequences = await GuardAsync(() => DarlingPgSequenceCapacityReader.ReadAsync(
             postgres, serverId, asOfUtc.AddHours(-SequenceWindowHours), asOfUtc, null, ct), ct);
 
-        return new Data(engine.Rows.FirstOrDefault(), host, cloud, sizes, connections, settings, wraparound, ages, sequences, engine.Error);
+        return new Data(engine.Rows is [var kind] ? kind : null, host, cloud, sizes, connections, settings, wraparound, ages, sequences, engine.Error);
     }
 
     private static NpgsqlCommand Command(NpgsqlDataSource postgres, string sql, int serverId)
