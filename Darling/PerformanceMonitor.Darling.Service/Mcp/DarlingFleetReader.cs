@@ -28,20 +28,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The Fleet-wide NOC roll-up read (#1562): the per-server Overview card and the cross-server rollup, shared by the web dashboard's
-/// <c>/api/fleet</c>, the <c>get_fleet_overview</c> MCP tool and (via <see cref="ServerHealthClassifier"/> banding) the WPF viewer.
-/// STORED reads only.
-///
-/// <para>A BOUNDED set of cross-server reads (about 9 round trips whatever the fleet size) replaces the WPF Overview's N servers x ~8
-/// per-server reads, which does not scale to a 500-server central store. The cards are assembled in C#.</para>
-///
-/// <para>Every read is bounded by the fleet, never by the retention (#3895). A <c>DISTINCT ON (server_id)</c> over the whole table
-/// reads, decompresses and sorts every retained row, and event-timestamp windows prune no chunk. Each newest-row read is a per-server
-/// <c>LATERAL ... LIMIT 1</c> and each windowed count carries <see cref="EventWindowFloor"/> on the partition column.
-/// <c>FleetReadsAreBoundedByTheFleetTests</c> holds every statement to one of those shapes.</para>
-///
-/// <para>Every band comes from <see cref="ServerHealthClassifier"/> in PerformanceMonitor.Common, the classifier the WPF cards use.
-/// The fleet blocking and deadlock totals are the SUM of the per-server card counts, so they reconcile with the cards.</para>
+/// The fleet-wide roll-up read (#1562) behind <c>/api/fleet</c> and <c>get_fleet_overview</c>. STORED reads only.
+/// <para>Every read is bounded by the fleet, never by the retention (#3895): per-server <c>LATERAL ... LIMIT 1</c> for
+/// newest rows, <see cref="EventWindowFloor"/> on the partition column for windowed counts. Bands come from
+/// <see cref="ServerHealthClassifier"/> and fleet totals are the SUM of the card counts.</para>
 /// </summary>
 internal static class DarlingFleetReader
 {
@@ -57,17 +47,10 @@ internal static class DarlingFleetReader
 
     /* ─────────────────────────── cross-server SQL (public for dialect pinning) ─────────────────────────── */
 
-    /// <summary>The enabled fleet, from the registry the worker upserts on each first connect (the source <c>DarlingServerResolver</c>
-    /// resolves against, so every card is drillable via <c>/api/read/{tool}?server=</c>). <c>sql_engine_edition</c> is the raw probed
-    /// SERVERPROPERTY('EngineEdition') (5 = Azure SQL DB, 8 = Azure MI), nullable until a server connects.
-    ///
-    /// <para><c>engine_kind</c> (V82, #2530) is the other engine axis: a PostgreSQL target has no <c>SERVERPROPERTY</c>, so it lands at
-    /// edition 0 like a SQL Server that never connected. It rides the same row at no extra round trip.</para>
-    ///
-    /// <para><c>is_silenced</c> (#2031) mirrors the Viewer's <c>ViewerDataService.IsWholeServerSilence</c>: an enabled, unexpired mute rule
-    /// scoped to the server (by store server id, else for a legacy rule case-insensitively on the COALESCE(display, storage) name the card
-    /// shows) with NO narrowing pattern on any other field and no external source (#5654: a rule limited to one source mutes only that
-    /// source's alerts). The fleet page's Silence button writes the rule it reads back. $ none.</para></summary>
+    /// <summary>The enabled fleet from the registry. <c>sql_engine_edition</c> is null until a server connects, and a
+    /// PostgreSQL target reads edition 0, so <c>engine_kind</c> tells the engines apart (#2530).
+    /// <para><c>is_silenced</c> (#2031) mirrors <c>ViewerDataService.IsWholeServerSilence</c>: an enabled, unexpired,
+    /// server-scoped mute rule with no narrowing pattern and no external source (#5654). No parameters.</para></summary>
     public static readonly string FleetServersSql = $@"
 SELECT s.server_id, COALESCE(s.display_name, s.server_name) AS display_name, s.server_name, s.sql_engine_edition, s.engine_kind,
        EXISTS
@@ -109,34 +92,18 @@ SELECT id, name, parent_id, sort_order, colour
 FROM server_tags
 ORDER BY sort_order, lower(name)";
 
-    /// <summary>The driver predicate of the four newest-row reads over SQL Server-only collector tables
-    /// (<see cref="FleetCpuSql"/>, <see cref="FleetMemorySql"/>, <see cref="FleetMemoryPressureSql"/>,
-    /// <see cref="FleetThreadsSql"/>): every registry row EXCEPT those the registry positively says are PostgreSQL (#3895).
-    ///
-    /// <para>A probe for a server with no row in the table walks every retained chunk to say so (#3895), and a PostgreSQL target never has a row here. A NULL or unrecognised kind is probed, so
-    /// a SQL Server's reading is never lost. Normalised as <see cref="MonitoredEngineKind.IsPostgres"/> does (trim, lowercase).</para></summary>
+    /// <summary>Driver predicate for newest-row reads over SQL Server-only tables: every server not positively
+    /// PostgreSQL, since probing one with no rows walks every chunk (#3895). A NULL or unknown kind is probed.
+    /// Normalised as <see cref="MonitoredEngineKind.IsPostgres"/> does.</summary>
     internal const string SqlServerCollectedTargetSql =
         "(s.engine_kind IS NULL OR lower(btrim(s.engine_kind)) NOT IN ('"
         + MonitoredEngineKind.Postgres + "', '" + MonitoredEngineKind.AuroraPostgres + "', '" + MonitoredEngineKind.AzurePostgres + "'))";
 
-    /// <summary>Latest SQL + other-process CPU per server (newest ring-buffer sample). $ none.
-    ///
-    /// <para>The <c>collection_time</c> key, as in <see cref="FleetMemorySql"/>, is for the FRAME as well as the cost: <c>sample_time</c>
-    /// is the monitored server's local wall clock, so a bound on it returns zero rows for every server behind the store. See
-    /// <c>DarlingWorker.LatestCpuSql</c> and <c>LatestCpuReadShapeSqlTests</c>.</para>
-    ///
-    /// <para>One probe per server, not one sort of the table (#3895). A <c>DISTINCT ON (server_id)</c> over the view has no per-server
-    /// <c>LIMIT</c> and reads every retained row (188 ms plus 63 ms planning on nine servers, 1.2 s on 43 servers and thirty days). Driven
-    /// from the registry, each server gets its own <c>LIMIT 1</c> and TimescaleDB's ordered ChunkAppend stops at the first row (0.6 ms on
-    /// nine servers, 3 ms on 43). The rows are identical, since <see cref="SqlServerCollectedTargetSql"/> skips only servers that never
-    /// write this table.</para>
-    ///
-    /// <para>The probe is bounded on <c>collection_time</c> only (#7196). $1 is now (naive UTC) and $2 the freshness floor in minutes
-    /// (<c>DarlingPgCpuUtilizationReader.Freshness</c>, as <see cref="FleetPgCpuSql"/> uses). The cutoff is now minus the larger of that
-    /// floor and twice the server's own <c>cpu_utilization</c> interval (<see cref="CpuReadingFreshnessSql"/>). Card freshness is per
-    /// SERVER, so without the bound a server whose CPU collector stopped kept showing and banding days-old CPU. A server with no row inside
-    /// the bound reads <see cref="FleetCpuSource.NotCollected"/> and bands Unknown. <c>sample_time</c> stays unbounded because it is the
-    /// monitored server's local clock.</para>
+    /// <summary>Latest SQL and other-process CPU per server. $1 now (naive UTC), $2 freshness floor in minutes.
+    /// <para>Keyed on <c>collection_time</c> because <c>sample_time</c> is the monitored server's local clock. One
+    /// probe per server, since <c>DISTINCT ON</c> reads every retained row (#3895).</para>
+    /// <para>The cutoff (#7196) is the larger of $2 and twice the server's <c>cpu_utilization</c> interval, so a
+    /// stopped collector reads <see cref="FleetCpuSource.NotCollected"/> and bands Unknown.</para>
     /// </summary>
     public static readonly string FleetCpuSql = $@"
 SELECT
@@ -158,28 +125,11 @@ CROSS JOIN LATERAL
 WHERE s.is_enabled
 AND   {SqlServerCollectedTargetSql}";
 
-    /// <summary>Latest instance CPU per PostgreSQL/Aurora target: the newest Performance Insights sample per server within the freshness
-    /// bound. $1 the freshness cutoff (naive UTC).
-    ///
-    /// <para>A second CPU read (#3267) because <see cref="FleetCpuSql"/> reads <c>v_cpu_utilization_stats</c>, which a PostgreSQL target
-    /// never has a row in. Their instance CPU lands in <c>collect.pg_cpu_utilization</c> from the AWS API (#2719), with different columns
-    /// (see <see cref="FleetCpuSource"/>).</para>
-    ///
-    /// <para>Both predicates are load-bearing. <c>collection_time</c> is the partition dimension, so it lets TimescaleDB chunk-exclude
-    /// (see <see cref="FleetLastCollectionSql"/>) where a bare <c>DISTINCT ON</c> reads the whole history. <c>sample_time</c> is the honest
-    /// freshness test, since a cycle backfills up to <c>RdsCpuIngestor.LookbackWindow</c> of points under one <c>collection_time</c>. A
-    /// <c>sample_time</c> bound is frame-correct here, unlike the ring buffer's local-clock one (see <c>LatestCpuReadShapeSqlTests</c>),
-    /// because Performance Insights stamps UTC.</para>
-    ///
-    /// <para>Falling out of this read is the correct answer, unlike <see cref="FleetLastCollectionSql"/>'s 48 hours (#3935,
-    /// <see cref="ClassifyWindowedFreshness"/>): a four-hour-old CPU level is not the CPU now, so the card carries null and bands Unknown.
-    /// The bound is <c>DarlingPgCpuUtilizationReader.Freshness</c> so the card and the High CPU alert agree on "current".</para>
-    ///
-    /// <para><c>cpu_percent IS NOT NULL</c> because Performance Insights returns a null-valued point for a period it has no sample for.</para>
-    ///
-    /// <para>The capacity columns come off the SAME row and are deliberately not filtered on (#3281). <c>acu_utilization_percent</c> is what
-    /// the CPU band reads, so a second <c>IS NOT NULL</c> would trade a current measurement for a stale one. A NULL capacity bands
-    /// Unknown.</para></summary>
+    /// <summary>Latest Performance Insights CPU per PostgreSQL/Aurora target (#3267, #2719). $1 freshness cutoff (naive UTC).
+    /// <para><c>collection_time</c> gives chunk exclusion and <c>sample_time</c> (UTC here) is the freshness test, as one
+    /// cycle backfills many points. A stale server drops out and bands Unknown (#3935).</para>
+    /// <para>Performance Insights returns null-valued points, hence <c>cpu_percent IS NOT NULL</c>. The capacity columns
+    /// are unfiltered so a NULL cannot swap in a stale row (#3281).</para></summary>
     public const string FleetPgCpuSql = @"
 SELECT DISTINCT ON (server_id)
     server_id,
@@ -228,13 +178,9 @@ CROSS JOIN LATERAL
 WHERE s.is_enabled
 AND   {SqlServerCollectedTargetSql}";
 
-    /// <summary>Latest resource-semaphore pressure per server: grant waiters, timeout and forced-grant deltas, granted MB, summed across
-    /// every pool at the server's newest grant-snapshot instant. $ none.
-    ///
-    /// <para>Two bounded probes per server (#3895): the newest instant by the <see cref="FleetCpuSql"/> per-server <c>LIMIT 1</c> (an
-    /// index-only descent), then the pools AT that instant by equality, which TimescaleDB excludes to the one chunk holding it. The old
-    /// <c>MAX(collection_time)</c> join read 9,537 buffers and 256.6 ms against 44 buffers and 2.3 ms, at the price of planning each
-    /// probe's chunk list. A server with no grant snapshot has no row.</para></summary>
+    /// <summary>Latest resource-semaphore pressure per server, summed across pools at the newest instant. No parameters.
+    /// <para>Two bounded probes: newest instant, then equality on it so TimescaleDB excludes to one chunk. Far cheaper
+    /// than a <c>MAX(collection_time)</c> join (#3895).</para></summary>
     public const string FleetMemoryPressureSql = $@"
 SELECT
     s.server_id,
@@ -266,11 +212,8 @@ CROSS JOIN LATERAL
 WHERE s.is_enabled
 AND   {SqlServerCollectedTargetSql}";
 
-    /// <summary>Latest worker-thread pressure per server (newest cpu_scheduler_stats snapshot). $ none. The per-server probe
-    /// <see cref="FleetCpuSql"/> describes (#3895).
-    ///
-    /// <para>#5710: all rows of the newest <c>collection_time</c> are combined (<see cref="CpuSchedulerCollectionSql"/>), because a
-    /// collection can be split across rows that each cover some schedulers, so workers and runnable tasks are their SUM.</para></summary>
+    /// <summary>Latest worker-thread pressure per server. No parameters. Sums all rows of the newest
+    /// <c>collection_time</c>, since one collection can split across scheduler rows (#5710, #3895).</summary>
     public static readonly string FleetThreadsSql = $@"
 SELECT
     s.server_id,
@@ -295,16 +238,10 @@ CROSS JOIN LATERAL
 WHERE s.is_enabled
 AND   {SqlServerCollectedTargetSql}";
 
-    /// <summary>Blocking in the window per server, on the blocking alerts' own measures (#7028). One row per server with any blocking:
-    /// <c>band_count</c> and <c>band_max_wait</c> are the WAITS (#5644) of the source chosen in each hour (the XE blocked-process waits
-    /// when the hour has any, else the DMV snapshot waits, as the alerts choose for their rolling hour) summed over the hours, and the
-    /// longest of them. <c>peak_snapshot_wait_ms</c> is the <c>Blocking Wait Time</c> alert's measure, the largest total blocked wait of one
-    /// DMV snapshot after the persistence gate, always from the DMV snapshots (null when none). $1 window start, $2 window end, $3 the
-    /// <see cref="EventWindowFloor"/> for $1 (all naive UTC). Hours are bucketed with <c>date_bin</c> from $2, so the newest hour is the
-    /// alerts' rolling hour.
-    ///
-    /// <para>$3 is the partition-column bound the event window cannot supply (#3895): without it both scans open every retained chunk.
-    /// <see cref="EventWindowFloor"/> says why it drops no wanted row.</para></summary>
+    /// <summary>Blocking in the window per server, on the blocking alerts' measures (#7028, #5644): each hour takes XE
+    /// waits, else DMV snapshot waits. <c>peak_snapshot_wait_ms</c> is DMV only. $1 window start, $2 window end,
+    /// $3 the <see cref="EventWindowFloor"/> for $1, which bounds the partition column (#3895). All naive UTC.
+    /// Hours are bucketed back from $2.</summary>
     public static readonly string FleetBlockingSql = BuildFleetBlockingSql(singleBucket: false, serverWhere: "", xeWhere: "", serverIdSql: null);
 
     /// <summary>The same statement for a window of one hour or less (#7028): one bucket, the alerts' rolling hour itself,
@@ -383,13 +320,9 @@ SELECT
 FROM band AS b
 FULL OUTER JOIN snapshot_gated AS g ON b.server_id = g.server_id";
 
-    /// <summary>Deadlocks in the window per server: count and newest deadlock instant. $1 window start, $2 window end, $3 the
-    /// <see cref="EventWindowFloor"/> for $1 (all naive UTC), the partition bound <see cref="FleetBlockingSql"/> carries (#3895).
-    ///
-    /// <para>This view is the SQL Server extended-event capture only (#3017). <c>v_deadlocks</c> is <c>SELECT * FROM deadlocks</c>, written
-    /// by <c>DeadlocksCollector</c> alone, so the count is structurally zero for a PostgreSQL server. <see cref="FleetPgDeadlockSql"/> is
-    /// that engine's read (#3539) and <see cref="BuildCard"/> takes one by engine. A quiet SQL Server also reports zero, so the total ships
-    /// with <see cref="FleetDeadlockCoverage"/> beside it.</para></summary>
+    /// <summary>Deadlock count and newest instant per server. $1 window start, $2 window end, $3 the
+    /// <see cref="EventWindowFloor"/> for $1 (naive UTC, #3895). SQL Server extended events only (#3017), so PostgreSQL
+    /// reads <see cref="FleetPgDeadlockSql"/> (#3539) and the total ships with <see cref="FleetDeadlockCoverage"/>.</summary>
     public const string FleetDeadlockSql = @"
 SELECT server_id, COUNT(*) AS cnt, MAX(deadlock_time) AS last_seen
 FROM v_deadlocks
@@ -398,39 +331,12 @@ AND   deadlock_time <= $2
 AND   collection_time >= $3
 GROUP BY server_id";
 
-    /// <summary>Deadlocks in the window per PostgreSQL server (#3539): the two columns of <see cref="FleetDeadlockSql"/>, from the engine's
-    /// own counter. $1 window start, $2 window end (naive UTC).
-    ///
-    /// <para>A counter DIFFERENCE, never a sum. <c>pg_database_stats.deadlocks</c> is a raw lifetime counter sampled every minute, so
-    /// <c>SUM(deadlocks)</c> over a window means nothing (8,006,912 across 50 servers with zero new deadlocks). The window's deadlocks
-    /// are each consecutive pair's difference per <c>(server_id, database_name)</c>, the <c>LAG</c> shape of
-    /// <c>DarlingPgDatabaseReader.PgDatabaseSql</c>. The two must agree on a server.</para>
-    ///
-    /// <para>Clamped at zero across a reset (<c>pg_stat_reset()</c> or a crash restart): <c>GREATEST(..., 0)</c> drops that interval, and
-    /// the real deadlocks between the reset and the next sample survive as the next difference. The tool reports clamped intervals and
-    /// this card does not.</para>
-    ///
-    /// <para>Summed across databases because the card is per SERVER, as is the SQL Server count it sits beside (#3368). The NULL-named
-    /// shared-relation row is its own series under <c>PARTITION BY</c>, so it differences correctly and is summed in.</para>
-    ///
-    /// <para><c>last_seen</c> is the sample that first showed the increase, which is the resolution a per-minute counter has. It is bounded
-    /// to the window like the count, since an unbounded "ever" has no cheap PostgreSQL twin.</para>
-    ///
-    /// <para><c>intervals</c> is how many differences were taken, which makes the count a MEASUREMENT. A server with one row in the window
-    /// or none has had no difference taken, so its <c>cnt</c> of zero is an empty set and not an observation. <see cref="BuildCard"/>
-    /// bands only when this is positive, which keeps #3539 A6: an online target nothing has collected from reads Warning, not Healthy.</para>
-    ///
-    /// <para>Bounded on <c>collection_time</c>, the partition column, so chunk exclusion keeps the read to the window's chunks.</para>
-    ///
-    /// <para>Only the pairs that moved are ordered (#5526). One <c>LAG</c> window over every server took 6.8 s for 7 days on 50 PostgreSQL
-    /// targets, against 0.68 to 0.77 s here with 433 of 443 pairs flat. <c>pairs</c> takes ONE unordered aggregate and marks a pair
-    /// <c>flat</c> when it has a counter in every row (<c>count(deadlocks) = count(*)</c>) and <c>min = max</c>. A flat pair of <c>n</c>
-    /// samples adds 0 to <c>cnt</c>, nothing to <c>last_seen</c> and <c>n - 1</c> to <c>intervals</c>, exactly what the ordered form gave
-    /// it. Every other pair (any change, a NULL counter, a reset) goes through the ordered <c>LAG</c>. The <c>LATERAL</c> reads one server
-    /// at a time (<c>server_id</c> is the segmentby, so no sort or window spans servers) and picks its ordered pairs by name, the
-    /// NULL-named series by <c>IS NULL</c> because <c>= ANY</c> never matches NULL. A server with no ordered pair skips the read and still
-    /// gets its row (<c>cnt</c> 0, <c>last_seen</c> NULL, <c>intervals</c> the flat sum). A server with no row in the window does not
-    /// appear. The viewer's <c>FleetTotalsSql</c> is the same shape, keeping only the total.</para></summary>
+    /// <summary>Deadlocks per PostgreSQL server (#3539). $1 window start, $2 window end (naive UTC).
+    /// <para><c>pg_database_stats.deadlocks</c> is a lifetime counter, so this sums clamped <c>LAG</c> differences per
+    /// database and must agree with <c>DarlingPgDatabaseReader.PgDatabaseSql</c> (#3368).</para>
+    /// <para><c>intervals</c> counts the differences taken: with none, a zero is not an observation.</para>
+    /// <para>Flat pairs skip the ordered <c>LAG</c> (#5526). The NULL-named series needs <c>IS NULL</c> because
+    /// <c>= ANY</c> never matches NULL.</para></summary>
     public const string FleetPgDeadlockSql = @"
 WITH pairs AS
 (
@@ -487,26 +393,11 @@ SELECT deadlock_warn_per_hour, deadlock_critical_per_hour
 FROM config_alert_settings
 WHERE id = 1";
 
-    /// <summary>Newest collection time per server, driving each card's freshness status. $1 window start
-    /// (<see cref="LastCollectionWindowStart"/>).
-    /// Bounded so TimescaleDB can chunk-exclude, since an unbounded MAX(collection_time) re-scans the whole collection archive (see
-    /// pg_statement_stats #2691, pg_wait_stats #2695). The window is 48 hours, not the OfflineThreshold, so a server offline for HOURS
-    /// still reports its true last-seen time.
-    ///
-    /// <para>Excludes <c>server_id = 0</c>, the fleet-maintenance run-record sentinel (<c>DarlingObservability.FleetServerId</c>), so it
-    /// cannot appear as a phantom "server 0" group. The Viewer's twin (<c>ViewerDataService.ServerFreshnessSql</c>) has the same clause.</para>
-    ///
-    /// <para>A bound is not a limit (#3895): as a <c>GROUP BY</c> the 48 hours aggregated every collector run (490,940 rows and 103 MB on
-    /// nine servers for eleven timestamps), so it is a per-server <c>LIMIT 1</c> driven from the enabled registry (0.25 ms there, 160 ms to
-    /// 1 ms on 43 servers). The window is kept so the planner still excludes chunks older than two days.</para>
-    ///
-    /// <para>Nothing in the window is not "never collected" (#3935). A server dark longer than the window read "Awaiting first collection"
-    /// while the WPF viewer, with no window, called it Offline. Dropping the window would cost every call (planning 89 to 101 ms cold
-    /// against 9.8 to 13.1 ms, growing with the 60-day retention). So this is a LEFT JOIN, one row for EVERY enabled registry server,
-    /// carrying <c>created_date</c> (the first successful connect, written once by the upsert) beside a newest collection that is null
-    /// when the window holds none. <see cref="ClassifyWindowedFreshness"/> turns the pair into Offline or never-collected. Only a null this
-    /// read reported can become Offline. A server absent from the result (disabled between <see cref="FleetServersSql"/> and this read)
-    /// keeps the no-claim reading, which avoids rotating false-Offlines.</para></summary>
+    /// <summary>Newest collection time per server. $1 window start (<see cref="LastCollectionWindowStart"/>).
+    /// <para>Per-server <c>LIMIT 1</c> inside a 48-hour window so TimescaleDB excludes chunks (#2691, #3895). A LEFT JOIN
+    /// from the registry, so a server dark longer than the window still has a row for
+    /// <see cref="ClassifyWindowedFreshness"/> to call Offline rather than never collected (#3935).</para>
+    /// <para><c>server_id = 0</c> is the fleet-maintenance sentinel.</para></summary>
     public const string FleetLastCollectionSql = $@"
 SELECT
     s.server_id,
@@ -562,36 +453,19 @@ AND   s.server_id <> 0";
         DateTime.SpecifyKind(now - LastCollectionWindow, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// A card's collection freshness from <see cref="FleetLastCollectionSql"/>'s row (#3935): the shared registration rule
-    /// (<see cref="ServerHealthClassifier"/>'s <c>ClassifyFreshness</c>, #3967) with this read's window as what it could see. With no
-    /// collection in the window, a server first connected BEFORE it reads Offline and one connected inside it reads awaiting its first
-    /// collection, exact because the worker collects only after connecting.
-    ///
-    /// <para>The window is what this read could see, so a server connected more than two days ago that never wrote a SUCCESS row reads
-    /// Offline here, while the viewer and <c>list_servers</c> (no window) read it as awaiting its first collection until the retention
-    /// horizon passes its registration (#8464: a login that connects but whose every collector fails).</para>
-    ///
-    /// <para>A null registration (a hand-inserted row) or a server the read did not report, passed as two nulls, keeps the ladder's
-    /// reading.</para>
+    /// Card freshness from <see cref="FleetLastCollectionSql"/>'s row (#3935, #3967). A server registered before the
+    /// window with nothing in it reads Offline, even one that never wrote a SUCCESS row (#8464).
     /// </summary>
-    /// <param name="lastCollection">The newest collection inside the window, or null when the window holds
-    /// none.</param>
-    /// <param name="registeredAt">The registry's <c>created_date</c> from the same row, or null.</param>
-    /// <param name="now">The roll-up's reference instant, the one the window was cut from.</param>
+    /// <param name="lastCollection">The newest collection inside the window, or null.</param>
+    /// <param name="registeredAt">The registry's <c>created_date</c>, or null.</param>
+    /// <param name="now">The instant the window was cut from.</param>
     internal static ServerFreshness ClassifyWindowedFreshness(
         DateTime? lastCollection, DateTime? registeredAt, DateTime now, DateTime? connectDownSince = null, bool attempted = false) =>
         ServerHealthClassifier.ClassifyFreshness(lastCollection, registeredAt, LastCollectionWindowStart(now), now, connectDownSince, attempted);
 
-    /// <summary>Cross-server per-collector 7-day health aggregate: one row per (server, collector) with the columns the shared
-    /// <c>CollectorHealth.HealthStatus</c> banding needs. $1 window start (trailing 7 days, naive UTC). <c>last_run_time</c> (any status)
-    /// feeds the STOPPED band, so a collector gone dark is not read as FAILING because its last SUCCESS is old, while one erroring every
-    /// cycle stays FAILING.
-    ///
-    /// <para>Excludes the <c>server_id = 0</c> sentinel as <see cref="FleetLastCollectionSql"/> does, and because those rows are
-    /// fleet-wide maintenance passes, not collector runs, so no per-server staleness ladder applies.</para>
-    ///
-    /// <para>The statement and its two-level form (#8570) are <see cref="CollectionHealthRollupSupport.FleetCollectionHealthRawSql"/>,
-    /// shared with the viewer's <c>FleetCollectionHealthByServerSql</c>.</para></summary>
+    /// <summary>Per-collector 7-day health, one row per (server, collector). $1 window start (naive UTC).
+    /// <c>last_run_time</c> counts any status, so STOPPED and FAILING stay distinct. <c>server_id = 0</c> rows are
+    /// maintenance passes, not collector runs. The statement is shared with the viewer (#8570).</summary>
     public const string FleetCollectionHealthSql = CollectionHealthRollupSupport.FleetCollectionHealthRawSql;
 
     /* ─────────── #3893 arm 2: the same read, composed from the hourly aggregate + a raw head slice ───────────
@@ -621,13 +495,9 @@ AND   s.server_id <> 0";
         CollectionHealthRollupSupport.InsertHeadBound(FleetCollectionHealthSql);
 
     /// <summary>
-    /// <see cref="FleetCollectionHealthSql"/>'s result, from <c>collect.collection_health_hourly</c>
-    /// (<see cref="CollectionHealthRollupSupport.ComposeFleetSql(string)"/>): every WHOLE hour bucket from $2 (the first hour boundary at
-    /// or after the window start $1) UNION ALL the raw head slice [$1, $2), re-aggregated per (server, collector), with the same columns
-    /// and types so the reader cannot tell which statement ran. The aggregate is <c>materialized_only = false</c>, so buckets above its
-    /// watermark are computed from raw and the result is current.
-    /// <para>No hole hours (#4477): callers that need those add a <c>$3</c> array parameter and compose through
-    /// <see cref="CollectionHealthRollupSupport.ComposeFleetSql(string, System.Collections.Generic.IReadOnlyList{DateTime})"/> instead.</para>
+    /// <see cref="FleetCollectionHealthSql"/> composed from <c>collect.collection_health_hourly</c>: whole hours from $2
+    /// plus the raw head [$1, $2). The aggregate is real-time, so the result is current. Hole hours need a <c>$3</c> array
+    /// and <see cref="CollectionHealthRollupSupport.ComposeFleetSql(string, System.Collections.Generic.IReadOnlyList{DateTime})"/> (#4477).
     /// </summary>
     internal static readonly string FleetCollectionHealthComposedSql =
         CollectionHealthRollupSupport.ComposeFleetSql(FleetCollectionHealthSql);
@@ -636,11 +506,8 @@ AND   s.server_id <> 0";
     /// See <see cref="CollectionHealthRollupSupport.CeilingHour"/>.</summary>
     internal static DateTime CeilingHour(DateTime windowStart) => CollectionHealthRollupSupport.CeilingHour(windowStart);
 
-    /// <summary>
-    /// Chooses the statement for the seven-day collection-health read: the composed one, with any hole hours read raw (#4477), unless the
-    /// guard says unusable, then the exact raw scan. See <see cref="CollectionHealthRollupSupport.RollupPlanAsync"/> for the ABSENT and
-    /// CONTINUITY guards.
-    /// </summary>
+    /// <summary>The composed statement (with hole hours read raw, #4477), or the raw scan when the guard in
+    /// <see cref="CollectionHealthRollupSupport.RollupPlanAsync"/> says unusable.</summary>
     internal static Task<CollectionHealthRollupSupport.RollupPlan> CollectionHealthRollupPlanAsync(
         NpgsqlDataSource postgres, DateTime headEnd, CancellationToken cancellationToken) =>
         CollectionHealthRollupSupport.RollupPlanAsync(postgres, headEnd, cancellationToken);
@@ -675,12 +542,8 @@ AND   s.server_id <> 0";
 
     /* ─────────────────────────── the read ─────────────────────────── */
 
-    /// <summary>
-    /// Rolls the whole enabled fleet up in a bounded set of cross-server reads: the pre-banded per-server cards, the band counts, the
-    /// blocking and deadlock totals (summed from the cards) and the worst-first ranking.
-    /// <paramref name="windowStartUtc"/>..<paramref name="windowEndUtc"/> bound the blocking and deadlock counts, and
-    /// <paramref name="nowUtc"/> is the freshness reference (defaults to <see cref="DateTime.UtcNow"/>).
-    /// </summary>
+    /// <summary>Rolls up the enabled fleet: banded cards, band counts, blocking and deadlock totals, worst-first ranking.
+    /// The window bounds the blocking and deadlock counts. <paramref name="nowUtc"/> is the freshness reference.</summary>
     public static async Task<FleetOverviewResult> GetFleetOverviewAsync(
         NpgsqlDataSource postgres,
         DateTime windowStartUtc,
@@ -860,16 +723,9 @@ AND   s.server_id <> 0";
             collectionState);
     }
 
-    /// <summary>#12020: runs three groups of reads side by side and returns what each produced. Each group is one flow, so the call holds
-    /// at most three pooled connections. All three start before any is awaited, each on its own pool thread
-    /// (<see cref="Task.Run(Func{Task})"/>), so one group's synchronous start never holds back another and each group's
-    /// <see cref="ReadScope"/> step label (an <see cref="AsyncLocal{T}"/>) is its own.
-    ///
-    /// <para>When a group fails, the first failure is kept, the other groups are cancelled through a linked token, and the method waits
-    /// for every group to end. The one read that can outlive it is a <see cref="CollectionHealthMemo"/> scan, which other callers share. It
-    /// rethrows the kept exception itself, never a sibling's <see cref="OperationCanceledException"/> and never an
-    /// <see cref="AggregateException"/>. The cancel is signalled only after the failure is kept, so a sibling's cancel cannot take its
-    /// place. A caller's cancel surfaces as a cancellation.</para></summary>
+    /// <summary>#12020: runs three read groups side by side, each on its own pool thread so none holds back another and
+    /// each <see cref="ReadScope"/> label stays its own. The first failure is kept, then the others are cancelled and
+    /// awaited, and that exception is rethrown. A <see cref="CollectionHealthMemo"/> scan can outlive the call.</summary>
     internal static async Task<(T1, T2, T3)> RunGroupsAsync<T1, T2, T3>(
         Func<CancellationToken, Task<T1>> groupA,
         Func<CancellationToken, Task<T2>> groupB,
@@ -917,38 +773,15 @@ AND   s.server_id <> 0";
         }
     }
 
-    /// <summary>Builds one pre-banded card from a server's raw cross-server reads (pure: the reduction the WPF <c>ServerSummaryItem</c> does
-    /// over the shared classifier). Internal so a test can assert what a card CLAIMS without a store (#3267 was a defect in this reduction).
-    /// A caller with no interest in a metric passes <c>default</c> for its row, so the row types need not be named in a test.</summary>
-    /// <param name="deadlock">The SQL Server extended-event count for the window (<see cref="FleetDeadlockSql"/>);
-    /// structurally zero for a PostgreSQL target and ignored for one.</param>
-    /// <param name="pgDeadlock">The PostgreSQL counter-difference count for the window
-    /// (<see cref="FleetPgDeadlockSql"/>, #3539), with how many differences it was summed from;
-    /// structurally empty for a SQL Server and ignored for one. Two parameters, not one pre-merged row, so the engine pick is here.</param>
-    /// <param name="lastCollection">The newest collection inside <see cref="FleetLastCollectionSql"/>'s
-    /// window, or null when it holds none.</param>
-    /// <param name="registeredAt">The registry's <c>created_date</c> off the same row (#3935), which tells a
-    /// null <paramref name="lastCollection"/> apart: registered before the window is Offline, inside it is awaiting its first
-    /// collection. Null keeps the shared ladder's reading.</param>
-    /// <summary>The window a server's identity capacity scans count in (#6875): seven days, the one the tool and the alert read, so a database the pass
-    /// budget has not reached again keeps its last scan.</summary>
+    /// <summary>The window of a server's identity capacity scans (#6875), the same one the tool and the alert read.</summary>
     internal static readonly TimeSpan IdentityCapacityWindow = TimeSpan.FromHours(168);
 
     /// <summary>
-    /// Each database's newest scan in the window, and its columns at the warning bar or past it, one statement for the fleet (#6875). A
-    /// <c>servers</c>-driven lateral range-scans the marker index (<c>idx_identity_capacity_markers</c>) on the server_id prefix for each
-    /// database's newest marker, then the column rows at that instant are read through <c>idx_identity_capacity_time</c>. A time-only
-    /// predicate over the whole table is never used, so a fleet load does not walk the 90-day table. It skips a disabled server and a
-    /// PostgreSQL target, which never write this table (the filter sits after the lateral, as in the siblings). A skip row
-    /// (<c>skip_reason</c> set) is not a scan marker. $1 is the window start.
-    ///
-    /// <para>#8818: every kept column comes back, not only those at the warning percent, because a column filling fast is graded on its days
-    /// left (<see cref="IdentityCapacityMath.Grade"/>) whatever its percent. The oldest sample of each column in the window (<c>f</c>) gives
-    /// the rate, as <see cref="DarlingIdentityCapacityReader.ScanSql"/> does.</para>
-    ///
-    /// <para>The window predicate on the column rows (<c>c.collection_time &gt;= $1</c>, implied by the join to the marker but not visible to
-    /// the planner) matters: without it the planner hashed every column row of a server over 90 days, 111 to 115 ms and 138,700 buffers,
-    /// against 9 to 11.5 ms and 10,800 buffers with it (EXPLAIN on a 60-server, 265,680-row scratch store).</para>
+    /// Each database's newest identity capacity scan in the window and its columns, one statement for the fleet (#6875).
+    /// A <c>servers</c>-driven lateral seeks the marker index, so a fleet load never walks the table. A skip row is not a
+    /// marker. $1 window start.
+    /// <para>Every column returns, since a fast-filling one is graded on days left (#8818). The <c>c.collection_time
+    /// &gt;= $1</c> predicate is implied by the join, but without it the planner hashes every retained column row.</para>
     /// </summary>
     internal const string FleetIdentityCapacitySql = $@"
 SELECT c.server_id, c.percent_used, c.database_name, c.schema_name, c.table_name, c.column_name, c.data_type, c.type_precision,
@@ -1082,6 +915,15 @@ AND   c.column_name IS NOT NULL";
             Big(8), Big(9), Big(10), percent, reader.GetDateTime(11), Big(13), reader.IsDBNull(12) ? null : reader.GetDateTime(12));
     }
 
+    /// <summary>Builds one pre-banded card from a server's cross-server reads. Pure, so a test can check what a card
+    /// claims without a store (#3267). Pass <c>default</c> for a metric's row to skip it.</summary>
+    /// <param name="deadlock">The SQL Server extended-event count (<see cref="FleetDeadlockSql"/>), ignored for
+    /// PostgreSQL.</param>
+    /// <param name="pgDeadlock">The PostgreSQL counter-difference count (<see cref="FleetPgDeadlockSql"/>, #3539),
+    /// ignored for SQL Server.</param>
+    /// <param name="lastCollection">The newest collection in the window, or null.</param>
+    /// <param name="registeredAt">The registry's <c>created_date</c>, which splits Offline from awaiting first collection
+    /// when <paramref name="lastCollection"/> is null (#3935).</param>
     internal static FleetServerCard BuildCard(
         FleetServerRow server,
         CpuRow cpu,
@@ -1390,11 +1232,8 @@ AND   c.column_name IS NOT NULL";
     internal static bool NeedsAttention(FleetServerCard card) =>
         card.Band != FleetHealthBand.Healthy || card.HasAdvisoryTile;
 
-    /// <summary>
-    /// The cards worst first (#8654), the one order <c>worst_servers</c> and a budgeted cards page share: the needs-attention cards lead,
-    /// then <see cref="ServerHealthClassifier.FleetHealthScore"/> descending, then display name. A page cut anywhere keeps every card that
-    /// ranks above the first one it leaves out.
-    /// </summary>
+    /// <summary>The cards worst first (#8654), the one order <c>worst_servers</c> and a budgeted cards page share, so a
+    /// page cut anywhere keeps every card ranked above the cut.</summary>
     internal static List<FleetServerCard> WorstFirst(IEnumerable<FleetServerCard> cards) => cards
         .OrderByDescending(NeedsAttention)
         .ThenByDescending(c => ServerHealthClassifier.FleetHealthScore(c.Band, c.ToHealthMetrics()))
@@ -1677,22 +1516,14 @@ AND   c.column_name IS NOT NULL";
         ServerCollectionStatusRules.Classify(isOnline, collectionStale, awaitingFirstCollection).Word();
 
     /// <summary>
-    /// Classifies a server's raw SERVERPROPERTY('EngineEdition') into the per-server platform flags the composer's D4 measure auto-greying
-    /// keys on: <c>5</c> = Azure SQL Database, <c>8</c> = Azure Managed Instance (as <see cref="!:DarlingServerConnector"/> applies at
-    /// connect). Any other edition, or <c>null</c> (not yet probed), is neither, so the composer keeps the measure badge.
-    ///
-    /// <para>AWS RDS and msdb access are NOT returned: the <c>servers</c> registry does not persist them.</para>
+    /// Platform flags from SERVERPROPERTY('EngineEdition'): 5 = Azure SQL Database, 8 = Managed Instance, else neither.
+    /// AWS RDS and msdb access are not in the <c>servers</c> registry.
     /// </summary>
     internal static (bool IsAzureSqlDb, bool IsAzureManagedInstance) ClassifyPlatform(int? engineEdition) =>
         (engineEdition == 5, engineEdition == 8);
 
-    /// <summary>
-    /// Classifies the stored engine-kind token (V82, #2530) into the two booleans a browser branches on. The raw token still rides on the
-    /// card for a UI that labels the engine.
-    ///
-    /// <para><c>null</c> (a pre-V82 row, or a server not connected since) is neither, so a card with no signal does not claim SQL Server
-    /// on the strength of an absence, as <see cref="ClassifyPlatform"/>'s null edition.</para>
-    /// </summary>
+    /// <summary>Splits the stored engine-kind token (#2530) into two booleans. <c>null</c> is neither, so a card with no
+    /// signal does not claim SQL Server.</summary>
     internal static (bool IsPostgres, bool IsAurora) ClassifyEngineKind(string? engineKind) =>
         (MonitoredEngineKind.IsPostgres(engineKind), MonitoredEngineKind.IsAurora(engineKind));
 
@@ -1816,11 +1647,8 @@ AND   c.column_name IS NOT NULL";
         return forest;
     }
 
-    /// <summary>The newest Agent alert capture per server in the last two hours (the collector runs every 15 minutes), one statement for the
-    /// fleet (#6874). A <c>servers</c>-driven lateral seeks <c>idx_agent_alerts_time</c> once per server for the newest capture time, then
-    /// the capture's rows are read by the same index, so a fleet load never walks the 30-day table. A newest capture that is the all-NULL
-    /// marker row has no alert_id, meaning "collected, none defined". It skips disabled servers and the PostgreSQL and Aurora targets
-    /// (<see cref="SqlServerCollectedTargetSql"/>), which never write this table. $1 is the window start.</summary>
+    /// <summary>The newest Agent alert capture per server in the last two hours (#6874), seeking
+    /// <c>idx_agent_alerts_time</c> per server. An all-NULL marker row means "collected, none defined". $1 window start.</summary>
     internal const string FleetAgentAlertsSql = $@"
 SELECT a.server_id, a.alert_id, a.alert_name, a.enabled, a.message_id, a.severity, a.has_notification, a.operator_count
 FROM servers AS s
@@ -1886,16 +1714,10 @@ AND   {SqlServerCollectedTargetSql}";
     /// <summary>How old the newest Agent alert capture may be and still count (#6874): eight passes of the 15-minute collector.</summary>
     internal static readonly TimeSpan AgentAlertCaptureFreshness = DarlingAgentAlertReader.FreshCaptureWindow;
 
-    /// <summary>The newest database protection capture per server inside <see cref="DatabaseProtectionBands.CaptureFreshness"/>, one
-    /// statement for the fleet (#6873). A <c>servers</c>-driven lateral seeks <c>idx_database_protection_time</c> once per server for the
-    /// newest capture time, then the rows by the same index. A bare <c>collection_time</c> predicate has no range seek here (<c>server_id</c>
-    /// leads the index) and on a runtime without index skip scan walks every retained row on each roll-up. Measured on PostgreSQL 18 over
-    /// 3.24M rows: about 1.0 to 1.4 ms and 1,516 buffer hits, against 1.9 to 2.7 ms for the time-only shape, which was fast only because
-    /// PostgreSQL 18 skips ahead through the leading column. The <c>WHERE</c> after the lateral skips PostgreSQL and Aurora targets and
-    /// disabled servers (<see cref="SqlServerCollectedTargetSql"/>, #3895). #10163: the window function takes the newest backup across the
-    /// rows of one group database id (the newest capture of each replica, so a replica older than $1 is not in it), see
-    /// <see cref="DarlingDatabaseProtectionReader.RolledColumnsSql"/>. A row with no group id gets NULL there and keeps its own times. $1 is
-    /// the window start.</summary>
+    /// <summary>The newest database protection capture per server inside <see cref="DatabaseProtectionBands.CaptureFreshness"/> (#6873).
+    /// Seeks <c>idx_database_protection_time</c> per server, since <c>server_id</c> leads the index and a time-only predicate
+    /// has no range seek without skip scan. PostgreSQL targets are filtered (#3895). #10163: the newest backup is taken
+    /// across one group database id, see <see cref="DarlingDatabaseProtectionReader.RolledColumnsSql"/>. $1 window start.</summary>
     internal const string FleetDatabaseProtectionSql = $@"
 SELECT r.server_id, r.collection_time,{DarlingDatabaseProtectionReader.RolledColumnsSql}
 FROM (
@@ -2108,15 +1930,9 @@ FROM (
         return map;
     }
 
-    /// <summary>An Azure SQL Database <c>master</c> target sees every database on the logical server, and those monitored as their own targets
-    /// show the same events on their own cards. For those masters only, this replaces the extended-event blocking count and max wait and the
-    /// deadlock count with the scoped reads the analysis and the alert sweep use, so each event is counted once. The deadlock
-    /// <c>last_seen</c> is scoped to the newest deadlock the count includes. The DMV fields are left alone. Servers that are not edition 5,
-    /// and masters with no separately monitored database, keep their counts. The resolver is asked once per edition-5 server.
-    ///
-    /// <para>A failed lookup leaves that master's row unscoped: a throw from the resolver or a scoped read keeps its own row (and logs
-    /// which server) instead of failing the roll-up, as the analysis service does. Both scoped reads finish before either row is replaced,
-    /// so a master is never left half scoped. A cancellation still propagates.</para></summary>
+    /// <summary>An Azure SQL Database <c>master</c> target also sees databases monitored as their own targets, so its
+    /// blocking and deadlock counts are replaced with scoped reads and each event counts once.
+    /// <para>A failed lookup is logged and leaves that row unscoped. Both reads finish before either row is replaced.</para></summary>
     private static async Task ScopeAzureMasterRowsAsync(
         NpgsqlDataSource postgres,
         IReadOnlyList<FleetServerRow> servers,
@@ -2253,11 +2069,8 @@ FROM (
     }
 
     /// <summary>
-    /// The store's deadlock-rate tiers (#3368, V120), or the shipped pair when the row is absent.
-    ///
-    /// <para>A missing row falls back rather than failing: <c>config_alert_settings</c> is a singleton seeded on first worker start, and
-    /// the roll-up is a READ that must still answer. Values come back RAW, and <see cref="DeadlockRateThresholds"/> clamps them, so a
-    /// hand-edited row cannot drive a nonsense threshold.</para>
+    /// The store's deadlock-rate tiers (#3368), or the shipped pair when the settings row is absent.
+    /// <see cref="DeadlockRateThresholds"/> clamps a hand-edited row.
     /// </summary>
     private static async Task<DeadlockRateThresholds> ReadDeadlockRateThresholdsAsync(
         NpgsqlDataSource postgres, CancellationToken cancellationToken)
@@ -2502,14 +2315,11 @@ FROM (
         return counts;
     }
 
-    /// <summary>
-    /// One collector row added to a server's running counts: the band tally, the regression count and the two deadlock-source bands. The
-    /// pure step of <see cref="ReadFailingCollectorCountsAsync"/>.
-    /// </summary>
-    /// <param name="existing">The server's counts so far (<c>default</c> for its first row).</param>
+    /// <summary>Adds one collector row to a server's running counts.</summary>
+    /// <param name="existing">The counts so far (<c>default</c> for the first row).</param>
     /// <param name="health">The collector's 7-day aggregate.</param>
     /// <param name="alwaysOnOff">The server reports Always On off (#6828).</param>
-    /// <param name="engineGated">#6912: the collector does not run on the server's engine.</param>
+    /// <param name="engineGated">The collector does not run on the server's engine (#6912).</param>
     internal static CollectorCounts AddCollector(CollectorCounts existing, CollectorHealth health, bool alwaysOnOff, bool engineGated)
     {
         var status = health.HealthStatus;
@@ -2559,11 +2369,8 @@ FROM (
                 : existing.CpuBand);
     }
 
-    /// <summary>
-    /// #5666: sets <see cref="CollectorHealth.TrailingSuccessRuns"/> on the rows whose band the newest runs could change
-    /// (<see cref="CollectorHealthClassifier.RecoveryCouldChangeBand"/>), through <see cref="CollectorTrailingRuns"/>, the streak definition
-    /// the per-server read shares. Runs no statement when no row needs it. A row left unset keeps 0.
-    /// </summary>
+    /// <summary>#5666: sets <see cref="CollectorHealth.TrailingSuccessRuns"/> where the newest runs could change the band,
+    /// using the per-server read's streak definition. Other rows keep 0.</summary>
     internal static async Task ApplyTrailingSuccessRunsAsync(
         NpgsqlDataSource postgres,
         IReadOnlyList<(int ServerId, CollectorHealth Health)> rows,
@@ -2595,12 +2402,8 @@ FROM (
         }
     }
 
-    /// <summary>
-    /// #7242: sets the EXACT <see cref="CollectorHealth.TrailingZeroRowSuccessRuns"/> and <see cref="CollectorHealth.ObservedQuietGaps"/>
-    /// on the rows the activity quiet bar turns on (<see cref="CollectorHealthClassifier.NeedsObservedQuietRuns"/>), through
-    /// <see cref="CollectorObservedQuietRuns"/>. The aggregate's estimate divides elapsed time by the cadence, which counts hours the
-    /// service was stopped, and the bar is measured in observed time. Also the per-server read's step. Runs no statement when no row needs it.
-    /// </summary>
+    /// <summary>#7242: sets the exact quiet-run counts on rows that need them. The aggregate's elapsed/cadence estimate
+    /// counts hours the service was stopped, and the quiet bar is measured in observed time.</summary>
     internal static async Task ApplyObservedQuietRunsAsync(
         NpgsqlDataSource postgres,
         IReadOnlyList<(int ServerId, CollectorHealth Health)> rows,
@@ -2644,12 +2447,8 @@ FROM (
     internal static CollectorHealth MapFleetHealthRow(System.Data.Common.DbDataReader reader) =>
         MapFleetHealthRow(reader, serverId: null, overrides: null);
 
-    /// <summary>
-    /// #4999: <see cref="MapFleetHealthRow(System.Data.Common.DbDataReader)"/> for a row whose server's schedule overrides are known. The row
-    /// is stamped with its scheduled interval (<see cref="DarlingDataReader.ApplyScheduledFrequency"/>) BEFORE the trailing-run estimate,
-    /// which reads the cadence too, so an overridden collector is judged against the interval it runs at, as get_collection_health does.
-    /// With no <paramref name="serverId"/> or no <paramref name="overrides"/> the row keeps the shipped cadence.
-    /// </summary>
+    /// <summary>#4999: maps a row and applies its server's schedule override BEFORE the trailing-run estimate, which reads
+    /// the cadence. With no server id or overrides the shipped cadence stays.</summary>
     internal static CollectorHealth MapFleetHealthRow(
         System.Data.Common.DbDataReader reader, int? serverId, IReadOnlyList<ScheduleOverride>? overrides)
     {
@@ -2711,15 +2510,12 @@ FROM (
         DateTime? ConnectDownSince = null, string? LastConnectError = null, bool HasAzureResourceId = false);
     internal readonly record struct CpuRow(double? SqlCpu, double? OtherCpu);
 
-    /// <summary>One PostgreSQL/Aurora target's newest current Performance Insights row (#3281). One struct so a call site cannot take the
-    /// CPU and drop the capacity that qualifies it. Its <c>default</c> is three nulls, which classifies as "nothing was read".</summary>
-    /// <param name="InstanceCpuPercent"><c>os.cpuUtilization.total.avg</c>, percent of the capacity
-    /// CURRENTLY ALLOCATED.</param>
-    /// <param name="AcuUtilizationPercent">Percent of the CONFIGURED ceiling, the figure the band
-    /// reads.</param>
-    /// <param name="MaxConfiguredAcu">The configured ACU ceiling, for the card's detail line.</param>
-    /// <param name="HostCpuPercent">A self-hosted target's host busy percent from <c>pg_host_stats</c> (#12100), null for Aurora.</param>
-    /// <param name="HostMemoryMb">That row's total host memory in MB, or null.</param>
+    /// <summary>A PostgreSQL target's newest CPU row (#3281), one struct so capacity cannot be dropped from CPU.</summary>
+    /// <param name="InstanceCpuPercent">Percent of the capacity currently allocated.</param>
+    /// <param name="AcuUtilizationPercent">Percent of the configured ceiling, which the band reads.</param>
+    /// <param name="MaxConfiguredAcu">The configured ACU ceiling.</param>
+    /// <param name="HostCpuPercent">A self-hosted target's host busy percent (#12100), null for Aurora.</param>
+    /// <param name="HostMemoryMb">Total host memory in MB, or null.</param>
     internal readonly record struct PgCpuRow(
         double? InstanceCpuPercent, double? AcuUtilizationPercent, double? MaxConfiguredAcu,
         double? HostCpuPercent = null, double? HostMemoryMb = null, bool HasCapacityHistory = false);
@@ -2735,34 +2531,22 @@ FROM (
         int? BandCount = null, long? BandMaxWait = null, long? PeakSnapshotWaitMs = null);
     internal readonly record struct DeadlockRow(int Count, DateTime? LastSeen);
 
-    /// <summary>One server's <see cref="FleetLastCollectionSql"/> row (#3935): its newest collection inside the window and the registry's
-    /// <c>created_date</c>, either of which can be null. Its <c>default</c> (two nulls) is what a server the read did not report is handed,
-    /// and it classifies as never collected, the amber no-claim reading, never a red Offline built out of an absence.</summary>
-    /// <param name="LastCollection">The newest collection at or after <see cref="LastCollectionWindowStart"/>,
-    /// or null when the window holds none.</param>
-    /// <param name="RegisteredAt">The server's first successful connect, as the registry recorded it.</param>
-    /// <param name="OlderCollection">W1b: the newest collection BEFORE the window, read only for a server the window held
-    /// none for, so an offline card can show its real age. Never an input to the freshness rule.</param>
+    /// <summary>One <see cref="FleetLastCollectionSql"/> row (#3935). <c>default</c> classifies as never collected, not Offline.</summary>
+    /// <param name="LastCollection">The newest collection in the window, or null.</param>
+    /// <param name="RegisteredAt">The first successful connect.</param>
+    /// <param name="OlderCollection">The newest collection before the window, for an offline card's age only.</param>
     internal readonly record struct LastCollectionRow(DateTime? LastCollection, DateTime? RegisteredAt, DateTime? OlderCollection = null, bool Attempted = false);
     /// <summary>The PostgreSQL deadlock reading (#3539): the summed counter differences, the sample that showed the newest step, and
     /// <paramref name="Intervals"/>, how many differences were summed. Its <c>default</c> is zero intervals, which <see cref="BuildCard"/>
     /// reads as unmeasured, so a target that fell out of the read bands Unknown and not a quiet "measured zero".</summary>
     internal readonly record struct PgDeadlockRow(int Count, DateTime? LastSeen, long Intervals);
 
-    /// <param name="DeadlockBand">The <c>deadlocks</c> collector's own 7-day band for this server, or null when that collector left no row
-    /// in the health window (#3017). Null and <see cref="CollectorHealthClassifier.NeverRun"/> mean the same to a reader: null is the
-    /// absent GROUP, NEVER_RUN a present group with no runs.</param>
-    /// <param name="PgDeadlockBand">The <c>pg_database_stats</c> collector's band, same terms (#3539): the deadlock-source collector on a
-    /// PostgreSQL target, where <paramref name="DeadlockBand"/> is always null.</param>
-    /// <param name="Total">Every collector banded for this server in the health window, on any band (#3539 A8d), the denominator
-    /// <see cref="ServerHealthClassifier.CollectorSeverity"/> grades the failing count against. Healthy + Failing is NOT it: STALE,
-    /// WARNING, STOPPED, NO_PERMISSIONS and EXTENSION_MISSING rows are banded collectors that are neither.</param>
-    /// <param name="Regressed">Collectors on this server that WERE producing rows and now report a named skip every cycle (#3819),
-    /// counted off <c>CollectorHealth.RegressedFromProductive</c> and not the band.
-    ///
-    /// <para>It is not disjoint from <paramref name="Failing"/>, so never add the two. A regression's first day reads HEALTHY on the
-    /// staleness ladder and the band floor moves it to WARNING, and by the second day it reads FAILING while still regressed. Counting off
-    /// the band would go quiet as the regression got worse.</para></param>
+    /// <param name="DeadlockBand">The <c>deadlocks</c> collector's 7-day band, or null when it left no row (#3017).</param>
+    /// <param name="PgDeadlockBand">The <c>pg_database_stats</c> collector's band on a PostgreSQL target (#3539).</param>
+    /// <param name="Total">Every banded collector (#3539), the denominator of
+    /// <see cref="ServerHealthClassifier.CollectorSeverity"/>. Healthy + Failing is not it.</param>
+    /// <param name="Regressed">Collectors that produced rows and now report a named skip (#3819). Overlaps
+    /// <paramref name="Failing"/>, so never add the two.</param>
     internal readonly record struct CollectorCounts(int Healthy, int Failing, int Total, int Regressed, string? DeadlockBand = null, string? PgDeadlockBand = null, int Warning = 0, int NotCollected = 0, int NoPermission = 0, string? CpuBand = null);
 
     /// <summary>One completed 7-day collection-health scan (#3735): the per-server counts <see cref="ReadFailingCollectorCountsAsync"/>
@@ -2771,28 +2555,11 @@ FROM (
     internal sealed record CollectionHealthScan(IReadOnlyDictionary<int, CollectorCounts> Counts, DateTime ReadAtUtc);
 
     /// <summary>
-    /// Single-flight plus a one-minute memo over the 7-day collection-health rollup (#3735). Concurrent callers share ONE in-flight scan,
-    /// and a completed scan younger than <see cref="CollectionHealthMemoLifetime"/> is served from memory. One instance per
-    /// <see cref="NpgsqlDataSource"/>, through <see cref="CollectionHealthMemoFor"/>.
-    ///
-    /// <para>Why: <see cref="FleetCollectionHealthSql"/> ran three times concurrently on the largest production store, one per
-    /// <c>get_fleet_overview</c> call raced with different <c>hours_back</c>, and the slowest crossed the <c>mcp</c> role's 15 s
-    /// <c>statement_timeout</c> (solo it runs in 680 ms). The rollup is WINDOW-INDEPENDENT (<c>$1</c> is always <c>now - 7 days</c>), so
-    /// three windows bought three copies of one answer, and the web fleet page's auto-refresh stacks the same way.</para>
-    ///
-    /// <para>The caller's <c>nowUtc</c> is the memo's clock, so the published age is measured from the instant the payload publishes and a
-    /// test can drive expiry without sleeping. A caller whose <c>nowUtc</c> is BEHIND the memo's is served it at age 0.</para>
-    ///
-    /// <para>The shared scan runs on <see cref="CancellationToken.None"/>, bounded by the 20 s command deadline and the role's 15 s
-    /// <c>statement_timeout</c>, and a caller's token releases only that caller's wait. The MCP surface hands no token down anyway
-    /// (<see cref="McpCommandDeadlines"/>). The web surface threads <c>HttpContext.RequestAborted</c>, and a tab navigating away must not
-    /// discard a scan other waiters need. A token linked to the last waiter would turn an auto-refreshing browser into cancel-and-restart
-    /// churn. The worst case is ONE orphaned statement per host per minute.</para>
-    ///
-    /// <para>A failed scan is not memoized and cannot become an unobserved exception. The shared task carries its outcome instead of
-    /// faulting: waiters present at the failure rethrow it with its original stack, the memo keeps its last good read (served while under a
-    /// minute old), and the next caller past that starts a fresh scan. A faulted task nobody awaited would surface as
-    /// <c>TaskScheduler.UnobservedTaskException</c>.</para>
+    /// Single-flight plus a one-minute memo over the 7-day collection-health rollup, one per <see cref="NpgsqlDataSource"/>.
+    /// The result does not depend on the caller's window, and concurrent scans can cross the <c>mcp</c> role's
+    /// <c>statement_timeout</c> (#3735).
+    /// <para>The shared scan runs on <see cref="CancellationToken.None"/> so one caller's cancel cannot discard it. A
+    /// failed scan is not memoized, and the shared task carries the outcome so it never faults unobserved.</para>
     /// </summary>
     internal sealed class CollectionHealthMemo
     {
@@ -2830,13 +2597,10 @@ FROM (
         }
 
         /// <summary>
-        /// The 7-day collection-health counts as of <paramref name="nowUtc"/>: from memory when the memo is under a minute old, from the scan
-        /// in flight when there is one, else from a scan this call starts through <paramref name="scan"/>. Also how many whole seconds older
-        /// than <paramref name="nowUtc"/> the reading is (0 when this call's own scan produced it).
+        /// The counts as of <paramref name="nowUtc"/>, from the memo, the scan in flight or a new scan, plus their age in seconds.
         /// </summary>
-        /// <param name="scan">The statement, as a function of the instant to cut the window from and the token to run under. The memo, not the
-        /// caller, decides the token. Substitutable so a test can count executions without a store.</param>
-        /// <param name="cancellationToken">Releases THIS caller's wait. It does not reach the statement.</param>
+        /// <param name="scan">The statement. The memo picks its token. Substitutable for tests.</param>
+        /// <param name="cancellationToken">Releases this caller's wait only, not the statement.</param>
         internal async Task<(IReadOnlyDictionary<int, CollectorCounts> Counts, int AgeSeconds)> GetAsync(
             DateTime nowUtc,
             Func<DateTime, CancellationToken, Task<Dictionary<int, CollectorCounts>>> scan,
@@ -2916,12 +2680,8 @@ public sealed record FleetAgentAlertGap(
     [property: JsonPropertyName("code")] string Code,
     [property: JsonPropertyName("message")] string Message);
 
-/// <summary>
-/// One pre-banded Overview card in the fleet roll-up: every band computed by the shared <see cref="ServerHealthClassifier"/>, every
-/// instant a naive-UTC value the browser localizes. Snake_case for both <c>/api/fleet</c> and the <c>get_fleet_overview</c> MCP tool.
-/// </summary>
-/// <summary>One overdue CHECKDB, full backup or log backup on a server's fleet card (#6873): the stable <see cref="Kind"/> (full_backup, log_backup,
-/// checkdb), the database, its banded <see cref="State"/>, the age in seconds at the capture (null when nothing is recorded) and the <see cref="Text"/> to show.</summary>
+/// <summary>One overdue CHECKDB or backup on a fleet card (#6873). <see cref="Kind"/> is full_backup, log_backup or
+/// checkdb.</summary>
 public sealed record FleetDatabaseProtectionOverdue(
     [property: JsonPropertyName("kind")] string Kind,
     [property: JsonPropertyName("database")] string Database,
@@ -2929,6 +2689,8 @@ public sealed record FleetDatabaseProtectionOverdue(
     [property: JsonPropertyName("age_seconds")] long? AgeSeconds,
     [property: JsonPropertyName("text")] string Text);
 
+/// <summary>One pre-banded Overview card, snake_case for both <c>/api/fleet</c> and <c>get_fleet_overview</c>.
+/// Instants are naive UTC and the browser localizes them.</summary>
 public sealed class FleetServerCard
 {
     /// <summary>The identity columns at the warning bar or past it (#6875), from each database's newest scan in the last seven days: the worst band
@@ -2955,24 +2717,12 @@ public sealed class FleetServerCard
     /// signal the composer's D4 measure auto-greying matches a measure's <c>appliesTo</c> against.</summary>
     [JsonPropertyName("engine_edition")] public int? EngineEdition { get; init; }
 
-    /// <summary>The target's engine KIND as the registry recorded it on its last connect (#2530): <c>sqlserver</c>, <c>postgres</c>, or
-    /// <c>aurora-postgres</c>. Null when no connect has stamped it.
-    ///
-    /// <para>The discriminator <c>engine_edition</c> cannot supply: a PostgreSQL target has no <c>SERVERPROPERTY</c>, so it lands at edition
-    /// 0, as does a SQL Server that never connected. Surfaces branch on THIS to choose PostgreSQL panels or SQL Server tabs.</para></summary>
+    /// <summary>The engine kind recorded at the last connect (#2530), or null. <c>engine_edition</c> cannot supply it: a
+    /// PostgreSQL target reads edition 0, as does a never-connected SQL Server.</summary>
     [JsonPropertyName("engine_kind")] public string? EngineKind { get; init; }
 
-    /// <summary>How <see cref="EngineKind"/> reads in a sentence ("SQL Server", "PostgreSQL", "Aurora PostgreSQL"), or null when the store
-    /// has made no claim.
-    ///
-    /// <para>On the card because <see cref="MonitoredEngineKind.DescribeEngineKind"/> is the single copy of those words. DERIVED, so a card
-    /// built by an object initializer cannot forget it.</para>
-    ///
-    /// <para>An ABSENT kind is null, since no badge beats one describing the store's silence as a property of the server. A recognised
-    /// token gets <see cref="MonitoredEngineKind.DescribeEngineKind"/>'s words. A token this build has never heard of (from a NEWER build)
-    /// comes back verbatim, not as the describer's "an unrecognised engine", which is worded for mid-sentence use and is less useful than
-    /// the string an operator would search their store for.</para>
-    /// </summary>
+    /// <summary><see cref="EngineKind"/> in <see cref="MonitoredEngineKind.DescribeEngineKind"/>'s words, null when absent.
+    /// An unknown token (from a newer build) comes back verbatim so an operator can search for it.</summary>
     [JsonPropertyName("engine_description")]
     public string? EngineDescription =>
         string.IsNullOrWhiteSpace(EngineKind) ? null
@@ -3019,15 +2769,8 @@ public sealed class FleetServerCard
     [JsonPropertyName("awaiting_first_collection")] public bool AwaitingFirstCollection { get; init; }
 
     /// <summary>
-    /// The newest collection has lagged past <see cref="ServerHealthThresholds.StaleThreshold"/> without being old enough to call the server
-    /// dark: <see cref="ServerFreshness.Stale"/>, from <see cref="ServerCollectionStatusRules.FlagsFor"/>. It bands an otherwise-calm card
-    /// Warning.
-    ///
-    /// <para>Derivable from this same payload: <c>last_collection</c> against the roll-up's <c>generated_at</c>, and <c>status</c> reads
-    /// <c>"Warning"</c> whenever it is true on a reachable server (#3098, where unrecomputable fields drew wrong conclusions).</para>
-    ///
-    /// <para>Not an error signal. <c>failed_collector_count</c> and <c>collector_severity</c> are, and they disagree with this routinely: a
-    /// server can collect on time with a collector failing, and go quiet with every last run a success.</para>
+    /// The newest collection lags past <see cref="ServerHealthThresholds.StaleThreshold"/> without being dark. Bands a calm
+    /// card Warning, and is recomputable from the payload (#3098). Not an error signal: that is <c>failed_collector_count</c>.
     /// </summary>
     [JsonPropertyName("collection_stale")] public bool CollectionStale { get; init; }
 
@@ -3056,12 +2799,9 @@ public sealed class FleetServerCard
     /// the host share is not derivable).</summary>
     [JsonPropertyName("other_process_cpu_percent")] public double? OtherProcessCpuPercent { get; init; }
 
-    /// <summary>Total non-idle host CPU, the one field populated on BOTH engines (#3267). SQL Server's ring buffer gives
-    /// <c>sqlserver + other_process</c>, and a PostgreSQL/Aurora target gives Performance Insights' <c>os.cpuUtilization.total.avg</c>.
-    ///
-    /// <para><see cref="CpuSeverity"/> bands on it only on the SQL Server arm (#3281). On the Performance Insights arm it is percent of the
-    /// capacity CURRENTLY ALLOCATED, so on Aurora Serverless v2 100% is routinely a scale-up, and the band reads
-    /// <see cref="AcuUtilizationPercent"/> instead. It stays published because it answers "was a core pinned".</para></summary>
+    /// <summary>Total non-idle host CPU, on both engines (#3267). On Performance Insights it is percent of the currently
+    /// allocated capacity, so 100% can be a routine scale-up and <see cref="CpuSeverity"/> bands on
+    /// <see cref="AcuUtilizationPercent"/> there (#3281).</summary>
     [JsonPropertyName("total_cpu_percent")] public double? TotalCpuPercent { get; init; }
 
     /// <summary>The Performance Insights instance reading on its own (#2719/#3267) — the same number
@@ -3191,11 +2931,8 @@ public sealed class FleetServerCard
     /// (#3539). Null when it left no row in the health window, which is itself the answer: nothing was read.</summary>
     [JsonPropertyName("deadlock_collector_band")] public string? DeadlockCollectorBand { get; init; }
 
-    /// <summary>Whether <see cref="DeadlockCount"/> read a deadlock source for this server, and when it did not, which cause (#3017). See
-    /// <see cref="FleetDeadlockCoverage.ClassifyDeadlockSource"/>.
-    ///
-    /// <para>DERIVED, as <see cref="EngineDescription"/> is, so a card built by an object initializer cannot forget it. Unset reads
-    /// <see cref="FleetDeadlockSource.CollectorSilent"/>, the only default that cannot inflate the fleet's coverage.</para></summary>
+    /// <summary>Whether <see cref="DeadlockCount"/> read a source, and if not why (#3017). Derived so an initializer cannot
+    /// forget it. Unset reads <see cref="FleetDeadlockSource.CollectorSilent"/>, which cannot inflate coverage.</summary>
     [JsonPropertyName("deadlock_source")]
     public FleetDeadlockSource DeadlockSource =>
         FleetDeadlockCoverage.ClassifyDeadlockSource(IsPostgres, DeadlockCollectorBand);
@@ -3249,17 +2986,8 @@ public sealed class FleetServerCard
     [JsonPropertyName("failed_collector_count")] public int FailedCollectorCount { get; init; }
 
     /// <summary>
-    /// Collectors on this server that WERE producing rows and now report a named skip every cycle (#3819), the number an install
-    /// countersign reads instead of a status word.
-    ///
-    /// <para>The <c>.453</c> install took <c>pg_statement_stats</c> from 85% productive to <c>EXTENSION_MISSING</c> on 23 of 50 clusters.
-    /// That is a legitimate resting state for an optional module, and for the first day the collectors' band read HEALTHY, so the
-    /// countersign accepted it for 24 hours. A named skip on a collector that had been producing differs from the same status on one that
-    /// never has.</para>
-    ///
-    /// <para>Not a component of <see cref="FailedCollectorCount"/>, and never to be added to it. The populations overlap (a regression is
-    /// floored to WARNING on day one and FAILING on day two), so a sum double-counts. <see cref="CollectorSeverity"/> still grades the
-    /// FAILING share alone.</para>
+    /// Collectors that produced rows and now report a named skip every cycle (#3819). Overlaps
+    /// <see cref="FailedCollectorCount"/>, so never add the two.
     /// </summary>
     [JsonPropertyName("regressed_collector_count")] public int RegressedCollectorCount { get; init; }
 
@@ -3491,11 +3219,9 @@ public sealed class FleetOverviewResult
     /// tag has no directly-assigned servers. Empty when no tags are defined. Assignment/editing stays desktop-only.</summary>
     [JsonPropertyName("tags")] public IReadOnlyList<FleetTagNode> Tags { get; init; } = Array.Empty<FleetTagNode>();
 
-    /// <summary>How many whole seconds older than <see cref="GeneratedAt"/> the collection-health half of this roll-up is (#3735): 0 when the
-    /// 7-day scan ran for this call, else the age of the memoized scan served (under 60). That half is every card's
-    /// <c>healthy_collector_count</c>, <c>failed_collector_count</c>, <c>collector_count</c>, <c>collector_severity</c>,
-    /// <c>deadlock_collector_band</c> and <c>deadlock_source</c>, and the fleet's <c>servers_with_collection_failures</c> and
-    /// <c>deadlock_coverage</c>. <c>generated_at</c> minus this is that half's reference instant. Trailing and additive.</summary>
+    /// <summary>Age in seconds of the collection-health half of this roll-up (#3735): 0 when the scan ran for this call.
+    /// That half is the collector counts and bands, the deadlock source fields and the fleet's failure and coverage
+    /// figures. Additive.</summary>
     [JsonPropertyName("collection_health_age_seconds")] public int CollectionHealthAgeSeconds { get; init; }
 
     /// <summary>Whether collection is paused (the service's pause flag), with who paused it and when if the command queue still
