@@ -117,6 +117,12 @@ public sealed class PgServerConfigCollector : PostgresCollectorDefinitionBase<Pg
        after every setting on it is RESET - yields zero rows from unnest and the CROSS JOIN LATERAL drops
        it, which is right: it has nothing to say.
 
+       #12642: a row with setdatabase = 0 and setrole = 0 is ALTER ROLE ALL SET. It is what a new session gets in
+       place of the configuration file, so it is folded into the setting's own row (the join in the first arm,
+       applied by ReadAsync) and never stored as a second server-wide row. The catalog is read and not pg_settings'
+       own value, which a session opened before the change does not have. A name pg_settings does not list keeps
+       its row here, with source 'global'.
+
        LEFT JOIN, not JOIN, on both catalogs: setdatabase = 0 means ALL databases and setrole = 0 means ALL
        roles, neither matches an oid, and the join's NULL is exactly the NULL this table stores for
        ""not scoped to one"". pg_db_role_setting is a core catalog readable by any login on both flavours,
@@ -137,8 +143,19 @@ SELECT
     s.pending_restart                       AS pending_restart,
     s.short_desc                            AS short_desc,
     NULL::text                              AS database_name,
-    NULL::text                              AS role_name
+    NULL::text                              AS role_name,
+    g.setting                               AS all_roles_setting
 FROM pg_catalog.pg_settings AS s
+LEFT JOIN (
+    SELECT
+        split_part(cfg.kv, '=', 1)                  AS name,
+        substr(cfg.kv, strpos(cfg.kv, '=') + 1)     AS setting
+    FROM pg_catalog.pg_db_role_setting AS drs
+    CROSS JOIN LATERAL unnest(drs.setconfig) AS cfg(kv)
+    WHERE drs.setdatabase = 0
+    AND   drs.setrole = 0
+) AS g
+  ON lower(g.name) = lower(s.name)
 UNION ALL
 SELECT
     o.name                                  AS name,
@@ -148,6 +165,7 @@ SELECT
     NULL::text                              AS context,
     NULL::text                              AS vartype,
     CASE
+        WHEN drs.setdatabase = 0 AND drs.setrole = 0   THEN 'global'
         WHEN drs.setdatabase <> 0 AND drs.setrole <> 0 THEN 'database+role'
         WHEN drs.setrole <> 0                          THEN 'role'
         ELSE                                                'database'
@@ -159,7 +177,8 @@ SELECT
     false                                   AS pending_restart,
     NULL::text                              AS short_desc,
     d.datname                               AS database_name,
-    r.rolname                               AS role_name
+    r.rolname                               AS role_name,
+    NULL::text                              AS all_roles_setting
 FROM pg_catalog.pg_db_role_setting AS drs
 LEFT JOIN pg_catalog.pg_database AS d
   ON d.oid = drs.setdatabase
@@ -170,7 +189,10 @@ CROSS JOIN LATERAL (
     SELECT
         split_part(cfg.kv, '=', 1)                  AS name,
         substr(cfg.kv, strpos(cfg.kv, '=') + 1)     AS setting
-) AS o";
+) AS o
+WHERE drs.setdatabase <> 0
+OR    drs.setrole <> 0
+OR    NOT EXISTS (SELECT 1 FROM pg_catalog.pg_settings AS p WHERE lower(p.name) = lower(o.name))";
 
     /* #4251: byte-for-byte QueryText, except the pg_settings arm's pending_restart column also looks at
        pg_file_settings. Only that ONE line differs - duplicated rather than templated because the two are
@@ -220,8 +242,19 @@ SELECT
             )))                             AS pending_restart,
     s.short_desc                            AS short_desc,
     NULL::text                              AS database_name,
-    NULL::text                              AS role_name
+    NULL::text                              AS role_name,
+    g.setting                               AS all_roles_setting
 FROM pg_catalog.pg_settings AS s
+LEFT JOIN (
+    SELECT
+        split_part(cfg.kv, '=', 1)                  AS name,
+        substr(cfg.kv, strpos(cfg.kv, '=') + 1)     AS setting
+    FROM pg_catalog.pg_db_role_setting AS drs
+    CROSS JOIN LATERAL unnest(drs.setconfig) AS cfg(kv)
+    WHERE drs.setdatabase = 0
+    AND   drs.setrole = 0
+) AS g
+  ON lower(g.name) = lower(s.name)
 UNION ALL
 SELECT
     o.name                                  AS name,
@@ -231,6 +264,7 @@ SELECT
     NULL::text                              AS context,
     NULL::text                              AS vartype,
     CASE
+        WHEN drs.setdatabase = 0 AND drs.setrole = 0   THEN 'global'
         WHEN drs.setdatabase <> 0 AND drs.setrole <> 0 THEN 'database+role'
         WHEN drs.setrole <> 0                          THEN 'role'
         ELSE                                                'database'
@@ -242,7 +276,8 @@ SELECT
     false                                   AS pending_restart,
     NULL::text                              AS short_desc,
     d.datname                               AS database_name,
-    r.rolname                               AS role_name
+    r.rolname                               AS role_name,
+    NULL::text                              AS all_roles_setting
 FROM pg_catalog.pg_db_role_setting AS drs
 LEFT JOIN pg_catalog.pg_database AS d
   ON d.oid = drs.setdatabase
@@ -253,7 +288,10 @@ CROSS JOIN LATERAL (
     SELECT
         split_part(cfg.kv, '=', 1)                  AS name,
         substr(cfg.kv, strpos(cfg.kv, '=') + 1)     AS setting
-) AS o";
+) AS o
+WHERE drs.setdatabase <> 0
+OR    drs.setrole <> 0
+OR    NOT EXISTS (SELECT 1 FROM pg_catalog.pg_settings AS p WHERE lower(p.name) = lower(o.name))";
 
     public override string Name => "pg_server_config";
 
@@ -314,7 +352,7 @@ CROSS JOIN LATERAL (
                query text and every other column are untouched — this is the only place a stored row is
                shaped, so it is the only place that needs to change. A pattern that times out on this value
                masks it whole and traces the setting's NAME only, never the value. */
-            rows.Add(new Row(
+            var row = new Row(
                 Name: name,
                 Setting: PgSettingRedactor.Redact(name, reader.IsDBNull(1) ? null : reader.GetString(1), LogRedactorTimeout),
                 Unit: reader.IsDBNull(2) ? null : reader.GetString(2),
@@ -329,7 +367,16 @@ CROSS JOIN LATERAL (
                 PendingRestart: !reader.IsDBNull(11) && reader.GetBoolean(11),
                 ShortDescription: reader.IsDBNull(12) ? null : reader.GetString(12),
                 DatabaseName: reader.IsDBNull(13) ? null : reader.GetString(13),
-                RoleName: reader.IsDBNull(14) ? null : reader.GetString(14)));
+                RoleName: reader.IsDBNull(14) ? null : reader.GetString(14));
+
+            if (!reader.IsDBNull(15))
+            {
+                var value = PgSettingRedactor.Redact(name,
+                    PgSettingUnits.ToSettingUnit(reader.GetString(15), row.VarType, row.Unit), LogRedactorTimeout);
+                row = row with { Setting = value, ResetValue = value, Source = "global", SourceFile = null, SourceLine = 0 };
+            }
+
+            rows.Add(row);
         }
 
         return rows;

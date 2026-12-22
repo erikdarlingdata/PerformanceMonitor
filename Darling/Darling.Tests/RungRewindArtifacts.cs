@@ -1311,6 +1311,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V394 (#12363): the parsed comment tags on the session samples and the comment rule field, no probe sentinel (a rung after V385 adds none). The rewind drops both columns, deletes the comment rules and puts the field CHECK back without comment, so a re-run of V394 adds them again, empty.
         new(394, null,
             @"ALTER TABLE IF EXISTS collect.pg_session_states DROP COLUMN IF EXISTS comment_tags, DROP COLUMN IF EXISTS comment_maybe_cut; DELETE FROM config.query_tag_rules WHERE match_field = 'comment'; ALTER TABLE config.query_tag_rules DROP CONSTRAINT IF EXISTS ck_query_tag_rules_field; ALTER TABLE config.query_tag_rules ADD CONSTRAINT ck_query_tag_rules_field CHECK (match_field IN ('application', 'login', 'host', 'database', 'object', 'text', 'text_tag'));"),
+        // V395 (#12640): the partition-attached flag on index usage, no probe sentinel. The rewind drops the column.
+        new(395, null,
+            "ALTER TABLE IF EXISTS collect.pg_index_usage_stats DROP COLUMN IF EXISTS is_attached;"),
     ];
 
     /// <summary>

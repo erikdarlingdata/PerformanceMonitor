@@ -25,9 +25,10 @@ namespace PerformanceMonitor.Collectors;
 /// one not unique and without INCLUDE columns. <c>fk_without_index</c> is a foreign key whose referencing columns are not the leading key columns, in any order,
 /// of a valid non-partial btree or hash index on the referencing table: the parent's DELETE and key UPDATE scan the child and hold their locks while they do.</para>
 ///
-/// <para>The index to drop is never the one a constraint needs. The keeper of a duplicate group is the index hardest to drop (backs a constraint, then is the
-/// replica identity, then is unique, then the lowest name). <c>droppable</c> is false for a redundant index that backs a constraint (primary key, unique,
-/// exclusion, or the target of a foreign key) or is the replica identity, so such a pair is reported and never recommended for a drop. A partitioned parent's
+/// <para>No index is offered for a drop when it enforces something the keeper does not. The keeper of a duplicate group is the index that enforces most (unique,
+/// then NULLS NOT DISTINCT, then immediate), then an attached partition index, then one that backs a constraint, then the replica identity, then the lowest name.
+/// <c>droppable</c> is false for a redundant index that backs a constraint (primary key, unique, exclusion, or the target of a foreign key), is the replica
+/// identity, or is unique while the keeper is not unique, differs in NULLS NOT DISTINCT or is only deferred, so such a pair is reported and never recommended for a drop. A partitioned parent's
 /// foreign key is reported once (the clones on its partitions, <c>conparentid</c>, PostgreSQL 11 and later, are left out). Only valid indexes count.
 /// The scan counts behind a drop come from <c>pg_index_usage_stats</c> at read time.</para>
 /// </summary>
@@ -47,7 +48,7 @@ public sealed class PgIndexGapsCollector : PostgresCollectorDefinitionBase<PgInd
     /// <param name="CoveringIndexName">The index that makes it redundant (the keeper of a duplicate group, the wider index of an overlap). NULL for a foreign key.</param>
     /// <param name="IndexColumns">The key columns of <paramref name="IndexName"/>, or the referencing columns of a foreign key, as PostgreSQL prints them.</param>
     /// <param name="TableBytes">The heap size of the table, so the read can rank by what a scan or a write costs.</param>
-    /// <param name="Droppable">False when the redundant index backs a constraint or is the replica identity. NULL for a foreign key.</param>
+    /// <param name="Droppable">False when the redundant index backs a constraint, is the replica identity, or enforces uniqueness the keeper does not. NULL for a foreign key.</param>
     /// <param name="IsPartitioned">True when the redundant index is a partitioned index (relkind I) or the foreign key's table is partitioned. PostgreSQL refuses CONCURRENTLY on both (#12137).</param>
     public readonly record struct Row(
         string? DatabaseName,
@@ -91,6 +92,7 @@ public sealed class PgIndexGapsCollector : PostgresCollectorDefinitionBase<PgInd
         var keyAtts = postgresMajorVersion >= 11 ? "i.indnkeyatts::int" : "i.indnatts::int";
         var rootOnly = postgresMajorVersion >= 11 ? "AND con.conparentid = 0" : "";
         var attached = postgresMajorVersion >= 10 ? "ic.relispartition" : "false";
+        var nullsNotDistinct = postgresMajorVersion >= 15 ? "i.indnullsnotdistinct" : "false";
         var indexBytes = SizeSql("i.indexrelid", "ic.relkind = 'I'", postgresMajorVersion);
         var tableBytes = SizeSql("i.indrelid", "t.relkind = 'p'", postgresMajorVersion);
         var foreignKeyTableBytes = SizeSql("con.conrelid", "t.relkind = 'p'", postgresMajorVersion);
@@ -112,6 +114,8 @@ WITH idx AS
         (string_to_array(i.indcollation::text, ' ')::oid[])[1:{keyAtts}]             AS key_collations,
         (string_to_array(i.indoption::text, ' ')::int2[])[1:{keyAtts}]               AS key_options,
         i.indisunique                                                                AS is_unique,
+        {nullsNotDistinct}                                                           AS is_nulls_not_distinct,
+        i.indimmediate                                                               AS is_immediate,
         i.indisreplident                                                             AS is_replica_identity,
         pg_catalog.pg_get_expr(i.indpred, i.indrelid)                                AS pred,
         pg_catalog.pg_get_expr(i.indexprs, i.indrelid)                               AS exprs,
@@ -142,7 +146,8 @@ ranked AS
     FROM idx AS x
     WINDOW w AS (PARTITION BY x.indrelid, x.method, x.nkey, x.all_cols, x.key_classes, x.key_collations, x.key_options,
                               coalesce(x.pred, ''), coalesce(x.exprs, '')
-                 ORDER BY (x.is_attached::int * 8 + x.backs_constraint::int * 4 + x.is_replica_identity::int * 2 + x.is_unique::int) DESC, x.index_name ASC
+                 ORDER BY x.is_unique DESC, (x.is_unique AND x.is_nulls_not_distinct) DESC, (x.is_unique AND x.is_immediate) DESC,
+                          x.is_attached DESC, x.backs_constraint DESC, x.is_replica_identity DESC, x.index_name ASC
                  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
 ),
 findings AS
@@ -198,7 +203,11 @@ SELECT
     r.table_bytes,
     r.is_unique                                                                      AS index_is_unique,
     r.backs_constraint                                                               AS index_backs_constraint,
-    NOT (r.backs_constraint OR r.is_replica_identity)                                AS droppable,
+    NOT (r.backs_constraint OR r.is_replica_identity)
+      AND (NOT r.is_unique
+           OR (c.is_unique
+               AND c.is_nulls_not_distinct = r.is_nulls_not_distinct
+               AND (c.is_immediate OR NOT r.is_immediate)))                           AS droppable,
     r.is_partitioned
 FROM findings AS f
 JOIN idx AS r

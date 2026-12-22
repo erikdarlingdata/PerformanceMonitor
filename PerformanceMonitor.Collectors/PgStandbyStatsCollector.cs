@@ -50,7 +50,8 @@ public sealed class PgStandbyStatsCollector : PostgresCollectorDefinitionBase<Pg
     /// <param name="ReceiverStatus">The WAL receiver's status. NULL when there is no receiver process.</param>
     /// <param name="ReplayPauseState"><c>not paused</c>, <c>pause requested</c> or <c>paused</c>. PostgreSQL 13 has only the
     /// first and last (<c>pg_is_wal_replay_paused</c>).</param>
-    /// <param name="ReplayLagBytes">WAL received and not yet replayed. NULL when nothing has been received (an archive standby).</param>
+    /// <param name="ReplayLagBytes">WAL received and not yet replayed. NULL when nothing has been received (an archive standby), and when replay is past the
+    /// receive position (archive replay after streaming stopped, or a receiver that just started): the difference says nothing then.</param>
     /// <param name="ReplayLagSeconds">Age of the last replayed transaction. NULL until one has been replayed. Grows on an idle primary.</param>
     /// <param name="ApplyDelaySeconds"><c>recovery_min_apply_delay</c> in seconds (#12099), so a healthy delayed standby's
     /// replay age is at least this much. 0 when unset. NULL on PostgreSQL 10 and 11, where the setting is not readable.</param>
@@ -197,7 +198,7 @@ WHERE pg_catalog.pg_is_in_recovery()";
                 LatestEndTime: Time(reader, 7),
                 LastReplayTime: Time(reader, 8),
                 ReplayPauseState: Text(reader, 9),
-                ReplayLagBytes: Long(reader, 10),
+                ReplayLagBytes: Long(reader, 10) is >= 0 and var replayLag ? replayLag : null,
                 ReplayLagSeconds: reader.IsDBNull(11) ? null : reader.GetDouble(11),
                 ConflTablespace: Long(reader, 12),
                 ConflLock: Long(reader, 13),

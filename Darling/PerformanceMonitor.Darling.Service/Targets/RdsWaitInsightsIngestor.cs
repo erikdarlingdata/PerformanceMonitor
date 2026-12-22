@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -34,9 +35,11 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <para>The writer, <c>DbiResourceId</c>, endpoint check, Performance Insights off as a setup state
 /// (<see cref="PerformanceInsightsOffException"/>) and authorization classification are <see cref="RdsCpuIngestor"/>'s.</para>
 ///
-/// <para>A window starts at the stored <c>window_end</c> (at most fifteen minutes back) and ends <see cref="SettleMargin"/>
-/// behind now. The stored start and end are the REQUESTED ones, never the aligned times Performance Insights returns, so the
-/// next window starts where the last ended and no second is skipped (#12179).</para>
+/// <para>A run reads from the stored <c>window_end</c> (at most <see cref="MaxBackfill"/> back) to <see cref="SettleMargin"/>
+/// behind now, in joined windows of at most fifteen minutes, oldest first, each stored as it is read. The stored start and end are
+/// the REQUESTED ones, never the aligned times Performance Insights returns, so the next window starts where the last ended and
+/// no second is skipped (#12179). A window read late is stamped with the collection time it would have had, because every read
+/// of the table selects by <c>collection_time</c> (#12678).</para>
 /// </summary>
 public sealed class RdsWaitInsightsIngestor
 {
@@ -56,7 +59,19 @@ public sealed class RdsWaitInsightsIngestor
     internal const string WaitNameDimension = "db.wait_event.name";
     internal const string WaitTypeDimension = "db.wait_event.type";
 
+    /// <summary>The longest window one request asks for, and how far back the first run of a server reads.</summary>
     private static readonly TimeSpan LookbackWindow = TimeSpan.FromMinutes(15);
+
+    /// <summary>The furthest back a run reads, however long ago the last window was stored.</summary>
+    internal static readonly TimeSpan MaxBackfill = TimeSpan.FromHours(24);
+
+    /// <summary>The windows a run may ask for beyond those its own schedule spans.</summary>
+    internal const int CatchUpWindows = 11;
+
+    /// <summary>The run's note when the last stored window is older than <see cref="MaxBackfill"/>.</summary>
+    internal const string ReadGapNote =
+        "Performance Insights waits were read for the last 24 hours only: the time between the last stored window and that "
+        + "was not read";
 
     /// <summary>
     /// #12179: each window ends this far behind now. Performance Insights has not ingested the last minutes when the request is
@@ -80,6 +95,12 @@ public sealed class RdsWaitInsightsIngestor
     private readonly ILogger? _logger;
     private readonly RdsEndpointVerifier _verifier;
     private readonly RdsLookupCache? _lookups;
+
+    /// <summary>The end of the last window read per server. An idle window stores no row, so the stored end alone would not move past it.</summary>
+    private readonly ConcurrentDictionary<int, DateTime> _readThrough = new();
+
+    /// <summary>The servers with a <see cref="ReadGapNote"/> no run has returned yet.</summary>
+    private readonly ConcurrentDictionary<int, bool> _gapUnreported = new();
 
     /// <summary>The tick source for the store time reported on <see cref="RdsIngestOutcome.StoreMs"/>. Null is the process stopwatch.</summary>
     internal Func<long>? StoreClock { get; init; }
@@ -112,6 +133,7 @@ public sealed class RdsWaitInsightsIngestor
         string host,
         string? loginConnectionString = null,
         AwsRoleKey? role = null,
+        int scheduleMinutes = 5,
         CancellationToken cancellationToken = default)
     {
         var endpoint = RdsEndpoint.TryParse(host);
@@ -134,8 +156,10 @@ public sealed class RdsWaitInsightsIngestor
 
         var store = new RdsStorePhase(StoreClock);
         var described = new RdsCpuIngestor.DescribedPerformanceInsights();
-        List<PgWaitInsightsCollector.Row> rows;
+        var written = 0;
         var ownStatementsLeftOut = 0;
+        /* A fault of the store write is not one of Performance Insights: the handlers below let it through as it is. */
+        var storing = false;
 
         try
         {
@@ -164,18 +188,44 @@ public sealed class RdsWaitInsightsIngestor
 
                 var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
                 var end = (UtcNow ?? (() => DateTime.UtcNow))() - SettleMargin;
-                var start = watermark.HasValue && watermark.Value > end - LookbackWindow ? watermark.Value : end - LookbackWindow;
+                var last = _readThrough.TryGetValue(serverId, out var through) && !(watermark > through) ? through : watermark;
+                var oldest = end - MaxBackfill;
+                var start = last is not { } from ? end - LookbackWindow : from > oldest ? from : oldest;
 
                 if (end - start < MinimumWindow)
                 {
                     return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
                 }
 
+                if (last < oldest)
+                {
+                    _gapUnreported[serverId] = true;
+                }
+
                 using var pi = _piClientFactory(parsed.Region, role);
-                var response = await pi.DescribeDimensionKeysAsync(BuildRequest(dbiResourceId, start, end), cancellationToken);
-                rows = BuildRows(response, start, end, out ownStatementsLeftOut);
+                var limit = WindowLimit(scheduleMinutes);
+
+                for (var asked = 0; asked < limit && end - start >= MinimumWindow; asked++)
+                {
+                    var stop = end - start > LookbackWindow ? start + LookbackWindow : end;
+                    var response = await pi.DescribeDimensionKeysAsync(BuildRequest(dbiResourceId, start, stop), cancellationToken);
+                    var rows = BuildRows(response, start, stop, out var own);
+                    ownStatementsLeftOut += own;
+
+                    if (rows.Count > 0)
+                    {
+                        storing = true;
+                        written += await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
+                            PgWaitInsightsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "wait row(s)", "Performance Insights",
+                            cancellationToken, collectionTime: stop < end ? stop + SettleMargin : null));
+                        storing = false;
+                    }
+
+                    _readThrough[serverId] = stop;
+                    start = stop;
+                }
             }
-            catch (Exception ex) when (_lookups is not null && ex is not (OperationCanceledException or NpgsqlException))
+            catch (Exception ex) when (!storing && _lookups is not null && ex is not (OperationCanceledException or NpgsqlException))
             {
                 /* The same two drops as the CPU ingestor (#11768, #9522): an instance that has Performance Insights off keeps its writer and loses its resource id, and any
                    other failure of a call addressed to the instance drops what named it. */
@@ -213,7 +263,7 @@ public sealed class RdsWaitInsightsIngestor
         {
             throw new PerformanceInsightsOffException(PerformanceInsightsOffException.WaitsSentence, ex);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!storing && ex is not OperationCanceledException)
         {
             _logger?.LogWarning(
                 "Performance Insights waits unavailable for {Server}: {Message} - waits by statement are skipped for this target this cycle, every other collector is unaffected.",
@@ -228,16 +278,19 @@ public sealed class RdsWaitInsightsIngestor
             _logger?.LogDebug("Performance Insights waits for {Server}: {Count} of the service's own statement(s) left out of the stored rows.", storageName, ownStatementsLeftOut);
         }
 
-        if (rows.Count == 0)
-        {
-            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
-        }
+        var gapNote = _gapUnreported.TryRemove(serverId, out _) ? ReadGapNote : null;
 
-        var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
-            PgWaitInsightsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "wait row(s)", "Performance Insights",
-            cancellationToken));
+        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = gapNote };
+    }
 
-        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
+    /// <summary>
+    /// The most requests of one run, one request a window, made one after another: the windows the schedule itself spans plus
+    /// <see cref="CatchUpWindows"/>, so a run always gains on the clock, and never more than <see cref="MaxBackfill"/> holds.
+    /// </summary>
+    internal static int WindowLimit(int scheduleMinutes)
+    {
+        var spanned = Math.Ceiling(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(scheduleMinutes) / LookbackWindow.TotalMinutes);
+        return (int)Math.Min(spanned + CatchUpWindows, MaxBackfill / LookbackWindow);
     }
 
     /// <summary>The request: <c>db.load.avg</c> grouped by tokenized statement (id, text and the engine's db_id, the 25 busiest) and partitioned by wait event (name and type).</summary>

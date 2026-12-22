@@ -1298,7 +1298,7 @@ internal static class PgDisplay
 
     internal static IndexUsageRow IndexUsage(DarlingPgIndexUsageReader.PgIndexUsageRow row)
     {
-        var blocked = row.IsPrimaryKey || row.SupportsConstraint || row.IsUnique || row.IsReplicaIdentity;
+        var blocked = row.IsPrimaryKey || row.SupportsConstraint || row.IsUnique || row.IsReplicaIdentity || row.IsAttached == true;
         var unscanned = row.IsValid && !blocked && row.ScansInWindow == 0 && row.SampleCount >= 2;
 
         var droppability = !row.IsValid
@@ -1306,7 +1306,13 @@ internal static class PgDisplay
             : row.IsPrimaryKey
                 ? "no - backs the PRIMARY KEY"
                 : blocked
-                    ? (row.IsReplicaIdentity ? "no - is the REPLICA IDENTITY" : "no - backs a constraint")
+                    ? row.IsReplicaIdentity
+                        ? "no - is the REPLICA IDENTITY"
+                        : row.SupportsConstraint
+                            ? "no - backs a constraint"
+                            : row.IsAttached == true
+                                ? "no - attached to the partitioned table's index, only that one can be dropped"
+                                : "no - UNIQUE, dropping it removes the uniqueness it enforces"
                     : row.SampleCount < 2
                         ? "too early to say - only one sample"
                         : row.ScansInWindow > 0
@@ -2675,7 +2681,7 @@ internal static class PgDisplay
                     TableBytes = foreignKey ? r.TableBytes : null,
                     Scans = foreignKey ? null : r.Scans,
                     CoveringScans = foreignKey ? null : r.CoveringScans,
-                    CanItGo = foreignKey ? "" : r.Droppable == true ? "Yes" : "No: backs a constraint or the replica identity",
+                    CanItGo = foreignKey ? "" : r.Droppable == true ? "Yes" : "No: backs a constraint or the replica identity, or enforces uniqueness the covering index does not",
                     Fix = DarlingPgIndexGapsReader.FixStatement(r) ?? "",
                     CaptureTime = SnapshotTime(r.CapturedAt),
                     CaptureTimeUtc = r.CapturedAt,

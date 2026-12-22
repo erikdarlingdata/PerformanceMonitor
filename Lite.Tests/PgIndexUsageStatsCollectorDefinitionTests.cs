@@ -249,7 +249,7 @@ public class PgIndexUsageStatsCollectorDefinitionTests
     {
         var columns = PgIndexUsageStatsCollector.Instance.PayloadColumns;
 
-        Assert.Equal(24, columns.Count);
+        Assert.Equal(25, columns.Count);
         Assert.Equal(
             new[]
             {
@@ -260,7 +260,7 @@ public class PgIndexUsageStatsCollectorDefinitionTests
                 "is_unique", "is_primary_key", "is_valid", "is_ready",
                 "is_replica_identity", "is_partial", "is_expression", "supports_constraint",
                 "index_method", "column_count", "index_definition",
-                "last_scan", "stats_reset",
+                "last_scan", "stats_reset", "is_attached",
             },
             columns.Select(c => c.Name).ToArray());
 
@@ -272,6 +272,7 @@ public class PgIndexUsageStatsCollectorDefinitionTests
         Assert.Equal(CollectorColumnType.Varchar, columns[21].Type);     // index_definition
         Assert.Equal(CollectorColumnType.Timestamp, columns[22].Type);   // last_scan
         Assert.Equal(CollectorColumnType.Timestamp, columns[23].Type);   // stats_reset
+        Assert.Equal(CollectorColumnType.Boolean, columns[24].Type);     // is_attached
     }
 
     /// <summary>
@@ -293,6 +294,7 @@ public class PgIndexUsageStatsCollectorDefinitionTests
                 "CREATE INDEX widget_status_idx ON public.widget USING btree (status, qty)",
                 new DateTime(2026, 8, 19, 6, 30, 0, DateTimeKind.Unspecified),
                 new DateTime(2026, 5, 18, 7, 4, 22, DateTimeKind.Unspecified),
+                true,                                       // is_attached
             });
 
         var rows = await PgIndexUsageStatsCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -326,6 +328,7 @@ public class PgIndexUsageStatsCollectorDefinitionTests
             row.IndexDefinition);
         Assert.Equal(new DateTime(2026, 8, 19, 6, 30, 0), row.LastScan);
         Assert.Equal(new DateTime(2026, 5, 18, 7, 4, 22), row.StatsReset);
+        Assert.True(row.IsAttached);
     }
 
     /// <summary>
@@ -351,6 +354,7 @@ public class PgIndexUsageStatsCollectorDefinitionTests
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
                 DBNull.Value, DBNull.Value, DBNull.Value,
+                DBNull.Value,
                 DBNull.Value,
                 DBNull.Value,
             });
@@ -394,6 +398,7 @@ public class PgIndexUsageStatsCollectorDefinitionTests
                 true, true, true, true, false, false, false, true,
                 "btree", 1,
                 "CREATE UNIQUE INDEX widget_pkey ON public.widget USING btree (id)",
+                DBNull.Value,
                 DBNull.Value,
                 DBNull.Value,
             });
