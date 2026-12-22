@@ -18,36 +18,30 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The hourly rollup of <c>collect.collection_log</c> (V186, #5810): one row per (server, collector, closed hour) holding every decomposable
-/// aggregate <c>get_collection_health</c> reads, plus a duration histogram, so the 7-day read sums about 168 rows per collector.
-/// <para>Counts and sums add across hours. The AVG is kept as <c>duration_sum</c> and <c>duration_count</c>, maxima and newest instants take a
-/// MAX. Exact p95 cannot be rebuilt, so each row carries <c>duration_histogram</c>, a count of timed runs per slot of
-/// <see cref="DurationBucketBounds"/>.</para>
-/// <para><see cref="RollUpAsync"/> runs on the store self-metrics sweep. One statement recomputes the last <see cref="RecomputeHours"/> closed
-/// hours every pass, so a late write is counted, plus at most <see cref="CatchUpHours"/> older missing closed hours, newest first. It writes only
-/// rows that are new or differ from the stored row, so a quiet hour makes no row version, WAL or dead row and keeps its all-visible bit. A second
-/// statement deletes hours older than <see cref="RetentionHours"/>.</para>
-/// <para>A rolled hour holds a row for every collector that ran in it. Any other hour (the open hour, a backlog, hours while a pass fails) is read
-/// from the raw log. The status predicates are baked in when an hour is rolled, so a predicate change reaches only later hours until older ones
-/// age out.</para>
+/// The hourly rollup of <c>collect.collection_log</c> (V186, #5810): one row per (server, collector, closed hour) with
+/// the decomposable aggregates <c>get_collection_health</c> reads, plus a duration histogram since exact p95 cannot be
+/// rebuilt. The AVG is kept as <c>duration_sum</c> and <c>duration_count</c>.
+/// <para><see cref="RollUpAsync"/> (store self-metrics sweep) recomputes the last <see cref="RecomputeHours"/> closed
+/// hours each pass to count late writes, plus at most <see cref="CatchUpHours"/> older missing ones, newest first. Only
+/// new or changed rows are written, so a quiet hour makes no row version, WAL or dead row and keeps its all-visible bit.
+/// A second statement deletes hours older than <see cref="RetentionHours"/>.</para>
+/// <para>A rolled hour has a row for every collector that ran in it. Any other hour is read from the raw log. Status
+/// predicates are baked in at roll time, so a change reaches only later hours until older ones age out.</para>
 /// </summary>
 public static class CollectionLogHourly
 {
     /// <summary>
-    /// Hours kept: 31 days plus 3 hours (#8549). The 7-day health read needs the closed hours after its partial first hour. The Daily Summary
-    /// month read (<c>DailySummarySql.RangeSql</c>, up to 743 hours before the current hour) takes closed-hour counts from the table. At 7 days the
-    /// other 573 or so hours were read raw: on a field store 109 chunks and 735,000 rows, 771 ms of a 2.6 s read. Each read takes only the hours
-    /// inside its window, so keeping more changes no answer. The margin covers a late sweep.
+    /// Hours kept (#8549): enough for the Daily Summary month read (<c>DailySummarySql.RangeSql</c>) to take its closed
+    /// hours from this table instead of the raw log. Each read takes only the hours inside its window, so keeping more
+    /// changes no answer. The margin covers a late sweep.
     /// </summary>
     public const int RetentionHours = 31 * 24 + 3;
 
     /// <summary>Closed hours every pass recomputes from the raw log, to count runs written late into an hour.</summary>
     public const int RecomputeHours = 2;
 
-    /// <summary>The most missing closed hours one pass rolls up besides the <see cref="RecomputeHours"/> it always
-    /// recomputes, newest first (coordinator ruling on #5810): a store with a 31-day backlog is caught up in about 31
-    /// passes, and no pass reads more than its own hours of the raw log (at most this many plus <see cref="RecomputeHours"/>):
-    /// the scan is per hour, so a pass late in a backfill reads no more than the first.</summary>
+    /// <summary>The most missing closed hours one pass rolls up besides <see cref="RecomputeHours"/>, newest first (#5810).
+    /// The scan is per hour, so a pass late in a backfill reads no more of the raw log than the first.</summary>
     public const int CatchUpHours = 24;
 
     /// <summary>Command timeout of each of the pass's two statements.</summary>
@@ -63,12 +57,11 @@ public static class CollectionLogHourly
     public const int TopBoundMs = 3_600_000;
 
     /// <summary>
-    /// The histogram's slot bounds in milliseconds, shared by the writer (<see cref="UpsertSql"/>) and the read. Bound <c>i</c> (0 to 39) is
-    /// <c>ceil(3,600,000 ^ (i / 39))</c>: 40 log-spaced bounds from 1 ms to 1 hour, each about 1.47 times the last, so a slot's upper bound is
-    /// within 47% of any duration in it. The ceiling keeps the small bounds distinct.
-    /// <para>Slot <c>s</c> counts timed runs with exactly <c>s</c> bounds below the duration (<see cref="SlotOf"/>): slot 0 is up to 1 ms, slot
-    /// <c>s</c> (1 to 39) is above bound <c>s - 1</c> and up to bound <c>s</c>, and slot 40 is above an hour. A histogram has <see cref="SlotCount"/>
-    /// slots, and slot <c>s</c>'s upper bound is bound <c>s</c> (<see cref="UpperBoundOfSlot"/>).</para>
+    /// The histogram's slot bounds in ms, shared by <see cref="UpsertSql"/> and the read: log-spaced from 1 ms to 1 hour, so
+    /// a slot's upper bound is within 47% of any duration in it. The ceiling keeps the small bounds distinct.
+    /// <para>Slot <c>s</c> counts timed runs with exactly <c>s</c> bounds below the duration (<see cref="SlotOf"/>): slot 0
+    /// is up to 1 ms and the last is above an hour. Slot <c>s</c>'s upper bound is bound <c>s</c>
+    /// (<see cref="UpperBoundOfSlot"/>).</para>
     /// </summary>
     public static readonly int[] DurationBucketBounds = BuildBounds();
 
@@ -256,17 +249,15 @@ GROUP BY
 )";
 
     /// <summary>
-    /// One pass's upsert. <c>$1</c> is the current hour (exclusive end), <c>$2</c> the oldest hour kept, <c>$3</c> the first hour every pass
-    /// recomputes, <c>$4</c> <see cref="DurationBucketBounds"/>. It recomputes the hours of <see cref="RecomputeCtesSql"/> and writes the rows that
-    /// are new or differ from the stored row. It returns the rows recomputed and the rows written.
+    /// One pass's upsert. <c>$1</c> is the current hour (exclusive end), <c>$2</c> the oldest hour kept, <c>$3</c> the first
+    /// hour every pass recomputes, <c>$4</c> <see cref="DurationBucketBounds"/>. Returns rows recomputed and rows written.
     /// </summary>
     /// <remarks>
-    /// <para>The <c>changed</c> step keeps pairs with no stored row or a stored row differing in any column, so a quiet recompute writes nothing.
-    /// Every value column is an integer, bigint, timestamp or integer array, so equality is exact and <c>IS DISTINCT FROM</c> treats two NULLs as
-    /// equal. The stored row is probed per row through the primary key: the lateral subquery with <c>OFFSET 0</c> cannot be flattened into a join
-    /// the planner might run as a scan of the whole table.</para>
-    /// <para>This is a C# comment on purpose: <c>StoreSqlClockDisciplineTests</c> learns naive timestamp column names from the words of every SQL
-    /// literal here, so column types written inside the statement would register a column.</para>
+    /// <para><c>changed</c> keeps only new or differing rows. The lateral subquery's <c>OFFSET 0</c> stops it being flattened
+    /// into a join the planner might run as a whole-table scan. Value columns are exact types, so
+    /// <c>IS DISTINCT FROM</c> compares them safely.</para>
+    /// <para>A C# comment on purpose: <c>StoreSqlClockDisciplineTests</c> learns naive timestamp column names from the words
+    /// of every SQL literal here, so column types written inside the statement would register a column.</para>
     /// </remarks>
     internal static readonly string UpsertSql = $@"
 WITH {RecomputeCtesSql},

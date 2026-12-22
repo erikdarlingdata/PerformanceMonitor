@@ -15,22 +15,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-column planner statistics from <c>pg_stats</c> (#2543), the companion to plan capture. A plan shows the
-/// symptom of a bad row estimate and this shows the cause.
-///
-/// <para>The value columns are deliberately not collected. <c>most_common_vals</c> and <c>histogram_bounds</c>
-/// hold raw column values (names, email addresses), and storing them would copy customer data into the
-/// monitoring store under our retention (same exposure as #2538). <c>most_common_freqs</c> carries the skew
-/// signal without values.</para>
-///
-/// <para><c>n_distinct</c> is a ratio of the row count when negative (<c>-1</c> means every row is distinct), so
-/// any read that formats it has to branch on the sign.</para>
-///
-/// <para>Two legitimate empties: the size floor, and <c>pg_stats</c> filtering on <c>has_column_privilege</c>
-/// (a <c>pg_monitor</c>-only role sees zero rows, and row-level security empties the view too). No helper is
-/// installed. <see cref="PgColumnStatsCoverage"/> tells the two apart at read time (#3154).</para>
-///
-/// <para>Per-database, because <c>pg_stats</c> describes the connected database only.</para>
+/// Per-column planner statistics from <c>pg_stats</c> (#2543), the cause behind a plan's bad row estimate.
+/// <para>Value columns (<c>most_common_vals</c>, <c>histogram_bounds</c>) are deliberately not collected: they hold raw
+/// customer data such as names and email addresses (#2538). <c>most_common_freqs</c> carries the skew signal without
+/// values.</para>
+/// <para><c>n_distinct</c> is a ratio of row count when negative (<c>-1</c> is all distinct), so reads branch on the
+/// sign. Per-database, as <c>pg_stats</c> describes the connected database only.</para>
+/// <para>Two legitimate empties: the size floor, and <c>pg_stats</c> filtering on <c>has_column_privilege</c> (a
+/// <c>pg_monitor</c>-only role sees zero rows, and row-level security empties it too). No helper is installed.
+/// <see cref="PgColumnStatsCoverage"/> tells the two apart at read time (#3154).</para>
 /// </summary>
 public sealed class PgColumnStatsCollector : PostgresCollectorDefinitionBase<PgColumnStatsCollector.Row>
 {
@@ -40,13 +33,11 @@ public sealed class PgColumnStatsCollector : PostgresCollectorDefinitionBase<PgC
     {
     }
 
-    /// <param name="DatabaseName">The database these statistics describe. The collector runs once per database,
-    /// so without it rows from two databases that share a schema collide (#2599).</param>
+    /// <param name="DatabaseName">The database described. Without it, rows from databases sharing a schema collide
+    /// (#2599).</param>
     /// <param name="NDistinct">Negative values are a ratio of row count, not a quantity.</param>
-    /// <param name="Correlation">Physical/logical ordering correlation. Near zero explains an index scan
-    /// rejected on an indexed column.</param>
-    /// <param name="TopValueFrequency">The share of the table held by the most common value, from
-    /// <c>most_common_freqs[1]</c>. The parameter-sensitivity signal, carrying no value.</param>
+    /// <param name="Correlation">Physical/logical order correlation. Near zero explains a rejected index scan.</param>
+    /// <param name="TopValueFrequency">Share held by the most common value, the parameter-sensitivity signal.</param>
     /// <param name="CommonValueCount">How many entries the MCV list holds, without the values.</param>
     public readonly record struct Row(
         string? DatabaseName,
@@ -61,12 +52,8 @@ public sealed class PgColumnStatsCollector : PostgresCollectorDefinitionBase<PgC
         int? CommonValueCount);
 
     /// <summary>
-    /// Tables at or above this catalog page count are read. Statistics on a tiny table cannot produce a
-    /// noticeable misestimate. 128 pages is 1 MB at the default block size.
-    ///
-    /// <para>Named because the read that reports "nothing on this server reaches N pages" must quote the figure
-    /// the query filters on (#3154). Interpolated into <c>QueryText</c>, like
-    /// <c>PgTableBloatStatsCollector.MinimumHeapBytes</c>.</para>
+    /// Tables at or above this catalog page count are read, as statistics on a tiny table cannot cause a noticeable
+    /// misestimate. Named so the "nothing reaches N pages" read quotes the figure the query filters on (#3154).
     /// </summary>
     public const long MinimumRelPages = 128;
 

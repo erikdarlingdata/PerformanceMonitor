@@ -9,21 +9,15 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V320 (#9705): <c>collect.query_tag_sightings_slim</c>, the short form of a query-tag sighting that outlives the sighting. The
-/// sightings table is kept as long as the raw rows of the collectors that write it, while the tag reads also join tiers that keep data
-/// longer. The retention purge appends each sighting it deletes here, in the statement that deletes it, and the map rebuild resolves a
-/// key with no sighting left from these rows, so a rule on the database, object, application, login or host tags a key for as long as
-/// any usage row of it is kept. A key that has a sighting is resolved from its sightings alone (<see cref="QueryTagMapBuilder"/> has what
-/// an extend does in between).
-///
-/// <para>The row has no <c>text_sample</c> (up to <see cref="QueryTagSchema.TextSampleMaxLength"/> characters, most of a sighting's
-/// width), so a <c>text</c> or <c>text_tag</c> rule reads only the sightings table. The statement text tables are no source for an older
-/// key: they are pruned on the raw rows' horizon too.</para>
-///
-/// <para>The table is append only and has no key: the move is a plain INSERT at the end of the heap and the right edge of the one index,
-/// in <c>last_seen</c> order, where a unique key would make every slice touch leaf pages all over the table. A caller and database that
-/// aged out, came back and aged out again therefore has more than one row. The rebuild resolves a key from all its rows, so an equal row
-/// changes nothing, and each row leaves on its own <c>last_seen</c>.</para>
+/// V320 (#9705): <c>collect.query_tag_sightings_slim</c>, the short form of a query-tag sighting that outlives it, since
+/// tag reads join tiers that keep data longer than the sightings. The retention purge appends each sighting it deletes
+/// here in the deleting statement, and the map rebuild resolves a key with no sighting left from these rows. A key that
+/// has a sighting is resolved from its sightings alone (<see cref="QueryTagMapBuilder"/>).
+/// <para>No <c>text_sample</c> (<see cref="QueryTagSchema.TextSampleMaxLength"/>, most of a row's width), so a
+/// <c>text</c> or <c>text_tag</c> rule reads only the sightings table. The statement text tables are pruned on the raw
+/// horizon too.</para>
+/// <para>Append only with no key: a unique key would make every slice touch leaf pages all over the table, so a key can
+/// have several rows. The rebuild resolves a key from all of them, and each leaves on its own <c>last_seen</c>.</para>
 /// </summary>
 public static class QueryTagSlimSightings
 {
@@ -65,11 +59,9 @@ COMMENT ON TABLE collect.query_tag_sightings_slim IS 'A query-tag sighting past 
     public const int MoveSliceHours = 24;
 
     /// <summary>
-    /// The most rows one slice moves while a drain has a backlog (#9956). A move holds the row lock of every sighting it deletes until it
-    /// commits, and a sighting upsert touching one of those keys waits for it, under <see cref="QueryTagSightingWriter.CommandTimeoutSeconds"/>
-    /// (30 s). On a field-size backlog the move ran 3,900 to 7,000 rows a second, so a day of 1,134,777 rows held its locks 160.9 s. At the
-    /// slowest of those rates this cap is 6.4 s. The WAL a row writes is the same in any slice, so a smaller slice does not slow the drain,
-    /// whose pace is the WAL pacer's.
+    /// The most rows one slice moves while a drain has a backlog (#9956). A move holds every deleted sighting's row lock
+    /// until commit, and an upsert of one of those keys waits under <see cref="QueryTagSightingWriter.CommandTimeoutSeconds"/>,
+    /// so the slice is capped. A smaller slice does not slow the drain, whose pace is the WAL pacer's.
     /// </summary>
     public const int MoveSliceRowCap = 25_000;
 
@@ -148,12 +140,12 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = E
 """;
 
     /// <summary>
-    /// The lower bound of a pass's first probe (#9956): the stored point the last slice moved through, while fewer than two vacuums of the
-    /// sightings table have finished since that move. No row when there is no stored point, or two vacuums have finished (the first may have
-    /// started before the move committed and kept its dead tuples), or the count is below the stored one (the statistics were reset). Then
-    /// the probe starts from the bottom of the index, which finds any sighting with a <c>last_seen</c> below the old bound. The writer never
-    /// writes one (it stamps <c>now()</c>, or that less <see cref="QueryTagSightingWriter.ReSightingBackdate"/>), so such a row comes only
-    /// from outside the service, such as a restore. <c>$1</c> is the server id the bound is stored under.
+    /// The lower bound of a pass's first probe (#9956): the point the last slice moved through, while fewer than two vacuums
+    /// of the sightings table have finished since (the first may have started before the commit and kept its dead tuples).
+    /// No row when there is no point, two vacuums have finished, or the count is below the stored one (statistics reset), and
+    /// the probe then starts at the bottom of the index. Only an outside source such as a restore writes a <c>last_seen</c>
+    /// below the old bound, as the writer stamps <c>now()</c>, or that less
+    /// <see cref="QueryTagSightingWriter.ReSightingBackdate"/>. <c>$1</c> is the server id.
     /// </summary>
     public const string DrainStartBoundSql = $"""
 SELECT b.state_value::timestamptz
@@ -166,19 +158,16 @@ WHERE b.server_id = $1 AND b.collector_name = '{MoveStateOwner}' AND b.state_key
 """;
 
     /// <summary>
-    /// Deletes one slice of expired sightings and appends their slim rows in the same statement: a sighting is never gone without its slim
-    /// row, and a failed statement leaves both tables as they were. <c>$1</c> is the cutoff, <c>$2</c> and <c>$3</c> the slice's start and
-    /// end as a probe returned them. The range alone does not choose the plan (#9705): the planner takes the index scan, so the purge runs
-    /// the statement in a transaction of its own after <c>SET LOCAL enable_indexscan = off</c> (#9796,
-    /// DarlingRetention.WithSliceDeleteScanSettingAsync), which ends with that transaction. The DELETE then finds its slice through a bitmap of
-    /// the <c>last_seen</c> index and reads the heap in block order. The planner prices that plan 3.7 times its own pick, so the setting
-    /// forces it. On a lab store a day of 402,668 rows spread over the heap moves in 5.74 s against 55.11 s by the index scan, and a day in
-    /// heap order in 4.91 s against 3.81 s. It is on for every slice because 27 of that store's 28 days are of the first kind. The statement's
-    /// row count is the rows deleted, which is the rows inserted.
-    /// <para>#10099: a slim row carries the later of the sighting's own time and its stamp (<see cref="QueryTagSightingStamps"/>), so a key
-    /// whose last plain re-sighting came after its sighting row was written leaves with its true last-seen. A key whose stamp is at or past
-    /// the cutoff is not in the slice: <see cref="QueryTagSightingStamps.RestampLiveSql"/> lifted its row out of the range first. The left
-    /// join reads the stamps once and hashes them under <see cref="QueryTagSightingStamps.SliceJoinSettingsSql"/>, which the purge sets.</para>
+    /// Deletes one slice of expired sightings and appends their slim rows in one statement, so no sighting is gone without
+    /// its slim row. <c>$1</c> is the cutoff, <c>$2</c> and <c>$3</c> the slice's start and end from a probe. The range alone
+    /// does not choose the plan (#9705): the purge runs it in its own transaction after
+    /// <c>SET LOCAL enable_indexscan = off</c> (#9796, DarlingRetention.WithSliceDeleteScanSettingAsync), because the planner
+    /// otherwise takes an index scan that is slower when the rows are spread over the heap. The row count is rows deleted,
+    /// which equals rows inserted.
+    /// <para>A slim row carries the later of the sighting's time and its stamp (#10099, <see cref="QueryTagSightingStamps"/>).
+    /// A key stamped at or past the cutoff is not in the slice, as <see cref="QueryTagSightingStamps.RestampLiveSql"/> lifted
+    /// it out first. The stamps are hashed once under <see cref="QueryTagSightingStamps.SliceJoinSettingsSql"/>, which the
+    /// purge sets.</para>
     /// </summary>
     public const string MoveSliceSql = """
 WITH moved AS (
