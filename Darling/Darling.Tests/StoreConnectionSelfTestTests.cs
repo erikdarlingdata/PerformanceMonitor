@@ -235,7 +235,7 @@ public sealed class StoreConnectionSelfTestTests
     }
 
     private static string NoPassword(string hostPart) =>
-        hostPart + ";Username=darling;Database=darling;SSL Mode=Disable;Pooling=false;Timeout=10;Passfile=no-such-pgpass-file";
+        hostPart + ";Username=darling;Database=darling;SSL Mode=Disable;Pooling=false;Timeout=10";
 
     private static void AssertAskedForAPassword(IReadOnlyList<StoreConnectionSelfTest.LayerResult> results)
     {
