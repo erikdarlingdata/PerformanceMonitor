@@ -17,14 +17,11 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Drill-down for a PostgreSQL-target pass (#3542), the engine sibling of <see cref="PgDrillDownCollector"/> behind the
-/// same <see cref="IDrillDownCollector"/> seam and the same walk: per finding, split the story path into keys, run the
-/// drill-downs those keys ask for, keep whatever was collected when one fails, and let shutdown residue unwind to the
-/// pass's one Information line (#2299).
-///
-/// <para>There is no <c>DeSkew</c> here: <c>pg_statement_stats</c> stamps <c>collection_time</c> host-UTC, and the SQL
-/// Server twin's <c>CreationTimeClockFrameDisciplineTests</c> counts are pinned by exact file path and do not list these
-/// files.</para>
+/// Drill-down for a PostgreSQL-target pass (#3542), the engine sibling of <see cref="PgDrillDownCollector"/> behind
+/// <see cref="IDrillDownCollector"/>: per finding, run the drill-downs its story keys ask for, keep what was collected when one
+/// fails, and let shutdown residue unwind to the pass's one Information line (#2299).
+/// <para>No <c>DeSkew</c>: <c>pg_statement_stats</c> stamps <c>collection_time</c> host-UTC, and the SQL Server twin's
+/// <c>CreationTimeClockFrameDisciplineTests</c> counts are pinned by exact file path and do not list these files.</para>
 /// </summary>
 public sealed partial class PgTargetDrillDownCollector : IDrillDownCollector
 {
@@ -38,14 +35,11 @@ public sealed partial class PgTargetDrillDownCollector : IDrillDownCollector
     }
 
     /// <summary>
-    /// Enriches each finding's DrillDown dictionary based on its story path, <see cref="PgDrillDownCollector"/>'s walk with
-    /// the PostgreSQL keys. The 0.5 display gate is the same: below it only a drill-down marked cheap-and-required may run.
-    ///
-    /// <para>#9966: the walk is <see cref="PgDrillDownCollector.EnrichEachAsync"/>. It checks the pass's token between
-    /// findings (#2299), and when the context carries a <see cref="AnalysisContext.DrillDownDeadline"/> (an on-demand pass)
-    /// each drill-down runs through a token that also ends at the deadline. A finding whose drill-down has not finished, or
-    /// is not reached, keeps no drill-down and is named in <see cref="AnalysisContext.DrillDownsLeftOutForTime"/> by its
-    /// root fact key. With no deadline (the scheduled pass) every drill-down runs to its end.</para>
+    /// Enriches each finding's DrillDown by story path, <see cref="PgDrillDownCollector"/>'s walk with PostgreSQL keys and the
+    /// same 0.5 display gate (below it only a cheap-and-required drill-down runs).
+    /// <para>#9966: <see cref="PgDrillDownCollector.EnrichEachAsync"/> checks the token between findings (#2299) and, with a
+    /// <see cref="AnalysisContext.DrillDownDeadline"/> (on-demand), ends each drill-down at it. Unfinished or unreached findings
+    /// keep none and are named in <see cref="AnalysisContext.DrillDownsLeftOutForTime"/>. With no deadline all run to the end.</para>
     /// </summary>
     public Task EnrichFindingsAsync(List<AnalysisFinding> findings, AnalysisContext context)
     {

@@ -16,15 +16,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #5313: the bounded fill behind the Top Queries reads. They rank candidate groups, look up each one's latest text,
-/// drop the WAITFOR shells and cap at <c>top</c>. A fixed over-fetch of five returns a short page when a window's
-/// top groups hold more shells, so this asks again with a larger candidate limit while the page is short and the
-/// last round filled its whole candidate limit. At most <see cref="MaxRounds"/> rounds, and the limit never passes
-/// <c>top + </c><see cref="MaxExtraCandidates"/>.
-/// <para>Each round reports its candidate count on its own row, not on the page rows (<see cref="ReadPageAsync{T}"/>):
-/// a round whose candidates were all trimmed returns no page row and would read as exhausted. Each statement ends
-/// <c>SELECT p.*, c.candidate_count FROM (count) AS c LEFT JOIN page AS p ON TRUE</c>, so <c>page_ord</c> (the
-/// page's last column) is NULL on the row that carries only the count.</para>
+/// #5313: the bounded fill behind the Top Queries reads, which drop WAITFOR shells after ranking and can come up short. It
+/// re-asks with a larger candidate limit while the page is short and the last round filled its limit, for at most
+/// <see cref="MaxRounds"/> rounds and never past <c>top + </c><see cref="MaxExtraCandidates"/>.
+/// <para>The candidate count comes on its own row (<see cref="ReadPageAsync{T}"/>), so a round with all candidates trimmed does
+/// not read as exhausted: <c>page_ord</c>, the last column, is NULL on that row.</para>
 /// </summary>
 public static class TopFill
 {
@@ -44,11 +40,9 @@ public static class TopFill
     public static int FirstCandidates(int top) => Clamp((long)top + FirstExtra);
 
     /// <summary>
-    /// #5815: the candidate limit the last round of <see cref="RunAsync{T}"/> could reach for <paramref name="top"/>:
-    /// <see cref="FirstCandidates"/> grown by <see cref="NextCandidates"/> until it stops. One run at this limit returns
-    /// what the rounds return, because the candidates are a prefix of one fixed order and a page is the first
-    /// <c>top</c> candidates the WAITFOR trim keeps. The Query Store read resolves text for every candidate key in one
-    /// batch (#10417), which measured cheaper than the per-row lookup, so it runs once at this limit.
+    /// #5815: the largest candidate limit <see cref="RunAsync{T}"/> could reach for <paramref name="top"/>. One run at it equals
+    /// the rounds, since candidates are a prefix of one fixed order. The Query Store read runs once at it, because batch text
+    /// resolution measured cheaper than the per-row lookup (#10417).
     /// </summary>
     public static int FinalCandidates(int top)
     {
@@ -66,14 +60,13 @@ public static class TopFill
     }
 
     /// <summary>
-    /// The next round's candidate limit, or null when the page holds <paramref name="top"/> rows, the candidates ran
-    /// out, the round bound is reached, or the limit cannot grow.
+    /// The next round's candidate limit, or null when the page is full, candidates ran out, rounds are used up or it cannot grow.
     /// </summary>
     /// <param name="top">Rows the caller asked for.</param>
     /// <param name="round">The round just run, 1-based.</param>
-    /// <param name="candidates">The candidate limit that round ran with.</param>
-    /// <param name="returned">Rows that round returned after the WAITFOR trim.</param>
-    /// <param name="candidateCount">How many candidates pass 1 produced, as the round reported it (0 when it found none).</param>
+    /// <param name="candidates">That round's candidate limit.</param>
+    /// <param name="returned">Rows it returned after the WAITFOR trim.</param>
+    /// <param name="candidateCount">Candidates pass 1 produced, as reported (0 when none).</param>
     public static int? NextCandidates(int top, int round, int candidates, int returned, int candidateCount)
     {
         if (returned >= top || round >= MaxRounds || candidateCount < candidates)

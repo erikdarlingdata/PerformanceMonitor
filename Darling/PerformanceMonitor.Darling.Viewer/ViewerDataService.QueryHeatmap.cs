@@ -67,24 +67,19 @@ public sealed partial class ViewerDataService
     internal static string HeatmapMetricExpr(HeatmapMetric metric) => QueryHeatmapHourly.MetricExpressions[Enum.IsDefined(metric) ? (int)metric : 0];
 
     /// <summary>
-    /// Builds the Query-Heatmap SQL for one metric, Lite's <c>GetQueryHeatmapAsync</c> query ported from DuckDB to Postgres.
-    /// <para>Dialect rewrites: <c>time_bucket</c> becomes <c>date_bin</c> with the Unix epoch as origin (it aligns 5-minute bins to :00/:05/:10 like
-    /// time_bucket). DuckDB's <c>ARG_MAX(query_hash, delta_execution_count)</c> has no Postgres equivalent, so the most-executed row of a group is a
-    /// <c>MAX</c> over a byte array the row builds: <c>int8send(delta_execution_count)</c> first (big-endian, and the <c>delta_execution_count &gt; 0</c>
-    /// filter keeps it positive, so the bytes order as the count does), then the hash, inline text and text digest. Among rows tied on the count the
-    /// later bytes decide, and PostgreSQL sorts a NULL element above any value, so a NULL-hash row that ties a named hash wins the cell.
-    /// The magnitude CASE, the <c>delta_execution_count &gt; 0</c> / <c>metric IS NOT NULL</c> filters and the $1/$2/$3 placeholders are Lite's verbatim.</para>
-    /// <para>#9993: two aggregates and no window function, because the chart draws the whole window with no cap and a row number per cell would
-    /// walk millions of rows three times. <c>per_hash</c> groups by cell and <c>query_hash</c> (a NULL hash is one group, #7881) and keeps each group's
-    /// most-executed row. <c>cells</c> groups those by cell: the group count is the cell's distinct queries and the largest array is its most-executed row.
-    /// <c>max(anyarray)</c> (see <see cref="ByteaMaxSql"/>) has a combine step, so each chunk is aggregated on its own and the results merged.
-    /// The hash is grouped under the <c>C</c> collation so a sort compares bytes in any locale, and the groups are the same in either collation.
-    /// The MCP reader's raw statement (<c>DarlingQueryHeatmapReader.BuildQueryHeatmapSql</c>) is these same two aggregates, with the bin width and
-    /// cap bound and the cells ordered newest first. Only its rollup statement for bins of an hour or more uses a row number.</para>
-    /// <para>#4233: the 120-character preview is resolved for the top row of each cell only. <c>base</c> reads <c>query_stats</c> directly, not
-    /// <c>v_query_stats</c> (#1767), so no row pays for the <c>query_text_dim</c> join. The inline <c>query_text</c> (populated only on pre-#1767 rows)
-    /// is cut to the preview width as it enters the array, with the digest beside it, so <c>LEFT(COALESCE(query_text, (SELECT … FROM query_text_dim …)), 120)</c>
-    /// runs once per cell.</para>
+    /// Query-Heatmap SQL for one metric, ported from Lite's <c>GetQueryHeatmapAsync</c>. The magnitude CASE, the
+    /// <c>delta_execution_count &gt; 0</c> / <c>metric IS NOT NULL</c> filters and $1/$2/$3 are Lite's verbatim.
+    /// <para><c>date_bin</c> with a Unix-epoch origin aligns bins like DuckDB <c>time_bucket</c>. No <c>ARG_MAX</c> in Postgres: the
+    /// most-executed row is a <c>MAX</c> over bytes of <c>int8send(delta_execution_count)</c> (big-endian, positive, so bytes order
+    /// as counts), hash, text and digest. Ties fall to the later bytes, and a NULL hash sorts above any named one, so it wins.</para>
+    /// <para>#9993: two aggregates, no window function, since the chart draws the whole window uncapped. <c>per_hash</c> groups by
+    /// cell and <c>query_hash</c> (NULL is one group, #7881) and <c>cells</c> by cell. <c>max(anyarray)</c>
+    /// (<see cref="ByteaMaxSql"/>) has a combine step, so chunks aggregate separately. The hash groups under <c>C</c> collation so
+    /// sorts compare bytes. The MCP raw statement (<c>DarlingQueryHeatmapReader.BuildQueryHeatmapSql</c>) is the same two
+    /// aggregates, newest first. Only its rollup statement (bins of an hour or more) uses a row number.</para>
+    /// <para>#4233: only each cell's top row gets the 120-character preview. <c>base</c> reads <c>query_stats</c>, not
+    /// <c>v_query_stats</c> (#1767), so no row pays for the <c>query_text_dim</c> join. Inline <c>query_text</c> (pre-#1767 rows)
+    /// is cut to preview width entering the array, so the <c>COALESCE</c> dim lookup runs once per cell.</para>
     /// </summary>
     public static string BuildQueryHeatmapSql(HeatmapMetric metric)
     {
@@ -163,11 +158,10 @@ public sealed partial class ViewerDataService
     private const int HeatmapBucketCount = 7;
 
     /// <summary>
-    /// Where this server's query_stats coverage starts for the window (#4966), through <see cref="DataWindowFloor"/>. The heatmap's cells come from the raw
-    /// table and the hourly cell table built from it (#9993), which holds no hour raw does not, so the probe is the raw table's. A rollup route added to the
-    /// read must move the probe to that rollup's floor (<see cref="DataWindowFloor.Source.TryForRollup"/>). The chart draws one column per 5-minute bin that
-    /// holds a row, so it cannot tell a server that did not exist yet from a quiet one: the caller names the earlier of this and the first bin it draws
-    /// (<see cref="ViewerEventDataStart.Of"/>). Null when the window holds no row and no logged run, and when it lies wholly before the coverage.
+    /// Where this server's query_stats coverage starts for the window (#4966). Cells come from raw and the hourly cell table built
+    /// from it (#9993), which holds no hour raw lacks, so the probe is raw's. A rollup route added to the read must move the probe
+    /// to its floor (<see cref="DataWindowFloor.Source.TryForRollup"/>). The caller names the earlier of this and the first drawn
+    /// bin (<see cref="ViewerEventDataStart.Of"/>). Null when the window has no row and no logged run, or lies before coverage.
     /// </summary>
     public Task<DateTime?> GetQueryHeatmapDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("query_stats"), serverId, startUtc, endUtc,

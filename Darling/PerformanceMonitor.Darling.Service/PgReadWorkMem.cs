@@ -16,24 +16,14 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Gives the statement-statistics reads on a PostgreSQL target enough <c>work_mem</c> to keep their result in memory (#9062).
-///
-/// <para><c>pg_stat_statements(...)</c> and <c>aurora_stat_statements(...)</c> are functions in FROM. The executor stores
-/// the whole function result in a tuplestore that <c>work_mem</c> caps, so at the default 4 MB a target holding about 9,600
-/// entries spilled a temp file on every call. The hourly text fetch spills the same way.</para>
-///
-/// <para>The read is sent as two statements in ONE command: a <c>set_config('work_mem', ..., true)</c> first, the read after
-/// it. Npgsql sends a multi-statement command as one extended-protocol batch with one Sync, which PostgreSQL runs as one
-/// implicit transaction, so the local setting ends with the read, nothing reaches the pooled connection, and no BEGIN or
-/// COMMIT shows in the target's statement statistics. The hourly text fetch carries a positional parameter, which Npgsql
-/// does not split on, so it sets the value in a transaction of its own. The caller moves past the first result with
-/// <c>NextResultAsync</c>.</para>
-///
-/// <para>The value is sized in the same statement from the target's <c>pg_stat_statements.max</c>, so it costs no extra
-/// round trip and needs no per-server state. Measured on PostgreSQL 18 with about 4,900 entries: the plain read stopped
-/// spilling between 2.1 and 2.2 MB (about 450 bytes an entry), and the text read needed about 3 KB an entry with 2 KB
-/// statements. The per-entry sizes leave headroom. The floor keeps a small <c>max</c> at the size the issue proved. The
-/// ceiling stays under work_mem's own limit (2047 MB). <c>work_mem</c> is a ceiling, not an allocation.</para>
+/// Gives the statement-statistics reads on a PostgreSQL target enough <c>work_mem</c> to avoid spilling (#9062):
+/// <c>pg_stat_statements(...)</c> and <c>aurora_stat_statements(...)</c> are FROM functions whose whole result sits in a
+/// <c>work_mem</c>-capped tuplestore.
+/// <para><c>set_config(..., true)</c> and the read are sent in ONE command: Npgsql sends one batch, one implicit
+/// transaction, so the setting ends with the read and no BEGIN/COMMIT shows in statement statistics. The hourly text fetch
+/// has a positional parameter, which Npgsql does not split on, so it uses its own transaction. The caller skips the first
+/// result with <c>NextResultAsync</c>.</para>
+/// <para>Sized in the same statement from <c>pg_stat_statements.max</c>, with a floor, under work_mem's 2047 MB limit.</para>
 /// </summary>
 internal static class PgReadWorkMem
 {

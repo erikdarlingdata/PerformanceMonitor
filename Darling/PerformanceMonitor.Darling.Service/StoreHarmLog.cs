@@ -57,14 +57,13 @@ internal readonly record struct StoreHarmEvent(DateTime StartedUtc, DateTime End
 internal sealed record CheckpointHarmFinding(StoreHarmEvent Harm, CheckpointSync Sync);
 
 /// <summary>
-/// What the service saw of one hourly window (#9549): the checkpoint syncs the minute samples saw finish, and the store
-/// operations that suffered during one. In process memory only, so it covers nothing before the service started.
+/// What the service saw of one hourly window (#9549): checkpoint syncs seen by the minute samples, and store operations
+/// that suffered during one. In process memory, so nothing before the service started.
 /// </summary>
 /// <param name="JudgedUtc">When the window was judged, UTC: right after the sweep stored the hour's checkpointer row.</param>
 /// <param name="Syncs">The syncs of the window, oldest first.</param>
-/// <param name="Findings">One per operation that overlapped a sync that can carry harm (one of at least
-/// <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/>), oldest first. An operation that overlapped several is
-/// stated against the longest of them.</param>
+/// <param name="Findings">One per operation overlapping a sync of at least
+/// <see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/>, oldest first, stated against the longest it overlapped.</param>
 internal sealed record CheckpointHarmVerdict(
     DateTime JudgedUtc, IReadOnlyList<CheckpointSync> Syncs, IReadOnlyList<CheckpointHarmFinding> Findings)
 {
@@ -80,15 +79,11 @@ internal sealed record CheckpointHarmVerdict(
 }
 
 /// <summary>
-/// The store operations that suffered, with their times, for the Store Checkpointer Pressure self-alert (#9549). The
-/// alert fires on harm: a store read or collector write that failed, was retried, was cut off or stalled while a
-/// checkpoint sync ran. Nothing else keeps two kinds with a time, so they are recorded here: a served read (MCP host, web
-/// API, composed panel) that ended at its deadline, and a collector write that ended in a transport fault or that the store
-/// answered after longer than <see cref="StalledWriteMs"/>. Failed and retried alert-pass reads come from
-/// <see cref="AlertReadFailureCounter.RecentReads"/>.
+/// Timed store operations that suffered, for the Store Checkpointer Pressure self-alert (#9549): a served read (MCP host,
+/// web API, composed panel) that ended at its deadline, and a collector write that ended in a transport fault or took longer
+/// than <see cref="StalledWriteMs"/>. Alert-pass reads come from <see cref="AlertReadFailureCounter.RecentReads"/>.
 /// <para>In memory because a record written to the store would be missing exactly when the store did not answer. A restart
-/// empties it, so the first window after a start covers only the new process. Bounded at <see cref="Capacity"/> events,
-/// the newest.</para>
+/// empties it. Holds the newest <see cref="Capacity"/> events.</para>
 /// </summary>
 internal sealed class StoreHarmLog
 {

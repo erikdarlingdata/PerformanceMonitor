@@ -18,15 +18,12 @@ using System.Xml.Linq;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// Shreds the raw <c>system_health</c> Extended Event XML into the eight warning-category record types, a C# port
-    /// of <c>sp_HealthParser</c>'s per-category xpath extraction. Pure and static like <see cref="DeadlockGraphParser"/>,
-    /// and a malformed event yields no record instead of throwing.
-    /// <para>It does not apply sp_HealthParser's warnings_only WHERE predicates, so events can be reprocessed and every
-    /// field needed to re-apply them is kept. The exception is <see cref="ParseSevereError"/>'s base floor (severity
-    /// &lt; 16 and the two connection-reset numbers), which the proc applies unconditionally.</para>
-    /// <para>Dispatch is by XE event name. An <c>sp_server_diagnostics_component_result</c> event routes on its component
-    /// node (system, resource, queryProcessing, ioSubsystem) and yields a record for that component alone.
-    /// IO issues is the only many-per-event category, so its parser returns a list.</para>
+    /// Shreds raw <c>system_health</c> XE XML into the eight warning-category records, a port of
+    /// <c>sp_HealthParser</c>'s xpath. Pure, and a malformed event yields no record instead of throwing.
+    /// <para>The proc's warnings_only predicates are not applied, so events can be reprocessed. The exception is
+    /// <see cref="ParseSevereError"/>'s base floor.</para>
+    /// <para>Dispatch is by XE event name. <c>sp_server_diagnostics_component_result</c> routes on its component and
+    /// yields that component's record alone. IO issues is the only many-per-event category, so it returns a list.</para>
     /// </summary>
     public static class SystemHealthParser
     {
@@ -133,12 +130,10 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Shreds an <c>error_reported</c> event into a <see cref="SevereErrorRecord"/>. Returns null for blank or
-        /// unparseable XML, and for the rows sp_HealthParser never surfaces even with <c>@warnings_only = 0</c>:
-        /// severity below 16 and error numbers 17830 and 18056. Applying that floor once here keeps every consumer on
-        /// the proc's base population. <see cref="SystemHealthSignificance.IsSignificant(SevereErrorRecord)"/> adds the
-        /// severity-19 raise. <see cref="SevereErrorRecord.DatabaseName"/> stays null because a DB-free shred cannot
-        /// run <c>DB_NAME</c>.
+        /// Shreds an <c>error_reported</c> event into a <see cref="SevereErrorRecord"/>. Null for blank or unparseable
+        /// XML, severity below 16, and errors 17830 and 18056, which sp_HealthParser never surfaces.
+        /// <see cref="SystemHealthSignificance.IsSignificant(SevereErrorRecord)"/> adds the severity-19 raise.
+        /// <see cref="SevereErrorRecord.DatabaseName"/> stays null: a DB-free shred cannot run <c>DB_NAME</c>.
         /// </summary>
         public static SevereErrorRecord? ParseSevereError(string? eventXml)
         {
