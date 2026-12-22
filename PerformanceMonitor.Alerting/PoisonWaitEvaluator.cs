@@ -14,19 +14,11 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The Poison Wait alert's threshold shape, shared by both engines (#3539), plus the SQL Server evaluation that
-/// consumes it. <see cref="PostgresAlertEvaluator.EvaluatePoisonWait"/> is the PostgreSQL half, and its three
-/// constants alias the ones here so the engines cannot drift.
-/// <para>One shape because "Poison Wait" is one alert name on both engines: one
-/// <see cref="IAlertEngineSettings.PoisonWaitEnabled"/> switch, one mute key, one history filter. Presence-flat
-/// CRITICAL on one row's avg-ms-per-wait crossing 500 ms pages on a single slow wait and misses a THREADPOOL storm of
-/// thousands of short waits, so both engines grade accumulated wait over a window (#2711, #3539).</para>
-/// <para>The bars sit about two orders of magnitude above the worst healthy window measured on each engine (#2711,
-/// #3539). Rows with <c>delta_wait_time_ms &gt; 0</c> and <c>delta_waiting_tasks = 0</c> (a task still waiting across
-/// the interval boundary) are summed.</para>
-/// <para>No engine-specific reason to diverge was found, so the constants are shared and not merely equal. THREADPOOL,
-/// RESOURCE_SEMAPHORE and RESOURCE_SEMAPHORE_QUERY_COMPILE share the PostgreSQL pair's trait (near-zero when healthy).
-/// A wait type that needs its own bar gets its own documented constant here.</para>
+/// The Poison Wait threshold shape shared by both engines (#3539), plus the SQL Server evaluation.
+/// <see cref="PostgresAlertEvaluator.EvaluatePoisonWait"/> aliases these constants. One alert name, switch, mute key and history
+/// filter across engines.
+/// <para>Both grade accumulated wait over a window: one row's average pages on a single slow wait and misses a THREADPOOL storm
+/// of short waits (#2711). Rows with wait time but zero waiting tasks (a wait still open across the interval) are summed.</para>
 /// </summary>
 public static class PoisonWaitEvaluator
 {
@@ -41,13 +33,9 @@ public static class PoisonWaitEvaluator
     public const double WindowMs = WindowMinutes * 60_000.0;
 
     /// <summary>
-    /// Warning fires when accumulated wait averages one task (SQL Server) or backend (PostgreSQL) continuously stuck
-    /// across the whole window: 600 seconds of wait per 10 minutes.
-    /// <para>Calibration (#2711 PostgreSQL, #3539 SQL Server): the worst healthy baselines measured sit about two orders
-    /// of magnitude below this bar. These waits are near-zero when healthy, and a full task pinned for ten straight
-    /// minutes is categorically not that.</para>
-    /// <para>Defined once as <c>FindingPageFloor.WaitProfileAvgWaitersFloor</c> (PerformanceMonitor.Analysis), because the
-    /// analysis findings' page floor must be this same bar and Analysis cannot reference this assembly (#7084).</para>
+    /// Warning at an average of one task or backend stuck across the whole window (calibration in #2711 and #3539).
+    /// Defined once as <c>FindingPageFloor.WaitProfileAvgWaitersFloor</c> so the analysis page floor is the same bar, because
+    /// Analysis cannot reference this assembly (#7084).
     /// </summary>
     public const double WarningAvgWaiters = PerformanceMonitor.Analysis.FindingPageFloor.WaitProfileAvgWaitersFloor;
 
@@ -88,14 +76,12 @@ public static class PoisonWaitEvaluator
     }
 
     /// <summary>
-    /// One SQL Server poison wait type over the bar, with the figures and prose the engine fires with. The strings live
-    /// here so the two engines' "Poison Wait" alerts read alike (same clauses, order and units), with only the noun
-    /// differing (a SQL Server "task" waits for a worker or a memory grant, a PostgreSQL "backend" waits on a page).
+    /// One SQL Server poison wait type over the bar, with the figures and prose the engine fires with. The strings live here so
+    /// both engines' alerts read alike, differing only in the noun (task or backend).
     /// </summary>
     /// <param name="WaitType">The wait type, as the mute-rule and history dimension.</param>
     /// <param name="Severity">Warning or Critical per <see cref="Grade"/>.</param>
-    /// <param name="AccumulatedWaitMs">The window's summed wait, the numeric history value (ms, the history formatter's
-    /// unit for this metric).</param>
+    /// <param name="AccumulatedWaitMs">The window's summed wait in ms, the numeric history value.</param>
     /// <param name="AccumulatedWaits">Waits completed inside the window, display only.</param>
     /// <param name="AvgWaiters">The normalized figure the bars are stated in.</param>
     /// <param name="BreachedAvgWaiters">Whichever bar was crossed, so the threshold text names it.</param>
@@ -135,15 +121,9 @@ public static class PoisonWaitEvaluator
     }
 
     /// <summary>
-    /// The SQL Server Poison Wait evaluation: one finding per wait type over the bar, worst first (severity, then
-    /// accumulated wait). Pure, like <see cref="PostgresAlertEvaluator.EvaluatePoisonWaits"/>: the engine owns the active
-    /// flag, the cooldown and the #2704 guard.
-    /// <para>Per wait type, not summed: THREADPOOL (worker starvation), RESOURCE_SEMAPHORE (memory-grant queueing) and
-    /// RESOURCE_SEMAPHORE_QUERY_COMPILE (compile-memory queueing) are different incidents with different remedies. Two
-    /// types each just under the bar do not fire, as in the PostgreSQL twin.</para>
-    /// <para>An empty input is both the healthy case and the collector-silent case. The engine tells them apart (it has
-    /// the list and <see cref="PoisonWaitAccumulation.ObservedIntervals"/>), and this function only says what is over
-    /// the bar.</para>
+    /// One finding per wait type over the bar, worst first. Pure: the engine owns the active flag, the cooldown and the #2704 guard.
+    /// <para>Per wait type, not summed: THREADPOOL, RESOURCE_SEMAPHORE and RESOURCE_SEMAPHORE_QUERY_COMPILE are different incidents.
+    /// An empty input is both healthy and collector-silent, and the engine tells them apart.</para>
     /// </summary>
     public static List<SqlServerFinding> EvaluateSqlServer(IReadOnlyList<PoisonWaitAccumulation>? rows)
     {

@@ -475,11 +475,9 @@ public sealed class FleetRollup
         + "collector is not running contributes nothing to this total whatever that server's deadlocks do.";
 
     /// <summary>
-    /// The sentence that keeps the two figures from being read as one measurement, the desktop wording of the service's
-    /// <see cref="FleetDeadlockCoverage.WindowNote"/>.
-    ///
-    /// <para>The windows differ on purpose. <see cref="TotalDeadlocks"/> counts the last hour, while coverage bands collection health
-    /// over a fixed trailing seven days, because the band thresholds are defined in days and an hour could not produce a band.</para>
+    /// Keeps the two figures from reading as one measurement, the desktop wording of <see cref="FleetDeadlockCoverage.WindowNote"/>.
+    /// <para>The windows differ on purpose: <see cref="TotalDeadlocks"/> counts the last hour, while the health bands behind
+    /// coverage are defined in days.</para>
     /// </summary>
     public const string DeadlockCoverageWindowNote =
         "Coverage bands each server's deadlock reader over the fixed trailing seven days of collection "

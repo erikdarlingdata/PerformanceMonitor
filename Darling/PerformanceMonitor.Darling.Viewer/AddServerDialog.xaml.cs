@@ -21,23 +21,14 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's Add / Edit server dialog, the control-plane authoring surface. It writes the server definition to
-/// <c>config.config_monitored_servers</c> through <see cref="ViewerDataService"/> so the running service collects it.
-/// <b>Test Connection</b> enqueues a <c>test_connect</c> command the SERVICE executes (it holds the network path and
-/// credentials) and polls the result.
-///
-/// <para>Auth + secrets: the service connects with Windows, SQL, service principal and managed identity (#3484), written
-/// as <c>integrated</c>, <c>sql</c> (password sealed to <see cref="ViewerPasswordKey"/>), <c>serviceprincipal</c> (secret
-/// in the same blob shape) and <c>managedidentity</c> (secret-less), never plaintext. A SQL credential PROFILE is
-/// resolved to its username + secret at write time. The interactive Entra modes have no headless connect path
-/// (<see cref="ServerStoreCredential"/>) and are blocked with a message. Favorites stay viewer-local
-/// (<see cref="ViewerServerStore.SetFavorite(int, bool, string[])"/>), filed under the server's id so they follow it
-/// through an edit of its host (#4768).</para>
-///
-/// <para>Engine (#3499): SQL Server (the default) and PostgreSQL. The PostgreSQL arm exposes the port (blank = 5432),
-/// reuses the Database/Encryption/Trust controls (the service maps the latter two onto sslmode), hides the SQL-Server-only
-/// controls, and pins auth to SQL, the one mode the PostgreSQL connect path honors, enforced again at save. The row shape
-/// matches <c>add_servers</c> exactly.</para>
+/// The Add / Edit server dialog: writes <c>config.config_monitored_servers</c> through <see cref="ViewerDataService"/> for the
+/// service to collect. <b>Test Connection</b> queues a <c>test_connect</c> command the service runs, as it holds the network path.
+/// <para>Auth (#3484): integrated, SQL, service principal and managed identity, with secrets sealed to
+/// <see cref="ViewerPasswordKey"/>, never plaintext. A credential profile is resolved at write time. Interactive Entra modes have no
+/// headless path and are blocked (<see cref="ServerStoreCredential"/>). Favorites stay viewer-local, filed under the server id so
+/// they survive a host edit (#4768).</para>
+/// <para>PostgreSQL (#3499) maps Encryption/Trust to sslmode and pins auth to SQL, enforced again at save.
+/// The row shape matches <c>add_servers</c>.</para>
 /// </summary>
 public partial class AddServerDialog : Window
 {
@@ -265,14 +256,9 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// #3499: swaps the engine-specific parts of the form. The SQL Server arm is the XAML's default state, so this handler
-    /// only toggles Visibility (a hidden checkbox keeps its IsChecked, so an edited row's stored read-only-intent and
-    /// multi-subnet values survive the round trip) and never resets a value.
-    ///
-    /// <para>The PostgreSQL arm hides the auth modes the backend refuses for a PG target (Windows/Kerberos and the Entra
-    /// modes) and the SQL-auth radio too: it collapses the picker and force-checks SQL auth. The credential-profile source
-    /// stays offered, and a profile resolving to a non-SQL mode is refused at build time with a message naming what IS
-    /// supported (#3486).</para>
+    /// #3499: swaps the engine-specific parts by toggling Visibility only, so hidden checkboxes keep an edited row's stored values.
+    /// The PostgreSQL arm hides the refused auth modes and force-checks SQL auth. A credential profile resolving to a non-SQL mode is
+    /// refused at build time (#3486).
     /// </summary>
     private void EngineMode_Changed(object sender, RoutedEventArgs e)
     {
@@ -629,12 +615,9 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// Turns the two AWS boxes into the values to store, or a sentence for the status line (#5452). Blank is "not set". The
-    /// pair goes through <see cref="AwsRoleSettings.ValidatePair"/>. On an edit, a new role while an external ID is stored
-    /// needs the ID changed or cleared with it (<see cref="AwsRoleSettings.RoleChangeNeedsExternalId"/>): the store's trigger
-    /// refuses it for this seat, so the dialog says so first. The ID is never read back, so it counts as sent only when a new
-    /// one was typed or <paramref name="clearExternalId"/> is ticked, and typing one while ticking the clear box is refused.
-    /// A blank role on an edit clears the stored role, because the box was filled with it.
+    /// The two AWS boxes as values to store, or a status-line sentence (#5452). Blank is "not set", and on edit a blank role clears it.
+    /// The external ID is never read back, so it counts as sent only when typed or <paramref name="clearExternalId"/> is ticked, not
+    /// both. Changing the role with a stored ID needs the ID changed or cleared too, as the store's trigger refuses it otherwise.
     /// </summary>
     internal static (string? Role, string? ExternalId, bool ExternalIdSent, string? Error) ResolveAwsRole(
         string? roleText, string? externalIdText, bool clearExternalId, string? storedRole, bool storedExternalIdSet)
@@ -1281,12 +1264,8 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>
-    /// #1828: SizeToContent growth is top-anchored, so expanding a tall auth panel can carry the pinned footer past the
-    /// bottom of the work area without hitting the MaxHeight clamp, which limits height and not position. The window is
-    /// pulled up so the footer stays visible. Mirrors Lite's AddServerDialog.
-    ///
-    /// <para>#1891: the work area is the one of the monitor the dialog is on. The clamp and the height cap live in
-    /// <see cref="WindowWorkArea"/> so this dialog and Lite's twin cannot drift.</para>
+    /// #1828: SizeToContent grows downward, so a tall auth panel can push the footer off screen (MaxHeight limits height, not
+    /// position). Clamped by <see cref="WindowWorkArea"/>, shared with Lite, on the dialog's own monitor (#1891).
     /// </summary>
     private void Dialog_SizeChanged(object sender, SizeChangedEventArgs e) => WindowWorkArea.Clamp(this);
 

@@ -9,27 +9,16 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The system_health parse-on-read MCP tools (get_health_parser_system_health, _severe_errors, _io_issues, _scheduler_issues,
-/// _memory_conditions, _cpu_tasks, _memory_broker, _memory_node_oom, _significant_waits) over Lite's DuckDB store. Each wraps the System
-/// Events reader, which shreds the raw event_xml with PerformanceMonitor.Common.SystemHealthParser and gates it through
-/// SystemHealthSignificance, the set the viewer's System Events tab shows. System Health is the one ungated category. Stored reads,
-/// windowed on the XE event_time, each capped at limit.
+/// The system_health parse-on-read MCP tools over Lite's DuckDB store. Each shreds raw event_xml with
+/// <c>SystemHealthParser</c> and gates it through <c>SystemHealthSignificance</c> (the viewer's System Events set, System Health
+/// alone ungated), windowed on the XE event_time and capped at limit.
 ///
-/// <para>
-/// Every one publishes its source witness (#3541 A12): <c>source_observed</c> (whether the collector has ever stored a system_health
-/// event for this server) and <c>last_captured_at</c>. A zero-row window is one of four nothings (<see cref="EmptyAsync"/>), and a
-/// server whose session has never been read answers <c>unavailable</c>, never <c>empty</c>. Darling's twin does the same.
-/// </para>
+/// <para>Each publishes <c>source_observed</c> and <c>last_captured_at</c> (#3541), and a server whose session has never been
+/// read answers <c>unavailable</c>, never <c>empty</c> (<see cref="EmptyAsync"/>). Darling's twin does the same.</para>
 ///
-/// <para>
-/// #4966: each data answer says where the data starts (<c>effective_start</c>, <c>window_truncated</c>, <c>truncation_note</c>), and each
-/// <c>empty</c> answer carries the same keys under <c>hints</c>. The probe is the coverage floor
-/// (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>) over <c>v_system_health_events</c>, on <c>event_time</c>. It counts events of
-/// every type, so it describes where the session's capture starts, not one category's first hit. The event-time form
-/// (<see cref="McpQueryTools.EventWindowNoticeAsync"/>) is not used because the probe already reads <c>event_time</c>, so no row a page
-/// shows is older than its floor, even for the up to <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/> a
-/// first run reaches back. <c>not_collected</c> and <c>unavailable</c> answers carry no keys.
-/// </para>
+/// <para>#4966: data answers carry <c>effective_start</c>, <c>window_truncated</c> and <c>truncation_note</c> (under
+/// <c>hints</c> when <c>empty</c>), from the coverage floor over all event types on <c>event_time</c>, so no shown row is older
+/// than its floor. <c>not_collected</c> and <c>unavailable</c> answers carry no keys.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class McpHealthParserTools
@@ -666,28 +655,20 @@ public sealed class McpHealthParserTools
     /* ─────────────────────────── the four nothings (#3541 A12) ─────────────────────────── */
 
     /// <summary>
-    /// What zero rows means for one system_health category. Only the first two rungs are good news. Zero is a measurement and an absence
-    /// must say what it is an absence of (#2484, contract rule 5).
-    ///
-    /// <para>Rung 1, captured and gated out: events of the type were stored in the window and the significance gate kept none. Healthy.
-    /// The waits reader returns the count with its rows, the other eight take a bounded second read once the rows came back empty.
-    /// Rung 2, captured before but not in this window: a quiet window, and the message says when the last one was stored.
-    /// Rung 3, this type never but the session is being read: other categories were stored, so the engine has never recorded one
-    /// of these, which is the healthy measurement for a memory-node OOM or severe error. Rung 4, nothing of any type, ever: when the
-    /// newest run is SUCCESS and read the live session through its event_file target (<c>SystemHealthSourceNote.ReadThroughEventFile</c>,
-    /// #6453) it is <c>empty</c>, otherwise <c>unavailable</c> (#3524). The #2511 engine-capability probe goes first on this rung,
-    /// because an Azure SQL Database has no session to start.</para>
-    ///
-    /// <para>#4966: the three <c>empty</c> rungs carry the window-floor keys under <c>hints</c>, the <c>unavailable</c> and
-    /// <c>not_collected</c> rung stays bare.</para>
-    ///
-    /// <para>Every rung carries the witness keys (<c>source_observed</c>, <c>last_captured_at</c>) plus the rung's own evidence at the top
-    /// level beside <c>status</c> (#3541 A2). Darling's <c>DarlingMcpHealthParserTools.EmptyAsync</c> is the twin, and
+    /// What zero rows means for one system_health category. An absence must say what it is an absence of (#2484).
+    /// <list type="number">
+    /// <item>Events of the type stored in the window, none past the significance gate: healthy.</item>
+    /// <item>Captured before but not in this window: quiet, with the last capture time.</item>
+    /// <item>This type never, but the session is read (other categories stored): healthy for a memory-node OOM or severe error.</item>
+    /// <item>Nothing ever: <c>empty</c> only when the newest run is SUCCESS and read the live session through its event_file target
+    /// (<c>SystemHealthSourceNote.ReadThroughEventFile</c>, #6453), else <c>unavailable</c> (#3524). The engine-capability probe
+    /// (#2511) goes first, because an Azure SQL Database has no session to start.</item>
+    /// </list>
+    /// <para>Every rung carries <c>source_observed</c> and <c>last_captured_at</c> (#3541). The <c>empty</c> rungs also carry the
+    /// window-floor keys under <c>hints</c> (#4966). Darling's <c>DarlingMcpHealthParserTools.EmptyAsync</c> is the twin, and
     /// <c>McpMissMessageParityPinTests</c> holds the shared sentences.</para>
-    ///
-    /// <para>#7167: each of the nine reads wraps its call in <c>McpQueryTools.OfflineInsteadOfEmptyAsync</c>, which turns an
-    /// <c>empty</c> from an offline server into <c>unavailable</c>. The wrap sits at the call sites so the capability question stays
-    /// inside this method, where the wiring scan reads it.</para>
+    /// <para>The offline wrap (<c>McpQueryTools.OfflineInsteadOfEmptyAsync</c>, #7167) sits at the call sites, so the capability
+    /// question stays inside this method, where the wiring scan reads it.</para>
     /// </summary>
     private static async Task<string> EmptyAsync(
         LocalDataService dataService, int serverId, string serverName, int hoursBack, DateTime windowEnd, string eventType,

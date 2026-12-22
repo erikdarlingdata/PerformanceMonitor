@@ -24,20 +24,17 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Least-privilege role provisioning for the managed store (#1262), in the conf-append discipline of <see cref="DarlingManagedPostgres"/>.
-/// The service connects as the bootstrap superuser <c>darling</c> and provisions LOGIN roles for everything else
-/// (<c>BuildProvisioningSql</c> holds the grants).
+/// Least-privilege role provisioning for the managed store (#1262). The service connects as superuser <c>darling</c> and provisions
+/// LOGIN roles (grants in <c>BuildProvisioningSql</c>):
 /// <list type="bullet">
 /// <item><c>admin</c>: writes on <c>config</c> only.</item>
-/// <item><c>viewer</c>: <c>encrypted_password</c> stays SELECT-carved (<c>ViewerDataService.ReadOnlyProbeSql</c>).</item>
-/// <item><c>mcp</c>: network-exposed, so enumerated single-table or single-column writes only, never <c>ALTER DEFAULT PRIVILEGES</c> and
-/// never <c>admin</c>, which would hand a token holder the <c>config_command</c> credential pivot. Secrets go through
-/// <c>set_notification_channels</c> (#6392).</item>
+/// <item><c>viewer</c>: no SELECT on <c>encrypted_password</c> (<c>ViewerDataService.ReadOnlyProbeSql</c>).</item>
+/// <item><c>mcp</c>: network-exposed, so only enumerated single-table or column writes, never <c>ALTER DEFAULT PRIVILEGES</c> or
+/// <c>admin</c> (the <c>config_command</c> credential pivot). Secrets go through <c>set_notification_channels</c> (#6392).</item>
 /// </list>
-/// Managed provisioning is Windows-only (DPAPI), carried on the members rather than the type because the compose
-/// <c>statement_timeout</c> surface (<see cref="ShouldReassertComposeStatementTimeout"/>) is platform-neutral (#2918). The Linux compose
-/// store is <see cref="EnsureComposeStoreProvisionedAsync"/> (#3914). A bring-your-own store uses <c>Darling/tools/provision-roles.sql</c>
-/// (<see cref="DarlingStoreLogins"/>).
+/// Managed provisioning is Windows-only (DPAPI), marked on members because <see cref="ShouldReassertComposeStatementTimeout"/> is
+/// platform-neutral (#2918). Linux compose uses <see cref="EnsureComposeStoreProvisionedAsync"/> (#3914), and bring-your-own stores
+/// use <c>Darling/tools/provision-roles.sql</c> (<see cref="DarlingStoreLogins"/>).
 /// </summary>
 public static partial class DarlingManagedRoles
 {
@@ -246,14 +243,14 @@ public static partial class DarlingManagedRoles
         }));
 
     /// <summary>
-    /// Ensures the <c>admin</c>/<c>viewer</c>/<c>mcp</c> roles, their DPAPI credentials and the grants exist and match, idempotent and
-    /// self-healing. MUST run AFTER migration, because the <c>mcp</c> INSERT grants name <c>collect.analysis_findings</c> and
-    /// <c>config.analysis_muted</c>. Throws on a hard failure, and the caller degrades but keeps collecting. A credential file is written only
-    /// after the batch that sets its password commits.
+    /// Ensures the <c>admin</c>/<c>viewer</c>/<c>mcp</c> roles, DPAPI credentials and grants, idempotently. MUST run AFTER migration: the
+    /// <c>mcp</c> INSERT grants name <c>collect.analysis_findings</c> and <c>config.analysis_muted</c>. Throws on a hard failure (the
+    /// caller degrades). A credential file is written only after the batch setting its password commits.
     /// </summary>
     /// <returns>
-    /// The compose <c>statement_timeout</c> in seconds WRITTEN onto the roles. This runs BEFORE <c>StoreConfigProvider.SeedIfEmptyAsync</c>, so
-    /// a new store gets the 15 s default while the seed inserts the <c>darling.json</c> value. Seed the #2918 reload gate from this value.
+    /// The compose <c>statement_timeout</c> seconds written to the roles. This runs before <c>StoreConfigProvider.SeedIfEmptyAsync</c>, so
+    /// a
+    /// new store gets the default while the seed takes <c>darling.json</c>'s value. Seed the #2918 reload gate from this return.
     /// </returns>
     [SupportedOSPlatform("windows")]
     public static Task<int> EnsureProvisionedAsync(
@@ -308,20 +305,15 @@ public static partial class DarlingManagedRoles
     }
 
     /// <summary>
-    /// Provisions the roles on the Linux compose store (#3914), as <see cref="EnsureProvisionedAsync"/> does on the managed one, for a service
-    /// in a container on a non-managed store. The store itself decides: the login must be the cluster's bootstrap superuser (oid 10) on a
-    /// cluster with no database but the store's own, <c>postgres</c> and the templates. Anything else, or a same-named role without
-    /// <see cref="ComposeStoreRoleMarker"/>, is refused with a reason and nothing is written (<see cref="DarlingStoreLogins"/>).
-    ///
-    /// <para>Credentials are one owner-only password file per role in <paramref name="credentialDirectory"/> (#1804), written after the batch
-    /// commits. An untrusted directory (<see cref="PrepareComposeCredentialDirectory"/>) has none of its files read, so every role gets a new
-    /// password.</para>
-    ///
-    /// <para>The batch matches managed mode, except <see cref="ProvisioningTarget"/> carries the login's own owner and database names, and it
-    /// has no database-level <c>REVOKE ALL … FROM PUBLIC</c>, which would take <c>CONNECT</c> from people who read this store directly.</para>
+    /// <see cref="EnsureProvisionedAsync"/> for the Linux compose store (#3914). The login must be the bootstrap superuser (oid 10) on a
+    /// cluster with only the store's database, <c>postgres</c> and the templates. Anything else, or a same-named role without
+    /// <see cref="ComposeStoreRoleMarker"/>, is refused and nothing is written (<see cref="DarlingStoreLogins"/>).
+    /// <para>Each role has an owner-only password file in <paramref name="credentialDirectory"/> (#1804), written after the batch commits.
+    /// An untrusted directory (<see cref="PrepareComposeCredentialDirectory"/>) has no file read, so every role gets a new password.</para>
+    /// <para>No database-level <c>REVOKE ALL … FROM PUBLIC</c>, which would take <c>CONNECT</c> from direct readers of this store.</para>
     /// </summary>
-    /// <returns>Provisioned with the applied compose statement_timeout and the viewer/mcp passwords, or refused
-    /// with the reason. Throws on a hard failure, and the caller degrades to the bring-your-own rules.</returns>
+    /// <returns>Provisioned with the compose statement_timeout and the viewer/mcp passwords, or refused with the reason. Throws on a
+    /// hard failure, and the caller degrades to the bring-your-own rules.</returns>
     public static async Task<ComposeStoreProvisioning> EnsureComposeStoreProvisionedAsync(
         NpgsqlDataSource dataSource, string credentialDirectory, ILogger logger, CancellationToken cancellationToken = default)
     {
@@ -548,17 +540,11 @@ internal sealed class EarlierComposeCredential
 internal sealed record ComposeCredentialDirectoryTrust(string? Distrust, bool MayWrite);
 
 /// <summary>
-/// How this process looks at its credentials directories (#4004): the Unix mode calls, and the one lock every caller of
-/// <see cref="DarlingManagedRoles.PrepareComposeCredentialDirectory"/> takes (role provisioning, a host's
-/// <see cref="DarlingManagedRoles.ReadEarlierComposeCredential"/>, <see cref="DarlingLogHashKeyFile.Load"/>), so the look, the chmod and the
-/// discard are one step. Without it a second caller could find the directory owner-only between the first caller's chmod and its discard,
-/// and read a planted file before it went.
-///
-/// <para>One process per volume: two services on one volume are documented as unsupported (<c>strategy: Recreate</c>) rather than locked
-/// across processes (#4004), because the only shared lock site is a file in the directory the check distrusts, where whoever can write can
-/// link the lock's name to a target the root service would open through, or hold it forever.</para>
-///
-/// A test stands in its own Unix mode calls (<see cref="BeginForTest"/>).
+/// The one lock and Unix mode calls behind <see cref="DarlingManagedRoles.PrepareComposeCredentialDirectory"/> (#4004), so look, chmod
+/// and discard are one step. Otherwise a second caller could read a planted file between the chmod and the discard.
+/// <para>In-process only: two services on one volume are unsupported, because a lock file in the distrusted directory could be linked
+/// or held by whoever can write there.</para>
+/// Tests use <see cref="BeginForTest"/>.
 /// </summary>
 internal sealed class ComposeCredentialDirectoryGuard
 {
