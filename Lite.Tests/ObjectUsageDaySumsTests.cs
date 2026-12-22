@@ -1846,6 +1846,44 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         Assert.Equal((0, false), await SlowPassAsync(resetPoint: new HotStoreResetLimit(0.000001, "test")));
     }
 
+    [Fact]
+    public async Task APassTheBudgetEnded_AsksToRunAgain_ThoughADayOfAServerNobodyReadIsHeldBack()
+    {
+        await InitStoreAsync();
+        void Seed(int server, int from, int to)
+        {
+            using var held = _store!.AcquireReadLock();
+            using var c = _store.CreateConnection();
+            c.Open();
+            for (var d = from; d <= to; d++)
+            {
+                var at = _today.AddDays(-d).AddHours(3);
+                Snapshot(c, at, at, "Sales", 1, d * 100L, 5, "Adhoc", "select 1 from dbo.Orders", viaDimension: false, serverId: server);
+            }
+        }
+
+        /* Five days with sums on disk fill more than half of a target that has room for four more. */
+        Seed(ServerId, 40, 44);
+        await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        double target;
+        using (_store!.AcquireWriteLock(TimeSpan.FromSeconds(30)))
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Run(c, "CHECKPOINT");
+            target = 1.9 * ObjectUsageDaySums.UsedBytes(c);
+        }
+
+        /* The other server's recent day comes before the older days of the server that was read, and is held at half of the target. */
+        Seed(ServerId, 45, 50);
+        Seed(Busy, 3, 3);
+        ObjectUsageDaySums.NoteAsked(_store, ServerId, _today.AddHours(12));
+
+        Assert.Equal(
+            (ObjectUsageDaySums.BudgetFloorTries, true),
+            await SlowPassAsync(resetPoint: new HotStoreResetLimit(target / ObjectUsageDaySums.BuildTargetBytes(1.0), "test")));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -1885,10 +1923,11 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         Assert.Equal((ObjectUsageDaySums.BudgetFloorTries, false), result);
     }
 
-    [Fact]
-    public async Task APassBuildsTheRecentDaysOfTheBusiestServerFirst_AndKeepsThatOrderAsItsDaysAreBuilt()
+    private const int Busy = ServerId + 1;
+
+    /// <summary>Two servers with the same closed days, three recent and two older than the last 30, the second server with the more source rows.</summary>
+    private async Task SeedTwoServersAsync()
     {
-        const int Busy = ServerId + 1;
         await InitStoreAsync();
         using (_store!.AcquireReadLock())
         using (var c = _store.CreateConnection())
@@ -1906,37 +1945,49 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
                 }
             }
         }
+    }
 
-        List<(int Server, int DaysAgo)> Built()
+    /// <summary>One pass of at most <paramref name="maxDays"/> days, then every cataloged day.</summary>
+    private async Task<List<(int Server, int DaysAgo)>> BuiltAfterAPassAsync(int maxDays)
+    {
+        await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        using var held = _store!.AcquireReadLock();
+        using var c = _store.CreateConnection();
+        c.Open();
+        using var command = c.CreateCommand();
+        command.CommandText = "SELECT server_id, CAST(day AS TIMESTAMP) FROM object_usage_day_catalog ORDER BY server_id DESC, day DESC";
+        using var reader = command.ExecuteReader();
+        var days = new List<(int, int)>();
+        while (reader.Read())
         {
-            using var held = _store!.AcquireReadLock();
-            using var c = _store.CreateConnection();
-            c.Open();
-            using var command = c.CreateCommand();
-            command.CommandText = "SELECT server_id, CAST(day AS TIMESTAMP) FROM object_usage_day_catalog ORDER BY server_id DESC, day DESC";
-            using var reader = command.ExecuteReader();
-            var days = new List<(int, int)>();
-            while (reader.Read())
-            {
-                days.Add((reader.GetInt32(0), (_today - reader.GetDateTime(1)).Days));
-            }
-
-            return days;
+            days.Add((reader.GetInt32(0), (_today - reader.GetDateTime(1)).Days));
         }
 
-        Task<int> Pass(int maxDays) => ObjectUsageDaySums.BuildAsync(
-            _store!, logger: null, maxDays, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        return days;
+    }
 
-        await Pass(2);
-        Assert.Equal(new[] { (Busy, 2), (Busy, 3) }, Built());
-        /* The busiest server's one due recent day now holds fewer rows than the other server's three, and it is still first. */
-        await Pass(1);
-        Assert.Equal(new[] { (Busy, 2), (Busy, 3), (Busy, 4) }, Built());
-        await Pass(3);
-        Assert.Equal(new[] { (Busy, 2), (Busy, 3), (Busy, 4), (ServerId, 2), (ServerId, 3), (ServerId, 4) }, Built());
-        /* Older days go newest first across the servers. */
-        await Pass(2);
-        Assert.Equal(new[] { (Busy, 2), (Busy, 3), (Busy, 4), (Busy, 40), (ServerId, 2), (ServerId, 3), (ServerId, 4), (ServerId, 40) }, Built());
+    [Fact]
+    public async Task WithNoServerAskedAbout_TheNewestDayOfEveryServerIsBuiltBeforeAnySecondNewest()
+    {
+        await SeedTwoServersAsync();
+
+        Assert.Equal(new[] { (Busy, 2), (ServerId, 2) }, await BuiltAfterAPassAsync(2));
+        Assert.Equal(new[] { (Busy, 2), (Busy, 3), (ServerId, 2), (ServerId, 3) }, await BuiltAfterAPassAsync(2));
+        /* The last recent day of each, then the older days, newest first across the servers. */
+        Assert.Equal(
+            new[] { (Busy, 2), (Busy, 3), (Busy, 4), (Busy, 40), (ServerId, 2), (ServerId, 3), (ServerId, 4), (ServerId, 40) },
+            await BuiltAfterAPassAsync(4));
+    }
+
+    [Fact]
+    public async Task OfTwoServersAskedAbout_TheOneAskedLastHasItsRecentDaysBuiltFirst()
+    {
+        await SeedTwoServersAsync();
+        ObjectUsageDaySums.NoteAsked(_store!, Busy, _today.AddHours(10));
+        ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(11));
+
+        Assert.Equal(new[] { (ServerId, 2), (ServerId, 3) }, await BuiltAfterAPassAsync(2));
+        Assert.Equal(new[] { (Busy, 2), (ServerId, 2), (ServerId, 3), (ServerId, 4) }, await BuiltAfterAPassAsync(2));
     }
 
     [Fact]
