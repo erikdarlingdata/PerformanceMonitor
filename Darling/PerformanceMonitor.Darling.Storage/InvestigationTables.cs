@@ -11,22 +11,15 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The tables for Level 1 investigations that an alert hands to the operator's own agent (V184, #5632). Only the text lives
-/// here, and the V184 rung embeds it.
-/// <para><c>config.investigation_requests</c> is one request per server and alert family while its alerts keep firing (a
-/// sliding 30-minute grouping window capped at 4 hours), with its state, claim, lease, claim count, expiry and the brief
-/// composed at claim. <c>config.investigation_request_alerts</c> holds a row per alert and per incident dedup key, so a later
-/// alert with a known key joins the same request. <c>config.investigation_reports</c> holds the one report an agent returned.
-/// <c>config.investigation_journal</c> is append-only, like <c>collect.plan_force_actions</c>, and its unique <c>once_key</c>
-/// lets an event that must be recorded once insert with <c>ON CONFLICT DO NOTHING</c>. <c>config.investigation_notes</c> are
-/// notes a person approves before a brief carries them, and <c>config.agent_environment_profiles</c> the free-text profile
-/// per server, tag or fleet.</para>
-/// <para><c>config.config_notification_routes</c> gains the agent level (NULL inherits, 0 is off and stops the lookup, 1
-/// investigates), the hourly and daily request limits, the lease and the expiry. Each is a constant default or nullable, so
-/// the <c>ADD COLUMN</c> is catalog-only and a stored route with a NULL level has no agent.</para>
-/// <para>As V180 does, the last statement revokes every write privilege on the six tables from PUBLIC and from the
-/// <c>admin</c>, <c>viewer</c> and <c>mcp</c> roles when they exist. The narrow writes those roles hold are provisioning's,
-/// re-asserted on every start.</para>
+/// The tables for Level 1 investigations an alert hands to the operator's own agent (#5632). The V184 rung embeds this text.
+/// <para><c>config.investigation_requests</c> is one request per server and alert family while its alerts keep firing (sliding
+/// 30-minute window, capped at 4 hours). Alerts with a known dedup key join it. <c>config.investigation_journal</c> is
+/// append-only and its unique <c>once_key</c> serves once-only events (<c>ON CONFLICT DO NOTHING</c>). A person approves
+/// <c>config.investigation_notes</c> before a brief carries them.</para>
+/// <para>The agent level on <c>config.config_notification_routes</c>: NULL inherits, 0 is off and stops the lookup, 1
+/// investigates. The added columns are constant-default or nullable, so the <c>ADD COLUMN</c> is catalog-only.</para>
+/// <para>The last statement revokes every write privilege on the six tables from PUBLIC and the <c>admin</c>, <c>viewer</c> and
+/// <c>mcp</c> roles. Provisioning re-asserts their narrow writes on every start.</para>
 /// </summary>
 public static class InvestigationTables
 {

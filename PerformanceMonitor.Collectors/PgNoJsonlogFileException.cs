@@ -11,19 +11,11 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The jsonlog route's "nothing to read yet" state (#4053): <c>logging_collector</c> is on and
-/// <see cref="CollectorContext.PgLogUsesJsonlog"/> found <c>jsonlog</c> in <c>log_destination</c>, but
-/// <see cref="PgServerLogTail.TailJsonCteSql"/>'s <c>newest</c> came back empty. No <c>.json</c> file has
-/// appeared yet, likely because the target just added <c>jsonlog</c>.
-///
-/// <para>Not <see cref="PgNoCsvlogFileException"/> or <see cref="PgNoStderrLogFileException"/>, whose messages
-/// would name the wrong setting for a target already read through <c>jsonlog</c>. The predicate has the same
-/// shape, but the marker literal and exception are distinct so <c>PgLogEventsCollector.ReadAsync</c> cannot
-/// confuse the three states.</para>
-///
-/// <para><c>PgLogEventsCollector</c>'s jsonlog statement appends the marker as a second <c>UNION ALL</c> arm
-/// beside <see cref="PgLoggingCollectorOffException.Marker"/>'s, and its <c>ReadAsync</c> throws this on
-/// <see cref="Marker"/>.</para>
+/// The jsonlog route's "nothing to read yet" state (#4053): <c>logging_collector</c> is on and <c>jsonlog</c> is in
+/// <c>log_destination</c>, but no <c>.json</c> file exists yet.
+/// <para>Distinct from <see cref="PgNoCsvlogFileException"/> and <see cref="PgNoStderrLogFileException"/>, which name the wrong
+/// setting here. <c>PgLogEventsCollector</c>'s jsonlog statement returns <see cref="Marker"/> and its <c>ReadAsync</c> throws
+/// this.</para>
 /// </summary>
 public sealed class PgNoJsonlogFileException : Exception
 {

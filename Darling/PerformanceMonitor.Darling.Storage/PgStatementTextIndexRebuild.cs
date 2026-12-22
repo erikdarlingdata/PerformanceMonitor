@@ -18,21 +18,15 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The one-time rebuild of the stored statement text table's indexes (#12193), a tenant of the hourly store-maintenance tick. The stamp
-/// (<see cref="PgStatementTextStamp"/>, #12181) updates every stored row once, each update writes a new entry in every index that covers the row,
-/// and vacuum only makes the dead space reusable, so the indexes keep the size they grew to.
-///
-/// <para>Once per store. The done marker is a <c>collect.collector_state</c> row under the fleet sentinel server id and <see cref="PgStatementText.CollectorName"/>,
-/// key <see cref="PgStatementText.StoredTextIndexesRebuiltStateKey"/>. Without it the pass waits until every enabled server that holds stored text has its
-/// <see cref="PgStatementText.StoredTextStampedStateKey"/> key (a rebuild while the stamp writes would be undone), with no time limit. A server enabled again after
-/// the marker is written is stamped later, and that growth is not rebuilt (#12208).</para>
-///
-/// <para><see cref="StoreIndexRebuild"/> with <see cref="Targets"/> drops the invalid <c>_ccnew</c> and <c>_ccold</c> copies a failed build left, then rebuilds each
-/// index the store's estimate says would give back <see cref="RebuildThresholdBytes"/> with <c>REINDEX INDEX CONCURRENTLY</c>, one at a time and with no
-/// <c>lock_timeout</c> (see <see cref="StoreIndexRebuild"/>). The marker is written when no rebuild failed and no invalid copy stays, also when no index cleared the threshold.
-/// Otherwise the next tick drops what was left and tries again. A first background <c>CREATE INDEX CONCURRENTLY</c> on this table can make the pass wait.</para>
-///
-/// <para>The fingerprint index is left as it is: it is partial and the store's estimate gives no reclaimable bytes for a partial index.</para>
+/// The one-time rebuild of the statement text table's indexes (#12193), on the hourly store-maintenance tick: the stamp
+/// (<see cref="PgStatementTextStamp"/>, #12181) updates every row and bloats every index.
+/// <para>Once per store (a <c>collect.collector_state</c> marker, fleet sentinel id). It waits, with no time limit, until every
+/// enabled server with stored text is stamped, or the stamp would undo the rebuild. A server enabled after the marker is not
+/// covered (#12208).</para>
+/// <para><see cref="StoreIndexRebuild"/> drops leftover invalid <c>_ccnew</c>/<c>_ccold</c> copies, then runs
+/// <c>REINDEX INDEX CONCURRENTLY</c> on each index that would give back <see cref="RebuildThresholdBytes"/>, one at a time with no <c>lock_timeout</c>. The marker is written only when no rebuild
+/// failed and no invalid copy stays, otherwise the next tick retries.</para>
+/// <para>The partial fingerprint index is left alone: the estimate gives no reclaimable bytes for it.</para>
 /// </summary>
 public static class PgStatementTextIndexRebuild
 {
