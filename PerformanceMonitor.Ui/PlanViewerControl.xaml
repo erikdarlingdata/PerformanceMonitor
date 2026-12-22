@@ -416,6 +416,11 @@
                                  ToolTip="Filter properties..."/>
                     </Border>
 
+                    <TextBlock x:Name="PropertiesNoMatchText" DockPanel.Dock="Top"
+                               Text="No properties match the filter." Visibility="Collapsed"
+                               FontSize="11" Margin="10,8" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+
                     <!-- Properties Content -->
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                                   Padding="0">
