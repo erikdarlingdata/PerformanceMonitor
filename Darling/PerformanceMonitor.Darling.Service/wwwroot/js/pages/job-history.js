@@ -390,7 +390,7 @@ export function renderJobHistory(main) {
             el("strong", { text: "Job run: " + [r.job_name, r.step].filter(Boolean).join(" / ") + (r.server ? " on " + r.server : "") }),
             el("button", { type: "button", class: "jh-detail-close", text: "Close", onClick: closeDetail }),
           ]),
-          el("div", { class: "muted", text: parts.join(" · ") }),
+          el("div", { class: "muted", text: parts.join(", ") }),
           el("pre", { class: "jh-detail-message", text: r.message ? String(r.message) : "No message was recorded for this run." }),
         ]);
       };

@@ -246,6 +246,8 @@ function applyLocatedStore(store, bare, opts) {
    carrying a RAW '/' in the name was already ambiguous before the tab segment existed. An unknown tab id is not
    an error — findServerTab falls back to Overview — so every pre-existing #/server/{name} link still works. */
 function serverRoute(rest) {
+  /* pages/server.js reads ?range= from the address itself. */
+  rest = rest.split("?")[0];
   const slash = rest.indexOf("/");
   if (slash < 0) return { name: "server", param: decodeURIComponent(rest) };
   return {
@@ -619,7 +621,7 @@ function renderStatusBar() {
   const d = statusFleet;
   if (!d) {
     const unavailable = el("span", { class: "sb-item muted", text: "Fleet unavailable" });
-    mount(statusbar, statusBuild ? [unavailable, el("span", { class: "sb-sep", text: "·" }), buildItem()] : unavailable);
+    mount(statusbar, statusBuild ? [unavailable, buildItem()] : unavailable);
     return;
   }
   let healthy = 0;
@@ -637,7 +639,7 @@ function renderStatusBar() {
   const servers = d.total_servers || 0;
   const items = [
     el("span", { class: "sb-item", text: servers + (servers === 1 ? " server" : " servers") }),
-    el("span", { class: "sb-item", text: healthy + " collectors healthy · " + (warning > 0 ? warning + " warning · " : "") + failing + " failing" + (notCollected > 0 ? " · " + notCollected + " not collected" : "") + (noPermission > 0 ? " · " + noPermission + " need setup" : "") }),
+    el("span", { class: "sb-item", text: healthy + " collectors healthy, " + (warning > 0 ? warning + " warning, " : "") + failing + " failing" + (notCollected > 0 ? ", " + notCollected + " not collected" : "") + (noPermission > 0 ? ", " + noPermission + " need setup" : "") }),
   ];
   if (storeSizeBytes != null) {
     items.push(el("span", { class: "sb-item sb-store-size" + (storeSizeStale ? " muted" : ""), text: "Database: " + formatStoreSize(storeSizeBytes) + (storeSizeStale ? " (stale)" : "") }));
@@ -662,12 +664,7 @@ function renderStatusBar() {
   items.push(el("span", { class: "sb-item", id: "refresh-hint" }));
   if (statusBuild) items.push(buildItem());
 
-  const children = [];
-  items.forEach((item, i) => {
-    if (i) children.push(el("span", { class: "sb-sep", text: "·" }));
-    children.push(item);
-  });
-  mount(statusbar, children);
+  mount(statusbar, items);
   updateRefreshHint();
 }
 

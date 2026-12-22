@@ -255,7 +255,7 @@ public sealed class QueryTagUsageBehaviourTests
         Assert.StartsWith("As reported by Server A · ", run.GetProperty("agSubtitleNamed").GetString());
         Assert.StartsWith("As reported by b · ", run.GetProperty("agSubtitleNoDisplayName").GetString());
         Assert.StartsWith("As reported by zz · ", run.GetProperty("agSubtitleUnknown").GetString());
-        Assert.StartsWith("As reported by a · ", run.GetProperty("agSubtitleNoFleet").GetString());
+        Assert.StartsWith("As reported by a, ", run.GetProperty("agSubtitleNoFleet").GetString());
     }
 
     [Fact]

@@ -69,10 +69,10 @@ public sealed class ReleaseWalkWordingTests
     {
         using var doc = JsonDocument.Parse(Scenario("fleetDark"));
         var texts = Strings(doc.RootElement.GetProperty("dark"));
-        Assert.Contains("Offline · last collected more than 2 days ago", texts);
-        Assert.Contains("no recent collection · last collected more than 2 days ago", texts);
+        Assert.Contains("Offline, last collected more than 2 days ago", texts);
+        Assert.Contains("no recent collection, last collected more than 2 days ago", texts);
         Assert.Contains(texts, t => t == "last collected more than 2 days ago");
-        Assert.DoesNotContain(texts, t => t == "no recent collection" || t.EndsWith("· no recent collection", StringComparison.Ordinal));
+        Assert.DoesNotContain(texts, t => t == "no recent collection" || t.EndsWith(", no recent collection", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -80,7 +80,7 @@ public sealed class ReleaseWalkWordingTests
     {
         using var doc = JsonDocument.Parse(Scenario("fleetDarkRealAge"));
         var texts = Strings(doc.RootElement.GetProperty("dark"));
-        Assert.Contains("Offline · last collect 12d ago", texts);
+        Assert.Contains("Offline, last collect 12d ago", texts);
         Assert.Contains("last collected 12d ago", texts);
         Assert.DoesNotContain(texts, t => t.Contains("more than 2 days", StringComparison.Ordinal));
     }
@@ -99,7 +99,7 @@ public sealed class ReleaseWalkWordingTests
     {
         using var doc = JsonDocument.Parse(Scenario("fleetInWindow"));
         var texts = Strings(doc.RootElement.GetProperty("dark"));
-        Assert.Contains("Offline · last collect 5h ago", texts);
+        Assert.Contains("Offline, last collect 5h ago", texts);
         Assert.Contains("last collected 5h ago", texts);
         Assert.DoesNotContain(texts, t => t.Contains("more than 2 days", StringComparison.Ordinal));
     }

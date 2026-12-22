@@ -280,9 +280,9 @@ export function viewSubtitle(g, fleetCards) {
      so ahead of the "as reported by" line, which keeps the time the snapshot was taken. */
   let text =
     (g.is_stale ? "Stale: no current data. " : "") +
-    "As reported by " + displayNameFor(fleetCards, g.server_name) + " · " + (g.is_stale ? "last collected " : "collected ") + relTime(g.collection_time);
+    "As reported by " + displayNameFor(fleetCards, g.server_name) + ", " + (g.is_stale ? "last collected " : "collected ") + relTime(g.collection_time);
   if (g.database_collection_time && g.database_collection_time !== g.collection_time) {
-    text += " · databases " + relTime(g.database_collection_time);
+    text += ", databases " + relTime(g.database_collection_time);
   }
   return text;
 }
@@ -316,8 +316,8 @@ function replicaChip(r) {
       badge ? el("span", { class: "sev-badge", text: badge }) : null,
     ]),
     el("div", { class: "value", text: fmtText(r.replica_server_name), title: r.endpoint_url || null }),
-    states.length ? el("div", { class: "detail", text: states.join(" · ") }) : null,
-    modes.length ? el("div", { class: "detail", text: modes.join(" · ") }) : null,
+    states.length ? el("div", { class: "detail", text: states.join(", ") }) : null,
+    modes.length ? el("div", { class: "detail", text: modes.join(", ") }) : null,
   ]);
 }
 

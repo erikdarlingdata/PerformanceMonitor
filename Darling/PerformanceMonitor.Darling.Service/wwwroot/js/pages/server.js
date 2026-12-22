@@ -40,7 +40,7 @@
  *
  * The time range is the web twin of ViewerServerTab.TimeRange.cs's preset picker: one page-level window that
  * every time-windowed panel is given. It is module state (like the fleet page's sort), so it survives the
- * refresh — but it is NOT persisted to localStorage, because a page that reopens on a 7-day window is slow for
+ * refresh, and the address carries it (?range=), so a copied link and a reload keep it. It is NOT persisted to localStorage, because a page that reopens on a 7-day window is slow for
  * a reason the reader cannot see. Panels whose read takes no window at all say "latest snapshot" in their own
  * subtitle rather than inheriting a label that would misdescribe them.
  */
@@ -48,7 +48,7 @@
 import { keepScroll, refreshGridInPlace, replaceNodes } from "../refresh-in-place.js";
 import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
-import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, clampTileDetails } from "../util.js";
+import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, routeHash, clampTileDetails } from "../util.js";
 import { forgetHeaderHeight, forgetNoteHeight, getDatabaseFilter, hasDatabaseFilter, isEngineEdition, isNoteHeight, isRememberedPostgres, isRememberedReason, rememberEngine, rememberEngineEdition, rememberHeaderHeight, rememberHeaderHeightAt, rememberNoteHeight, rememberReason, rememberedEngineEdition, rememberedHeaderHeight, rememberedHeaderHeightAt, rememberedNoteHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter, isDatabaseFilterOpen } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
@@ -56,7 +56,7 @@ import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNo
 import { metricBands, metricBandsPending } from "./fleet.js";
 import { timeRangePicker, DEFAULT_REACH_HOURS } from "../time-range-picker.js";
 import { serverCatalog, collectorIntervalFromCatalog, readsReachHours, offerReach } from "../page-range.js";
-import { browserZone, resolveSpec, relativeSpec, fixedSpec, specName, wholeHours, readWindow, reachText, ROLLING_PRESETS, MINIMUM_SPAN_MS } from "../time-range.js";
+import { browserZone, resolveSpec, relativeSpec, fixedSpec, specName, specId, specFromId, wholeHours, readWindow, reachText, ROLLING_PRESETS, MINIMUM_SPAN_MS } from "../time-range.js";
 
 /* How far back the tab on screen reaches (#5562 review r1 M4, ruling R2). Each tab lists the windowed reads it makes (`reachReads` in
    server-tabs.js: names, never hours), and its reach is the smallest `max_hours` the catalog gives them (tabReach below), so a tab
@@ -234,10 +234,10 @@ export function resolveCustomRange(startMs, endMs, nowMs, reach = tabReach()) {
 
 /** Hold a picked range for a server: a whole-hour preset is the page's own range (the reads take it as `hours` alone), anything
  *  else is this server's custom range. Returns the error text when the range cannot be held, else null. */
-function holdSpec(server, spec, nowMs) {
+function holdSpec(server, spec, nowMs, reach) {
   const resolved = resolveSpec(spec, nowMs, browserZone());
   if (!resolved.ok) return resolved.error.message;
-  const tooLong = tabReachRefusal(resolved.range.spanMs);
+  const tooLong = tabReachRefusal(resolved.range.spanMs, reach);
   if (tooLong) return tooLong;
   const hours = wholeHours(spec);
   if (hours != null && RANGE_OPTIONS.some((o) => o.hours === hours)) {
@@ -247,6 +247,31 @@ function holdSpec(server, spec, nowMs) {
     customRanges.set(server, { spec, live: resolved.range.live || resolved.range.endMs >= nowMs });
   }
   return null;
+}
+
+/** Holds the range the address names (?range=<specId>). No range leaves the page's own; one that cannot be read gives the default.
+ *  A range past the tab's reach is held, and read at that reach with the usual notice. */
+function takeAddressRange(server) {
+  const hash = routeHash();
+  const match = hash.startsWith("#/server/") ? /[?&]range=([^&]*)/.exec(hash) : null;
+  if (!match) return;
+  const held = customRanges.get(server);
+  /* The id rounds to whole minutes and seconds, so the range already held is kept as it is. */
+  if (match[1] === specId(held ? held.spec : relativeSpec(pageHours * HOUR_MS))) return;
+  const spec = specFromId(match[1]);
+  if (spec == null || holdSpec(server, spec, Date.now(), Infinity) != null) {
+    customRanges.delete(server);
+    pageHours = 24;
+  }
+}
+
+/** Puts the range on screen in the address, without a new history entry. The default is left out. */
+function writeAddressRange() {
+  if (typeof history === "undefined" || !history.replaceState || !routeHash().startsWith("#/server/")) return;
+  const custom = customRanges.get(current.server);
+  const base = location.hash.split("?")[0];
+  const next = !custom && pageHours === 24 ? base : base + "?range=" + specId(custom ? custom.spec : relativeSpec(pageHours * HOUR_MS));
+  if (next !== location.hash) history.replaceState(null, "", next);
 }
 
 /** Apply a custom range to a server and redraw. Returns the error text, or null when the range was taken. `redraw: false`
@@ -351,6 +376,7 @@ export function renderServer(main, server, tabId, opts) {
   /* A tab click, another server or a deep link closes the Databases popover (W9); only the poll's rebuild keeps it open. */
   if (!isPoll) closeDatabaseFilter();
   const generation = ++renderGeneration;
+  takeAddressRange(server);
   const custom = customRanges.get(server);
   /* A fixed custom range cannot change under the poll, so the poll keeps the panels it already drew (same server, same
      tab) instead of reading the same hours again. The Refresh button passes `manual: true`: a click asks for a re-read, so it rebuilds even then. A live range, a preset and a tab or server click rebuild as before. */
@@ -360,6 +386,7 @@ export function renderServer(main, server, tabId, opts) {
   if (!isPoll && cancelRefresh) { cancelRefresh(); cancelRefresh = null; }
   keepGrid = false;
   current = { server, tab: null };
+  writeAddressRange();
   loadServerDataStart(server, generation);
 
   const dot = el("span", { class: "dot" });
@@ -716,6 +743,7 @@ function showRangeNotes() {
 
 /** (Re)fill the panel grid for the current server + tab at the current range. No refetch of anything else. */
 function redrawPanels() {
+  writeAddressRange();
   if (!gridNode || !current.tab || !current.server) return;
 
   /* Before the keepGrid return: a poll that keeps the panels still built a new picker, which needs its reach and its note. */

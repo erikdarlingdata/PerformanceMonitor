@@ -598,6 +598,23 @@ Object.assign(scenarios, {
     };
     return [];
   },
+  // #12805: the address's range is read, an unreadable one gives the default, and a picked one is written back.
+  customAddress: async () => {
+    answer = (url) => (url.pathname === "/api/fleet" ? data({ cards: [] }) : data({ samples: cpuRows }));
+    globalThis.location = { hash: "#/server/SRV1/cpu?range=fixed:2026-01-02T07:15:00Z/2026-01-02T10:30:00Z" };
+    globalThis.history = { replaceState: (state, title, url) => { globalThis.location.hash = url; } };
+    const holder = await customServerPage("SRV1");
+    const shown = () => ({ hours: modules.server.rangeContext(NOW).hours, hash: globalThis.location.hash });
+    const out = { linked: shown() };
+    globalThis.location.hash = "#/server/SRV1/cpu?range=nonsense";
+    await customServerPage("SRV1");
+    out.unreadable = shown();
+    modules.server.applyCustomRange("SRV1", Date.parse(T0), Date.parse(T1), NOW);
+    await settleFast();
+    out.picked = shown();
+    found = out;
+    return [holder];
+  },
   // #5562: a range under an hour is fetched as the whole hour that holds it and trimmed to the exact pair, and the picker's choices
   // reach the page as whole-hour presets (no trimming) or as custom ranges (trimmed).
   pickerSubHour: async () => {

@@ -96,7 +96,6 @@ a:hover { text-decoration: underline; }
   color: var(--muted);
   font: inherit;
   font-size: 0.76rem;
- 
   text-align: left;
   cursor: pointer;
 }
@@ -128,7 +127,6 @@ a:hover { text-decoration: underline; }
 .server-list-header {
   padding: 0.75rem 1.25rem 0.4rem;
   font-size: 0.76rem;
- 
   color: var(--muted);
 }
 /* #8578: the Servers heading and the search box stay put; only the rows scroll, and they take every pixel the page links and the
@@ -666,7 +664,6 @@ table.data th {
   color: var(--muted);
   font-weight: 600;
   font-size: 0.78rem;
- 
   background: var(--card);
 }
 table.data tbody tr:nth-child(even) { background: var(--row-alt); }
@@ -1249,7 +1246,7 @@ table.data td .disclosure { margin-top: 0; }
   height: 28px;
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: 1.25rem;
   padding: 0 1rem;
   background: var(--bg-dark);
   border-top: 1px solid var(--border);
@@ -1257,7 +1254,6 @@ table.data td .disclosure { margin-top: 0; }
   color: var(--muted);
   z-index: 20;
 }
-#statusbar .sb-sep { color: var(--border); }
 /* A collection state that is not ok reads as a warning. */
 #statusbar .sb-warn { color: var(--warn, #e0a030); font-weight: 600; }
 
@@ -1543,7 +1539,7 @@ pre.code {
   max-width: 100%;
 }
 .subtab:hover { color: var(--fg); background: rgba(127, 127, 127, 0.08); }
-.subtab.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
+.subtab.active { color: var(--fg); background: rgba(127, 127, 127, 0.14); border-bottom-color: var(--accent); }
 .subtab:focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
 /* #11930: the slot holds a loading line until the fleet card names the engine and so the tabs. It reserves one tab row (2 x 0.45rem padding and a 0.85rem line at
    1.45, a 1px rule, a 1rem margin) so the panels do not move down when the bar appears, and the tab's note line (a .strip.source: 2 x 0.6rem padding and a
@@ -1724,7 +1720,6 @@ table.data td.rec-text { min-width: 16rem; }
     padding: 0.3rem 1rem;
   }
   #statusbar .sb-item { white-space: nowrap; }
-  #statusbar .sb-sep { display: none; }
   #main { padding-bottom: calc(3rem + 56px); }
   .grid > *, .panel-grid > *, .stats > *, .rollup-group > *, .picker-row > * { min-width: 0; }
   .range-control, .picker-row > * { max-width: 100%; }

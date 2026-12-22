@@ -961,18 +961,18 @@ function serverCard(c, store, own = true) {
      nothing has been measured yet. */
   const coverage =
     c.metric_count > 0 && c.measured_metric_count < c.metric_count
-      ? " · " + c.measured_metric_count + " of " + c.metric_count + " measured"
+      ? ", " + c.measured_metric_count + " of " + c.metric_count + " measured"
       : "";
   /* #3935: an Offline card's last collection can be days old, or absent (nothing in the fleet read's
      window), so it reads as an age, never as a bare time of day that implies today. */
   const lastCollect =
     c.connect_down_since
-      ? " · unreachable since " + relTime(c.connect_down_since) + (c.last_collection ? " · last collect " + relTime(c.last_collection) : "")
+      ? ", unreachable since " + relTime(c.connect_down_since) + (c.last_collection ? ", last collect " + relTime(c.last_collection) : "")
       : c.is_online === false
       ? c.last_collection
-        ? " · last collect " + relTime(c.last_collection)
-        : " · " + DARK_PAST_WINDOW
-      : " · last collect " + localClock(c.last_collection);
+        ? ", last collect " + relTime(c.last_collection)
+        : ", " + DARK_PAST_WINDOW
+      : ", last collect " + localClock(c.last_collection);
   const statusLine = c.awaiting_first_collection
     ? el("div", { class: "status-line awaiting", text: c.status })
     : el("div", { class: "status-line", text: c.status + lastCollect + coverage, ...(c.connect_down_since && c.last_connect_error ? { title: c.last_connect_error } : {}) });
@@ -1105,7 +1105,7 @@ export function metricBands(c, store) {
     ? fmtInt(c.blocking_count) + (c.blocking_count === 1 ? " capture" : " captures")
     : fmtInt(c.blocking_count);
   const blockingChipDetail = blockingUnmeasured
-    ? "no blocking capture ran" + (windowWords ? " " + windowWords : "")
+    ? "not checked" + (windowWords ? " in the " + windowWords : "")
     : c.is_postgres === true && c.blocking_detail
     ? c.blocking_detail
     : c.is_postgres === true && c.blocking_captures != null
@@ -1154,7 +1154,7 @@ export function metricBands(c, store) {
     ? "no recent collection, " + (c.last_collection ? "last " + relTime(c.last_collection) : DARK_PAST_WINDOW)
     : c.collector_count > 0
     ? fmtInt(c.healthy_collector_count) + " healthy, " + (c.warning_collector_count > 0 ? fmtInt(c.warning_collector_count) + " warning, " : "") + fmtInt(c.failed_collector_count) + " failing" + (c.not_collected_collector_count > 0 ? ", " + fmtInt(c.not_collected_collector_count) + " not collected" : "") + (c.no_permission_collector_count > 0 ? ", " + fmtInt(c.no_permission_collector_count) + " need setup" : "")
-    : "no collector banded yet";
+    : "no collector results yet";
   const collectorsSeverity = collectorsStale || unreachable ? "Unknown" : c.collector_severity;
 
   /* #5489: a server whose newest collection is past the fleet's offline mark (is_online === false, the same
@@ -1250,8 +1250,8 @@ export function pgUptimeText(seconds) {
 
 function pgUptimeChip(c) {
   if (c.is_postgres !== true) return [];
-  if (c.pg_uptime_seconds == null) return [chip("Uptime", "n/a", "Unknown", "no recent postmaster start time")];
-  return [chip("Uptime", pgUptimeText(c.pg_uptime_seconds), "Unknown", "since the server started")];
+  if (c.pg_uptime_seconds == null) return [chip("Uptime", "n/a", "Unknown", "no recent start time")];
+  return [chip("Uptime", pgUptimeText(c.pg_uptime_seconds), "Unknown")];
 }
 
 function pgPendingRestartChip(c) {
@@ -1309,7 +1309,7 @@ function groupDigits(v) {
    sends no column (an older one) keeps the generic sentence. */
 export function identityCapacityDetail(ic) {
   const n = ic.columns_at_bar;
-  if (!ic.worst_column) return "At or past 70% used, or under 30 days left (the shipped bars, the alert's own percent bars may differ). The worst is " + ic.worst_band + ".";
+  if (!ic.worst_column) return "At or past 70% used, or under 30 days left (the alert's own percent setting may differ). The worst is " + ic.worst_band + ".";
   const name = [ic.worst_database, ic.worst_table, ic.worst_column].filter(Boolean).join(".");
   const pct = ic.worst_percent_used == null ? "" : ": " + fmtNum(ic.worst_percent_used, ic.worst_percent_used >= 99.95 || ic.worst_percent_used === 0 ? 0 : 1) + "% used";
   const left = ic.worst_values_remaining == null ? "" : ", " + groupDigits(ic.worst_values_remaining) + " left";
