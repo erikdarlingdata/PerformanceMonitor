@@ -427,4 +427,123 @@ public sealed class ObjectUsageSlicesTests : IDisposable
         Assert.Equal(scanned.References, Canon(references));
         Assert.Equal(2, fired);
     }
+
+    /// <summary>One row of the read database collected at <paramref name="at"/>, for a statement and its module.</summary>
+    private void LandRow(DateTime at, long queryId, string module, string text)
+    {
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Snapshot(c, at, at, "Sales", queryId, queryId * 100, 3, module, text, viaDimension: false);
+        }
+    }
+
+    /// <summary>A backfill slice: a write marked as one, stamped inside a day the plan reads from its rows.</summary>
+    private void LandBackfillSlice(DateTime day)
+    {
+        using (_store!.QueryStoreRuns.BeginWrite(ServerId))
+        {
+            LandRow(day.AddHours(12), 62, "dbo.LandedProc", "select 1 from dbo.Landed");
+        }
+    }
+
+    /// <summary>
+    /// A plan that takes sums for some days reads the others from their rows. A backfill slice that lands in such a day between the two
+    /// reads is in one read only unless the read runs again, and the reply is the one-statement reply (#12758).
+    /// </summary>
+    [Fact]
+    public async Task ABackfillSliceInARawDayBetweenTheReads_OfAReadWithSums_GivesTheOneStatementReply()
+    {
+        await OpenAsync();
+        var service = new LocalDataService(_store!);
+        var day = _today.AddDays(-5);
+        MakeDayUnusable(day);
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", WindowStart, betweenReads: () =>
+        {
+            if (fired++ == 0)
+            {
+                LandBackfillSlice(day);
+            }
+
+            return Task.CompletedTask;
+        });
+
+        Assert.NotNull(executions.DaySumsOf);
+        Assert.True(fired > 0);
+        var after = await ScannedReplyAsync(service, "Sales");
+        Assert.Equal(after.Executions, Canon(executions));
+        Assert.Equal(after.References, Canon(references));
+    }
+
+    /// <summary>The same between two slices of a sliced read: after the executions read took the day, and before the references read begins (#12758).</summary>
+    [Theory]
+    [InlineData("executions")]
+    [InlineData("references")]
+    public async Task ABackfillSliceInARawDayBetweenTwoSlices_OfAReadWithSums_GivesTheOneStatementReply(string read)
+    {
+        var service = await OpenAsync();
+        var day = _today.AddDays(-5);
+        MakeDayUnusable(day);
+        var planned = await service.PlanObjectUsageDaysWithFingerprintsAsync(ServerId, WindowStart);
+        var slices = await service.PlanObjectUsageSlicesTiedAsync(ServerId, WindowStart, planned, null, TestContext.Current.CancellationToken);
+        Assert.NotNull(slices);
+        var dayOf = slices.Select((slice, i) => (slice, i)).First(s => s.slice.Contains(DateOnly.FromDateTime(day))).i;
+        Assert.True(dayOf + 1 < slices.Count, "the day's slice is the last one");
+        var at = read == "executions" ? dayOf + 1 : 0;
+        var landed = false;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", WindowStart, beforeSlice: (name, slice) =>
+        {
+            if (name == read && slice == at && !landed)
+            {
+                landed = true;
+                LandBackfillSlice(day);
+            }
+
+            return Task.CompletedTask;
+        });
+
+        Assert.True(landed, "no row landed between two slices");
+        Assert.NotNull(executions.DaySumsOf);
+        var after = await ScannedReplyAsync(service, "Sales");
+        Assert.Equal(after.Executions, Canon(executions));
+        Assert.Equal(after.References, Canon(references));
+    }
+
+    /// <summary>
+    /// A run that is writing when the plan is read commits its next batch under the same stamp, between the two reads. The run is counted only
+    /// when it starts, so the bound leaves its stamp out of both reads, and the reply is the one of the rows below it (#12648, #12758).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunStillWriting_IsInNeitherRead_OfAReadWithSums(bool sliced)
+    {
+        var service = await OpenAsync();
+        if (!sliced)
+        {
+            service = new LocalDataService(_store!);
+        }
+
+        var stamp = _today.AddHours(1);
+        var before = await ScannedReplyAsync(service, "Sales");
+        using var run = _store!.QueryStoreRuns.Enter(ServerId, stamp);
+        LandRow(stamp, 61, "dbo.EarlyProc", "select 1 from dbo.EarlyBatch");
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", WindowStart, betweenReads: () =>
+        {
+            fired++;
+            LandRow(stamp, 62, "dbo.LandedProc", "select 1 from dbo.Landed");
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(1, fired);
+        Assert.NotNull(executions.DaySumsOf);
+        Assert.Equal(before.Executions, Canon(executions));
+        Assert.Equal(before.References, Canon(references));
+    }
 }
