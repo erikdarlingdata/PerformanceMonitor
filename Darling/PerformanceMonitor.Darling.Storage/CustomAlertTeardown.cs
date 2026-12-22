@@ -175,14 +175,22 @@ public static class CustomAlertTeardown
         if (current is CustomAlertRuleResult.Ok ok && ok.Rule is not null)
         {
             var stateStore = new CustomAlertStateStore(postgres, commandTimeoutSeconds);
-            var firing = await stateStore.ListFiringWithNamesAsync(ruleId, cancellationToken);
-            if (firing.Count > 0)
+            try
             {
-                var historyStore = new PgAlertHistoryStore(postgres, historyCommandTimeoutSeconds, logger);
-                foreach (var (serverId, serverName) in firing)
+                var firing = await stateStore.ListFiringWithNamesAsync(ruleId, cancellationToken);
+                if (firing.Count > 0)
                 {
-                    await WriteTeardownResolutionAsync(historyStore, logger, ruleId, ok.Rule.Name, serverId, serverName, ReasonDeleted);
+                    var historyStore = new PgAlertHistoryStore(postgres, historyCommandTimeoutSeconds, logger);
+                    foreach (var (serverId, serverName) in firing)
+                    {
+                        await WriteTeardownResolutionAsync(historyStore, logger, ruleId, ok.Rule.Name, serverId, serverName, ReasonDeleted);
+                    }
                 }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogWarning("Could not read the firing servers of custom alert rule {Rule}, deleting it without recovery rows: {Message}",
+                    ruleId, ex.Message);
             }
         }
 
