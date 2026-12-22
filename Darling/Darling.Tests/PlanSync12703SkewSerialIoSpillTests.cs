@@ -16,10 +16,9 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12703 — three plan analysis faults ported from PerformanceStudio #921 and #922. A serial operator
-/// or a lone worker thread raised a Parallel Skew warning (and a "skewed" breakdown header) for putting
-/// every row on one thread, and the IO_COMPLETION waits a spill causes found no operator to be scored
-/// against. The two plans are copied verbatim from PerformanceStudio's <c>tests/PlanViewer.Core.Tests/Plans/</c>.
+/// #12703, ported from PerformanceStudio #921 and #922. A serial operator or a lone worker thread has no split
+/// to skew, so it gets no Parallel Skew warning or skewed header. IO_COMPLETION waits are scored against the
+/// operators that spill. The two plans are copied verbatim from PerformanceStudio's <c>tests/PlanViewer.Core.Tests/Plans/</c>.
 /// </summary>
 public sealed class PlanSync12703SkewSerialIoSpillTests
 {
