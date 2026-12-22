@@ -519,7 +519,8 @@ public sealed class PgLogEventMetricsRungTests
         Assert.Equal(75, TimescaleSupport.HypertableCount);
         /* 33 since #12056: pg_instance_events, pg_instance_metrics and pg_instance_cluster (V370), on top of #12052's pg_sequence_capacity. */
 /* 34 since #12101: pg_subscription_stats (V372), 35 since #12096 and #12097: pg_disk_usage (V373), 36 since #12103: pg_cron_job_runs (V374), 37 since #12099: pg_standby_stats (V375), 38 since #12100: pg_host_stats (V376), 39 since #12133: pg_wraparound_tables (V378), 40 since #12132: pg_autovacuum_workers (V379), 41 since #12137: pg_index_gaps (V380), 42 since #12136: pg_slru_stats (V383), 43 since #12055: pg_wait_insights (V384). */
-        Assert.Equal(43, CollectorCatalog.All.Count(c => c.TargetEngine == CollectorTargetEngine.PostgreSql));
+        /* 44 since #12769: pg_connection_stats (V400). */
+        Assert.Equal(44, CollectorCatalog.All.Count(c => c.TargetEngine == CollectorTargetEngine.PostgreSql));
         Assert.Equal(30, CollectorScheduleDefaults.All["pg_log_events"].RetentionDays);
         Assert.Contains(
             $"{DarlingMcpInstructions.RegisteredToolNames().Count(n => n.StartsWith("get_pg_", StringComparison.Ordinal))} are the PostgreSQL reads",
