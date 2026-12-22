@@ -306,6 +306,12 @@ public static class PgTargetFactKeys
     /// </summary>
     public const string HostDiskLow = "PG_HOST_DISK_LOW";
 
+    /// <summary>
+    /// <c>PG_DISK_FULL_FORECAST</c>: the days until a volume that is not low yet fills at its current growth (#12770). The value is
+    /// the days left and the object name is the volume. Source <c>pg_kernel</c>.
+    /// </summary>
+    public const string DiskFullForecast = "PG_DISK_FULL_FORECAST";
+
     /// <summary>Days left on the TLS certificate a target last presented to the collector, from <c>config.pg_server_certificate</c> (#12189),
     /// negative once past <c>NotAfter</c>. Source <c>pg_kernel</c> (shown as "PostgreSQL host"). A server reached without TLS gets no fact.</summary>
     public const string TlsCertificateExpiry = "PG_TLS_CERT_EXPIRY";
