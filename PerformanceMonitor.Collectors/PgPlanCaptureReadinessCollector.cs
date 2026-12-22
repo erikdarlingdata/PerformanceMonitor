@@ -185,7 +185,7 @@ probe AS (
            my_auto_explain_shim and auto_explain_extra false-positive that way). */ @"
         coalesce(s.preload, '') ~ '(^|,)\s*auto_explain\s*(,|$)'                 AS shared_loaded,
         coalesce(s.preload, '') ~ '(^|,)\s*auto_explain\s*(,|$)'
-            OR coalesce(s.session_preload, '') ~ '(^|,)\s*"?(\$libdir/)?auto_explain"?\s*(,|$)' AS loaded,
+            OR coalesce(s.session_preload, '') ~ '(^|,)\s*(\$libdir/)?auto_explain\s*(,|$)' AS loaded,
         EXISTS (SELECT 1 FROM pg_catalog.pg_available_extensions WHERE name = 'auto_explain') AS catalogued,
         (SELECT max(default_version) FROM pg_catalog.pg_available_extensions WHERE name = 'auto_explain') AS catalog_version,
         " + /* DERIVED ONCE, for the reason library_loaded is: the shipped #2605 bug was one fact derived in
