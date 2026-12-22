@@ -124,14 +124,11 @@ public static class CollectionConnectionFailures
     }
 
     /// <summary>
-    /// The header sentence for <paramref name="rows"/>, or null when no connection failure reached two or more collectors.
-    /// Names the newest event's time (<paramref name="formatTime"/> words a UTC instant in the tab's zone), how many
-    /// collectors it reached, whether each missed that one run alone, and how many earlier events the window holds. The
-    /// window is worded as the last <see cref="CollectionHealthWindow.Days"/> days (#8533), because the card also carries the
-    /// skipped-slots line read over 24 hours and an unnamed window would be read against that one.
-    /// "Nothing to do unless it repeats" is said only when the window holds one event and none of its collectors has another
-    /// error: <see cref="Group"/> reads each collector's newest error alone, so a later drop over the same collectors hides the
-    /// earlier one from the event count, and their other errors are the only sign of a repeat.
+    /// The header sentence for <paramref name="rows"/>, or null when no connection failure reached two or more
+    /// collectors. <paramref name="formatTime"/> words a UTC instant in the tab's zone. The window is worded as the
+    /// last <see cref="CollectionHealthWindow.Days"/> days (#8533), because the card's skipped-slots line covers 24
+    /// hours. "Nothing to do unless it repeats" needs one event and no other error on its collectors:
+    /// <see cref="Group"/> reads only each collector's newest error, so a later drop hides an earlier one.
     /// </summary>
     public static string? SummaryLine(IEnumerable<CollectorErrorSample> rows, Func<DateTime, string> formatTime)
     {

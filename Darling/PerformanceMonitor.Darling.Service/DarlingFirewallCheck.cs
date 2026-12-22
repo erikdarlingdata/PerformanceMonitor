@@ -89,15 +89,12 @@ internal static class DarlingFirewallCheck
     }
 
     /// <summary>
-    /// PURE probe command: count the rules with this DisplayName and print the count behind <see cref="ProbeSentinel"/>.
-    /// Always exits 0:
-    /// <list type="bullet">
-    /// <item>No match is an <c>ObjectNotFound</c> error from Get-NetFirewallRule, and a suppressed error still leaves
-    /// powershell.exe exiting 1 (see <see cref="DarlingManagedPostgres.BuildFirewallDisableCommand"/>), so <c>exit 0</c> is load-bearing.</item>
-    /// <item><c>@(...)</c> because one DisplayName can match several rules (one per profile) and a single match has no <c>.Count</c>.</item>
-    /// </list>
-    /// <para>Takes one rule's exact DisplayName (<see cref="CheckAsync"/>) or a <see cref="SurfaceRuleWildcard"/>
-    /// (<c>--configure-firewall</c> not-elevated branch, #2445). A <c>*</c> in single quotes still reaches <c>-DisplayName</c> as a wildcard.</para>
+    /// Probe command: count the rules with this DisplayName and print the count after <see cref="ProbeSentinel"/>.
+    /// <c>exit 0</c> is load-bearing: no match is a suppressed <c>ObjectNotFound</c> error that still leaves
+    /// powershell.exe exiting 1 (see <see cref="DarlingManagedPostgres.BuildFirewallDisableCommand"/>).
+    /// <c>@(...)</c> because one name can match several rules and a single match has no <c>.Count</c>.
+    /// <para>Takes an exact DisplayName (<see cref="CheckAsync"/>) or a <see cref="SurfaceRuleWildcard"/> (#2445).
+    /// A quoted <c>*</c> still works as a wildcard in <c>-DisplayName</c>.</para>
     /// </summary>
     internal static string BuildProbeCommand(string ruleName) =>
         $"$c = @(Get-NetFirewallRule -DisplayName {DarlingManagedPostgres.SingleQuotedPowerShell(ruleName)} " +
