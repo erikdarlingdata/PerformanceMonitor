@@ -608,8 +608,8 @@ function paintTabs(tabsSlot, server, tabId, card) {
   mount(tabsSlot, [subtabBar(server, tab, tabs), tabNoteSlot]);
   tabNotePostgres = isPostgresTarget(card);
   settleNoteHeight(tabsSlot, tabNoteSlot, tab, tabNotePostgres);
-  /* A card whose registry draws no note for the tab gives up the room the slot held for one before the card arrived. */
-  if (card && !tabNoteSlot.firstChild) releaseNoteHeight(tabsSlot);
+  /* A card whose registry draws no note for a tab it does not mark as always noted gives up the room the slot held for one before the card arrived. */
+  if (card && !tabNoteSlot.firstChild && !tabAlwaysHasNote(tab.id, tabNotePostgres)) releaseNoteHeight(tabsSlot);
   redrawPanels();
   return tabs;
 }
