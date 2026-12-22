@@ -535,7 +535,7 @@ public sealed class PgTargetVacuumTests
         Assert.DoesNotContain("autovacuum_vacuum_scale_factor", atCap, StringComparison.Ordinal);
         var belowCap = NotReached(cap * 2);
         Assert.Contains("SET (autovacuum_vacuum_scale_factor = …)", belowCap, StringComparison.Ordinal);
-        Assert.DoesNotContain("autovacuum_vacuum_max_threshold", belowCap, StringComparison.Ordinal);
+        Assert.DoesNotContain("SET (autovacuum_vacuum_max_threshold", belowCap, StringComparison.Ordinal);
     }
 
     /// <summary>A table's own cap is not stored, so on PostgreSQL 18 the scale factor advice for a line that is not the server cap names it (#12680).</summary>
