@@ -3558,7 +3558,6 @@
     "Darling.Tests.ServerHostTcpDataSourceTests": 0,
     "Darling.Tests.ServerIdentityFromStoreTests": 0.45,
     "Darling.Tests.ServerIdentityLockLiveTests": 10.36,
-    "Darling.Tests.ServerIdentityLockSourcePinTests": 0,
     "Darling.Tests.ServerIdentitySurvivesAnEditTests": 0,
     "Darling.Tests.ServerInventoryFleetMetricsLiveTests": 2.34,
     "Darling.Tests.ServerInventoryFleetMetricsTests": 0.02,

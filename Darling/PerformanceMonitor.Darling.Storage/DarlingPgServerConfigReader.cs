@@ -401,8 +401,8 @@ public static class DarlingPgServerConfigReader
     /// One per-database or per-role override in the newest snapshot (#3691, V138): its scope, the setting's name and the text value.
     /// <para>Both scope fields are nullable because <c>pg_db_role_setting</c> has three shapes: a database with no role (<c>ALTER DATABASE ... SET</c>),
     /// a role with no database, and both. A row with neither is a server-wide <c>pg_settings</c> row, which the read excludes.</para>
-    /// <para><see cref="CollectionTime"/> is the snapshot the row came from, projected because every latest-anchored read projects its anchor
-    /// (<c>McpPayloadContractCensusTests.EveryLatestAnchoredRead_ProjectsItsAnchorColumn_OrIsRostered</c>). The live pin asserts it equals the page's <c>captured_at</c>.</para>
+    /// <para><see cref="CollectionTime"/> is the snapshot the row came from, projected because every latest-anchored read projects its anchor.
+    /// The live pin asserts it equals the page's <c>captured_at</c>.</para>
     /// </summary>
     public readonly record struct PgConfigOverrideRow(
         string? DatabaseName,
