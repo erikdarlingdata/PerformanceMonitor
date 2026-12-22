@@ -581,7 +581,9 @@ public sealed class DarlingMcpPgServerStateTools
                      + "how much of the window the lock was present for. `total_captures` counts the "
                      + "collector's successful runs in the window, the runs that saw no lock included, so a "
                      + "lock seen in 3 of 60 runs reads as 3 of 60. Ungranted rows are the contended "
-                     + "ones; for who is blocking whom, use get_pg_blocking.",
+                     + "ones; for who is blocking whom, use get_pg_blocking. A null max_wait_ms means the wait was "
+                     + "not measured, not zero: a granted lock, PostgreSQL 13 and earlier, or a wait that had only "
+                     + "just begun. max_backends counts sessions, each prepared transaction as one.",
                 locks,
             }, McpHelpers.JsonOptions);
             return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;

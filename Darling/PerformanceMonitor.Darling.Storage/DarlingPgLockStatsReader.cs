@@ -29,7 +29,7 @@ public static class DarlingPgLockStatsReader
     /// <param name="TotalCaptures">How many snapshots the collector took in the window, the denominator: its successful runs in
     /// <c>collection_log</c>, the runs that found no lock included, never fewer than the capture times the lock rows show.</param>
     /// <param name="MaxBackends">The largest queue seen in any single capture, not a sum, which would multiply one persistent queue.</param>
-    /// <param name="MaxWaitMs">The longest any backend in this group was observed waiting.</param>
+    /// <param name="MaxWaitMs">The longest wait observed in this group. Null means not measured, not zero.</param>
     public sealed record PgLockStatRow(
         string? DatabaseName,
         string? LockType,
