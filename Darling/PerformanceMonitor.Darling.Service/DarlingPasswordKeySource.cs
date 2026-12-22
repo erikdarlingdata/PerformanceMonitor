@@ -18,13 +18,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The externally supplied password key (#8006): the <c>passwordKey</c> setting in darling.json names a <c>file:</c> or
-/// <c>env:</c> reference to load the key from instead of a generated key file.
-///
-/// <para><see cref="LoadFromSetting"/> is the one loader every caller reaches (<see cref="DarlingPasswordKeyRuntime"/>,
-/// <see cref="LoadConfigured"/>, <see cref="DescribeForValidation"/>). With the setting it reads only the reference and
-/// never generates, writes or falls back to the key file. Without it, <see cref="LoadConfigured"/> is
-/// <see cref="DarlingPasswordKeyFile.Load"/>.</para>
+/// The external password key (#8006): darling.json's <c>passwordKey</c> names a <c>file:</c> or <c>env:</c> reference.
+/// <see cref="LoadFromSetting"/> is the one loader. With the setting it never generates, writes or falls back to the key file.
 /// </summary>
 public static class DarlingPasswordKeySource
 {
@@ -98,13 +93,9 @@ public static class DarlingPasswordKeySource
     private static readonly Dictionary<string, string> s_captured = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #8006: with <c>passwordKey: env:NAME</c>, reads the variable once into a private holder and removes it from the
-    /// process environment so no child process (managed PostgreSQL, icacls, PowerShell) inherits the key.
-    /// <see cref="LoadFromSetting"/> then reads the held value. The service calls it right after each load of darling.json,
-    /// before any child starts, because the managed store starts first. The short-lived CLI verbs never call it.
-    ///
-    /// <para>No-op without the setting, for a <c>file:</c> reference or a literal, and for an unset or blank variable (the
-    /// later load refuses it). A second call keeps the held value.</para>
+    /// #8006: for <c>passwordKey: env:NAME</c>, holds the value privately and removes the variable so no child process (managed
+    /// PostgreSQL, icacls, PowerShell) inherits the key. The service calls it after each load of darling.json and before any child
+    /// starts (the managed store starts first). CLI verbs never call it. A second call keeps the held value.
     /// </summary>
     internal static void CaptureForService(DarlingConfig config)
     {
@@ -196,15 +187,10 @@ public static class DarlingPasswordKeySource
     }
 
     /// <summary>
-    /// Reads the password key a <c>passwordKey</c> reference names. Never throws, generates or writes.
-    ///
-    /// <para>A key: <c>Present</c> true, <c>Untrusted</c> false, <c>Pkcs8</c> the key (the caller zeroes it), <c>Path</c> the
-    /// reference. Any problem: <c>Present</c> true, <c>Untrusted</c> true, <c>Pkcs8</c> null and a <c>Refusal</c> naming
-    /// <c>passwordKey</c> and the target, never the text. <c>Path</c> is <see cref="SettingName"/> for a literal, since the
-    /// literal would be the key.</para>
-    ///
-    /// <para>A <c>file:</c> key goes through <see cref="DarlingPasswordKeyFileReader"/>: refusals and Warning-level checks are
-    /// that type's.</para>
+    /// Reads the key a <c>passwordKey</c> reference names. Never throws, generates or writes.
+    /// On any problem the result is <c>Untrusted</c> with a <c>Refusal</c> naming <c>passwordKey</c> and the target, never the text,
+    /// and <c>Path</c> is <see cref="SettingName"/> for a literal, since the literal would be the key. The caller zeroes <c>Pkcs8</c>.
+    /// A <c>file:</c> key is checked by <see cref="DarlingPasswordKeyFileReader"/>.
     /// </summary>
     /// <param name="reference">The setting's value: <c>file:&lt;path&gt;</c> or <c>env:&lt;NAME&gt;</c>.</param>
     /// <param name="credentialsDirectory">The service's credentials directory
@@ -455,11 +441,9 @@ public static class DarlingPasswordKeySource
         IsInsideAsWritten(path, directory) || ReachesThroughALink(path, directory);
 
     /// <summary>
-    /// True when the file <paramref name="path"/> names is in <paramref name="directory"/> by what is on disk, not its text:
-    /// its real path (<see cref="DarlingOwnedSecrets.RealPath"/>) is under the directory's, or it IS the key file there by
-    /// volume and file ID (<see cref="FileIdentity"/>), which also sees a hard link, a short name and a case variant.
-    /// Otherwise the leftover-file note and the open-directory guard would treat the key in use as a stray. Never throws:
-    /// anything unresolvable counts as not inside.
+    /// True when <paramref name="path"/> is in <paramref name="directory"/> on disk: by real path, or by file ID matching the key
+    /// file there (catches hard links, short names, case variants). Without this, the key in use looks like a stray to the
+    /// leftover-file note and the open-directory guard. Never throws: unresolvable counts as not inside.
     /// </summary>
     private static bool ReachesThroughALink(string path, string directory)
     {

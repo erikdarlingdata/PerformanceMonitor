@@ -11,17 +11,12 @@ using System;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The alert's flat detail block, and the one rule every delivery channel applies before rendering it.
-/// <see cref="AlertContext.Details"/> is structured (headings, fields, code blocks). An alert's
-/// <c>DetailText</c> is prose: what happened, what it costs, and the action that clears it. Self-alerts carry
-/// only the prose and fire with <c>context: null</c>, so a channel that renders only the structured part would
-/// drop the remedy (#3296).
-/// <para>
-/// The never-on-a-webhook T-SQL rule (<c>WebhookAlertService.RedactForWebhook</c>, the per-channel
-/// <c>IsCodeBlock</c> substitution) targets generated remediation payloads: <see cref="AlertDetailItem.IsCodeBlock"/>
-/// bodies and <see cref="AlertDetailItem.Remediation"/> actions built by <c>FactRemediation</c>. This prose is
-/// authored per alert, and where it names a command (the #2109 AG alerts' <c>SET HADR RESUME</c>) the command is
-/// the recovery action, so it is not redacted. A generated command never reaches this text, pinned by
+/// The alert's flat detail block and the one rule every channel applies before rendering it. <see cref="AlertContext.Details"/>
+/// is structured, <c>DetailText</c> is prose (what happened, cost, remedy). Self-alerts carry only prose with
+/// <c>context: null</c>, so a structured-only channel would drop the remedy (#3296).
+/// <para>The webhook T-SQL redaction (<c>WebhookAlertService.RedactForWebhook</c>) targets generated
+/// <see cref="AlertDetailItem.IsCodeBlock"/> bodies and <see cref="AlertDetailItem.Remediation"/> actions. A command the
+/// prose names (#2109) is the recovery action and is not redacted. A generated command never reaches this text, pinned by
 /// <c>Lite.Tests.AnalysisNotificationTests.TheGeneratedRemediationCommand_RidesOnlyInTheCodeBlockItem_NeverInTheProseDetailText</c>.
 /// </para>
 /// </summary>
@@ -195,18 +190,11 @@ public static class AlertDetailText
 
     /// <summary>
     /// The prose a channel should render, or null when there is none to add.
-    /// <para>
-    /// An engine alert's detail text is <see cref="Flatten"/> of its own context
-    /// (<c>AlertContextBuilders.ContextToDetailText</c>), so rendering both would print it twice. Suppressing on
-    /// that equality is not the same as suppressing whenever a context exists: the #2109 AG database alerts carry
-    /// both a structured context and independent prose naming the <c>SET HADR RESUME</c> remedy, which must be
-    /// delivered. A disagreement delivers twice, which is harmless, rather than dropping a remedy.
-    /// </para>
-    /// <para>
-    /// Textual equality misses a producer that formats the same facts under different labels
-    /// (<c>FindingMessageFormatter</c>). Widening the comparison would drop the #2109 remedy, so that producer
-    /// declares it on <c>FindingAlert.DeliverDetailText</c> instead.
-    /// </para>
+    /// <para>Engine alerts' detail text is <see cref="Flatten"/> of their context, so it is suppressed on equality only, not
+    /// whenever a context exists: #2109 AG alerts carry both, with the <c>SET HADR RESUME</c> remedy in the prose.
+    /// A mismatch delivers twice, which beats dropping a remedy.</para>
+    /// <para>A producer wording the same facts differently (<c>FindingMessageFormatter</c>) declares it on
+    /// <c>FindingAlert.DeliverDetailText</c>. Widening this comparison would drop the #2109 remedy.</para>
     /// </summary>
     public static string? ProseForDelivery(string? detailText, AlertContext? context)
     {

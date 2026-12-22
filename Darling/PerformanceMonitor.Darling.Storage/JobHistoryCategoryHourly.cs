@@ -17,23 +17,14 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The hourly summary of <c>collect.job_history</c>'s job categories (V265, #8549): one row per (server, run hour, category)
-/// holding the smallest and largest <c>run_datetime</c> the category has in that hour, so the Job History tab's Category list
-/// reads a few thousand summary rows instead of every run of the window (<c>SELECT DISTINCT category_name</c> over 21 M rows
-/// for 30 days was 11 s warm and 34 s cold on a busy store).
-/// <para><c>run_hour</c> is <c>date_trunc('hour', run_datetime)</c> on the server's own wall clock. A row is only ever
-/// widened (<c>LEAST</c> and <c>GREATEST</c>), so folding the same run in twice changes nothing. NULL and empty category
-/// names are not kept, as the read skips them.</para>
-/// <para><see cref="RollUpAsync"/> runs on the store self-metrics sweep after <c>CollectionLogHourly.RollUpAsync</c>, in one
-/// transaction. It folds rows <i>collected</i> in the last <see cref="RecomputeHours"/> closed hours (by
-/// <c>collection_time</c>, not run time, because a first collection copies a server's whole msdb history in one batch), then
-/// walks the coverage back by at most <see cref="CatchUpDays"/> days toward the retention edge, one day per command within
-/// <see cref="BackfillBudget"/>, then moves the coverage row and deletes run hours older than the retention edge. The
-/// one-row <c>collect.job_history_category_coverage</c> says which collection times the table holds whole
-/// (<c>covered_from</c> to <c>covered_to</c>). The migration creates the tables empty so the upgrade stays fast.</para>
-/// <para><see cref="BuildRolledCategoriesSql"/> reads the categories of the summary's rows whose runs reach into the window,
-/// plus the raw answer over rows collected after <c>covered_to</c>. It applies only where the coverage holds the window
-/// (<see cref="Covers"/>).</para>
+/// The hourly summary of <c>collect.job_history</c>'s categories (V265, #8549), so the Job History Category list does not scan
+/// every run. <c>run_hour</c> is the server's wall clock. Rows are only widened (<c>LEAST</c>/<c>GREATEST</c>), so folding a run
+/// twice is harmless. NULL and empty names are not kept.
+/// <para><see cref="RollUpAsync"/> folds recently collected rows by <c>collection_time</c>, not run time (a first collection
+/// copies a server's whole msdb history at once), then backfills toward the retention edge. The coverage row says which
+/// collection times are whole. The migration creates the tables empty so the upgrade stays fast.</para>
+/// <para><see cref="BuildRolledCategoriesSql"/> adds raw rows collected after <c>covered_to</c>, and applies only where
+/// <see cref="Covers"/> holds.</para>
 /// </summary>
 public static class JobHistoryCategoryHourly
 {
@@ -277,15 +268,14 @@ WHERE run_hour < $1::timestamp;";
         coverage.From <= floorUtc && (untilUtc is not { } until || until >= sinceUtc);
 
     /// <summary>
-    /// The category read over the summary. Parameters follow <see cref="DarlingJobHistoryReader.BuildCategoriesSql"/>: <c>$1</c> the
-    /// window start (naive UTC), <c>$2</c> the raw part's <c>collection_time</c> floor (the coverage's <c>covered_to</c>, or the read's
-    /// own floor when later), with <paramref name="bounded"/> <c>$3</c> the window end, then with <paramref name="forServer"/> the server id.
+    /// The category read over the summary. Parameters follow <see cref="DarlingJobHistoryReader.BuildCategoriesSql"/>: <c>$1</c>
+    /// window start (naive UTC), <c>$2</c> raw <c>collection_time</c> floor (<c>covered_to</c>, or the read's own floor if later),
+    /// then <c>$3</c> window end if <paramref name="bounded"/>, then the server id if <paramref name="forServer"/>.
     /// </summary>
     /// <remarks>
-    /// The summary part is exact: a row spans under an hour and the widened bounds are at least an hour apart, so a row that reaches the
-    /// window always holds a run inside it and no edge hour needs a raw check. The raw part covers rows collected at or after <c>$2</c>.
-    /// The raw <c>collection_time &gt;= $2</c> is a pruning margin (a day before the window, <see cref="EventWindowFloor"/>), not a filter.
-    /// The summary scan is bounded by <c>run_hour</c> a day either side of the window so the index serves it (UTC offsets are within 14 hours).
+    /// No edge check is needed: a summary row spans under an hour and the widened bounds are at least an hour apart. The raw
+    /// <c>collection_time &gt;= $2</c> is a pruning margin, not a filter. <c>run_hour</c> is bounded a day either side so the index
+    /// serves it (UTC offsets are within 14 hours).
     /// </remarks>
     public static string BuildRolledCategoriesSql(bool bounded, bool forServer)
     {

@@ -18,12 +18,11 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// Whether <c>pg_stat_kcache</c> is installed, from the newest <c>pg_extension_availability</c> capture at or before the window end.
-    /// The collector is daily (#2545), so <c>$2</c> is bound <see cref="KernelAvailabilityLookbackDays"/> before the end: a four-hour window
-    /// usually holds no row, and that must not read as "absent". <c>$1</c> server_id, <c>$2</c> lookback start, <c>$3</c> window end.
-    /// <c>state</c> describes the connected database but <c>pg_stat_kcache()</c> reports every database, so any row of the newest capture
-    /// saying <c>installed</c> or <c>outdated</c> counts. <c>available</c> and <c>absent</c> (not offered, as on Aurora) are both "not installed",
-    /// told apart by the reason flag. A NULL <c>collection_time</c> means the collector has not run: unknown, not absent.
+    /// Whether <c>pg_stat_kcache</c> is installed, from the newest <c>pg_extension_availability</c> capture up to the window end. The
+    /// collector is daily (#2545), so the lookback (<c>$2</c>) exceeds the window: an empty window must not read as "absent".
+    /// <c>pg_stat_kcache()</c> reports every database, so any row saying <c>installed</c> or <c>outdated</c> counts. <c>available</c>
+    /// and <c>absent</c> both mean not installed. A NULL <c>collection_time</c> means never collected: unknown, not absent.
+    /// <c>$1</c> server_id, <c>$3</c> window end.
     /// </summary>
     public const string PgTargetKernelAvailabilitySql = @"
 WITH latest AS (
@@ -47,18 +46,13 @@ LEFT JOIN pg_extension_availability AS a
 GROUP BY l.collection_time";
 
     /// <summary>
-    /// Window kernel CPU from <c>pg_kernel_stats</c> (<c>pg_stat_kcache</c>, cumulative per (database, <c>query_id</c>)), differenced per identity
-    /// and rated per collection, the unit read by alias by the <c>pg_cpu_burn_cores</c> baseline (<c>PgTargetBaselineProvider.Kernel.cs</c>) and
-    /// <c>PgTargetAnomalyDetector.CpuBurnWindowSql</c>. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
-    /// Reset rule is <see cref="PgTargetCheckpointSql"/>'s per identity: <c>stats_since</c> changed, or the counter went backwards.
-    /// A reset row contributes its current value whole, not the clamp's zero, because the counters restarted inside the interval
-    /// (see <c>DarlingPgKernelStatsReader.PgKernelStatsSql</c>). The reset count rides on the fact.
-    /// A delta counts only when the identity's previous row is the immediately preceding collection (<c>prev_k = k - 1</c>): the collector keeps the
-    /// top 500 statements by CPU, so one that left and returned would spike a sample with the gap's whole CPU. <c>k</c> is a <c>DENSE_RANK</c>
-    /// because a join to a distinct-times CTE ran past the 60-second baseline timeout on 31 days of unanalysed rows.
-    /// Cores busy is the CPU-ms sum over the collection's gap. No core count is collected, so there is no percentage and the grade is
-    /// <c>ANOMALY_PG_CPU_BURN</c>'s. Header columns are scalar subqueries so an empty window still returns one row:
-    /// <c>collection_count = 0</c> is empty, <c>rated_samples = 0</c> is rows with no rateable interval.
+    /// Window kernel CPU from <c>pg_kernel_stats</c>, differenced per (database, <c>query_id</c>) and rated per collection. The
+    /// baseline and <c>PgTargetAnomalyDetector.CpuBurnWindowSql</c> read its aliases. <c>$1</c> server_id, <c>$2</c>/<c>$3</c>
+    /// window (naive UTC). Reset (<c>stats_since</c> changed or counter went backwards) contributes the current value whole, not 0.
+    /// A delta counts only when the previous row is the preceding collection (<c>prev_k = k - 1</c>): only top statements are kept,
+    /// so a returning one would spike. <c>k</c> is a <c>DENSE_RANK</c> because a join to a distinct-times CTE times out.
+    /// Scalar-subquery headers return one row even for an empty window: <c>collection_count = 0</c> is empty,
+    /// <c>rated_samples = 0</c> is no rateable interval.
     /// </summary>
     public const string PgTargetKernelCpuSql = @"
 WITH ranked AS (
@@ -165,14 +159,10 @@ SELECT
     public const string KernelReasonKcacheAvailableKey = "reason_pg_stat_kcache_available";
 
     /// <summary>
-    /// <c>PG_CPU_BURN_CORES</c> from the window's <c>pg_kernel_stats</c>, and <c>PG_CPU_DECOMPOSITION</c>, that CPU against the wait facts already in the list.
-    /// Both reads are <c>public const string ...Sql</c> so <see cref="AllSql"/> reflects them.
-    /// Availability is read first via <see cref="PgTargetKernelAvailabilitySql"/>. Not installed emits ONE <c>unavailable</c> <c>PG_CPU_BURN_CORES</c> with
-    /// the reason flag, so a zero is never read as an idle server. Installed runs the CPU read. Unknown lets the CPU read decide, and no rows emit
-    /// nothing. One collection (no rateable interval) emits nothing either.
-    /// The decomposition reads the wait facts already emitted, not the wait tables: this family runs LAST in <c>CollectFactsAsync</c> (pinned) so the
-    /// wait partial's source choice stands. Both sides are rates over their own source's time, because the sources have their own cadences.
-    /// It is emitted only when both sides are known.
+    /// <c>PG_CPU_BURN_CORES</c> and <c>PG_CPU_DECOMPOSITION</c> (kernel CPU against wait facts). The <c>...Sql</c> constants are
+    /// public so <see cref="AllSql"/> reflects them. Not installed emits one <c>unavailable</c> fact, so a zero never reads as idle.
+    /// This family runs LAST in <c>CollectFactsAsync</c> (pinned), so the wait partial's source choice stands: the decomposition
+    /// reads the emitted wait facts, not the wait tables, and compares rates because the two sources have their own cadences.
     /// </summary>
     private async partial Task CollectKernelFactsAsync(AnalysisContext context, List<Fact> facts)
     {
