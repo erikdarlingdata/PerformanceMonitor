@@ -51,15 +51,12 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly ILogger? _logger;
 
-    /// <param name="runningJobsCadenceMinutes">
-    /// A server's running_jobs cadence in minutes for the #1812 freshness bound. Null or non-positive falls back to
-    /// <see cref="CollectorScheduleDefaults"/>.
-    /// </param>
+    /// <param name="runningJobsCadenceMinutes">A server's running_jobs cadence (#1812 freshness bound). Null or non-positive
+    /// falls back to <see cref="CollectorScheduleDefaults"/>.</param>
     /// <param name="blockingSnapshotCadenceMinutes">The same resolver for dmv_blocking_snapshot (#1839).</param>
-    /// <param name="readFailures">#3848: the retry counter, passed so a test cannot pollute
-    /// <see cref="AlertReadFailureCounter.Shared"/>. Null counts nothing.</param>
-    /// <param name="queryStoreWriteFence">#4659: fence around Query Store writes. Null: the forced-plan read reuses nothing.
-    /// </param>
+    /// <param name="readFailures">The retry counter (#3848), injectable so tests leave
+    /// <see cref="AlertReadFailureCounter.Shared"/> alone. Null counts nothing.</param>
+    /// <param name="queryStoreWriteFence">Fence around Query Store writes (#4659). Null: the forced-plan read reuses nothing.</param>
     /// <param name="delay">The pause between attempts, injectable for tests of <see cref="AlertPassRetryDelaySeconds"/>.</param>
     public DarlingAlertReadAdapter(
         NpgsqlDataSource postgres,
@@ -83,8 +80,8 @@ public sealed class DarlingAlertReadAdapter : IAlertReadAdapter
 
     /// <summary>
     /// Runs one alert-pass read under <see cref="AlertPassCommandTimeoutSeconds"/>, re-running it once on a timeout only
-    /// (#3848), which is safe because no statement accumulates (<see cref="StoreWriteReattempt.IsSafeToReattempt"/>). A
-    /// connect timeout has the same shape and retries too (#3013). <c>statement_timeout</c> and the pass token do not.
+    /// (#3848), safe because no statement accumulates (<see cref="StoreWriteReattempt.IsSafeToReattempt"/>). A connect
+    /// timeout retries too (#3013). <c>statement_timeout</c> and the pass token do not.
     /// </summary>
     /// <param name="read">The whole read, run under the caller's token and re-invoked as-is on the retry.</param>
     /// <param name="serverKey">The caller's raw key string, because the counter is keyed on that spelling.</param>
@@ -433,11 +430,9 @@ LIMIT 5000";
 
     /// <summary>
     /// Accumulated poison wait per type over the alert window (#3539). $1 server_id, $2 naive-UTC floor. No threshold or
-    /// <c>LIMIT</c> (a limit undercounts a sum) and no <c>delta_waiting_tasks &gt; 0</c> filter (THREADPOOL can show wait
-    /// with zero completed tasks). Every type with a row returns, so quiet differs from unobserved.
-    ///
-    /// <para><c>newest_collection_time</c> (#9338) is the newest positive delta, so later (0, 0) rows do not re-fire a
-    /// spike. NULL becomes <see cref="DateTime.MinValue"/> and never fires.</para>
+    /// <c>LIMIT</c> (a limit undercounts a sum) and no <c>delta_waiting_tasks &gt; 0</c> filter (THREADPOOL can show wait with
+    /// zero completed tasks). Every type with a row returns, so quiet differs from unobserved. <c>newest_collection_time</c>
+    /// is the newest positive delta, so later (0, 0) rows do not re-fire a spike, and NULL never fires (#9338).
     /// </summary>
     public const string PoisonWaitsSql = @"
 SELECT
@@ -1941,10 +1936,9 @@ AND   (e.expected_state = '(ignore)'
 
     /// <summary>
     /// Forced plans whose failure counter rose between the two newest collections carrying them (#2157). $1 server_id, $2
-    /// window start from <see cref="NaiveUtcNow"/>: <c>collection_time</c> is naive UTC, so <c>now()</c> shifts with the
+    /// window start from <see cref="NaiveUtcNow"/>, as <c>collection_time</c> is naive UTC and <c>now()</c> shifts with the
     /// session TimeZone. The CTE takes MAX because forcing columns repeat across interval rows. <c>observed_at</c> (#3579)
     /// and <c>prior_observed_at</c> (#4659) are appended so ordinals hold.
-    ///
     /// <para><c>PgTableTuning.ForcePlanFailuresIndexName</c> must <c>INCLUDE</c> every column read here (#3573).</para>
     /// </summary>
     public const string ForcePlanFailuresSql = @"

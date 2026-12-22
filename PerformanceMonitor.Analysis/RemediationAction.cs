@@ -11,11 +11,10 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Structured, typed remediation payload persisted alongside the rendered preview SQL so an Apply action executes from typed
-/// parameters, never by parsing the preview text. Built by <see cref="FactRemediation.BuildAction"/> from the same drill-down
-/// extraction that renders the preview, and round-trips through the alert context (PerformanceMonitor.Notifications).
-/// <para>Data only, no execution authority: the privileged execution path (Dashboard) re-derives its own gate (permission,
-/// freshness, correct-database) before each mutation and treats these values as typed inputs only.</para>
+/// Typed remediation payload persisted beside the preview SQL, so Apply runs from typed parameters and never parses
+/// preview text. <see cref="FactRemediation.BuildAction"/> builds it, and it round-trips through the alert context.
+/// <para>Data only, no execution authority: the Dashboard re-checks permission, freshness and database before each
+/// mutation and treats these values as typed inputs only.</para>
 /// </summary>
 public sealed record RemediationAction(
     string FactKey,                              // "PLAN_REGRESSION" | "DB_CONFIG" | "RCSI" | "FILE_AUTOGROWTH_PERCENT" — handler-registry key
@@ -28,27 +27,19 @@ public sealed record RemediationAction(
     IReadOnlyList<MissingIndexTarget>? MissingIndexTargets = null); // WS4: missing-index CREATE statements — COPY-PASTE ONLY (no handler -> never Apply); carried so the reader can render the CREATE on read (the drill-down is ephemeral)
 
 /// <summary>
-/// One per-database RCSI target: a (database, inaction-figures) pair carried on the DB_CONFIG <see cref="RemediationAction.RcsiTargets"/>
-/// list so the Recommendations reader can fan one RCSI card per database on read (the <c>config_issues</c> drill-down is
-/// ephemeral and not returned by the store read-back).
-/// <para>Never executed from the DB_CONFIG action: <c>DbConfigHandler</c> executes only <see cref="RemediationAction.DbConfigTargets"/>.
-/// For each target the reader rebuilds a distinct <c>FactKey="RCSI"</c> <see cref="RemediationAction"/> (one
-/// <see cref="DbConfigSetting.ReadCommittedSnapshotOn"/> target plus these <see cref="Figures"/>) that runs through
-/// <c>RcsiHandler</c> (IsDestructive == true) behind the informed-consent gate, like the action
-/// <see cref="FactRemediation.BuildRcsiAction"/> produces for the alert path. Figures is carried so that dialog shows the real
-/// numbers.</para>
+/// One per-database RCSI target on <see cref="RemediationAction.RcsiTargets"/>, so the Recommendations reader can fan one
+/// card per database (the <c>config_issues</c> drill-down is not in the store read-back).
+/// <para>Never executed from the DB_CONFIG action, whose handler runs only <see cref="RemediationAction.DbConfigTargets"/>.
+/// The reader rebuilds an <c>RCSI</c> action per target (<see cref="DbConfigSetting.ReadCommittedSnapshotOn"/> plus
+/// <see cref="Figures"/>) that runs through <c>RcsiHandler</c> (IsDestructive) behind the informed-consent gate.</para>
 /// </summary>
 public sealed record RcsiTarget(string Database, RcsiInactionFigures Figures);
 
 /// <summary>
-/// The risk-of-not-changing figures for a destructive RCSI action, captured at <see cref="FactRemediation.BuildRcsiAction"/> time
-/// when the finding and its drill-down enrichment are available, and carried on the persisted <see cref="RemediationAction"/> so
-/// the informed-consent dialog shows real figures at apply time, when only the persisted action survives.
-/// <see cref="FactRiskDisclosure.GetForAction"/> reads these in preference to the finding, falling back to the weak-case baseline
-/// only when they are absent.
-/// <para>Display values only, never an execution input. They mirror the drill-down enrichment fields: per-database
-/// blocked-process event count, deadlock count, and reader-vs-writer share (0-100, null when no reader/writer blocked-process
-/// rows were captured).</para>
+/// Risk-of-not-changing figures for the destructive RCSI action, captured at <see cref="FactRemediation.BuildRcsiAction"/>
+/// time and persisted, as only the action survives to apply time. <see cref="FactRiskDisclosure.GetForAction"/> prefers
+/// these to the finding and falls back to the weak-case baseline only when absent. Display only, never an execution
+/// input: blocked-process events, deadlocks and reader/writer share per database (0-100, null when none captured).
 /// </summary>
 public sealed record RcsiInactionFigures(
     int BlockingEvents,
@@ -81,11 +72,9 @@ public enum DbConfigSetting
 }
 
 /// <summary>
-/// One always-safe database-config target: a (database, setting) pair. Each maps 1:1 onto an independent ALTER DATABASE
-/// statement, an audit row and a confirm row. <see cref="Database"/> is validated non-empty by the extractor and re-validated
-/// against sys.databases at apply time. <see cref="Setting"/> is the hardcoded-literal selector, not free text.
-/// <see cref="CurrentValue"/> is a possibly-stale display/audit snapshot only, never an execution input (the live
-/// sys.databases read at apply time drives the skip).
+/// One always-safe database setting change, each its own ALTER DATABASE, audit row and confirm row.
+/// <see cref="Database"/> is re-validated against sys.databases at apply time. <see cref="Setting"/> is a hardcoded
+/// selector, not free text. <see cref="CurrentValue"/> is a possibly stale display value, never an execution input.
 /// </summary>
 public sealed record DbConfigTarget(
     string Database,
@@ -93,13 +82,11 @@ public sealed record DbConfigTarget(
     string? CurrentValue = null);
 
 /// <summary>
-/// One percent-autogrowth file target (WS3): a large data/log file set to grow in percentage steps, which on a big file is a
-/// single huge allocation that stalls writes. Apply-able (FileAutogrowthHandler runs one
-/// <c>ALTER DATABASE [db] MODIFY FILE (NAME = [logical], FILEGROWTH = N MB)</c> per target, a metadata-only, online,
-/// non-destructive change) and copy-paste (the reader renders the same statement). <see cref="Database"/> and
-/// <see cref="LogicalFileName"/> are the execution inputs, each re-validated against sys.databases / sys.master_files at apply
-/// time and bracketed. <see cref="RecommendedGrowthMb"/> is the precomputed fixed-MB step (FactRemediation.RecommendedGrowthMbFor)
-/// used verbatim as the FILEGROWTH literal. <see cref="CurrentSizeMb"/> / <see cref="CurrentGrowthPercent"/> are display only.
+/// A large file growing by percent, whose single huge allocations stall writes (WS3). Apply (FileAutogrowthHandler,
+/// <c>ALTER DATABASE ... MODIFY FILE (FILEGROWTH = N MB)</c>, online metadata only) or copy-paste.
+/// <see cref="Database"/> and <see cref="LogicalFileName"/> are execution inputs, re-validated and bracketed at apply.
+/// <see cref="RecommendedGrowthMb"/> is used verbatim. <see cref="CurrentSizeMb"/> and
+/// <see cref="CurrentGrowthPercent"/> are display only.
 /// </summary>
 public sealed record FileGrowthTarget(
     string Database,                            // user DB name (validated + bracketed at apply)
@@ -109,12 +96,10 @@ public sealed record FileGrowthTarget(
     int RecommendedGrowthMb);                   // already-computed fixed-MB FILEGROWTH (by file size and type)
 
 /// <summary>
-/// One missing-index suggestion (WS4): the SQL Server-generated <c>CREATE INDEX</c> statement for a plan's missing-index
-/// request, copy-paste only. Unlike <see cref="FileGrowthTarget"/> it has no handler and is never Apply-able, because creating
-/// an index is a judgement call (over-indexing, write/storage cost). It rides the persisted <see cref="RemediationAction"/>
-/// (FactKey "MISSING_INDEX") so the Recommendations reader can render <see cref="CreateStatement"/> on read, since the
-/// <c>missing_indexes</c> drill-down is ephemeral. The reader leaves the card's <c>Remediation</c> null so no Apply button
-/// appears. <see cref="Table"/> and <see cref="Impact"/> are display only.
+/// SQL Server's missing-index <c>CREATE INDEX</c> for a plan (WS4). Copy-paste only, never Apply-able, as indexing is a
+/// judgement call. It rides the persisted action (FactKey "MISSING_INDEX") because the drill-down is ephemeral, and the
+/// reader leaves the card's <c>Remediation</c> null so no Apply button appears. <see cref="Table"/> and
+/// <see cref="Impact"/> are display only.
 /// </summary>
 public sealed record MissingIndexTarget(
     string Table,                               // "schema.table" (display)

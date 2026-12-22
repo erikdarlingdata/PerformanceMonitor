@@ -36,21 +36,19 @@ using PerformanceMonitor.PlanAnalysis;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Optional hosted service exposing Darling's MCP tools over Streamable HTTP (ModelContextProtocol.AspNetCore, Kestrel, stateless,
-/// Gemini-compatible tool registration for #1074). Only <c>analyze_server</c>'s plan fetch touches a monitored server.
-/// <para>Off by default (<c>mcp.enabled</c>), and self-gating because config loading is the worker's job and Program.cs stays
-/// config-free. With no <c>mcp.network</c> listen it binds loopback only and needs a bearer token
-/// (<see cref="ResolveLoopbackOnlyToken"/>). A bind failure degrades to loopback-only. A configured token that is blank or
-/// undecryptable stops the start here, not in <see cref="DarlingConfig.Validate"/>, whose abort would not stop this host. The firewall
-/// rule belongs to the installer (#1771).</para>
-/// <para>TLS on the network listener is opt-in (#5288). Without it the bearer token is readable on the segment
-/// (<see cref="DarlingListenerTls.Resolve"/> warns). A wildcard listen has ONE listener, which serves HTTPS to loopback too. An
-/// unusable certificate degrades to loopback-only, never to plain HTTP on the LAN. Expiry reaches the alert sweep through
+/// Optional hosted service exposing Darling's MCP tools over Streamable HTTP (stateless, Gemini-compatible tool registration, #1074).
+/// Only <c>analyze_server</c>'s plan fetch touches a monitored server.
+/// <para>Off by default (<c>mcp.enabled</c>), and self-gating because Program.cs stays config-free. With no <c>mcp.network</c> listen it
+/// binds loopback only and needs a bearer token (<see cref="ResolveLoopbackOnlyToken"/>). A bind failure degrades to loopback-only.
+/// A blank or undecryptable token stops the start here, as a <see cref="DarlingConfig.Validate"/> abort would not stop this host.
+/// The firewall rule belongs to the installer (#1771).</para>
+/// <para>Network TLS is opt-in (#5288), and without it the bearer token is readable on the segment
+/// (<see cref="DarlingListenerTls.Resolve"/> warns). A wildcard listen has one listener, which serves HTTPS to loopback too. An unusable
+/// certificate degrades to loopback-only, never to plain HTTP on the LAN. Expiry reaches the alert sweep through
 /// <see cref="McpTlsCertificateState"/>.</para>
-/// <para>The MCP surface uses its OWN <see cref="NpgsqlDataSource"/> as the least-privilege <c>mcp</c> role
-/// (<see cref="DarlingStoreLogins"/>, #3914). The worker writes that credential AFTER migration, so the first-boot poll tolerates the
-/// delay. Plan-fetch serverIds come from <see cref="MonitoredServerRegistryState"/> (#2298), and a failure yields null in
-/// <see cref="PgPlanFetcher"/>.</para>
+/// <para>MCP uses its own <see cref="NpgsqlDataSource"/> as the least-privilege <c>mcp</c> role (<see cref="DarlingStoreLogins"/>, #3914).
+/// The worker writes that credential after migration, so the first-boot poll tolerates the delay. Plan-fetch serverIds come from
+/// <see cref="MonitoredServerRegistryState"/> (#2298).</para>
 /// </summary>
 public sealed class DarlingMcpHostService : BackgroundService
 {
@@ -1306,11 +1304,10 @@ public sealed class DarlingMcpHostService : BackgroundService
     }
 
     /// <summary>
-    /// The Kestrel listener layout for one start (#5288), extracted so a live-HTTP test binds the SAME listeners production does. In
-    /// network mode the network listener is the ONE HTTPS listener when <paramref name="certificate"/> is set, and loopback families
-    /// are added beside it as plain HTTP unless the listen is loopback or a wildcard (<see cref="ShouldAddLoopbackListeners"/>), which
-    /// would collide on the port. One port cannot speak both schemes, and a redirect port would reopen cleartext. The caller disposes
-    /// the certificate after the listener stops.
+    /// The Kestrel listener layout for one start (#5288), shared with a live-HTTP test. In network mode the network listener is the one
+    /// HTTPS listener when <paramref name="certificate"/> is set, with plain-HTTP loopback beside it unless the listen
+    /// is loopback or a wildcard, which would collide on the port (<see cref="ShouldAddLoopbackListeners"/>). A
+    /// redirect port would reopen cleartext. The caller disposes the certificate after the listener stops.
     /// </summary>
     internal static string DescribeNetworkStart(
         bool tlsServed, IPAddress primaryBind, int port, CidrAllowList allowedCidr, string origin)
@@ -1909,12 +1906,11 @@ public sealed class DarlingMcpHostService : BackgroundService
         + "mcp.network.encryptedToken or mcp.network.token to require one.";
 
     /// <summary>
-    /// The bearer token for a loopback-only start (no <c>mcp.network.listen</c>, or one the bind ladder refused). No token refuses the
-    /// start (<see cref="MissingTokenMessage"/> when <paramref name="reportMissingToken"/> is set), unless
-    /// <paramref name="allowTokenlessLoopback"/> is on: then the result is <c>(false, "")</c> and the start logs
-    /// <see cref="TokenlessLoopbackMessage"/>. A configured token that is blank or undecryptable refuses with one Critical line, because
-    /// serving open would drop the credential clients were asked to present. A token under the length floor logs
-    /// <see cref="ShortTokenLine"/> when <paramref name="reportTokenProblem"/> is set. Never logs the token.
+    /// The bearer token for a loopback-only start. No token refuses the start (<see cref="MissingTokenMessage"/> if
+    /// <paramref name="reportMissingToken"/>), unless <paramref name="allowTokenlessLoopback"/>, which gives <c>(false, "")</c> and logs
+    /// <see cref="TokenlessLoopbackMessage"/>. A blank or undecryptable configured token refuses, as serving open would drop the credential
+    /// clients were asked to present. A short one logs <see cref="ShortTokenLine"/> if <paramref name="reportTokenProblem"/>.
+    /// Never logs the token.
     /// </summary>
     internal static LoopbackTokenResolution ResolveLoopbackOnlyToken(
         McpNetworkConfig? network, bool allowTokenlessLoopback, ILogger logger, bool reportMissingToken = true,
@@ -1981,13 +1977,12 @@ public sealed class DarlingMcpHostService : BackgroundService
         " (a loopback name/IP, mcp.network.listen when LAN-exposed, or mcp.network.hostName when LAN-exposed)";
 
     /// <summary>
-    /// Everything AFTER <c>builder.Build()</c>: the Host-allowlist/DNS-rebinding guard, the network-mode CIDR check, the bearer token,
-    /// the JSON-only POST check, then <c>MapMcp()</c> and <c>MapMcp("/core")</c>. Extracted (#4128) so a live-HTTP test builds the
-    /// SAME pipeline. An instance method because the gates read <c>_logger</c>.
-    /// <para><paramref name="allowedHostName"/> (#5288) is the extra Host the guard admits, already normalized or null.</para>
-    /// <para><paramref name="requireTokenWhenLoopbackOnly"/> (#5288) keeps the bearer gate on a loopback-only server, with no CIDR check.
-    /// True when network mode fell back to loopback-only with a resolved token (a refused certificate), so the local listener is not
-    /// left open, and for a loopback-only start with a configured token.</para>
+    /// Everything after <c>builder.Build()</c>: Host-allowlist/DNS-rebinding guard, network-mode CIDR check, bearer token, JSON-only POST
+    /// check, then <c>MapMcp()</c> and <c>MapMcp("/core")</c>. Shared with a live-HTTP test (#4128).
+    /// <para><paramref name="allowedHostName"/> (#5288) is the extra Host the guard admits, already normalized, or null.</para>
+    /// <para><paramref name="requireTokenWhenLoopbackOnly"/> (#5288) keeps the bearer gate, without the CIDR check, on a loopback-only
+    /// server:
+    /// a fallback from a refused certificate, or a start with a configured token.</para>
     /// <para><paramref name="utcNow"/> is the clock for the bearer gate's per-source wait (null is the system clock).</para>
     /// </summary>
     internal void ConfigurePipeline(

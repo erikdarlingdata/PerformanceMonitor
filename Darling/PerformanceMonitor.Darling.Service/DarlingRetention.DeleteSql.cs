@@ -48,14 +48,12 @@ public static partial class DarlingRetention
     internal const string ObjectInventoryTable = "collect.object_inventory";
 
     /// <summary>
-    /// #8784, #9706: the time-sliced purge of a daily per-database list table, <see cref="ObjectDependenciesTable"/> or
-    /// <see cref="ObjectInventoryTable"/>. Reads take only a database's newest capture, so a list must not age out while it is
-    /// still the newest. An expired row goes only while a newer capture of the same (server, database) exists. A dropped
-    /// database's list goes through <see cref="DroppedDatabaseObjectListDeleteSql"/>.
-    /// <para>A plain <c>EXISTS (newer capture)</c> inside <see cref="TimeSlicedDeleteSql"/> plans a hash semi join that costs about
-    /// R squared checks for a list of R rows. Each pair's newest time is found once instead, by a skip scan and a backward seek on
-    /// <c>(server_id, database_name, collection_time)</c>.</para>
-    /// <para><c>slice_start</c> is taken over deletable rows only, so a kept row never anchors an empty slice. <c>$1</c> is the cutoff.</para>
+    /// #8784, #9706: time-sliced purge of a daily per-database list table. Reads take a database's newest capture, so an expired row goes
+    /// only while a newer capture of the same (server, database) exists. Dropped databases go through
+    /// <see cref="DroppedDatabaseObjectListDeleteSql"/>.
+    /// <para>An <c>EXISTS</c> inside <see cref="TimeSlicedDeleteSql"/> plans a quadratic hash semi join, so each pair's newest time is
+    /// found once by skip scan and backward seek. <c>slice_start</c> counts only deletable rows, so a kept row never
+    /// anchors an empty slice. <c>$1</c> is the cutoff.</para>
     /// </summary>
     /// <param name="table">One of <see cref="ObjectListTables"/>' tables, schema-qualified. A catalog constant, never user input.</param>
     internal static string ObjectListSliceDeleteSql(string table) => $@"
@@ -112,16 +110,13 @@ AND   d.collection_time >= s.slice_start
 AND   d.collection_time < s.slice_start + INTERVAL '{TimescaleSupport.ChunkIntervalDays} days'";
 
     /// <summary>
-    /// #8784, #9706: the rows of a database the server no longer has, in a daily per-database list table
-    /// (<see cref="ObjectDependenciesTable"/> or <see cref="ObjectInventoryTable"/>). A dropped database's newest list
-    /// (<see cref="ObjectListSliceDeleteSql"/>) goes once it is past the cutoff ($1) and the server's newest
-    /// <c>collect.database_states</c> capture is newer than the list and does not name the database. The cutoff keeps a database
-    /// that is briefly gone (detached and attached, renamed and renamed back).
-    /// <para>The newest capture is read once, behind the MATERIALIZED and <c>OFFSET 0</c> fence. <c>NOT EXISTS</c> per expired
-    /// row makes the planner hash anti join every <c>database_states</c> row, which spills to disk on TimescaleDB.</para>
-    /// <para>The <c>u</c> EXISTS keeps every list on a server whose newest capture names no user database (<c>database_id</c> above
-    /// 4): a login without VIEW ANY DATABASE sees only a few databases, and without the check every list would drop. A server
-    /// with no <c>database_states</c> rows keeps its lists too.</para>
+    /// #8784, #9706: purges the lists of a database dropped from the server, once past the cutoff ($1) and a newer
+    /// <c>collect.database_states</c> capture does not name it. The cutoff keeps a briefly absent database (detach and attach, rename and
+    /// back).
+    /// <para>The newest capture is read once behind a MATERIALIZED and <c>OFFSET 0</c> fence: <c>NOT EXISTS</c> per row hash anti joins
+    /// every <c>database_states</c> row and spills on TimescaleDB.</para>
+    /// <para>A server keeps every list when its newest capture names no user database (<c>database_id</c> above 4), since a login without
+    /// VIEW ANY DATABASE sees only a few, or when it has no <c>database_states</c> rows.</para>
     /// </summary>
     /// <param name="table">One of <see cref="ObjectListTables"/>' tables, schema-qualified. A catalog constant, never user input.</param>
     internal static string DroppedDatabaseObjectListDeleteSql(string table) => $@"
@@ -190,10 +185,10 @@ AND   d.collection_time < g.state_time";
 
     /// <summary>
     /// #8719: <see cref="TimeSlicedDeleteSql"/> for a plain table whose only index is <c>(server_id, {col})</c> and whose rows are
-    /// scattered through the heap (the attention table). It deletes the same rows, one oldest day per execution.
-    /// <para>Each <c>min({col})</c> in the plain shape scans every expired index entry and fetches heap pages. Here server ids come
-    /// from a loose index scan and each server's oldest expired time is one index probe, so the DELETE reads the heap once.
-    /// The loose scan is unsafe without the <c>(server_id, {col})</c> index. Names come from catalog constants.</para>
+    /// scattered
+    /// through the heap: same rows, one oldest day per execution. A loose index scan finds server ids and one probe finds each oldest
+    /// expired
+    /// time, so the heap is read once. The loose scan is unsafe without that index. Names come from catalog constants.
     /// </summary>
     internal static string ServerIndexedTimeSlicedDeleteSql(string table, string timeColumn)
         => $"WITH RECURSIVE server_ids(server_id) AS ("
@@ -209,14 +204,11 @@ AND   d.collection_time < g.state_time";
          + $" AND {timeColumn} < (SELECT slice_start FROM oldest) + INTERVAL '{TimescaleSupport.ChunkIntervalDays} days'";
 
     /// <summary>
-    /// The batched purge statement: delete the oldest one-day slice of expired rows per execution until a slice deletes nothing.
-    /// Not <c>ctid IN (SELECT ctid ... LIMIT n)</c> (#1564): <c>ctid</c> through TimescaleDB's transparent decompression is
-    /// unsupported, so one compressed in-range chunk errored the whole statement.
-    /// <para>One day is the work bound and one chunk (<see cref="TimescaleSupport.ChunkIntervalDays"/>). With no expired rows
-    /// <c>min</c> is NULL, nothing is deleted and the drain stops. <c>$1</c> is bound once. Names come from catalog constants.</para>
-    /// <para><paramref name="extraPredicate"/> narrows eligible rows (<see cref="TerminalCommandStatuses"/>). It must apply to the
-    /// DELETE and both <c>min()</c> subqueries, or a slice anchored on an ineligible row deletes nothing and the drain stops with
-    /// older eligible rows left. A compile-time constant.</para>
+    /// The batched purge: deletes the oldest one-day slice (one chunk) of expired rows per execution until a slice deletes nothing.
+    /// Not <c>ctid IN (... LIMIT n)</c>: TimescaleDB does not support <c>ctid</c> through transparent decompression (#1564).
+    /// <para><paramref name="extraPredicate"/> (<see cref="TerminalCommandStatuses"/>) must apply to the DELETE and both <c>min()</c>
+    /// subqueries, or a slice anchored on an ineligible row deletes nothing and the drain stops with older rows left.
+    /// It is a compile-time constant. Names come from catalog constants and <c>$1</c> is bound once.</para>
     /// </summary>
     internal static string TimeSlicedDeleteSql(string table, string timeColumn, string? extraPredicate = null)
     {
@@ -395,11 +387,9 @@ WHERE NOT EXISTS
     }
 
     /// <summary>
-    /// A row-capped purge with no <c>ORDER BY</c> (#4250), for a table with no <c>last_seen</c> btree
-    /// (<see cref="QueryStorePlanMap"/>): without an index <c>ORDER BY</c> sorts every row under the cutoff before <c>LIMIT</c>.
-    /// <see cref="QueryStoreTextSeen.PruneSql"/> is unordered for the same reason.
-    /// <para>Safe unlike <see cref="RowCappedDeleteSql"/>: the cutoff <c>$1</c> is fixed before the drain, so every matched row is
-    /// expired whichever a batch takes. The <c>ctid</c> idiom needs a plain table (#1564), and both tables are.</para>
+    /// A row-capped purge with no <c>ORDER BY</c> (#4250), for tables with no <c>last_seen</c> btree (<see cref="QueryStorePlanMap"/>,
+    /// <see cref="QueryStoreTextSeen.PruneSql"/>), where ordering would sort every row under the cutoff. Safe because the cutoff <c>$1</c>
+    /// is fixed before the drain. The <c>ctid</c> idiom needs a plain table (#1564).
     /// </summary>
     internal static string UnorderedRowCappedDeleteSql(string table, string timeColumn, int cap) =>
         $"DELETE FROM {table} WHERE ctid IN ("

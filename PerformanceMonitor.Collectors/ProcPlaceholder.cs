@@ -20,21 +20,15 @@ namespace PerformanceMonitor.Collectors;
 public readonly record struct ProcPlaceholderId(int DatabaseId, int ObjectId);
 
 /// <summary>
-/// Resolution of SQL Server's <c>Proc [Database Id = N Object Id = M]</c> placeholder to <c>database.schema.object</c> (#3307).
-/// <para>SQL Server writes that placeholder into a process's <c>&lt;inputbuf&gt;</c> when its batch is a stored procedure
-/// invoked as an RPC. Both surfaces shred <c>&lt;inputbuf&gt;</c> CLIENT-side (<c>DeadlocksCollector.ExtractVictimFields</c>,
-/// <c>BlockedProcessReportCollector.ParseReportXml</c>), so the parse lives here and only the id-to-name lookup goes to the
-/// target, batched once per cycle through the definitions' supplemental-query seam.</para>
-/// <para>The technique is ported from <c>sp_HumanEventsBlockViewer</c> and <c>sp_BlitzLock</c>, with three departures.</para>
-/// <para>The name is three-part, not two: this reports on a fleet, and the rest of the same alert names objects in three parts
-/// (<c>AlertIncidentRenderTests</c> pins <c>SalesDB.dbo.Orders</c>, the deadlock graph's <c>keylock/@objectname</c>
-/// and <c>frame/@procname</c>).</para>
-/// <para>The references' <c>LIKE N'Proc |[Database Id = %' ESCAPE N'|'</c> needs the <c>ESCAPE</c> because <c>[</c> opens a
-/// character class, and without it the predicate matches nothing and does not error. A C# ordinal comparison has no such
-/// metacharacter, but the bracket is load-bearing as a literal, which <c>ProcPlaceholderResolutionTests</c> pins by mutation.</para>
-/// <para>The references concatenate the two names server-side, so a procedure the login cannot see resolves to NULL and
-/// BLANKS the field. Here the target projects the two names separately and <see cref="Resolve"/> keeps the raw placeholder
-/// unless BOTH came back, since an object id is still resolvable by hand.</para>
+/// Resolves SQL Server's <c>Proc [Database Id = N Object Id = M]</c> placeholder to <c>database.schema.object</c> (#3307).
+/// <para>It appears in <c>&lt;inputbuf&gt;</c> for an RPC procedure call. Parsed client-side here
+/// (<c>DeadlocksCollector.ExtractVictimFields</c>, <c>BlockedProcessReportCollector.ParseReportXml</c>), and only the
+/// id-to-name lookup goes to the target, batched per cycle.</para>
+/// <para>Ported from <c>sp_HumanEventsBlockViewer</c> and <c>sp_BlitzLock</c> with departures: the name is three-part
+/// (the rest of the alert is, per <c>AlertIncidentRenderTests</c>), and <see cref="Resolve"/> keeps the raw
+/// placeholder unless schema and name both came back, where server-side concatenation would blank the field. Their
+/// <c>LIKE</c> needs <c>ESCAPE</c> for <c>[</c>, while the ordinal comparison here keeps the bracket as a literal
+/// (pinned by <c>ProcPlaceholderResolutionTests</c>).</para>
 /// </summary>
 public static class ProcPlaceholder
 {
@@ -55,13 +49,10 @@ public static class ProcPlaceholder
     public const int MaxLookupsPerCycle = 500;
 
     /// <summary>
-    /// One batched lookup for every pair a cycle turned up. The text is held apart from <see cref="BuildResolutionQuery"/> so
-    /// the T-SQL is one literal the convention guard can see whole. The pairs splice in at the marker.
-    /// <para>The ids are literals and not parameters because they are already integers (<see cref="TryParse"/> returns
-    /// <c>int</c>), so there is nothing to inject through, and a per-pair parameter list would cap the batch below what one sweep
-    /// produces. <c>OPTION(RECOMPILE)</c> keeps the variable-length list from interning a plan per distinct pair count.</para>
-    /// <para><c>OBJECT_SCHEMA_NAME</c> and <c>OBJECT_NAME</c> return NULL rather than erroring when the login lacks access or the
-    /// object does not exist, so the batch survives a pair it cannot resolve.</para>
+    /// One batched lookup for every pair in a cycle. The text is one literal so the convention guard sees it whole.
+    /// <para>Ids are literals: they are already <c>int</c> (<see cref="TryParse"/>), and parameters would cap the batch.
+    /// <c>OPTION(RECOMPILE)</c> avoids a cached plan per pair count.</para>
+    /// <para><c>OBJECT_SCHEMA_NAME</c> and <c>OBJECT_NAME</c> return NULL, not errors, without access or object.</para>
     /// </summary>
     private const string ResolutionQueryText = @"
 SELECT
@@ -82,13 +73,11 @@ FROM
 OPTION(RECOMPILE);";
 
     /// <summary>
-    /// True when <paramref name="text"/> is the unresolved placeholder, yielding the ids it names.
-    /// <para>The leading-noise skip is load-bearing and fails silently without a fixture. The references prepend a line feed
-    /// (<c>CONVERT(nvarchar(1), 0x0a00, 0)</c>), which SQL Server puts in front of <c>&lt;inputbuf&gt;</c> text. A real byte-order
-    /// mark (U+FEFF) can lead it too, and <c>string.Trim()</c> does not remove it because .NET classifies it as a format
-    /// character. Both arms carry a fixture.</para>
-    /// <para>The object id may be negative (system objects), the database id never is. Text that only opens with the full shape
-    /// and carries something after the closing bracket returns false and is left alone.</para>
+    /// True when <paramref name="text"/> is the unresolved placeholder, yielding its ids.
+    /// <para>The leading-noise skip is load-bearing and fails silently: SQL Server puts a line feed before
+    /// <c>&lt;inputbuf&gt;</c> text, and a U+FEFF can lead it that <c>string.Trim()</c> does not remove.</para>
+    /// <para>The object id may be negative (system objects), the database id never. Anything after the closing bracket
+    /// returns false.</para>
     /// </summary>
     public static bool TryParse(string? text, out ProcPlaceholderId id)
     {

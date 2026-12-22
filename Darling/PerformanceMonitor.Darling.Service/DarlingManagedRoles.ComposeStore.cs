@@ -253,11 +253,10 @@ WHERE u.rolname = current_user";
     }
 
     /// <summary>
-    /// The password a web or MCP host connects with when this start did NOT provision the compose store's roles (#3914): refused, failed, or a
-    /// collector that stood down first. A credential file is written only after its batch committed, so a trusted file is a login its role
-    /// accepted. Trust comes from the worker's checks (<see cref="PrepareComposeCredentialDirectory"/>, then
-    /// <see cref="UntrustedComposeCredentialReason"/>). It writes nothing, so a planted file can at worst give a login the store refuses. The
-    /// one removal is the directory check's (#4004): a directory found open to other users' writes loses every file it holds.
+    /// The password a web or MCP host uses when this start did NOT provision the compose store's roles (#3914). A credential
+    /// file is written only after its batch committed, so a trusted file is a login its role accepted. Trust comes from
+    /// <see cref="PrepareComposeCredentialDirectory"/> then <see cref="UntrustedComposeCredentialReason"/>. It writes
+    /// nothing, so a planted file can at worst give a login the store refuses. Only the directory check removes files (#4004).
     /// </summary>
     /// <returns>The password, or why there is none this surface can use.</returns>
     internal static EarlierComposeCredential ReadEarlierComposeCredential(string directory, string role, ILogger logger)
@@ -332,15 +331,13 @@ WHERE u.rolname = current_user";
     }
 
     /// <summary>
-    /// Why a compose-store credential file cannot be trusted, or null (#3914). It must be a regular file (not a link, directory, device, pipe
-    /// or socket) that no one else can reach: no group or other bits on Unix, and on Windows owned by a trusted principal
-    /// (<see cref="DarlingFileSecurity.IsTrustedOwner"/>) and not readable by ordinary users
-    /// (<see cref="DarlingFileSecurity.IsReadableByOrdinaryUsers"/>). A plaintext password others could read may already be theirs, so the
-    /// file is regenerated, not re-hardened.
-    ///
-    /// <para>On Unix this checks the mode, not the owner, so another user's 0600 file passes. The directory keeps others from creating one:
-    /// <see cref="PrepareComposeCredentialDirectory"/> sets it owner-only and distrusts it when it cannot. A bind mount another host user can
-    /// write to is outside what these checks see.</para>
+    /// Why a compose-store credential file cannot be trusted, or null (#3914). It must be a regular file (not a link,
+    /// directory, device, pipe or socket) that no one else can reach: no group or other bits on Unix, and on Windows owned by
+    /// a trusted principal (<see cref="DarlingFileSecurity.IsTrustedOwner"/>) and not readable by ordinary users
+    /// (<see cref="DarlingFileSecurity.IsReadableByOrdinaryUsers"/>). A password others could read may already be theirs, so
+    /// the file is regenerated, not re-hardened.
+    /// <para>Unix checks the mode, not the owner, so another user's 0600 file passes. The directory keeps others from
+    /// creating one (<see cref="PrepareComposeCredentialDirectory"/>). A bind mount another host user can write to is unseen.</para>
     /// </summary>
     internal static string? UntrustedComposeCredentialReason(FileInfo info)
     {
@@ -418,12 +415,12 @@ WHERE u.rolname = current_user";
     }
 
     /// <summary>
-    /// Sets the compose store's credentials directory owner-only again before any file in it is read, and says what the service may do with
-    /// it this start (#3914). A symbolic link is never followed. Unix: 0700 is re-applied and read back
-    /// (<see cref="JudgeComposeCredentialDirectory"/>), and a directory found open to other users' writes has every file the service reads
-    /// removed first (<see cref="DiscardWhatOthersCouldHavePut"/>, #4004), under the lock all callers share
-    /// (<see cref="ComposeCredentialDirectoryGuard"/>). Never throws: a directory that cannot be created or checked is one nothing is read
-    /// from or written to. <paramref name="create"/> makes a missing directory, and only the worker passes it.
+    /// Sets the compose credentials directory owner-only again before any file in it is read, and says what the service may
+    /// do with it this start (#3914). A symbolic link is never followed. Unix re-applies 0700 and reads it back
+    /// (<see cref="JudgeComposeCredentialDirectory"/>). A directory found open to others' writes first loses every file the
+    /// service reads (<see cref="DiscardWhatOthersCouldHavePut"/>, #4004), under <see cref="ComposeCredentialDirectoryGuard"/>.
+    /// Never throws: nothing is read from or written to a directory that cannot be created or checked.
+    /// <paramref name="create"/> makes a missing directory, and only the worker passes it.
     /// </summary>
     internal static ComposeCredentialDirectoryTrust PrepareComposeCredentialDirectory(string directory, bool create, ILogger logger)
     {
@@ -512,11 +509,10 @@ WHERE u.rolname = current_user";
     }
 
     /// <summary>
-    /// The Unix credentials-directory verdict, pure so each arm is pinned without a Linux box (#3914).
-    /// <paramref name="before"/> is the mode the directory was found with, <paramref name="after"/> its mode once the service set it to 0700.
-    /// Still reachable by other users afterwards (a filesystem that ignores Unix modes): nothing is read or written there. Writable by other
-    /// users BEFORE: a planted 0600 file passes <see cref="UntrustedComposeCredentialReason"/> (it cannot see the owner), so
-    /// <see cref="PrepareComposeCredentialDirectory"/> removes every file (#4004).
+    /// The Unix credentials-directory verdict, pure so each arm is testable (#3914). <paramref name="before"/> is the mode as
+    /// found, <paramref name="after"/> once set to 0700. Still open to others afterwards (filesystem ignores modes): nothing
+    /// is read or written there. Writable by others before: a planted 0600 file would pass
+    /// <see cref="UntrustedComposeCredentialReason"/>, so every file is removed (#4004).
     /// </summary>
     internal static ComposeCredentialDirectoryTrust JudgeComposeCredentialDirectory(UnixFileMode before, UnixFileMode after)
     {
@@ -561,18 +557,15 @@ WHERE u.rolname = current_user";
         [DarlingPasswordKeyFile.UnixFileName, DarlingPasswordKeyFile.WindowsFileName];
 
     /// <summary>
-    /// The directory was open to other users until this call set it owner-only (#4004), so any file in it could have been planted. Every entry
-    /// at a name the service reads is removed NOW, before anything reads it, because the chmod is permanent and the next start trusts what is
-    /// left. The password key cannot be regenerated, so it is renamed (<see cref="SetPasswordKeyAside"/>) and later starts find it under its
-    /// quarantine name until its owner accepts or retires it (<see cref="DarlingPasswordKeyFile.Accept"/>,
-    /// <see cref="DarlingPasswordKeyFile.Retire"/>).
-    ///
-    /// <para>Every name is tried, and the directory stays owner-only whatever is left, because stopping at the first entry that cannot be
-    /// removed would let a directory planted there shield 0600 files planted at later names. A directory with contents is never removed (it is
-    /// someone else's), and every reader refuses a directory at a credential's name. When anything is left, nothing in the directory is read or
-    /// written this start (<see cref="ComposeCredentialDirectoryGuard.LeftBehind"/>) and the reason names every path to remove.</para>
-    ///
-    /// <para>A removed key is recorded on <paramref name="guard"/> (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>).</para>
+    /// The directory was open to other users until this call (#4004), so any file in it could be planted. Every entry at a
+    /// name the service reads is removed NOW, before any read, because the chmod is permanent and the next start trusts what
+    /// is left. The password key cannot be regenerated, so it is renamed (<see cref="SetPasswordKeyAside"/>) until its owner
+    /// accepts or retires it (<see cref="DarlingPasswordKeyFile.Accept"/>, <see cref="DarlingPasswordKeyFile.Retire"/>).
+    /// <para>Every name is tried, since stopping at the first failure would let a planted directory shield later files. A
+    /// directory with contents is never removed, and readers refuse a directory at a credential's name. If anything is left,
+    /// nothing there is read or written this start (<see cref="ComposeCredentialDirectoryGuard.LeftBehind"/>) and the reason
+    /// names each path. A removed key is recorded on <paramref name="guard"/>
+    /// (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>).</para>
     /// </summary>
     private static ComposeCredentialDirectoryTrust DiscardWhatOthersCouldHavePut(
         string directory, string wasOpen, ComposeCredentialDirectoryGuard guard, ILogger logger)

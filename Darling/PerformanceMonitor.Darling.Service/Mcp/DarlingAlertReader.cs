@@ -20,16 +20,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side stored reads for the alerts MCP tools (<see cref="DarlingMcpAlertTools"/>): <c>config_alert_log</c>, the
-/// single <c>config_alert_settings</c> row, and the delivery cooldown on <c>config_notification</c>. Each SQL is reproduced
-/// from the viewer's read (<c>ViewerDataService.AlertHistory.cs</c> / <c>.AlertSettings.cs</c>) because the MCP host
-/// cannot reference the WPF Viewer, as in <see cref="DarlingConfigHistoryReader"/>. The SQL sits in public constants so
-/// Darling.Tests can pin it without a live Postgres.
-/// <para>Alert history has two shapes, one per server and one across all servers, both excluding dismissed rows, newest
-/// first, windowed on naive-UTC <c>alert_time</c>. The settings read is the id=1 row the service hot-swaps into
-/// <c>DarlingAlertSettings</c>, or null when the store has not seeded it.</para>
-/// <para>The cooldown is on a different table, so it has its own read. See <see cref="DeliveryCooldownSelectSql"/> for
-/// why that SELECT is one column wide.</para>
+/// Stored reads for the alerts MCP tools (<see cref="DarlingMcpAlertTools"/>): <c>config_alert_log</c>,
+/// <c>config_alert_settings</c> and the <c>config_notification</c> cooldown
+/// (<see cref="DeliveryCooldownSelectSql"/>). Each SQL mirrors the viewer's read because the MCP host cannot
+/// reference the WPF Viewer. History excludes dismissed rows, newest first, on naive-UTC <c>alert_time</c>.
 /// </summary>
 internal static class DarlingAlertReader
 {
@@ -73,15 +67,12 @@ internal static class DarlingAlertReader
     a.resolution_outcome,
     a.dismissed";
 
-    /// <summary>Per-server alert history, the viewer's <c>AlertHistorySql</c>. $1 window start, $2 window end, $3 server_id,
-    /// $4 limit, $5 include-dismissed (naive UTC / naive UTC / int / int / bool).
-    /// <para>The upper edge is bounded (#2495) because the database applies the row cap, so trimming after the read would
-    /// spend the LIMIT on rows newer than the anchor and return an empty window that looks quiet.</para>
-    /// <para>The <c>dismissed = FALSE</c> filter is the caller's choice (#3541). Dismissal is a Viewer operator hiding a row
-    /// from the grid, not a fact about whether the alert fired, and an agent reconstructing an incident was handed a window
-    /// with its acknowledged criticals removed. The default stays the grid's, the payload says the filter applied and how many
-    /// rows it removed, and <c>$5 = TRUE</c> switches it off. It is <c>(dismissed = FALSE OR $5)</c> so the pinned exclusion
-    /// literal stays one string.</para></summary>
+    /// <summary>Per-server alert history. $1 window start, $2 window end (naive UTC), $3 server_id, $4 limit,
+    /// $5 include-dismissed.
+    /// <para>The upper edge is bounded in SQL (#2495): the database applies the row cap, so trimming afterwards would
+    /// spend the LIMIT on rows newer than the anchor.</para>
+    /// <para>Dismissal is a Viewer operator hiding a row, not a fact about the alert, so <c>$5 = TRUE</c> shows
+    /// dismissed rows (#3541). Keep <c>(dismissed = FALSE OR $5)</c> one string, a test pins it.</para></summary>
     public const string AlertHistorySql = @"
 SELECT" + AlertHistorySelectColumns + @"
 FROM config_alert_log a
@@ -500,11 +491,10 @@ AND
     }
 
     /// <summary>
-    /// The first resolution row after an alert (#4755): the earliest row after <paramref name="anchorUtc"/> and no later than
-    /// <paramref name="untilUtc"/> whose context says it resolves <paramref name="firingMetricName"/>, or, for a row that
-    /// states no resolved metric, whose name is in <paramref name="resolutionNames"/>. Dismissed rows included, scoped to
-    /// <paramref name="serverId"/> only when known, and to the alert key of <paramref name="fired"/> when it has one. Null when
-    /// none. A fixed 24-hour, 200-row, dismissed-excluded window would miss a late, buried or dismissed resolution.
+    /// The first resolution row after an alert (#4755), between <paramref name="anchorUtc"/> and
+    /// <paramref name="untilUtc"/>: its context resolves <paramref name="firingMetricName"/>, or it states no resolved
+    /// metric and its name is in <paramref name="resolutionNames"/>. Dismissed rows included. Scoped to
+    /// <paramref name="serverId"/> when known and to the alert key of <paramref name="fired"/> when it has one.
     /// </summary>
     public static async Task<AlertHistoryReadRow?> GetFirstResolutionAfterAsync(
         NpgsqlDataSource postgres, DateTime anchorUtc, DateTime untilUtc, int? serverId, string firingMetricName,
@@ -966,15 +956,12 @@ WHERE id = 1";
 
     /* ─────────────────────── delivery cooldown (a SECOND config table) ─────────────────────── */
 
-    /// <summary>The per-fingerprint delivery cooldown the notification paths throttle on (<c>WebhookAlertService</c> and
-    /// <c>EmailSendCore</c> pass it to <c>IncidentCooldown</c>), stored as <c>config_notification.email_cooldown_minutes</c>.
-    /// Reported and accepted as <c>delivery.cooldown_minutes</c>: one number governs every channel, so a headless deployment
-    /// with no SMTP is still throttled by it.
-    /// <para>A separate read because this is the one alert-control-plane column not on <c>config_alert_settings</c>. The SELECT
-    /// is exactly one non-secret column, deliberately: <c>config_notification</c> holds the SMTP password and bearer URLs, the
-    /// section-6 ACL (<c>DarlingManagedRoles.ViewerRestrictedConfigTables</c>) carves them from <c>mcp</c>, and column-level
-    /// denial fails the whole TABLE read with 42501 if one carved column is named (#2293/#2298).
-    /// <c>McpConfigReadAvoidsSecretColumnsTests</c> pins that this SELECT names no carved column.</para></summary>
+    /// <summary>The per-fingerprint delivery cooldown (<c>IncidentCooldown</c>), stored as
+    /// <c>config_notification.email_cooldown_minutes</c> and reported as <c>delivery.cooldown_minutes</c>. It governs
+    /// every channel.
+    /// <para>A separate read that names only non-secret columns: <c>config_notification</c> holds the SMTP password and
+    /// bearer URLs, which the ACL carves from <c>mcp</c>, and naming one carved column fails the whole table read with
+    /// 42501 (#2293/#2298). <c>McpConfigReadAvoidsSecretColumnsTests</c> pins it.</para></summary>
     public const string DeliveryCooldownSelectSql = @"
 SELECT email_cooldown_minutes,
        slack_send_resolutions, teams_send_resolutions, generic_send_resolutions, email_send_resolutions
@@ -1014,13 +1001,9 @@ WHERE id = 1";
     public sealed record AlertConfigurationRead(AlertSettingsReadRow? Settings, DeliveryRead? Delivery);
 
     /// <summary>
-    /// The alert configuration across both config tables under one snapshot.
-    /// <para>Two independent reads would let an <c>update_alert_settings</c> commit land between them and return a payload mixing
-    /// pre- and post-update state, such as a stale <c>cooldown_minutes</c> beside a fresh <c>delivery.cooldown_minutes</c>.</para>
-    /// <para>REPEATABLE READ is the whole mechanism: under READ COMMITTED PostgreSQL takes a fresh snapshot per statement, so a
-    /// default transaction around two SELECTs changes nothing. The two single-table reads are private and take this method's
-    /// connection and transaction, so the split cannot return by calling one alone.</para>
-    /// <para>Read-only, so the transaction is disposed rather than committed.</para>
+    /// The alert configuration across both config tables under one snapshot, so an <c>update_alert_settings</c> commit
+    /// cannot land between the reads. Needs REPEATABLE READ: READ COMMITTED takes a fresh snapshot per statement.
+    /// Read-only, so the transaction is disposed, not committed.
     /// </summary>
     public static async Task<AlertConfigurationRead> GetAlertConfigurationAsync(
         NpgsqlDataSource postgres, CancellationToken cancellationToken = default)
@@ -1036,11 +1019,8 @@ WHERE id = 1";
     }
 
     /// <summary>
-    /// The same two-table read over a transaction the caller owns (#6403): <c>update_alert_settings</c> reads inside its own
-    /// write transaction after locking the rows it updates, so the <c>previous</c> it reports is exactly what the write replaced.
-    /// <para>This is not one snapshot: the caller's transaction is READ COMMITTED, so the two reads can see different commits.
-    /// That is correct only because the caller locks (FOR UPDATE) the tables it writes and projects only fields from what it
-    /// updates. A caller reporting a field from a table it did not lock breaks that.</para>
+    /// The same read over the caller's transaction (#6403). It is READ COMMITTED, not one snapshot, so this is correct
+    /// only because the caller locks (FOR UPDATE) the tables it writes and reports only fields from what it locked.
     /// </summary>
     public static async Task<AlertConfigurationRead> GetAlertConfigurationAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken = default)

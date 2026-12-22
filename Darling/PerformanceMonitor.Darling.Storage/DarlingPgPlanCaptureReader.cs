@@ -16,41 +16,27 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads <c>collect.pg_plan_capture</c> — plans captured by <c>auto_explain</c> (#2566).
-///
-/// <para><b>Grouped by plan, not by capture.</b> The collector reads a bounded tail of the log every cycle,
-/// so the same plan is legitimately captured many times — and the overlapping window means the SAME
-/// execution can be seen twice. Returning raw captures would rank by how often the reader happened to look.
-/// Rows are grouped on <c>(query_id, plan_hash)</c>, which is what makes "this shape ran a lot and is slow"
-/// answerable at all. The hash is of the plan's SHAPE (#5114), so captures whose estimates differ share a group, and
-/// the counts and durations sum over all of them.</para>
-///
-/// <para><b>The plan JSON returned here is already redacted</b> — the collector strips it before storage, so
-/// there is no un-redacted copy anywhere for a read to leak. Nothing here needs to re-check that, and
-/// nothing here should re-derive it.</para>
-///
-/// <para>Ranked by TOTAL duration rather than max: a plan that takes 40 ms and runs constantly costs more
-/// than one that took 900 ms once, and the second is usually a cold cache.</para>
+/// Reads <c>collect.pg_plan_capture</c>, plans captured by <c>auto_explain</c> (#2566).
+/// <para>Grouped on <c>(query_id, plan_hash)</c>, since the overlapping log tail can capture one execution more than once. The hash is
+/// of the plan's shape (#5114), so captures whose estimates differ share a group and are summed.</para>
+/// <para>The collector redacts plan JSON before storage, so no unredacted copy exists and nothing here re-derives it.</para>
+/// <para>Ranked by total duration, not max: a plan that runs constantly outweighs one slow cold-cache run.</para>
 /// </summary>
 public static class DarlingPgPlanCaptureReader
 {
-    /// <param name="Captures">How many times this shape was seen. A count of the CAPTURES, which the
-    /// overlapping tail read can inflate — treat it as a frequency signal rather than an execution count;
-    /// <c>pg_statement_stats.calls</c> is the authority on that.</param>
-    /// <param name="PlanJson">The JSON of the group's latest collection cycle, redacted at collection (literals and query text
-    /// never reach the store). Its estimates and counters are that capture's: the hash does not cover them, so
-    /// the group's other captures may carry different ones.</param>
-    /// <param name="QueryText">#7428: the normalised statement text captured for <see cref="QueryId"/> in
-    /// <c>collect.pg_statement_text</c>, or null until the hourly capture reaches that id. Also null for id 0, which
-    /// names no statement. This is not the plan's own text: the plan is redacted at collection and carries none.</param>
-    /// <param name="FirstSeen">#12273: the earliest collection time of this plan hash's captures in the window, beside
-    /// <paramref name="LastSeen"/> (the latest). Equal to it for a plan captured once.</param>
-    /// <param name="LatestDurationMs">#12352: the <c>duration_ms</c> of the capture <paramref name="PlanJson"/> comes from, null when that
-    /// capture stored none. auto_explain JSON carries no Execution Time, so a rule that divides by the statement's time (the JIT share) needs this
-    /// beside the plan, the way <see cref="PgPlanLatestCapture.DurationMs"/> serves the MCP compare.</param>
-    /// <param name="PlanSource">#12361: <see cref="PgPlanCaptureSource.AutoExplain"/> for a plan the server ran and logged, <see cref="PgPlanCaptureSource.Generic"/> for an
-    /// estimated plan (no actual rows, timings or buffers, and no duration). A group that holds both reads <c>auto_explain</c>, and its
-    /// <paramref name="PlanJson"/> and <paramref name="LatestDurationMs"/> come from that source: an actual plan beats an estimate.</param>
+    /// <param name="Captures">How many times this shape was seen. The overlapping tail read can inflate it, so
+    /// <c>pg_statement_stats.calls</c> is the authority on executions.</param>
+    /// <param name="PlanJson">The group's latest capture, redacted at collection (literals and query text never reach the store).
+    /// The hash does not cover its estimates and counters, so other captures may differ.</param>
+    /// <param name="QueryText">#7428: the normalised statement text for <see cref="QueryId"/> from <c>collect.pg_statement_text</c>,
+    /// not the plan's (which carries none). Null until the hourly capture reaches the id, and for id 0.</param>
+    /// <param name="FirstSeen">#12273: the earliest collection time of this plan hash in the window, beside
+    /// <paramref name="LastSeen"/> (the latest).</param>
+    /// <param name="LatestDurationMs">#12352: the <c>duration_ms</c> of the capture <paramref name="PlanJson"/> comes from, or null.
+    /// auto_explain JSON carries no Execution Time, so a rule that divides by the statement's time (the JIT share) needs this.</param>
+    /// <param name="PlanSource">#12361: <see cref="PgPlanCaptureSource.AutoExplain"/> for a plan the server ran and logged,
+    /// <see cref="PgPlanCaptureSource.Generic"/> for an estimate (no actuals or duration). A group with both reads <c>auto_explain</c>
+    /// and takes <paramref name="PlanJson"/> and <paramref name="LatestDurationMs"/> from it.</param>
     public sealed record PgPlanCaptureRow(
         long QueryId,
         string? PlanHash,
