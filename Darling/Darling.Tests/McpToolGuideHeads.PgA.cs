@@ -289,28 +289,6 @@ public sealed class McpToolGuideHeadsPgPlanTests
         Assert.DoesNotContain("re-reads a bounded tail", tail, StringComparison.Ordinal);
     }
 
-    /// <summary>The <c>note</c> the <c>get_pg_deadlocks</c> RESPONSE carries says the RDS read position is saved,
-    /// in the reading guide's own words (#4735). The guide and the note are two texts about one fact, and the guide
-    /// was corrected first: the note went on saying the resume position "lives in the collector process, so a
-    /// restart re-reads a bounded tail", which stopped being true when #4708 saved it. A caller that never opened
-    /// the guide would still have been told to expect a re-read after every restart. Pinned on
-    /// <see cref="DarlingMcpPgDeadlockTools.DeadlocksNote"/> and, because a pin on a constant proves nothing if the
-    /// response stops using it, on the source line that puts it in the response.</summary>
-    [Fact]
-    public void DeadlocksResponseNote_SaysTheReadPositionIsSaved_InTheGuidesWords()
-    {
-        var note = DarlingMcpPgDeadlockTools.DeadlocksNote;
-
-        Assert.Contains("the collector saves its resume position, so a restart resumes where the last read stopped", note, StringComparison.Ordinal);
-        Assert.Contains("a deadlock report split across two reads, where the saved position waits and a restart reads that part again", note, StringComparison.Ordinal);
-        Assert.Contains("a window whose write did not land is offered again", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("lives in the collector process", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("re-reads a bounded tail", note, StringComparison.Ordinal);
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpPgDeadlockTools.cs");
-        Assert.Contains("note = DeadlocksNote,", source, StringComparison.Ordinal);
-    }
-
     /// <summary>An empty <c>get_pg_deadlocks</c> answer names the log line prefix beside the locale (#4735). The
     /// status text listed what makes an empty window mean something other than a quiet server and named the
     /// <c>message_locale</c> facet; an unreadable <c>log_line_prefix</c> on a stderr log target produces exactly

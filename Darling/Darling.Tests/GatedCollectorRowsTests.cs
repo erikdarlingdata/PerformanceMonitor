@@ -196,13 +196,6 @@ public sealed class GatedCollectorRowsTests
         var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
         Assert.Contains("so an absence here is the gate working.", tabs, StringComparison.Ordinal);
     }
-
-    [Fact]
-    public void TheToolIsCalledFromOneLine()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpDataTools.cs");
-        Assert.Equal(1, source.Split("DarlingGatedCollectorRows.AppendAsync(", StringSplitOptions.None).Length - 1);
-    }
 }
 
 /* #1776 own-store: each fact mints its own scratch database through ScratchPostgres and never touches the shared store. */

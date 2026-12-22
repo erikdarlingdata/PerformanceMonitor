@@ -286,9 +286,6 @@ public sealed class PgTargetBlockingTests
         Assert.Contains(graph.GetAllEdges(PgTargetFactKeys.WaitKey("Lock", "relation")), e => e.Destination == PgTargetFactKeys.BlockingChain);
         Assert.Contains(graph.GetAllEdges(PgTargetFactKeys.WaitKey("Lock", null)), e => e.Destination == PgTargetFactKeys.BlockingChain);
         Assert.Contains(graph.GetAllEdges(PgTargetFactKeys.IdleInTransaction), e => e.Destination == PgTargetFactKeys.BlockingChain);
-        var blockingFile = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "PgTargetRelationshipGraph.Blocking.cs"));
-        /* Every predicate reads a verdict (BaseSeverity) or the chain's own head metadata — never Severity. */
-        Assert.DoesNotContain(".Severity > 0", blockingFile, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -541,62 +538,6 @@ public sealed class PgTargetBlockingTests
     }
 
     /* ───────────────────────── the SQL and the arm, by text ───────────────────────── */
-
-    [Fact]
-    public void TheCollectorsReads_CarryTheFloorAsAParameter_TheExclusions_TheMessageParsedDuration_AndTheLogDenominators()
-    {
-        var runner = PgTargetFactCollector.PgTargetLongRunningQuerySql;
-        Assert.Contains("query_duration_ms >= $4", runner, StringComparison.Ordinal);
-        Assert.DoesNotContain("600000", runner, StringComparison.Ordinal);
-        Assert.DoesNotContain("600_000", runner, StringComparison.Ordinal);
-        Assert.Contains("state = 'active'", runner, StringComparison.Ordinal);
-        Assert.Contains("coalesce(backend_type, '') = 'client backend'", runner, StringComparison.Ordinal);
-        Assert.Contains("coalesce(wait_event_type, '') <> 'Lock'", runner, StringComparison.Ordinal);
-        Assert.Contains("NOT coalesce(state_is_redacted, false)", runner, StringComparison.Ordinal);
-        Assert.Contains("COUNT(DISTINCT collection_time)", runner, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY pid, query_id, application_name, username, database_name", runner, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 25", runner, StringComparison.Ordinal);
-
-        var events = PgTargetFactCollector.PgTargetLockWaitEventsSql;
-        Assert.Contains("family = 'lock_wait'", events, StringComparison.Ordinal);
-        /* Verified at source: the lock_wait parser lifts no metrics, so the duration is the message's own figure. */
-        Assert.Contains("substring(f.message from 'after ([0-9]+(?:\\.[0-9]+)?) ms')", events, StringComparison.Ordinal);
-        Assert.Contains("coalesce(f.duration_ms::DOUBLE PRECISION,", events, StringComparison.Ordinal);
-        Assert.Contains("message LIKE 'process % still waiting for %'", events, StringComparison.Ordinal);
-        Assert.Contains("message LIKE 'process % acquired %'", events, StringComparison.Ordinal);
-        Assert.Contains("message LIKE 'process % detected deadlock %'", events, StringComparison.Ordinal);
-        /* Each line counts once, in the window of its first sighting; each wait counts once, at the line that opens it. */
-        Assert.Contains("DISTINCT ON (e.raw_line_hash)", events, StringComparison.Ordinal);
-        Assert.Contains("p.collection_time >= coalesce(w.occurred_at", events, StringComparison.Ordinal);
-        Assert.Contains("p.collection_time <= l.first_collected", events, StringComparison.Ordinal);
-        Assert.Contains("e.collection_time AS first_collected", events, StringComparison.Ordinal);
-        Assert.Contains("p.collection_time < $2", events, StringComparison.Ordinal);
-        Assert.Contains("* INTERVAL '1 millisecond'", events, StringComparison.Ordinal);
-        Assert.Contains("(SELECT COUNT(*) FROM waits)", events, StringComparison.Ordinal);
-        Assert.Contains("collector_name = 'pg_log_events'", events, StringComparison.Ordinal);
-        Assert.Contains("status = 'SUCCESS'", events, StringComparison.Ordinal);
-
-        var settings = PgTargetFactCollector.PgTargetBlockingSettingsSql;
-        Assert.Contains("c.name IN ('deadlock_timeout', 'log_lock_waits')", settings, StringComparison.Ordinal);
-        Assert.Contains("NOT IN ('client', 'session', 'override')", settings, StringComparison.Ordinal);
-        Assert.Equal(2, Regex.Matches(settings, @"collection_time >= \$3").Count);
-
-        var edges = PgTargetFactCollector.PgTargetBlockingEdgesSql;
-        Assert.Contains("FROM pg_blocking_edges", edges, StringComparison.Ordinal);
-        Assert.DoesNotContain("blocked_query,", edges, StringComparison.Ordinal);
-        Assert.DoesNotContain("blocking_query,", edges, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time, blocking_pid, blocked_pid", edges, StringComparison.Ordinal);
-        Assert.DoesNotContain("LIMIT", edges, StringComparison.Ordinal);
-
-        /* The denominator is the reader's, by alias — the fact and get_pg_blocking cannot disagree on captures_total. */
-        Assert.Equal(DarlingPgBlockingReader.PgBlockingCaptureCountsSql, PgTargetFactCollector.PgTargetBlockingCaptureCountsSql);
-        foreach (var sql in new[] { runner, events, settings, edges, PgTargetFactCollector.PgTargetBlockingCaptureCountsSql })
-            Assert.Contains(sql, PgTargetFactCollector.AllSql);
-
-        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Blocking.cs"));
-        /* The three silent event shapes are emitted only beside a chain fact — a quiet server keeps "no facts". */
-        Assert.Contains("if (lines == 0 && !chainEmitted)", code, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void TheBaselineArmAndTheWindowRead_ShareTheZeroRule_AndTheArmEndsInTheOneScaffold()

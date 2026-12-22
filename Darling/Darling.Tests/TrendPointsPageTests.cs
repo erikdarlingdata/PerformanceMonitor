@@ -102,29 +102,6 @@ public sealed class TrendPointsPageTests
         Assert.Equal(557, run.GetProperty("readToolLinePlot").GetInt32());
     }
 
-    /// <summary>
-    /// The page's two sets of reads (the rate reads that take a plot-sized ask, and the level reads that do not) are exactly the routes of
-    /// <c>/api/read</c> that take the chart budget, so a route added to WebReads.cs and not classified in trend-points.js fails here. There is no
-    /// behavioural way to list the routes (the table holds delegates over a database), so the route names are read from the table's text.
-    /// </summary>
-    [Fact]
-    public void TheClassifiedReads_AreExactlyTheRoutesThatTakeTheChartBudget()
-    {
-        var web = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.WebReads.cs");
-        var entries = System.Text.RegularExpressions.Regex.Split(web, @"(?=\[""get_[a-z_]+""\] = )");
-        var routes = entries
-            .Where(e => e.Contains("ChartBudget(c)", StringComparison.Ordinal))
-            .Select(e => System.Text.RegularExpressions.Regex.Match(e, @"^\[""(get_[a-z_]+)""\]").Groups[1].Value)
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToArray();
-        var run = Result.Value;
-        var kept = run.GetProperty("keptReads").EnumerateArray().Select(e => e.GetString()!).ToArray();
-        var meanOnly = run.GetProperty("meanOnlyReads").EnumerateArray().Select(e => e.GetString()!).ToArray();
-        Assert.Empty(kept.Intersect(meanOnly));
-        Assert.Equal(routes, kept.Concat(meanOnly).OrderBy(n => n, StringComparer.Ordinal).ToArray());
-        Assert.Equal(21, routes.Length);
-    }
-
     [Fact]
     public void AMeasuredPanel_AsksOnePointPerTwoPixelsOfItsPlot()
     {

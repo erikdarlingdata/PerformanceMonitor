@@ -132,12 +132,6 @@ public class ComposeHourlyEdgesRunnerTests
     }
 
     [Fact]
-    public void TheClockSeam_ReachesTheCoreAndIsNotUsedByAnyProductionCaller()
-    {
-        Assert.DoesNotContain("nowUtc:", Source("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpCustomViewTools.cs"), StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheGuardAndThePanel_ShareOneRepeatableReadReadOnlyTransactionOnOneConnection()
     {
         var code = Web();

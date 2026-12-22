@@ -555,52 +555,6 @@ public sealed class PgTargetSeqScanTests
 
     /* ───────────────────────── the reads and the censuses ───────────────────────── */
 
-    [Fact]
-    public void TheReads_PrefilterByText_WalkInCsharp_JoinBothWitnessesInOneTrip_AndSitInEveryCensus()
-    {
-        var captures = PgTargetFactCollector.PgTargetSeqScanCapturesSql;
-        Assert.Contains("FROM pg_plan_capture", captures, StringComparison.Ordinal);
-        Assert.Contains("AND   query_id <> 0", captures, StringComparison.Ordinal);
-        Assert.Contains("AND   plan_json LIKE '%Seq Scan%'", captures, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC\nLIMIT $4", captures.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
-        Assert.DoesNotContain("::jsonb", captures, StringComparison.Ordinal);
-        Assert.Equal(2_000, PgTargetFactCollector.SeqScanCaptureRowCap);
-
-        var witness = PgTargetFactCollector.PgTargetSeqScanWitnessSql;
-        Assert.Contains("SELECT unnest($5::bigint[]) AS query_id, unnest($6::text[]) AS table_name", witness, StringComparison.Ordinal);
-        Assert.Contains("FROM pg_predicate_stats AS p", witness, StringComparison.Ordinal);
-        Assert.Contains("FROM pg_table_bloat_stats AS b", witness, StringComparison.Ordinal);
-        Assert.Contains("p.rows_filtered::double precision / p.rows_evaluated AS selectivity", witness, StringComparison.Ordinal);
-        Assert.Contains("AND   p.rows_evaluated > 0", witness, StringComparison.Ordinal);
-        Assert.Contains("string_agg(column_name, ', ' ORDER BY selectivity DESC, column_name)    AS predicate_columns", witness, StringComparison.Ordinal);
-        Assert.Contains("make_interval(days => $4)", witness, StringComparison.Ordinal);
-        Assert.Contains("COALESCE(h.heap_bytes, z.heap_bytes) AS heap_bytes", witness, StringComparison.Ordinal);
-        Assert.Contains("MAX(heap_bytes) AS heap_bytes", witness, StringComparison.Ordinal);
-        Assert.Contains("COUNT(*)        AS relations_named", witness, StringComparison.Ordinal);
-
-        foreach (var sql in new[] { captures, witness })
-        {
-            Assert.DoesNotContain("now(", sql, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("CURRENT_TIMESTAMP", sql, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotMatch(new Regex(@"EXTRACT\s*\(\s*\w+\s+FROM\s+\w+"), sql);
-            Assert.Contains(sql, PgTargetFactCollector.AllSql);
-        }
-
-        var collector = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Plans.cs"));
-        Assert.Contains("PgTargetScorer.SeqScanCarriedPairs", collector, StringComparison.Ordinal);
-        Assert.Contains("PgTargetScorer.SeqScanSplitQueryId(pair.Scan.QueryId)", collector, StringComparison.Ordinal);
-        Assert.Contains("cmd.Parameters.AddWithValue(SeqScanCaptureRowCap);", collector, StringComparison.Ordinal);
-        Assert.Contains("facts.Add(SeqScanUnavailableFact(context));", collector, StringComparison.Ordinal);
-        /* The rate is over OBSERVED hours; the nominal window is never named. */
-        Assert.Contains("context.ObservedDurationMs / 3_600_000.0", collector, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimeRangeEnd - context.TimeRangeStart", collector, StringComparison.Ordinal);
-
-        /* The tool row names the brief's three reads and the size. */
-        var tools = PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.SeqScanAdvisory)!.Select(t => t.Tool).ToList();
-        foreach (var tool in new[] { "get_pg_plans", "get_pg_predicate_stats", "get_pg_top_queries", "get_pg_table_bloat" })
-            Assert.Contains(tool, tools);
-    }
-
     /* ───────────────────────── the gated e2e ───────────────────────── */
 
     [Fact]

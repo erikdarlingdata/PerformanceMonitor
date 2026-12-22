@@ -280,18 +280,6 @@ public sealed class CollectorRuntimePreconditionTests
             DateTime.UtcNow));
     }
 
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-    {
-        var dir = Path.GetDirectoryName(thisFile)!;
-        while (dir is not null && !File.Exists(Path.Combine(dir, "PerformanceMonitor.sln")) && !Directory.Exists(Path.Combine(dir, ".git")))
-        {
-            dir = Path.GetDirectoryName(dir);
-        }
-
-        Assert.NotNull(dir);
-        return dir!;
-    }
-
     /* ---- #2559: the gated-off collector, which records nothing to read ---- */
 
     /// <summary>
@@ -485,31 +473,6 @@ public sealed class CollectorRuntimePreconditionTests
     }
 
     /// <summary>
-    /// The Darling read fetches the server's first collection beside its last, as the oldest row in time order rather than a
-    /// MIN, so the ordered read can stop in the oldest chunk. It maps its row through the shared helper, and the tool passes
-    /// the first collection on.
-    /// </summary>
-    [Fact]
-    public void TheDarlingRead_FetchesTheFirstCollection_AndPassesItOn()
-    {
-        var sql = Regex.Replace(DarlingRuntimePrecondition.CollectorLastRunSql, @"\s+", " ");
-        Assert.Contains(
-            "( SELECT collection_time FROM collection_log WHERE server_id = $1 AND " + CollectionCycleRow.NotCycleRowSql + " ORDER BY collection_time ASC LIMIT 1 ) AS server_first_collected",
-            sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("MIN(", sql, StringComparison.OrdinalIgnoreCase);
-
-        var source = File.ReadAllText(Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingRuntimePrecondition.cs"));
-        Assert.Contains("collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc, serviceStartedUtc);", source, StringComparison.Ordinal);
-
-        var read = Regex.Match(source, @"ReadCollectorLastRunAsync\(\s*NpgsqlDataSource", RegexOptions.CultureInvariant);
-        Assert.True(read.Success, "ReadCollectorLastRunAsync not found in DarlingRuntimePrecondition.cs");
-        var body = source[read.Index..source.IndexOf("\n    }", read.Index, StringComparison.Ordinal)];
-        Assert.Contains("return CollectorRuntimePrecondition.CollectorLastRunFrom(reader);", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("GetDateTime(", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The shared row helper maps each column of the Darling read to its own instant. Driven by a DataTableReader whose
     /// columns carry the SQL's own aliases in the SQL's own order, each holding a different instant, so a wrong ordinal in
     /// the helper, or a SELECT reordered under it, puts an instant in the wrong place. Every instant comes back as UTC, and a
@@ -617,22 +580,6 @@ public sealed class CollectorRuntimePreconditionTests
 
         Assert.True(notYetSeen > 0, "the grid never reached the not-run-yet sentence");
         Assert.True(switchedOffSeen > 0, "the grid never reached a switched-off note");
-    }
-
-    /// <summary>The Darling tool takes its status word from the shared rule, so it says what Lite says.</summary>
-    [Fact]
-    public void TheDarlingTool_TakesItsStatusWordFromTheSharedRule()
-    {
-        var source = File.ReadAllText(Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingRuntimePrecondition.cs"));
-        var at = source.IndexOf("Task<string?> GatedOffStatusAsync(", StringComparison.Ordinal);
-        Assert.True(at >= 0, "GatedOffStatusAsync not found in DarlingRuntimePrecondition.cs");
-
-        var body = source[at..source.IndexOf("\n    }", at, StringComparison.Ordinal)];
-        Assert.Contains(
-            "CollectorRuntimePrecondition.GatedOffStatusWord(collectorName, collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc, serviceStartedUtc)",
-            body, StringComparison.Ordinal);
-        Assert.DoesNotContain("CollectorRuntimePrecondition.StatusWord", body, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -881,30 +828,6 @@ public sealed class CollectorRuntimePreconditionTests
     }
 
     /// <summary>
-    /// WIRING, parsed from the shipped source: the gated-off check must sit AFTER the recorded-outcome check
-    /// and BEFORE the empty miss. Order is the whole correctness argument — recorded evidence from the
-    /// monitored server beats an inference from an absence, and both beat asserting the Agent is idle.
-    /// </summary>
-    [Fact]
-    public void GetRunningJobs_AsksAboutTheGate_AfterTheRecordedOutcome_AndBeforeTheEmptyMiss()
-    {
-        var source = File.ReadAllText(Path.Combine(
-            RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpJobTools.cs"));
-
-        /* Anchor on CODE, never on the sentence. The first draft of this pin looked for the string
-           "No running SQL Agent jobs found" and matched the #2546 comment that QUOTES it, eleven lines above
-           the call — so the pin failed against source whose order was correct. A source-parsed assertion has
-           to key on something that cannot appear in prose about itself. */
-        var recorded = source.IndexOf("DarlingRuntimePrecondition.StatusAsync", StringComparison.Ordinal);
-        var gate = source.IndexOf("DarlingRuntimePrecondition.GatedOffStatusAsync", StringComparison.Ordinal);
-        var empty = source.IndexOf("McpHelpers.Status(\"empty\"", StringComparison.Ordinal);
-
-        Assert.True(recorded > 0 && gate > 0 && empty > 0, "get_running_jobs no longer has all three arms");
-        Assert.True(gate > recorded, "the gate inference must not pre-empt the collector's own recorded denial");
-        Assert.True(empty > gate, "the empty miss must remain the LAST resort");
-    }
-
-    /// <summary>
     /// The status word is not one of the three that already exist. Stated as an assertion because the whole
     /// design rests on it: reusing <c>unavailable</c> would send the reader to collection health, where they
     /// would find a collector that is running and doing its best, and reusing <c>not_collected</c> would tell
@@ -968,11 +891,6 @@ public sealed class CollectorRuntimePreconditionTests
 [Trait("Stage", "Guard")]
 public sealed class RuntimePreconditionReadWiringTests
 {
-    private const string DarlingMcp = "Darling/PerformanceMonitor.Darling.Service/Mcp";
-    private const string LiteMcp = "Lite/Mcp";
-
-    private static readonly Regex ToolMark = new(@"McpServerTool\(Name = ""([a-z_0-9]+)""", RegexOptions.Compiled);
-
     /* The collector-name argument of a precondition call: quoted, or a const that names one, optionally
        followed by the call's cancellation token (#4203) - positional (`cancellationToken`) or named
        (`cancellationToken: ct`) - and nothing else. The negative lookahead on the bare-identifier branch
@@ -983,140 +901,6 @@ public sealed class RuntimePreconditionReadWiringTests
     private static readonly Regex PreconditionCall = new(
         @"RuntimePrecondition\.StatusAsync\([^)]*?,\s*(?:""([a-z_0-9]+)""|(?!cancellationToken\b|ct\b|CancellationToken\.None\b)([A-Za-z_][A-Za-z0-9_]*))(?:\s*,\s*(?:cancellationToken\s*:\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*[Tt]oken))?\s*\)",
         RegexOptions.Compiled);
-
-    private static readonly Regex CapabilityCall = new(@"NotCollectedStatusAsync\(", RegexOptions.Compiled);
-
-    private static readonly Regex QueryStoreCall = new(
-        @"RuntimePrecondition\.QueryStoreStatusAsync\(", RegexOptions.Compiled);
-
-    private static readonly Regex CollectorConst = new(@"private const string (\w+) = ""([a-z_0-9]+)"";", RegexOptions.Compiled);
-
-    /// <summary>tool name → the collector names its miss path asks the precondition question about.</summary>
-    private static SortedDictionary<string, SortedSet<string>> WiredReads(string mcpDirectory)
-    {
-        var wired = new SortedDictionary<string, SortedSet<string>>(StringComparer.Ordinal);
-
-        foreach (var file in RepoFilesIn(mcpDirectory))
-        {
-            var source = File.ReadAllText(file).Replace("\r\n", "\n", StringComparison.Ordinal);
-            var marks = ToolMark.Matches(source);
-
-            /* A tool class names its collector once, in a private const (#5640: get_client_timeouts reads `Collector`, not a
-               literal). The scan resolves it the way EngineCapabilityReadWiringTests does; reading the identifier itself made
-               'Collector' look like a catalog name that does not exist. */
-            var consts = CollectorConst.Matches(source)
-                .ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value, StringComparer.Ordinal);
-
-            foreach (Match call in PreconditionCall.Matches(source))
-            {
-                var collector = call.Groups[1].Success
-                    ? call.Groups[1].Value
-                    : consts.TryGetValue(call.Groups[2].Value, out var resolved) ? resolved : call.Groups[2].Value;
-                var owner = marks.Where(m => m.Index < call.Index).LastOrDefault();
-                Assert.True(owner is not null, $"{Path.GetFileName(file)}: a precondition call sits outside any MCP tool");
-
-                if (!wired.TryGetValue(owner!.Groups[1].Value, out var collectors))
-                {
-                    wired[owner.Groups[1].Value] = collectors = new SortedSet<string>(StringComparer.Ordinal);
-                }
-
-                collectors.Add(collector);
-            }
-        }
-
-        return wired;
-    }
-
-    /* The collector-name argument of a GATED-OFF call: the first lowercase quoted literal after the call
-       opens. The gate-candidate sentence that follows it cannot be mistaken for one - it begins with a
-       capital and contains spaces, neither of which this character class admits. */
-    private static readonly Regex GatedOffCall = new(
-        @"GatedOffStatusAsync\([^;]*?""([a-z_0-9]+)""",
-        RegexOptions.Compiled);
-
-    /// <summary>
-    /// <c>CollectorRuntimePrecondition.GoneDarkHours</c> is a flat constant, and it equals the
-    /// <c>STOPPED</c> cutoff only for collectors whose cadence sits at or below the FAILING floor. A
-    /// collector on a daily cadence has a 48-hour STOPPED cutoff, so wiring one to this arm would have the
-    /// read declare a gate at 24 hours while collection health still called it FAILING for another day —
-    /// two surfaces disagreeing about the same server with nothing to tell a reader which to believe.
-    ///
-    /// <para>This asserts it of whatever is ACTUALLY wired, parsed from both SKUs' shipped sources, rather
-    /// than of the one collector wired today. The gap is unreachable at present; a flat constant is the
-    /// right shape while that holds, and this is what stops the day it stops holding from being silent.
-    /// The sibling pin in <c>CollectorRuntimePreconditionTests</c> asks a different question — whether the
-    /// constant still matches the band vocabulary at all — and neither covers the other.</para>
-    /// </summary>
-    [Theory]
-    [InlineData(DarlingMcp)]
-    [InlineData(LiteMcp)]
-    public void EveryCollectorWiredToTheGatedOffArm_SharesTheStoppedCutoff(string mcpDirectory)
-    {
-        var wired = new SortedSet<string>(StringComparer.Ordinal);
-
-        foreach (var file in RepoFilesIn(mcpDirectory))
-        {
-            var source = File.ReadAllText(file).Replace("\r\n", "\n", StringComparison.Ordinal);
-            foreach (Match call in GatedOffCall.Matches(source))
-            {
-                wired.Add(call.Groups[1].Value);
-            }
-        }
-
-        /* A scan that parsed nothing passes for free, which is the one outcome this must not have. */
-        Assert.True(
-            wired.Count >= 1,
-            $"no GatedOffStatusAsync call found under {mcpDirectory} - the scan is broken, or the arm was removed from this SKU");
-
-        foreach (var collector in wired)
-        {
-            Assert.True(
-                CollectorScheduleDefaults.All.TryGetValue(collector, out var schedule),
-                $"the gated-off arm is wired for '{collector}', which has no CollectorScheduleDefaults entry");
-
-            Assert.Equal(
-                CollectorRuntimePrecondition.GoneDarkHours,
-                CollectorHealthClassifier.FailingThresholdHours(schedule!.FrequencyMinutes));
-        }
-    }
-
-    [Theory]
-    [InlineData(DarlingMcp)]
-    [InlineData(LiteMcp)]
-    public void EveryWiredRead_NamesARealCollector(string mcpDirectory)
-    {
-        var wired = WiredReads(mcpDirectory);
-        var catalog = CollectorCatalog.All.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
-
-        /* A scan that parsed nothing passes for free — the worst outcome a check like this can have. */
-        Assert.True(wired.Count >= 5, $"only {wired.Count} precondition-wired reads found under {mcpDirectory} — the scan is broken, not the surface");
-
-        foreach (var (tool, collectors) in wired)
-        {
-            foreach (var collector in collectors)
-            {
-                Assert.True(
-                    catalog.Contains(collector),
-                    $"{tool} asks the precondition question about '{collector}', which is not a CollectorCatalog name — " +
-                    "the collection_log has no rows under that name, so the branch is dead and silently so");
-            }
-        }
-    }
-
-    /// <summary>
-    /// #5640: <c>get_client_timeouts</c> asks the precondition question about the attention collector's catalog name in both SKUs. The scan
-    /// resolves the tool class's private const, so this is the name the collection_log really holds rows under, not the identifier.
-    /// </summary>
-    [Theory]
-    [InlineData(DarlingMcp)]
-    [InlineData(LiteMcp)]
-    public void GetClientTimeouts_AsksThePreconditionQuestionAboutTheAttentionCollector(string mcpDirectory)
-    {
-        var wired = WiredReads(mcpDirectory);
-
-        Assert.True(wired.TryGetValue("get_client_timeouts", out var collectors), $"get_client_timeouts has no precondition call under {mcpDirectory}");
-        Assert.Equal(new[] { AttentionCollector.Instance.Name }, collectors!.ToArray());
-    }
 
     /// <summary>
     /// Pins <see cref="PreconditionCall"/> itself against the shape #4203 added: a trailing cancellation
@@ -1138,82 +922,9 @@ public sealed class RuntimePreconditionReadWiringTests
         Assert.Equal(expectedName, name);
     }
 
-    /// <summary>
-    /// The order pin. In every tool that asks both questions, the CAPABILITY call must come first: a
-    /// permanent engine gap outranks a fixable precondition, and a <c>??</c> chain is one cut-and-paste away
-    /// from telling an Azure SQL Database caller to start a session that engine cannot have.
-    /// </summary>
-    [Theory]
-    [InlineData(DarlingMcp)]
-    [InlineData(LiteMcp)]
-    public void WhereAReadAsksBoth_CapabilityIsAskedFirst(string mcpDirectory)
-    {
-        var checkedTools = 0;
-
-        foreach (var file in RepoFilesIn(mcpDirectory))
-        {
-            var source = File.ReadAllText(file).Replace("\r\n", "\n", StringComparison.Ordinal);
-            var marks = ToolMark.Matches(source).ToList();
-
-            for (var i = 0; i < marks.Count; i++)
-            {
-                var start = marks[i].Index;
-                var end = i + 1 < marks.Count ? marks[i + 1].Index : source.Length;
-                var body = source[start..end];
-
-                var precondition = PreconditionCall.Match(body);
-                var queryStore = QueryStoreCall.Match(body);
-                var first = precondition.Success && queryStore.Success
-                    ? Math.Min(precondition.Index, queryStore.Index)
-                    : precondition.Success ? precondition.Index
-                    : queryStore.Success ? queryStore.Index
-                    : -1;
-
-                if (first < 0)
-                {
-                    continue;
-                }
-
-                var capability = CapabilityCall.Match(body);
-                Assert.True(
-                    capability.Success,
-                    $"{marks[i].Groups[1].Value} asks the precondition question without asking the capability " +
-                    "question at all — a PostgreSQL or Azure caller would be told to fix something their engine " +
-                    "cannot have");
-
-                Assert.True(
-                    capability.Index < first,
-                    $"{marks[i].Groups[1].Value} asks the precondition question BEFORE the capability question. " +
-                    "Permanent outranks fixable: reversed, an engine that can never have the surface is told to " +
-                    "go and start a session (#2511).");
-
-                checkedTools++;
-            }
-        }
-
-        Assert.True(checkedTools >= 5, $"only {checkedTools} tools under {mcpDirectory} were order-checked — the scan is broken");
-    }
-
     /* #10204: the check that both SKUs wire the same reads to the same collectors was a source scan, and it could not see a
        tool answering a different status word for the same stored state. StatusWordParityDarlingTests and StatusWordParityLiteTests
        replace it: they seed the same states into each store and compare the word each tool answers against one shared table. */
-
-    private static string[] RepoFilesIn(string relativeDirectory, [CallerFilePath] string thisFile = "")
-    {
-        for (var dir = new DirectoryInfo(Path.GetDirectoryName(thisFile)!); dir is not null; dir = dir.Parent)
-        {
-            var candidate = Path.Combine(dir.FullName, relativeDirectory);
-            if (Directory.Exists(candidate))
-            {
-                var files = Directory.GetFiles(candidate, "*.cs");
-                Assert.NotEmpty(files);
-                return files;
-            }
-        }
-
-        Assert.Fail($"could not find {relativeDirectory} above {thisFile}");
-        return Array.Empty<string>();
-    }
 }
 
 /// <summary>

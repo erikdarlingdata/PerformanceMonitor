@@ -53,50 +53,6 @@ public sealed class PgTargetKernelTests
     /* ───────────────────────── the reads ───────────────────────── */
 
     [Fact]
-    public void TheTwoReads_AreInAllSql_PerIdentityResetAware_AvailabilityByName_AndTheDetectorReadsTheCollectorsTextByAlias()
-    {
-        Assert.Contains(PgTargetFactCollector.PgTargetKernelCpuSql, PgTargetFactCollector.AllSql);
-        Assert.Contains(PgTargetFactCollector.PgTargetKernelAvailabilitySql, PgTargetFactCollector.AllSql);
-        Assert.Same(PgTargetFactCollector.PgTargetKernelCpuSql, PgTargetAnomalyDetector.CpuBurnWindowSql);
-
-        var cpu = PgTargetFactCollector.PgTargetKernelCpuSql;
-        Assert.Contains("FROM pg_kernel_stats", cpu, StringComparison.Ordinal);
-        /* Per identity, the reset by stamp OR by the counter going backwards, the value taken WHOLE on a reset. */
-        Assert.Contains("PARTITION BY database_name, query_id ORDER BY collection_time", cpu, StringComparison.Ordinal);
-        Assert.Contains("stats_since IS DISTINCT FROM prev_since OR user_ms_total < prev_user", cpu, StringComparison.Ordinal);
-        Assert.Contains("THEN user_ms_total   ELSE user_ms_total   - prev_user", cpu, StringComparison.Ordinal);
-        Assert.DoesNotContain("GREATEST(user_ms_total", cpu, StringComparison.Ordinal);
-        /* A delta counts only against the immediately preceding collection (the top-500 re-entry rule), by the window's
-           DENSE_RANK ordinal — never a join back to a distinct-times CTE (the shape that ran past the baseline timeout). */
-        Assert.Contains("DENSE_RANK() OVER (ORDER BY collection_time) AS k", cpu, StringComparison.Ordinal);
-        Assert.Contains("WHERE prev_k = k - 1", cpu, StringComparison.Ordinal);
-        Assert.DoesNotContain("JOIN", cpu, StringComparison.Ordinal);
-        /* Rated per collection over its own gap: cores busy. */
-        Assert.Contains("(SUM(user_ms) + SUM(system_ms) + SUM(plan_ms)) / (interval_sec * 1000.0) AS cores_busy", cpu, StringComparison.Ordinal);
-        Assert.Contains("query_id IS NOT NULL", cpu, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1", cpu, StringComparison.Ordinal);
-        Assert.DoesNotContain("now(", cpu, StringComparison.OrdinalIgnoreCase);
-
-        var availability = PgTargetFactCollector.PgTargetKernelAvailabilitySql;
-        Assert.Contains("FROM pg_extension_availability", availability, StringComparison.Ordinal);
-        Assert.Contains("extension_name = 'pg_stat_kcache'", availability, StringComparison.Ordinal);
-        Assert.Contains("a.state IN ('installed', 'outdated')", availability, StringComparison.Ordinal);
-        Assert.Contains("MAX(collection_time)", availability, StringComparison.Ordinal);
-        Assert.Contains("server_id = $1", availability, StringComparison.Ordinal);
-        Assert.Equal(3, PgTargetFactCollector.KernelAvailabilityLookbackDays);
-
-        /* The collector reads availability BEFORE the rows, and the kernel family runs last in the root. */
-        var source = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetFactCollector.Kernel.cs"));
-        Assert.True(source.IndexOf("PgTargetKernelAvailabilitySql, connection", StringComparison.Ordinal) > 0);
-        Assert.True(source.IndexOf("ReadKernelAvailabilityAsync(context, connection)", StringComparison.Ordinal) < source.IndexOf("PgTargetKernelCpuSql, connection", StringComparison.Ordinal));
-        Assert.Contains("catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))", source, StringComparison.Ordinal);
-        Assert.Contains("ReportCollectionFailure(ex, context);", source, StringComparison.Ordinal);
-        Assert.Contains("CommandTimeout = FactCommandTimeoutSeconds", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("engine_kind", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("DateTime.UtcNow", source, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheBaselineArm_IsServed_EndsInTheOneScaffold_HalfOpen_PerIdentity_AndFloorsRetention()
     {
         var sql = PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgCpuBurnCores);

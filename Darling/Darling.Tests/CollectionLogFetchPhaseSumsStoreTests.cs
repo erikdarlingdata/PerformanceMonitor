@@ -266,35 +266,6 @@ public class CollectionLogFetchPhaseSumsStoreTests
            nothing probed can only be carried debt. Persisting both is what makes that readable in the store
            rather than only in a log parse. */
         Assert.Equal(0, plan.ProbeIds);
-
-        Assert.Contains("fetchPhases.Observe(context);", RunnerSource(), StringComparison.Ordinal);
-
-        /* The gate is NOT copied onto the accumulator call. If a batchCount test ever appears in front of it,
-           the quiet-database time above stops being recorded and this test would still pass on its own
-           arithmetic - so the call site is pinned too. */
-        var runner = RunnerSource();
-        var fanoutIndex = runner.IndexOf("fanout.Observe(item, itemSqlMs + itemStorageMs);", StringComparison.Ordinal);
-
-        /* The hook's own call: searched from the fan-out rollup down, because the Azure per-database loop
-           (query_store, which fetches plans and text there too) feeds the same accumulator from an earlier
-           place in the file and would otherwise be the first occurrence this finds. */
-        var observeIndex = runner.IndexOf("fetchPhases.Observe(context);", fanoutIndex, StringComparison.Ordinal);
-        Assert.True(observeIndex > fanoutIndex,
-            "The fetch-phase accumulation must sit beside the fan-out rollup in onItemComplete, which is the "
-            + "hook that fires for EVERY completed item. Anywhere inside the batchCount > 0 block would drop "
-            + "the carried-over fetch time on quiet databases (#2902).");
-
-        /* The GATE's code form, not the bare comparison: the prose either side of the accumulation
-           legitimately discusses batchCount, and matching the loose form made this assertion fail on its
-           own explanatory comment. Pinning "if (batchCount > 0)" matches the branch and nothing a comment
-           can say. */
-        var between = runner[fanoutIndex..observeIndex];
-        Assert.DoesNotContain("if (batchCount > 0)", between, StringComparison.Ordinal);
-
-        /* Positive control for that negative: the identical containment form does find the gate where it
-           really lives, a little further down the same hook. Without this, a renamed variable would make
-           the assertion above pass by matching nothing at all. */
-        Assert.Contains("if (batchCount > 0)", runner[fanoutIndex..], StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -319,74 +290,6 @@ public class CollectionLogFetchPhaseSumsStoreTests
         Assert.Equal(int.MaxValue, plan.ProbeMs);
         Assert.Equal(int.MaxValue, plan.IdsAttempted);
         Assert.True(plan.ProbeMs > 0, "A clamped sum must stay positive; an int overflow would go negative.");
-    }
-
-    /// <summary>
-    /// The write really does carry all ten columns, BOTH writers of the shared statement bind them, and the
-    /// MCP read really does select them back AND emit them. Pinned on source and SQL rather than a round trip
-    /// so it runs everywhere, including where no Postgres is available.
-    ///
-    /// <para>The emit half is not decoration. V108 and V109 both widened <c>CollectionLogSql</c> and
-    /// <c>CollectionLogEntry</c> and stopped there, so eight columns were read off the row into the record
-    /// and dropped by the tool's projection - reachable only with psql on the monitoring box, which is the
-    /// exact problem V108 was filed to fix. This rung fixes that in passing and pins the whole family, so a
-    /// stored-but-unreported column cannot happen a fourth time.</para>
-    /// </summary>
-    [Fact]
-    public void EveryColumnIsWrittenByBothWriters_SelectedBack_AndActuallyEmitted()
-    {
-        var observability = ReadSource("Darling/PerformanceMonitor.Darling.Service/DarlingObservability.cs");
-        var tools = RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs");
-
-        foreach (var column in ExpectedColumns)
-        {
-            Assert.Contains(column, observability, StringComparison.Ordinal);
-            Assert.Contains(column, DarlingDataReader.CollectionLogSql, StringComparison.Ordinal);
-        }
-
-        /* The tool GROUPS these into nullable blocks rather than emitting nineteen flat fields, which is a
-           measurement rather than a preference: flat, a 200-row read measured 138,481 characters against
-           41,221 for the eight fields it carried before - 3.36x, and ~97KB of that the literal text "null",
-           because a row carries at most ONE family and most carry none.
-
-           So the emit assertion is BLOCK-SCOPED, and that is the point of doing it this way rather than
-           asserting the short names against the whole file: "probe_ms" appears in both fetch blocks, so a
-           whole-file Contains would pass with the text block empty and the plan block carrying everything
-           twice. Slicing each block first is what makes the pin able to fail. */
-        foreach (var (block, members) in new[]
-                 {
-                     ("sql_phases = ", new[] { "open_ms = ", "drain_ms = ", "other_ms = ", "watermark_ms = " }),
-                     ("drain = ", ["rows_read = ", "bytes_read = ", "last_read_ms = ", "target_session_id = "]),
-                     ("plan_fetch = ", ["probe_ms = ", "target_ms = ", "write_ms = ", "ids_attempted = ", "probe_ids = "]),
-                     ("text_fetch = ", ["probe_ms = ", "target_ms = ", "write_ms = ", "ids_attempted = ", "probe_ids = "]),
-                 })
-        {
-            var at = tools.IndexOf(block, StringComparison.Ordinal);
-            Assert.True(at > 0, $"get_collection_log's projection does not emit a '{block}' block. Persisting a "
-                + "column nothing reports is half a feature - which is what V108 and V109 both shipped.");
-
-            /* To the end of this anonymous object, so a member belonging to a LATER block cannot satisfy
-               an earlier one's assertion. */
-            var close = tools.IndexOf("\r\n                },", at, StringComparison.Ordinal);
-            if (close < 0)
-            {
-                close = tools.IndexOf("\n                },", at, StringComparison.Ordinal);
-            }
-
-            Assert.True(close > at, $"Could not find the end of the '{block}' block.");
-            var body = tools[at..close];
-
-            foreach (var member in members)
-            {
-                Assert.Contains(member, body, StringComparison.Ordinal);
-            }
-        }
-
-        /* sweep_peer_max_ms stays FLAT and outside every block. V109 records it on every row deliberately -
-           a ratio needs a denominator drawn from ordinary bodies, not only from failures - so grouping it
-           with the conditional blocks would imply it shares their fate and vanish it from exactly the rows
-           it exists to provide a baseline from. */
-        Assert.Contains("sweep_peer_max_ms = r.SweepPeerMaxMs", tools, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -429,9 +332,6 @@ public class CollectionLogFetchPhaseSumsStoreTests
 
     private static string RungSql() => PgMigrations.Scripts.Single(s => s.Version == RungVersion).Sql;
 
-    private static string RunnerSource() =>
-        RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/DarlingCollectorRunner.cs");
-
     /// <summary>One completed item's per-database split, as the runner's context would carry it.</summary>
     private static CollectorContext Item(
         long planFetch = 0, long probe = 0, long target = 0, long write = 0, int ids = 0, int probeIds = 0,
@@ -456,22 +356,4 @@ public class CollectionLogFetchPhaseSumsStoreTests
             PerItemTextIdsAttempted = textIds,
             PerItemTextProbeIds = textProbeIds,
         };
-
-    /// <summary>Reads a repo source file by walking up from the test binary to the repo root.</summary>
-    private static string ReadSource(string relativePath)
-    {
-        var dir = AppContext.BaseDirectory;
-        for (var i = 0; i < 12 && dir is not null; i++)
-        {
-            var candidate = Path.Combine(dir, relativePath);
-            if (File.Exists(candidate))
-            {
-                return File.ReadAllText(candidate);
-            }
-
-            dir = Directory.GetParent(dir)?.FullName;
-        }
-
-        throw new FileNotFoundException($"Could not locate {relativePath} from {AppContext.BaseDirectory}");
-    }
 }

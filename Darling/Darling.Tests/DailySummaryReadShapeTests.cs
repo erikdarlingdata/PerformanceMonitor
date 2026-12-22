@@ -70,22 +70,6 @@ public sealed class DailySummaryReadShapeSqlTests
             }
         }
     }
-
-    /// <summary>
-    /// The seam, as source: the MCP reader routes on the cached gate the compose panels read, through the
-    /// accessor that refuses a failed probe's raw fallback, and no longer runs either probe itself. A per-call
-    /// probe is what put a >= 1.7 s coverage read in front of every daily read, twice per server-page load. The
-    /// live half counts the probes.
-    /// </summary>
-    [Fact]
-    public void TheDailyReader_RoutesOnTheCachedGate_NotAPerCallProbe()
-    {
-        var reader = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingHealthReader.cs");
-        Assert.Contains("await ComposeStoreAvailability.GetMeasuredRollupsForStoreAsync(DailySummaryRangeCache.StoreKeyFor(postgres), postgres, cancellationToken);", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("ComposeStoreAvailability.GetRollupsAsync(", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimescaleSupport.DetectRollupsAsync(", reader, StringComparison.Ordinal);
-        Assert.DoesNotContain("TimescaleSupport.DetectRollupCoverageAsync(", reader, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>

@@ -380,8 +380,9 @@ export function renderServer(main, server, tabId, opts) {
   ]);
 
   /* The bar and the note share one slot because both are decided by the same card. */
-  /* #11930: the slot holds the tab bar's height (and the tab note's, for a tab that always has one) while the card that names the tabs is awaited. */
-  const tabsSlot = el("div", { class: "subtabs-slot" + (tabAlwaysHasNote(tabId) ? " with-note" : "") }, [loadingStrip()]);
+  /* #11930: the slot holds the tab bar's height (and the tab note's, for a tab that always has one) while the card that names the tabs is awaited.
+     #12568: a server remembered as PostgreSQL reserves the note its own registry gives the tab. */
+  const tabsSlot = el("div", { class: "subtabs-slot" + (tabAlwaysHasNote(tabId, isRememberedPostgres(server)) ? " with-note" : "") }, [loadingStrip()]);
   /* The notice for a carried-over range this tab reads only part of (reachNoteText), between the tab bar and the panels. */
   reachSlot = el("div", { class: "reach-note-slot" });
   if (!keep && !inPlace) {

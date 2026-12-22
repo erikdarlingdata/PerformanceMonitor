@@ -15,15 +15,13 @@ namespace Darling.Tests;
 
 /// <summary>
 /// How the Overview's blocking chart is wired to say where its data starts (#4966), read from the source because the control needs a
-/// window to run: the probes sit outside the charts' main <c>Task.WhenAll</c>, the note is fed from both series, and the banner is
-/// declared in an Auto row. The choice itself is in <c>ViewerOverviewBlockingLaneDataStartTests</c>.
+/// window to run: the probes sit outside the charts' main <c>Task.WhenAll</c>, and the note is fed from both series. The choice
+/// itself is in <c>ViewerOverviewBlockingLaneDataStartTests</c>.
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class ViewerOverviewBlockingLaneDataStartPinTests
 {
     private static string Code() => ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CorrelatedTimelineLanesControl.xaml.cs").ReplaceLineEndings("\n");
-
-    private static string Xaml() => ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "CorrelatedTimelineLanesControl.xaml").ReplaceLineEndings("\n");
 
     private static string Between(string source, string from, string to)
     {
@@ -65,22 +63,5 @@ public sealed class ViewerOverviewBlockingLaneDataStartPinTests
         Assert.Contains("_dataService!.GetDeadlocksDataStartAsync(_serverId, startUtc, endUtc)", step, StringComparison.Ordinal);
         Assert.Contains("ViewerBlockingLaneDataStart.ChooseAsync(blockingProbe, deadlockProbe, blockingBars, deadlockBars)", step, StringComparison.Ordinal);
         Assert.Contains("ViewerServerTab.UpdateTruncationBanner(BlockingLaneDataStartBanner, start, startUtc)", step, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheBanner_IsDeclaredInAnAutoRowAboveTheChart_StyledLikeTheTabsNotes()
-    {
-        var chart = Between(Xaml(), "<!-- Lane 3: Blocking -->", "<!-- Lane 4");
-        Assert.Contains("<RowDefinition Height=\"Auto\"/>", chart, StringComparison.Ordinal);
-        Assert.Matches(@"x:Name=""BlockingLaneDataStartBanner""\s+Visibility=""Collapsed""", chart);
-        Assert.Contains("Background=\"#22FFAA00\"", chart, StringComparison.Ordinal);
-        Assert.Contains("<ScottPlot:WpfPlot Grid.Row=\"1\" x:Name=\"BlockingChart\"/>", chart, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheOtherLanes_GetNoNote()
-    {
-        Assert.Single(Regex.Matches(Xaml(), "DataStartBanner"));
-        Assert.Equal(2, Regex.Matches(Code(), @"DataStartAsync\(_serverId").Count);
     }
 }

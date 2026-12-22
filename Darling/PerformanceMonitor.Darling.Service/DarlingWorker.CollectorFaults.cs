@@ -91,12 +91,9 @@ public sealed partial class DarlingWorker
     private static IReadOnlyList<PgExtensionDependency> RequiredExtensionsOf(string collectorName) =>
         CollectorCatalog.Find(collectorName)?.RequiredPgExtensions ?? Array.Empty<PgExtensionDependency>();
 
-    /// <summary>The names in <see cref="ManagedPostgresUnofferedExtensions"/> that <paramref name="collectorName"/> declares it reads, or an empty list.</summary>
+    /// <summary>The names in <see cref="ManagedPostgresExtensions.Unoffered"/> that <paramref name="collectorName"/> declares it reads, or an empty list.</summary>
     private static List<string> ExtensionsNotOfferedOf(string collectorName) =>
-        RequiredExtensionsOf(collectorName)
-            .Where(r => ManagedPostgresUnofferedExtensions.Contains(r.ExtensionName))
-            .Select(r => r.ExtensionName)
-            .ToList();
+        ManagedPostgresExtensions.UnofferedBy(CollectorCatalog.Find(collectorName));
 
     private static string ManagedExtensionNotOfferedExplanation(PostgresException ex, List<string> names, string engine) =>
         $"{ex.MessageText} (SQLSTATE {ex.SqlState}): this target runs {engine}, which does not offer the {string.Join(", ", names)} "

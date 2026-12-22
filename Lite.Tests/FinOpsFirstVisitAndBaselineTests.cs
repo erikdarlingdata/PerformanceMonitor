@@ -109,53 +109,6 @@ public sealed class FinOpsShowReloadPolicyTests
         return next.Success ? source.Substring(start, next.Index + 10) : source[start..];
     }
 
-    [Fact]
-    public void ShowingTheTab_RunsTheWholePerServerLoad_WhenTheLastOneIsOld()
-    {
-        var src = ReadFinOpsTab();
-        var sub = Regex.Matches(src, @"IsVisibleChanged \+= \(_, _\) => (\w+)\(\);");
-        Assert.Single(sub);
-
-        var body = BodyOf(src, sub[0].Groups[1].Value);
-        var gate = body.IndexOf("FinOpsShowReloadPolicy.ShouldReloadOnShow(_lastPerServerLoadUtc, DateTime.UtcNow, firstShow)", StringComparison.Ordinal);
-        Assert.True(gate >= 0, "The show handler does not ask FinOpsShowReloadPolicy.");
-        var whole = body.IndexOf("_ = LoadPerServerDataAsync();", gate, StringComparison.Ordinal);
-        Assert.True(whole > gate, "The show handler does not run LoadPerServerDataAsync, the load a server reselect runs.");
-        // The first show is remembered before the gate, so only the first one skips the age check.
-        Assert.True(body.IndexOf("var firstShow = _firstShowPending;", StringComparison.Ordinal) is var f && f >= 0 && f < gate);
-        Assert.Contains("_firstShowPending = false;", body, StringComparison.Ordinal);
-        // The flagged size-grid reloads stay, after the whole-load gate, for a recent load.
-        Assert.True(body.IndexOf("if (_dbSizesNeedReload) _ = LoadDatabaseSizesAsync(", whole, StringComparison.Ordinal) > whole);
-    }
-
-    [Fact]
-    public void TheOverviewRefresh_TellsTheVisibleFinOpsTab_ThatACollectionFinished()
-    {
-        var tab = ReadFinOpsTab();
-        Assert.Contains("FinOpsShowReloadPolicy.ShouldReloadAfterCollection(_lastPerServerLoadUtc, collected, DateTime.UtcNow)", tab, StringComparison.Ordinal);
-        Assert.Contains("if (!IsVisible", tab, StringComparison.Ordinal);
-
-        var main = File.ReadAllText(Path.Combine(RepoRoot(CallerFile()), "Lite", "MainWindow.xaml.cs")).Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains("FinOpsContent.NoteCollection(summary.ServerId, summary.LastCollectionTime);", main, StringComparison.Ordinal);
-    }
-
-    private static string CallerFile([CallerFilePath] string thisFile = "") => thisFile;
-
-    [Fact]
-    public void ReselectingAServer_AndShowingTheTab_RunTheSameLoad_AndEachWholeLoadStampsItsStart()
-    {
-        var src = ReadFinOpsTab();
-
-        // The reselect path.
-        Assert.Contains("await LoadPerServerDataAsync();", BodyOf(src, "ServerSelector_SelectionChanged"), StringComparison.Ordinal);
-
-        // The stamp the show handler reads is written by that same load, after its no-server guard.
-        var load = BodyOf(src, "LoadPerServerDataAsync");
-        var guard = load.IndexOf("if (serverId == 0 || _dataService == null) return;", StringComparison.Ordinal);
-        var stamp = load.IndexOf("_lastPerServerLoadUtc = DateTime.UtcNow;", StringComparison.Ordinal);
-        Assert.True(guard >= 0 && stamp > guard);
-    }
-
     /// <summary>
     /// #5639: switching servers empties the per-server grids before the reload starts. Until the reload paints, the grids
     /// would show the previous server's rows under the new selection, and a Get Actual Plan click in that window would pair

@@ -1548,7 +1548,7 @@ pre.code {
 .subtab:focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
 /* #11930: the slot holds a loading line until the fleet card names the engine and so the tabs. It reserves one tab row (2 x 0.45rem padding and a 0.85rem line at
    1.45, a 1px rule, a 1rem margin) so the panels do not move down when the bar appears, and the tab's note line (a .strip.source: 2 x 0.6rem padding and a
-   0.7225rem line at 1.45) for a tab whose note is always there (server.js tabAlwaysHasNote). */
+   0.7225rem line at 1.45) for a tab whose note is always there, by the PostgreSQL registry alone for a server remembered as PostgreSQL (server-tabs.js tabAlwaysHasNote). */
 .subtabs-slot { min-height: calc(2.1325rem + 1px + 1rem); }
 .subtabs-slot.with-note { min-height: calc(2.1325rem + 1px + 1rem + 2.2476rem); }
 

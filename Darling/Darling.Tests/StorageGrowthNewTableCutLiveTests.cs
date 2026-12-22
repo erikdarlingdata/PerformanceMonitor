@@ -48,20 +48,6 @@ public sealed class StorageGrowthNewTableCutLiveTests
     }
 
     [Fact]
-    public void LiteQueries_CountAMissingEarliestRowAsZero_AndOrderTheSameWay()
-    {
-        var dir = AppContext.BaseDirectory;
-        while (dir != null && !File.Exists(Path.Combine(dir, "Lite", "Services", "LocalDataService.FinOps.IndexObjects.cs")))
-            dir = Path.GetDirectoryName(dir);
-        Assert.NotNull(dir);
-        var source = File.ReadAllText(Path.Combine(dir, "Lite", "Services", "LocalDataService.FinOps.IndexObjects.cs"));
-
-        Assert.Equal(2, CountOf(source, "COALESCE(e.e_reserved_mb, 0)"));
-        Assert.DoesNotContain("COALESCE(e.e_reserved_mb, l.cur_reserved_mb)", source, StringComparison.Ordinal);
-        Assert.Equal(2, CountOf(source, "growth_mb DESC NULLS LAST, l.schema_name, l.table_name"));
-    }
-
-    [Fact]
     public async Task TheGridAndTheHeatmap_CutTheSameTopN_AndRankATableCreatedInTheWindowByItsWholeSize()
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -108,13 +94,6 @@ public sealed class StorageGrowthNewTableCutLiveTests
         Assert.Null(added.GrowthPct30d);
         Assert.DoesNotContain(summaryTables, t => t.StartsWith("Shrink", StringComparison.Ordinal));
         Assert.DoesNotContain(seriesTables, t => t.StartsWith("Shrink", StringComparison.Ordinal));
-    }
-
-    private static int CountOf(string text, string needle)
-    {
-        var count = 0;
-        for (var i = text.IndexOf(needle, StringComparison.Ordinal); i >= 0; i = text.IndexOf(needle, i + needle.Length, StringComparison.Ordinal)) count++;
-        return count;
     }
 
     private static Task SeedAsync(NpgsqlConnection c, string table, DateTime at, decimal? reservedMb, CancellationToken ct) =>

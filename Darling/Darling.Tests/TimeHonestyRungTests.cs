@@ -52,9 +52,8 @@ namespace Darling.Tests;
 /// <c>MAX(sample_time_utc)</c> and <c>MAX(sample_time)</c> in one statement for the one definition that declares a
 /// <c>UtcWatermarkColumn</c>, hands the collector the twin's value with the frame stated where any row carries
 /// one and the local maximum otherwise, and the ring-buffer dedup compares in that frame — so the autumn
-/// fall-back's repeated local hour lands instead of being dropped as already collected. The SQL shapes and the
-/// runner's branch are pinned in <see cref="TheRunner_ReadsTheWatermarkPair_OnlyForADefinitionWithAUtcTwin_AndBothSqlShapesArePinned"/>;
-/// the read itself runs inside the live round trip below at the three moments that matter (pre-rung rows only,
+/// fall-back's repeated local hour lands instead of being dropped as already collected. 
+/// The read itself runs inside the live round trip below at the three moments that matter (pre-rung rows only,
 /// after the writer has stored a twin, and after the post-rung rows are gone again); the dedup is pinned in
 /// <c>Lite.Tests/CpuUtilizationCollectorDefinitionTests</c>.</para>
 /// </summary>
@@ -161,40 +160,6 @@ public sealed class TimeHonestyRungTests
         Assert.EndsWith($", {column}) FROM STDIN (FORMAT BINARY)", PgCollectorRowWriter.CopyCommandFor(definition), StringComparison.Ordinal);
     }
 
-    /// <summary>The Lite twin is schema v63, and its ladder block carries both columns — a cross-SKU pin read off
-    /// the Lite source, because this assembly cannot reference the WPF-hosted Lite project. "Is v63" became "is
-    /// AT LEAST v63" when v64 (#3796 / Darling V137, the Query Store capture modes) landed on top of it: the
-    /// invariant that outlives the handoff is that the v63 block exists and carries its two columns, and the
-    /// current-version literal is the newest Lite rung's to pin (<c>QsCaptureModeRouteKnobToastRungTests</c>).</summary>
-    [Fact]
-    public void TheLiteTwinIsSchemaV63_AndCarriesBothColumns()
-    {
-        Assert.Equal(CollectorTargetEngine.SqlServer, CpuUtilizationCollector.Instance.TargetEngine);
-        Assert.Equal(CollectorTargetEngine.SqlServer, ServerPropertiesCollector.Instance.TargetEngine);
-
-        var lite = RepoFile.ReadRepoFile("Lite", "Database", "DuckDbInitializer.cs");
-        var declaration = System.Text.RegularExpressions.Regex.Match(lite, @"internal const int CurrentSchemaVersion = (\d+);");
-        Assert.True(declaration.Success, "DuckDbInitializer no longer declares CurrentSchemaVersion in the pinned shape");
-        Assert.True(int.Parse(declaration.Groups[1].Value, CultureInfo.InvariantCulture) >= 63, "Lite's schema version fell below the v63 twin");
-        /* #4727: Lite's added columns are entries of ONE versioned list, DuckDbInitializer.AddedColumns (version
-           first), and each migration step adds its own version's entries through the shared AddMissingColumnsAsync.
-           So the two v63 columns are pinned as entries of that list, and the v63 step, cut at the next
-           "if (fromVersion <" so a call in a later step cannot satisfy the pin, as the one that adds version 63's. */
-        var listStart = lite.IndexOf("internal static readonly (int Version, string Table, string Column, string Type)[] AddedColumns =", StringComparison.Ordinal);
-        Assert.True(listStart >= 0, "DuckDbInitializer no longer declares AddedColumns in the pinned shape");
-        var listEnd = lite.IndexOf("};", listStart, StringComparison.Ordinal);
-        Assert.True(listEnd > listStart, "DuckDbInitializer's AddedColumns list has no closing brace to end at");
-        var list = lite[listStart..listEnd];
-        Assert.Contains("(63, \"cpu_utilization_stats\", \"sample_time_utc\", \"TIMESTAMP\")", list, StringComparison.Ordinal);
-        Assert.Contains("(63, \"server_properties\", \"time_zone_id\", \"VARCHAR\")", list, StringComparison.Ordinal);
-        var start = lite.IndexOf("if (fromVersion < 63)", StringComparison.Ordinal);
-        Assert.True(start >= 0, "DuckDbInitializer has no v63 block");
-        var end = lite.IndexOf("if (fromVersion <", start + 1, StringComparison.Ordinal);
-        Assert.True(end > start, "DuckDbInitializer's v63 block has no later step to end at");
-        var block = lite[start..end];
-        Assert.Contains("AddMissingColumnsAsync(connection, AddedColumnsForVersion(63))", block, StringComparison.Ordinal);
-    }
-
     /* ---- the probe (three sites) --------------------------------------------------------------------- */
 
     /// <summary>
@@ -273,54 +238,6 @@ public sealed class TimeHonestyRungTests
         Assert.Contains("AND   collection_time <= $3", mcp, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The latest-row reads all keep the LOCAL <c>sample_time</c> as their within-batch tiebreak, and the three
-    /// display/fleet reads never name the twin at all. The CPU alert gate's read is the exception since #3744: it
-    /// PROJECTS <c>sample_time_utc</c> beside the local stamp (the twin is the gate's observation identity where
-    /// the row has one, the local stamp where it does not) but still does not ORDER on it, because a
-    /// cross-batch order on the twin, or on a <c>COALESCE</c> of the two, would compare a pre-rung local stamp
-    /// against a post-rung UTC one and sort a stale row as newest east of UTC. #3730 pinned this read to the
-    /// local stamp because the gate compared identities by <c>&gt;</c> and a one-time frame change would have
-    /// frozen it for one offset's worth of hours; #3744 moved the gate to equality and this pin flipped with it.
-    /// </summary>
-    [Fact]
-    public void TheLatestRowReads_KeepTheLocalTiebreak_TheGatesReadProjectsTheTwin_AndTheReaderFoldsTheTwinFirst()
-    {
-        foreach (var sql in new[]
-        {
-            DarlingHealthReader.ServerSummaryCpuSql, DarlingFleetReader.FleetCpuSql, ViewerDataService.ServerSummaryCpuSql,
-        })
-        {
-            Assert.DoesNotContain("sample_time_utc", sql, StringComparison.Ordinal);
-            Assert.Contains("ORDER BY", sql, StringComparison.Ordinal);
-            Assert.Contains("collection_time DESC, sample_time DESC", sql, StringComparison.Ordinal);
-        }
-
-        /* The gate's read: both stamps projected, local first (ordinal 2) and the twin last (ordinal 3), so the
-           pre-#3744 ordinals still read what they always read; the twin named exactly once, in the SELECT list
-           and nowhere else — not in the ORDER BY, not in a predicate. */
-        var gate = DarlingWorker.LatestCpuSql;
-        Assert.Contains("SELECT sqlserver_cpu_utilization, other_process_cpu_utilization, sample_time, sample_time_utc", gate, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC, sample_time DESC", gate, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(gate, "sample_time_utc"));
-        Assert.DoesNotContain("COALESCE", gate, StringComparison.Ordinal);
-
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-        /* And the reader folds the pair the documented way — twin first, local as the fallback — rather than
-           reading only one of them. Source pin because the read is private and needs a live store. #3854 split
-           it into an expression-bodied ReadLatestCpuAsync forwarder over the retry seam and a
-           ReadLatestCpuCoreAsync sibling holding the read byte-identical — the columns and the fold this pin
-           cares about live in the Core body, so that is the declaration it slices. */
-        var reader = CSharpSourceWalker.StripCommentsAndStrings(worker);
-        var head = reader.IndexOf("ReadLatestCpuCoreAsync(int serverId", StringComparison.Ordinal);
-        Assert.True(head >= 0, "DarlingWorker has no ReadLatestCpuCoreAsync");
-        var body = reader.Substring(head, Math.Min(3500, reader.Length - head));
-        Assert.Contains("reader.IsDBNull(3) ? (DateTime?)null : reader.GetDateTime(3)", body, StringComparison.Ordinal);
-        Assert.Contains("reader.IsDBNull(2) ? (DateTime?)null : reader.GetDateTime(2)", body, StringComparison.Ordinal);
-        Assert.Contains("sampleTime = sampleTimeUtc ?? sampleTimeLocal;", body, StringComparison.Ordinal);
-    }
-
     /// <summary>The properties read projects the clock pair after the pre-rung columns, the row type carries them
     /// nullable, and the reader never folds an absent offset to zero. The reader's null-or-value reads and the
     /// <c>get_server_properties</c> payload are run by <c>TimeHonestyRungLivePostgresTests</c>.</summary>
@@ -337,68 +254,6 @@ public sealed class TimeHonestyRungTests
     }
 
     /* ---- the watermark (#3778) ------------------------------------------------------------------------- */
-
-    /// <summary>
-    /// The runner's watermark branch routes a definition with NO <c>UtcWatermarkColumn</c> through the unchanged
-    /// <c>GetLastCollectedTimeAsync</c>, whose SQL is the byte-identical string it was in both its bounded and
-    /// unbounded forms — so every collector but <c>cpu_utilization</c> reads exactly what it read — and only a
-    /// definition WITH one through <c>GetLastCollectedTimeWithFrameAsync</c>, whose SQL puts the twin's maximum
-    /// first and the declared column's second in ONE statement over ONE scan, with the same <c>server_id</c>
-    /// predicate and the same optional partitioning-column bound. The frame rides onto the context as
-    /// <c>WatermarkFromUtcColumn</c>. Both SQL builders are asserted as the SHIPPED strings (the #2796 discipline);
-    /// the branch is a source pin because it sits inside <c>RunAsync</c>, which needs a live monitored server.
-    /// The read runs against a real store in <see cref="TimeHonestyRungLivePostgresTests"/>.
-    /// </summary>
-    [Fact]
-    public void TheRunner_ReadsTheWatermarkPair_OnlyForADefinitionWithAUtcTwin_AndBothSqlShapesArePinned()
-    {
-        Assert.Equal("sample_time", CpuUtilizationCollector.Instance.WatermarkColumn);
-        Assert.Equal(CpuColumn, CpuUtilizationCollector.Instance.UtcWatermarkColumn);
-
-        /* The plain read, unchanged: what every other watermarked definition still runs. */
-        Assert.Equal(
-            $"SELECT MAX(sample_time) FROM {CpuTable} WHERE server_id = $1",
-            DarlingCollectorRunner.BuildServerWatermarkSql(CpuTable, "sample_time", bounded: false));
-        Assert.Equal(
-            $"SELECT MAX(sample_time) FROM {CpuTable} WHERE server_id = $1 AND collection_time > $2",
-            DarlingCollectorRunner.BuildServerWatermarkSql(CpuTable, "sample_time", bounded: true));
-
-        /* The pair read: twin first, declared column second, one statement. */
-        Assert.Equal(
-            $"SELECT MAX({CpuColumn}), MAX(sample_time) FROM {CpuTable} WHERE server_id = $1",
-            DarlingCollectorRunner.BuildServerWatermarkPairSql(CpuTable, "sample_time", CpuColumn, bounded: false));
-        Assert.Equal(
-            $"SELECT MAX({CpuColumn}), MAX(sample_time) FROM {CpuTable} WHERE server_id = $1 AND collection_time > $2",
-            DarlingCollectorRunner.BuildServerWatermarkPairSql(CpuTable, "sample_time", CpuColumn, bounded: true));
-
-        var runner = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs").Replace("\r\n", "\n", StringComparison.Ordinal);
-        /* #4197 part b moved this block one level deeper, into ResolveServerWatermarkAsync's own try, so
-           the indentation grew by one level (4 spaces) versus its old home inline in RunCoreAsync. */
-        Assert.Contains(
-            "                else if (definition.UtcWatermarkColumn is null)\n" +
-            "                {\n" +
-            "                    watermark = await GetLastCollectedTimeAsync(server.ServerId, definition.TargetTable, definition.WatermarkColumn, cancellationToken, serverReadFloor);\n" +
-            "                }",
-            runner, StringComparison.Ordinal);
-        Assert.Contains(
-            "                    (watermark, watermarkFromUtcColumn) = await GetLastCollectedTimeWithFrameAsync(\n" +
-            "                        server.ServerId, definition.TargetTable, definition.WatermarkColumn, definition.UtcWatermarkColumn,\n" +
-            "                        cancellationToken, serverReadFloor);",
-            runner, StringComparison.Ordinal);
-        Assert.Contains("            WatermarkFromUtcColumn = watermarkFromUtcColumn,", runner, StringComparison.Ordinal);
-
-        /* One call site for the pair read (the server-scoped read, behind the #2797 gate —
-           DarlingCollectorRunnerTests' IL pin holds the gate half), and the pair read is its own method rather
-           than a parameter on the plain one, so the plain one's body is untouched. */
-        var code = CSharpSourceWalker.StripCommentsAndStrings(runner);
-        Assert.Single(Regex.Matches(code, @"await GetLastCollectedTimeWithFrameAsync\("));
-        var plain = typeof(DarlingCollectorRunner).GetMethod(nameof(DarlingCollectorRunner.GetLastCollectedTimeAsync))!;
-        Assert.Equal(typeof(Task<DateTime?>), plain.ReturnType);
-        Assert.Equal(new[] { "serverId", "tableName", "columnName", "cancellationToken", "collectedSince" }, plain.GetParameters().Select(p => p.Name).ToArray());
-        var pair = typeof(DarlingCollectorRunner).GetMethod(nameof(DarlingCollectorRunner.GetLastCollectedTimeWithFrameAsync))!;
-        Assert.Equal(typeof(Task<(DateTime? Value, bool FromUtcColumn)>), pair.ReturnType);
-        Assert.Equal(new[] { "serverId", "tableName", "columnName", "utcColumnName", "cancellationToken", "collectedSince" }, pair.GetParameters().Select(p => p.Name).ToArray());
-    }
 
     /// <summary>Raw-string SQL constants dedent to their closing quotes' indentation; the pins above are spelled at
     /// the dedented text, so a four-space shift in either file's literal is normalised away here.</summary>

@@ -236,9 +236,8 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     /// <c>/api/catalog</c> entry did not advertise it, so a browser or API caller received
     /// <c>dismissed_excluded_count</c> — "N rows were hidden" — with no wire key to un-hide them. Both halves
     /// are pinned: the catalog names the parameter as an optional boolean defaulting to the tool's own default.
-    /// The dispatch passing the flag off the query string is run by ScopedWebTokenLiveTests (#10291), which
-    /// reads the route with and without it. The one dispatch pin left here is the <c>as_of</c> pass-through,
-    /// which no test observes (a source-text pin, because the dispatch is a lambda over an HttpContext).
+    /// The dispatch passing the flag off the query string is run by ScopedWebTokenLiveTests (#10291), and its
+    /// <c>as_of</c> pass-through by <c>AlertHistoryAdviceLiveTests.GetAlertHistory_WebRead_EndsTheWindowAtAsOf</c>.
     /// </summary>
     [Fact]
     public void WebRead_GetAlertHistory_AdvertisesAndDispatchesIncludeDismissed()
@@ -252,13 +251,6 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         /* The catalog prose says what the flag does — the description is the only thing a web caller reads. */
         Assert.Contains("include_dismissed", descriptor.Description, StringComparison.Ordinal);
         Assert.Contains("dismissed", descriptor.Description, StringComparison.Ordinal);
-
-        /* And the dispatch line carries the window end. */
-        var source = CSharpSourceWalker.StripCommentsAndStrings(ReadRepoFile(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs"));
-        var dispatchLine = source.Split('\n').Single(l =>
-            l.Contains("DarlingMcpAlertTools.GetAlertHistory(", StringComparison.Ordinal));
-        Assert.Contains("as_of: AsOf(c)", dispatchLine, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -272,20 +264,36 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     [Fact]
     public void FileGrowthWriteBounds_MatchTheEngineClamps()
     {
-        var tools = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs"));
-        var settings = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertSettings.cs"));
+        AssertWriteBoundMatchesEngine("file_growth.rise_mb", 0, int.MaxValue,
+            (c, v) => c.Alerts.FileGrowthRiseMb = (int)v, s => s.FileGrowthRiseMb);
+        AssertWriteBoundMatchesEngine("file_growth.volume_percent", 0, 100,
+            (c, v) => c.Alerts.FileGrowthVolumePercent = (int)v, s => s.FileGrowthVolumePercent);
+        AssertWriteBoundMatchesEngine("file_growth.lookback_minutes", 5, 1440,
+            (c, v) => c.Alerts.FileGrowthLookbackMinutes = (int)v, s => s.FileGrowthLookbackMinutes);
+    }
 
-        /* engine: Max(0, rise) | Clamp(volume, 0, 100) | Clamp(lookback, 5, 1440) */
-        Assert.Contains("Math.Max(0, _config.Alerts.FileGrowthRiseMb)", settings, StringComparison.Ordinal);
-        Assert.Contains("FileGrowthVolumePercent, 0, 100", settings, StringComparison.Ordinal);
-        Assert.Contains("FileGrowthLookbackMinutes, 5, 1440", settings, StringComparison.Ordinal);
+    /// <summary>The tool accepts both ends of the range and refuses one past each, and the engine's own read clamps to the
+    /// same range, so an accepted value is never rewritten on read.</summary>
+    private static void AssertWriteBoundMatchesEngine(
+        string path, long min, long max, Action<DarlingConfig, long> set, Func<DarlingAlertSettings, long> read)
+    {
+        foreach (var value in new[] { min - 1, min, max, max == int.MaxValue ? max : max + 1 })
+        {
+            var parts = path.Split('.');
+            /* Parsed from text, as a request body arrives. */
+            var body = (JsonObject)JsonNode.Parse($"{{\"{parts[^1]}\":{value}}}")!;
+            if (parts.Length == 2)
+            {
+                body = new JsonObject { [parts[0]] = body };
+            }
 
-        /* tool: the same numbers */
-        Assert.Contains("\"file_growth.rise_mb\", 0, int.MaxValue", tools, StringComparison.Ordinal);
-        Assert.Contains("\"file_growth.volume_percent\", 0, 100", tools, StringComparison.Ordinal);
-        Assert.Contains("\"file_growth.lookback_minutes\", 5, 1440", tools, StringComparison.Ordinal);
+            var parsed = ParseAsPartialUpdate(body);
+            Assert.True((value >= min && value <= max) == (parsed.Error is null), $"{path} = {value}: {parsed.Error}");
+
+            var config = new DarlingConfig();
+            set(config, value);
+            Assert.Equal(Math.Clamp(value, min, max), read(new DarlingAlertSettings(config)));
+        }
     }
 
     /// <summary>
@@ -976,9 +984,9 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         }
 
         /* The engine's own clamp, so the numbers above are not a second opinion about the range. */
-        var settings = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertSettings.cs"));
-        Assert.Contains("Math.Clamp(_config.Smtp.EmailCooldownMinutes, 1, 120)", settings, StringComparison.Ordinal);
+        var config = new DarlingConfig();
+        config.Smtp.EmailCooldownMinutes = minutes;
+        Assert.Equal(Math.Clamp(minutes, 1, 120), new DarlingAlertSettings(config).EmailCooldownMinutes);
     }
 
     /// <summary>
@@ -1142,28 +1150,29 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
     [Fact]
     public void AgConnectionAndBlockingWaitWriteBounds_MatchTheEngineClamps()
     {
-        var tools = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs"));
-        var settings = ReadRepoFile(System.IO.Path.Combine(
-            "Darling", "PerformanceMonitor.Darling.Service", "DarlingAlertSettings.cs"));
+        AssertWriteBoundMatchesEngine("connection_refire_minutes", 0, 1440,
+            (c, v) => c.Alerts.ConnectionRefireMinutes = (int)v, s => s.ConnectionRefireMinutes);
+        AssertWriteBoundMatchesEngine("ag.lag_threshold_seconds", 0, 86400,
+            (c, v) => c.Alerts.AgLagAlertSeconds = (int)v, s => s.AgLagAlertSeconds);
+        AssertWriteBoundMatchesEngine("ag.redo_queue_threshold_kb", 0, 1073741824,
+            (c, v) => c.Alerts.AgRedoQueueAlertKb = v, s => s.AgRedoQueueAlertKb);
+        AssertWriteBoundMatchesEngine("ag.disconnect_refire_minutes", 0, 1440,
+            (c, v) => c.Alerts.AgDisconnectRefireMinutes = (int)v, s => s.AgDisconnectRefireMinutes);
+        AssertWriteBoundMatchesEngine("blocking.wait_threshold_seconds", 0, int.MaxValue,
+            (c, v) => c.Alerts.BlockingWaitSecondsThreshold = (int)v, s => s.BlockingWaitSecondsThreshold);
 
-        /* engine */
-        Assert.Contains("NotifyConnectionDownAtStartup => _config.Alerts.NotifyConnectionDownAtStartup;", settings, StringComparison.Ordinal);
-        Assert.Contains("_config.Alerts.ConnectionRefireMinutes, 0, 1440", settings, StringComparison.Ordinal);
-        Assert.Contains("NotifyAgHealth => _config.Alerts.NotifyAgHealth;", settings, StringComparison.Ordinal);
-        Assert.Contains("_config.Alerts.AgLagAlertSeconds, 0, 86400", settings, StringComparison.Ordinal);
-        Assert.Contains("_config.Alerts.AgRedoQueueAlertKb, 0L, 1073741824L", settings, StringComparison.Ordinal);
-        Assert.Contains("_config.Alerts.AgDisconnectRefireMinutes, 0, 1440", settings, StringComparison.Ordinal);
-        Assert.Contains("Math.Max(0, _config.Alerts.BlockingWaitSecondsThreshold)", settings, StringComparison.Ordinal);
-
-        /* tool: the same numbers, and no gate at all on the two booleans */
-        Assert.Contains("AddBool(\"notify_connection_down_at_startup\"", tools, StringComparison.Ordinal);
-        Assert.Contains("\"connection_refire_minutes\", 0, 1440", tools, StringComparison.Ordinal);
-        Assert.Contains("AddBool(\"notify_ag_health\"", tools, StringComparison.Ordinal);
-        Assert.Contains("\"ag.lag_threshold_seconds\", 0, 86400", tools, StringComparison.Ordinal);
-        Assert.Contains("\"ag.redo_queue_threshold_kb\", 0L, 1073741824L", tools, StringComparison.Ordinal);
-        Assert.Contains("\"ag.disconnect_refire_minutes\", 0, 1440", tools, StringComparison.Ordinal);
-        Assert.Contains("\"blocking.wait_threshold_seconds\", 0, int.MaxValue", tools, StringComparison.Ordinal);
+        /* The two switches reach the engine as written, in both positions. */
+        foreach (var on in new[] { true, false })
+        {
+            var config = new DarlingConfig();
+            config.Alerts.NotifyConnectionDownAtStartup = on;
+            config.Alerts.NotifyAgHealth = on;
+            var settings = new DarlingAlertSettings(config);
+            Assert.Equal(on, settings.NotifyConnectionDownAtStartup);
+            Assert.Equal(on, settings.NotifyAgHealth);
+            Assert.Null(ParseAsPartialUpdate(new JsonObject { ["notify_connection_down_at_startup"] = on }).Error);
+            Assert.Null(ParseAsPartialUpdate(new JsonObject { ["ag"] = new JsonObject { ["enabled"] = on } }).Error);
+        }
     }
 
     /// <summary>The SELECT list of whichever SHIPPED read constant serves <paramref name="table"/>, split the
