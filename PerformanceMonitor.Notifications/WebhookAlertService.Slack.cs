@@ -929,23 +929,23 @@ public partial class WebhookAlertService
         if (isTest)
         {
             fields.Add(new { type = "mrkdwn", text = "*Status:*\nWebhook configuration is working correctly" });
-            fields.Add(new { type = "mrkdwn", text = $"*Sent at:*\n{localNow:yyyy-MM-dd HH:mm:ss}" });
+            fields.Add(new { type = "mrkdwn", text = string.Create(CultureInfo.InvariantCulture, $"*Sent at:*\n{localNow:yyyy-MM-dd HH:mm:ss}") });
         }
         else
         {
-            fields.Add(new { type = "mrkdwn", text = $"*Server:*\n{SlackEscape(serverName)}" });
+            fields.Add(new { type = "mrkdwn", text = SlackFieldText("Server", serverName) });
             var resourceName = DeriveResourceName(context);
             if (resourceName is not null)
-                fields.Add(new { type = "mrkdwn", text = $"*Resource:*\n{SlackEscape(resourceName)}" });
+                fields.Add(new { type = "mrkdwn", text = SlackFieldText("Resource", resourceName) });
             var database = DeriveResourceDatabase(context);
             if (!string.IsNullOrEmpty(database))
-                fields.Add(new { type = "mrkdwn", text = $"*Database:*\n{SlackEscape(database)}" });
-            fields.Add(new { type = "mrkdwn", text = $"*Current Value:*\n{SlackEscape(currentValue)}" });
+                fields.Add(new { type = "mrkdwn", text = SlackFieldText("Database", database) });
+            fields.Add(new { type = "mrkdwn", text = SlackFieldText("Current Value", currentValue) });
             /* #5825: an alert resolution has no threshold, and an empty field says nothing. */
             if (!string.IsNullOrEmpty(thresholdValue))
-                fields.Add(new { type = "mrkdwn", text = $"*Threshold:*\n{SlackEscape(thresholdValue)}" });
-            fields.Add(new { type = "mrkdwn", text = $"*Time (UTC):*\n{utcNow:yyyy-MM-dd HH:mm:ss}" });
-            fields.Add(new { type = "mrkdwn", text = $"*Time (Local):*\n{localNow:yyyy-MM-dd HH:mm:ss}" });
+                fields.Add(new { type = "mrkdwn", text = SlackFieldText("Threshold", thresholdValue) });
+            fields.Add(new { type = "mrkdwn", text = string.Create(CultureInfo.InvariantCulture, $"*Time (UTC):*\n{utcNow:yyyy-MM-dd HH:mm:ss}") });
+            fields.Add(new { type = "mrkdwn", text = string.Create(CultureInfo.InvariantCulture, $"*Time (Local):*\n{localNow:yyyy-MM-dd HH:mm:ss}") });
         }
 
         AddSlackFieldSections(blocks, fields);
@@ -1031,11 +1031,13 @@ public partial class WebhookAlertService
         blocks.AddRange(detailBlocks);
         blocks.AddRange(footerBlocks);
 
+        /* #12629: Slack builds its desktop and phone notification from the fallback, so it names the alert and the server. */
+        var fallback = SlackEscape(isTest ? title : $"{title} on {serverName}");
         var payload = new
         {
             attachments = new object[]
             {
-                new { color = hexColor, blocks }
+                new { color = hexColor, fallback, blocks }
             }
         };
 

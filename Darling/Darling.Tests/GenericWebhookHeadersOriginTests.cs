@@ -82,34 +82,44 @@ public sealed class GenericWebhookHeadersOriginTests
         Assert.DoesNotContain("not-real-value", error, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task ARedirectAnswerToASendWithoutHeaders_IsStillFollowed()
+    /// <summary>#12629: a followed 301 or 302 turned the POST into a GET with no body, whose 200 counted as delivered.</summary>
+    [Theory]
+    [InlineData(301)]
+    [InlineData(302)]
+    [InlineData(307)]
+    public async Task ARedirectAnswerToASendWithoutHeaders_IsAFailedSend_AndTheTargetIsNotCalled(int status)
     {
         using var target = new LoopbackEndpoint(redirectTo: null);
-        using var endpoint = new LoopbackEndpoint(redirectTo: target.Url + "/final");
+        using var endpoint = new LoopbackEndpoint(redirectTo: target.Url + "/final", redirectStatus: status);
 
-        var error = await Post(endpoint.Url, new Dictionary<string, string>());
+        var error = await Post(endpoint.Url + "/secret-path", new Dictionary<string, string>());
 
-        Assert.Null(error);
-        Assert.Equal(1, target.Requests);
+        Assert.Equal(0, target.Requests);
+        Assert.NotNull(error);
+        Assert.Contains($"HTTP {status}", error, StringComparison.Ordinal);
+        Assert.Contains("moved", error, StringComparison.Ordinal);
+        Assert.DoesNotContain(target.Url, error, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-path", error, StringComparison.Ordinal);
     }
 
     private static Task<string?> Post(string url, IReadOnlyDictionary<string, string> headers) =>
         WebhookAlertService.PostWebhookAsync(
             url, "{}", proxyAddress: null, headers, TimeSpan.FromSeconds(5), CancellationToken.None);
 
-    /// <summary>A loopback endpoint that answers every POST 200 (or a 302 to a target) and keeps the last head.</summary>
+    /// <summary>A loopback endpoint that answers every POST 200 (or a redirect to a target) and keeps the last head.</summary>
     private sealed class LoopbackEndpoint : IDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stop = new();
         private readonly Task _accepting;
         private readonly string? _redirectTo;
+        private readonly int _redirectStatus;
         private int _requests;
         private volatile string _lastHead = "";
 
-        public LoopbackEndpoint(string? redirectTo)
+        public LoopbackEndpoint(string? redirectTo, int redirectStatus = 302)
         {
+            _redirectStatus = redirectStatus;
             _redirectTo = redirectTo;
             _listener.Start();
             Url = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
@@ -157,7 +167,7 @@ public sealed class GenericWebhookHeadersOriginTests
 
                         var response = Encoding.ASCII.GetBytes(_redirectTo is null
                             ? "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                            : $"HTTP/1.1 302 Found\r\nLocation: {_redirectTo}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            : $"HTTP/1.1 {_redirectStatus} Moved\r\nLocation: {_redirectTo}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                         await stream.WriteAsync(response, _stop.Token);
                         await stream.FlushAsync(_stop.Token);
                     }

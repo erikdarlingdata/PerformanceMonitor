@@ -124,7 +124,9 @@ public sealed partial class AlertEngine
                         ServerId = serverId,
                         MetricName = "Long-Running Query",
                         DatabaseName = worst.DatabaseName,
-                        QueryText = worst.QueryText
+                        QueryText = worst.QueryText,
+                        WaitType = worst.WaitType,
+                        Events = longRunning.ConvertAll(q => new AlertMuteEvent(q.DatabaseName, new[] { q.QueryText }, q.WaitType))
                     };
                     var mute = JudgeMute(muteCtx);                          /* :365 */
                     _lastLongRunningQueryAlert[key] = now;                          /* :366 */
@@ -874,6 +876,7 @@ public sealed partial class AlertEngine
                     && CooldownElapsed(_lastPvsAlert, key, now, alertCooldown))
                 {
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Version Store (PVS)" };
+                    muteCtx.Events = breached.ConvertAll(d => new AlertMuteEvent(d.DatabaseName)); /* #12626 */
                     var mute = JudgeMute(muteCtx);
                     _lastPvsAlert[key] = now;
                     _lastAlertedPvsPercent[key] = worst.PvsPercent;
@@ -1042,6 +1045,7 @@ public sealed partial class AlertEngine
                 if (!suppressed && anyNewObservation && CooldownElapsed(_lastFileGrowthAlert, key, now, alertCooldown))
                 {
                     var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = "Database File Growth" };
+                    muteCtx.Events = breached.ConvertAll(f => new AlertMuteEvent(f.DatabaseName)); /* #12626 */
                     var mute = JudgeMute(muteCtx);
                     _lastFileGrowthAlert[key] = now;
 
