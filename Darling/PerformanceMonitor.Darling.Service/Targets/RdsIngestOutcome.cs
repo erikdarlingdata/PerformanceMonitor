@@ -48,7 +48,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <param name="SlowStatementsDropped">#12049: slow-statement rows left out under <see cref="PerformanceMonitor.Collectors.PgSlowStatementCap"/>
 /// (shared by the passes of one cycle, #12120), the twin of
 /// <see cref="PerformanceMonitor.Collectors.PgLogEventsCollector.SlowStatementsDroppedMeasurement"/>. 0 for other ingestors.</param>
-/// <param name="ReadGapNote">The run's sentence for a stretch of time it could not read, or null. Only the CPU ingestor sets it.</param>
+/// <param name="ReadGapNote">The run's sentence for a stretch of time it did not read, or null.</param>
 public readonly record struct RdsIngestOutcome(
     int Rows, bool SourceReached, int ForeignZoneLines = 0, int CsvRecordsDiscarded = 0, int ForgedCaptures = 0,
     int RaiseShapedSkipped = 0, int FilesSkipped = 0, bool ResumeFileMissing = false, long StoreMs = 0,
