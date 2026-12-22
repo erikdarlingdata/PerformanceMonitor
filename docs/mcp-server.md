@@ -120,9 +120,9 @@ GitHub Copilot in VS Code can use Lite or Darling as an MCP server. The steps ar
 
 ##### Why Darling uses /core
 
-VS Code allows at most 128 tools in one chat request. Over 128 tools, VS Code groups the tools for on-demand discovery while the experimental `github.copilot.chat.virtualTools.threshold` setting is at its default of `128`. If you set it to `0`, grouping is off. Then a Local request over 128 tools fails. VS Code shows the error "Cannot have more than 128 tools per request." Darling's root URL (`http://localhost:5152/`) serves 220 tools even with the write tools off, which is over 128.
+VS Code allows at most 128 tools in one chat request. Over 128 tools, VS Code groups the tools for on-demand discovery while the experimental `github.copilot.chat.virtualTools.threshold` setting is at its default of `128`. If you set it to `0`, grouping is off. Then a Local request over 128 tools fails. VS Code shows the error "Cannot have more than 128 tools per request." Darling's root URL (`http://localhost:5152/`) serves more than 220 tools even with the write tools off, which is over 128.
 
-The `http://localhost:5152/core` URL serves a subset of 88 tools, which leaves room for 40 more. They are the diagnostic reads an assistant needs to investigate a server. A tool outside that set fails on `/core` as an unknown tool, the same as a tool that is switched off.
+The `http://localhost:5152/core` URL serves a subset of at most 90 tools, which leaves room for 38 more. They are the diagnostic reads an assistant needs to investigate a server. A tool outside that set fails on `/core` as an unknown tool, the same as a tool that is switched off.
 
 Tools from every other MCP server enabled in the same chat count toward the 128 as well. A chat that also uses other servers has less room. Turn tools off in the picker if you reach the cap.
 

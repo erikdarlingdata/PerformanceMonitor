@@ -143,10 +143,12 @@ The Admin page, on the Notification Routes tab, also names each Level 3 route th
 The sidebar links are listed in [Look at it](#look-at-it). The per-server page has one of two tab sets. The engine that the store recorded for the server picks the set ([#2530](https://github.com/erikdarlingdata/PerformanceMonitor/issues/2530)).
 
 - SQL Server, thirteen sub-tabs: Overview, Wait Stats, CPU, Memory, Blocking, File I/O, I/O Trends, Queries, Configuration, Config Changes, Activity, System Events, Collection Health.
-- PostgreSQL, eight sub-tabs: Overview, Activity, Vacuum, Waits, I/O, Replication, Storage, Configuration.
+- PostgreSQL, nine sub-tabs: Overview, Activity, Vacuum, Waits, I/O, Replication, Storage, Configuration, Timeline.
 - A server whose engine the store has not recorded gets the SQL Server set.
 
 The PostgreSQL Activity tab shows connections by state against the usable ceiling, and new sessions per minute. It shows who holds the connections: by state, database, user, application or client. It also lists how sessions ended in each database. The Viewer shows the same on the Connections sub-tab of its Activity tab.
+
+The Timeline tab puts waits, CPU, server activity and checkpoints on one time axis, with the events of the server under them. Drag across the charts to list the top queries of that range.
 
 The PostgreSQL set is smaller by design. It is where every `get_pg_*` read lives. The SQL Server tabs that it does not have (tempdb, Query Store, trace flags, plan cache, the `system_health` ring buffer) have no PostgreSQL analogue.
 
@@ -170,7 +172,7 @@ These are `get_database_scoped_config` and `get_store_metrics`. The table render
 
 #### Every PostgreSQL capture path is on both surfaces
 
-[#2530](https://github.com/erikdarlingdata/PerformanceMonitor/issues/2530) landed the web tabs first and the WPF viewer second. The desktop set has the same names and the same grouping as the web set, so the two front ends do not teach one engine two shapes. The one difference is Configuration, which only the web set has. The desktop panels are grids and not charts. The desktop Overview is the collection report for each collector: which collectors ran, when, with what result, and why one cannot run here. A PostgreSQL operator wants that answer first, and the web splits it across tiles.
+[#2530](https://github.com/erikdarlingdata/PerformanceMonitor/issues/2530) landed the web tabs first and the WPF viewer second. The desktop set has the same names and the same grouping as the web set, so the two front ends do not teach one engine two shapes. The two differences are Configuration and Timeline, which only the web set has. The desktop panels are grids and not charts. The desktop Overview is the collection report for each collector: which collectors ran, when, with what result, and why one cannot run here. A PostgreSQL operator wants that answer first, and the web splits it across tiles.
 
 The desktop set differs in two more ways:
 
