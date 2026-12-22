@@ -406,7 +406,7 @@ CROSS JOIN (VALUES
 INSERT INTO collect.pg_database_size_stats (collection_id, collection_time, server_id, server_name, database_name, size_bytes, total_bytes,
     is_template, allows_connections)
 SELECT 32000000 + 1000 * db.n + d, :'anchor'::timestamp - make_interval(days => d, mins => 10), :pgid, :'pgname', db.name,
-       db.base - d * db.step, 16106127360 - d * 104857600, FALSE, TRUE
+       db.base - d * db.step, 16106127360 - d * 104857600::bigint, FALSE, TRUE
 FROM generate_series(0, 60) AS d
 CROSS JOIN (VALUES (1, 'appdb', 10737418240::bigint, 104857600::bigint), (2, 'analytics', 5368709120::bigint, 0::bigint)) AS db(n, name, base, step);
 
