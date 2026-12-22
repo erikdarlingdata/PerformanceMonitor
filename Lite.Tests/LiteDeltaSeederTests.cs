@@ -96,6 +96,7 @@ public sealed class LiteDeltaSeederTests : IClassFixture<SharedDuckDbFixture>, I
                 c.Name == "server_id" ? (-700000 - i).ToString(System.Globalization.CultureInfo.InvariantCulture)
                 : c.Type.StartsWith("TIMESTAMP", StringComparison.Ordinal) ? $"'{collected}'"
                 : c.Type == "VARCHAR" ? "'x'"
+                : c.Type == "BLOB" ? "'x'::BLOB"
                 : c.Type == "BOOLEAN" ? "false"
                 : "1");
             using var insert = _seedConn.CreateCommand();

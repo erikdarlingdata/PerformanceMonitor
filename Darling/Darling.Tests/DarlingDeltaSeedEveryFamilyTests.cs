@@ -61,6 +61,7 @@ public sealed class DarlingDeltaSeedEveryFamilyTests
                 c.Name == "server_id" ? (-700000 - i).ToString(System.Globalization.CultureInfo.InvariantCulture)
                 : c.Type.StartsWith("timestamp", StringComparison.Ordinal) ? "(now() AT TIME ZONE 'UTC') - INTERVAL '1 minute'"
                 : c.Type is "text" or "character varying" ? "'x'"
+                : c.Type == "bytea" ? "decode('01', 'hex')"
                 : c.Type == "boolean" ? "false"
                 : "1");
             await using var insert = new NpgsqlCommand(
