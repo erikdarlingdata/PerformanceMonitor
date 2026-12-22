@@ -496,22 +496,33 @@ public static partial class ReproScriptBuilder
         return KeepBackslashBreaks(value.Replace("'", "''"));
     }
 
-    /* A backslash right before a line break. */
-    private static readonly Regex s_backslashBreak = new(@"\\(\r\n|\n|\r)", RegexOptions.CultureInvariant, PlanRegex.DefaultTimeout);
-
     /// <summary>
     /// What to write inside a '...' literal so its backslashes and line breaks arrive as they are. To the server a
     /// backslash right before a line break continues the string: it removes a backslash before CRLF or LF together
     /// with the break, and one before a lone CR on its own. So such a backslash is written twice, followed by a
     /// break for the second one to take. Takes contents or a whole literal; quotes are the caller's to double.
     /// </summary>
-    private static string KeepBackslashBreaks(string literal) =>
-        s_backslashBreak.Replace(literal, match => match.Groups[1].Value switch
+    private static string KeepBackslashBreaks(string literal)
+    {
+        var written = new StringBuilder(literal.Length);
+        for (var i = 0; i < literal.Length; i++)
         {
-            /* A lone CR survives a continuation, so the second backslash takes a CRLF before it. */
-            "\r" => "\\\\\r\n\r",
-            var newline => "\\\\" + newline + newline,
-        });
+            written.Append(literal[i]);
+            if (literal[i] != '\\' || i + 1 == literal.Length) continue;
+
+            if (literal[i + 1] == '\n')
+            {
+                written.Append("\\\n");
+            }
+            else if (literal[i + 1] == '\r')
+            {
+                /* A lone CR survives a continuation, so the second backslash takes a CRLF before it. */
+                written.Append("\\\r\n");
+            }
+        }
+
+        return written.ToString();
+    }
 
     /// <summary>
     /// Makes text safe inside the header's block comment. "*/" would close it and "/*" would open a nested
