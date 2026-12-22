@@ -102,12 +102,12 @@ public sealed class McpServerAdminToolsTests : IDisposable
         var hooks = new McpServerAdminHooks { ServersChanged = () => changes++ };
         Task<string> Call(string server, string json) => McpServerAdminTools.EditAsync(manager, server, json, new Probe().RunAsync, CancellationToken.None, hooks);
 
-        var rename = Parse(await Call("Billing", "{\"display_name\":\"Invoices\"}"));
+        var rename = Parse(await Call("Orders", "{\"display_name\":\"Invoices\"}"));
         Assert.Equal("updated", rename["status"]!.GetValue<string>());
         Assert.Null(rename["note"]);
         Assert.Equal(1, changes);
 
-        var moved = Parse(await Call("Invoices", "{\"database\":\"Ledger\"}"));
+        var moved = Parse(await Call("Invoices", "{\"database\":\"Ledger\",\"password\":\"" + NewSecret + "\"}"));
         Assert.Equal("updated", moved["status"]!.GetValue<string>());
         Assert.Contains("no history and no tags", moved["note"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Equal(2, changes);
