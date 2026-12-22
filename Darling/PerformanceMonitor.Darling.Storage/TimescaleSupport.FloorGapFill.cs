@@ -18,16 +18,14 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #6081: the bounded fill of a small rollup floor gap, run by the hourly retention pass.
-///
-/// <para>A few raw rows can arrive too late for the hourly refresh policy (its <c>start_offset</c> is a day), so the rollup starts after them and the
-/// coverage gate holds the raw purge until an operator runs <c>--backfill-rollups</c>. A gap of one day or less with few rows is filled by one plain
-/// refresh. Anything larger stays with the verb.</para>
+/// #6081: the bounded fill of a small rollup floor gap. Raw rows that arrive too late for the refresh policy leave the
+/// rollup starting after them, and the coverage gate then holds the raw purge. Larger gaps need
+/// <c>--backfill-rollups</c>.
 /// </summary>
 public static partial class TimescaleSupport
 {
     /// <summary>
-    /// #6081: the most raw rows a floor gap may hold and still be filled by the hourly pass. The plain refresh over 100,000 rows takes seconds and fits
+    /// #6081: the most raw rows a floor gap may hold and still be filled by the hourly pass. A plain refresh over this many rows fits
     /// the retention pass's five-minute budget. A larger gap is a backfill's work, since a refresh over a hot day would read the whole day.
     /// </summary>
     public const int FloorGapFillMaxRows = 100_000;
@@ -103,13 +101,10 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// #6081: for each short consumer of a raw tier, measures the raw rows below the consumer's oldest bucket. When they span at most
-    /// <see cref="FloorGapFillMaxSpan"/> and number at most <see cref="FloorGapFillMaxRows"/>, refreshes the consumer over the whole buckets of the
-    /// gap with one plain (not forced) refresh, then the dailies above it over the same days in dependency order. Returns one result per consumer.
-    ///
-    /// <para>The next pass measures the consumer as covered and arms on the existing path. Skipped when <paramref name="otherRepairRunning"/>
-    /// says another repair holds the aggregates, and on SQLSTATE 55P03 (the refresh waits for no one on the hourly pass), both at Debug. Failure
-    /// is isolated per consumer and cancellation propagates.</para>
+    /// #6081: for each short consumer of a raw tier, fills a gap below its oldest bucket with one plain refresh when the raw
+    /// rows span at most <see cref="FloorGapFillMaxSpan"/> and number at most <see cref="FloorGapFillMaxRows"/>, then
+    /// refreshes the dailies above it in dependency order.
+    /// <para>Skipped when <paramref name="otherRepairRunning"/> or on SQLSTATE 55P03. Failure is isolated per consumer.</para>
     /// </summary>
     internal static async Task<IReadOnlyList<FloorGapFill>> FillSmallFloorGapsAsync(
         NpgsqlConnection connection, ILogger? logger, string relation, string timeColumn,
