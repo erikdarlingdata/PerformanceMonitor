@@ -12,10 +12,11 @@ using System.Globalization;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Shared gate for <c>blocked_process_report</c> and <c>deadlocks</c> (#4200), which each shred an XE ring buffer every cycle.
+/// Shared gate for <c>blocked_process_report</c>, <c>deadlocks</c> (#4200) and <c>long_query_completions</c> (#12802), which
+/// each shred an XE ring buffer.
 ///
 /// <para><c>sys.dm_xe_session_targets.execution_count</c> (Azure SQL DB: <c>sys.dm_xe_database_session_targets</c>) counts events
-/// delivered, and each session carries one event type, so an unchanged count means nothing arrived. The read finds the session by
+/// delivered, so an unchanged count means nothing arrived. The read finds the session by
 /// name then the target by address (#9517), casts no XML, and runs in <c>BuildQuery</c> before the cast in the same batch.</para>
 ///
 /// <para>Four cases always shred, as <see cref="QueryStoreOpenIntervalState"/> does for a stale or absent stamp: a NULL counter
