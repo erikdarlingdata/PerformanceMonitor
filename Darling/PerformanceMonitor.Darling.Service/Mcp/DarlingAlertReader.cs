@@ -444,16 +444,134 @@ LIMIT 1";
         return sql + FirstAlertAfterTail;
     }
 
+    /// <summary>A row of the same <c>alert_key</c> as the row named by parameters $n to $n+2 (server_id, metric_name,
+    /// alert_time). The store-wide alerts keyed by job or policy share one metric name, and the key tells them apart. A row
+    /// with no key, on either side, matches.</summary>
+    private static string SameAlertKeyClause(int first)
+    {
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        return "\nAND   (a.alert_key IS NULL OR a.alert_key = COALESCE((SELECT k.alert_key FROM config_alert_log k WHERE k.server_id = $"
+            + first.ToString(culture) + " AND k.metric_name = $" + (first + 1).ToString(culture) + " AND k.alert_time = $"
+            + (first + 2).ToString(culture) + " AND k.alert_key IS NOT NULL LIMIT 1), a.alert_key))";
+    }
+
+    private static void BindSameAlertKey(NpgsqlCommand command, AlertHistoryReadRow row)
+    {
+        DarlingMcpReadParameters.AddInt(command, row.ServerId);
+        DarlingMcpReadParameters.AddText(command, row.MetricName);
+        DarlingMcpReadParameters.AddTimestamp(command, row.AlertTime);
+    }
+
+    /// <summary>The first row after an alert that resolves a metric: $1 anchor (exclusive), $2 now (inclusive), $3 the
+    /// <c>"Resolves":"metric"</c> text of that metric, $4 the resolution names that count for a row with no such member, then
+    /// <c>server_id = $5</c> when <paramref name="serverScoped"/>, then the alert key of the fired row.</summary>
+    private static string FirstResolutionSql(bool serverScoped, bool sameKey)
+    {
+        var sql = @"
+SELECT" + AlertHistorySelectColumns + @"
+FROM config_alert_log a
+LEFT JOIN servers s ON s.server_id = a.server_id
+WHERE a.alert_time > $1
+AND   a.alert_time <= $2
+AND
+(
+    strpos(lower(COALESCE(a.context_json, '')), lower($3)) > 0
+    OR (a.metric_name = ANY($4) AND strpos(COALESCE(a.context_json, ''), '""Resolves"":') = 0)
+)";
+        var next = 5;
+        if (serverScoped)
+        {
+            sql += "\nAND   a.server_id = $5";
+            next++;
+        }
+
+        if (sameKey)
+        {
+            sql += SameAlertKeyClause(next);
+        }
+
+        return sql + FirstAlertAfterTail;
+    }
+
     /// <summary>
     /// The first resolution row after an alert (#4755): the earliest row after <paramref name="anchorUtc"/> and no later than
-    /// <paramref name="untilUtc"/> whose name is in <paramref name="resolutionNames"/>, dismissed rows included, scoped to
-    /// <paramref name="serverId"/> only when known. Null when none or no name was given. A fixed 24-hour, 200-row,
-    /// dismissed-excluded window would miss a late, buried or dismissed resolution.
+    /// <paramref name="untilUtc"/> whose context says it resolves <paramref name="firingMetricName"/>, or, for a row that
+    /// states no resolved metric, whose name is in <paramref name="resolutionNames"/>. Dismissed rows included, scoped to
+    /// <paramref name="serverId"/> only when known, and to the alert key of <paramref name="fired"/> when it has one. Null when
+    /// none. A fixed 24-hour, 200-row, dismissed-excluded window would miss a late, buried or dismissed resolution.
     /// </summary>
-    public static Task<AlertHistoryReadRow?> GetFirstResolutionAfterAsync(
-        NpgsqlDataSource postgres, DateTime anchorUtc, DateTime untilUtc, int? serverId,
-        IReadOnlyList<string> resolutionNames, CancellationToken cancellationToken = default) =>
-        ReadFirstAlertAfterAsync(postgres, anchorUtc, untilUtc, serverId, resolutionNames, excludedAlertTimeUtc: null, cancellationToken);
+    public static async Task<AlertHistoryReadRow?> GetFirstResolutionAfterAsync(
+        NpgsqlDataSource postgres, DateTime anchorUtc, DateTime untilUtc, int? serverId, string firingMetricName,
+        IReadOnlyList<string> resolutionNames, AlertHistoryReadRow? fired = null, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand(FirstResolutionSql(serverId.HasValue, fired is not null));
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddTimestamp(command, anchorUtc);
+        DarlingMcpReadParameters.AddTimestamp(command, untilUtc);
+        DarlingMcpReadParameters.AddText(command,
+            "\"" + PerformanceMonitor.Alerting.AlertResolutionRecords.ResolvesMember + "\":"
+            + System.Text.Json.JsonSerializer.Serialize(firingMetricName));
+        var names = new string[resolutionNames.Count];
+        for (var i = 0; i < names.Length; i++)
+        {
+            names[i] = resolutionNames[i];
+        }
+
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = names });
+        if (serverId.HasValue)
+        {
+            DarlingMcpReadParameters.AddInt(command, serverId.Value);
+        }
+
+        if (fired is not null)
+        {
+            BindSameAlertKey(command, fired);
+        }
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? ReadHistoryRow(reader) : null;
+    }
+
+    /// <summary>The one server a link's <c>server</c> text names exactly, for a server the enabled registry does not resolve
+    /// (disabled or removed): a registry row, or a stored history row in the match window, whose name or id is that text.
+    /// Null when none, or when more than one server carries it. $1 the text, $2 window start, $3 window end.</summary>
+    private const string LinkedServerSql = @"
+SELECT linked.server_id
+FROM
+(
+    SELECT server_id
+    FROM servers
+    WHERE lower(server_name) = lower($1)
+    OR    lower(display_name) = lower($1)
+    OR    server_id::text = $1
+    UNION
+    SELECT server_id
+    FROM config_alert_log
+    WHERE alert_time > $2
+    AND   alert_time <= $3
+    AND   server_id <> 0
+    AND  (lower(server_name) = lower($1) OR server_id::text = $1)
+) AS linked
+LIMIT 2";
+
+    public static async Task<int?> FindLinkedServerIdAsync(
+        NpgsqlDataSource postgres, string linkServer, DateTime sinceUtc, DateTime untilUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand(LinkedServerSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddText(command, linkServer.Trim());
+        DarlingMcpReadParameters.AddTimestamp(command, sinceUtc);
+        DarlingMcpReadParameters.AddTimestamp(command, untilUtc);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        var serverId = reader.GetInt32(0);
+        return await reader.ReadAsync(cancellationToken) ? null : serverId;
+    }
 
     /// <summary>
     /// The first later firing of a metric (#4755): the earliest row after <paramref name="anchorUtc"/> named exactly
@@ -486,11 +604,13 @@ LIMIT 1";
     /// the firing it closed is the row of interest.
     /// </summary>
     public static async Task<AlertHistoryReadRow?> GetNewestFiringAtOrBeforeAsync(
-        NpgsqlDataSource postgres, DateTime anchorUtc, int? serverId, string firingMetricName, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, DateTime anchorUtc, int? serverId, string firingMetricName, CancellationToken cancellationToken = default,
+        AlertHistoryReadRow? resolution = null)
     {
-        var sql = serverId.HasValue
-            ? NewestFiringAtOrBeforeHead + "\nAND   a.server_id = $3" + NewestFiringAtOrBeforeTail
-            : NewestFiringAtOrBeforeHead + NewestFiringAtOrBeforeTail;
+        var sql = NewestFiringAtOrBeforeHead
+            + (serverId.HasValue ? "\nAND   a.server_id = $3" : "")
+            + (resolution is null ? "" : SameAlertKeyClause(serverId.HasValue ? 4 : 3))
+            + NewestFiringAtOrBeforeTail;
         await using var command = postgres.CreateCommand(sql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddTimestamp(command, anchorUtc);
@@ -498,6 +618,11 @@ LIMIT 1";
         if (serverId.HasValue)
         {
             DarlingMcpReadParameters.AddInt(command, serverId.Value);
+        }
+
+        if (resolution is not null)
+        {
+            BindSameAlertKey(command, resolution);
         }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
