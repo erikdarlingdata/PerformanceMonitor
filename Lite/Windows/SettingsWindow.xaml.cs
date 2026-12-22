@@ -542,9 +542,8 @@ public partial class SettingsWindow : Window
             out _);
         DuckDbMemoryLimitBox.Text = gb.ToString(CultureInfo.InvariantCulture);
         DuckDbMemoryLimitHint.Text =
-            $"GB ({DuckDbMemoryLimitSetting.RangeText(DuckDbMemoryLimitSetting.PhysicalMemoryBytes())}; default "
-            + $"{DuckDbMemoryLimitSetting.DefaultGb}). Raise it if a tab reports DuckDB out of memory. "
-            + "Takes effect after Lite restarts.";
+            $"GB, {DuckDbMemoryLimitSetting.RangeText(DuckDbMemoryLimitSetting.PhysicalMemoryBytes())}, default "
+            + $"{DuckDbMemoryLimitSetting.DefaultGb}. Takes effect after a restart.";
     }
 
     /// <summary>

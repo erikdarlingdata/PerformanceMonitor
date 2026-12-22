@@ -35,15 +35,13 @@
                 </Grid.RowDefinitions>
 
                 <TextBlock Grid.Row="0" x:Name="HeaderText" Text="Add Notification Route" FontSize="18" FontWeight="Bold"
-                           Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,5"/>
+                           Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,5" ToolTip="Alerts that match go to the destinations below. A destination replaces the app-wide one&#x0a;for that channel only; leave a channel empty to keep using the app-wide setting for it."/>
                 <TextBlock Grid.Row="1" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundDimBrush}" Margin="0,0,0,15"
-                           Text="Alerts that match go to the destinations below. A destination replaces the app-wide one for that channel only; leave a channel empty to keep using the app-wide setting for it."/>
+                           Text="Matching alerts go here. An empty channel uses the app-wide destination."/>
 
                 <TextBlock Grid.Row="2" Text="Applies to" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
                 <ComboBox Grid.Row="3" x:Name="ScopeCombo" Margin="0,0,0,4" SelectionChanged="ScopeCombo_SelectionChanged"
-                          ToolTip="All servers, one server, or one tag. A tag covers every server under it and under its sub-tags."/>
-                <TextBlock Grid.Row="4" Foreground="{DynamicResource ForegroundDimBrush}" TextWrapping="Wrap" Margin="0,0,0,12"
-                           Text="A server route beats a tag route, and a tag route beats an all-servers route. Under nested tags the deeper tag wins."/>
+                          ToolTip="All servers, one server, or one tag. A tag covers every server under it and under its sub-tags.&#x0a;A server route beats a tag route, and a tag route beats an all-servers route. Under nested&#x0a;tags the deeper tag wins."/>
 
                 <TextBlock Grid.Row="5" Text="Matches" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
                 <Grid Grid.Row="6" Margin="0,0,0,4">
@@ -60,7 +58,7 @@
                 <TextBlock Grid.Row="7" x:Name="MatchDescriptionText" Foreground="{DynamicResource ForegroundDimBrush}"
                            TextWrapping="Wrap" Margin="0,0,0,12"/>
 
-                <TextBlock Grid.Row="8" Text="Destinations (empty = inherit)" FontSize="14" FontWeight="SemiBold"
+                <TextBlock Grid.Row="8" Text="Destinations" FontSize="14" FontWeight="SemiBold"
                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,8"/>
                 <Grid Grid.Row="9" Margin="0,0,0,4">
                     <Grid.ColumnDefinitions>
@@ -114,7 +112,7 @@
                     </StackPanel>
                 </Grid>
                 <TextBlock Grid.Row="10" Foreground="{DynamicResource ForegroundDimBrush}" TextWrapping="Wrap" Margin="0,0,0,8"
-                           Text="A saved destination is never shown. Leave the dots to keep it, type to replace it, or clear the box to remove it. Generic webhook headers, the generic body template, and the proxy and region settings stay app-wide."/>
+                           Text="Leave the dots to keep a saved destination, or clear the box to remove it."/>
 
                 <!-- #5820: the agent channel. Not a destination: it says whether a matching alert also opens an investigation
                      request for your own agent, and within which limits. -->
@@ -154,7 +152,7 @@
 
                 <CheckBox Grid.Row="12" x:Name="EnabledCheckBox" Content="Enabled" IsChecked="True" Margin="0,4,0,8"
                           Foreground="{DynamicResource ForegroundBrush}"
-                          ToolTip="A disabled route is skipped as if it did not exist; its alerts fall to the next less specific route."/>
+                          ToolTip="A disabled route is skipped as if it did not exist; its alerts fall to the next less specific route.&#x0a;A saved destination is never shown. Leave the dots to keep it, type to replace it, or&#x0a;clear the box to remove it. Generic webhook headers, the generic body template, and the&#x0a;proxy and region settings stay app-wide."/>
             </Grid>
         </ScrollViewer>
 

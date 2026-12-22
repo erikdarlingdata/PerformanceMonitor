@@ -85,13 +85,13 @@
                              ToolTip="Non-interactive Azure SQL auth using an Entra app registration (client id + secret)."/>
                 <RadioButton x:Name="ManagedIdentityAuthRadio" Content="Azure: _Managed Identity" Foreground="{DynamicResource ForegroundBrush}"
                              Checked="AuthMode_Changed" Margin="0,4,0,0"
-                             ToolTip="Non-interactive Azure SQL auth using the managed identity of the Azure resource running Lite."/>
-                <RadioButton x:Name="EntraDefaultAuthRadio" Content="Azure: Existing Sign-_In (az login)" Foreground="{DynamicResource ForegroundBrush}"
+                             ToolTip="Non-interactive Azure SQL auth using the managed identity of the Azure resource running Lite.&#x0a;Managed Identity only works when Lite is running on an Azure VM / resource that has a&#x0a;managed identity assigned, not on a typical workstation. Use Service Principal for non-&#x0a;interactive auth from a workstation."/>
+                <RadioButton x:Name="EntraDefaultAuthRadio" Content="Azure: Existing Sign-_In" Foreground="{DynamicResource ForegroundBrush}"
                              Checked="AuthMode_Changed" Margin="0,4,0,0"
-                             ToolTip="Signs in as the Azure identity already established on this machine: an az login session, an Azure PowerShell session, a Visual Studio sign-in, the AZURE_CLIENT_ID/AZURE_CLIENT_SECRET environment variables, or a managed identity. Never prompts, and does not use the Windows account broker that Microsoft Entra MFA depends on. Requires one of those to exist already."/>
-                <RadioButton x:Name="EntraDeviceCodeAuthRadio" Content="Azure: _Device Code (browser on any device)" Foreground="{DynamicResource ForegroundBrush}"
+                             ToolTip="Signs in as the Azure identity already established on this machine: an az login session, an Azure PowerShell session, a Visual Studio sign-in, the AZURE_CLIENT_ID/AZURE_CLIENT_SECRET environment variables, or a managed identity. Never prompts, and does not use the Windows account broker that Microsoft Entra MFA depends on. Requires one of those to exist already.&#x0a;Signs in as the Azure identity already established on this machine, and never shows a&#x0a;prompt. It looks for, in order: the AZURE_CLIENT_ID / AZURE_CLIENT_SECRET environment&#x0a;variables, a workload identity, a managed identity, a Visual Studio or VS Code sign-in, an&#x0a;Azure CLI session (az login), an Azure PowerShell session, and an Azure Developer CLI&#x0a;session. If none of those exists, the connection fails. It will not ask you to sign in.&#x0a;Run &quot;az login&quot; in a terminal first if you are not sure.&#x0a;Because the list is searched in that order, this connects as whichever identity comes&#x0a;first, not necessarily the one you signed into Windows with. If several are set up on this&#x0a;machine and you need a specific identity, use Azure: Service Principal, which names it.&#x0a;Unlike Microsoft Entra MFA, this never asks the Windows account broker for anything, so&#x0a;the broker cannot refuse it. That is the failure this option exists to route around, but&#x0a;it has not yet been confirmed against a live Microsoft Entra tenant, so please report what&#x0a;happens."/>
+                <RadioButton x:Name="EntraDeviceCodeAuthRadio" Content="Azure: _Device Code" Foreground="{DynamicResource ForegroundBrush}"
                              Checked="AuthMode_Changed" Margin="0,4,0,0"
-                             ToolTip="Shows a short code and a URL. You sign in by entering that code in a browser on any device, including a phone, and this app receives the token. It does not use the Windows account broker and does not read a cached credential from a user profile, so it works when Microsoft Entra MFA and Existing Sign-In do not, including from a process launched as a different Windows account. Interactive: expect one code window per run of the app, collection included."/>
+                             ToolTip="Shows a short code and a URL. You sign in by entering that code in a browser on any device, including a phone, and this app receives the token. It does not use the Windows account broker and does not read a cached credential from a user profile, so it works when Microsoft Entra MFA and Existing Sign-In do not, including from a process launched as a different Windows account. Interactive: expect one code window per run of the app, collection included.&#x0a;When you press Test or Save, a small window appears with a short code and a sign-in URL.&#x0a;Open that URL in a browser (on this machine or on a phone). Enter the code and sign in as&#x0a;you normally would, MFA included. This app never sees your password.&#x0a;You have about three minutes. That limit is the SQL driver's, not this app's, and it&#x0a;cannot be raised from here. Closing the code window gives up and returns you to this&#x0a;dialog.&#x0a;Choose this when Microsoft Entra MFA fails with a broker error (0x80070520) or when&#x0a;Existing Sign-In cannot find your az login session: it uses neither the Windows account&#x0a;broker nor your user profile, so neither can be the thing that blocks it.&#x0a;Interactive, the same as Microsoft Entra MFA, and that has one consequence worth knowing:&#x0a;the periodic online/offline check skips these servers, but data collection does not.&#x0a;Expect one code window per run of the app (including on an unattended collection cycle&#x0a;shortly after Lite starts), after which the token is reused for the rest of the run.&#x0a;Closing a code window without signing in stops it being raised again until you open the&#x0a;server yourself.&#x0a;Not yet confirmed against a live Microsoft Entra tenant, so please report what happens."/>
             </StackPanel>
         </StackPanel>
 
@@ -127,8 +127,7 @@
             <TextBlock Text="User-Assigned Identity Client ID (optional)" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
             <TextBox x:Name="ManagedIdentityClientIdBox" Margin="0,0,0,8"
                      ToolTip="Leave blank to use the system-assigned managed identity. Set to a client id to use a specific user-assigned identity."/>
-            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"
-                       Text="Managed Identity only works when Lite is running on an Azure VM / resource that has a managed identity assigned, not on a typical workstation. Use Service Principal for non-interactive auth from a workstation."/>
+                    <TextBlock Text="Works only where Lite runs on an Azure resource with a managed identity." FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
         </StackPanel>
 
         <!-- Existing Azure sign-in (ActiveDirectoryDefault). No input fields: the mode takes no
@@ -138,11 +137,11 @@
              sign-in window, and a user who learns that from the failure has learned it too late. -->
         <StackPanel Grid.Row="7" x:Name="EntraDefaultPanel" Visibility="Collapsed" Margin="0,0,0,12">
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"
-                       Text="Signs in as the Azure identity already established on this machine, and never shows a prompt. It looks for, in order: the AZURE_CLIENT_ID / AZURE_CLIENT_SECRET environment variables, a workload identity, a managed identity, a Visual Studio or VS Code sign-in, an Azure CLI session (az login), an Azure PowerShell session, and an Azure Developer CLI session. If none of those exists, the connection fails. It will not ask you to sign in. Run &quot;az login&quot; in a terminal first if you are not sure."/>
+                       Text="Never prompts. Run az login first if you are not sure."/>
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="0,6,0,0"
-                       Text="Because the list is searched in that order, this connects as whichever identity comes first, not necessarily the one you signed into Windows with. If several are set up on this machine and you need a specific identity, use Azure: Service Principal, which names it."/>
+                       Text="Connects as the first Azure sign-in found, which may not be your Windows account."/>
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="0,6,0,0"
-                       Text="Unlike Microsoft Entra MFA, this never asks the Windows account broker for anything, so the broker cannot refuse it. That is the failure this option exists to route around, but it has not yet been confirmed against a live Microsoft Entra tenant, so please report what happens."/>
+                       Text="Not yet tested against a live Entra tenant. Please report what happens."/>
         </StackPanel>
 
         <!-- Device code (ActiveDirectoryDeviceCodeFlow). No input fields, for a different reason than
@@ -153,15 +152,13 @@
              happens is a window with a code in it and a three-minute clock. -->
         <StackPanel Grid.Row="7" x:Name="EntraDeviceCodePanel" Visibility="Collapsed" Margin="0,0,0,12">
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"
-                       Text="When you press Test or Save, a small window appears with a short code and a sign-in URL. Open that URL in a browser (on this machine or on a phone). Enter the code and sign in as you normally would, MFA included. This app never sees your password."/>
+                       Text="Test or Save shows a code and a URL. This app never sees your password."/>
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="0,6,0,0"
-                       Text="You have about three minutes. That limit is the SQL driver's, not this app's, and it cannot be raised from here. Closing the code window gives up and returns you to this dialog."/>
+                       Text="Sign in within about three minutes."/>
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="0,6,0,0"
-                       Text="Choose this when Microsoft Entra MFA fails with a broker error (0x80070520) or when Existing Sign-In cannot find your az login session: it uses neither the Windows account broker nor your user profile, so neither can be the thing that blocks it."/>
+                       Text="Expect one code window per run of the app. The online check skips these servers, but data collection does not."/>
             <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="0,6,0,0"
-                       Text="Interactive, the same as Microsoft Entra MFA, and that has one consequence worth knowing: the periodic online/offline check skips these servers, but data collection does not. Expect one code window per run of the app (including on an unattended collection cycle shortly after Lite starts), after which the token is reused for the rest of the run. Closing a code window without signing in stops it being raised again until you open the server yourself."/>
-            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="0,6,0,0"
-                       Text="Not yet confirmed against a live Microsoft Entra tenant, so please report what happens."/>
+                       Text="Not yet tested against a live Entra tenant. Please report what happens."/>
         </StackPanel>
 
         <!-- Connection Options -->
@@ -175,12 +172,12 @@
                     <ComboBoxItem Content="Strict"/>
                 </ComboBox>
             </StackPanel>
-            <CheckBox x:Name="TrustCertCheckBox" Content="Trust ser_ver certificate (skip certificate validation)"
+            <CheckBox x:Name="TrustCertCheckBox" Content="Trust ser_ver certificate without validating it"
                       Foreground="{DynamicResource ForegroundBrush}" IsChecked="False"/>
             <CheckBox x:Name="EnabledCheckBox" Content="E_nable data collection for this server"
                       Foreground="{DynamicResource ForegroundBrush}" IsChecked="True" Margin="0,6,0,0"/>
-            <CheckBox x:Name="FavoriteCheckBox" Content="Mar_k as favorite (appears at top of list)"
-                      Foreground="{DynamicResource ForegroundBrush}" Margin="0,6,0,0"/>
+            <CheckBox x:Name="FavoriteCheckBox" Content="Mar_k as favorite"
+                      Foreground="{DynamicResource ForegroundBrush}" Margin="0,6,0,0" ToolTip="Favorites appear at the top of the list."/>
             <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                 <TextBlock Text="Description:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="80"/>
                 <TextBox x:Name="DescriptionTextBox" Width="250"/>
@@ -200,12 +197,10 @@
                 <TextBox x:Name="QueryStoreReplicaBox" Width="250"
                          ToolTip="Reads Query Store from this readable replica (host, host,port or listener name) to spare the primary. Leave empty to read the primary. Uses this server's login, so the replica must accept it. Not used for Azure SQL Database."/>
             </StackPanel>
-            <TextBlock Text="Reads Query Store from this readable replica to spare the primary; leave empty to read the primary."
-                       Foreground="{DynamicResource ForegroundBrush}" Opacity="0.7" FontSize="11" TextWrapping="Wrap" Margin="80,2,0,0" Width="250" HorizontalAlignment="Left"/>
-            <CheckBox x:Name="ReadOnlyIntentCheckBox" Content="Read-_only intent (for AG listeners and readable replicas)"
+            <CheckBox x:Name="ReadOnlyIntentCheckBox" Content="Read-_only intent"
                       Foreground="{DynamicResource ForegroundBrush}" Margin="0,6,0,0"
                       ToolTip="Sets ApplicationIntent=ReadOnly. Required when connecting via an AG listener or Azure failover group endpoint to route to a readable secondary."/>
-            <CheckBox x:Name="MultiSubnetFailoverCheckBox" Content="Multi-subnet fai_lover (for AG listeners and FCIs)"
+            <CheckBox x:Name="MultiSubnetFailoverCheckBox" Content="Multi-subnet fai_lover"
                       Foreground="{DynamicResource ForegroundBrush}" Margin="0,6,0,0"
                       ToolTip="Sets MultiSubnetFailover=true. Connects to all IPs in parallel during failover. Recommended for AG listeners and failover cluster instances spanning multiple subnets."/>
             <StackPanel Orientation="Horizontal" Margin="0,6,0,0">

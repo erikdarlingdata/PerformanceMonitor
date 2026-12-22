@@ -37,6 +37,10 @@ internal static class ServiceSeedSettings
     public const string CompressionField = "compression";
 
     /// <summary>The help line under the three fields.</summary>
+    /// <summary>The line under the three boxes. The limits stay visible because a value outside them is refused.</summary>
+    public static readonly string LimitsText =
+        $"Plan retention: {ServiceFlagLimits.PlanContentRetentionDaysMin} to {ServiceFlagLimits.PlanContentRetentionDaysMax} days, 0 = off. Query timeout: {ServiceFlagLimits.ComposeStatementTimeoutSecondsMin} to {ServiceFlagLimits.ComposeStatementTimeoutSecondsMax} seconds.";
+
     public static readonly string HelpText =
         $"Plan retention is how many days plan XML is kept ({ServiceFlagLimits.PlanContentRetentionDaysMin}-{ServiceFlagLimits.PlanContentRetentionDaysMax}, or 0 for off, default {DefaultRetentionDays}). A change takes effect at the next purge. "
         + $"Query timeout bounds each read the Darling service composes for the web dashboard and MCP ({ServiceFlagLimits.ComposeStatementTimeoutSecondsMin}-{ServiceFlagLimits.ComposeStatementTimeoutSecondsMax} seconds, default {DefaultTimeoutSeconds}). "

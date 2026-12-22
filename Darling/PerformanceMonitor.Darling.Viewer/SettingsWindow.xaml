@@ -55,11 +55,9 @@
         <!-- Header -->
         <StackPanel Grid.Row="0" Margin="16,16,16,8">
             <TextBlock Text="Settings" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource ForegroundBrush}"/>
-            <TextBlock Text="Configure the viewer and the Darling monitoring service"
-                       FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0"/>
                 <TextBlock x:Name="SettingsReadOnlyBanner" FontSize="12" Foreground="{DynamicResource WarningTextBrush}" Margin="0,8,0,0" TextWrapping="Wrap"
                            Visibility="Collapsed"
-                           Text="This viewer is connected with a read-only role. Monitoring settings below are shown for reference but can't be changed from here."/>
+                           Text="Your role is read-only. Monitoring settings cannot be changed here."/>
         </StackPanel>
 
         <TabControl Grid.Row="1" x:Name="SettingsTabs" Margin="16,0,16,0"
@@ -88,15 +86,10 @@
                                             Click="PauseResumeButton_Click" VerticalAlignment="Center"/>
                                 </Grid>
                                 <CheckBox x:Name="CapturePlansCheckBox" Content="Capture execution plans (all servers)" Margin="0,12,0,0"
-                                          Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBlock Text="Store query and Query Store execution-plan XML across the fleet. Disable to shave storage on a very large fleet; a per-server override lives on each server's dialog."
-                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           TextWrapping="Wrap" Margin="24,2,0,0"/>
-                                <CheckBox x:Name="QueryStoreBackfillCheckBox" Content="Query Store history backfill (all servers)" Margin="0,12,0,0"
-                                          Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBlock Text="Fill Query Store history gaps (outages, newly added or freshly restored databases) in bounded background slices. Disable to stop a heavy catch-up (for example after restoring a large database onto a monitored server); live collection is unaffected; re-enabling resumes where it left off."
-                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           TextWrapping="Wrap" Margin="24,2,0,0"/>
+                                          Foreground="{DynamicResource ForegroundBrush}" ToolTip="Store query and Query Store execution-plan XML across the fleet. Disable to shave storage&#x0a;on a very large fleet; a per-server override lives on each server's dialog."/>
+                                <CheckBox x:Name="QueryStoreBackfillCheckBox" Content="Fill Query Store history gaps (all servers)" Margin="0,12,0,0"
+                                          Foreground="{DynamicResource ForegroundBrush}" ToolTip="Fill Query Store history gaps (outages, newly added or freshly restored databases) in&#x0a;bounded background slices. Disable to stop a heavy catch-up (for example after restoring a&#x0a;large database onto a monitored server); live collection is unaffected; re-enabling&#x0a;resumes where it left off."/>
+                                <TextBlock Text="Adds load on a monitored server while it catches up." FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="24,2,0,0" TextWrapping="Wrap"/>
                                 <Grid Margin="0,12,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
@@ -104,28 +97,23 @@
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="70"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="QueryStoreTextBudgetMbLabel" Grid.Column="0" Text="Query Store text budget (MB):" VerticalAlignment="Center"
+                                    <TextBlock x:Name="QueryStoreTextBudgetMbLabel" Grid.Column="0" Text="Query Store text budget, 4 to 256 MB:" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=QueryStoreTextBudgetMbLabel}" x:Name="QueryStoreTextBudgetMbTextBox" Grid.Column="1" Margin="8,0,16,0"/>
-                                    <TextBlock x:Name="MaxConcurrentSweepsLabel" Grid.Column="2" Text="Concurrent server sweeps:" VerticalAlignment="Center"
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=QueryStoreTextBudgetMbLabel}" x:Name="QueryStoreTextBudgetMbTextBox" Grid.Column="1" Margin="8,0,16,0" ToolTip="Collector memory bounds. The text budget caps how much query and plan text one database&#x0a;ships per collection pass (4-256, default 64); a smaller budget means shorter statements&#x0a;on the monitored server and slower history catch-up, never lost data. Lower it when the&#x0a;fleet is a network hop away. Sweeps is how many servers collect at once (1-16, default 4);&#x0a;raise it when a large fleet queues behind collection on a host with headroom. Peak memory&#x0a;is roughly the two multiplied."/>
+                                    <TextBlock x:Name="MaxConcurrentSweepsLabel" Grid.Column="2" Text="Concurrent server sweeps, 1 to 16:" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=MaxConcurrentSweepsLabel}" x:Name="MaxConcurrentSweepsTextBox" Grid.Column="3" Margin="8,0,0,0"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=MaxConcurrentSweepsLabel}" x:Name="MaxConcurrentSweepsTextBox" Grid.Column="3" Margin="8,0,0,0" ToolTip="Collector memory bounds. The text budget caps how much query and plan text one database&#x0a;ships per collection pass (4-256, default 64); a smaller budget means shorter statements&#x0a;on the monitored server and slower history catch-up, never lost data. Lower it when the&#x0a;fleet is a network hop away. Sweeps is how many servers collect at once (1-16, default 4);&#x0a;raise it when a large fleet queues behind collection on a host with headroom. Peak memory&#x0a;is roughly the two multiplied."/>
                                 </Grid>
-                                <TextBlock Text="Collector memory bounds. The text budget caps how much query and plan text one database ships per collection pass (4-256, default 64); a smaller budget means shorter statements on the monitored server and slower history catch-up, never lost data. Lower it when the fleet is a network hop away. Sweeps is how many servers collect at once (1-16, default 4); raise it when a large fleet queues behind collection on a host with headroom. Peak memory is roughly the two multiplied."
-                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 <Grid Margin="0,8,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="70"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="QueryStoreFetchTopNLabel" Grid.Column="0" Text="Query Store fetch top N (per database-hour):" VerticalAlignment="Center"
+                                    <TextBlock x:Name="QueryStoreFetchTopNLabel" Grid.Column="0" Text="Query Store top plans per database-hour, 0 to 100000:" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=QueryStoreFetchTopNLabel}" x:Name="QueryStoreFetchTopNTextBox" Grid.Column="1" Margin="8,0,0,0"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=QueryStoreFetchTopNLabel}" x:Name="QueryStoreFetchTopNTextBox" Grid.Column="1" Margin="8,0,0,0" ToolTip="Query text and plan XML are fetched for each database-hour's top N plans on CPU, duration,&#x0a;physical reads, writes, memory grant, tempdb and executions (0-100000, default 100), plus&#x0a;forced plans and plans the engine's plan correction names. A plan outside the top N keeps&#x0a;its runtime statistics, shows as not collected, and is fetched by a later run if it ranks&#x0a;then. 0 fetches every new plan. Takes effect on the next collection cycle, no restart."/>
                                 </Grid>
-                                <TextBlock Text="Query text and plan XML are fetched for each database-hour's top N plans on CPU, duration, physical reads, writes, memory grant, tempdb and executions (0-100000, default 100), plus forced plans and plans the engine's plan correction names. A plan outside the top N keeps its runtime statistics, shows as not collected, and is fetched by a later run if it ranks then. 0 fetches every new plan. Takes effect on the next collection cycle, no restart."
-                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                <TextBlock Text="0 fetches every new plan. Other plans show as not collected." FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 <!-- #9638: the three settings darling.json only seeds on first start. Their live values are these store columns. -->
                                 <Grid Margin="0,12,0,0">
                                     <Grid.ColumnDefinitions>
@@ -157,10 +145,8 @@
                             <StackPanel>
                                 <TextBlock Text="Collection Schedule" FontSize="14" FontWeight="SemiBold"
                                            Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBlock Text="Tune how often the Darling service collects each metric and how long it keeps it, fleet-wide or per server. Blank overrides fall back to the built-in defaults; presets bulk-set frequencies."
-                                           FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
                                 <Button x:Name="EditSchedulesButton" Content="E_dit Collector Schedules..." HorizontalAlignment="Left"
-                                        Padding="12,4" Margin="0,8,0,0" Click="EditSchedulesButton_Click"/>
+                                        Padding="12,4" Margin="0,8,0,0" Click="EditSchedulesButton_Click" ToolTip="Tune how often the Darling service collects each metric and how long it keeps it, fleet-&#x0a;wide or per server. Blank overrides fall back to the built-in defaults; presets bulk-set&#x0a;frequencies."/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -189,7 +175,7 @@
                                     <TextBlock x:Name="ConnectionRefireMinutesLabel" TextWrapping="Wrap" Text="Re-alert while a problem lasts every" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=ConnectionRefireMinutesLabel}" x:Name="ConnectionRefireMinutesBox" Width="45" Text="0" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock Text="min (0 = off)" VerticalAlignment="Center" Margin="4,0,0,0"
+                                    <TextBlock Text="min, 0 = off" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <CheckBox x:Name="NotifyAgHealthCheckBox" Content="Availability Group health" Margin="20,6,0,0"
@@ -200,7 +186,7 @@
                                     <TextBlock x:Name="AgLagAlertSecondsLabel" TextWrapping="Wrap" Text="Alert when a secondary is behind by" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AgLagAlertSecondsLabel}" x:Name="AgLagAlertSecondsBox" Width="55" Text="300" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock Text="sec (0 = off)" VerticalAlignment="Center" Margin="4,0,0,0"
+                                    <TextBlock Text="sec, 0 = off" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="36,4,0,0"
@@ -208,7 +194,7 @@
                                     <TextBlock TextWrapping="Wrap" Text="…or its redo queue reaches" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Alert when redo queue reaches, KB" x:Name="AgRedoQueueAlertKbBox" Width="95" Text="0" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock Text="KB (0 = off)" VerticalAlignment="Center" Margin="4,0,0,0"
+                                    <TextBlock Text="KB, 0 = off" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="36,4,0,0"
@@ -216,7 +202,7 @@
                                     <TextBlock x:Name="AgDisconnectRefireMinutesLabel" TextWrapping="Wrap" Text="Re-alert while a replica is still disconnected every" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AgDisconnectRefireMinutesLabel}" x:Name="AgDisconnectRefireMinutesBox" Width="45" Text="0" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock Text="min (0 = off)" VerticalAlignment="Center" Margin="4,0,0,0"
+                                    <TextBlock Text="min, 0 = off" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
@@ -234,26 +220,21 @@
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertBlockingCheckBox" Content="Blocking events &#x2265;" VerticalAlignment="Center"
-                                              Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertBlockingCheckBox}" x:Name="AlertBlockingThresholdBox" Width="45" Text="3" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                              Foreground="{DynamicResource ForegroundBrush}" ToolTip="Pages when this many blocking events land in the last hour and the longest wait among them&#x0a;is 15 seconds or more (the 15 is fixed). Each blocked session counts as one event, at its&#x0a;longest wait."/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertBlockingCheckBox}" x:Name="AlertBlockingThresholdBox" Width="45" Text="3" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Pages when this many blocking events land in the last hour and the longest wait among them&#x0a;is 15 seconds or more (the 15 is fixed). Each blocked session counts as one event, at its&#x0a;longest wait."/>
                                 </WrapPanel>
-                                <TextBlock TextWrapping="Wrap" Margin="44,2,0,0" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           Text="Pages when this many blocking events land in the last hour and the longest wait among them is 15 seconds or more (the 15 is fixed). Each blocked session counts as one event, at its longest wait."/>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="AlertBlockingWaitSecondsLabel" TextWrapping="Wrap" Text="Long blocking wait &#x2265;" VerticalAlignment="Center" Margin="24,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertBlockingWaitSecondsLabel}" x:Name="AlertBlockingWaitSecondsBox" Width="45" Text="60" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock Text="seconds (0 = off)" VerticalAlignment="Center" Margin="4,0,0,0"
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertBlockingWaitSecondsLabel}" x:Name="AlertBlockingWaitSecondsBox" Width="45" Text="60" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="One blocked session that waits this long pages at once, whatever the count above. It is&#x0a;also the bar for the total blocked wait across the latest blocking snapshot (the Blocking&#x0a;Wait Time alert). 0 turns both off."/>
+                                    <TextBlock Text="seconds, 0 = off. 0 also turns off the Blocking Wait Time alert." VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 </WrapPanel>
-                                <TextBlock TextWrapping="Wrap" Margin="44,2,0,0" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           Text="One blocked session that waits this long pages at once, whatever the count above. It is also the bar for the total blocked wait across the latest blocking snapshot (the Blocking Wait Time alert). 0 turns both off."/>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="AlertPgBlockingThresholdLabel" TextWrapping="Wrap" Text="PostgreSQL blocking roots &#x2265;" VerticalAlignment="Center" Margin="24,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertPgBlockingThresholdLabel}" x:Name="AlertPgBlockingThresholdBox" Width="45" Text="3" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="(sampled root blockers in the last hour, with the same 15-second worst-wait floor and the long blocking wait above; the checkbox above covers both engines)" VerticalAlignment="Center" Margin="4,0,0,0"
-                                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertPgBlockingThresholdLabel}" x:Name="AlertPgBlockingThresholdBox" Width="45" Text="3" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Sampled root blockers in the last hour, with the same 15-second worst-wait floor and the&#x0a;long blocking wait above. The Blocking events checkbox covers both engines."/>
+                                    <TextBlock Text="blockers per hour" VerticalAlignment="Center" Margin="4,0,0,0" Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertDeadlockCheckBox" Content="Deadlocks &#x2265;" VerticalAlignment="Center"
@@ -263,16 +244,14 @@
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="AlertPgDeadlockThresholdLabel" TextWrapping="Wrap" Text="PostgreSQL deadlocks &#x2265;" VerticalAlignment="Center" Margin="24,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertPgDeadlockThresholdLabel}" x:Name="AlertPgDeadlockThresholdBox" Width="45" Text="1" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="(the checkbox above covers both engines)" VerticalAlignment="Center" Margin="4,0,0,0"
-                                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertPgDeadlockThresholdLabel}" x:Name="AlertPgDeadlockThresholdBox" Width="45" Text="1" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="The Deadlocks checkbox covers both engines."/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <!-- #3539 A4: the alert grades wait ACCUMULATED over a rolling ten-minute window against fixed,
                                          fleet-calibrated bars shared with the PostgreSQL edition (PoisonWaitEvaluator). The ms box was the
                                          retired per-wait-average bar (#6136: no longer shown, as in Lite). It stays in the tree, collapsed, so saved
                                          settings round-trip; nothing reads it. The preview line below the section states the live bars. -->
-                                    <CheckBox x:Name="AlertPoisonWaitCheckBox" Content="Poison waits (THREADPOOL, etc.): accumulated wait over a 10-minute window" VerticalAlignment="Center"
+                                    <CheckBox x:Name="AlertPoisonWaitCheckBox" Content="Poison waits: THREADPOOL and similar, over 10 minutes" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"
                                               ToolTip="The Poison Wait alert fires when a poison wait type accumulates 600 s of wait inside 10 minutes (WARNING) or 6,000 s (CRITICAL)."/>
                                     <TextBox x:Name="AlertPoisonWaitThresholdBox" Width="45" Text="500" Visibility="Collapsed" IsEnabled="False"
@@ -281,7 +260,7 @@
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <!-- #5641: the Runnable Queue alert grades the AVERAGE of runnable tasks per scheduler over the collections of the last 5 minutes
                                          (at least 3; otherwise the newest 3 if all fall in the last 10 minutes (or in 4 times the gap between cpu_scheduler_stats collections when that is longer, so the Low-Impact preset's 5-minute collection still evaluates)). Warning and Critical are runnable tasks per scheduler; Critical never sits below Warning. -->
-                                    <CheckBox x:Name="AlertRunnableQueueCheckBox" Content="Runnable queue (runnable tasks per scheduler, windowed average): Warning at" VerticalAlignment="Center"
+                                    <CheckBox x:Name="AlertRunnableQueueCheckBox" Content="Runnable tasks per scheduler: warning at" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"
                                               ToolTip="The Runnable Queue alert averages runnable tasks per scheduler over the collections in the last 5 minutes when there are at least 3, otherwise over the newest 3 if all fall in the last 10 minutes (or in 4 times the gap between cpu_scheduler_stats collections when that is longer, so the Low-Impact preset's 5-minute collection still evaluates). It fires WARNING at the first bar and CRITICAL at the second; a Warning that worsens to Critical is delivered at once."/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertRunnableQueueCheckBox}" x:Name="AlertRunnableQueueWarningBox" Width="45" Text="8" Margin="6,0,0,0" VerticalAlignment="Center"
@@ -306,7 +285,7 @@
                                              ToolTip="Critical floor: client timeouts and cancels (attentions) per minute (same span as the Warning floor). Never below the Warning floor. Default 60. The bar is the higher of this floor and the Critical multiple times the server's own baseline."/>
                                     <!-- One panel, so the two multiples and their baseline wrap as a pair instead of splitting across lines. -->
                                     <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="(floors), or" VerticalAlignment="Center" Margin="6,0,0,0"
+                                    <TextBlock Text="at least, or" VerticalAlignment="Center" Margin="6,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Client timeouts, warning multiple" x:Name="AlertClientTimeoutsWarningMultipleBox" Width="45" Text="3" Margin="6,0,0,0" VerticalAlignment="Center"
                                              ToolTip="Warning multiple: the Warning bar is at least this many times the server's own baseline (the p99.9 of its 3-minute average rate over the last 7 days). At least 1. Default 3. A server with under a day of capture (or under 720 minutes with a successful run) has no baseline and uses the floors."/>
@@ -314,7 +293,7 @@
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Client timeouts, critical multiple" x:Name="AlertClientTimeoutsCriticalMultipleBox" Width="45" Text="10" Margin="6,0,0,0" VerticalAlignment="Center"
                                              ToolTip="Critical multiple: the Critical bar is at least this many times the server's own baseline. Never below the Warning multiple. Default 10."/>
-                                    <TextBlock Text="x the server's own baseline" VerticalAlignment="Center" Margin="4,0,0,0"
+                                    <TextBlock Text="x the server's baseline" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     </StackPanel>
                                 </WrapPanel>
@@ -342,28 +321,25 @@
                                           Content="Exclude WAITFOR / BROKER__RECEIVE__WAITFOR"
                                           Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4"/>
                                 <CheckBox x:Name="LrqExcludeBackupsCheckBox"
-                                          Content="Exclude backups (BACKUP/RESTORE statements, BACKUPTHREAD/BACKUPIO waits)"
-                                          Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4"/>
+                                          Content="Exclude backups"
+                                          Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4" ToolTip="BACKUP and RESTORE statements, and BACKUPTHREAD and BACKUPIO waits."/>
                                 <CheckBox x:Name="LrqExcludeMiscWaitsCheckBox"
-                                          Content="Exclude miscellaneous waits (XE__LIVE__TARGET__TVF)"
+                                          Content="Exclude XE__LIVE__TARGET__TVF waits"
                                           Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4"/>
                                 <CheckBox x:Name="LrqExcludeCdcCheckBox"
-                                          Content="Exclude CDC capture jobs (sp__MScdc__capture__job, sp__cdc__scan)"
-                                          Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,0"/>
+                                          Content="Exclude CDC capture jobs"
+                                          Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,0" ToolTip="sp_MScdc_capture_job and sp_cdc_scan."/>
                                 <!-- #3653 (A5, Q5): the opt-out knob for permanent background requests. Excluded sessions are
                                      not evaluated at all (not read, not counted, not fingerprinted) — unlike a mute rule, which
                                      silences a fire already decided. Stored as two text[] columns beside excluded_databases
                                      (V135), whose DEFAULT is the production read's seeds; emptying a box clears that default
                                      for good, and "Restore Defaults" puts the seeds back. -->
-                                <TextBlock Text="Exclude sessions whose program name STARTS WITH (comma-separated, case-insensitive; no wildcards):"
+                                <TextBlock Text="Exclude program names that start with, comma-separated:"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,6,0,4" FontSize="12"/>
-                                <TextBox AutomationProperties.Name="Excluded program name prefixes" x:Name="AlertLrqExcludedProgramNamePrefixesBox" Margin="20,0,0,4"/>
-                                <TextBlock Text="Exclude sessions whose login IS (comma-separated, case-insensitive, whole name):"
+                                <TextBox AutomationProperties.Name="Excluded program name prefixes" x:Name="AlertLrqExcludedProgramNamePrefixesBox" Margin="20,0,0,4" ToolTip="Not case-sensitive. No wildcards.&#x0a;By default, the alert excludes SQL Agent T-SQL job steps (program names that start with&#x0a;'SQLAgent - TSQL JobStep') and the NT AUTHORITY\SYSTEM and NT AUTHORITY\NETWORK SERVICE&#x0a;logins. These sessions run long as expected background work. The defaults never include a&#x0a;person's login, because long-running queries from people are what this alert is for. The&#x0a;alert never evaluates an excluded session, unlike a mute, which silences an alert that&#x0a;already fired. The alert card shows how many sessions each list removed. To turn off a&#x0a;default, empty its box."/>
+                                <TextBlock Text="Exclude logins, comma-separated:"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4" FontSize="12"/>
-                                <TextBox AutomationProperties.Name="Excluded logins" x:Name="AlertLrqExcludedLoginsBox" Margin="20,0,0,4"/>
-                                <TextBlock Text="By default, the alert excludes SQL Agent T-SQL job steps (program names that start with 'SQLAgent - TSQL JobStep') and the NT AUTHORITY\SYSTEM and NT AUTHORITY\NETWORK SERVICE logins. These sessions run long as expected background work. The defaults never include a person's login, because long-running queries from people are what this alert is for. The alert never evaluates an excluded session, unlike a mute, which silences an alert that already fired. The alert card shows how many sessions each list removed. To turn off a default, empty its box."
-                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           Margin="20,0,0,0" TextWrapping="Wrap"/>
+                                <TextBox AutomationProperties.Name="Excluded logins" x:Name="AlertLrqExcludedLoginsBox" Margin="20,0,0,4" ToolTip="Whole login name. Not case-sensitive.&#x0a;By default, the alert excludes SQL Agent T-SQL job steps (program names that start with&#x0a;'SQLAgent - TSQL JobStep') and the NT AUTHORITY\SYSTEM and NT AUTHORITY\NETWORK SERVICE&#x0a;logins. These sessions run long as expected background work. The defaults never include a&#x0a;person's login, because long-running queries from people are what this alert is for. The&#x0a;alert never evaluates an excluded session, unlike a mute, which silences an alert that&#x0a;already fired. The alert card shows how many sessions each list removed. To turn off a&#x0a;default, empty its box."/>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertTempDbSpaceCheckBox" Content="tempdb space usage over" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"/>
@@ -383,13 +359,13 @@
                                 </WrapPanel>
                                 <!-- #8890: off by default. Pages on a new error_reported event of severity 20 or higher, or error 823 / 824, from system_health. -->
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
-                                    <CheckBox x:Name="AlertSevereErrorCheckBox" Content="Severe error (severity 20+, error 823/824)" VerticalAlignment="Center"
+                                    <CheckBox x:Name="AlertSevereErrorCheckBox" Content="Severe error: severity 20+, 823 and 824" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <!-- #10153: off by default. Pages when one wait type holds at least the Warning bar of active requests in every query_snapshots
                                      collection of the window. Lock waits are left to the Blocking alert. Critical never sits below Warning. -->
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
-                                    <CheckBox x:Name="AlertWaitPileupCheckBox" Content="Wait pile-up (active requests on one wait type): Warning at" VerticalAlignment="Center"
+                                    <CheckBox x:Name="AlertWaitPileupCheckBox" Content="Requests piled on one wait type: warning at" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"
                                               ToolTip="The Wait Pile-up alert fires when one wait type holds at least this many active requests in every active query snapshot of the window (at least 3 collections). Lock waits are left to the Blocking alert. It fires WARNING at the first bar and CRITICAL at the second. Off by default."/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertWaitPileupCheckBox}" x:Name="AlertWaitPileupWarningBox" Width="45" Text="10" Margin="6,0,0,0" VerticalAlignment="Center"
@@ -408,7 +384,7 @@
                                 <!-- #1119: off by default. Pages on a report server execution whose status is not rsSuccess, from the ssrs_execution_log collector
                                      (also off by default). A failure that ended longer ago than the lookback when it was collected is not announced. -->
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
-                                    <CheckBox x:Name="AlertReportFailureCheckBox" Content="Report failure (report server execution not rsSuccess), lookback" VerticalAlignment="Center"
+                                    <CheckBox x:Name="AlertReportFailureCheckBox" Content="Failed report executions in the last" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"
                                               ToolTip="The Report Failure alert fires when a report server (SSRS or Power BI Report Server) execution ends with a status other than rsSuccess. It needs the ssrs_execution_log collector, which is off by default, switched on for the server that holds the report server catalog. One message per server lists the failed reports. Off by default."/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertReportFailureCheckBox}" x:Name="AlertReportFailureLookbackBox" Width="45" Text="60" Margin="6,0,0,0" VerticalAlignment="Center"
@@ -434,12 +410,12 @@
                                     <TextBlock Text="% or" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Volume free space under, GB" x:Name="AlertLowDiskThresholdGbBox" Width="45" Text="5" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="GB free (Azure SQL DB excluded)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBlock TextWrapping="Wrap" Text="GB free, except Azure SQL Database" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <!-- #2107: the CRITICAL severity tier's floors (#1136) — previously compile-time. -->
                                 <WrapPanel Orientation="Horizontal" Margin="40,4,0,0">
-                                    <TextBlock Text="grade CRITICAL at" VerticalAlignment="Center"
+                                    <TextBlock Text="critical below" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Volume critical below, percent" x:Name="AlertDiskCriticalPercentBox" Width="45" Text="3" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="% or" VerticalAlignment="Center" Margin="2,0,0,0"
@@ -455,7 +431,7 @@
                                     <TextBlock TextWrapping="Wrap" Text="% of database and at least" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Version store minimum size, GB" x:Name="AlertPvsFloorGbBox" Width="45" Text="1" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock Text="GB (ADR databases only)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBlock Text="GB, ADR databases only" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
@@ -468,7 +444,7 @@
                                     <TextBlock Text="min, or is over" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="File growth volume fill, percent" x:Name="AlertFileGrowthVolumePercentBox" Width="45" Text="60" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="% of its volume (0 disables either gate)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBlock TextWrapping="Wrap" Text="% of its volume, 0 = off" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
@@ -492,7 +468,7 @@
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
-                                    <CheckBox x:Name="AlertDatabaseStateCheckBox" Content="Database state changed from its expected (baseline) state"
+                                    <CheckBox x:Name="AlertDatabaseStateCheckBox" Content="Database state differs from its baseline"
                                               VerticalAlignment="Center" Foreground="{DynamicResource ForegroundBrush}"/>
                                     <Button x:Name="ConfigureDatabaseStatesButton" Content="Configure…" Margin="8,0,0,0" Padding="8,2"
                                             VerticalAlignment="Center" Click="ConfigureDatabaseStatesButton_Click"/>
@@ -500,7 +476,7 @@
                                 <!-- #6874: off by default. Alerts when the newest SQL Server Agent alert capture shows a gap (no alert for
                                      severity 19 to 25 or errors 823 to 825, an alert with no operator, an alert off, or none defined). -->
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
-                                    <CheckBox x:Name="AlertAgentAlertGapsCheckBox" Content="SQL Server Agent alert setup has a gap (off by default)"
+                                    <CheckBox x:Name="AlertAgentAlertGapsCheckBox" Content="SQL Server Agent alert setup has a gap"
                                               VerticalAlignment="Center" Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <!-- #6873: the three database protection alerts. Off by default. #7611: each age is a setting (the same value
@@ -509,27 +485,27 @@
                                     <CheckBox x:Name="AlertBackupOverdueCheckBox" Content="Full backup overdue when older than"
                                               VerticalAlignment="Center" Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertBackupOverdueCheckBox}" x:Name="AlertBackupOverdueHoursBox" Width="55" Text="168" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock Text="hours (1 to 1440)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBlock Text="hours, 1 to 1440" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertLogBackupOverdueCheckBox" Content="Log backup overdue when older than"
                                               VerticalAlignment="Center" Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertLogBackupOverdueCheckBox}" x:Name="AlertLogBackupOverdueMinutesBox" Width="55" Text="60" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock Text="minutes (1 to 86400)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBlock Text="minutes, 1 to 86400" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <CheckBox x:Name="AlertCheckDbOverdueCheckBox" Content="CHECKDB overdue when older than"
                                               VerticalAlignment="Center" Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertCheckDbOverdueCheckBox}" x:Name="AlertCheckDbOverdueHoursBox" Width="55" Text="336" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock Text="hours (1 to 8760)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBlock Text="hours, 1 to 8760" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <!-- #6875: off by default. Alerts when an identity column is at or past the warning bar (70 percent used) or the
                                      critical bar (90 percent) of its type's capacity. The bars are set with update_alert_settings or a threshold override. -->
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
-                                    <CheckBox x:Name="AlertIdentityCapacityCheckBox" Content="Identity column running out of values (off by default)"
+                                    <CheckBox x:Name="AlertIdentityCapacityCheckBox" Content="Identity column running out of values"
                                               VerticalAlignment="Center" Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <!-- #3368: Server Health Bands. Its own section, and NOT an alert section — these two tiers
@@ -538,27 +514,27 @@
                                      that reason: a deployment with alerting switched off still renders bands. -->
                                 <TextBlock Text="Server Health Bands" FontWeight="SemiBold" FontSize="12"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,14,0,4"/>
-                                <TextBlock Text="Card and fleet-roll-up colours, not alert delivery. These stay in effect with alerting switched off."
+                                <TextBlock Text="Card colors only. They apply even with alerting off."
                                            FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
                                            Margin="20,0,0,4" TextWrapping="Wrap"/>
                                 <WrapPanel Orientation="Horizontal" Margin="20,0,0,0">
                                     <TextBlock x:Name="BandDeadlockWarnPerHourLabel" Text="Deadlocks warn at" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=BandDeadlockWarnPerHourLabel}" x:Name="BandDeadlockWarnPerHourBox" Width="55" Text="5.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=BandDeadlockWarnPerHourLabel}" x:Name="BandDeadlockWarnPerHourBox" Width="55" Text="5.0" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Normalised over whatever window a surface asks for, so one pair means the same condition&#x0a;on a 1-hour and a 24-hour read."/>
                                     <TextBlock Text="per hour; critical at" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.Name="Deadlocks critical at, per hour" x:Name="BandDeadlockCriticalPerHourBox" Width="55" Text="20.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="per hour (1.0 or above; a typical busy server-hour measures 1-2)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBox AutomationProperties.Name="Deadlocks critical at, per hour" x:Name="BandDeadlockCriticalPerHourBox" Width="55" Text="20.0" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="A typical busy server-hour measures 1 to 2."/>
+                                    <TextBlock TextWrapping="Wrap" Text="per hour, 1.0 or above" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="BandBlockingWarnPerHourLabel" Text="Blocking warn at" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=BandBlockingWarnPerHourLabel}" x:Name="BandBlockingWarnPerHourBox" Width="55" Text="5.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=BandBlockingWarnPerHourLabel}" x:Name="BandBlockingWarnPerHourBox" Width="55" Text="5.0" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Normalised over whatever window a surface asks for, so one pair means the same condition&#x0a;on a 1-hour and a 24-hour read."/>
                                     <TextBlock Text="per hour; critical at" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.Name="Blocking critical at, per hour" x:Name="BandBlockingCriticalPerHourBox" Width="55" Text="20.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="per hour (1.0 or above): blocked waits per hour on SQL Server, the unit the Blocking Count alert uses, and blocked captures per hour at the default 1-minute cadence on PostgreSQL, where a tier above 60 means every capture" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBox AutomationProperties.Name="Blocking critical at, per hour" x:Name="BandBlockingCriticalPerHourBox" Width="55" Text="20.0" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Blocked waits per hour on SQL Server, the unit the Blocking Count alert uses. On&#x0a;PostgreSQL, blocked samples per hour at the default 1-minute schedule, so a value above 60&#x0a;means every sample."/>
+                                    <TextBlock TextWrapping="Wrap" Text="per hour, 1.0 or above" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,4,0,0">
@@ -568,7 +544,7 @@
                                     <TextBlock Text="seconds; critical at" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Longest block critical at, seconds" x:Name="BandBlockingCriticalWaitSecondsBox" Width="55" Text="60.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock Text="seconds (1.0 or above; critical not below warn)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBlock Text="seconds, 1.0 or above, critical at or above warning" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,4,0,0">
@@ -577,36 +553,26 @@
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=BandBlockingWarnSnapshotWaitSecondsLabel}" x:Name="BandBlockingWarnSnapshotWaitSecondsBox" Width="55" Text="0.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="seconds; critical at" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.Name="Total wait in one snapshot critical at, seconds" x:Name="BandBlockingCriticalSnapshotWaitSecondsBox" Width="55" Text="0.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="seconds (0 turns a tier off, otherwise 1.0 or above; set to the Blocking Wait Time alert's bar to colour on the same measure)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBox AutomationProperties.Name="Total wait in one snapshot critical at, seconds" x:Name="BandBlockingCriticalSnapshotWaitSecondsBox" Width="55" Text="0.0" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Set it to the Blocking Wait Time alert's value to color on the same measure."/>
+                                    <TextBlock TextWrapping="Wrap" Text="seconds, 0 = off, otherwise 1.0 or above" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
-                                <TextBlock Text="Normalised over whatever window a surface asks for, so one pair means the same condition on a 1-hour and a 24-hour read."
-                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           Margin="20,2,0,0" TextWrapping="Wrap"/>
 
                                 <!-- Global Alert Filters -->
                                 <TextBlock Text="Global Alert Filters" FontWeight="SemiBold" FontSize="12"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,14,0,4"/>
-                                <TextBlock x:Name="AlertExcludedDatabasesLabel" Text="Exclude databases from alerts (one name per line):"
+                                <TextBlock x:Name="AlertExcludedDatabasesLabel" Text="Databases excluded from alerts, one per line:"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,0,0,4" FontSize="12"/>
-                                <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertExcludedDatabasesLabel}" x:Name="AlertExcludedDatabasesBox" Margin="20,0,0,4" AcceptsReturn="True" TextWrapping="NoWrap" Height="60" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
-                                <TextBlock Text="e.g. DBAtools, msdb and tempdb on three lines; a name may hold a comma. * matches any run of characters, so archive_* skips every database whose name starts with archive_. It applies to blocking, deadlock, and long-running query alerts"
-                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           Margin="20,0,0,0" TextWrapping="Wrap"/>
-                                <TextBlock x:Name="AlertExcludedVolumesLabel" Text="Exclude volumes from the Volume Free Space alert (one per line):"
+                                <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertExcludedDatabasesLabel}" x:Name="AlertExcludedDatabasesBox" Margin="20,0,0,4" AcceptsReturn="True" TextWrapping="NoWrap" Height="60" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" ToolTip="e.g. DBAtools, msdb and tempdb on three lines; a name may hold a comma. * matches any run&#x0a;of characters, so archive_* skips every database whose name starts with archive_. It&#x0a;applies to blocking, deadlock, and long-running query alerts"/>
+                                <TextBlock Text="* matches any characters. Applies to blocking, deadlock and long-running query alerts." FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="20,0,0,0" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="AlertExcludedVolumesLabel" Text="Volumes excluded from the free space alert, one per line:"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,10,0,4" FontSize="12"/>
-                                <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertExcludedVolumesLabel}" x:Name="AlertExcludedVolumesBox" Margin="20,0,0,4" AcceptsReturn="True" TextWrapping="NoWrap" Height="60" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
-                                <TextBlock Text="e.g. S:\, T:\ and /mnt/scratch on three lines (a comma-separated paste also works). It matches the whole mount point, in any case, and ignores a trailing \ or /. It applies to every server"
-                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           Margin="20,0,0,0" TextWrapping="Wrap"/>
+                                <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertExcludedVolumesLabel}" x:Name="AlertExcludedVolumesBox" Margin="20,0,0,4" AcceptsReturn="True" TextWrapping="NoWrap" Height="60" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" ToolTip="e.g. S:\, T:\ and /mnt/scratch on three lines (a comma-separated paste also works). It&#x0a;matches the whole mount point, in any case, and ignores a trailing \ or /. It applies to&#x0a;every server"/>
+                                <TextBlock Text="Whole mount points, such as S:\ or /mnt/scratch. Applies to every server." FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="20,0,0,0" TextWrapping="Wrap"/>
                                 <!-- #5916: a threshold held for one server (or one database) that differs from the global value above. -->
                                 <Button x:Name="ManageThresholdOverridesButton" Content="Manage Threshold _Overrides..."
                                         Click="ManageThresholdOverridesButton_Click" HorizontalAlignment="Left"
-                                        Padding="12,4" Margin="20,12,0,4"/>
-                                <TextBlock Text="A threshold for one server, or one database on it, that differs from the global value. The global value is not changed."
-                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           Margin="20,0,0,0" TextWrapping="Wrap"/>
+                                        Padding="12,4" Margin="20,12,0,4" ToolTip="A threshold for one server, or one database on it, that differs from the global value. The&#x0a;global value is not changed."/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -621,19 +587,19 @@
                                 <TextBlock Text="Monitor Health" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
                                 <!-- #2107: the monitor's own self-alerts — store volume + collection health. -->
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
-                                    <TextBlock x:Name="AlertSelfDiskWarnPercentLabel" TextWrapping="Wrap" Text="Monitor self-alerts: store volume under" VerticalAlignment="Center"
+                                    <TextBlock x:Name="AlertSelfDiskWarnPercentLabel" TextWrapping="Wrap" Text="Store volume free space under" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertSelfDiskWarnPercentLabel}" x:Name="AlertSelfDiskWarnPercentBox" Width="45" Text="10" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="% free and under" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Store volume free space under, GB" x:Name="AlertSelfDiskWarnGbBox" Width="45" Text="50" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="GB (0 GB = percent alone); collection quiet" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBlock TextWrapping="Wrap" Text="GB, 0 = percent only. Nothing collected for" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Collection quiet for, minutes" x:Name="AlertCollectionStaleMinutesBox" Width="45" Text="30" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="min or" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Straight collection failures" x:Name="AlertCollectionFailureThresholdBox" Width="45" Text="10" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock Text="straight failures" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBlock Text="failures in a row" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <!-- #9000: Store Growth. The store or one object grew at least 3 times its own typical day, over a floor. -->
@@ -643,8 +609,8 @@
                                     <TextBox AutomationProperties.Name="Store growth floor in 24 hours, GB" x:Name="AlertSelfStoreGrowthFloorGbBox" Width="45" Text="5" Margin="6,0,0,0" VerticalAlignment="Center"/>
                                     <TextBlock TextWrapping="Wrap" Text="GB or one object over" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.Name="Object growth floor in 24 hours, GB" x:Name="AlertSelfStoreGrowthObjectFloorGbBox" Width="45" Text="2" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="GB a day (day mean), 3 times its typical day, at a new high or two days running (0 GB = no floor)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBox AutomationProperties.Name="Object growth floor in 24 hours, GB" x:Name="AlertSelfStoreGrowthObjectFloorGbBox" Width="45" Text="2" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Alerts on a daily mean of 3 times the object's typical day, at a new high or two days&#x0a;running."/>
+                                    <TextBlock TextWrapping="Wrap" Text="GB a day, 0 = no minimum" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <!-- #2136: the store's own background jobs — warn when a run reaches this percent of its cadence. -->
@@ -652,19 +618,19 @@
                                     <TextBlock x:Name="AlertStoreJobCadenceWarnPercentLabel" TextWrapping="Wrap" Text="Store background job runs longer than" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertStoreJobCadenceWarnPercentLabel}" x:Name="AlertStoreJobCadenceWarnPercentBox" Width="45" Text="25" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="% of its schedule interval (critical at 100%)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBlock TextWrapping="Wrap" Text="% of its schedule interval, critical at 100%" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <!-- #3297: the Retention Held tiers, which were compile-time constants — so this alert named
                                      "Retention Held" against "Monitor Store" had nothing here matching either word (#3296). -->
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
-                                    <TextBlock x:Name="AlertRetentionHoldWarnRatioLabel" Text="Retention held past" VerticalAlignment="Center"
+                                    <TextBlock x:Name="AlertRetentionHoldWarnRatioLabel" Text="Old data kept past" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AlertRetentionHoldWarnRatioLabel}" x:Name="AlertRetentionHoldWarnRatioBox" Width="55" Text="2.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="x its horizon; critical at" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBlock TextWrapping="Wrap" Text="x its retention period, critical at" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.Name="Retention held, critical at" x:Name="AlertRetentionHoldCriticalRatioBox" Width="55" Text="4.0" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="x (2.0 or above; healthy chunk granularity reaches 1.4x)" VerticalAlignment="Center" Margin="2,0,0,0"
+                                    <TextBox AutomationProperties.Name="Retention held, critical at" x:Name="AlertRetentionHoldCriticalRatioBox" Width="55" Text="4.0" Margin="6,0,0,0" VerticalAlignment="Center" ToolTip="Normal chunk dropping reaches about 1.4x."/>
+                                    <TextBlock TextWrapping="Wrap" Text="x, 2.0 or above" VerticalAlignment="Center" Margin="2,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                             </StackPanel>
@@ -704,7 +670,7 @@
                                     <TextBlock Text="max" VerticalAlignment="Center" Margin="8,0,4,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Per-event notifications per cycle, maximum" x:Name="AlertPerEventMaxBox" Width="40" TextAlignment="Center" VerticalAlignment="Center"/>
-                                    <TextBlock Text="/cycle" VerticalAlignment="Center" Margin="4,0,0,0"
+                                    <TextBlock Text="per cycle" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <TextBlock x:Name="AlertPreviewText" FontSize="11" FontStyle="Italic"
@@ -714,21 +680,17 @@
                                      delivery the channel sections configure. Mutes decide whether, routes decide where. -->
                                 <Button x:Name="ManageNotificationRoutesButton" Content="Manage _Notification Routes..."
                                         Click="ManageNotificationRoutesButton_Click" HorizontalAlignment="Left"
-                                        Padding="12,4" Margin="20,8,0,4"/>
-                                <TextBlock Text="Send alert families (self-monitor, reports, agent-jobs, performance) or single alerts to different Teams / Slack / PagerDuty / webhook / email destinations than the channels configured below. With no routes every alert goes to every configured channel."
-                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           Margin="20,0,0,0" TextWrapping="Wrap"/>
+                                        Padding="12,4" Margin="20,8,0,4" ToolTip="Send alert families (self-monitor, reports, agent-jobs, performance) or single alerts to&#x0a;different Teams / Slack / PagerDuty / webhook / email destinations than the channels&#x0a;configured below. With no routes every alert goes to every configured channel."/>
+                                <TextBlock Text="A route sends some alerts to other destinations than the ones below." FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
                         <!-- Email Alerts (Optional) -->
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
                                 <TextBlock Text="Email Alerts (Optional)" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBlock Text="Send email notifications alongside system tray alerts. Requires an SMTP server."
-                                           FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 <CheckBox x:Name="SmtpEnabledCheckBox" Content="Enable email alerts" Margin="0,8,0,0"
-                                          Foreground="{DynamicResource ForegroundBrush}" Checked="SmtpEnabledCheckBox_Changed" Unchecked="SmtpEnabledCheckBox_Changed"/>
-                                <CheckBox x:Name="EmailSendResolutionsCheckBox" Content="Send resolutions: tell the recipients when the alert clears" Margin="20,4,0,0"
+                                          Foreground="{DynamicResource ForegroundBrush}" Checked="SmtpEnabledCheckBox_Changed" Unchecked="SmtpEnabledCheckBox_Changed" ToolTip="Send email notifications alongside system tray alerts. Requires an SMTP server."/>
+                                <CheckBox x:Name="EmailSendResolutionsCheckBox" Content="Send a message when the alert clears" Margin="20,4,0,0"
                                           Foreground="{DynamicResource ForegroundBrush}" ToolTip="When an alert clears, send that to the destinations its fire reached. A notification route can override this for its own destinations."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
@@ -789,11 +751,9 @@
                             <StackPanel>
                                 <!-- Microsoft Teams -->
                                 <TextBlock Text="Microsoft Teams Notifications" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBlock Text="Send alert notifications to a Teams channel via incoming webhook. Color-coded accent bars indicate alert severity."
-                                           FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 <CheckBox x:Name="TeamsWebhookEnabledCheckBox" Content="Enable Teams notifications" Margin="0,8,0,0"
-                                          Foreground="{DynamicResource ForegroundBrush}" Checked="TeamsWebhookEnabledCheckBox_Changed" Unchecked="TeamsWebhookEnabledCheckBox_Changed"/>
-                                <CheckBox x:Name="TeamsSendResolutionsCheckBox" Content="Send resolutions: tell Teams when the alert clears" Margin="20,4,0,0"
+                                          Foreground="{DynamicResource ForegroundBrush}" Checked="TeamsWebhookEnabledCheckBox_Changed" Unchecked="TeamsWebhookEnabledCheckBox_Changed" ToolTip="Send alert notifications to a Teams channel via incoming webhook. Color-coded accent bars&#x0a;indicate alert severity."/>
+                                <CheckBox x:Name="TeamsSendResolutionsCheckBox" Content="Send a message when the alert clears" Margin="20,4,0,0"
                                           Foreground="{DynamicResource ForegroundBrush}" ToolTip="When an alert clears, send that to the destinations its fire reached. A notification route can override this for its own destinations."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
@@ -835,11 +795,9 @@
                                 <!-- Slack -->
                                 <TextBlock Text="Slack Notifications" FontSize="14" FontWeight="SemiBold"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,20,0,0"/>
-                                <TextBlock Text="Send alert notifications to a Slack channel via incoming webhook. Color-coded sidebar indicates alert severity."
-                                           FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 <CheckBox x:Name="SlackWebhookEnabledCheckBox" Content="Enable Slack notifications" Margin="0,8,0,0"
-                                          Foreground="{DynamicResource ForegroundBrush}" Checked="SlackWebhookEnabledCheckBox_Changed" Unchecked="SlackWebhookEnabledCheckBox_Changed"/>
-                                <CheckBox x:Name="SlackSendResolutionsCheckBox" Content="Send resolutions: tell Slack when the alert clears" Margin="20,4,0,0"
+                                          Foreground="{DynamicResource ForegroundBrush}" Checked="SlackWebhookEnabledCheckBox_Changed" Unchecked="SlackWebhookEnabledCheckBox_Changed" ToolTip="Send alert notifications to a Slack channel via incoming webhook. Color-coded sidebar&#x0a;indicates alert severity."/>
+                                <CheckBox x:Name="SlackSendResolutionsCheckBox" Content="Send a message when the alert clears" Margin="20,4,0,0"
                                           Foreground="{DynamicResource ForegroundBrush}" ToolTip="When an alert clears, send that to the destinations its fire reached. A notification route can override this for its own destinations."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
@@ -880,7 +838,7 @@
                                      alerts go to a webhook. -->
                                 <TextBlock Text="Slack Bot" FontSize="13" FontWeight="SemiBold"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,16,0,0"/>
-                                <TextBlock Text="The bot posts each investigation request into one Slack thread. The bot token starts with xoxb- and the app-level token with xapp-; both are stored sealed. A route's Slack bot channel field lists the scopes the app needs."
+                                <TextBlock Text="The bot posts each investigation request into one Slack thread."
                                            FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
@@ -909,10 +867,8 @@
                                 <!-- PagerDuty -->
                                 <TextBlock Text="PagerDuty Notifications" FontSize="14" FontWeight="SemiBold"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,20,0,0"/>
-                                <TextBlock Text="Send alert notifications to PagerDuty via the Events API v2. Alerts trigger a PagerDuty incident; repeated alerts for the same condition correlate into the same incident."
-                                           FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 <CheckBox x:Name="PagerDutyWebhookEnabledCheckBox" Content="Enable PagerDuty notifications" Margin="0,8,0,0"
-                                          Foreground="{DynamicResource ForegroundBrush}" Checked="PagerDutyWebhookEnabledCheckBox_Changed" Unchecked="PagerDutyWebhookEnabledCheckBox_Changed"/>
+                                          Foreground="{DynamicResource ForegroundBrush}" Checked="PagerDutyWebhookEnabledCheckBox_Changed" Unchecked="PagerDutyWebhookEnabledCheckBox_Changed" ToolTip="Send alert notifications to PagerDuty via the Events API v2. Alerts trigger a PagerDuty&#x0a;incident; repeated alerts for the same condition correlate into the same incident."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="110"/>
@@ -931,8 +887,8 @@
                                              ToolTip="The 32-character Integration Key from a PagerDuty Events API v2 integration"/>
 
                                     <TextBlock Grid.Row="1" Grid.Column="0" Text="" VerticalAlignment="Center" Margin="0,0,8,4"/>
-                                    <CheckBox Grid.Row="1" Grid.Column="1" x:Name="PagerDutyEuRegionCheckBox" Content="Use EU data center (events.eu.pagerduty.com)"
-                                              Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
+                                    <CheckBox Grid.Row="1" Grid.Column="1" x:Name="PagerDutyEuRegionCheckBox" Content="Use EU data center"
+                                              Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4" ToolTip="events.eu.pagerduty.com"/>
 
                                     <TextBlock Grid.Row="2" Grid.Column="0" Text="" VerticalAlignment="Center" Margin="0,0,8,4"/>
                                     <CheckBox Grid.Row="2" Grid.Column="1" x:Name="PagerDutyAutoResolveCheckBox" Content="Auto-resolve the incident when the alert's condition clears"
@@ -961,11 +917,9 @@
                                 <!-- Generic webhook -->
                                 <TextBlock Text="Generic Webhook (HTTP POST)" FontSize="14" FontWeight="SemiBold"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,20,0,0"/>
-                                <TextBlock Text="POST alerts as JSON to any endpoint, for example PagerDuty, Opsgenie, n8n, or a GitHub repository_dispatch that re-runs a workflow. Use this to trigger automation when an alert fires (for example, re-adding your IP to an Azure SQL firewall rule after a connection is lost)."
-                                           FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 <CheckBox x:Name="GenericWebhookEnabledCheckBox" Content="Enable generic webhook" Margin="0,8,0,0"
-                                          Foreground="{DynamicResource ForegroundBrush}" Checked="GenericWebhookEnabledCheckBox_Changed" Unchecked="GenericWebhookEnabledCheckBox_Changed"/>
-                                <CheckBox x:Name="GenericSendResolutionsCheckBox" Content="Send resolutions: tell the webhook when the alert clears" Margin="20,4,0,0"
+                                          Foreground="{DynamicResource ForegroundBrush}" Checked="GenericWebhookEnabledCheckBox_Changed" Unchecked="GenericWebhookEnabledCheckBox_Changed" ToolTip="POST alerts as JSON to any endpoint, for example PagerDuty, Opsgenie, n8n, or a GitHub&#x0a;repository_dispatch that re-runs a workflow. Use this to trigger automation when an alert&#x0a;fires (for example, re-adding your IP to an Azure SQL firewall rule after a connection is&#x0a;lost)."/>
+                                <CheckBox x:Name="GenericSendResolutionsCheckBox" Content="Send a message when the alert clears" Margin="20,4,0,0"
                                           Foreground="{DynamicResource ForegroundBrush}" ToolTip="When an alert clears, send that to the destinations its fire reached. A notification route can override this for its own destinations."/>
                                 <Grid Margin="20,6,0,0">
                                     <Grid.ColumnDefinitions>
@@ -1033,12 +987,12 @@
                                     <Run FontFamily="Consolas" Text="{}{{metric}} {{server}} {{value}} {{threshold}} {{severity}} {{context}} {{detail}} {{timestamp}} {{status}}"/>
                                 </TextBlock>
                                 <TextBlock Margin="20,4,0,0" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}">
-                                    <Run Text="Automation placeholders: the first two substitute RAW JSON values (use them unquoted, e.g. &quot;context&quot;: {{context_json}}): "/>
+                                    <Run Text="context_json and incidents_json are raw JSON, so use them unquoted: "/>
                                     <Run FontFamily="Consolas" Text="{}{{context_json}} {{incidents_json}} {{dedup_key}} {{resource_name}} {{database}} {{triage_url}}"/>
                                 </TextBlock>
                                 <TextBlock Margin="20,4,0,0" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}">
                                     <Run FontFamily="Consolas" Text="{}{{investigation_json}}"/>
-                                    <Run Text=" : the investigation request the alert opened or joined, as one JSON object (unquoted it is the object, inside quotes its escaped text); empty when the alert opened none (no agent level on its route, muted, a report or a recovery). Once an agent has claimed the request it carries the brief, masked at mcp.dataDetail: at full, the shipped default, that is the brief as stored (findings, approved notes, the environment profile, earlier agents' root causes, the alerts' details), sent to this URL."/>
+                                    <Run Text=": the investigation request this alert opened or joined, empty when none. Once an agent claims it, this URL receives the brief, masked at mcp.dataDetail." ToolTip="the investigation request the alert opened or joined, as one JSON object (unquoted it is&#x0a;the object, inside quotes its escaped text); empty when the alert opened none (no agent&#x0a;level on its route, muted, a report or a recovery). Once an agent has claimed the request&#x0a;it carries the brief, masked at mcp.dataDetail: at full, the shipped default, that is the&#x0a;brief as stored (findings, approved notes, the environment profile, earlier agents&#x27; root&#x0a;causes, the alerts&#x27; details), sent to this URL."/>
                                 </TextBlock>
                                 <TextBlock Margin="20,6,0,0" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}">
                                     <Run FontWeight="SemiBold" Text="Example: re-run a GitHub Actions workflow when an alert fires:"/>
@@ -1088,26 +1042,20 @@
                                 <Button x:Name="ManageMuteRulesButton" Content="_Manage Mute Rules..."
                                         Click="ManageMuteRulesButton_Click" HorizontalAlignment="Left"
                                         Padding="12,4" Margin="20,4,0,4"/>
-                                <TextBlock Text="Create rules to suppress specific recurring alerts while still logging them."
+                                <TextBlock Text="Muted alerts are still logged."
                                            FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
                                            Margin="20,0,0,0" TextWrapping="Wrap"/>
                                 <!-- #5632 Phase A: the investigations an agent route opens; on the Muting and triage tab with the mute rules (#5846). -->
                                 <Button x:Name="ManageInvestigationsButton" Content="Manage _Investigations..."
                                         Click="ManageInvestigationsButton_Click" HorizontalAlignment="Left"
-                                        Padding="12,4" Margin="20,8,0,4"/>
-                                <TextBlock Text="The requests an agent route hands to your own agent, with their reports and journal; the notes a brief may carry; and the environment profile per fleet, server or tag."
-                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           Margin="20,0,0,0" TextWrapping="Wrap"/>
+                                        Padding="12,4" Margin="20,8,0,4" ToolTip="The requests an agent route hands to your own agent, with their reports and journal; the&#x0a;notes a brief may carry; and the environment profile per fleet, server or tag."/>
                                 <!-- #7107: the people the agents' requests and approvals will know, their identities and grants. -->
                                 <Button x:Name="ManagePeopleButton" Content="Manage _People..."
                                         Click="ManagePeopleButton_Click" HorizontalAlignment="Left"
-                                        Padding="12,4" Margin="20,8,0,4"/>
-                                <TextBlock Text="The people who work with the agents, the web sign-in and Slack identities that map to each, and what each may do. An approve grant decides who can approve the actions an agent proposes."
-                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           Margin="20,0,0,0" TextWrapping="Wrap"/>
+                                        Padding="12,4" Margin="20,8,0,4" ToolTip="The people who work with the agents, the web sign-in and Slack identities that map to&#x0a;each, and what each may do. An approve grant decides who can approve the actions an agent&#x0a;proposes."/>
                             </StackPanel>
                         </Border>
-                        <TextBlock Style="{StaticResource ScopeLineStyle}" Text="This viewer only. The defaults below apply to what you do in this viewer."/>
+                        <TextBlock Style="{StaticResource ScopeLineStyle}" Text="This viewer only."/>
                         <Border x:Name="ViewerOnlyTriageDefaults" Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
                                 <TextBlock Text="Triage Defaults" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
@@ -1136,7 +1084,7 @@
                             <StackPanel>
                                 <!-- Automated Analysis -->
                                 <TextBlock Text="Automated Analysis" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBlock Text="Periodically run the triage engine and record findings in the Alerts tab. Notifications below are optional. Analysis runs and stores findings even with notifications off."
+                                <TextBlock Text="Findings show in the Alerts tab, with or without notifications."
                                            FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
                                            Margin="0,4,0,4" TextWrapping="Wrap"/>
                                 <CheckBox x:Name="AnalysisEnabledCheckBox" Content="Enable automated analysis"
@@ -1154,7 +1102,7 @@
                                     <TextBlock x:Name="AnalysisNotifySeverityLabel" TextWrapping="Wrap" Text="Notify on finding severity at or above" VerticalAlignment="Center" Margin="0,0,8,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AnalysisNotifySeverityLabel}" x:Name="AnalysisNotifySeverityBox" Width="55" TextAlignment="Center" VerticalAlignment="Center"/>
-                                    <TextBlock Text="(0.0 - 2.0)" VerticalAlignment="Center" Margin="4,0,0,0"
+                                    <TextBlock Text="0.0 to 2.0" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 </WrapPanel>
                                 <!-- #2107: was a hardcoded 360 while Lite always honored a configured value. -->
@@ -1162,7 +1110,7 @@
                                     <TextBlock x:Name="AnalysisNotifyCooldownLabel" TextWrapping="Wrap" Text="Re-notify an unchanged finding after" VerticalAlignment="Center" Margin="0,0,8,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=AnalysisNotifyCooldownLabel}" x:Name="AnalysisNotifyCooldownBox" Width="55" TextAlignment="Center" VerticalAlignment="Center"/>
-                                    <TextBlock Text="minutes (30 - 10080)" VerticalAlignment="Center" Margin="4,0,0,0"
+                                    <TextBlock Text="minutes, 30 to 10080" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 </WrapPanel>
                                 <!-- #3712 (V137): where a notify-worthy but UNCORROBORATED finding goes — one fact in its chain and no
@@ -1174,19 +1122,19 @@
                                      Tag is the stored wire spelling (or empty for NULL) so the code-behind maps without a lookup
                                      table; the routing decision itself is unchanged — a corroborated finding pages under any item. -->
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
-                                    <TextBlock x:Name="AnalysisUncorroboratedRouteLabel" TextWrapping="Wrap" Text="Route a lone uncorroborated finding to" VerticalAlignment="Center" Margin="0,0,8,0"
+                                    <TextBlock x:Name="AnalysisUncorroboratedRouteLabel" TextWrapping="Wrap" Text="Findings with a single supporting fact" VerticalAlignment="Center" Margin="0,0,8,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <ComboBox AutomationProperties.LabeledBy="{Binding ElementName=AnalysisUncorroboratedRouteLabel}" x:Name="AnalysisUncorroboratedRouteBox" Width="380" VerticalAlignment="Center"
                                               ToolTip="A finding with ONE fact in its chain and no matched co-fire check. Digest: recorded (Alert History status Digest), shown on the web and MCP surfaces the moment it fires, and named once a day in the Daily Digest, never a page. Page: the pre-#3712 behaviour, every finding at or above the severity floor pages. Use the service's darling.json value: clears the store column so analysis.uncorroboratedRoute in the service's file decides (its shipped default is Digest). Digest or Page set here wins over the file and reaches the running service within one collection sweep; a corroborated finding pages whichever you choose. Escalation is the corroboration event: a digest-routed single that later gains a fact pages then, as a new firing.">
-                                        <ComboBoxItem Content="Digest: recorded and shown, never paged (recommended)" Tag="digest"/>
-                                        <ComboBoxItem Content="Page: every notify-worthy finding pages (pre-#3712)" Tag="page"/>
-                                        <ComboBoxItem Content="Use the service's darling.json value (store column cleared)" Tag=""/>
+                                        <ComboBoxItem Content="Digest only, no page" Tag="digest"/>
+                                        <ComboBoxItem Content="Page on every finding worth notifying" Tag="page"/>
+                                        <ComboBoxItem Content="Use the darling.json value" Tag=""/>
                                     </ComboBox>
                                 </WrapPanel>
                                 <TextBlock Text="{x:Static local:ViewerLabels.UncorroboratedRouteNote}"
                                            FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
                                            Margin="20,2,0,0" TextWrapping="Wrap"/>
-                                <TextBlock Text="Requires SMTP or a webhook configured on the Delivery tab for delivery; findings are recorded in the Alerts tab either way."
+                                <TextBlock Text="Notifications need SMTP or a webhook, set on the Delivery tab."
                                            FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
                                            Margin="20,4,0,0" TextWrapping="Wrap"/>
 
@@ -1195,16 +1143,16 @@
                                      which is the muted-mode contract's whole point. -->
                                 <TextBlock Text="Fleet Sweep Reports" FontWeight="SemiBold" FontSize="12"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,14,0,4"/>
-                                <TextBlock Text="Periodically sweep the whole fleet into a stateful report: per-server health verdicts, changes since the previous sweep, and watch items. Runs even when alerts are disabled: a muted fleet still gets a readable ledger of what would have paged."
+                                <TextBlock Text="Runs even when alerts are off."
                                            FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
                                            Margin="20,0,0,4" TextWrapping="Wrap"/>
                                 <CheckBox x:Name="FleetSweepEnabledCheckBox" Content="Enable fleet sweep reports"
-                                          Margin="20,4,0,0" Foreground="{DynamicResource ForegroundBrush}"/>
+                                          Margin="20,4,0,0" Foreground="{DynamicResource ForegroundBrush}" ToolTip="Sweeps the whole fleet into a report: a health verdict per server, changes since the last&#x0a;sweep, and watch items. A muted fleet still shows what would have alerted."/>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="FleetSweepIntervalLabel" Text="Sweep the fleet every" VerticalAlignment="Center" Margin="0,0,8,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=FleetSweepIntervalLabel}" x:Name="FleetSweepIntervalBox" Width="45" TextAlignment="Center" VerticalAlignment="Center"/>
-                                    <TextBlock Text="minutes (15 - 1440)" VerticalAlignment="Center" Margin="4,0,0,0"
+                                    <TextBlock Text="minutes, 15 to 1440" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 </WrapPanel>
 
@@ -1212,30 +1160,28 @@
                                      service sends it to the routes for the "reports" family or the "Daily Health Report" metric. -->
                                 <TextBlock Text="Daily Health Report" FontWeight="SemiBold" FontSize="12"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="20,14,0,4"/>
-                                <TextBlock Text="One report a day on the last 24 hours across the fleet, sent through your notification channels at the time below. Off by default. To send it to chosen recipients only, add a notification route for the reports family or the Daily Health Report metric."
-                                           FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                           Margin="20,0,0,4" TextWrapping="Wrap"/>
                                 <CheckBox x:Name="DailyReportEnabledCheckBox" Content="Send a daily health report"
-                                          Margin="20,4,0,0" Foreground="{DynamicResource ForegroundBrush}"/>
+                                          Margin="20,4,0,0" Foreground="{DynamicResource ForegroundBrush}" ToolTip="One report a day on the last 24 hours across the fleet, sent through your notification&#x0a;channels at the time below. Off by default. To send it to chosen recipients only, add a&#x0a;notification route for the reports family or the Daily Health Report metric."/>
+                                <TextBlock Text="Covers the last 24 hours and goes to your notification channels." FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="24,2,0,0" TextWrapping="Wrap"/>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="DailyReportSendAtLabel" Text="Send at" VerticalAlignment="Center" Margin="0,0,8,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=DailyReportSendAtLabel}" x:Name="DailyReportSendAtBox" Width="60" TextAlignment="Center" VerticalAlignment="Center"/>
-                                    <TextBlock Text="(HH:mm, 24-hour)" VerticalAlignment="Center" Margin="4,0,0,0"
+                                    <TextBlock Text="HH:mm, 24-hour" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="DailyReportTimeZoneLabel" Text="Time zone" VerticalAlignment="Center" Margin="0,0,8,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=DailyReportTimeZoneLabel}" x:Name="DailyReportTimeZoneBox" Width="220" VerticalAlignment="Center"/>
-                                    <TextBlock Text="(an IANA id such as America/New_York; blank uses the service host's zone)" VerticalAlignment="Center" Margin="4,0,0,0"
+                                    <TextBlock Text="IANA name such as America/New_York, blank = service host" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
                                     <TextBlock x:Name="DailyReportTitleLabel" Text="Title" VerticalAlignment="Center" Margin="0,0,8,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.LabeledBy="{Binding ElementName=DailyReportTitleLabel}" x:Name="DailyReportTitleBox" Width="260" MaxLength="100" VerticalAlignment="Center"/>
-                                    <TextBlock Text="(optional; blank uses Daily Health Report)" VerticalAlignment="Center" Margin="4,0,0,0"
+                                    <TextBlock Text="blank = Daily Health Report" VerticalAlignment="Center" Margin="4,0,0,0"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 </WrapPanel>
                             </StackPanel>
@@ -1246,12 +1192,12 @@
             <TabItem x:Name="AccessTab" Header="Access">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Margin="0,12,8,0">
-                        <TextBlock Style="{StaticResource ScopeLineStyle}" Text="Changes the Darling service: what it serves to every viewer, browser and MCP client."/>
+                        <TextBlock Style="{StaticResource ScopeLineStyle}" Text="Changes the Darling service for every viewer, browser and MCP client."/>
                         <!-- MCP Server Settings -->
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
                                 <TextBlock Text="MCP Server (LLM Tool Access)" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBlock Text="Allows LLM clients (Claude Code, etc.) to query monitoring data via the Model Context Protocol. The MCP server is hosted by the Darling service."
+                                <TextBlock Text="Lets LLM tools such as Claude Code query monitoring data."
                                            FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
                                     <CheckBox x:Name="McpEnabledCheckBox" Content="Enable MCP server" VerticalAlignment="Center"
@@ -1270,9 +1216,6 @@
                                 <TextBlock x:Name="McpStatusText" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,6,0,0" TextWrapping="Wrap"/>
                                 <WrapPanel Orientation="Horizontal" Margin="0,6,0,0">
                                     <Button x:Name="CopyMcpCommandButton" Content="Cop_y Setup Command" Click="CopyMcpCommandButton_Click"/>
-                                    <TextBlock TextWrapping="Wrap" Text="Works with Claude Code. Other LLMs may apply, but why would you?"
-                                               FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                               VerticalAlignment="Center" Margin="8,0,0,0"/>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
@@ -1281,11 +1224,11 @@
                         <Border Background="{DynamicResource BackgroundLightBrush}" CornerRadius="4" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
                                 <TextBlock Text="Web Dashboard (Browser Access)" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBlock Text="Serves a read-only monitoring dashboard over HTTP so a browser can view the fleet. Loopback-only by default; configure LAN exposure in darling.json. The dashboard is hosted by the Darling service."
+                                <TextBlock Text="Read-only. This machine only, unless darling.json opens it to the LAN."
                                            FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
                                     <CheckBox x:Name="WebEnabledCheckBox" Content="Enable web dashboard" VerticalAlignment="Center"
-                                              Foreground="{DynamicResource ForegroundBrush}"/>
+                                              Foreground="{DynamicResource ForegroundBrush}" ToolTip="The dashboard is served over HTTP by the Darling service."/>
                                     <TextBlock Text="Port:" VerticalAlignment="Center" Margin="20,0,6,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
                                     <TextBox AutomationProperties.Name="Web dashboard port" x:Name="WebPortTextBox" Width="70" Text="5153" VerticalAlignment="Center"/>
@@ -1298,9 +1241,6 @@
                                 <TextBlock x:Name="WebStatusText" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,6,0,0"/>
                                 <WrapPanel Orientation="Horizontal" Margin="0,6,0,0">
                                     <Button x:Name="CopyWebUrlButton" Content="Copy _URL" Click="CopyWebUrlButton_Click"/>
-                                    <TextBlock TextWrapping="Wrap" Text="Open this URL in a browser on this machine (or across the LAN when exposed)."
-                                               FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                               VerticalAlignment="Center" Margin="8,0,0,0"/>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
@@ -1354,8 +1294,8 @@
                                 <WrapPanel Orientation="Horizontal" Margin="0,10,0,0">
                                     <TextBlock x:Name="ConnectionTimeoutLabel" Text="Connection timeout:" VerticalAlignment="Center"
                                                Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,8,0"/>
-                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=ConnectionTimeoutLabel}" x:Name="ConnectionTimeoutBox" Width="50" Text="5" VerticalAlignment="Center"/>
-                                    <TextBlock TextWrapping="Wrap" Text="seconds (5–60, increase for VPN/remote connections)"
+                                    <TextBox AutomationProperties.LabeledBy="{Binding ElementName=ConnectionTimeoutLabel}" x:Name="ConnectionTimeoutBox" Width="50" Text="5" VerticalAlignment="Center" ToolTip="Raise it for VPN or remote connections."/>
+                                    <TextBlock TextWrapping="Wrap" Text="seconds, 5 to 60"
                                                FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
                                                VerticalAlignment="Center" Margin="6,0,0,0"/>
                                 </WrapPanel>
@@ -1367,9 +1307,6 @@
                                         <ComboBoxItem Content="Semicolon (;)" Tag=";"/>
                                         <ComboBoxItem Content="Tab" Tag="&#x9;"/>
                                     </ComboBox>
-                                    <TextBlock TextWrapping="Wrap" Text="auto-detected from locale"
-                                               FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
-                                               VerticalAlignment="Center" Margin="6,0,0,0"/>
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
                                     <TextBlock x:Name="TimeDisplayModeLabel" Text="Show timestamps in:" VerticalAlignment="Center"
