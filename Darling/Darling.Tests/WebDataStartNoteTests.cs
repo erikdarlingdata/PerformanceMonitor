@@ -481,7 +481,7 @@ public sealed class WebDataStartNoteTests
         if (!WebRangeKeptHistoryBehaviourTests.TryRun("floorTableTruncated", out var r)) return;
 
         var notice = Assert.Single(Strings(r, "notices"));
-        Assert.StartsWith("Data starts 2026-01-02 00:00 UTC", notice, StringComparison.Ordinal);
+        Assert.StartsWith("Partial window: this panel's data starts at 2026-01-02 00:00 UTC", notice, StringComparison.Ordinal);
         Assert.Single(Strings(r, "fetches"));
         Assert.Empty(Strings(r, "errors"));
     }
