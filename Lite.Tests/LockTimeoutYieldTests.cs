@@ -7,6 +7,7 @@
  */
 
 using System;
+using Lite.Tests.Helpers;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Services;
 using Xunit;
