@@ -145,6 +145,7 @@ public sealed class PgPlanCaptureReadinessLogCaptureLiveTests
 
         Assert.True(facets["library_loaded"].Satisfied, facets["library_loaded"].Detail);
         Assert.Contains("session_preload_libraries", facets["library_loaded"].Observed, StringComparison.Ordinal);
+        Assert.Contains("the monitoring login's own session", facets["library_loaded"].Detail, StringComparison.Ordinal);
     }
 
     [Fact]

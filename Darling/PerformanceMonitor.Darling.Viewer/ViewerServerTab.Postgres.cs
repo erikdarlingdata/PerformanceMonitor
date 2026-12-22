@@ -1577,7 +1577,7 @@ public partial class ViewerServerTab
     /// unmet, built from the facet rows. The long explanation that used to be the whole note is kept as the hover text.
     /// </summary>
     /// <param name="facets">Every facet row, with whether it is met.</param>
-    /// <param name="engineLimited">#8912: the facets that are an Aurora engine limit (unmet, and no setting meets them, which holds before PostgreSQL 14). They are counted out of
+    /// <param name="engineLimited">#8912: the facets that are an engine limit, unmet with no setting that meets them: plan_attribution on Aurora before PostgreSQL 14, log_capture on Azure. They are counted out of
     /// the unmet list and named on their own, because the operator has nothing left to change for them.</param>
     internal static PanelNoteText PlanCaptureReadinessNote(IReadOnlyList<(string Facet, bool IsSatisfied)> facets, IReadOnlySet<string>? engineLimited = null)
     {

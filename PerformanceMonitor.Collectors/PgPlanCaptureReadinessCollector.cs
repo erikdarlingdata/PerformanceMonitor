@@ -280,7 +280,9 @@ SELECT
     CASE WHEN p.loaded AND NOT p.shared_loaded THEN 'session_preload_libraries=' || p.session_preload
          ELSE coalesce(p.preload, '(unreadable)') END                             AS observed,
     CASE WHEN p.loaded AND NOT p.shared_loaded
-         THEN 'auto_explain is loaded through session_preload_libraries, which loads it in each new session with no restart.'
+         THEN 'auto_explain is loaded through session_preload_libraries, which loads it in each new session with no restart. '
+              || 'This is the value the monitoring login''s own session has. If it was set with ALTER ROLE or ALTER DATABASE, '
+              || 'other logins or databases can have a different one, and their statements write no plan without it.'
          ELSE 'auto_explain must be listed in shared_preload_libraries. On Aurora/RDS this is a custom CLUSTER '
               || 'parameter group plus a WRITER REBOOT - it cannot be turned on with SET or ALTER SYSTEM.'
     END::text                                                                     AS detail
