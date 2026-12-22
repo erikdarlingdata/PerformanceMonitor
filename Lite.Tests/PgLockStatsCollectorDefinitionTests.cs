@@ -98,27 +98,20 @@ public class PgLockStatsCollectorDefinitionTests
             PgLockStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "relation_oid").Type);
 
     /// <summary>
-    /// The collector excludes its own backend. Without it every snapshot reports the AccessShareLocks the
-    /// collector itself holds on the catalogs it is reading — the same self-marker rule the statement
-    /// collector applies.
+    /// The collector excludes its own backend, NULL-safely: a prepared transaction's lock has a NULL pid and must survive (#12639).
     /// </summary>
     [Fact]
     public void ItExcludesItsOwnBackend()
-        => Assert.Matches(new Regex(@"l\.pid\s*<>\s*pg_catalog\.pg_backend_pid\(\)"), Sql());
+        => Assert.Matches(new Regex(@"l\.pid\s+IS DISTINCT FROM\s+pg_catalog\.pg_backend_pid\(\)"), Sql());
 
-    /// <summary>
-    /// Wait time is measured from <c>state_change</c>, not <c>query_start</c>. A backend waiting on a lock
-    /// has been in its current STATE since it began waiting, whereas <c>query_start</c> also covers the work
-    /// it did before hitting the lock — which would overstate every wait by however long the statement had
-    /// already been running.
-    /// </summary>
+    /// <summary>PostgreSQL 13 has no <c>pg_locks.waitstart</c>, so the query must not name it there (#12639).</summary>
     [Fact]
-    public void WaitTime_ComesFromStateChange_NotQueryStart()
+    public void WaitTime_IsNullBeforePostgres14()
     {
-        var sql = Sql();
+        var sql = PgLockStatsCollector.BuildQueryText(13);
 
-        Assert.Contains("a.state_change", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("a.query_start", sql, StringComparison.Ordinal);
+        Assert.Contains("NULL::double precision AS oldest_wait_ms", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("l.waitstart", sql, StringComparison.Ordinal);
     }
 
     /// <summary>
