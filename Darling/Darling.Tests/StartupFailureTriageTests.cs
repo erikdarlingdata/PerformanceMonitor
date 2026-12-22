@@ -281,6 +281,7 @@ public class StartupFailureTriageTests
     [Fact]
     public async Task TheApplierCommitsEachRungsDdlAndItsStampInOneTransaction()
     {
+        /* #1776 own-store: the rung runs on its own scratch database. */
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "DARLING_TEST_PG is not set");
         var ct = TestContext.Current.CancellationToken;
