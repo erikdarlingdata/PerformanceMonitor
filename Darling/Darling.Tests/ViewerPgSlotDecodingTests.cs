@@ -9,7 +9,7 @@
 using System;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
-using PgDisplay = PerformanceMonitor.Darling.Viewer.ViewerPostgresDisplay;
+using PerformanceMonitor.Darling.Viewer;
 
 namespace Darling.Tests;
 
