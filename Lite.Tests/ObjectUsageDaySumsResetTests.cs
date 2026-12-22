@@ -500,6 +500,157 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         await AssertReadEqualsScanAsync(service, start, plan);
     }
 
+    /// <summary>One pass, the days it built and whether it asked to run again after the next CHECKPOINT (#12772).</summary>
+    private async Task<(int Built, bool AfterMeasure)> CappedPassAsync(HotStoreResetLimit limit, Action<string>? afterStep = null)
+    {
+        var afterMeasure = false;
+        var built = await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
+            resetPoint: limit, afterStep: afterStep, moreDueAfterMeasure: () => afterMeasure = true);
+        return (built, afterMeasure);
+    }
+
+    private Task<bool> SumsAreInFileAsync() =>
+        ObjectUsageDaySums.SumsAreInFileAsync(_store!, logger: null, TestContext.Current.CancellationToken);
+
+    [Fact]
+    public async Task PassesTheDayCapEnded_RunAgainOnceACheckpointWritesTheSums_UntilEveryDayIsBuilt()
+    {
+        await SeedSixDaysAsync(fillerRows: 20000);
+        var lastRun = DateTime.UtcNow;
+
+        var (built, afterMeasure) = await CappedPassAsync(Roomy());
+        var total = built;
+        for (var pass = 0; pass < 6 && afterMeasure; pass++)
+        {
+            _ = CheckpointedSumsBytes();
+            Assert.True(await SumsAreInFileAsync());
+            Assert.True(await CollectionBackgroundService.ObjectUsageDaySumsIsDueAsync(
+                _store!, logger: null, lastRun, afterMeasure, lastRun.AddMinutes(1), TestContext.Current.CancellationToken));
+            (built, afterMeasure) = await CappedPassAsync(Roomy());
+            total += built;
+        }
+
+        Assert.Equal(6, total);
+        Assert.False(afterMeasure);
+    }
+
+    [Fact]
+    public async Task ACappedPassWithNoCheckpointSince_IsNotDueUntilItsInterval()
+    {
+        await SeedSixDaysAsync();
+        var lastRun = DateTime.UtcNow;
+        var interval = CollectionBackgroundService.ObjectUsageDaySumsInterval;
+        Task<bool> Due(bool afterMeasure, DateTime now) => CollectionBackgroundService.ObjectUsageDaySumsIsDueAsync(
+            _store!, logger: null, lastRun, afterMeasure, now, TestContext.Current.CancellationToken);
+
+        Assert.Equal((1, true), await CappedPassAsync(Roomy()));
+        Assert.False(await SumsAreInFileAsync());
+        Assert.False(await Due(true, lastRun.AddMinutes(1)));
+        Assert.True(await Due(true, lastRun + interval));
+
+        /* A CHECKPOINT alone is not enough: the pass must have asked. */
+        _ = CheckpointedSumsBytes();
+        Assert.False(await Due(false, lastRun.AddMinutes(1)));
+        Assert.True(await Due(true, lastRun.AddMinutes(1)));
+    }
+
+    private Task<bool> DueAfterACappedPassAsync()
+    {
+        var lastRun = DateTime.UtcNow;
+        return CollectionBackgroundService.ObjectUsageDaySumsIsDueAsync(
+            _store!, logger: null, lastRun, true, lastRun.AddMinutes(1), TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task ACappedPassWhoseDaysAddNoBlock_IsDueAfterACheckpoint_AndGetsTheLargerCap()
+    {
+        await SeedSixDaysAsync();
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            for (var d = 8; d <= 30; d++)
+            {
+                Snapshot(connection, _today.AddDays(-d).AddHours(3), 1, 1, "Adhoc");
+            }
+        }
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            Assert.Equal((1, true), await CappedPassAsync(Roomy()));
+            _ = CheckpointedSumsBytes();
+        }
+
+        Assert.Equal((2, true), await CappedPassAsync(Roomy()));
+
+        /* The pass's two days fit in blocks already in use, so the CHECKPOINT leaves the block count as it was. */
+        var before = SumsBytesAsTheyStand();
+        Assert.Equal(before, CheckpointedSumsBytes());
+
+        Assert.True(await DueAfterACappedPassAsync());
+        Assert.Equal((4, true), await CappedPassAsync(Roomy()));
+    }
+
+    [Fact]
+    public async Task ACheckpointBeforeACappedPassReturns_LeavesTheNextPassDue_WithTheLargerCap()
+    {
+        await SeedSixDaysAsync();
+        Assert.Equal((1, true), await CappedPassAsync(Roomy()));
+        _ = CheckpointedSumsBytes();
+
+        var checkpoints = 0;
+        Assert.Equal((1, true), await CappedPassAsync(Roomy(), step =>
+        {
+            if (step == "day catalog")
+            {
+                checkpoints++;
+                _ = CheckpointedSumsBytes();
+            }
+        }));
+        Assert.Equal(1, checkpoints);
+
+        Assert.True(await DueAfterACappedPassAsync());
+        Assert.Equal((2, true), await CappedPassAsync(Roomy()));
+    }
+
+    [Fact]
+    public async Task APassTheSizeTargetHeldBack_DoesNotAskToRunAfterAMeasure()
+    {
+        await SeedSixDaysAsync(fillerRows: 20000);
+        Assert.Equal(1, await PassAsync(Roomy()));
+        _ = CheckpointedSumsBytes();
+        Assert.Equal(1, await PassAsync(Roomy()));
+        var twoDays = CheckpointedSumsBytes();
+
+        /* A cap of two days and room for one more: the pass builds one, the size target holds the next and the cap the rest. */
+        Assert.Equal((1, false), await CappedPassAsync(LimitWithTarget(twoDays * 1.75)));
+    }
+
+    [Fact]
+    public async Task APassTheDayCapEnded_AsksToRunAfterAMeasure_ThoughADayOfAServerNobodyReadIsHeldBack()
+    {
+        _ = await SeedSixDaysAsync();
+        await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        var limit = LimitWithTarget(1.9 * CheckpointedSumsBytes());
+        ObjectUsageDaySums.NoteAsked(_store!, ServerId, _today.AddHours(12));
+
+        /* The sums fill more than half of the target. The other server's day is held at that half, and the cap of six leaves one of the seven older days. */
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            Snapshot(connection, _today.AddDays(-3).AddHours(3), 1, 1, "Adhoc", ServerId + 1);
+            for (var d = 40; d <= 46; d++)
+            {
+                Snapshot(connection, _today.AddDays(-d).AddHours(3), 1, 1, "Adhoc");
+            }
+        }
+
+        Assert.Equal((6, true), await CappedPassAsync(limit));
+    }
+
     [Fact]
     public async Task SumsThePassesBuiltAfterAReset_AreKeptByTheNextReset_AndTheReadEqualsTheScan()
     {

@@ -60,13 +60,25 @@ internal static class ObjectUsageDaySums
     /// <summary>
     /// The bytes the sums tables and their catalog take, counted as the hot store's reset point is: the distinct blocks their segments and string
     /// overflow sit in (a shared block counts whole) times the block size (#12526). A segment no CHECKPOINT has written has no block and counts
-    /// nothing, so a pass measures at its start, projects its own growth from it, and measures again at its end (#12536, #12575).
+    /// nothing, so a pass projects its own growth from the measure at its start (#12536, #12575).
     /// </summary>
-    internal static long UsedBytes(DuckDBConnection connection)
+    internal static long UsedBytes(DuckDBConnection connection) => Measure(connection).Bytes;
+
+    /// <summary><see cref="UsedBytes"/>, and whether every segment of the sums tables is in the file, so the bytes hold every row (#12772).</summary>
+    private static (long Bytes, bool AllInFile) Measure(DuckDBConnection connection)
     {
-        var blocks = string.Join(" UNION ALL ", AllTables.Select(t =>
-            $"SELECT unnest(list_prepend(block_id, coalesce(additional_block_ids, [])))::BIGINT AS b FROM pragma_storage_info('{t}')"));
-        return Scalar(connection, $"SELECT (count(DISTINCT b) * (SELECT block_size FROM pragma_database_size() WHERE database_name = current_database()))::BIGINT FROM ({blocks}) WHERE b >= 0");
+        var segments = string.Join(" UNION ALL ", AllTables.Select(t =>
+            $"SELECT block_id, additional_block_ids, persistent FROM pragma_storage_info('{t}')"));
+        using var command = connection.CreateCommand();
+        command.CommandText = $@"
+WITH s AS MATERIALIZED ({segments})
+SELECT
+    (SELECT count(DISTINCT b) FROM (SELECT unnest(list_prepend(block_id, coalesce(additional_block_ids, [])))::BIGINT AS b FROM s) WHERE b >= 0)
+        * (SELECT block_size FROM pragma_database_size() WHERE database_name = current_database())::BIGINT,
+    (SELECT coalesce(bool_and(persistent), true) FROM s)";
+        using var reader = command.ExecuteReader();
+        reader.Read();
+        return (Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture), reader.GetBoolean(1));
     }
 
     /// <summary>True when <paramref name="usedBytes"/> of sums are within <see cref="ArchiveService.ObjectUsageSumsResetShare"/> of the reset point. The hot store reset keeps
@@ -306,14 +318,35 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// and past <see cref="UnaskedShare"/> of it for a server nobody asked about.
     /// Returns the days built. <paramref name="moreDueNow"/> is called when the budget ended the pass with days still due, no day cap held a day back,
     /// the size target held back no day of a server asked about and no writer waits, so the next pass can run at once (#12565).
+    /// <paramref name="moreDueAfterMeasure"/> is called when the day cap left days, the size target held back no day of a server asked
+    /// about and the pass built one, so the next pass
+    /// can run once <see cref="SumsAreInFileAsync"/> is true (#12772).
     /// <paramref name="afterStep"/> is a test seam called with the step's name after each hold.
     /// </summary>
     internal static async Task<int> BuildAsync(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken,
         Action<string>? afterStep = null, TimeSpan? budget = null, TimeProvider? time = null, HotStoreResetLimit? resetPoint = null,
-        Action? moreDueNow = null)
+        Action? moreDueNow = null, Action? moreDueAfterMeasure = null)
     {
-        return await Task.Run(() => Build(duckDb, logger, maxDays, nowUtc, afterStep, budget, time ?? TimeProvider.System, resetPoint, moreDueNow, cancellationToken), cancellationToken).ConfigureAwait(false);
+        return await Task.Run(() => Build(duckDb, logger, maxDays, nowUtc, afterStep, budget, time ?? TimeProvider.System, resetPoint, moreDueNow, moreDueAfterMeasure, cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>True when a CHECKPOINT has written every row of the sums, so a measure holds every built day (#12772). Changes nothing.
+    /// False when it cannot read the store.</summary>
+    internal static async Task<bool> SumsAreInFileAsync(DuckDbInitializer duckDb, ILogger? logger, CancellationToken cancellationToken)
+    {
+        return await Task.Run(() =>
+        {
+            try
+            {
+                return Held(duckDb, Measure, out _).AllInFile;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogDebug(ex, "Could not measure the object usage sums; the next pass runs after its interval");
+                return false;
+            }
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The days a pass tries before its budget can end it, so a store with many servers still builds the days a fixed pass built.</summary>
@@ -448,10 +481,6 @@ AND   c.day < CAST($3 AS DATE)";
         internal long LastRows;
         internal int LastDays;
 
-        /// <summary>The measure at the end of the last pass: a later measure that differs from it holds every day that pass built (#12575).</summary>
-        internal bool PassEnded;
-        internal long EndUsed;
-
         /// <summary>The new days tried by the passes that ran back to back up to the last one, so the day cap holds across them (#12565).</summary>
         internal int ChainNewTried;
     }
@@ -545,12 +574,12 @@ AND   c.day < CAST($3 AS DATE)";
 
     private static int Build(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, Action<string>? afterStep, TimeSpan? budget, TimeProvider time,
-        HotStoreResetLimit? resetPoint, Action? moreDueNow, CancellationToken cancellationToken)
+        HotStoreResetLimit? resetPoint, Action? moreDueNow, Action? moreDueAfterMeasure, CancellationToken cancellationToken)
     {
         var holds = new PassHolds(duckDb, logger, afterStep, cancellationToken);
         try
         {
-            return BuildPass(holds, duckDb, logger, maxDays, nowUtc, budget, time, resetPoint, moreDueNow, cancellationToken);
+            return BuildPass(holds, duckDb, logger, maxDays, nowUtc, budget, time, resetPoint, moreDueNow, moreDueAfterMeasure, cancellationToken);
         }
         finally
         {
@@ -560,7 +589,7 @@ AND   c.day < CAST($3 AS DATE)";
 
     private static int BuildPass(
         PassHolds holds, DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, TimeSpan? budget, TimeProvider time,
-        HotStoreResetLimit? resetPoint, Action? moreDueNow, CancellationToken cancellationToken)
+        HotStoreResetLimit? resetPoint, Action? moreDueNow, Action? moreDueAfterMeasure, CancellationToken cancellationToken)
     {
         var today = nowUtc.Date;
         var floor = FirstKeptDay(nowUtc);
@@ -600,7 +629,6 @@ AND   c.day < CAST($3 AS DATE)";
         var resetMb = resetPoint?.Mb ?? 0;
         var target = BuildTargetBytes(resetMb);
         double usedAtStart = 0;
-        long? startMeasure = null;
         var newCap = int.MaxValue;
         Exception? measureFailure = null;
         var sized = true;
@@ -610,14 +638,13 @@ AND   c.day < CAST($3 AS DATE)";
             try
             {
                 cataloged = holds.Run("catalog", ReadCatalogedDays);
-                var measure = holds.Run("bound", UsedBytes);
+                var (measure, allInFile) = holds.Run("bound", Measure);
                 var rows = cataloged.Values.Sum();
                 usedAtStart = measure;
                 double? perRow;
-                var checkpointedSinceLastPass = boundState.PassEnded && measure != boundState.EndUsed;
-                if (boundState.Measured && !checkpointedSinceLastPass && rows > boundState.LastRows)
+                if (boundState.Measured && !allInFile && rows > boundState.LastRows)
                 {
-                    /* No CHECKPOINT is known to have run since the last pass ended, so the rows the last full measure did not hold count at its bytes per row.
+                    /* Some rows are in no block yet (#12575), so the rows the last full measure did not hold count at its bytes per row.
                        A last full measure of empty sums has no bytes per row, so the pass tries one new day, as from empty sums. */
                     perRow = boundState.LastUsed > 0 && boundState.LastRows > 0 ? (double)boundState.LastUsed / boundState.LastRows : null;
                     if (perRow is { } bytes)
@@ -635,9 +662,7 @@ AND   c.day < CAST($3 AS DATE)";
                     perRow = rows > 0 && measure > 0 ? (double)measure / rows : null;
                 }
 
-                startMeasure = measure;
                 sized = perRow is not null;
-                boundState.PassEnded = false;
                 bound = new GrowthBound(target, usedAtStart, perRow, closed: false);
                 newCap = Math.Max(1, boundState.LastDays);
             }
@@ -753,21 +778,6 @@ AND   c.day < CAST($3 AS DATE)";
             marks[serverId] = new Resume(mark, floor, recentFrom, generation, due.Where(d => d.ServerId == serverId && d.Day < recentFrom && !settled.Contains((d.ServerId, d.Day))).Select(d => (d.Day, d.Rows)).ToList());
         }
 
-        /* The measure at the end of a pass that wrote sums: a CHECKPOINT between two of its holds leaves its later days out of the next measure,
-           and only a measure that differs from this one holds them all (#12575). */
-        if (startMeasure is { } startUsed)
-        {
-            try
-            {
-                boundState.EndUsed = attempted > 0 ? holds.Run("bound end", UsedBytes) : startUsed;
-                boundState.PassEnded = true;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger?.LogDebug(ex, "Could not measure the object usage sums at the end of the pass; the next pass counts this pass's days at the last full measure");
-            }
-        }
-
         /* One line when a pass first holds a new day back, none for each pass after it; a pass that builds a new day clears the state. A failed measure is one warning. */
         if (bounded)
         {
@@ -817,14 +827,36 @@ AND   c.day < CAST($3 AS DATE)";
             }
         }
 
-        /* The size target and the day cap rest on one pass per CHECKPOINT (#12575, #12655), so a pass they held back waits its interval, as
-           does one that built nothing, whose days may always fail. A day of a server nobody asked about, held at its smaller limit, does not
-           make the days of an asked server wait (#12771). */
+        /* The size target and the day cap rest on one pass per CHECKPOINT (#12575, #12655). A pass the size target held back waits its interval,
+           as does one that built nothing, whose days may always fail. A day of a server nobody asked about, held at its smaller limit, does not
+           make the days of an asked server wait (#12771). A pass the day cap ended needs only a full measure, so its caller runs the next one
+           once every row of the sums is in the file (#12772). */
         var followOn = budgetSpent && built > 0 && !askedHeldBack && !anyCapped && sized && (!bounded || newTried < newCap) && !duckDb.WriterIsWaiting;
         boundState.ChainNewTried = followOn ? newTried : 0;
         if (followOn)
         {
             moreDueNow?.Invoke();
+        }
+
+        /* The budget can end the pass on the day that used up the cap. A writer that waits now is no reason to hold back: the rows reach the
+           file only by a CHECKPOINT, and that takes the write lock. */
+        var capUsedUp = anyCapped || (bounded && budgetSpent && newTried >= newCap);
+        var afterCheckpoint = capUsedUp && !askedHeldBack && built > 0 && measureFailure is null;
+        if (afterCheckpoint)
+        {
+            moreDueAfterMeasure?.Invoke();
+        }
+
+        if (built > 0)
+        {
+            var why = followOn ? "the time budget ended the pass, so the next one runs at the next tick"
+                : afterCheckpoint ? "the day cap ended the pass, so the next one runs after the next checkpoint"
+                : heldBack ? "the size target held days back, so the next pass runs after its interval"
+                : budgetSpent ? "the time budget ended the pass, and the next one runs after its interval"
+                : measureFailure is not null ? "the sums could not be measured, so the next pass runs after its interval"
+                : attempted >= maxDays && due.Count > attempted ? "the pass reached its limit of days, so the next one runs after its interval"
+                : "every due day was tried, so the next pass runs after its interval";
+            logger?.LogInformation("Object usage day sums: built {Days} days; {Why}", built, why);
         }
 
         return built;

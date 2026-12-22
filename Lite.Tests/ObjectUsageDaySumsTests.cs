@@ -1789,13 +1789,13 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     /// <summary>One pass with a clock past its budget at every reading, and whether it asked to run again at once.</summary>
-    private async Task<(int Built, bool MoreDue)> SlowPassAsync(int maxDays = 100, Action<string>? afterStep = null, HotStoreResetLimit? resetPoint = null)
+    private async Task<(int Built, bool MoreDue)> SlowPassAsync(int maxDays = 100, Action<string>? afterStep = null, HotStoreResetLimit? resetPoint = null, Action? moreDueAfterMeasure = null)
     {
         var moreDue = false;
         var built = await ObjectUsageDaySums.BuildAsync(
             _store!, logger: null, maxDays, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
             afterStep: afterStep, budget: TimeSpan.FromSeconds(20), time: new SteppedTime(TimeSpan.FromSeconds(30)), resetPoint: resetPoint,
-            moreDueNow: () => moreDue = true);
+            moreDueNow: () => moreDue = true, moreDueAfterMeasure: moreDueAfterMeasure);
         return (built, moreDue);
     }
 
@@ -1921,6 +1921,27 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         writer!.Join();
 
         Assert.Equal((ObjectUsageDaySums.BudgetFloorTries, false), result);
+    }
+
+    [Fact]
+    public async Task APassTheBudgetEndedOnTheLastDayOfTheCap_AsksToRunAfterAMeasure()
+    {
+        /* Four closed days with sums on disk: a measure of four usable days, so the next pass has a cap of four, the tries its budget allows. */
+        await SeedServersWithClosedDaysAsync(days: 3);
+        await ObjectUsageDaySums.BuildAsync(
+            _store!, logger: null, maxDays: ObjectUsageDaySums.BudgetFloorTries, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        using (_store!.AcquireWriteLock(TimeSpan.FromSeconds(30)))
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Run(c, "CHECKPOINT");
+        }
+
+        var afterMeasure = false;
+        var result = await SlowPassAsync(resetPoint: new HotStoreResetLimit(1_000_000, "test"), moreDueAfterMeasure: () => afterMeasure = true);
+
+        Assert.Equal((ObjectUsageDaySums.BudgetFloorTries, false), result);
+        Assert.True(afterMeasure);
     }
 
     private const int Busy = ServerId + 1;
