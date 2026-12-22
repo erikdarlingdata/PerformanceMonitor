@@ -202,7 +202,7 @@ public sealed class PlanContentRetentionTests
 
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         await using (var seed = new NpgsqlCommand(
-            "INSERT INTO collect.query_plan_dim (digest, query_plan_xml, last_seen) VALUES ('\\x05', 'inside', $1), ('\\x1e', 'outside', $2); " +
+            "WITH dim AS (INSERT INTO collect.query_plan_dim (digest, query_plan_xml, last_seen) VALUES ('\\x05', 'inside', $1), ('\\x1e', 'outside', $2)) " +
             "INSERT INTO collect.query_plan_dim_seen (digest, last_seen) VALUES ('\\x05', $1), ('\\x1e', $2)", connection))
         {
             seed.Parameters.AddWithValue(now.AddDays(-5));
