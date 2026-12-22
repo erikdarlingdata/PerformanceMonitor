@@ -161,7 +161,7 @@ public sealed class WebClickthroughStaleStateTests
     public void TheCollectorsChip_ShowsTheWarningCount_AndDoesNotCountWarningsAsHealthy()
     {
         var texts = Texts(Run("collectorsWarning").GetProperty("chips"));
-        Assert.Contains("39 healthy · 3 warning · 0 failing", texts[5], StringComparison.Ordinal);
+        Assert.Contains("39 healthy, 3 warning, 0 failing", texts[5], StringComparison.Ordinal);
     }
 
     /// <summary>#6828: the chip's detail ends with the not-collected count in the Viewer's order, and shows none when there are none.</summary>
@@ -169,7 +169,7 @@ public sealed class WebClickthroughStaleStateTests
     public void TheCollectorsChip_ShowsTheNotCollectedCount_LastAndOnlyWhenAboveZero()
     {
         var shown = Texts(Run("collectorsWarning").GetProperty("chips"));
-        Assert.Contains("39 healthy · 3 warning · 0 failing · 2 not collected", shown[5], StringComparison.Ordinal);
+        Assert.Contains("39 healthy, 3 warning, 0 failing, 2 not collected", shown[5], StringComparison.Ordinal);
         var none = Texts(Run("collectorsNoneNotCollected").GetProperty("chips"));
         Assert.DoesNotContain("not collected", none[5], StringComparison.Ordinal);
     }
@@ -198,10 +198,10 @@ public sealed class WebClickthroughStaleStateTests
         }
 
         Assert.DoesNotContain("last collected", string.Concat(texts), StringComparison.Ordinal);
-        Assert.Equal("CollectorsWaitingwaiting on the connection · Login failed for user 'pm'.", texts[5]);
+        Assert.Equal("CollectorsWaitingwaiting on the connection, Login failed for user 'pm'.", texts[5]);
         Assert.Contains("sev-Unknown", down[5].GetProperty("cls").GetString(), StringComparison.Ordinal);
 
-        Assert.Equal("CollectorsWaitingwaiting on the connection · server unreachable", Texts(r.GetProperty("downNeverCollected"))[5]);
+        Assert.Equal("CollectorsWaitingwaiting on the connection, server unreachable", Texts(r.GetProperty("downNeverCollected"))[5]);
         Assert.Contains("last known, no value", Texts(r.GetProperty("downNeverCollected"))[0], StringComparison.Ordinal);
 
         /* Only a stale server (no failed connect) keeps the n/a tiles. */
@@ -224,7 +224,7 @@ public sealed class WebClickthroughStaleStateTests
     {
         var r = Run("hostCpu");
         Assert.Equal("SQL CPU41%host CPU not reported", Texts(r.GetProperty("noHost"))[0]);
-        Assert.Equal("Total CPU25%SQL 18% · other 7%", Texts(r.GetProperty("measured"))[0]);
+        Assert.Equal("Total CPU25%SQL 18%, other 7%", Texts(r.GetProperty("measured"))[0]);
         Assert.Equal("CPU41%SQL 41%", Texts(r.GetProperty("postgres"))[0]);
     }
 

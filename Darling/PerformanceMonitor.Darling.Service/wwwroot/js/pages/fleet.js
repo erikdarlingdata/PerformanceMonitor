@@ -1035,7 +1035,7 @@ export function metricBandsPending(engine, holdReason, usualExtra) {
   /* metricBands' standard tiles: CPU, Threads or Connections, Memory, Blocking, Deadlocks, Collectors, and a PostgreSQL target's Uptime. */
   const tiles = [tile(), tile(), tile(usualExtra === true && engine === "postgres" ? 2 : 1), tile(), tile()];
   if (engine !== "postgres") tiles.splice(2, 0, tile());
-  if (engine !== "sqlserver") tiles.push(tile());
+  if (engine === "postgres") tiles.push(tile());
   /* #12527: a server with no remembered height also holds what its engine's card usually draws past those: one more chip whose detail wraps to the
      three lines a tile clamps at (Protection on SQL Server, Restart pending on PostgreSQL), and on PostgreSQL one first-row detail on two lines.
      Tiles rather than a pixel height, so the room wraps as the band does at any width. */

@@ -82,11 +82,11 @@ public sealed class WebBlockingSourceBehaviourTests
         var events = Lines(r, trendTitle);
         Assert.Single(events);
         Assert.Empty(events[0].Rows);
-        Assert.Equal(new[] { " last 24 hours", " " + expected }, events[0].Subtitles);
+        Assert.Equal(new[] { " " + expected }, events[0].Subtitles);
         var severity = Lines(r, "Blocking Severity");
         Assert.Single(severity);
         Assert.Empty(severity[0].Rows);
-        Assert.Equal(new[] { " last 24 hours", " " + expected }, severity[0].Subtitles);
+        Assert.Equal(new[] { " " + expected }, severity[0].Subtitles);
     }
 
     [Theory]

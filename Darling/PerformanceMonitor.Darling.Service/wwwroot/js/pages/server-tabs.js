@@ -342,10 +342,10 @@ export const SERVER_TABS = [
     /* get_blocking_stats, which draws Blocking Severity and Deadlock Severity, takes any window, and its tables keep
        more than this page's widest Range. The note names that Range from the presets (tabNote), so narrowing them
        cannot leave it wrong. */
-    note: (widestHours) => "Up to " + daysText(widestHours) + " of history here.",
+    note: (widestHours) => "This page shows at most " + daysText(widestHours) + ". A Custom View can show more blocking and deadlock history.",
     noteInfo:
       "Blocked-process reports are shown as their captured XML. A Blocking row's Block chain button shows its lead-blocker tree, " +
-      "as the desktop viewer does. A deadlock graph can be drawn from its row. A Custom View can show more blocking and deadlock history.",
+      "as the desktop viewer does. A deadlock graph can be drawn from its row.",
     build: (server, ctx) => [
       linePanel("Blocked process report trend", "get_blocking_trend", { server, hours: ctx.hours }, "trend", "time", BLOCKING_REPORT_SERIES, {
         format: "int",

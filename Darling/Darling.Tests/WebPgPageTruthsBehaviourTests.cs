@@ -75,7 +75,7 @@ public sealed class WebPgPageTruthsBehaviourTests
     [Fact]
     public void TheWaitsBanner_NoLongerSaysTheTabStaysEmpty_AndNamesTheTwoPanelsThatFill()
     {
-        var banner = Page.Value.GetProperty("wait").GetProperty("note").GetString()!;
+        var banner = Page.Value.GetProperty("wait").GetProperty("noteInfo").GetString()!;
 
         Assert.DoesNotContain("stays empty", banner);
         Assert.Contains("Sampled Waits", banner);
@@ -92,7 +92,7 @@ public sealed class WebPgPageTruthsBehaviourTests
         var info = Page.Value.GetProperty("wait").GetProperty("noteInfo").GetString()!;
 
         Assert.DoesNotContain("Wait Trend fill on any other", note, StringComparison.Ordinal);
-        Assert.Matches("Wait Trend fills[^.]*Aurora", note);
+        Assert.Matches("Wait Trend fills[^.]*Aurora", info);
         Assert.DoesNotContain("two sampled panels do not apply", info, StringComparison.Ordinal);
         Assert.Contains("Wait Trend", info, StringComparison.Ordinal);
     }

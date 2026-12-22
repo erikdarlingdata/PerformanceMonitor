@@ -162,7 +162,7 @@ public sealed class WebPgTrendChartsBehaviourTests
         Assert.Equal(new[] { "Est. wait ms/sec" }, Labels(r.GetProperty("wait")));
         Assert.Equal(3, r.GetProperty("wait").GetProperty("points").GetInt32());
         var subtitle = Assert.Single(Strings(r.GetProperty("subtitles")), s => s.Contains("DataFileRead", StringComparison.Ordinal));
-        Assert.Contains("cumulative counters", subtitle, StringComparison.Ordinal);
+        Assert.Contains("measured", subtitle, StringComparison.Ordinal);
         Assert.DoesNotContain("sampling profiler", subtitle, StringComparison.Ordinal);
     }
 

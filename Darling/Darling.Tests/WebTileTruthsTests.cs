@@ -67,7 +67,7 @@ public sealed class WebTileTruthsTests
     [Fact]
     public void TheServerPageHeaderPlaceholder_HoldsWhatTheEnginesRealBandDraws()
     {
-        // #12394: the placeholder drew six tiles, and a PostgreSQL band has seven standard ones (Uptime too), so the panel grid moved down when the card arrived.
+        // #12394: the placeholder drew six tiles, and a PostgreSQL band has its own set (Uptime, no Memory), so the panel grid moved down when the card arrived.
         // It then held a reason line for every server, but only a card that needs attention draws one, so a Healthy server's page moved up. Each case compares the
         // held head with the head fillServerHead draws for a card: the tile count of the engine's band, and a reason line only where the card has a reason.
         var p = Run().GetProperty("pending");
@@ -81,7 +81,6 @@ public sealed class WebTileTruthsTests
         Assert.Equal(0, p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("reasonLines").GetInt32());
         Assert.Equal(1, p.GetProperty("sqlserverRanked").GetProperty("held").GetProperty("reasonLines").GetInt32());
         Assert.Equal(0, p.GetProperty("sqlserverDefault").GetProperty("reasonLines").GetInt32());
-        Assert.NotEqual(p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("tiles").GetInt32(), p.GetProperty("postgresHealthy").GetProperty("held").GetProperty("tiles").GetInt32());
     }
 
     private static JsonElement HeaderHeight()
@@ -499,11 +498,11 @@ public sealed class WebTileTruthsTests
     // #7560: PostgreSQL has no memory-grant reading and no blocking count behind the fleet card, so those two tiles
     // say n/a (as CPU and Threads do) instead of an OK and a 0 that read as measured. A SQL Server card keeps both.
     [Fact]
-    public void ThePostgresCard_PrintsNotAvailableForMemoryAndBlocking_AndASqlServerCardKeepsItsReadings()
+    public void ThePostgresCard_LeavesOutMemory_PrintsNotAvailableForBlocking_AndASqlServerCardKeepsItsReadings()
     {
         var engines = Run().GetProperty("engineChips");
         var pg = engines.GetProperty("postgres");
-        Assert.Equal("Memoryn/a", pg.GetProperty("Memory").GetString());
+        Assert.False(pg.TryGetProperty("Memory", out _), "a PostgreSQL card has no Memory tile");
         Assert.StartsWith("Blockingn/a", pg.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
 
         var sql = engines.GetProperty("sqlServer");
