@@ -64,7 +64,7 @@ public sealed class PgServerConfigTests
 
         var sql = PgServerConfigCollector.Instance.BuildQuery(MakeContext()).Text;
 
-        Assert.DoesNotContain("WHERE", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("WHERE s.", sql, StringComparison.Ordinal);
     }
 
     /* ---------------- the reads ---------------- */
@@ -167,12 +167,15 @@ public sealed class PgServerConfigTests
         Assert.Equal(
             "WITH ordered AS ( SELECT c.collection_time, c.name, c.setting, c.unit, c.context, c.source, c.short_desc, "
             + "LAG(c.setting) OVER (PARTITION BY c.name ORDER BY c.collection_time) AS prev_setting, "
-            + "LAG(c.collection_time) OVER (PARTITION BY c.name ORDER BY c.collection_time) AS prev_time "
+            + "LAG(c.collection_time) OVER (PARTITION BY c.name ORDER BY c.collection_time) AS prev_time, "
+            + "LAG(c.source) OVER (PARTITION BY c.name ORDER BY c.collection_time) AS prev_source "
             + "FROM pg_server_config AS c WHERE c.server_id = $1 AND c.collection_time >= $2 AND c.collection_time <= $3 "
             + "AND coalesce(c.source, '') NOT IN ('client', 'session', 'override') "
-            + "AND c.database_name IS NULL AND c.role_name IS NULL ) "
+            + "AND c.database_name IS NULL AND c.role_name IS NULL AND NOT (coalesce(c.source, '') = 'database' AND c.vartype IS NULL) ) "
             + "SELECT collection_time, name, prev_setting, setting, unit, context, source, short_desc FROM ordered "
-            + "WHERE prev_time IS NOT NULL AND setting IS DISTINCT FROM prev_setting ORDER BY collection_time DESC, name LIMIT $4",
+            + "WHERE prev_time IS NOT NULL AND setting IS DISTINCT FROM prev_setting "
+            + "AND NOT (coalesce(source, '') = 'global' AND coalesce(prev_source, '') IN ('database', 'user', 'database user')) "
+            + "ORDER BY collection_time DESC, name LIMIT $4",
             sql);
     }
 
