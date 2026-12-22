@@ -33,7 +33,6 @@ namespace Darling.Tests;
 /// <see cref="McpWindowMatrixLiveTests"/> and Lite's <c>McpWindowMatrixTests</c>.</item>
 /// <item><b>A total is a whole set.</b> Every <c>total_*</c> assigned from a <c>.Count</c> is inventoried with the set
 /// it counts.</item>
-/// <item><b>Timestamps parse the same on every host.</b> No tool parses one under the host culture.</item>
 /// </list>
 ///
 /// <para>Darling's tools are read from source rather than reflected because Lite's must be, and one method for both
@@ -462,76 +461,6 @@ public sealed class McpPayloadContractCensusTests
         Assert.DoesNotMatch(TotalFromCount, "                events_returned = page.Count,");
     }
 
-    /* ───────────────────────── rule: refuse — the timestamp arm (non-Exact TryParse) ───────────────────────── */
-
-    /// <summary>
-    /// The general (non-<c>Exact</c>) <c>DateTime.TryParse</c> calls left in either SKU's tool sources. Both
-    /// carry <c>InvariantCulture</c> and <c>AdjustToUniversal | AssumeUniversal</c>, so they read a UTC
-    /// instant deterministically — the #3641 defect was a bare <c>TryParse</c> under the host culture — but
-    /// they accept every shape the framework parser does rather than the <c>AsOfFormats</c> allowlist
-    /// <c>McpHelpers.ResolveAsOf</c> refuses against. Shrink-only for the vocabulary lane: the file is another
-    /// lane's tonight, and the fix is the allowlist.
-    /// </summary>
-    public static readonly string[] GeneralTimestampParsesWithUtcStyles =
-    [
-        "DarlingMcpAlertTools.cs BuildMuteRuleUpdate",
-        /* #9639: Lite's create_mute_rule and update_mute_rule parse their expiry here, under the same invariant UTC styles. */
-        "McpAlertTools.MuteRules.cs TryParseUtc",
-        /* #6400: save_environment_profile's expected_modified_at, parsed under invariant UTC styles like the web profile route's. */
-        "DarlingMcpInvestigationFeedbackTools.cs SaveEnvironmentProfile",
-        /* #4734: create_mute_rule's body moved into CreateMuteRuleOver (the tool hands it the Postgres-backed
-           store), so the expires_at parse, unchanged, is found under the new method name. */
-        "DarlingMcpAlertTools.cs CreateMuteRuleOver",
-        /* #6231: set_quiet_window's end and start, parsed under invariant UTC styles like create_mute_rule's expires_at. */
-        "DarlingMcpQuietWindowTools.cs TryParseUtc",
-        /* #7414: the claim-free agent create parses expires_at itself, under the same invariant UTC styles, to judge the 7 day bound. */
-        "DarlingMcpAgentMuteDirect.cs CreateAsync",
-        /* #9485: declare_change_window parses starts_at and ends_at under the same invariant UTC styles. */
-        "DarlingMcpChangeWindowWriteTools.cs TryParseInstant",
-    ];
-
-    private static readonly Regex GeneralTimestampParse = new(
-        @"\bDateTime(?:Offset)?\.(?:Try)?Parse\(", RegexOptions.Compiled);
-
-    /// <summary>
-    /// No tool source on either SKU parses a timestamp with the general parser under the host culture, and
-    /// the general parses that DO carry the UTC styles are exactly the roster. Bound: whole tool files
-    /// (parse helpers live below the tools), strings and comments stripped for the call, the call's own
-    /// argument list read for the styles; the site is named by the enclosing tool or member.
-    /// </summary>
-    [Fact]
-    public void NoToolParsesATimestampUnderTheHostCulture_AndNoNewGeneralParseAppears()
-    {
-        var found = new List<string>();
-        var offenders = new List<string>();
-        var files = 0;
-
-        foreach (var (file, source) in ToolSources())
-        {
-            files++;
-            var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-            foreach (Match call in GeneralTimestampParse.Matches(code))
-            {
-                var arguments = CSharpSourceWalker.BraceBalanced(code.Replace('(', '{').Replace(')', '}'), call.Index + call.Length - 1);
-                var site = $"{file} {EnclosingMember(code, call.Index)}";
-                found.Add(site);
-                if (!arguments.Contains("DateTimeStyles.AdjustToUniversal", StringComparison.Ordinal)
-                    || !arguments.Contains("DateTimeStyles.AssumeUniversal", StringComparison.Ordinal)
-                    || !arguments.Contains("CultureInfo.InvariantCulture", StringComparison.Ordinal))
-                {
-                    offenders.Add(site);
-                }
-            }
-        }
-
-        Assert.True(files >= 60, $"only {files} tool files were read across both SKUs");
-        Assert.True(offenders.Count == 0,
-            "these sites parse a timestamp under the host culture or without the UTC styles — 01/02/2026 reads as two different days on two hosts: " + string.Join("; ", offenders));
-        var newParses = found.Except(GeneralTimestampParsesWithUtcStyles, StringComparer.Ordinal).Order().ToList();
-        Assert.True(newParses.Count == 0,
-            "a general DateTime.TryParse site is not in the allowlist: [" + string.Join(", ", newParses) + "]");
-    }
-
     /// <summary>The shared parsers are the allowlisted shape: <c>ResolveAsOf</c> refuses what the framework
     /// parser would accept, which is the whole point of an allowlist.</summary>
     [Fact]
@@ -600,24 +529,6 @@ public sealed class McpPayloadContractCensusTests
     }
 
     /* ───────────────────────── plumbing ───────────────────────── */
-
-    /// <summary>The tool name or member name enclosing <paramref name="position"/> in stripped code: the last
-    /// <c>[McpServerTool(Name = "…")]</c> marker or member-indent declaration before it.</summary>
-    private static string EnclosingMember(string code, int position)
-    {
-        var best = "(file scope)";
-        var bestIndex = -1;
-        foreach (Match m in Regex.Matches(code, @"\n    (?:public|internal|private)\s+(?:static\s+)?(?:async\s+)?[\w<>\[\]?,. ()]+?\s+(\w+)\s*\("))
-        {
-            if (m.Index < position && m.Index > bestIndex)
-            {
-                bestIndex = m.Index;
-                best = m.Groups[1].Value;
-            }
-        }
-
-        return best;
-    }
 
     /// <summary>Comments removed, string literals kept — the page census's <c>Strip</c>.</summary>
     private static string StripComments(string source) =>

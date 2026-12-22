@@ -37,8 +37,8 @@ namespace Darling.Tests;
 /// census is split the way the architecture is: the DECISION is pinned directly against
 /// <see cref="McpUnknownArgumentGuard.Refuse"/> over every REGISTERED tool's real advertised schema (so a
 /// tool whose schema the guard cannot read, or whose parameters it would wrongly reject, reds here), and the
-/// ROUTING is pinned by reading the host source for the single registration line (so a future host that
-/// forgets the filter reds even though every tool still binds). Together those are the same claim an
+/// ROUTING is proved by a call over the shipped HTTP pipeline (<c>DarlingMcpHostGateLiveTests</c>), so a host that
+/// forgets the filter reds even though every tool still binds. Together those are the same claim an
 /// invoke-everything census would make, without a database.</para>
 ///
 /// <para><b>What is deliberately NOT refused.</b> An omitted optional parameter (the guard reads arrived
@@ -177,26 +177,6 @@ public sealed class McpUnknownArgumentGuardTests
             "These registered tools do not refuse an argument they never declared, so a misspelled "
             + "parameter from an agent caller is silently dropped and the tool answers a different "
             + "question:\n" + string.Join("\n", unguarded));
-    }
-
-    /// <summary>
-    /// The ROUTING half of the census: the host must actually install the filter. The decision above is
-    /// worth nothing if the single registration line is dropped in a future edit of the host, and no
-    /// per-tool test would notice — the tools would all still bind, exactly as they did before #3870.
-    /// </summary>
-    [Fact]
-    public void TheHost_RegistersTheUnknownArgumentGuard_AsACallToolFilter()
-    {
-        var path = HostSourcePath();
-        var source = File.ReadAllText(path);
-
-        Assert.True(
-            Regex.IsMatch(source, @"AddCallToolFilter\(\s*McpUnknownArgumentGuard\.Instance\s*\)"),
-            $"{Path.GetFileName(path)} does not register McpUnknownArgumentGuard as a call-tool filter. "
-            + "Without that ONE line every tool goes back to binding arguments by name and silently "
-            + "dropping the rest, which is #3870: a misspelled parameter produces a confidently wrong "
-            + "answer. If the registration style changed, teach this test the new one rather than delete "
-            + "it.");
     }
 
     /// <summary>
@@ -654,31 +634,6 @@ public sealed class McpUnknownArgumentGuardTests
         Assert.True(names.Count > 0, "The host registers no tool classes.");
 
         return names;
-    }
-
-    private static string HostSourcePath()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (dir is not null)
-        {
-            var candidate = Path.Combine(
-                dir.FullName,
-                "Darling",
-                "PerformanceMonitor.Darling.Service",
-                "Mcp",
-                "DarlingMcpHostService.cs");
-
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new FileNotFoundException(
-            "Could not locate DarlingMcpHostService.cs by walking up from the test output directory.");
     }
 }
 
