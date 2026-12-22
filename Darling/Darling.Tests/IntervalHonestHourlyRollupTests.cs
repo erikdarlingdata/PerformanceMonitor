@@ -39,7 +39,7 @@ namespace Darling.Tests;
 /// from it, so it goes on being created, refreshed and phased, and the successors are APPENDED. That is what
 /// re-derived the phase grid (pinned with its derivation in TimescaleSupportTests), filled the daily
 /// compression band (TimescaleAggregateCompressionTests), and made the reader-side choice a per-window rule
-/// rather than a retirement: <see cref="RollupCoverage.HourlyRelationFor"/>, over
+/// rather than a retirement: <see cref="RollupCoverage.HourlyRelationNameFor"/>, over
 /// <see cref="TimescaleSupport.PrefersSuccessor"/> — the ONE supply rule the baseline provider already applied,
 /// now shared rather than copied.</para>
 /// </summary>
@@ -335,7 +335,7 @@ public sealed class IntervalHonestHourlyRollupTests
     }
 
     /// <summary>
-    /// <see cref="RollupCoverage.HourlyRelationFor"/>: the rule applied to a store's floors, with the two
+    /// <see cref="RollupCoverage.HourlyRelationNameFor"/>: the rule applied to a store's floors, with the two
     /// guards the rule alone does not have — an absent successor is never named, and a view that was never
     /// superseded comes back as itself.
     /// </summary>
@@ -559,7 +559,7 @@ public sealed class IntervalHonestHourlyRollupTests
 /// without touching a shared store's materializations: a restart's (0, 0) row planted beside rated rows and a
 /// pre-column (NULL-interval) row, both aggregates refreshed over the same hour, the legacy counting four
 /// samples with a floor of zero and the successor counting three with the real floor and the measured interval
-/// summed; then the store's own coverage probe driving <see cref="RollupCoverage.HourlyRelationFor"/> and the
+/// summed; then the store's own coverage probe driving <see cref="RollupCoverage.HourlyRelationNameFor"/> and the
 /// start-time coverage log.
 /// </summary>
 [Collection("live-postgres")]

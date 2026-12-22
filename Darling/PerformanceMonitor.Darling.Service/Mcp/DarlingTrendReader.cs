@@ -155,7 +155,7 @@ internal static class DarlingTrendReader
 
     /// <summary>
     /// <see cref="QueryHistoryHourlySql"/> over <paramref name="hourlyRelation"/>, the legacy view or its interval-honest successor
-    /// (#3653), resolved by <see cref="RollupCoverage.HourlyRelationFor"/>.
+    /// (#3653), resolved by <see cref="RollupCoverage.HourlyRelationNameFor"/>.
     /// </summary>
     public static string QueryHistoryHourlySqlFor(string hourlyRelation) =>
         DurationTrendRouting.BuildQueryHistoryHourlySql(hourlyRelation);
@@ -864,7 +864,7 @@ internal static class DarlingTrendReader
     /// <summary>
     /// Which tier one unkeyed duration trend read serves from, and the evidence behind it (#3541 A2): the get_query_trend routing
     /// (<see cref="QueryHistoryResult"/>, #2353) for reads with no query key. <see cref="HourlyView"/> is RESOLVED for the window
-    /// (#3653, <see cref="RollupCoverage.HourlyRelationFor"/>) while the TIER was decided over the legacy pair's coverage.
+    /// (#3653, <see cref="RollupCoverage.HourlyRelationNameFor"/>) while the TIER was decided over the legacy pair's coverage.
     /// <see cref="HourlyAvailable"/> and <see cref="Coverage"/> let the empty branch say why the tier holds nothing.
     /// <para><see cref="RawRetentionApplies"/> is whether THIS grain's raw table can have had rows dropped, per grain and not per store
     /// (#1665, #1680). A grain with no rollup has its purge paused and its rows intact, so "quiet, widen the window" is honest there.
@@ -1535,7 +1535,7 @@ internal static class DarlingTrendReader
     /// <para><paramref name="nowUtc"/> exists so a test can pin the boundary. It is NOT defaulted to <paramref name="endUtc"/>, since a
     /// historical window would be measured against its own end and look recent.</para>
     /// <para><paramref name="hourlyAvailable"/> and <paramref name="coverage"/> are the store's measured shape (see
-    /// <see cref="ResolveTier"/>). <paramref name="hourlyRelation"/> (#3653) comes from <see cref="RollupCoverage.HourlyRelationFor"/>,
+    /// <see cref="ResolveTier"/>). <paramref name="hourlyRelation"/> (#3653) comes from <see cref="RollupCoverage.HourlyRelationNameFor"/>,
     /// defaulting to the legacy relation every store has.</para>
     /// </summary>
     public static async Task<QueryHistoryResult> GetQueryHistoryAsync(
@@ -1554,7 +1554,7 @@ internal static class DarlingTrendReader
             : null;
 
         /* #3653 (Q12): the caller that probed the store passes the hourly relation it resolved
-           (RollupCoverage.HourlyRelationFor — the interval-honest successor where it reaches as far as the
+           (RollupCoverage.HourlyRelationNameFor — the interval-honest successor where it reaches as far as the
            legacy for this window); a caller that has not probed reads the legacy, which every store has.
            #8063: both tiers gather their rows into buckets of bucketMinutes; the tool resolves the width (TrendBuckets.Resolve,
            raised to the rollup's hour on the hourly tier), and the default of one minute leaves each collection, or each
