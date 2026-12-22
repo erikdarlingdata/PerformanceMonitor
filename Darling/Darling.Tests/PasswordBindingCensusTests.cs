@@ -22,9 +22,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// Keeps the fields a saved password is bound to in step with everything else that names the same set (#5366): the
-/// <see cref="ServerConnectionIdentity"/> properties, the bound field list, the settings the connection builder reads,
-/// and the columns the store's edit function reads. Also pins the identity's comparison rule to the one the edit
-/// and connection-test paths use today, and the byte layout of the associated data.
+/// <see cref="ServerConnectionIdentity"/> properties, the bound field list and the connection strings built from a server.
+/// Also pins the identity's comparison rule and the byte layout of the associated data.
 /// </summary>
 [Trait("Stage", "Guard")]
 public sealed class PasswordBindingCensusTests
