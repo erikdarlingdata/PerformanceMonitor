@@ -13,12 +13,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// The login the PostgreSQL hypothetical-index check runs under (#6170), and the connection it signs in with.
-/// <para>The check plans statements from <c>pg_stat_statements</c>, and planning can evaluate a function a database role created when its
-/// arguments are constants, under the planning login's roles. The monitoring login usually holds <c>pg_monitor</c> or
-/// <c>pg_read_all_stats</c>, so the check uses this login instead, set up like the remediation login: a login name and an <c>env:</c> or
-/// <c>file:</c> password reference per server. With neither set the check is refused and says what to set up. There is no fallback to the
-/// monitoring login.</para>
+/// The login and connection for the PostgreSQL hypothetical-index check (#6170).
+/// <para>Planning a <c>pg_stat_statements</c> statement can evaluate a function a database role created, under the
+/// planning login's roles. The monitoring login usually holds <c>pg_monitor</c> or <c>pg_read_all_stats</c>, so the check
+/// uses its own login (name plus <c>env:</c> or <c>file:</c> password reference per server). Unset refuses the check:
+/// no fallback to the monitoring login.</para>
 /// </summary>
 internal static class HypotheticalIndexLogin
 {
@@ -45,16 +44,15 @@ internal static class HypotheticalIndexLogin
         (monitoringSslMode is SslMode.Prefer or SslMode.Allow or SslMode.Disable) ? SslMode.Require : monitoringSslMode;
 
     /// <summary>
-    /// The connection string for the check, or the one sentence that says why there is none. Host, port, database, TLS mode
-    /// (<see cref="CheckSslMode"/>), timeouts and the search_path pin are the monitoring connection's. The login and password are this login's.
-    /// The password is resolved here, on the Darling host, through <see cref="DarlingSecrets.ResolveHypotheticalIndexPassword"/> (a reference to
-    /// one of the service's own secrets is refused), and is never put in a message.
-    /// <para>Built explicitly, like <c>RemediationConnection.BuildPostgresConnectionString</c>, so a setting the monitoring string carries cannot
-    /// reach the sign-in: SCRAM-SHA-256 only (<c>RequireAuth</c>), and channel binding unless the certificate is verified in full. The server is
-    /// refused before the password is sent when it asks for clear text, MD5 or no password.</para>
-    /// <para><paramref name="databaseName"/> is the database the candidate's table lives in (#12307), or the monitoring connection's when null or
-    /// blank, since the table does not exist in the monitoring one. The builder quotes it, and the login's CONNECT grants decide whether the
-    /// sign-in is allowed.</para>
+    /// The check's connection string, or why there is none. Host, port, database, TLS mode (<see cref="CheckSslMode"/>),
+    /// timeouts and the search_path pin are the monitoring connection's. The password is resolved on the Darling host by
+    /// <see cref="DarlingSecrets.ResolveHypotheticalIndexPassword"/> (a reference to a service secret is refused) and never
+    /// put in a message.
+    /// <para>Built explicitly so no monitoring-string setting reaches sign-in: SCRAM-SHA-256 only (<c>RequireAuth</c>) and
+    /// channel binding unless the certificate is verified in full. A server asking for clear text, MD5 or no password is
+    /// refused before the password is sent.</para>
+    /// <para><paramref name="databaseName"/> is the candidate table's database (#12307), or the monitoring one when blank.
+    /// The builder quotes it, and the login's CONNECT grants decide access.</para>
     /// </summary>
     public static (string? ConnectionString, string? Refusal) Resolve(
         MonitoredServer server, string monitoringConnectionString, string? databaseName = null)

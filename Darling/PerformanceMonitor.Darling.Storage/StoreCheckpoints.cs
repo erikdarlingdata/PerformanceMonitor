@@ -19,23 +19,16 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #9414: one row per checkpoint and restartpoint of the store's own PostgreSQL server, read from the
-/// <c>checkpoint starting</c> and <c>checkpoint complete</c> lines the store log sweep (<see cref="StoreLogSweep"/>) reads.
-/// The hourly checkpointer totals cannot say which checkpoints synced more files than the rest or whether time or WAL started them.
-///
-/// <para><b>Shape (V309).</b> The start line opens the row with the reason and flags, the complete line closes it with the figures.
-/// A complete line with no start line (logging was off, or the file was overwritten) still gets a row, with no reason and a start
-/// time worked out from its end time and total time. A start line with no complete line stays open, <c>ended_at</c> NULL.</para>
-///
-/// <para><b>The log's clock.</b> A log stamp is <c>%m</c> in the server's <c>log_timezone</c> (see <see cref="StoreLogClassifier"/>).
-/// It is handed to the store as a naive timestamp and converted there, so no zone is guessed here. A line with no stamp cannot
-/// be placed in time and is counted, not stored.</para>
-///
-/// <para><b>Formats</b>, from <c>LogCheckpointEnd</c> in <c>xlog.c</c>. PostgreSQL 16 and 17 add <c>; lsn=X/X, redo lsn=X/X</c> to the 14
-/// and 15 line, and 18 adds <c>, wrote N SLRU buffers</c> after the buffer count. A restartpoint is the same line with that word.
-/// A line this parser does not recognise as a complete line is left alone. One it recognises but cannot read the figures of is
-/// stored with no figures and <c>unparsed</c> set.</para>
-///
+/// #9414: one row per checkpoint and restartpoint of the store's own PostgreSQL, parsed by <see cref="StoreLogSweep"/>
+/// from the <c>checkpoint starting</c> and <c>complete</c> log lines.
+/// <para><b>Shape (V309).</b> The start line opens the row (reason, flags), the complete line closes it. A complete line
+/// with no start gets a row with no reason and a start time from end minus total. A start with no complete stays open
+/// (<c>ended_at</c> NULL).</para>
+/// <para><b>Clock.</b> <c>%m</c> in <c>log_timezone</c> (<see cref="StoreLogClassifier"/>), converted by the store, so no
+/// zone is guessed here. A line with no stamp is counted, not stored.</para>
+/// <para><b>Formats</b> (<c>LogCheckpointEnd</c>, <c>xlog.c</c>): 16 and 17 add <c>lsn</c> fields, 18 adds SLRU buffers,
+/// a restartpoint is the same line with that word. An unrecognised line is left alone. A recognised one with unreadable
+/// figures is stored with <c>unparsed</c> set.</para>
 /// <para><b>Retention.</b> <see cref="StoreLogSweep.RetentionDays"/>.</para>
 /// </summary>
 public static class StoreCheckpoints

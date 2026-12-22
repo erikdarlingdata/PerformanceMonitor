@@ -25,14 +25,10 @@ namespace PerformanceMonitor.Common;
 public sealed record McpParameterType(Type Type, bool AllowsNull);
 
 /// <summary>
-/// The CLR type and nullability of each parameter the caller supplies, per tool. <c>McpSchemaCompat.WithGeminiCompatibleTools</c>
-/// fills it (one instance per service collection, found or added like <see cref="McpToolGuideCatalog"/>) and
-/// <see cref="McpUnknownArgumentGuard"/> reads it through the request's services.
-///
-/// <para>The served schema cannot stand in for it: it says <c>"integer"</c> for an <c>int</c>, <c>long</c>, <c>short</c> and
-/// <c>byte</c> alike, has no <c>format</c>, and does not say which parameters take a null, while the SDK's binder throws on a value
-/// the real type cannot hold. Only what a caller may send is here: parameters resolved from DI or supplied by the SDK are left out,
-/// matching the schema.</para>
+/// The CLR type and nullability of each caller-supplied parameter per tool, filled by
+/// <c>McpSchemaCompat.WithGeminiCompatibleTools</c> and read by <see cref="McpUnknownArgumentGuard"/>.
+/// <para>The served schema cannot stand in: it says <c>"integer"</c> for every integral type and does not say which take
+/// null, while the SDK binder throws. DI and SDK-supplied parameters are left out, as in the schema.</para>
 /// </summary>
 public sealed class McpToolParameterTypes
 {
@@ -110,13 +106,10 @@ public sealed class McpToolParameterTypes
 }
 
 /// <summary>
-/// Decides whether the SDK's binder can read an argument's value into a parameter's declared type, and words the refusal when it cannot.
-///
-/// <para>The decision is the binder's own: the value is read into the declared type with <see cref="McpJsonUtilities.DefaultOptions"/>
-/// and refused exactly when <see cref="JsonException"/> is thrown. So there is no table of what each type accepts (an <c>int</c> reads
-/// <c>"5"</c>, a <c>bool</c> does not read <c>"true"</c>) and a value the binder reads is never refused. Anything else the serializer does
-/// is a case this cannot judge, and the value passes. A string parameter is decided from the token (String or Null) so a
-/// caller-sized text (a plan's XML) is not copied to be thrown away.</para>
+/// Decides whether the SDK binder can read an argument into the parameter's declared type, and words the refusal.
+/// <para>It reads the value with <see cref="McpJsonUtilities.DefaultOptions"/> and refuses exactly on
+/// <see cref="JsonException"/>, so there is no table of accepted forms and a readable value is never refused. Other
+/// serializer behavior passes. A string parameter is decided from the token, so large text is not copied.</para>
 /// </summary>
 internal static class McpArgumentValueCheck
 {

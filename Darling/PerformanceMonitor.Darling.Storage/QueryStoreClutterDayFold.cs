@@ -17,24 +17,20 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #9384: a Query Store clutter day built from its 24 hourly clutter rows (<see cref="QueryStoreClutterHourly"/>) soon after the day
-/// ends, instead of from raw at <see cref="QueryStoreClosedDayRollup.CloseAfter"/>. An hour closes at its end plus
-/// <see cref="QueryStoreClutterHourly.Grace"/>, so the day can close as soon as all its hours have.
-///
-/// <para><b>The stamp.</b> <c>query_store_clutter_day_built</c> says which (server, day) this fold built, separate from the grid's
-/// <c>built_at</c>. The grid's own build removes this stamp when it builds the clutter day itself (#9287).</para>
-///
-/// <para><b>The fold.</b> A (server, day) is planned when all 24 hours are built and unmarked and it has no stamp or a marked one.
-/// The fold takes the stamp first, rechecks the hours, clears the day and fills it: earliest <c>first_seen</c>, latest
-/// <c>last_seen</c> per plan, and the sum of collections (each belongs to exactly one hour).</para>
-///
-/// <para><b>Late rows.</b> A raw batch whose hour is already closed marks the hour
-/// (<see cref="QueryStoreClutterHourly.TryMarkLateHourAsync"/>) and, in the same transaction, its day (<see cref="MarkLateDaySql"/>).
-/// The mark and the fold take the same stamp row, so a concurrent row is either read by the fold or marks the day after it.</para>
-///
-/// <para><b>Retention.</b> The tick removes a stamped day's rows and stamp once the day is before the first whole day inside the day
-/// rollups' retention, the edge <see cref="QueryStoreClosedDayRollup.GcAsync"/> uses.</para>
-/// </summary>
+/// #9384: a Query Store clutter day built from its 24 hourly rows (<see cref="QueryStoreClutterHourly"/>), not from raw
+/// at <see cref="QueryStoreClosedDayRollup.CloseAfter"/>. An hour closes at its end plus
+/// <see cref="QueryStoreClutterHourly.Grace"/>.
+/// <para><b>Stamp.</b> <c>query_store_clutter_day_built</c> marks a day this fold built, separate from the grid's
+/// <c>built_at</c>. The grid's own build of the day removes it (#9287).</para>
+/// <para><b>Fold.</b> Planned when all 24 hours are built and unmarked and there is no stamp or a marked one. It takes the
+/// stamp first, rechecks the hours, clears and fills: earliest <c>first_seen</c>, latest <c>last_seen</c>, summed
+/// collections.</para>
+/// <para><b>Late rows.</b> A raw batch for a closed hour marks the hour
+/// (<see cref="QueryStoreClutterHourly.TryMarkLateHourAsync"/>) and, in the same transaction, the day
+/// (<see cref="MarkLateDaySql"/>). Both take the stamp row, so a concurrent row is read by the fold or marks the day
+/// after it.</para>
+/// <para><b>Retention.</b> The tick removes a stamped day before the day rollups' first whole retained day, the edge
+/// <see cref="QueryStoreClosedDayRollup.GcAsync"/> uses.</para>
 public static class QueryStoreClutterDayFold
 {
     /// <summary>The migration that creates the stamp table.</summary>

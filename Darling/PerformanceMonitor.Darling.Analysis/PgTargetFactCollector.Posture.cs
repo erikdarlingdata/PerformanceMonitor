@@ -19,14 +19,14 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// Posture settings (durability settings and <c>data_checksums</c>, #12130) from the latest <c>pg_server_config</c> snapshot, joined to the registry
-    /// for the engine kind. <c>$1</c> server_id, <c>$2</c> lower bound from <see cref="ConfigSnapshotLowerBounds"/> (#3928).
-    /// A separate read from the config family so nothing in the tuning machinery can reach <c>pg_posture</c>: a shared read couples their normalisation and gating.
-    /// Latest snapshot, not the window: <c>pg_server_config</c> is hourly (<c>CollectorScheduleDefaults</c>), and an hours filter would find nothing when the collector
-    /// last ran just outside the window (<c>DarlingPgServerConfigReader.CurrentConfigSql</c>). The age rides on the fact as <c>snapshot_age_minutes</c>.
-    /// The <c>client</c>, <c>session</c>, <c>override</c> source exclusion is the reader's: a row from the collector's own session describes that connection, not the server.
-    /// The registry join is the one non-collector table an analysis read may name (<c>PgTargetFactCollectorTests</c>). It is here and not read off the metadata fact
-    /// because that fact needs a known major, and a stamped Aurora row with a NULL major would be graded as stock, reading platform-managed <c>fsync</c> as a choice.
+    /// Durability settings and <c>data_checksums</c> (#12130) from the latest <c>pg_server_config</c> snapshot, joined to the
+    /// registry for engine kind. <c>$1</c> server_id, <c>$2</c> lower bound from <see cref="ConfigSnapshotLowerBounds"/> (#3928).
+    /// A separate read from the config family so tuning cannot reach <c>pg_posture</c>. Latest snapshot, not the window: the
+    /// collector is hourly. The age rides on the fact as <c>snapshot_age_minutes</c>. The <c>client</c>, <c>session</c>,
+    /// <c>override</c> source exclusion drops the collector's own session settings.
+    /// The registry join is the one non-collector table an analysis read may name (<c>PgTargetFactCollectorTests</c>). It is
+    /// here because the metadata fact needs a known major, and an Aurora row with a NULL major would grade as stock, reading
+    /// platform-managed <c>fsync</c> as a choice.
     /// </summary>
     public const string PgTargetPostureSql = """
         SELECT
@@ -61,13 +61,12 @@ public sealed partial class PgTargetFactCollector
         """;
 
     /// <summary>
-    /// The posture settings as <see cref="PgTargetSources.PostureSource"/> facts, one per setting the snapshot carries, emitted on or off so posture shows in
-    /// <c>get_analysis_facts</c> as a statement. SQL is <see cref="PgTargetPostureSql"/>.
-    /// <c>Value</c> is 1 when the setting is <c>off</c>: only <c>off</c> gives up local durability for <c>synchronous_commit</c>.
-    /// <c>managed_by_platform</c> is 1 for <c>fsync</c> or <c>full_page_writes</c> on Aurora, whose storage layer owns both, and the scorer grades it 0 (D6).
-    /// <c>requires_restart</c> is <c>pg_settings.context = postmaster</c>. <c>session_settable</c> is context <c>user</c>, <c>superuser</c> or <c>backend</c>.
-    /// <c>is_default</c> is PostgreSQL's own <c>source = 'default'</c> (#7409). <c>snapshot_age_minutes</c> is against the window end, never the wall clock.
-    /// No fact when the snapshot has no row for a setting (pre-V102 store, collector not yet run): an absent row makes no claim (#3541).
+    /// Posture settings as <see cref="PgTargetSources.PostureSource"/> facts, one per setting, on or off, from
+    /// <see cref="PgTargetPostureSql"/>. <c>Value</c> is 1 when <c>off</c> (only <c>off</c> gives up local durability for
+    /// <c>synchronous_commit</c>). <c>managed_by_platform</c> is 1 for <c>fsync</c> or <c>full_page_writes</c> on Aurora, and
+    /// the scorer grades it 0. <c>requires_restart</c> is context <c>postmaster</c>, <c>session_settable</c> is <c>user</c>,
+    /// <c>superuser</c> or <c>backend</c>. <c>is_default</c> is <c>source = 'default'</c> (#7409). Age is against the window
+    /// end. No row, no fact (#3541).
     /// </summary>
     private async partial Task CollectPostureFactsAsync(AnalysisContext context, List<Fact> facts)
     {
