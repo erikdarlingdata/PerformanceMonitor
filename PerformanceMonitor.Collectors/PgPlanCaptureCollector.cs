@@ -17,38 +17,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Execution plans captured by <c>auto_explain</c>, read out of the server log (#2566, part of #2538).
-///
-/// <para><b>Why the log at all.</b> <c>auto_explain</c> has no view, no function and no table — it writes to
-/// the server log and nowhere else. #2565 settled that it is nonetheless the right mechanism: on-demand
-/// <c>EXPLAIN ANALYZE</c> was rejected because it EXECUTES the statement (demonstrated there against a
-/// DELETE), and plain <c>EXPLAIN</c> returns estimates with no actual rows, which is the information a plan
-/// is opened for.</para>
-///
-/// <para><b>This is a SELF-HOSTED capability and the collector says so rather than failing vaguely.</b>
-/// Reading the log needs an explicit <c>GRANT EXECUTE ON FUNCTION pg_read_file(text, bigint, bigint)</c> on top
-/// of <c>pg_monitor</c>, because <c>pg_read_file</c>'s ACL is <c>postgres=X/postgres</c> and <c>pg_monitor</c> does not
-/// carry EXECUTE. That grant alone reads any file under the data directory or under an absolute <c>log_directory</c>,
-/// so <c>pg_read_server_files</c> is not needed (#9723), except for a relative <c>log_directory</c> that leads out of
-/// the data directory, which PostgreSQL reads only for that role. On Aurora and RDS there is no filesystem to read; logs
-/// come from the RDS API, which is a different integration entirely (#2538). Where the grant is absent this
-/// degrades to a named non-fatal skip, which is the honest outcome — not a hidden failure.</para>
-///
-/// <para><b>No query text, and no literals anywhere. This is the part to not undo.</b> <c>auto_explain</c>
-/// emits <c>Query Text</c> verbatim — <c>WHERE datname = 'postgres'</c> — and
-/// <c>auto_explain.log_parameter_max_length = 0</c> does NOT suppress it (that setting only covers bind
-/// parameters; measured on #2565). Literals also appear INSIDE the plan tree, in <c>Filter</c> and its
-/// relatives: <c>(datname = 'postgres'::name)</c>. So <c>Query Text</c> is dropped entirely — the statement
-/// identity is <c>query_id</c>, and its normalised text already lives in <c>pg_statement_stats</c> — and
-/// every remaining string is redacted before it reaches the store. That matches what this product does
-/// everywhere else: <c>pg_session_states</c> carries no query text and <c>pg_column_stats</c> drops
-/// <c>most_common_vals</c>, both for this reason.</para>
-///
-/// <para><b>Redaction is deliberately asymmetric.</b> Quoted literals are stripped from EVERY string, which
-/// is safe because relation and alias names are not quoted. Bare numbers are stripped only inside known
-/// condition fields, because a blanket numeric strip would rewrite a table genuinely named
-/// <c>transactionitems1</c> into <c>transactionitems?</c> — mangling identity to hide a value that was
-/// never there.</para>
+/// Execution plans captured by <c>auto_explain</c>, read from the server log (#2566). The log is its only output, and on-demand
+/// <c>EXPLAIN ANALYZE</c> is ruled out because it executes the statement (#2565).
+/// <para>Needs <c>EXECUTE</c> on <c>pg_read_file(text, bigint, bigint)</c>, which <c>pg_monitor</c> lacks (#9723). A relative
+/// <c>log_directory</c> leading out of the data directory also needs <c>pg_read_server_files</c>. Aurora and RDS logs come from
+/// the RDS API (#2538). Without the grant this is a named non-fatal skip.</para>
+/// <para><b>No query text and no literals, do not undo.</b> <c>auto_explain</c> emits <c>Query Text</c> verbatim, which
+/// <c>log_parameter_max_length = 0</c> does not suppress, and literals also sit in <c>Filter</c> and similar plan fields. So
+/// <c>Query Text</c> is dropped (<c>query_id</c> is the identity) and every string is redacted before storage. Quoted literals are
+/// stripped everywhere, bare numbers only in condition fields so names like <c>transactionitems1</c> survive.</para>
 /// </summary>
 public sealed class PgPlanCaptureCollector : PostgresCollectorDefinitionBase<PgPlanCaptureCollector.Row>
 {
@@ -58,18 +35,13 @@ public sealed class PgPlanCaptureCollector : PostgresCollectorDefinitionBase<PgP
     {
     }
 
-    /// <param name="QueryId">From <c>%Q</c> in <c>log_line_prefix</c>, which is the ONLY place auto_explain
-    /// exposes it — the plan JSON contains no identifier of its own, even with <c>compute_query_id</c> on.
-    /// Joins <c>pg_statement_stats</c>. Zero means no id was available (a csvlog record from PostgreSQL 13, which
-    /// has no query_id column, or <c>compute_query_id</c> off), and the plan is an orphan. A stderr target whose prefix
-    /// lacks <c>%Q</c> in the readable shape stores no plan at all
-    /// (<c>pg_plan_capture_readiness</c> reports this as the <c>plan_attribution</c> facet).</param>
-    /// <param name="PlanHash">Of the REDACTED plan, so the same shape recurs to the same hash regardless of
-    /// the values it ran with — which is what makes dedup work at all.</param>
+    /// <param name="QueryId">From <c>%Q</c> in <c>log_line_prefix</c>, as the plan JSON has no identifier. Joins
+    /// <c>pg_statement_stats</c>. Zero means none (PostgreSQL 13 csvlog, or <c>compute_query_id</c> off). A stderr prefix
+    /// without a readable <c>%Q</c> stores no plan.</param>
+    /// <param name="PlanHash">Of the redacted plan, so a shape hashes the same whatever values it ran with.</param>
     /// <param name="PlanJson">Redacted. See the type header.</param>
-    /// <param name="Estimated">#12361: an estimated plan from <c>EXPLAIN (GENERIC_PLAN)</c>, which never ran the statement. It has no duration, so
-    /// <see cref="WritePayload"/> stores <c>duration_ms</c> as NULL and ignores <paramref name="DurationMs"/>. The store's <c>plan_source</c> column is
-    /// named by the writer that stores estimated plans, never by this payload, so every auto_explain row keeps the column's default.</param>
+    /// <param name="Estimated">An <c>EXPLAIN (GENERIC_PLAN)</c> plan that never ran (#12361), so <see cref="WritePayload"/> stores
+    /// <c>duration_ms</c> NULL and ignores <paramref name="DurationMs"/>. The writer names <c>plan_source</c>, never this payload.</param>
     public readonly record struct Row(
         long QueryId,
         string PlanHash,
@@ -408,21 +380,10 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql + SeenRowSql;
     public override string TargetTable => "pg_plan_capture";
 
     /// <summary>
-    /// Every PostgreSQL target except Azure — including Aurora and RDS, which reach the same table by a different road.
-    ///
-    /// <para><b>This deliberately does NOT gate on the engine, and the reason is worth stating.</b> Gating
-    /// here would make the capability model report plan capture as a PERMANENT GAP on Aurora, which is a
-    /// lie: those targets do capture plans, through the RDS log API (<c>RdsPlanIngestor</c>, #2538). The
-    /// route is chosen at dispatch, so this definition never actually executes against a managed target and
-    /// cannot produce the permission failure that gating was meant to avoid.</para>
-    ///
-    /// <para>An absent grant, an unloaded module or an unlistable log directory all raise errors the host
-    /// classifies as non-fatal skips, and <c>pg_plan_capture_readiness</c> already reports which
-    /// precondition is missing.</para>
-    ///
-    /// <para><b>Azure Database for PostgreSQL is the exception (#12297).</b> Azure keeps <c>logging_collector</c> off and owns <c>pg_read_file</c>, so neither road
-    /// reaches the server log from SQL (it ships only through diagnostic settings or the server logs download), and no grant changes that. A false
-    /// here is the engine-capability gap the read surfaces report as not_collected, naming Azure.</para>
+    /// Every PostgreSQL target except Azure. Not gated on Aurora or RDS, which capture through the RDS log API
+    /// (<c>RdsPlanIngestor</c>, #2538), else the capability model shows a permanent gap. Missing preconditions are non-fatal skips
+    /// that <c>pg_plan_capture_readiness</c> reports. Azure Database for PostgreSQL keeps <c>logging_collector</c> off and owns
+    /// <c>pg_read_file</c>, so neither route works (#12297).
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
 
@@ -504,13 +465,8 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql + SeenRowSql;
     };
 
     /// <summary>
-    /// The count a consumer records on its collection-log row when a capture's query id OR duration came
-    /// back NULL from the guarded CASE chain — a forged capture (#4058 L1), never a real one: <c>%Q</c>
-    /// always prints an in-range signed int64 (0 when <c>compute_query_id</c> is off) and the duration is
-    /// always <c>%.3f</c>, so neither can fail the CASE's shape check on a genuine auto_explain line. Before
-    /// this, a forged row's NULL columns were passed to <see cref="PgPlanLogParser.FromBlock"/> as literal
-    /// 0s, which stored the forgery under query id 0 with a 0 ms duration instead of dropping it — the same
-    /// pattern <see cref="PgServerLogTail.ForeignZoneLinesMeasurement"/> follows for its own skip.
+    /// The collection-log count of forged captures: a NULL query id or duration from the guarded CASE chain (#4058), which a real
+    /// auto_explain line never produces. A forged row is dropped, not stored under query id 0.
     /// </summary>
     public const string ForgedCaptureMeasurement = "forged_captures_skipped";
 
@@ -543,16 +499,9 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql + SeenRowSql;
     public const string CsvRecordsDiscardedMeasurement = "csv_records_discarded";
 
     /// <summary>
-    /// The csvlog branch (#4053 part b2): <c>PgServerLogCsvParser.Parse</c> on the raw body — the same call
-    /// <see cref="PgLogEventsCollector"/>'s own csv branch makes — then keeps only the records whose
-    /// <c>Message</c> is an auto_explain duration-plan message, verified on the rig: csvlog quotes the
-    /// entire "duration: N ms  plan:\n{...}" text, tabs and all, inside the record's own <c>message</c>
-    /// field, and PostgreSQL's own <c>query_id</c> column (PG14+) carries the identity — preferred over
-    /// parsing it out of any prefix text, because csvlog has no <c>%Q</c>-in-prefix text to parse at all.
-    /// The duration is taken from the message with the SAME guarded shape the stderr SQL casts under a CASE
-    /// chain (<see cref="s_csvDurationShape"/>), so a forged duration in a planted message is skipped and
-    /// counted under <see cref="ForgedCaptureMeasurement"/> exactly as the stderr route's guarded cast
-    /// would null it, rather than parsed by double.TryParse's own more permissive grammar.
+    /// The csvlog branch (#4053): parses the raw body and keeps only auto_explain duration-plan messages, using csvlog's
+    /// <c>query_id</c> column (PG14+). The duration must match <see cref="s_csvDurationShape"/>, else it is skipped and counted
+    /// as forged, as <c>double.TryParse</c> is more permissive than the stderr route's cast.
     /// </summary>
     private async ValueTask<List<Row>> ReadCsvAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
@@ -642,22 +591,12 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql + SeenRowSql;
     }
 
     /// <summary>
-    /// The per-entry half of <see cref="ReadCsvAsync"/> (#4053 part c3): classify csvlog entries into plan
-    /// rows, with no reader and no context — a shared step the RDS/Aurora plan ingestor can call over
-    /// entries the RDS log API handed it, rather than a second copy of the marker check, the LOG-severity
-    /// gate, the query-id and duration guards and <see cref="PgPlanLogParser.FromBlock"/>. Internal, visible
-    /// to the Darling service (that caller's assembly) and nothing else (#4053 c3 review).
-    /// <para><b>Precondition: csv-parser entries only.</b> The query id is <see cref="PgLogEntry.QueryIdText"/>,
-    /// which only <see cref="PgServerLogCsvParser"/> fills, from the record's own <c>query_id</c> column. It is null
-    /// on a 24-field PostgreSQL 13 record, which has no such column, and null on every entry from the stderr
-    /// assembler or the jsonlog parser too, so an entry from those would read as an unattributable capture. Never
-    /// pass those entries here.</para>
-    /// <para>No foreign-zone filter, on either route: plan rows are stamped with the collection time, never a
-    /// log timestamp, and the stderr plan routes never filtered either.</para>
+    /// Classifies csvlog entries into plan rows (#4053), shared with the RDS/Aurora ingestor.
+    /// <para><b>Precondition: csv-parser entries only.</b> <see cref="PgLogEntry.QueryIdText"/> is filled only by
+    /// <see cref="PgServerLogCsvParser"/>, so stderr or jsonlog entries would look unattributable.</para>
+    /// <para>No foreign-zone filter: plan rows are stamped with collection time.</para>
     /// </summary>
-    /// <param name="forgedCaptures">The count this batch of entries added to
-    /// <see cref="ForgedCaptureMeasurement"/> — a query id or duration that did not match the guarded shape
-    /// a real capture always has (#4058 L1).</param>
+    /// <param name="forgedCaptures">The count added to <see cref="ForgedCaptureMeasurement"/> (#4058).</param>
     internal static List<Row> PlanRowsFromCsvEntries(IEnumerable<PgLogEntry> entries, out int forgedCaptures) =>
         PlanRowsFromCsvEntries(entries, out forgedCaptures, out _);
 

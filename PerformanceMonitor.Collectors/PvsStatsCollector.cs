@@ -16,64 +16,20 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Accelerated Database Recovery persistent version store (PVS) pressure, one row per database, from
-/// <c>sys.dm_tran_persistent_version_store_stats</c> (#1951). ADR keeps its version store INSIDE the user database, so a
-/// transaction that pins version cleanup grows the data files with nothing in the size telemetry explaining why. This
-/// collector is the explanation, beside database_size_stats.
-/// <para>Sources: learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-objects/sys-dm-tran-persistent-version-store-stats
-/// (columns, the one version-gated column), learn.microsoft.com/en-us/sql/relational-databases/accelerated-database-recovery-troubleshoot
-/// (size denominator), and learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-databases-transact-sql
-/// (<c>is_accelerated_database_recovery_on</c>).</para>
-/// <para>Microsoft's published diagnostic query resolves a wall-clock time and a session id with two LEFT JOINs that never
-/// match, reproduced against a live ADR database on SQL Server 2025 (#1951):</para>
-/// <list type="bullet">
-/// <item><description><c>ON pvss.oldest_active_transaction_id = dt.transaction_id</c> joins two DIFFERENT ID SPACES. The PVS
-/// column is an internal sequence number in the band of <c>min_transaction_timestamp</c>, not an engine transaction id.</description></item>
-/// <item><description><c>ON pvss.min_transaction_timestamp = asdt.transaction_sequence_num</c> has the right ID space but the
-/// wrong value: <c>min_transaction_timestamp</c> is a cleanup LOW-WATER MARK, so equality holds only by coincidence.</description></item>
-/// </list>
-/// <para>So there is no <c>oldest_active_transaction_begin_time</c> or snapshot session/elapsed pair: structurally NULL columns
-/// under a header promising "the transaction holding cleanup back" would read as "nothing is holding it". What IS collected
-/// supports MS's documented path without a join: <c>current_aborted_transaction_count</c>, <c>oldest_active_transaction_id</c>
-/// against <c>oldest_aborted_transaction_id</c> (same ID space, compared to each other), and the six
-/// <c>pvs_off_row_page_skipped_*</c> counters. Three attribute a stuck cleanup: <c>..._low_water_mark</c> to a long query on a
-/// secondary, <c>..._min_useful_xts</c> to a long snapshot scan, <c>..._oldest_aborted_xdesid</c> to aborted transactions. The
-/// snapshot counter really is <c>..._min_useful_xts</c> and not <c>..._oldest_snapshot</c>, which the troubleshooting flow never
-/// reads, so the grids label it "Skipped: Snapshot". The other three are collected but not surfaced, and MS says
-/// <c>..._transaction_not_cleaned</c> "can be ignored when troubleshooting large PVS issues".</para>
-/// <para>Units: the DMV reports KB and the size columns are converted to MB to match database_size_stats. MS documents
-/// <c>persistent_version_store_size_kb</c> as the OFF-ROW versions only, so it STRUCTURALLY understates total version space
-/// and every surface presenting it says "off-row".</para>
-/// <para>Version gate: the DMV is SQL Server 2019 (15.x)+, so <see cref="AppliesTo"/> gates on major version 15 (unknown 0 assumes
-/// newest, and Azure SQL DB / Managed Instance are never gated, the condition <see cref="QueryStoreCollector"/> uses).</para>
-/// <para>One version-gated COLUMN: <c>pvs_off_row_page_skipped_oldest_aborted_xdesid</c> is 2022+. On 2019 it is a typed NULL so
-/// the payload shape is identical on every version. Columns are enumerated and never <c>SELECT *</c>, which MS warns against.</para>
-/// <para>Azure SQL DB is a SEPARATE query text. ADR is always enabled there. The DMV is database-scoped (MS's Azure variant
-/// filters <c>database_id IN (DB_ID(), 2)</c>), and <c>sys.master_files</c> is not documented for SQL DB, so the Azure text uses
-/// <c>sys.database_files</c>. The ADR flag CANNOT be joined by id: on Azure SQL Database <c>sys.databases.database_id</c> is
-/// unique within the logical server while <c>DB_ID()</c> and every other system view's <c>database_id</c> are unique only
-/// within the database or pool, so an <c>ON d.database_id = pvss.database_id</c> inner join drops the row and the collector
-/// silently writes NOTHING. The flag is read by NAME (<c>d.name = DB_NAME()</c>). The Azure text scopes to <c>DB_ID()</c>
-/// and drops MS's tempdb row, since the host runs it once per monitored database. Managed Instance takes the on-prem path.</para>
-/// <para>One row per database: dropping the two unsound joins removes the row-multiplication hazard (MS's snapshot join uses
-/// <c>OR</c> across two timestamps and can return two rows, doubling every downstream aggregate). The one <c>OUTER APPLY</c> is a
-/// scalar aggregate over <c>sys.master_files</c> with no GROUP BY and returns exactly one row, so CROSS APPLY would behave
-/// the same.</para>
-/// <para>NULL cleaner END times are SEMANTIC: MS documents that a start time without an end time means PVS cleanup is ongoing.
-/// They are stored as read, with no sentinel, because that is the best "cleanup is stuck" signal.</para>
-/// <para>The transaction-ID columns (<c>oldest_active_transaction_id</c>, <c>oldest_aborted_transaction_id</c>,
-/// <c>min_transaction_timestamp</c>, <c>secondary_low_water_mark</c>) are internal identifiers, not wall-clock values or
-/// durations, so no surface charts them raw. MS's flow compares them against each other: an
-/// <c>oldest_aborted_transaction_id</c> much lower than <c>oldest_active_transaction_id</c> means an old aborted transaction
-/// blocks cleanup.</para>
-/// <para>NOT gated on <c>is_accelerated_database_recovery_on = 1</c>: MS's PVS-filegroup-move procedure disables ADR and then
-/// watches this DMV drain, so rows outlive the setting. The flag is collected alongside the size as inventory.</para>
-/// <para>The <c>sys.databases</c> join is INNER on purpose. The DMV returns hidden internal databases a user connection cannot
-/// resolve (ids 32761, 32762, 32767, the last unnamed), permanently zero. Under a LEFT JOIN they appeared or vanished with the
-/// exclusion list, because <c>NULL NOT IN (...)</c> is UNKNOWN. The inner join keeps the row set deterministic.</para>
-/// <para>Permissions: <c>VIEW SERVER STATE</c> on 2019. 2022+ documents <c>VIEW SERVER PERFORMANCE STATE</c>, which
-/// <c>VIEW SERVER STATE</c> implies, and the product already requires the latter. On Azure SQL DB's Basic/S0/S1 objectives
-/// and in elastic pools, membership in <c>##MS_ServerPerformanceStateReader##</c> is required.</para>
+/// ADR persistent version store pressure, one row per database (#1951). The version store lives inside the user database, so
+/// pinned cleanup grows data files with nothing in size telemetry to say why.
+/// <para>Microsoft's published diagnostic query joins PVS to transaction DMVs on values that never match
+/// (<c>oldest_active_transaction_id</c> is another ID space, <c>min_transaction_timestamp</c> is a low-water mark), so no
+/// begin-time or session columns are collected. Cleanup is attributed through the aborted-transaction counts and IDs and the
+/// <c>pvs_off_row_page_skipped_*</c> counters (the snapshot one really is <c>..._min_useful_xts</c>).</para>
+/// <para>KB is converted to MB. The size is off-row versions only, so surfaces say "off-row".</para>
+/// <para>SQL Server 2019+ (<see cref="AppliesTo"/>). The <c>..._oldest_aborted_xdesid</c> column is 2022+, a typed NULL before.</para>
+/// <para>Azure SQL DB has its own text: <c>sys.database_files</c>, scoped to <c>DB_ID()</c>, and the ADR flag joined by name,
+/// because <c>sys.databases.database_id</c> differs from <c>DB_ID()</c> there and an id join silently returns nothing.</para>
+/// <para>NULL cleaner end times mean cleanup is running, so they are stored as read. Transaction ID columns are compared, never
+/// charted raw. Not gated on ADR being on, as rows outlive a disable. The <c>sys.databases</c> join is INNER, as hidden internal
+/// databases would otherwise come and go with the exclusion list (<c>NULL NOT IN</c> is UNKNOWN).</para>
+/// <para>Needs <c>VIEW SERVER STATE</c>, and <c>##MS_ServerPerformanceStateReader##</c> on Azure Basic/S0/S1 and elastic pools.</para>
 /// </summary>
 public sealed class PvsStatsCollector : CollectorDefinitionBase<PvsStatsCollector.Row>
 {
