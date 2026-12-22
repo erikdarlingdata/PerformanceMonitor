@@ -17,25 +17,19 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// What the client knows about a server-scoped read that is still in flight, sampled by <see cref="StallProbeArm"/> (#2880).
+/// What the client knows about a server-scoped read still in flight, sampled by <see cref="StallProbeArm"/> (#2880).
 /// </summary>
-/// <param name="ElapsedMs">
-/// Milliseconds since <c>ExecuteReaderAsync</c> was issued: the OPEN and the DRAIN together. A stall can present in either phase,
-/// and a trigger scoped to the drain would miss one that presents at execute.
-/// </param>
+/// <param name="ElapsedMs">Milliseconds since <c>ExecuteReaderAsync</c>, open and drain, as a stall can hit either.</param>
 /// <param name="RowsRead">
-/// Rows the counting reader has handed the collector so far, or <c>-1</c> before the reader exists. Never <c>rows_collected</c>,
-/// which is rows STORED and is 0 on any abandoned cycle.
+/// Rows handed to the collector so far, or <c>-1</c> before the reader exists. Not <c>rows_collected</c> (rows stored).
 /// </param>
 /// <param name="BytesRead">
-/// String/binary payload bytes delivered so far (<see cref="DrainCountingDataReader.PayloadBytes"/>), or <c>-1</c> before the
-/// reader exists. UTF-16 off the string getters, not wire size.
+/// String and binary payload bytes so far (<see cref="DrainCountingDataReader.PayloadBytes"/>), UTF-16 not wire size,
+/// or <c>-1</c> before the reader exists.
 /// </param>
 /// <param name="LastReadMs">
-/// The drain clock at the last successful read, or <c>-1</c> when no row has arrived.
-/// <para>Recorded but NOT part of the firing decision (see <see cref="StallWaitProbePolicy.Decide"/>): abandoned runs show almost no
-/// terminal silence, so a condition keyed on it being large would never fire. It rides along so the probe row records what the
-/// client believed when it fired.</para>
+/// Drain clock at the last successful read, or <c>-1</c> with no row. Recorded but not part of
+/// <see cref="StallWaitProbePolicy.Decide"/>, as abandoned runs show almost no terminal silence.
 /// </param>
 public readonly record struct StallProbeObservation(long ElapsedMs, long RowsRead, long BytesRead, long LastReadMs)
 {
@@ -63,29 +57,22 @@ public readonly record struct StallProbeDecision(bool Fire, string Reason);
 public readonly record struct StallWaitRow(string WaitType, long WaitingTasks, long TotalWaitMs, long MaxWaitMs);
 
 /// <summary>
-/// One out-of-band, server-wide wait sample: what the whole monitored instance was waiting on and how loaded its schedulers were,
-/// at one instant inside a collector stall.
+/// One out-of-band, server-wide wait sample taken inside a collector stall.
 /// </summary>
-/// <param name="WaitingTaskCount">
-/// Every waiting task on the instance except the probe's own, summed before the top-N cut.
-/// </param>
-/// <param name="DistinctWaitTypes">How many distinct wait types those tasks span, again before the cut.</param>
+/// <param name="WaitingTaskCount">Every waiting task except the probe's own, summed before the top-N cut.</param>
+/// <param name="DistinctWaitTypes">Distinct wait types among them, before the cut.</param>
 /// <param name="TopWaitType">
-/// The wait type holding the most total wait time among USER-task waits (background system sessions and the idle wait types in
-/// <c>IgnoredWaitDefaults.All</c> are not ranked, see <see cref="StallWaitProbePolicy.QueryText"/>), or <c>null</c> when no
-/// non-idle user task was waiting. NULL beside a positive <paramref name="SchedulerCount"/> is a real finding: an instance that is
-/// slow to produce rows and waiting on nothing.
+/// The top total-wait type among user tasks, without idle or background waits
+/// (<see cref="StallWaitProbePolicy.QueryText"/>), or <c>null</c>. Null with schedulers present means waiting on nothing.
 /// </param>
 /// <param name="SchedulerCount">
-/// <c>VISIBLE ONLINE</c> schedulers, the sample's denominator. Every live instance has at least one, so zero means the result set
-/// did not describe an instance and <see cref="StallWaitProbePolicy.OutcomeNoSample"/> says so instead of storing zeros that read
-/// as a measured all-clear.
+/// <c>VISIBLE ONLINE</c> schedulers. Zero means no instance was described
+/// (<see cref="StallWaitProbePolicy.OutcomeNoSample"/>).
 /// </param>
-/// <param name="BackgroundWaitingTasks">Waiting tasks owned by background system sessions, counted in
-/// <paramref name="WaitingTaskCount"/> but left out of the ranking.</param>
+/// <param name="BackgroundWaitingTasks">Background system session tasks, counted but not ranked.</param>
 /// <param name="BackgroundWaitTypes">Distinct wait types among those background tasks.</param>
-/// <param name="CollectorSessions">How many distinct sessions matching this service's application name and client host
-/// have a request; 0 when none is visible.</param>
+/// <param name="CollectorSessions">Sessions matching this service's application name and client host that have a
+/// request, 0 when none is visible.</param>
 /// <param name="CollectorWaitType">The oldest such request's current wait, or <c>null</c> while it is running.</param>
 /// <param name="CollectorWaitMs">That wait's duration in milliseconds, or <c>null</c> when no session is visible.</param>
 /// <param name="CollectorLastWaitType">That request's last wait type.</param>
@@ -109,54 +96,39 @@ public sealed record StallWaitSample(
     string? CollectorLastWaitType = null);
 
 /// <summary>
-/// The out-of-band server-wide wait sample #2880 asks for: the bounds it runs under, the condition that fires it, the query it
-/// runs, and the vocabulary its outcomes are recorded in. Pure (no clock, connection or store), so each is pinnable without a host.
+/// The out-of-band server-wide wait sample (#2880): bounds, firing condition, query and outcomes. Pure, so it is
+/// testable without a host.
 ///
-/// <para>Collectors run strictly sequentially per server, so a stalled collector holds the sequence <c>waiting_tasks</c>,
-/// <c>dmv_blocking_snapshot</c> and <c>query_snapshots</c> would run in. The instrument stops sampling exactly when the thing being
-/// measured happens, and client-side recording cannot fix that (#2880).</para>
+/// <para>Collectors run sequentially per server, so a stall also stops the collectors that would record it.</para>
 ///
-/// <para>Server-wide, not the stalled session: <c>collection_log.target_session_id</c> is not populated in production. The
-/// degradation is producer-side and payload-independent (even the cheapest collectors' <c>open_ms</c> degraded before each
-/// abandoned run), so our session is one victim among many. This service's own session is sampled BESIDE the server-wide view,
-/// matched by application name and client host: <c>ASYNC_NETWORK_IO</c> there means the instance was waiting on this service's
-/// client.</para>
+/// <para>Server-wide because <c>collection_log.target_session_id</c> is not populated and the degradation is on the
+/// server side. This service's own session is sampled beside it: <c>ASYNC_NETWORK_IO</c> there means the server was
+/// waiting on this client.</para>
 /// </summary>
 public static class StallWaitProbePolicy
 {
     /// <summary>
-    /// How far into a collector's own wall-clock budget the probe fires, as a fraction of that budget. A fraction because the
-    /// shipped budgets differ by 5x (120 s on <c>procedure_stats</c> / <c>query_stats</c> / <c>plan_correction</c>, 600 s on
-    /// <c>query_store</c>) and a fixed number either fires on the other's healthy runs or never fires inside its stalls.
-    /// Healthy runs of the collectors that abandon finish far inside 30 s, and the observed stall is a steady state of minutes, so
-    /// firing at a quarter lands well inside it with room left for <see cref="HardBudget"/> (see <see cref="FitsUnderBudget"/>).
+    /// Fraction of a collector's wall-clock budget at which the probe fires, as budgets differ widely. A quarter is past
+    /// healthy runs and leaves room for <see cref="HardBudget"/> (<see cref="FitsUnderBudget"/>).
     /// </summary>
     public const double TriggerFractionOfBudget = 0.25;
 
     /// <summary>
-    /// The delivered-throughput floor, in bytes per second, under which an in-flight read counts as the measured signature rather
-    /// than a big query making honest progress. It sits well above the abandoned rates and well below the successful medians
-    /// (#2880 throughput table). Throughput alone is NOT sufficient: slow successful runs overlap the abandoned band but are also
-    /// SHORT, so <see cref="Decide"/> requires the elapsed floor as well.
+    /// Throughput floor in bytes per second under which a read counts as stalled (#2880). Not sufficient alone, since slow
+    /// successful runs are short, so <see cref="Decide"/> also needs the elapsed floor.
     /// </summary>
     public const long ThroughputFloorBytesPerSecond = 1_048_576;
 
     /// <summary>
-    /// The probe's whole-operation ceiling: connect, execute, read, and give up. One shot gets this long and is then abandoned as
-    /// <see cref="OutcomeConnectTimedOut"/> or <see cref="OutcomeQueryTimedOut"/> depending on the phase.
-    /// Sized so the watchdog cannot outlive the stall it explains (#2880): on the 120 s budget, firing at 30 s leaves 90 s.
-    /// <see cref="FitsUnderBudget"/> states that as arithmetic, so raising this past its headroom fails a test. A few in-memory DMV
-    /// reads cost far less than this on a degraded instance, so it is a ceiling for an instance that has stopped answering.
+    /// Ceiling for the whole probe (connect, execute, read), so it cannot outlive the stall it explains (#2880).
+    /// <see cref="FitsUnderBudget"/> fails a test if raised past the headroom.
     /// </summary>
     public static readonly TimeSpan HardBudget = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// Command timeout for the probe query, in seconds: half of <see cref="HardBudget"/>, so the query has its own ceiling where a
-    /// provider honours its timeout over a cancellation token and budget remains for the connect phase.
-    ///
-    /// <para>There is no connect override. The probe uses the monitored server's OWN connection string, so it draws on the same pool
-    /// instead of standing up a second one whose idle connections would outlive every probe. Its connect is bounded by
-    /// <see cref="HardBudget"/>'s token, so the recorded <c>connect_ms</c> measures time-to-usable-connection, not a fresh login.</para>
+    /// Command timeout in seconds, leaving part of <see cref="HardBudget"/> for connect.
+    /// <para>No connect override: the probe shares the monitored server's pool, so <c>connect_ms</c> is time to a usable
+    /// connection, not a fresh login.</para>
     /// </summary>
     public const int CommandTimeoutSeconds = 5;
 
@@ -179,9 +151,8 @@ public static class StallWaitProbePolicy
     public const string OutcomeNoSample = "NO_SAMPLE";
 
     /// <summary>
-    /// The probe could not get a usable connection, for a reason that was not its own deadline: a refused login, an exhausted pool,
-    /// a network error. Expected, not an error: whether a connection can be obtained mid-stall is what #2880 says is unknown, so it
-    /// is stored as a measurement rather than logged as a fault.
+    /// No usable connection for a reason other than the probe's deadline. Stored as a measurement, because whether a
+    /// connection can be had mid-stall is unknown (#2880).
     /// </summary>
     public const string OutcomeConnectFailed = "CONNECT_FAILED";
 
@@ -225,28 +196,16 @@ public static class StallWaitProbePolicy
         TriggerElapsedFor(wallClockBudget) is { } trigger && trigger + HardBudget <= wallClockBudget;
 
     /// <summary>
-    /// Whether an in-flight server-scoped read has earned one out-of-band sample (#2880).
+    /// Whether an in-flight server-scoped read earns one sample (#2880): elapsed past the floor and delivering below the
+    /// floor rate, as neither is enough alone. See <see cref="TriggerFractionOfBudget"/> and
+    /// <see cref="ThroughputFloorBytesPerSecond"/>.
     ///
-    /// <para>The condition is elapsed-past-the-floor AND delivering below the floor rate. Neither works alone: every abandoned run is
-    /// long, but so is every legitimately large one, and every abandoned run is slow, but successful runs can be slow too (they are
-    /// short). See <see cref="TriggerFractionOfBudget"/> and <see cref="ThroughputFloorBytesPerSecond"/>.</para>
-    ///
-    /// <para>Terminal silence (<see cref="StallProbeObservation.LastReadMs"/>, <see cref="StallProbeObservation.TerminalSilenceMs"/>)
-    /// is stored but never consulted. The measured failure streams SLOWLY and the last row lands as the budget fires, so a gate on
-    /// the reader going quiet would never fire on the actual defect. A delivered-and-hung stream still fires because it is also slow.</para>
-    ///
-    /// <para>A read that has delivered nothing measurable (<c>-1</c> bytes, the reader not yet created, still inside
-    /// <c>ExecuteReaderAsync</c>) fires: a read still executing a quarter into its budget is worth a sample.</para>
-    ///
-    /// <para>Design bound: this is asked ONCE, at the trigger, because <see cref="StallProbeArm"/> is one-shot. A read that looks
-    /// healthy at the trigger and degrades afterwards is never sampled, pinned in
-    /// <c>StallWaitProbePolicyTests.TheArm_HealthyAtTheTrigger_IsNeverReconsidered_ByDesign</c>. The measured failure is uniformly
-    /// slow, and it is already visible before the run, so re-evaluating would buy coverage of an unobserved shape at the price of
-    /// the watchdog that keeps looking at a struggling target (#2880's first constraint).</para>
+    /// <para>Terminal silence is stored but not consulted, as the measured failure streams slowly to the end.</para>
+    /// <para>A read with no reader yet (<c>-1</c> bytes) fires. Asked once, at the trigger, so a later degradation is not
+    /// sampled.</para>
     /// </summary>
     /// <param name="engine">
-    /// The target's engine. PostgreSQL never fires: <see cref="QueryText"/> is T-SQL over <c>sys.dm_os_*</c> and would fail in the
-    /// parser. Gated here so the engine seam is pinnable (#2213).
+    /// PostgreSQL never fires, as <see cref="QueryText"/> is T-SQL over <c>sys.dm_os_*</c> (#2213).
     /// </param>
     public static StallProbeDecision Decide(
         CollectorTargetEngine engine, TimeSpan? wallClockBudget, StallProbeObservation observation)
@@ -313,50 +272,21 @@ public static class StallWaitProbePolicy
     }
 
     /// <summary>
-    /// The server-wide sample, as one result set of at most <see cref="TopWaitTypeCount"/> rows.
-    ///
-    /// <para>Six in-memory DMV reads and no temp table: the instance may be stalled ON tempdb or IO, and creating an object there
-    /// for a diagnostic makes the watchdog the second problem. The reads are <c>sys.dm_os_schedulers</c>,
-    /// <c>sys.dm_os_waiting_tasks</c> twice (totals and ranking, each joined to <c>sys.dm_exec_sessions</c>), and
-    /// <c>sys.dm_exec_sessions</c> with <c>sys.dm_exec_requests</c> twice for this service's own session. All are bounded by
-    /// <see cref="HardBudget"/>.</para>
-    ///
-    /// <para>Two things do not rank, and both are counted. Waits held by background system sessions (<c>is_user_process = 0</c>)
-    /// are left out because a thread parked for weeks cannot explain a stall (#5097). A session the DMV cannot show counts as a user
-    /// session (<c>ISNULL(es.is_user_process, 1) = 1</c>), so the degraded case is the unfiltered ranking. The second exclusion is by
-    /// wait TYPE, the shared <c>IgnoredWaitDefaults.All</c> set (#5267) plus any type matching <c>%SP_SERVER_DIAGNOSTICS%</c>: the
-    /// availability-group health check runs <c>sp_server_diagnostics</c> on an ordinary connection, and its
-    /// <c>PREEMPTIVE_SP_SERVER_DIAGNOSTICS</c> wait once named the top wait for a stall it could not have caused (#10021). The
-    /// shared set itself is unchanged because it feeds wait statistics in both products. It holds none of the starvation, lock,
-    /// latch or IO waits. It does hold a few XE-target and cluster-API waits, which do not block this service's collector, and when
-    /// this service's OWN collector is stuck in one it is still named in the 'ours' tail. The list is rendered into the text on first
-    /// read, sorted ordinally, each name checked against <c>^[A-Z0-9_]+$</c>, and a failing name fails the probe
-    /// (<c>QUERY_FAILED</c>), not the policy. The match is on the wait name alone because a session-text join costs more than the
-    /// probe may spend. The totals (<c>all_waiting_tasks</c>, <c>distinct_wait_types</c>) stay unfiltered. A task is counted in
-    /// <c>background_waiting_tasks</c> / <c>background_wait_types</c> or <c>idle_waiting_tasks</c> / <c>idle_wait_types</c>, never
-    /// both. The scheduler aggregate, the primary starvation evidence, is untouched.</para>
-    ///
-    /// <para>This service's own session is sampled beside the server-wide view by program and host name, not session id
-    /// (<c>collection_log.target_session_id</c> is unusable). The probe connection shares the collector connection's application
-    /// name and client host, so <c>APP_NAME()</c> and <c>HOST_NAME()</c> match its sessions. <c>collector_sessions</c> counts every
-    /// distinct matching session with a request, apart from the single oldest request that supplies the wait columns. Limits: two
-    /// services on one client host monitoring one server share both names, and a concurrent second reader on the same target (the
-    /// Query Store backfill) can supply the oldest request. The summary says "oldest of N" when N is above one.</para>
-    ///
-    /// <para><c>OUTER APPLY</c> so the result set has a row even when nothing is waiting: an instance slow to produce rows and
-    /// waiting on nothing is a finding the probe must return, not lose.</para>
-    ///
-    /// <para><c>COUNT_BIG</c> throughout per <c>CONTRIBUTING.md</c>'s function rule, wrapped in <c>CONVERT(integer, …)</c> where the
-    /// destination is <c>integer</c> (the <see cref="SessionSummaryStatsCollector"/> pattern).</para>
+    /// The server-wide sample, one result set of at most <see cref="TopWaitTypeCount"/> rows. In-memory DMV reads and no
+    /// temp table, as the instance may be stalled on tempdb or IO.
+    /// <para>Two groups are counted but not ranked. Background sessions (<c>is_user_process = 0</c>) park threads for weeks
+    /// (#5097), and an unseen session counts as user. Idle types (<c>IgnoredWaitDefaults.All</c>, #5267) and
+    /// <c>%SP_SERVER_DIAGNOSTICS%</c>, the AG health check, cannot explain a stall (#10021). Each name must match
+    /// <c>^[A-Z0-9_]+$</c>. The shared set is not changed here because it also feeds wait statistics.</para>
+    /// <para>This service's session is matched by <c>APP_NAME()</c> and <c>HOST_NAME()</c>, so two services on one host, or
+    /// the Query Store backfill, can supply the oldest request.</para>
+    /// <para><c>OUTER APPLY</c> keeps a row when nothing waits. <c>COUNT_BIG</c> per <c>CONTRIBUTING.md</c>.</para>
     /// </summary>
     public static string QueryText => RenderedQuery.Value;
 
     /// <summary>
-    /// Renders the text on first read of <see cref="QueryText"/>, not when <see cref="StallWaitProbePolicy"/> loads. A static field
-    /// would run <see cref="BuildQueryText"/> in the type initialiser, and a bad entry in the shared idle list would make every
-    /// member (<see cref="HardBudget"/>, <see cref="Decide"/>, <see cref="Outcomes"/>) throw <c>TypeInitializationException</c>.
-    /// Here it surfaces only inside the probe's own try block (<c>StallWaitProbeRunner.RunAsync</c>'s catch) and is recorded as
-    /// <c>QUERY_FAILED</c> with the builder's message, since <see cref="Lazy{T}"/> rethrows the original exception.
+    /// Rendered on first read, not in the type initialiser, so a bad idle-list entry is recorded as <c>QUERY_FAILED</c>
+    /// instead of making every member throw <c>TypeInitializationException</c>.
     /// </summary>
     private static readonly Lazy<string> RenderedQuery = new(() => BuildQueryText());
 
@@ -520,9 +450,8 @@ ORDER BY w.total_wait_ms DESC, w.wait_type ASC
 OPTION(RECOMPILE);";
 
     /// <summary>
-    /// Folds <see cref="QueryText"/>'s result set into one <see cref="StallWaitSample"/>, or <c>null</c> when it does not describe a
-    /// live instance (no row, or zero <c>VISIBLE ONLINE</c> schedulers), which the caller records as <see cref="OutcomeNoSample"/>.
-    /// The scheduler and total figures repeat on every row, so they are taken from the first row.
+    /// Folds the <see cref="QueryText"/> result into a <see cref="StallWaitSample"/>, or <c>null</c> with no row or no
+    /// scheduler (<see cref="OutcomeNoSample"/>). Totals repeat on every row, so the first is used.
     /// </summary>
     public static async ValueTask<StallWaitSample?> ReadAsync(DbDataReader reader, CancellationToken cancellationToken)
     {
@@ -617,13 +546,8 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// Renders the sampled wait types as one line, <c>TYPE:Nx/Mms</c> per entry, semicolon separated, capped at
-    /// <see cref="WaitSummaryMaxLength"/>. It carries the BREADTH the queryable columns cannot, and nothing keys on parsing it.
-    ///
-    /// <para>The tail is reserved first and the cap never cuts it: <c>excluded from ranking: background N tasks/M types; idle K
-    /// tasks/J types; ours: WAIT Xms (last L)</c>. <c>ours: running (last L)</c> while the request has no current wait,
-    /// <c>ours (oldest of N)</c> when several sessions match, <c>ours: not visible</c> when none does. The top entries fill what
-    /// remains, whole entries only. The tail's worst case fits the cap.</para>
+    /// The sampled wait types as one line, <c>TYPE:Nx/Mms</c>, capped at <see cref="WaitSummaryMaxLength"/>. The excluded
+    /// and 'ours' tail is reserved first, and whole top entries fill the rest.
     /// </summary>
     public static string RenderWaitSummary(
         IReadOnlyList<StallWaitRow> waits,
