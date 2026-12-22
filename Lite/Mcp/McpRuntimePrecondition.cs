@@ -13,19 +13,14 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The store half of the #2546 runtime-precondition answer, Lite's side: reads what collection recorded about a collector's most
-/// recent run, or the target's Query Store configuration, and returns the <c>precondition</c> envelope when it names a precondition
-/// somebody can satisfy. The decision and the words come from <see cref="CollectorRuntimePrecondition"/>, so this file and its Darling
-/// twin (<c>DarlingRuntimePrecondition</c>) hold no vocabulary of their own.
+/// The store half of the #2546 runtime-precondition answer on Lite. The decision and words come from
+/// <see cref="CollectorRuntimePrecondition"/>, shared with the Darling twin (<c>DarlingRuntimePrecondition</c>).
 ///
-/// <para>Called after the capability answer and only on the miss path. A permanent engine gap wins (#2511), and a server whose recorded
-/// state disagrees with its rows still gets its data.</para>
+/// <para>Called only on the miss path, after the capability answer: a permanent engine gap wins (#2511). A failed store
+/// read answers null, so a miss is not replaced with a worse one.</para>
 ///
-/// <para>A store read that fails answers null: this runs after a miss, and a read error would replace one honest miss with a worse one.</para>
-///
-/// <para>The <c>PERMISSIONS</c> half works as on Darling: <c>RunCollectorAsync</c> classifies a denial through the shared
-/// <see cref="SqlServerPermissionErrors"/> predicate. The <c>SESSION_MISSING</c> half is silent on Lite because Lite has no such status,
-/// so an absent capture session other than a denial records as ERROR. The branch stays wired so it answers once Lite classifies it.</para>
+/// <para><c>PERMISSIONS</c> works as on Darling (<see cref="SqlServerPermissionErrors"/>). Lite has no
+/// <c>SESSION_MISSING</c> status, so that branch is silent and an absent capture session records as ERROR.</para>
 /// </summary>
 internal static class McpRuntimePrecondition
 {
@@ -154,15 +149,14 @@ internal static class McpRuntimePrecondition
     }
 
     /// <summary>
-    /// The <c>precondition</c> envelope when the collector serving this read is not invoked against this server while the server is
-    /// collecting normally (its <c>AppliesTo</c> gate is off), else <c>null</c>. Darling's twin (#2559). A collector that has never run
-    /// and is not due yet gets the <c>unavailable</c> envelope instead (<see cref="CollectorRuntimePrecondition.GatedOffStatusWord"/>).
+    /// The <c>precondition</c> envelope when the read's collector is gated off (<c>AppliesTo</c>) while the server collects
+    /// normally, else <c>null</c> (#2559). One that never ran and is not due gets <c>unavailable</c>
+    /// (<see cref="CollectorRuntimePrecondition.GatedOffStatusWord"/>).
     ///
-    /// <para>Call this after <see cref="StatusAsync"/>, never instead of it: a denial recorded by the monitored server beats an
-    /// inference drawn from an absence.</para>
+    /// <para>Call after <see cref="StatusAsync"/>, never instead: a recorded denial beats an inference from absence.</para>
     /// </summary>
-    /// <param name="gateCandidates">Operator-facing text naming what could switch this collector off. The deciding facts are not
-    /// persisted, so the caller supplies the candidates.</param>
+    /// <param name="gateCandidates">Operator-facing text naming what could switch this collector off, since the deciding facts
+    /// are not persisted.</param>
     public static async Task<string?> GatedOffStatusAsync(
         LocalDataService dataService,
         int serverId,

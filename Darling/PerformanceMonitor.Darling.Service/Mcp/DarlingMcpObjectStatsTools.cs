@@ -60,10 +60,9 @@ public sealed class DarlingMcpObjectStatsTools
 
     /// <summary>
     /// #5244: get_table_index_sizes over a SET of databases (<see cref="DatabaseFilter.All"/> = every database). The cap and the
-    /// over-fetch row that observes truncation apply after the filter. The <c>history</c> block stays the store's span for the
-    /// server.
-    /// <para>A filter that matches no table is <c>empty</c> ("for the database 'X'" or "for the chosen databases") and never
-    /// <c>unavailable</c>, which means the server has no index stats at all. Every answer carries the <c>database_name</c> echo.</para>
+    /// truncation over-fetch row apply after the filter. <c>history</c> stays the store's span for the server.
+    /// <para>A filter matching no table is <c>empty</c>, never <c>unavailable</c>, which means the server has no index stats at
+    /// all. Every answer carries the <c>database_name</c> echo.</para>
     /// <para>This form names no offset and no response budget.</para>
     /// </summary>
     internal static Task<string> GetTableIndexSizes(
@@ -281,12 +280,11 @@ public sealed class DarlingMcpObjectStatsTools
         GetIndexUsage(postgres, server_name, DatabaseFilter.One(database_name), limit, cancellationToken);
 
     /// <summary>
-    /// #5245: get_index_usage over a SET of databases (<paramref name="databases"/> is <see cref="DatabaseFilter.All"/> for every
-    /// database). The page is the unused-first top <paramref name="limit"/> of the CHOSEN databases (the cap applies after the
-    /// filter), and <c>matching_index_count</c> counts their rows.
-    /// <para>Sentences name "database 'X'" for one name and "the chosen databases" for two or more. The "N across its other
-    /// databases" probe stays server-wide. <c>database_name</c> echoes the name, <see cref="DatabaseFilter.Describe"/> for a list,
-    /// or null for all. <c>empty</c> means the chosen databases hold nothing, <c>unavailable</c> that the server has no index stats.</para>
+    /// #5245: get_index_usage over a SET of databases (<see cref="DatabaseFilter.All"/> for every database). The page is the
+    /// unused-first top <paramref name="limit"/> of the CHOSEN databases (cap after filter), and <c>matching_index_count</c>
+    /// counts their rows. The "across its other databases" probe stays server-wide. <c>database_name</c> echoes the name,
+    /// <see cref="DatabaseFilter.Describe"/> for a list, or null for all. <c>empty</c>: the chosen databases hold nothing.
+    /// <c>unavailable</c>: the server has no index stats.
     /// </summary>
     internal static async Task<string> GetIndexUsage(
         NpgsqlDataSource postgres, string? server_name, DatabaseFilter databases, int limit = IndexUsageTop,
@@ -486,11 +484,10 @@ public sealed class DarlingMcpObjectStatsTools
     }
 
     /// <summary>
-    /// get_object_locking's body. #5245: <paramref name="databases"/> is <see cref="DatabaseFilter.All"/> for every database,
-    /// otherwise only the CHOSEN databases' rows are ranked and capped. <c>captured_at</c> is still the server's newest capture.
-    /// <para>The optimized-locking, Azure "separately monitored", truncation, complete and unavailable notes follow the filter. A
-    /// filtered call that finds nothing probes the whole server once: contention elsewhere makes it <c>empty</c>. #5372: no
-    /// contention anywhere is <c>empty</c> when the latest snapshot holds index rows, and <c>unavailable</c> when it holds none.</para>
+    /// get_object_locking's body. #5245: unless <paramref name="databases"/> is <see cref="DatabaseFilter.All"/>, only the chosen
+    /// databases' rows are ranked and capped. <c>captured_at</c> stays the server's newest capture. The notes follow the filter.
+    /// A filtered call that finds nothing probes the whole server once: contention elsewhere makes it <c>empty</c>. #5372: with
+    /// none anywhere it is <c>empty</c> when the latest snapshot holds index rows, else <c>unavailable</c>.
     /// </summary>
     internal static async Task<string> GetObjectLockingCoreAsync(
         NpgsqlDataSource postgres, string? server_name, int limit, MonitoredServerRegistryState? registryState,
@@ -742,12 +739,11 @@ public sealed class DarlingMcpObjectStatsTools
     }
 
     /// <summary>
-    /// The get_database_sizes payload, shaped apart from the read so it can be pinned without a store. A file with no allocated
-    /// size (the LOG file of an Azure SQL Database Hyperscale database) keeps a null <c>total_size_mb</c>, adds nothing to its
-    /// database's total, and the payload carries <see cref="HyperscaleLogSize.Note"/>. The one row another database on an Azure
-    /// SQL Database server gets holds its data size only: that row and its database's entry carry
-    /// <see cref="AzureSiblingDatabaseSize.LogNote"/> under <see cref="AzureSiblingDatabaseSize.RowNoteKey"/>, as does the
-    /// top-level note. Lite's twin gives the same words. <paramref name="databaseEcho"/> (#5244) is the <c>database_name</c> echo.
+    /// The get_database_sizes payload, apart from the read so tests need no store. A file with no allocated size (a Hyperscale
+    /// LOG file) keeps a null <c>total_size_mb</c>, adds nothing to its total, and the payload carries
+    /// <see cref="HyperscaleLogSize.Note"/>. Another database on an Azure SQL Database server has data size only: its row, entry
+    /// and the top-level note carry <see cref="AzureSiblingDatabaseSize.LogNote"/>. Lite's twin gives the same words.
+    /// <paramref name="databaseEcho"/> (#5244) is the <c>database_name</c> echo.
     /// </summary>
     internal static string DatabaseSizesPayload(string serverName, IReadOnlyList<DarlingObjectStatsReader.DatabaseSizeRow> rows, string? databaseEcho = null, bool serverIsHyperscale = false)
     {
