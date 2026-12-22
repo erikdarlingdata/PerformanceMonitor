@@ -62,12 +62,10 @@ public static class DarlingPgProgressReader
                                                 OR done IS DISTINCT FROM previous_done
                                                 OR phase IS DISTINCT FROM previous_phase) OVER op AS last_moved,
                    count(*) OVER op AS samples,
+                   max(collection_time) OVER () AS newest_at,
                    row_number() OVER (PARTITION BY pid, backend_start, query_start, operation, command, datname, relid ORDER BY collection_time DESC) AS rn
             FROM samples
             WINDOW op AS (PARTITION BY pid, backend_start, query_start, operation, command, datname, relid)
-        ),
-        newest AS (
-            SELECT max(collection_time) AS at FROM samples
         ),
         last_run AS (
             SELECT l.collection_time, l.rows_collected
@@ -82,10 +80,9 @@ public static class DarlingPgProgressReader
         ),
         operations AS (
             SELECT r.*,
-                   r.collection_time = n.at
-                   AND NOT EXISTS (SELECT 1 FROM last_run AS l WHERE l.rows_collected = 0 AND l.collection_time > n.at) AS running
+                   r.collection_time = r.newest_at
+                   AND NOT EXISTS (SELECT 1 FROM last_run AS l WHERE l.rows_collected = 0 AND l.collection_time > r.newest_at) AS running
             FROM ranked AS r
-            CROSS JOIN newest AS n
             WHERE r.rn = 1
         )
         SELECT pid, backend_start, datname, relid, relation, operation, command, phase, done, total, unit, current_locker_pid,
