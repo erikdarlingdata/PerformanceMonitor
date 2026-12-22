@@ -247,6 +247,67 @@ ANALYZE;";
     }
 
     /// <summary>
+    /// #12690: a crash on PostgreSQL 15+ discards the statistics and can leave the reset time NULL before and after. The baseline is seeded
+    /// so that every table but one reads fallen, and the one that climbed back over its baseline counts its whole value (25), not 15.
+    /// </summary>
+    [Fact]
+    public async Task MostTablesFallenWithNoResetTime_CountsEveryTableFromZero()
+    {
+        var rows = await CaptureOverSeededBaselineAsync("tup_inserted = tup_inserted + 1000000");
+        if (rows is not null)
+        {
+            Assert.Equal(25L, (long)Assert.Single(rows, r => (string)r["table_name"] == "pt")["tup_inserted"]);
+        }
+    }
+
+    /// <summary>#12690: DROP INDEX on most tables lowers only their index counters. That is no statistics loss, so the other table keeps its
+    /// difference (15).</summary>
+    [Fact]
+    public async Task MostTablesWithOnlyIndexCountersFallen_AndNoResetTime_KeepTheirDifferences()
+    {
+        var rows = await CaptureOverSeededBaselineAsync("idx_scans = idx_scans + 1000000, idx_blks_hit = idx_blks_hit + 1000000");
+        if (rows is not null)
+        {
+            Assert.Equal(15L, (long)Assert.Single(rows, r => (string)r["table_name"] == "pt")["tup_inserted"]);
+        }
+    }
+
+    /// <summary>Captures 10 inserts into <c>pt</c>, raises the baseline of every other relation by <paramref name="set"/>, inserts 15 more and
+    /// returns the second capture's rows. The reset time is NULL throughout. Null when the test was skipped.</summary>
+    private static async Task<List<Dictionary<string, object>>?> CaptureOverSeededBaselineAsync(string set)
+    {
+        var baseCs = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), SkipMessage);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not enabled on this cluster.");
+        var bodySucceeded = false;
+        try
+        {
+            await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await ExecAsync(store, SeedSql, ct);
+            var t0 = HourThreeDaysBack();
+            var t1 = t0.AddHours(1);
+
+            await ExecAsync(store, "INSERT INTO zz9413.pt SELECT g, 'x' FROM generate_series(1, 10) AS g", ct);
+            Assert.Equal(0, await CaptureAsync(scratch.ConnectionString, t0, ct));
+
+            await ExecAsync(store, "UPDATE collect.store_table_activity_baseline SET " + set + " WHERE rel_oid <> 'zz9413.pt'::regclass::oid::bigint", ct);
+            await ExecAsync(store, "INSERT INTO zz9413.pt SELECT g, 'y' FROM generate_series(100, 114) AS g", ct);
+            Assert.True(await CaptureAsync(scratch.ConnectionString, t1, ct) > 0);
+            Assert.Equal(0L, await CountAsync(store, "SELECT count(*) FROM collect.store_table_activity_baseline WHERE stats_reset IS NOT NULL", ct));
+
+            var rows = await ActivityAsync(store, t1, ct);
+            bodySucceeded = true;
+            return rows;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
     /// The ranking window ends at as_of. Two captures an hour apart each have their own activity, and an as_of between them (one hour wide)
     /// ranks only the first hour, an as_of at the second capture only the second, and a two-hour window both. A bad as_of is refused, not read as now.
     /// </summary>
