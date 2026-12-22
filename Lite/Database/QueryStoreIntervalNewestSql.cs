@@ -11,26 +11,21 @@ using System.Collections.Generic;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// The one definition of "the newest row of a Query Store interval" and the bounds that make a reduced read exact (#9994 part 2).
-/// <c>qs_interval_newest</c> (kept by <c>QueryStoreIntervalNewest</c>) and the archive's derived files both build their rows from
-/// <see cref="AggregateSql"/>, and the PLAN_REGRESSION cost statement takes its struct from <see cref="NewestIntervalRowSql"/>,
-/// so the three agree on which row wins.
+/// The one definition of the newest row of a Query Store interval and the bounds that make a reduced read exact (#9994).
+/// <c>qs_interval_newest</c> and the archive's derived files build from <see cref="AggregateSql"/>, and PLAN_REGRESSION's
+/// struct from <see cref="NewestIntervalRowSql"/>, so all agree which row wins.
 ///
-/// <para><b>The key is seven columns:</b> <c>server_id</c> plus the six the cost statement's dedup groups by. A file holds every
-/// server, so derived rows key on <c>server_id</c> and carry <c>execution_type_desc</c> as a constant column so the statement's
-/// WHERE applies unchanged. <c>replica_role</c>, <c>runtime_stats_interval_id</c> and <c>first_execution_time</c> are nullable:
-/// GROUP BY treats NULLs as equal, and a join on the key uses IS NOT DISTINCT FROM.</para>
+/// <para><b>Key:</b> <c>server_id</c> plus the cost dedup's six. Derived rows carry <c>execution_type_desc</c> as a constant
+/// so the statement's WHERE applies. <c>replica_role</c>, <c>runtime_stats_interval_id</c> and <c>first_execution_time</c>
+/// are nullable, so a join on the key uses IS NOT DISTINCT FROM.</para>
 ///
-/// <para><b>Struct max, never ROW_NUMBER over the key</b> (#9195). The newest row is the largest (collection_time,
-/// execution_count, collection_id). A NULL execution_count is -1, matching its last place in the old ORDER BY.</para>
+/// <para><b>Struct max, never ROW_NUMBER over the key</b> (#9195): largest (collection_time, execution_count,
+/// collection_id), a NULL execution_count counting as -1.</para>
 ///
-/// <para><b>Bounds.</b> Each newest row carries <c>first_ct</c> (the key's earliest collection_time), <c>min_let</c> (its earliest
-/// last_execution_time, NULL when any row's is NULL) and <c>max_let</c> (its latest). For a window (S, E) a key's newest row is
-/// exact when every row passes (<c>min_let &gt;= S AND collection_time &lt;= E</c>) or none does
-/// (<c>max_let &lt; S OR first_ct &gt; E</c>). Any other key straddles the window and its raw rows are read as well.
-/// <c>query_plan_hash</c> is constant within a key (it belongs to the plan_id, and a Query Store clear resets the interval ids),
-/// and so is <c>query_hash</c> (v90, #10262), which belongs to the query_id of one generation, so a renumbered query_id is never
-/// compared as two plans of one.</para>
+/// <para><b>Bounds.</b> Each row carries <c>first_ct</c>, <c>min_let</c> (NULL if any row's is) and <c>max_let</c>. For a
+/// window (S, E) it is exact when every row passes (<c>min_let &gt;= S AND collection_time &lt;= E</c>) or none does
+/// (<c>max_let &lt; S OR first_ct &gt; E</c>). Otherwise the key's raw rows are read too. <c>query_plan_hash</c> and
+/// <c>query_hash</c> (#10262) are constant within a key, so a renumbered query_id is never compared as two plans of one.</para>
 /// </summary>
 internal static class QueryStoreIntervalNewestSql
 {
@@ -79,12 +74,10 @@ internal static class QueryStoreIntervalNewestSql
             }";
 
     /// <summary>
-    /// One row per key of <paramref name="source"/>'s Regular rows: the key, <c>execution_type_desc</c> as the constant 'Regular',
-    /// the newest row's payload, and the bounds. <paramref name="source"/> is a table, a view or a <c>read_parquet(...)</c> call
-    /// with the key and payload columns. The result's column names are the newest table's, so an INSERT BY NAME takes it.
-    /// <paramref name="allTypes"/> (the derived files, #11245) keeps the newest row of every execution type instead: the type is
-    /// part of the key and the bounds are over that type's rows. Its Regular rows equal the Regular-only result's. The hot table
-    /// keeps the Regular-only form, since the cost read is its only reader.
+    /// One row per key of <paramref name="source"/>'s Regular rows (table, view or <c>read_parquet(...)</c>) with the newest
+    /// payload and bounds, named like the newest table so INSERT BY NAME takes it.
+    /// <paramref name="allTypes"/> (derived files, #11245) keeps each execution type's newest row instead, type in the key.
+    /// Its Regular rows match the Regular-only result. The hot table stays Regular-only: only the cost read uses it.
     /// </summary>
     internal static string AggregateSql(string source, bool allTypes = false)
     {
