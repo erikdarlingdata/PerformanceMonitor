@@ -1835,19 +1835,6 @@ public sealed class PgTargetSessionsTests
         }
     }
 
-    private static int Count(string text, string token)
-    {
-        var count = 0;
-        var index = 0;
-        while ((index = text.IndexOf(token, index, StringComparison.Ordinal)) >= 0)
-        {
-            count++;
-            index += token.Length;
-        }
-
-        return count;
-    }
-
     private static DateTime TruncateToMinutes(DateTime value) =>
         DateTime.SpecifyKind(new DateTime(value.Ticks - (value.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified);
 
