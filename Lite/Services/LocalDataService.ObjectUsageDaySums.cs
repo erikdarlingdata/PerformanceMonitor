@@ -164,7 +164,7 @@ public partial class LocalDataService
             var writes = plan.UsesSums ? default : _duckDb.QueryStoreRuns.Mark(serverId);
             var through = plan.UsesSums ? (DateTime?)null : await ReadObjectUsageCollectedThroughTimedAsync(serverId, windowStartUtc, phases, betweenBoundReads);
             await _duckDb.YieldToPollingWriterAsync(token);
-            var slices = await PlanObjectUsageSlicesTiedAsync(serverId, windowStartUtc, planned, token);
+            var slices = await PlanObjectUsageSlicesTiedAsync(serverId, windowStartUtc, planned, phases, token);
             var executions = slices is null
                 ? await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, throughUtc: through)
                 : await GetObjectExecutionsInSlicesAsync(serverId, databaseName, windowStartUtc, phases, plan, slices, through, beforeSlice, token);
@@ -289,13 +289,13 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
     /// <summary>
     /// <see cref="ObjectUsageStatementsSql"/> with the plan's summed days read from the sums tables: the raw rows are limited to the plan's
     /// days, the summed days' distinct texts join the window's texts, and their executions join the deduped snapshots' counts. With a slice
-    /// and <paramref name="keyRows"/> it reads only those keys' rows of the slice (#12739).
+    /// and <paramref name="keyCount"/> above 0 it reads only the rows of that many keys, bound from <c>$4</c> as a database name and a query id each (#12739).
     /// </summary>
-    internal static string ObjectUsageStatementsSqlFor(ObjectUsageDayPlan? plan, DateTime? throughUtc = null, ObjectUsageSlice? slice = null, string? keyRows = null)
+    internal static string ObjectUsageStatementsSqlFor(ObjectUsageDayPlan? plan, DateTime? throughUtc = null, ObjectUsageSlice? slice = null, int keyCount = 0)
     {
-        var template = slice is null ? ObjectUsageStatementsSql : keyRows is null ? ObjectUsageStatementsSliceSql : ObjectUsageStatementsCatchUpSql;
+        var template = slice is null ? ObjectUsageStatementsSql : keyCount == 0 ? ObjectUsageStatementsSliceSql : ObjectUsageStatementsCatchUpSql;
         var sql = ObjectUsageStatementsSqlFromTemplate(template, plan, throughUtc, slice);
-        return keyRows is null ? sql : sql.Replace("/*KEYS*/", keyRows, StringComparison.Ordinal);
+        return keyCount == 0 ? sql : sql.Replace("/*KEYS*/", ObjectUsageCatchUpKeyRows(keyCount), StringComparison.Ordinal);
     }
 
     private static string ObjectUsageStatementsSqlFromTemplate(string template, ObjectUsageDayPlan? plan, DateTime? throughUtc, ObjectUsageSlice? slice)

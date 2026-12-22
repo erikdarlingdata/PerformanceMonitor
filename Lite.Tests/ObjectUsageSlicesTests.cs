@@ -23,7 +23,7 @@ namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
 /// #12739: the executions and references reads of <c>get_object_usage</c> read a large window in slices of days, each slice its own
-/// read-lock hold. These tests seed twelve days with statements that span every slice, hold the sliced reply to the one-statement reply, and
+/// read-lock hold. These tests seed days with statements that span every slice, hold the sliced reply to the one-statement reply, and
 /// drive a polling writer and a rebuilt day through the slice seam.
 /// </summary>
 [Collection("CollectionResetGate")] /* #12556: an archive pass that finds the process-wide archive lock taken exports nothing */
@@ -31,6 +31,11 @@ public sealed class ObjectUsageSlicesTests : IDisposable
 {
     private const int ServerId = 4260;
     private const int SeededDays = 12;
+
+    /* One statement's three texts: the engine keeps the largest by bytes. The older day has the middle one, a later day the largest, the latest the smallest. */
+    private const string MidText = "select 1 from Sales.dbo.MidView";
+    private const string LargestText = "select 1 from Sales.dbo.ZetaView";
+    private const string SmallestText = "select 1 from Sales.dbo.AlphaView";
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "pm-slices-" + Guid.NewGuid().ToString("N")[..8]);
     private readonly DateTime _today = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
@@ -78,9 +83,10 @@ public sealed class ObjectUsageSlicesTests : IDisposable
     }
 
     /// <summary>
-    /// Twelve closed days. The database's own statements repeat on every day, one of them with no text. Another database's statements
-    /// mention it on every day (10), on one day only with a text that does not mention it on another day and no text on the rest (12), or
-    /// never and with no text (13). One interval of the other database has a snapshot on day 7 and one on day 6.
+    /// Closed days. The database's own statements repeat on every day, one of them with no text. Another database's statements mention it
+    /// on every day, on one day only with a text that does not mention it on another day and no text on the rest, never and with no text,
+    /// or on three days in different slices with three texts that name different views and no text on the rest. One interval of the
+    /// other database has snapshots on two raw days.
     /// </summary>
     private void SeedDays(DuckDBConnection c)
     {
@@ -97,6 +103,7 @@ public sealed class ObjectUsageSlicesTests : IDisposable
             Snapshot(c, day.AddHours(6).AddMinutes(5), day.AddHours(6), "Other", 12, id + 6, 3, "Adhoc", d == 2 ? "select 1 from Sales.dbo.Calendar" : d == 7 ? "select 2" : null, viaDimension: false);
             Snapshot(c, day.AddHours(7).AddMinutes(5), day.AddHours(7), "Other", 13, id + 7, 4, "Adhoc", null, viaDimension: false);
             Snapshot(c, day.AddHours(8).AddMinutes(5), day.AddHours(8), "Other", 11, id + 8, 2, "Adhoc", "select 1 from dbo.Nothing", viaDimension: true);
+            Snapshot(c, day.AddHours(10).AddMinutes(5), day.AddHours(10), "Other", 14, id + 10, 2, "Adhoc", d == 10 ? MidText : d == 8 ? LargestText : d == 4 ? SmallestText : null, viaDimension: false);
             if (d == 7)
             {
                 var first = day.AddHours(23);
@@ -225,7 +232,8 @@ public sealed class ObjectUsageSlicesTests : IDisposable
                 using (store.AcquireReadLock())
                 {
                     _otherHeld.Set();
-                    _otherRelease.Wait(Hang);
+                    /* The hold outlasts the writer wait, so a read that never yields cannot see the writer take the lock. */
+                    _otherRelease.Wait(2 * Hang);
                 }
             }) { IsBackground = true };
             _otherReader.Start();
@@ -257,8 +265,8 @@ public sealed class ObjectUsageSlicesTests : IDisposable
 
         internal void WriterAsked() => _writerAsked.Set();
 
-        /// <summary>True when the writer has the lock now: it does not wait for the writer.</summary>
-        internal bool WriterHoldsTheLock() => _writerHeld.IsSet;
+        /// <summary>Waits for the writer to take the lock, up to the hang bound, and says whether it did.</summary>
+        internal bool WriterTookTheLock() => _writerHeld.Wait(Hang);
 
         internal void ReleaseOtherReader()
         {
@@ -306,7 +314,7 @@ public sealed class ObjectUsageSlicesTests : IDisposable
                 }
                 else if (name == read && slice == 1)
                 {
-                    heldBeforeTheSecondSlice = rig.WriterHoldsTheLock();
+                    heldBeforeTheSecondSlice = rig.WriterTookTheLock();
                 }
 
                 return Task.CompletedTask;
@@ -324,8 +332,9 @@ public sealed class ObjectUsageSlicesTests : IDisposable
 
     /// <summary>
     /// Every statement spans every slice. A statement of another database matches in one slice, has no text in some and a text without the
-    /// mention in another. One interval has snapshots on two raw days. Two more days are read from their rows and the rest from their sums.
-    /// The reply is the one-statement reply, for the database and for another.
+    /// mention in another. One interval has snapshots on two raw days. Some days are read from their rows and the rest from their sums. One
+    /// statement has three different texts that mention the database, in different slices, and keeps the largest by bytes. The reply is the
+    /// one-statement reply, for the database and for another.
     /// </summary>
     [Fact]
     public async Task ASlicedRead_ReturnsTheOneStatementReply_OverStatementsThatSpanSlices()
@@ -351,18 +360,33 @@ public sealed class ObjectUsageSlicesTests : IDisposable
             Assert.True(slices > 1, "the references read was not sliced for " + database);
             Assert.Equal(scanned.Executions, Canon(executions));
             Assert.Equal(scanned.References, Canon(references));
+            if (database == "Sales")
+            {
+                var kept = Canon(references);
+                Assert.Contains("ZetaView", kept, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("AlphaView", kept, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("MidView", kept, StringComparison.OrdinalIgnoreCase);
+            }
         }
     }
 
     /// <summary>
-    /// A summed day is cleared after the plan, so the executions slices miss it, and rebuilt, with a late snapshot, before the references
-    /// read. The re-plan sees the day summed again with a new fingerprint, so the read runs again and the reply is the one-statement reply.
+    /// A summed day is cleared after the plan, so the slices read it without its sums, and rebuilt, with a late snapshot, between the slice of
+    /// that day and the next slice of the same read. The re-plan sees the day summed again with a new fingerprint, so the read runs again
+    /// and the reply is the one-statement reply.
     /// </summary>
-    [Fact]
-    public async Task ASummedDayRebuiltBetweenTwoSlices_RunsTheReadAgain_AndTheReplyIsTheOneStatementReply()
+    [Theory]
+    [InlineData("executions")]
+    [InlineData("references")]
+    public async Task ASummedDayRebuiltBetweenTwoSlices_RunsTheReadAgain_AndTheReplyIsTheOneStatementReply(string read)
     {
         var service = await OpenAsync();
         var day = _today.AddDays(-3);
+        var planned = await service.PlanObjectUsageDaysWithFingerprintsAsync(ServerId, WindowStart);
+        var slices = await service.PlanObjectUsageSlicesTiedAsync(ServerId, WindowStart, planned, null, TestContext.Current.CancellationToken);
+        Assert.NotNull(slices);
+        var dayOf = slices.Select((slice, i) => (slice, i)).First(s => s.slice.Contains(DateOnly.FromDateTime(day))).i;
+        Assert.True(dayOf + 1 < slices.Count, "the day's slice is the last one");
         var fired = 0;
         var rebuilt = false;
 
@@ -386,14 +410,14 @@ public sealed class ObjectUsageSlicesTests : IDisposable
             },
             beforeSlice: async (name, slice) =>
             {
-                if (name == "references" && slice == 0 && !rebuilt)
+                if (name == read && slice == dayOf + 1 && !rebuilt)
                 {
                     rebuilt = true;
                     await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
                 }
             });
 
-        Assert.True(rebuilt, "the day was not rebuilt between the two reads");
+        Assert.True(rebuilt, "the day was not rebuilt between two slices of the " + read + " read");
         var scanned = await ScannedReplyAsync(service, "Sales");
         Assert.Equal(scanned.Executions, Canon(executions));
         Assert.Equal(scanned.References, Canon(references));

@@ -130,7 +130,7 @@ FROM
     /// under their own short hold (#12739). Only a window that slices pays for the read.
     /// </summary>
     internal async Task<IReadOnlyList<ObjectUsageSlice>?> PlanObjectUsageSlicesTiedAsync(
-        int serverId, DateTime windowStartUtc, ObjectUsagePlanRead planned, CancellationToken token)
+        int serverId, DateTime windowStartUtc, ObjectUsagePlanRead planned, ReadPhaseSplit? phases, CancellationToken token)
     {
         var slices = PlanObjectUsageSlices(planned, ObjectUsageSliceRows);
         if (slices is null || planned.Days.Count(d => !d.Summed) < 2)
@@ -138,10 +138,11 @@ FROM
             return slices;
         }
 
-        var tied = new List<(DateOnly First, DateOnly Last)>();
-        using (var connection = await OpenConnectionAsync())
-        using (var command = connection.CreateCommand())
+        async Task<List<(DateOnly First, DateOnly Last)>> ReadTiedAsync()
         {
+            var runs = new List<(DateOnly First, DateOnly Last)>();
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
             var rawDays = string.Join(", ", planned.Days.Where(d => !d.Summed).Select(d => "DATE '" + d.Day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "'"));
             command.CommandText = ObjectUsageStraddleSql.Replace("/*DAYS*/", rawDays, StringComparison.Ordinal);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -149,10 +150,13 @@ FROM
             using var reader = await command.ExecuteReaderAsync(token);
             while (await reader.ReadAsync(token))
             {
-                tied.Add((DateOnly.FromDateTime(reader.GetDateTime(0)), DateOnly.FromDateTime(reader.GetDateTime(1))));
+                runs.Add((DateOnly.FromDateTime(reader.GetDateTime(0)), DateOnly.FromDateTime(reader.GetDateTime(1))));
             }
+
+            return runs;
         }
 
+        var tied = phases is null ? await ReadTiedAsync() : await phases.TimeAsync("interval straddle", ReadTiedAsync);
         await _duckDb.YieldToPollingWriterAsync(token);
         return tied.Count == 0 ? slices : PlanObjectUsageSlices(planned, ObjectUsageSliceRows, tied);
     }
@@ -166,13 +170,12 @@ FROM
     /// <summary>The order the engine gives two texts: byte by byte over their UTF-8 form.</summary>
     private static int CompareUtf8(string x, string y) => Encoding.UTF8.GetBytes(x).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(y));
 
-    /// <summary>The <c>/*KEYS*/</c> rows of <see cref="ObjectUsageStatementsCatchUpSql"/>: a database name, a query id and a NULL text each.</summary>
-    private static string CatchUpKeyRows(IEnumerable<(string Database, long? QueryId)> keys)
+    /// <summary>The <c>/*KEYS*/</c> rows of <see cref="ObjectUsageStatementsCatchUpSql"/>: a bound database name and query id from <c>$4</c> and a NULL text per key.</summary>
+    internal static string ObjectUsageCatchUpKeyRows(int keyCount)
         => string.Join(
             ", ",
-            keys.Select(k => "(CAST('" + k.Database.Replace("'", "''", StringComparison.Ordinal) + "' AS VARCHAR), "
-                + (k.QueryId is { } id ? "CAST(" + id.ToString(CultureInfo.InvariantCulture) + " AS BIGINT)" : "CAST(NULL AS BIGINT)")
-                + ", CAST(NULL AS VARCHAR))"));
+            Enumerable.Range(0, keyCount).Select(n => "(CAST($" + (4 + 2 * n).ToString(CultureInfo.InvariantCulture) + " AS VARCHAR), CAST($"
+                + (5 + 2 * n).ToString(CultureInfo.InvariantCulture) + " AS BIGINT), CAST(NULL AS VARCHAR))"));
 
     /// <summary>
     /// <see cref="GetObjectExecutionsAsync"/> read slice by slice: the span and the modules of each slice's days under that slice's own
@@ -315,8 +318,8 @@ FROM
         var statements = new Dictionary<(string Database, long? QueryId), StatementTotals>();
         var returned = new List<HashSet<(string Database, long? QueryId)>>();
 
-        /* One hold: the rows of sql merged into statements, and the keys it returned. */
-        async Task<HashSet<(string Database, long? QueryId)>> ReadStatementsAsync(string sql)
+        /* One hold: the rows of sql merged into statements, and the keys it returned. A catch-up read binds its keys from $4. */
+        async Task<HashSet<(string Database, long? QueryId)>> ReadStatementsAsync(string sql, IReadOnlyList<(string Database, long? QueryId)>? bound = null)
         {
             var keys = new HashSet<(string Database, long? QueryId)>();
             using var connection = await OpenConnectionAsync();
@@ -325,6 +328,12 @@ FROM
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
             command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
+            foreach (var (keyDatabase, keyQueryId) in bound ?? Array.Empty<(string Database, long? QueryId)>())
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = keyDatabase });
+                command.Parameters.Add(new DuckDBParameter { Value = (object?)keyQueryId ?? DBNull.Value });
+            }
+
             var executeStarted = Stopwatch.GetTimestamp();
             using var reader = await command.ExecuteProfiledReaderAsync("object_usage_statements", token);
             var hasRow = await reader.ReadAsync(token);
@@ -384,7 +393,8 @@ FROM
             for (var at = 0; at < missing.Count; at += ObjectUsageCatchUpKeys)
             {
                 await _duckDb.YieldToPollingWriterAsync(token);
-                await ReadStatementsAsync(ObjectUsageStatementsSqlFor(plan, throughUtc, slices[i], CatchUpKeyRows(missing.Skip(at).Take(ObjectUsageCatchUpKeys))));
+                var batch = missing.Skip(at).Take(ObjectUsageCatchUpKeys).ToList();
+                await ReadStatementsAsync(ObjectUsageStatementsSqlFor(plan, throughUtc, slices[i], batch.Count), batch);
             }
         }
 
