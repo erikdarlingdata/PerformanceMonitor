@@ -91,7 +91,7 @@ public sealed class StaleWaitWindow
 /// size function per relation and are slow on a store with many chunks. Callers cut the held rows (top, offset, section) afterwards.
 ///
 /// <para>One cache per <see cref="NpgsqlDataSource"/> (<see cref="For"/>), since what a role sees in the catalogs is part of the
-/// answer.</para>
+/// answer. The MCP tool and web route use their host's data source, and the Viewer holds its own cache on its data service.</para>
 ///
 /// <para>Single flight (#9224): a call during a running read waits for it. The read runs under no caller's token (each statement is
 /// bounded by <see cref="StorageCommandDeadlines.McpReadSeconds"/>), and a caller's token ends only its wait. A part never read, or whose

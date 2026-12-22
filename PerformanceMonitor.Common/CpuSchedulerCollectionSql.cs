@@ -10,7 +10,7 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// Turns the stored <c>cpu_scheduler_stats</c> rows of ONE collection back into ONE row (#5710): older stores split a collection across
-/// rows sharing a <c>collection_time</c>. Runs on PostgreSQL (Darling) and DuckDB (Lite).
+/// rows sharing a <c>collection_time</c>. The one copy every reader uses, on PostgreSQL (Darling) and DuckDB (Lite).
 ///
 /// <para>The <c>total_*_count</c> columns are SUMs. <c>avg_runnable_tasks_count</c> is the stored value for one row, else summed total over
 /// <c>scheduler_count</c> rounded to 2 places (both engines round halves alike). Other single-row DMV columns take the MAX, except the
