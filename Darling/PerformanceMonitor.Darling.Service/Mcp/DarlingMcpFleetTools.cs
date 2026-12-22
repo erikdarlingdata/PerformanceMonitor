@@ -26,12 +26,8 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The fleet-overview MCP tool (#1562): the cross-server roll-up Darling's central store enables. It reads through the shared
-/// <see cref="DarlingFleetReader"/>, the same reader and <c>ServerHealthClassifier</c> banding as the web <c>/api/fleet</c> and the viewer's
-/// Overview. A STORED read.
-///
-/// <para>get_fleet_overview returns every enabled server's banded card plus the fleet rollup (band counts, cross-server blocking and deadlock
-/// totals, the worst-first "needs attention" ranking) in one call, beside the per-server get_server_summary.</para>
+/// The fleet-overview MCP tool (#1562), reading through the shared <see cref="DarlingFleetReader"/> and <c>ServerHealthClassifier</c>
+/// banding used by web <c>/api/fleet</c> and the viewer's Overview. A STORED read.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpFleetTools

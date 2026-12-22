@@ -19,12 +19,11 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #5990: the in-memory buffer between the collectors and <c>query_tag_sightings</c>, so a collection batch makes no store write.
-/// Keyed by server, key kind, key, database, application, login and host: <c>seen_count</c> is summed and the first text sample
-/// is kept (cut by <see cref="QueryTagLimits.CutText"/>). A re-sighting moves <c>last_seen</c> at most once every six hours (#9456),
-/// to <see cref="ReSightingBackdate"/>. The map pass flushes in one upsert under the write lock, and a full buffer
-/// (<see cref="MaxEntries"/>) flushes at the next append. A cancelled or lock-starved flush leaves its entries buffered.
-/// A failed write is logged and its entries are dropped, since the keys are sighted again.
+/// #5990: buffers <c>query_tag_sightings</c> so a collection batch makes no store write. Keyed by server, key kind, key, database,
+/// application, login and host: <c>seen_count</c> sums, the first text sample is kept (<see cref="QueryTagLimits.CutText"/>), and
+/// <c>last_seen</c> moves at most once every six hours (#9456), to <see cref="ReSightingBackdate"/>. The map pass flushes under the
+/// write lock, and a full buffer flushes at the next append. A cancelled or lock-starved flush keeps its entries. A failed write is
+/// logged and drops them (the keys are sighted again).
 /// </summary>
 internal sealed class QueryTagSightingBuffer
 {

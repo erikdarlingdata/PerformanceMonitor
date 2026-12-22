@@ -279,12 +279,10 @@ public static class IgnoredWaitTypes
     }
 
     /// <summary>
-    /// Builds a SQL predicate <c>AND rtrim(wait_type) NOT IN ('A','B',...)</c> excluding the ignored types, or an empty string when
-    /// there is nothing to exclude. Names are sanitized to [A-Za-z0-9_] before being inlined, so the literals are injection-safe.
-    /// Applied at display time so waits already in the DuckDB don't surface in the wait-stats tab.
-    /// <para>The stored name is compared without trailing spaces: rows collected before the collectors trimmed wait names
-    /// (<c>WaitTypeName.Trim</c>) keep the DMV's trailing space, for example <c>SQP_STATS_REPORTING </c>, until retention removes
-    /// them. A read that groups or looks up by wait name keys on the same <c>rtrim(wait_type)</c>.</para>
+    /// Builds <c>AND rtrim(wait_type) NOT IN (...)</c> for the ignored types, or empty. Names are sanitized to [A-Za-z0-9_] before
+    /// inlining, so the literals are injection-safe. Applied at display time so waits already stored don't surface.
+    /// <para><c>rtrim</c>: rows stored before the collectors trimmed wait names (<c>WaitTypeName.Trim</c>) keep the DMV's trailing
+    /// space. A read that groups or looks up by wait name keys on <c>rtrim(wait_type)</c> too.</para>
     /// </summary>
     public static string BuildExclusionClause(IReadOnlyCollection<string>? ignored)
     {

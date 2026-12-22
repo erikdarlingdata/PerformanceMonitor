@@ -17,11 +17,10 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #8913: the optional extensions each server's newest extension census (<c>pg_extension_availability</c>) shows as absent, meaning
-/// not listed in <c>pg_available_extensions</c>. Only extensions the Aurora-gated collectors
-/// (<see cref="CollectorEngineCapability.AuroraOptionalExtensionCollectors"/>) cannot run without are read. The answer feeds
-/// <see cref="CollectorEngineCapability.NotCollectedMessage"/>, which turns it into an engine limit on Aurora only. Unknown is not
-/// absent: a server with no census row inside the lookback, or a failed read, makes no claim.
+/// #8913: the optional extensions each server's newest census (<c>pg_extension_availability</c>) shows as absent, for the
+/// Aurora-gated collectors only (<see cref="CollectorEngineCapability.AuroraOptionalExtensionCollectors"/>).
+/// <see cref="CollectorEngineCapability.NotCollectedMessage"/> turns it into an engine limit on Aurora only. No census row in the
+/// lookback, or a failed read, is unknown, not absent.
 /// </summary>
 public static class ExtensionsNotOffered
 {
@@ -30,13 +29,10 @@ public static class ExtensionsNotOffered
     public const int LookbackDays = 7;
 
     /// <summary>
-    /// The (server, extension) pairs whose newest census capture has no row in any state but <c>absent</c>. The state is
-    /// cluster-wide, so every database row of one capture agrees. $1 extension names, $2 lookback start, $3 server id or NULL for all.
+    /// The (server, extension) pairs whose newest census capture has only <c>absent</c> rows (the state is cluster-wide).
+    /// $1 extension names, $2 lookback start, $3 server id or NULL for all.
     /// </summary>
-    /// <remarks>
-    /// #10420: the outer scan repeats the subquery's three predicates (extension, lookback, server). Without its own bound it read every
-    /// chunk just to hash-join the few rows the subquery keeps. The rows are the same.
-    /// </remarks>
+    /// <remarks>#10420: the outer scan repeats the subquery's three predicates, or it reads every chunk. Same rows.</remarks>
     public const string Sql = @"
 SELECT a.server_id, a.extension_name
 FROM pg_extension_availability AS a

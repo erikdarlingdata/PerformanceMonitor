@@ -35,12 +35,9 @@ public static class ServiceVersionText
     public static string ViewerLine(string viewerVersion) => "Viewer version: " + viewerVersion;
 
     /// <summary>
-    /// The service's lines, one per service host in host order. One host reads "Service version: 3.11.0 (HOST, started
-    /// 2026-10-01 08:00 UTC)": the host name tells which machine runs it, and the start time shows how old the row is (the service
-    /// writes it once at startup, so a retired host keeps its old version). Several hosts read one "HOST: 3.11.0, started ..." line
-    /// each under a "Service versions:" heading. No host reads <see cref="Unknown"/>. The start time is local when
-    /// <paramref name="mode"/> is <see cref="TimeDisplayMode.LocalTime"/>, else UTC, because a service host is not a monitored
-    /// server and has no server clock. Pure so the text is unit-testable.
+    /// The service's version lines, one per service host in host order, or <see cref="Unknown"/> with none. The start time shows how old
+    /// a row is (written once at startup, so a retired host keeps its old version). It is local in
+    /// <see cref="TimeDisplayMode.LocalTime"/>, else UTC, because a service host has no server clock. Pure.
     /// </summary>
     public static string ServiceLines(IReadOnlyList<ServiceVersionRow> rows, TimeDisplayMode mode = TimeDisplayMode.UTC)
     {

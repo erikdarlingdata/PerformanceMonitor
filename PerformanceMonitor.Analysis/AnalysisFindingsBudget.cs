@@ -83,12 +83,10 @@ public sealed class PackedFindings
 }
 
 /// <summary>
-/// #8081, #8569: the one packer and sentence both products' <c>analyze_server</c> use when the findings do not all fit
-/// <see cref="McpResponseBudget.DefaultBytes"/>. Findings go severity-first, and the packer keeps going past one that does
-/// not fit so every smaller one that fits is returned. A finding that does not fit the room left is trimmed rather than
-/// dropped, because a run anchored with as_of persists nothing: bulky parts are set to null (drill-down rows and side cards
-/// first, largest first, then the remediation commands with their risk text) and <c>trimmed</c> names what was cut. Only a
-/// finding that does not fit even fully trimmed is left out, listed by category and headline in <c>findings_left_out</c>.
+/// #8081, #8569: the one packer and sentence both products' <c>analyze_server</c> use when findings exceed
+/// <see cref="McpResponseBudget.DefaultBytes"/>. Severity-first, and it keeps going past one that does not fit. A finding is trimmed
+/// before it is dropped, because an as_of run persists nothing: drill-down rows and side cards first, then remediation commands with
+/// their risk text, with <c>trimmed</c> naming the cuts. One that still does not fit is listed in <c>findings_left_out</c>.
 /// </summary>
 public static class AnalysisFindingsBudget
 {

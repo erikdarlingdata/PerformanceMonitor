@@ -14,12 +14,10 @@ using System.Text.Json;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Builds the two-sided <see cref="RiskDisclosure"/> for a destructive remediation action (B3 Phase 3), or null
-/// for non-destructive fact keys. The "risks of not changing" side comes from the typed <c>rcsi_blocking_events</c>,
-/// <c>rcsi_deadlocks</c> and <c>rcsi_reader_writer_pct</c> fields the analysis already enriched into the
-/// <c>config_issues</c> drill-down. It issues no SQL and probes no live server. All prose is fixed, and only the
-/// validated database identifier and numeric figures are substituted. A low reader/writer share says RCSI will not
-/// resolve writer/writer contention, and little captured blocking shows the weak-case baseline.
+/// Builds the two-sided <see cref="RiskDisclosure"/> for a destructive remediation (B3 Phase 3), else null. The inaction side
+/// uses the <c>rcsi_blocking_events</c>, <c>rcsi_deadlocks</c> and <c>rcsi_reader_writer_pct</c> drill-down figures. No SQL, no
+/// live probe: fixed prose, with only the validated database name and numbers substituted. It says when RCSI will not fix
+/// writer/writer contention, and shows the weak-case baseline for little captured blocking.
 /// </summary>
 public static class FactRiskDisclosure
 {

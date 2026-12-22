@@ -21,12 +21,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// <c>get_pg_logging_audit</c> (#3607): whether a PostgreSQL target's logging settings produce the lines they could, setting by setting, with the remedy
-/// in the hosting flavour's own syntax. The judgment is <see cref="DarlingPgLoggingAudit"/>'s and the rows are <see cref="DarlingPgLoggingAuditReader"/>'s.
-/// <para>It does not judge plan capture. <c>get_pg_plan_capture_readiness</c> does, and those settings appear here as observed values with a pointer.</para>
-/// <para>No <c>hours_back</c> or <c>as_of</c>: this is the Stamped latest-read shape (#3541 A10). Configuration is a state, so the audit reads the NEWEST
-/// snapshot and <c>captured_at</c> says how old it is. A window would report no configuration when the hourly collector last ran just outside it.
-/// <c>McpLatestSnapshotStampTests</c> holds the dialect.</para>
+/// <c>get_pg_logging_audit</c> (#3607): whether a PostgreSQL target's logging settings produce the lines they could, with the remedy.
+/// <para>Plan capture is judged by <c>get_pg_plan_capture_readiness</c>.</para>
+/// <para>No <c>hours_back</c> or <c>as_of</c> (#3541 A10): configuration is a state, and a window would report none when the hourly
+/// collector ran just outside it. <c>McpLatestSnapshotStampTests</c> holds the dialect.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgLoggingAuditTools

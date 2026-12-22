@@ -21,12 +21,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The password key verbs as MCP tools (#9644): <c>new_password_key</c> and <c>reset_password_key</c>. Each calls the code the
-/// verb calls (<see cref="DarlingCliCommands.WriteNewPasswordKey"/>, <see cref="DarlingCliCommands.ResetPasswordKeyInStoreAsync"/>).
-/// Both are in <see cref="DarlingMcpWritePolicy.ServerAdminTools"/>: served only with <c>mcp.allowWrites</c> and
-/// <c>mcp.allowServerAdmin</c>. No answer holds a key: a new key goes to <see cref="DarlingPendingPasswordKeys"/> under a name the
-/// service makes, and only its path and fingerprint come back. The pins step runs inside the service, and the self-check stays
-/// a command-line build check, so neither is a tool.
+/// <c>new_password_key</c> and <c>reset_password_key</c> (#9644), calling the same code as the verbs
+/// (<see cref="DarlingCliCommands.WriteNewPasswordKey"/>, <see cref="DarlingCliCommands.ResetPasswordKeyInStoreAsync"/>).
+/// Both are in <see cref="DarlingMcpWritePolicy.ServerAdminTools"/> (need <c>mcp.allowWrites</c> and <c>mcp.allowServerAdmin</c>).
+/// No answer holds a key: a new one goes to <see cref="DarlingPendingPasswordKeys"/> under a service-made name, and only path and
+/// fingerprint return. The pins step runs in the service and the self-check stays a command-line build check, so neither is a tool.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPasswordKeyTools

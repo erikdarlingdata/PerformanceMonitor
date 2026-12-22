@@ -12,12 +12,9 @@ using System.Security.Cryptography;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The install id (#4961): the eight characters that tell one install's Extended Events sessions from another's, in
-/// the name of every session an install makes on a monitored server. Lite keeps its id in a file and Darling in the
-/// store, and both make and check it here.
-///
-/// <para>Exactly eight lowercase hex digits, checked on every load, and a failing value is replaced and not repaired.
-/// Lowercase only, because on a case-sensitive collation an id read back in another case names a different session.</para>
+/// The install id (#4961) in every Extended Events session name an install makes, so installs do not collide. Lite keeps it in a file,
+/// Darling in the store. Exactly eight lowercase hex digits, checked on every load. A failing value is replaced. Lowercase only:
+/// on a case-sensitive collation another case names a different session.
 /// </summary>
 public static class InstallId
 {

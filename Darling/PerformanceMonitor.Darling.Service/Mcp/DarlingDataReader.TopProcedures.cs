@@ -63,11 +63,9 @@ internal static partial class DarlingDataReader
         """;
 
     /// <summary>
-    /// #9147: pass 1 of <see cref="TopProceduresSql"/> with the window's settled whole hours read from the interval-honest hourly
-    /// rollup and only the two edges from raw. <c>$HOURLY$</c> is the FROM item from <see cref="RollupCoverage.StitchedRelationSql"/>
-    /// (the successor alone, see <see cref="PlanProceduresHourlyMid"/>). $7/$8 bound the mid's whole hours <c>[$7, $8)</c>, raw keeps
-    /// <c>($2, $7)</c> and <c>[$8, $3]</c>, so the parts split <c>($2, $3]</c> with no overlap. The rollup has no <c>object_type</c>, so
-    /// this ranks (database, schema, object), and when a winner holds two object types the caller reads the raw statement instead.
+    /// #9147: pass 1 of <see cref="TopProceduresSql"/>, settled whole hours <c>[$7, $8)</c> from the interval-honest hourly rollup
+    /// (<c>$HOURLY$</c>, the successor alone: <see cref="PlanProceduresHourlyMid"/>), raw edges <c>($2, $7)</c> and <c>[$8, $3]</c>.
+    /// No <c>object_type</c> in the rollup: a winner holding two object types makes the caller read the raw statement.
     /// </summary>
     internal const string TopProceduresMidWinnersSql = $"""
         WITH parts AS (
@@ -198,11 +196,10 @@ internal static partial class DarlingDataReader
     internal const string MidSeekNameMatch = "AND " + DurationTrendRouting.ProcedureFullNameSql + " = COALESCE(NULLIF(w.win_schema_name, '') || '.', '') || w.win_object_name";
 
     /// <summary>
-    /// #9280: <see cref="TopProceduresWideSql"/> for the mid route on a store that has <see cref="ProcedureStatsNameIndex"/>. The
-    /// one-statement wide pass costs the server's row count on uncompressed chunks. $9 splits the window: rows before it (compressed
-    /// chunks, no B-tree) keep the join, rows from it on (<see cref="SeekBoundary"/>) are read per winner through the index (a
-    /// LATERAL). A winner with a NULL database or object is read NULL-safely in one of two arms that read nothing when no winner has
-    /// a NULL key. The arms sum disjoint rows, so the outer group returns the one-statement pass's row.
+    /// #9280: <see cref="TopProceduresWideSql"/> for the mid route when the store has <see cref="ProcedureStatsNameIndex"/>. Rows
+    /// before $9 (<see cref="SeekBoundary"/>, compressed, no B-tree) keep the join, later rows seek the index per winner (LATERAL).
+    /// NULL database or object winners are read NULL-safely. The arms sum disjoint rows, so the outer group returns the
+    /// one-statement pass's row.
     /// </summary>
     internal const string TopProceduresMidSeekWideSql = $"""
         /* #9280: the winners' wide rows, the uncompressed part by index seek (see TopProceduresWideSql for the columns). */
@@ -357,13 +354,11 @@ internal static partial class DarlingDataReader
     public const string TopProceduresHourlyIoSumsPlaceholder = "$IOSUMS$";
 
     /// <summary>
-    /// The hourly-tier twin of <see cref="TopProceduresSql"/> (#4231), over <c>procedure_stats_hourly</c> /
-    /// <c>procedure_stats_interval_hourly</c> via <see cref="RollupCoverage.StitchedRelationSql"/>. The rollup has no <c>object_type</c>,
-    /// <c>sql_handle</c> or <c>plan_handle</c>, so it groups by <c>(database_name, schema_name, object_name)</c> and the tool's
-    /// <c>precision_note</c> discloses a null <c>object_type</c>. $1 server_id, $2/$3 window (naive UTC, $3 exclusive), $4 top, $5
-    /// database filter (NULL = all), $6 databases to leave out (NULL = none, #5633), $7 the ceiling when there is one.
-    /// <c>$FROM$</c> is replaced with the stitched relation. <c>$IOSUMS$</c> (#5329) is the three reads/writes sums on
-    /// <c>procedure_stats_io_hourly</c> or typed NULLs on the stitched relation.
+    /// Hourly-tier twin of <see cref="TopProceduresSql"/> (#4231) over the <see cref="RollupCoverage.StitchedRelationSql"/> rollups.
+    /// The rollup has no <c>object_type</c> (the tool's <c>precision_note</c> says so), <c>sql_handle</c> or <c>plan_handle</c>.
+    /// $1 server_id, $2/$3 window (naive UTC, $3 exclusive), $4 top, $5 database filter (NULL = all), $6 databases to leave out
+    /// (NULL = none, #5633), $7 the ceiling if any. <c>$FROM$</c> is the stitched relation. <c>$IOSUMS$</c> (#5329) is the three
+    /// reads/writes sums on <c>procedure_stats_io_hourly</c>, or typed NULLs on the stitched relation.
     /// </summary>
     public const string TopProceduresHourlySql = """
         WITH ranked AS (
@@ -615,11 +610,11 @@ internal static partial class DarlingDataReader
     internal sealed record HourlyMid(string Relation, string View, DateTime MidStart, DateTime MidEnd);
 
     /// <summary>
-    /// #9147: the rollup mid of a raw top-procedures window, or null to read raw alone. The mid is the whole hours that start after
-    /// <paramref name="startUtc"/> and end at or before both <paramref name="endUtc"/> and the rollup's materialization ceiling. Only the
-    /// interval-honest successor serves it, or its io hourly sibling where that reaches as far back
-    /// (<see cref="RollupCoverage.IoHourlyFor"/>, #10226, #12292). The legacy rollup keeps first-collection rows raw leaves out, so a
-    /// stitch that names it, or a successor floor after the mid's start, reads raw. The rollup has no reads column, so a reads ranking reads raw.
+    /// #9147: the rollup mid of a raw top-procedures window (whole hours after <paramref name="startUtc"/>, ending by both
+    /// <paramref name="endUtc"/> and the materialization ceiling), or null to read raw alone. Only the interval-honest successor
+    /// or its io hourly sibling where that reaches as far back (<see cref="RollupCoverage.IoHourlyFor"/>, #10226, #12292) serves it.
+    /// The legacy rollup keeps first-collection rows raw leaves out, so naming it, or a successor floor after the mid's start,
+    /// reads raw. The rollup has no reads column, so a reads ranking reads raw.
     /// </summary>
     internal static HourlyMid? PlanProceduresHourlyMid(RollupAvailability rollups, RollupCoverage coverage, TopRanking ranking, DateTime startUtc, DateTime endUtc)
     {

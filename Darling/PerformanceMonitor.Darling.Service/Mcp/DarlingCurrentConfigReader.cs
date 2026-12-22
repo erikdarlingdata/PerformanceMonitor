@@ -17,11 +17,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Service-side latest-snapshot reads for the current-config MCP tools (<see cref="DarlingMcpConfigTools"/>):
-/// get_server_config / get_database_config / get_trace_flags. Unlike <see cref="DarlingConfigHistoryReader"/>, these return
-/// the most recent capture via <c>capture_time = (SELECT MAX(capture_time) ...)</c> against the config passthrough views.
-/// The SQL is the viewer's Configuration-tab reads (<c>ViewerDataService.Config.cs</c>) ported to Postgres. The database-config
-/// SELECT's column order is load-bearing: the reader maps it by incrementing ordinal. Public-const SQL so Darling.Tests pin it.
+/// Latest-snapshot reads for <see cref="DarlingMcpConfigTools"/>: the viewer's Configuration-tab SQL (<c>ViewerDataService.Config.cs</c>)
+/// on PostgreSQL, unlike the history reads of <see cref="DarlingConfigHistoryReader"/>. The database-config SELECT's column order
+/// is load-bearing (read by ordinal). Public-const SQL so Darling.Tests pin it.
 /// </summary>
 internal static class DarlingCurrentConfigReader
 {
@@ -174,14 +172,11 @@ internal static class DarlingCurrentConfigReader
 
     public sealed record TraceFlagReadRow(int TraceFlag, bool Status, bool IsGlobal, bool IsSession);
 
-    /// <summary>Latest trace-flags snapshot for one server, the viewer's <c>TraceFlagsSql</c> plus the trailing
-    /// <c>capture_time</c> (#3541 A10). $1 server_id. A row exists only while a flag is enabled.
-    ///
-    /// <para>#3999: anchored on the collector's newest successful run, not the newest row. A capture with every flag off writes
-    /// zero rows (<c>DBCC TRACESTATUS(-1)</c> lists only flags that are on), so <c>capture_time = MAX(capture_time)</c> would fall
-    /// back to an older capture with a flag still on. The second <c>AND</c> checks the row count of the newest SUCCESS in
-    /// <c>v_collection_log</c>. Timestamps cannot decide it: the service stamps the log row when the run ends and Lite when it
-    /// starts. No SUCCESS row, or a NULL count, keeps the plain reading.</para>
+    /// <summary>Latest trace flags for one server, the viewer's <c>TraceFlagsSql</c> plus trailing <c>capture_time</c> (#3541). $1
+    /// server_id.
+    /// <para>#3999: a capture with every flag off writes zero rows, so <c>MAX(capture_time)</c> alone would fall back to an older
+    /// capture with a flag still on. The second <c>AND</c> checks the newest SUCCESS row count in <c>v_collection_log</c>, not
+    /// timestamps (the service stamps that row at run end, Lite at start). No SUCCESS row, or a NULL count, keeps the plain read.</para>
     /// </summary>
     public const string TraceFlagsSql = """
         SELECT trace_flag, status, is_global, is_session, capture_time

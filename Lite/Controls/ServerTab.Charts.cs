@@ -1168,12 +1168,10 @@ public partial class ServerTab : UserControl
     /* ========== Performance Trend Charts ========== */
 
     /// <summary>
-    /// Draws the window's baseline discontinuities on one Performance Trends chart (#3653): a dashed vertical line per marker at
-    /// its UTC instant (#4766), named by <see cref="BaselineDiscontinuities.Sentence"/> in the axis' display zone, which adds the
-    /// UTC offset in the repeated autumn hour so its two markers differ. The identity-epoch carriers (#3694, #3705) reset the
-    /// delta baselines on restart, failover, rename or statistics reset, so the four delta-family series step there. Call after
-    /// the series is added and before the axis limits and legend, as <see cref="ChartStyle.AddDiscontinuityMarker"/> asks.
-    /// The viewer's <c>ViewerServerTab.QueryTrends</c> uses the same helper.
+    /// Draws the window's baseline discontinuities as dashed lines at their UTC instants (#3653, #4766), named by
+    /// <see cref="BaselineDiscontinuities.Sentence"/> in the axis zone (with offset in the repeated autumn hour). Identity-epoch
+    /// changes (#3694, #3705) reset delta baselines, so those series step there. Call after adding the series and before axis limits
+    /// and legend (<see cref="ChartStyle.AddDiscontinuityMarker"/>). The viewer's <c>ViewerServerTab.QueryTrends</c> shares it.
     /// </summary>
     private void MarkDiscontinuities(ScottPlot.WPF.WpfPlot chart, IReadOnlyList<BaselineDiscontinuity> discontinuities)
     {

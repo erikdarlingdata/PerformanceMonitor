@@ -26,13 +26,11 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The alert admin writes (#6231): create and edit a notification route, dismiss alert history, and restore a dismiss. A route is
-/// written through <c>config.create_notification_route</c>, <c>config.update_notification_route</c> and
-/// <c>config.set_notification_route_destinations</c>, because the <c>mcp</c> login holds no INSERT on the table and no access to a
-/// destination column. The service seals each webhook value for the route's own row (<see cref="NotificationRouteWriter"/>) in the
-/// transaction that writes the route. Update changes the match or scope only on a route with no explicit agent setting.
-/// An answer never shows a URL or key. Every tool here is in <see cref="DarlingMcpWritePolicy.WriteTools"/> (served only with
-/// <c>mcp.allowWrites</c> and a token) and <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>.
+/// The alert admin writes (#6231): create and edit a notification route, dismiss and restore alert history. Routes go through the
+/// <c>config.*notification_route*</c> functions because the <c>mcp</c> login holds no INSERT on the table and no access to a destination
+/// column. Webhook values are sealed for the route's own row in the writing transaction. Update changes match or scope only on a route
+/// with no explicit agent setting. No answer shows a URL or key. All tools here are in <see cref="DarlingMcpWritePolicy.WriteTools"/>
+/// (served only with <c>mcp.allowWrites</c> and a token) and <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>.
 /// </summary>
 public sealed partial class DarlingMcpAlertTools
 {

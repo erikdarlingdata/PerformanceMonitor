@@ -16,12 +16,9 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// TempDB space usage from tempdb.sys.dm_db_file_space_usage plus the top tempdb-consuming session
-/// (two result sets, one row, zeros when both are empty). Extracted verbatim from Lite's RemoteCollectorService.TempDb.cs.
-/// Applies to every SQL Server target, Azure SQL Database included (see <see cref="AppliesTo"/>).
-/// <c>dm_db_file_space_usage</c> describes the files as currently allocated, so the used ratio is distance to the
-/// next autogrow. <c>max_size_mb</c> (<c>SUM(max_size)</c> over ROWS files, -1 when any is unlimited) ships beside it
-/// so consumers divide by the ceiling (#2515).
+/// TempDB space from <c>sys.dm_db_file_space_usage</c> plus the top consuming session (two result sets, one row, zeros when both
+/// are empty). All SQL Server targets, Azure SQL Database included (<see cref="AppliesTo"/>). Usage is of files as currently
+/// allocated (distance to next autogrow), so <c>max_size_mb</c> (-1 when any file is unlimited) lets consumers use the ceiling (#2515).
 /// </summary>
 public sealed class TempDbStatsCollector : CollectorDefinitionBase<TempDbStatsCollector.Row>
 {

@@ -19,11 +19,9 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The monitored target's session id for a collector run (#5132), cached per physical connection.
-/// <para>The product connection string turns on MultipleActiveResultSets, which makes <c>SqlConnection.ServerProcessId</c> 0 at every point on
-/// SQL Server. <c>ClientConnectionId</c> is stable across pool reuse, so it names the physical connection: the first run on one asks
-/// <c>SELECT @@SPID</c> once and later runs reuse the answer.</para>
-/// <para>Best-effort: any failure yields null (the store's NOT RECORDED), is logged at Debug and is not cached. PostgreSQL reads
+/// The target's session id for a collector run (#5132), cached per physical connection.
+/// <para>MultipleActiveResultSets makes <c>SqlConnection.ServerProcessId</c> 0, so <c>ClientConnectionId</c> (stable across
+/// pool reuse) keys one <c>SELECT @@SPID</c>. Failures yield null, are logged at Debug and are not cached. PostgreSQL reads
 /// <c>NpgsqlConnection.ProcessID</c>.</para>
 /// </summary>
 internal sealed class TargetSessionIdCache
