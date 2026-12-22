@@ -36,13 +36,9 @@ internal readonly record struct ManagedConfWriteResult(
     ManagedConfFile.RenderInputs? Inputs = null);
 
 /// <summary>
-/// The service-owned settings file for a managed store (#4215), rendered fresh on every start and included from
-/// <c>postgresql.conf</c>. It holds no formulas: every value comes from <see cref="DarlingManagedPostgres"/>'s
-/// <c>Build*ConfAppend</c> builders. This class owns a diffable single render, a hash that tells whether the file is
-/// still what the service wrote, and an atomic replace so a running server never reads a half-written file.
-///
-/// <para><see cref="RenderBody"/> concatenates the v1 through v15 builders in <c>EnsureConfAppended</c> order and reduces
-/// them with <c>DarlingManagedPostgres.ParseConfText</c> the way PostgreSQL does: the last occurrence of a key wins.</para>
+/// The service-owned settings file for a managed store (#4215), rendered fresh on every start, included from
+/// <c>postgresql.conf</c>, and replaced atomically so a running server never reads a half-written file. Values come
+/// from <see cref="DarlingManagedPostgres"/>'s builders, and as in PostgreSQL the last occurrence of a key wins.
 /// </summary>
 internal static class ManagedConfFile
 {
@@ -82,21 +78,14 @@ internal static class ManagedConfFile
     internal static readonly TimeSpan DefaultReplaceRetryDelay = TimeSpan.FromMilliseconds(50);
 
     /// <summary>
-    /// Every value <see cref="Render"/> needs, gathered by the caller (<c>DarlingManagedPostgres</c>, which alone holds the
-    /// Windows-only readers) so rendering stays pure: no P/Invoke, no file I/O.
-    ///
-    /// <para><paramref name="InForceMaxWalSizeMb"/> (#5459) is the <c>max_wal_size</c> in whole MB of the file on disk, or null
-    /// when there is none, it is a hand edit, or it has no such figure. <see cref="RenderBody"/> keeps that rung while it is within
-    /// <see cref="DarlingManagedPostgres.IsWalSizeWithinDriftOf"/> of the free-space reading, so a volume near a ladder edge does
-    /// not flip bodies between starts.</para>
-    ///
-    /// <para><paramref name="OperatorPinned"/> (#7370) holds, per <see cref="ManagedOnlyKeys"/> key, the operator's own active line
-    /// above the include (<see cref="FindOperatorLinesAboveInclude"/>), or null. <see cref="RenderBody"/> leaves such a key out,
-    /// because the include is at the END of <c>postgresql.conf</c> and would override that line.</para>
-    ///
-    /// <para><paramref name="IsWindowsHost"/> (#11520): the autovacuum throttle pair
-    /// (<see cref="DarlingManagedPostgres.BuildWindowsVacuumTickConfAppend"/>) is written only on Windows, where a short cost delay
-    /// sleeps a whole timer tick. The caller sets it from <c>OperatingSystem.IsWindows()</c> so a test renders both.</para>
+    /// Every value <see cref="Render"/> needs, gathered by the caller so rendering stays pure.
+    /// <para><paramref name="InForceMaxWalSizeMb"/> (#5459) is the file's current <c>max_wal_size</c>, null when
+    /// absent or
+    /// hand edited. It is kept while within drift of the free-space reading so starts do not flip bodies.</para>
+    /// <para><paramref name="OperatorPinned"/> (#7370) holds the operator's own line above the include per
+    /// <see cref="ManagedOnlyKeys"/> key. That key is left out, or the include at the END would override the line.</para>
+    /// <para><paramref name="IsWindowsHost"/> (#11520): the autovacuum throttle pair is written only on Windows, where a
+    /// short cost delay sleeps a whole timer tick.</para>
     /// </summary>
     internal readonly record struct RenderInputs(
         int FormulaVersion,
@@ -136,11 +125,10 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// The header alone (#4215): a fixed explanation, one <c>#</c> comment per input, then the <see cref="BodyHashPrefix"/> line.
-    /// It carries no timestamp, which would make two renders of the same inputs differ.
-    ///
-    /// <para>The data-volume figures are rounded to GiB (<see cref="RoundToGiB"/>) for display only, since free space drifts by
-    /// kilobytes (this write included) and exact bytes would make unchanged renders differ. <see cref="RenderBody"/> uses the exact bytes.</para>
+    /// The header (#4215): explanation, one comment per input, then the <see cref="BodyHashPrefix"/> line. No
+    /// timestamp, and
+    /// volume figures are rounded to GiB for display (<see cref="RoundToGiB"/>), so unchanged inputs render the same
+    /// text.
     /// </summary>
     internal static string RenderHeader(RenderInputs inputs, string bodyHash)
     {
@@ -273,13 +261,9 @@ internal static class ManagedConfFile
     }
 
     /// <summary>
-    /// Every <see cref="ManagedOnlyKeys"/> key the operator assigns in an active line of <paramref name="postgresqlConf"/> ABOVE
-    /// the managed include (#7370), with the last such line. The include is at the end and overrides lines above it.
-    /// <see cref="ManagedConfMigration.Rewrite"/> moved only the keys managed at migration time and later runs are no-ops, so a key
-    /// managed afterwards (<c>random_page_cost</c>) would silently override the operator's line.
-    ///
-    /// <para>A line counts only outside every covered marker block (<see cref="ManagedConfMigration.ClassifyLines(string)"/>).
-    /// Empty when there is no working include. A line below the include is not listed, since it already wins.</para>
+    /// Every <see cref="ManagedOnlyKeys"/> key the operator sets above the managed include (#7370), last such line. The
+    /// include at the end overrides them, and migration moved only the keys managed then, so a key managed later would
+    /// silently override the operator. Lines in covered marker blocks or below the include do not count.
     /// </summary>
     internal static IReadOnlyDictionary<string, OperatorPinnedLine> FindOperatorLinesAboveInclude(string postgresqlConf)
     {
@@ -353,12 +337,10 @@ internal static class ManagedConfFile
         };
 
     /// <summary>
-    /// Renders <c>darling-managed.conf</c> for Step A's post-start verification (#4336): the owned keys and order of
-    /// <see cref="RenderBody"/>, but each value is the <c>applied</c> text from <paramref name="values"/> (<c>pg_file_settings</c>).
-    /// An owned key missing from <paramref name="values"/> is dropped, except a <see cref="ManagedOnlyKeys"/> key, which keeps its
-    /// derived value. <paramref name="extraKeys"/> are keys the rewritten <c>postgresql.conf</c> lost that this render does not own
-    /// (v12's <c>min_wal_size</c> when the disk reading is not authoritative), written after the owned keys without duplicates.
-    /// The hash is recomputed, so <see cref="IsHandEdited"/> is false for the result.
+    /// Renders the file for the post-start verification (#4336) with <c>pg_file_settings</c> applied values. An owned key
+    /// missing from <paramref name="values"/> is dropped, except <see cref="ManagedOnlyKeys"/>, which keep the
+    /// derived value. <paramref name="extraKeys"/>
+    /// are keys the rewritten <c>postgresql.conf</c> lost. The hash is recomputed, so the result is not a hand edit.
     /// </summary>
     internal static string RenderWithValues(
         RenderInputs inputs,

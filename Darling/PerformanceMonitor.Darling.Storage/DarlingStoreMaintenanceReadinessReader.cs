@@ -18,35 +18,18 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Is the monitoring store safe to do maintenance on right now (#8787)? The check an operator runs before every install and before
-/// the #8570 table rewrite: a rewrite or upgrade needs a strong lock on a product table and waits (or takes the collectors down with
-/// it) behind whatever already holds one. This reads what would get in the way and says so in one verdict sentence plus detail tables.
-/// It never writes, and never returns another session's query text, only application name, backend type, state and ages.
+/// Is the monitoring store safe for maintenance now (#8787), asked before an install or the #8570 rewrite, which need a
+/// strong lock on a product table. It never writes and never returns another session's query text.
 ///
-/// <para>Reasons not to start (<see cref="StoreMaintenanceReadiness.Reasons"/>):</para>
-/// <list type="bullet">
-/// <item>A strong lock (<c>ShareRowExclusiveLock</c>, <c>ExclusiveLock</c> or <c>AccessExclusiveLock</c>) held by another session on a
-/// relation in the <c>collect</c> or <c>config</c> schemas or a TimescaleDB chunk schema. A session only WAITING for one is listed, not a reason.</item>
-/// <item>Transactions open longer than <see cref="DefaultLongTransactionSeconds"/> seconds in this database. They hold back vacuum and
-/// make a rewrite wait. Autovacuum workers are left out here.</item>
-/// <item>A manual VACUUM, or an autovacuum to prevent wraparound, running in this database (<c>pg_stat_progress_vacuum</c> joined to
-/// <c>pg_stat_activity</c>). A plain autovacuum is listed but is not a reason: it cancels itself when another session asks for a
-/// conflicting lock. The other two do not cancel.</item>
-/// <item>An inactive replication slot retaining at least <see cref="SlotRetainedReasonBytes"/> of WAL: maintenance writes a lot of WAL and an
-/// abandoned slot keeps all of it. The slot check covers the whole server because any slot holds WAL for the cluster.</item>
-/// <item>A TimescaleDB background job crashing (<see cref="DarlingStoreJobCrashReader"/>, <c>consecutive_crashes</c> above zero, not
-/// counting the provisional crash a running job carries, #9391): maintenance on top of a crash hides whether it was the cause.</item>
-/// <item>A check that could not run (a refused read), named, never counted as clear.</item>
-/// </list>
+/// <para>Reasons not to start: a held (not only awaited) strong lock on a <c>collect</c>, <c>config</c> or chunk relation, a
+/// long transaction (autovacuum workers aside), a manual or wraparound vacuum (a plain autovacuum cancels itself for a
+/// conflicting lock), an inactive replication slot anywhere on the server retaining much WAL, a crashing TimescaleDB job
+/// (#9391), or a refused check, never counted as clear.</para>
 ///
-/// <para>PostgreSQL shows another role's transaction start and state only to a superuser or a member of <c>pg_read_all_stats</c>, and the
-/// <c>mcp</c> and <c>viewer</c> roles are neither, so the transaction-age check cannot see other roles' sessions. The result says so
-/// (<see cref="StoreMaintenanceReadiness.CanSeeAllSessions"/> false and <see cref="StoreMaintenanceReadiness.HiddenSessionCount"/>) and the
-/// safe verdict names the gap. The same holds for a vacuum another role started: it is listed as <see cref="StoreVacuumKind.Hidden"/>.
-/// The lock, slot and job checks are not limited by it.</para>
-///
-/// <para>The lock, vacuum and job checks cover this database. The job crash read can be missing on a TimescaleDB version or a role
-/// without it. That is not a reason: the verdict names the check as not run.</para>
+/// <para>The <c>mcp</c> and <c>viewer</c> roles cannot see other roles' transaction start or state, so the result says so
+/// (<see cref="StoreMaintenanceReadiness.CanSeeAllSessions"/>) and lists their vacuums as
+/// <see cref="StoreVacuumKind.Hidden"/>. The lock, slot and job checks are not limited. An unavailable job crash read is
+/// named as not run and is not a reason.</para>
 /// </summary>
 public static class DarlingStoreMaintenanceReadinessReader
 {
@@ -156,12 +139,9 @@ SELECT pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'member'),
     /// <param name="RetainedBytes">WAL bytes between the slot's restart point and the current WAL position, null when the slot holds no restart point or the server is a standby.</param>
     public sealed record StoreReplicationSlot(string SlotName, bool Active, long? RetainedBytes);
 
-    /// <summary>
-    /// The answer. <paramref name="Safe"/> is true when no reason was found. <paramref name="Verdict"/> is the one sentence to show first.
-    /// The lists are the detail behind it, whether or not each produced a reason.
-    /// </summary>
+    /// <summary>The answer. The lists are the detail, whether or not each produced a reason.</summary>
     /// <param name="Safe">True when <paramref name="Reasons"/> is empty.</param>
-    /// <param name="Verdict">One sentence: "Safe for maintenance now." (with a caveat sentence when a check was limited) or "Not safe for maintenance now: " and the reasons.</param>
+    /// <param name="Verdict">The sentence to show first, with a caveat sentence when a check was limited.</param>
     /// <param name="Reasons">One sentence per reason found. Empty when safe.</param>
     /// <param name="StrongLocks">Strong locks on product tables held or awaited by other sessions.</param>
     /// <param name="LongTransactions">Transactions open past the threshold, oldest first.</param>
@@ -169,7 +149,7 @@ SELECT pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'member'),
     /// <param name="Slots">Every replication slot, most WAL retained first.</param>
     /// <param name="JobCrashes">The TimescaleDB job crash read, which says when it is not available.</param>
     /// <param name="CanSeeAllSessions">True for a superuser or a member of <c>pg_read_all_stats</c>.</param>
-    /// <param name="HiddenSessionCount">Sessions of other roles in this database whose transaction age this role cannot read, 0 when <paramref name="CanSeeAllSessions"/>.</param>
+    /// <param name="HiddenSessionCount">Other roles' sessions whose transaction age this role cannot read.</param>
     /// <param name="CheckedAtUtc">When the check ran.</param>
     public sealed record StoreMaintenanceReadiness(
         bool Safe,

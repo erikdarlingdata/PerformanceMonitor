@@ -15,11 +15,9 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The collector-cost reads for the MCP/web surface (#2674), over the hourly aggregate
-/// <see cref="CollectorCostAccumulator"/> persists into <c>collect.collector_cost</c>: a ranked fleet summary (total, per-run
-/// and worst single execution) and a per-collector daily trend. sql_ms is a duration, not pure CPU, and not reliably a
-/// target-side duration (#3192): on the enumerated path it includes the store's plan/text probe and write-back, so
-/// <c>get_collection_log</c>'s <c>sql_store_ms</c> is where attribution lives.
+/// Collector-cost reads for MCP and web (#2674) over the hourly <c>collect.collector_cost</c> aggregate. sql_ms is a duration,
+/// not CPU, and on the enumerated path includes the store's plan/text probe and write-back (#3192).
+/// <c>get_collection_log</c>'s <c>sql_store_ms</c> holds attribution.
 /// </summary>
 internal static class DarlingCollectorCostReader
 {
@@ -117,26 +115,18 @@ ORDER BY day";
 
         return rows;
     }
-    /// <summary>A collector whose latest day's cost per run regressed against its own baseline (#2674), the self-alert's query.
-    /// $1 = baseline window start (naive UTC), $2 = baseline floor ms, $3 = factor (applied to the mean AND the p95 baseline),
-    /// $4 = minimum added ms per day.
+    /// <summary>The self-alert's query: a collector whose latest day's cost per run regressed against its baseline (#2674).
+    /// $1 = baseline start (naive UTC), $2 = baseline floor ms, $3 = factor (mean AND p95), $4 = minimum added ms per day.
     ///
-    /// <para>Per run, not the day's total (#2846): totals cannot tell a costlier run from more runs, and the latest day is partial.
-    /// The baseline is run-weighted (<c>sum(sql_ms) / sum(runs)</c>). The floor stays on <c>baseline_ms</c> so a 3 ms/run
-    /// collector doubling to 6 ms does not alert. There is no minimum run count on the latest day: <c>index_object_stats</c>
-    /// runs once per day.</para>
+    /// <para>Per run, not day totals (#2846), which cannot tell costlier runs from more runs. The baseline is run-weighted. No
+    /// minimum run count on the latest day: <c>index_object_stats</c> runs once a day.</para>
     ///
-    /// <para>The latest day must also clear the factor on the baseline's own p95 per run (#3440), because a heavy collector's
-    /// spread already exceeds the factor. The mean conjunct stays so the predicate only ever narrows. At 13 or fewer baseline
-    /// days p95 is the maximum and entails the mean, which is why the window constant in <c>DarlingSelfAlertEvaluator</c>
-    /// matters. <c>CollectorCostRegressionDispersionTests</c> pins both. The percentile is over DAYS because the quantity tested
-    /// is a daily mean. DISC, not CONT (#2460): interpolating a bimodal series gives a figure no day ever cost.</para>
+    /// <para>The latest day must also clear the factor on the baseline's p95 per run over DAYS (#3440). With a short window p95 is
+    /// the maximum, so the window constant in <c>DarlingSelfAlertEvaluator</c> matters. DISC not CONT, since interpolating gives a
+    /// figure no day cost (#2460). <c>CollectorCostRegressionDispersionTests</c> pins both.</para>
     ///
-    /// <para><c>latest_metric_time</c> (#2707) is the newest raw hourly row in <c>latest_ms</c>, so the self-alert can tell a
-    /// worse regression from an hourly flush that has not landed a new row (#2704).</para>
-    ///
-    /// <para>The baseline needs three prior days with measured sql time (#9523): days with runs but no sql time would pull
-    /// <c>baseline_ms_per_run</c> toward zero. <c>baseline_cost_days</c> holds it.</para></summary>
+    /// <para><c>latest_metric_time</c> (#2707) tells a worse regression from a flush that has not landed a new row (#2704). Days
+    /// with no sql time are left out of the baseline (#9523), held in <c>baseline_cost_days</c>.</para></summary>
     public const string RegressionSql = @"
 WITH daily AS
 (
@@ -258,28 +248,14 @@ ORDER BY (sc.latest_ms_per_run - sc.baseline_ms_per_run) DESC";
     }
 
     /// <summary>
-    /// Every (server, collector) pair whose per-run cost moved materially against its own baseline, in either direction, ranked
-    /// by the collection time the move adds or removes per day (#3443, floored by #3462). The digest read, the inclusive twin
-    /// of <see cref="RegressionSql"/>.
-    ///
-    /// <para>A separate read because this one ranks instead of deciding: no factor, no dispersion bound. A collector that got
-    /// cheaper is a mover the regression read never sees (#2915 took <c>procedure_stats</c> from 1,150 to 456 ms per run).</para>
-    ///
-    /// <para>It shares the paging read's materiality floor on <c>abs(...)</c> (#3462), because the row cap is presentation, not
-    /// eligibility, and without the floor the list filled with rows worth a few hundred ms a day. <c>$3</c> caps the rows
-    /// returned and <c>eligible_pairs</c> carries how many material movers the ranking chose from. Ranking, floor and the
-    /// printed <see cref="CostMover.AddedMsPerDay"/> use the same expression so they cannot disagree.</para>
-    ///
-    /// <para>The baseline p95 and worst-day figures are carried, not gated on, so the reader judges the ratio. Same
-    /// <c>percentile_disc</c> choice as #3440.</para>
-    ///
-    /// <para><c>baseline_days &gt;= 3</c> is retained. Calendar buckets over-count a fresh install's first hours (#6215), so the
-    /// pair must also span <c>interval '3 days'</c> (<c>observed_span</c>), here and in <see cref="RegressionSql"/>.</para>
-    ///
-    /// <para>A prior day with runs but no sql time is left out of the baseline (#9523) so it cannot dilute the mean toward
-    /// zero. The latest day is not filtered, so a collector whose sql time fell to zero still appears.</para>
-    ///
-    /// <para>$1 = baseline window start (naive UTC), $2 = minimum absolute added ms per day (#3462), $3 = row cap.</para>
+    /// The digest read (#3443): every (server, collector) pair whose per-run cost moved materially either way, ranked by
+    /// collection time added or removed per day. It ranks instead of deciding: no factor or dispersion bound, so it sees
+    /// cheaper collectors that <see cref="RegressionSql"/> never does.
+    /// <para>The <c>abs(...)</c> materiality floor (#3462) is eligibility and the row cap is only presentation. Floor, ranking and
+    /// <see cref="CostMover.AddedMsPerDay"/> share one expression. <c>eligible_pairs</c> counts material movers.</para>
+    /// <para>The p95 and worst day are carried, not gated. Pairs also need the baseline days and observed span of
+    /// <see cref="RegressionSql"/> (#6215). Prior days with no sql time are excluded (#9523), the latest day is not.</para>
+    /// <para>$1 = baseline window start (naive UTC), $2 = minimum absolute added ms per day, $3 = row cap.</para>
     /// </summary>
     public const string MoverSql = @"
 WITH daily AS

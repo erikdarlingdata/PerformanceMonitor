@@ -30,37 +30,23 @@ public enum DeltaBasis
 }
 
 /// <summary>
-/// One collected point of a perfmon series: when it was collected, the delta stored for the interval ending there (NULL on a
-/// gauge row), and the seconds that interval covered under the three-state rule (#2234 / #3540). A positive
-/// <paramref name="IntervalSeconds"/> is the measured sweep gap. <c>0</c> means "no delta knowable" (first sighting, counter
-/// reset, a gap past the 3600 s policy) and the <c>Delta</c> beside it is a fabricated zero. <c>null</c> is a row with no
-/// stored interval.
+/// One point of a perfmon series. <paramref name="IntervalSeconds"/> is three-state (#2234, #3540): positive is the
+/// measured gap, <c>0</c> means no delta is knowable (the <c>Delta</c> is a fabricated zero), <c>null</c> none stored.
 /// </summary>
-/// <param name="Time">The collection time, in whatever clock the caller's X axis uses.</param>
-/// <param name="Delta">The stored per-interval delta (summed across instances where the read does that), null on a gauge row.</param>
-/// <param name="IntervalSeconds">The stored interval under the three-state rule.</param>
-/// <param name="Value">The stored raw <c>cntr_value</c>, which a <see cref="DeltaBasis.Level"/> series plots. Optional because the
-/// latch/spinlock grids that reuse these rules have no such column. A Level series handed null plots NaN.</param>
+/// <param name="Time">Collection time, in the caller's X-axis clock.</param>
+/// <param name="Delta">Stored per-interval delta, null on a gauge row.</param>
+/// <param name="IntervalSeconds">The stored interval.</param>
+/// <param name="Value">Raw <c>cntr_value</c>, plotted by a <see cref="DeltaBasis.Level"/> series (null plots NaN).</param>
 public readonly record struct DeltaSample(DateTime Time, long? Delta, long? IntervalSeconds, long? Value = null);
 
 /// <summary>
-/// The shaping every chart of a differenced series does before handing arrays to ScottPlot (#3653 A7, #3540). Both viewers
-/// call it, and it has no <c>System.Windows</c> or ScottPlot dependency so the mactest harness can run its pins.
-/// <see cref="Shape"/> divides a rate counter's delta by the stored interval and renders the unknowable point as
-/// <see cref="double.NaN"/>, which ScottPlot 5 draws as a line break, so a restart reads as absence rather than zero.
-///
-/// <para>The classification is the stored counter type (Darling V132 / Lite v62). <see cref="BasisFor(string?, int?)"/> reads
-/// <c>cntr_type</c> through <see cref="PerfmonCounterTypes"/>: <c>PERF_COUNTER_BULK_COUNT</c> is
-/// <see cref="DeltaBasis.PerSecond"/>, <c>PERF_COUNTER_LARGE_RAWCOUNT</c> is <see cref="DeltaBasis.Level"/>, and any other
-/// id is <see cref="DeltaBasis.PerInterval"/>. Only a NULL type (a pre-V132 row, or a point whose instance rows disagree on
-/// type) falls back to <see cref="BasisFor(string?)"/>, which reads the name: a suffix of <c>/sec</c> or <c>/s)</c> is a
-/// rate and everything else plots per interval. The name proxy misclassifies <c>Temp Tables Creation Rate</c> and
-/// <c>Lock Wait Time (ms)</c>, which are bulk counts without the suffix. The wait-statistics <c>Lock waits</c> and
-/// <c>Page latch waits</c> family mixes rate, gauge and average across instances, so it stays on the proxy.</para>
-///
-/// <para>It does not touch series already rated in SQL (the wait, latch, spinlock, file-I/O and query trends drop the
-/// unknowable row, #3540/#3595), does not decide the cadence gap rule (<c>TimeSeriesGaps</c>, #1944), and does not divide a
-/// <c>PERF_AVERAGE_BULK</c> numerator by its base because the store holds no join to the base row.</para>
+/// Shaping for charts of differenced series (#3653, #3540), free of <c>System.Windows</c> and ScottPlot so mactest can pin
+/// it. The unknowable point is <see cref="double.NaN"/>, which draws as a line break.
+/// <para>The basis comes from the stored counter type (<see cref="PerfmonCounterTypes"/>). A NULL type falls back to the
+/// name (<see cref="BasisFor(string?)"/>), which misreads bulk counts without a <c>/sec</c> suffix. The
+/// <c>Lock waits</c> and <c>Page latch waits</c> family mixes kinds, so it stays on the name.</para>
+/// <para>Not for series already rated in SQL, not the cadence gap rule (<c>TimeSeriesGaps</c>, #1944), and no
+/// <c>PERF_AVERAGE_BULK</c> division, since the store has no join to the base row.</para>
 /// </summary>
 public static class DeltaSeriesShaping
 {
@@ -110,11 +96,8 @@ public static class DeltaSeriesShaping
     public const string UnrecordedIntervalDisplay = "not stored";
 
     /// <summary>
-    /// The classification a chart uses: the stored type when the row has one, the name proxy when it does not.
-    /// <see cref="PerfmonCounterKind.Rate"/> is <see cref="DeltaBasis.PerSecond"/>, <see cref="PerfmonCounterKind.Gauge"/> is
-    /// <see cref="DeltaBasis.Level"/>, <see cref="PerfmonCounterKind.Other"/> is <see cref="DeltaBasis.PerInterval"/>, a NULL type
-    /// is <see cref="BasisFor(string?)"/>. Callers hand the series' type: a counter's type does not change, so any point's
-    /// non-null type classifies the whole history.
+    /// The stored type when present, else the name proxy. A counter's type does not change, so any point's non-null type
+    /// classifies the whole series.
     /// </summary>
     public static DeltaBasis BasisFor(string? counterName, int? cntrType) => PerfmonCounterTypes.Kind(cntrType) switch
     {
@@ -144,19 +127,11 @@ public static class DeltaSeriesShaping
     }
 
     /// <summary>
-    /// The plotted Y for every sample, parallel to the input. A <see cref="DeltaBasis.Level"/> series plots each
-    /// <see cref="DeltaSample.Value"/> (null plots NaN) and reads neither delta nor interval. The delta bases follow the
-    /// three-state interval rule:
-    /// <list type="bullet">
-    /// <item>delta <c>null</c> is <see cref="double.NaN"/>, there is nothing to plot.</item>
-    /// <item>interval <c>0</c> is <see cref="double.NaN"/> for both bases, the delta beside it is a fabricated zero.</item>
-    /// <item>interval <c>n &gt; 0</c> is <c>delta / n</c> for <see cref="DeltaBasis.PerSecond"/>, <c>delta</c>
-    /// for <see cref="DeltaBasis.PerInterval"/>.</item>
-    /// <item>interval <c>null</c> (a pre-column row) is the raw delta for <see cref="DeltaBasis.PerInterval"/>. For
-    /// <see cref="DeltaBasis.PerSecond"/> it is the delta over the seconds to the previous sample, the LAG fallback the SQL
-    /// readers use, and NaN for the first sample (a fabricated first-point rate is #3642's class) or a non-positive spacing.</item>
-    /// </list>
-    /// Callers hand samples in ascending time order.
+    /// The plotted Y per sample. <see cref="DeltaBasis.Level"/> plots <see cref="DeltaSample.Value"/>. For delta bases:
+    /// a null delta or interval <c>0</c> is NaN, <c>n &gt; 0</c> is <c>delta / n</c> (per second) or <c>delta</c>.
+    /// A null interval (pre-column row) is the raw delta per interval, and per second is delta over the gap to the previous
+    /// sample, NaN for the first (#3642) or a non-positive spacing.
+    /// Samples must be in ascending time order.
     /// </summary>
     public static double[] Shape(IReadOnlyList<DeltaSample> samples, DeltaBasis basis)
     {

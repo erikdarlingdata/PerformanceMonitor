@@ -18,32 +18,16 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The install id's row in the store (#4961): the eight characters that tell this install's Extended Events sessions from another
-/// install's on a server both monitor. <see cref="InstallId"/> owns the format, this class owns where the id lives and when it changes.
-///
-/// <para><b>One maker, any number of readers.</b> <see cref="EnsureAsync"/> is the service's, called once at start after migrations and
-/// before any worker. <see cref="TryReadAsync(NpgsqlConnection, CancellationToken)"/> is for the CLI and the Viewer and writes nothing,
-/// so a reader never makes an id for a store nobody started.</para>
-///
-/// <para><b>The binding.</b> The row keeps the store database's OID, this table's OID, the cluster's <c>system_identifier</c> and the
-/// server's major version. A physical copy and <c>pg_upgrade</c> (the managed store's major upgrade, see <see cref="IsSameStore"/>) keep
-/// both OIDs, and a dump and restore or another install's migrations does not. The cluster id decides only when it changed with both
-/// OIDs unchanged: <c>pg_upgrade</c> makes a new one and raises the major, so a changed cluster id keeps the id only when the major
-/// rose, and the row is rebound. A changed cluster id at the same or a lower major (a row copied into a fresh install, whose OIDs can
-/// match because a new cluster numbers its objects from the same start) gets a new id. A host name is not part of the binding. When the
-/// binding is not this store's or the stored id is invalid, the id is replaced and one Warning names both ids and the differing
-/// binding. The old id's sessions are left alone because that install may still run.</para>
-///
-/// <para><b>A server that refuses the cluster id.</b> A managed or hardened server can revoke <c>pg_control_system()</c>, and the service
-/// must still start. A refusal (and only a refusal) leaves the cluster id out: the row is stored with a NULL cluster id and one
-/// Information line says so. An unknown cluster id on either side is never a changed one, so the two OIDs decide. A row made before the
-/// table OID was kept is compared by database OID and by cluster id when both sides have one, and its table OID is filled in on the next
-/// start. A start that cannot read the cluster id leaves the major of a row that has a cluster id as it is, because the new major beside
-/// the old cluster id would make a major upgrade look like a copy to the next start that can read it (see <see cref="RebindSql"/>).</para>
-///
-/// <para><b>Safe to run twice at once.</b> Two starts on one store insert with <c>ON CONFLICT DO NOTHING</c> and read the row back, so they
-/// end on the same id. A replacement is an UPDATE guarded by the id it read, so exactly one start makes the new id and logs the Warning.
-/// A rebind is guarded the same way and by the value still being stale.</para>
+/// The install id's row in the store (#4961), which tells this install's Extended Events sessions from another's.
+/// <see cref="InstallId"/> owns the format. Only <see cref="EnsureAsync"/> (service start, after migrations) makes one.
+/// <see cref="TryReadAsync(NpgsqlConnection, CancellationToken)"/> writes nothing.
+/// <para><b>Binding:</b> database OID, table OID, cluster <c>system_identifier</c>, major version. OIDs survive
+/// <c>pg_upgrade</c> but not dump/restore. A changed cluster id with both OIDs unchanged keeps the id only if the major
+/// rose (<see cref="IsSameStore"/>). A foreign or invalid binding gets a new id and one Warning, and the old id's sessions
+/// are left alone because that install may still run. Host names are not bound.</para>
+/// <para>A server that revokes <c>pg_control_system()</c> must still start: a NULL cluster id is stored, never counts as
+/// changed, and the OIDs decide (<see cref="RebindSql"/>).</para>
+/// <para>Safe for concurrent starts: <c>ON CONFLICT DO NOTHING</c> then read back, and UPDATEs guarded by the value read.</para>
 /// </summary>
 public static class StoreInstallId
 {
@@ -103,13 +87,10 @@ UPDATE config.config_install_id
 SET install_id = $1, system_identifier = $2, database_oid = $3, table_oid = $4, server_major = $5, created_at = (now() AT TIME ZONE 'UTC')
 WHERE id = 1 AND install_id = $6";
 
-    /// <summary>Writes each binding value of a row that is this store's and is missing or changed, and keeps the id: the table OID when the
-    /// row has none, the cluster id when the current one is known and differs (a stored NULL included), and the current major version,
-    /// except when this start can't read the cluster id and the row has one. The major then stays beside the cluster id it was kept with:
-    /// the new major beside the old cluster id would make a later start that reads the new cluster id see a changed cluster id at an equal
-    /// major, which is what a copy of the row looks like, and give it a new id. Guarded by the id this start read and by a value still
-    /// being stale (the major counts only where this statement writes it, as <c>NeedsRebind</c> counts it), so of several starts that saw the
-    /// same row exactly one writes it and logs.</summary>
+    /// <summary>Fills missing or changed binding values and keeps the id. If this start can't read the cluster id and the row
+    /// has one, the major stays with it: a new major beside an old cluster id would make a later start read it as a copy and
+    /// issue a new id. Guarded by the id read and a still-stale value (major counts only where written, as in
+    /// <c>NeedsRebind</c>), so exactly one start writes and logs.</summary>
     public const string RebindSql = @"
 UPDATE config.config_install_id
 SET table_oid = COALESCE(table_oid, $1),
@@ -237,19 +218,11 @@ WHERE id = 1 AND install_id = $4
     }
 
     /// <summary>
-    /// Whether a stored row belongs to this store. The database's OID always counts, and so does the table's OID once the row has it. With
-    /// both matching, a cluster id that did not change (or is unknown on either side) is the same store. A changed one is the same store
-    /// only when the major version rose, and only when the row has a major to compare (a row with a table OID and no major must match the
-    /// cluster id). A row with no table OID yet is also compared by cluster id when both sides have one, so a grant that changes later never
-    /// makes a new id on its own.
-    ///
-    /// <para><b>Why the OIDs survive what the cluster id does not.</b> <c>pg_upgrade</c> gives the new cluster a new
-    /// <c>system_identifier</c> but keeps the database's OID (PostgreSQL 15 release notes: "Make pg_upgrade preserve tablespace and database
-    /// OIDs, as well as relation relfilenode numbers") and the table's (pg_dump's <c>binary_upgrade_set_pg_class_oids</c> in
-    /// src/bin/pg_dump/pg_dump.c, "For binary upgrade, must preserve pg_class oids and relfilenodes"). A dump and restore without that mode
-    /// takes new OIDs from the new cluster's counters, which start at the same number after every <c>initdb</c>, so a copy of the row into a
-    /// fresh install of the same version can match both OIDs. It also has a new cluster id and the same major, and a major upgrade never
-    /// has the same or a lower one.</para>
+    /// Whether a stored row belongs to this store. The database OID must match, and the table OID once stored. A changed
+    /// cluster id is the same store only when the major rose (a row with table OID but no major must match the cluster id).
+    /// A row without a table OID is compared by cluster id when both have one.
+    /// <para><c>pg_upgrade</c> preserves database and relation OIDs but not <c>system_identifier</c>. A row copied into a
+    /// fresh install of the same version can match both OIDs, but not the cluster id.</para>
     /// </summary>
     public static bool IsSameStore(
         long? storedClusterId, long storedDatabaseOid, long? storedTableOid, int? storedMajor,

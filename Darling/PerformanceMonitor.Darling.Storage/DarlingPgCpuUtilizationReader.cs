@@ -15,21 +15,16 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The High CPU alert's read side (#2719): the latest <c>pg_cpu_utilization</c> reading for a server, within a freshness bound,
-/// matching <see cref="DarlingPostgresAlertReadAdapter"/>'s "latest reading per subject" convention.
-///
-/// <para>The reading carries the capacity gauge beside the raw CPU (#3281): raw CPU is percent of the capacity currently
-/// allocated and the alert thresholds percent of the configured ceiling. Both come off one row so they are from the same minute.</para>
+/// The High CPU alert's read (#2719): the latest <c>pg_cpu_utilization</c> reading within a freshness bound, like
+/// <see cref="DarlingPostgresAlertReadAdapter"/>.
+/// <para>Raw CPU is percent of allocated capacity and the alert uses percent of the ceiling (#3281), both off one row.</para>
 /// </summary>
 public static class DarlingPgCpuUtilizationReader
 {
     /// <summary>
-    /// How far back a reading may be and still count as current. Wider than the collector's 5-minute cadence
-    /// (<c>CollectorScheduleDefaults["pg_cpu_utilization"]</c>) to tolerate one missed cycle, narrower than
-    /// <see cref="DarlingPostgresAlertReadAdapter.Freshness"/> because CPU moves in seconds.
-    ///
-    /// <para>Public because <c>DarlingFleetReader</c>'s fleet card shares it (#3267): two staleness windows for "where does CPU
-    /// stand now" would let the alert evaluate a reading the card had dropped (the #2473 kind of drift).</para>
+    /// How old a reading may be and still count. Tolerates one missed collector cycle, and is narrower than
+    /// <see cref="DarlingPostgresAlertReadAdapter.Freshness"/> because CPU moves fast.
+    /// <para>Public because <c>DarlingFleetReader</c> shares it (#3267), so alert and fleet card agree (#2473).</para>
     /// </summary>
     public static readonly TimeSpan Freshness = TimeSpan.FromMinutes(CollectorScheduleDefaults.CpuReadingFreshnessFloorMinutes);
 
@@ -73,15 +68,12 @@ public static class DarlingPgCpuUtilizationReader
         """;
 
     /// <summary>
-    /// True when this target's samples of the last <see cref="CapacityHistoryLookback"/> carry no capacity figure at all (#7082):
-    /// no ACU utilisation, no allocated ACU, no configured ceiling on any row. That is how a provisioned RDS or Aurora PostgreSQL
-    /// instance looks, and the only signal the store holds for it (the instance class is not stored). A serverless instance with
-    /// one minute missing an ACU point is not this, since its other minutes carry the figure. A target whose oldest row is under
-    /// <see cref="MinimumHistoryForProvisioned"/> old is also false: too little history is unknown, not provisioned.
+    /// True when samples in <see cref="CapacityHistoryLookback"/> carry no capacity figure at all (#7082), how provisioned
+    /// RDS or Aurora PostgreSQL looks. One serverless minute missing a point is not this, and history shorter than
+    /// <see cref="MinimumHistoryForProvisioned"/> is unknown, so false.
     /// </summary>
-    /// <param name="waiveHistoryFloor">True for a target the caller already believes is plain RDS (#12274): the 60-minute history floor is
-    /// skipped, but no row in the lookback may carry a capacity figure, so the stored samples stay the authority when the Aurora
-    /// probe answered "not Aurora" wrongly (it treats any error as no).</param>
+    /// <param name="waiveHistoryFloor">For a target already believed plain RDS (#12274): skips the history floor. Stored
+    /// samples stay the authority, since the Aurora probe treats any error as "not Aurora".</param>
     public static async Task<bool> IsKnownProvisionedAsync(
         NpgsqlDataSource postgres, int serverId, DateTime nowUtc, bool waiveHistoryFloor = false,
         CancellationToken cancellationToken = default)
@@ -120,14 +112,12 @@ public static class DarlingPgCpuUtilizationReader
                        OR h.max_configured_acu IS NOT NULL)) AS has_capacity_history
         """;
 
-    /// <param name="CpuPercent"><c>os.cpuUtilization.total.avg</c>, percent of the capacity currently allocated, which is not the
-    /// saturation figure on a serverless instance class (#3281).</param>
-    /// <param name="AcuUtilizationPercent">Percent of the configured capacity ceiling in use, the figure the High CPU alert
-    /// thresholds. A null must not fall back to <paramref name="CpuPercent"/>, a fraction of an allocation that moves.</param>
+    /// <param name="CpuPercent">Percent of the currently allocated capacity, not saturation on serverless (#3281).</param>
+    /// <param name="AcuUtilizationPercent">Percent of the configured ceiling, which the High CPU alert thresholds. A null must
+    /// not fall back to <paramref name="CpuPercent"/>.</param>
     /// <param name="ServerlessCapacityAcu">ACU allocated at this sample.</param>
     /// <param name="MaxConfiguredAcu">The configured ACU ceiling at this sample.</param>
-    /// <remarks>The three capacity members have no default, so every construction site states them: absent capacity means "not
-    /// measured" to the alert and must not be reachable by omission.</remarks>
+    /// <remarks>The capacity members have no default: absent means "not measured" and must not be reachable by omission.</remarks>
     public sealed record CpuReading(
         double CpuPercent,
         DateTime SampleTimeUtc,
@@ -186,14 +176,9 @@ public static class DarlingPgCpuUtilizationReader
 
     /// <summary>
     /// Every reading newer than <paramref name="afterUtc"/>, oldest first, for the High CPU persistence gate (#3282).
-    ///
-    /// <para>The gate reads the batch, not the latest row: <c>pg_cpu_utilization</c> is a five-minute collector ingesting 60-second
-    /// points, so five samples land at once and four of five would never be counted. Requiring three consecutive breaching samples
-    /// would take three batches, about fifteen minutes. Reading the batch makes three samples mean three minutes on both engines
-    /// (the SQL Server side does the same since #5642).</para>
-    ///
-    /// <para><paramref name="afterUtc"/> is floored at <c>nowUtc - <see cref="Freshness"/></c>, the bound
-    /// <see cref="GetLatestAsync"/> applies, so the gate and the single-reading path agree on what is current.</para>
+    /// <para>The batch, not the latest: several samples land per collection, and counting only one would stretch the
+    /// consecutive-breach test. Same as SQL Server (#5642).</para>
+    /// <para>Floored at <c>nowUtc - <see cref="Freshness"/></c>, as in <see cref="GetLatestAsync"/>.</para>
     /// </summary>
     public static async Task<System.Collections.Generic.List<CpuSample>> GetSamplesSinceAsync(
         NpgsqlDataSource postgres, int serverId, DateTime? afterUtc, DateTime nowUtc,
@@ -261,13 +246,11 @@ public static class DarlingPgCpuUtilizationReader
         long? ConfiguredBytes);
 
     /// <param name="CpuPercent">Percent of the capacity currently allocated (#3281).</param>
-    /// <param name="AcuUtilizationPercent">Percent of the configured ceiling in use, or null where Performance Insights had no
-    /// capacity sample for this minute.</param>
+    /// <param name="AcuUtilizationPercent">Percent of the configured ceiling, null without a capacity sample.</param>
     /// <param name="ServerlessCapacityAcu">ACU allocated at this minute, or null.</param>
     /// <param name="MaxConfiguredAcu">The configured ACU ceiling at this minute, or null.</param>
-    /// <param name="Memory">The row's V136 host-memory columns on the served read (<see cref="GetHistoryAsync"/>) and the gate batch
-    /// read (<see cref="GetSamplesSinceAsync"/>, #9501), null on the single-latest read, whose SQL does not select them. Not
-    /// defaulted, so null means "this read does not carry memory", distinct from a non-null record with null members.</param>
+    /// <param name="Memory">V136 host memory on <see cref="GetHistoryAsync"/> and <see cref="GetSamplesSinceAsync"/> (#9501).
+    /// Null means the read does not carry memory, unlike a record with null members. Not defaulted.</param>
     public sealed record CpuSample(
         DateTime SampleTimeUtc,
         double CpuPercent,

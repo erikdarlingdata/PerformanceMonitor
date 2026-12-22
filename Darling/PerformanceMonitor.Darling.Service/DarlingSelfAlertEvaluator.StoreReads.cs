@@ -65,18 +65,11 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal const string RawPurgeOverHorizonReadName = "raw purge over horizon self-alert";
 
     /// <summary>
-    /// One round trip for the collection-stopped signals: the newest SUCCESS/SKIPPED time across the server's collectors
-    /// (a SKIPPED is a healthy no-op, matching the viewer's GetCollectionHealthAsync), plus the run count and success
-    /// count over the most recent <paramref name="recentWindow"/> logged runs (the consecutive-failure fast path).
-    ///
-    /// <para>#3496: the recent-N subqueries order by <c>collection_time DESC, log_id DESC</c>, and the time column must
-    /// stay FIRST. <c>collection_log</c> is a hypertable partitioned on <c>collection_time</c> with no index on
-    /// <c>log_id</c>, so <c>ORDER BY log_id DESC</c> forced every chunk to be decompressed into a top-N sort. Ordering by
-    /// the partition column lets ChunkAppend stop at the newest chunks whatever the retention horizon. <c>log_id</c>
-    /// stays as the tiebreak within one instant, and the two orders agree per server (<c>CollectionIdGenerator</c> is
-    /// process-monotonic, re-seeded forward from the clock across restarts). The <c>MAX(collection_time)</c> arm is the
-    /// control and stays as is. The alert pass command deadline derives from a measured worst case of this read
-    /// (<see cref="DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds"/>).</para>
+    /// The collection-stopped signals in one round trip: newest SUCCESS/SKIPPED time, plus run and success counts over the
+    /// last <paramref name="recentWindow"/> runs.
+    /// <para>#3496: order by <c>collection_time DESC, log_id DESC</c>, time FIRST: it is the hypertable partition column, and
+    /// leading with <c>log_id</c> (unindexed) decompresses every chunk.
+    /// <see cref="DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds"/> is sized on this read.</para>
     /// </summary>
     internal Task<(DateTime? LastSuccessUtc, int RecentRunCount, int RecentSuccessCount)> ReadCollectionSignalsAsync(
         NpgsqlDataSource postgres, int serverId, int recentWindow, CancellationToken cancellationToken)
@@ -149,23 +142,12 @@ WHERE x.status = 'SESSION_MISSING'
 ORDER BY x.collector_name";
 
     /// <summary>
-    /// The blocking/deadlock XE collectors whose LATEST run logged <c>SESSION_MISSING</c>: the session is absent and
-    /// could not be created, so capture is non-functional even though the tolerant reader "succeeds" with zero rows. The
-    /// Darling twin of the Dashboard's <c>GetMissingCaptureSessionsAsync</c>. Returns the friendly capture names
-    /// ("Blocking" / "Deadlock").
-    ///
-    /// <para>#3597: one chunk-orderable <c>ORDER BY collection_time DESC LIMIT 1</c> per collector, not a window function
-    /// over the server's history. <c>collection_log</c> is a hypertable partitioned on <c>collection_time</c> with no
-    /// index on <c>log_id</c>, so a <c>ROW_NUMBER()</c> window decompressed every chunk in the horizon, while LIMIT 1 lets
-    /// ChunkAppend order chunks newest-first and stop at the first row. (#6042: that early stop holds only when the
-    /// collector HAS rows. A collector with none, as all three are on a PostgreSQL target, makes each arm probe every
-    /// chunk, so the service never runs this read for a PostgreSQL target.) Two literal arms rather than a LATERAL over
-    /// VALUES, because the collector names are a closed set and a literal predicate is the plan the gated test can pin.</para>
-    ///
-    /// <para>No <c>log_id</c> tiebreak here, unlike #3496: each arm is one collector on one server, which logs one row per
-    /// run stamped <c>DateTime.UtcNow</c> (<c>DarlingObservability.LogCollectionAsync</c>), so two runs cannot share a
-    /// microsecond. A second sort key would stop the <c>(server_id, collection_time)</c> index serving the order and
-    /// top-N-sort the server's whole newest chunk.</para>
+    /// The blocking/deadlock XE collectors whose LATEST run logged <c>SESSION_MISSING</c>, so capture is dead although reads
+    /// "succeed" with zero rows. Returns "Blocking" / "Deadlock".
+    /// <para>#3597: one <c>ORDER BY collection_time DESC LIMIT 1</c> per collector, not a window function, so ChunkAppend stops
+    /// at the newest chunk. A collector with no rows probes every chunk (#6042), so this never runs for a PostgreSQL target.
+    /// Literal arms keep the plan a test can pin.</para>
+    /// <para>No <c>log_id</c> tiebreak: one row per run, and a second sort key loses the index order.</para>
     /// </summary>
 
     /// <summary>Test seam (#6042): replaces the capture-down store read so a pin can count calls.</summary>
@@ -203,12 +185,9 @@ ORDER BY x.collector_name";
     }
 
     /// <summary>
-    /// Has SQL Agent EVER been observed running on this server across the retained <c>agent_status</c> history? The
-    /// capability gate behind "Agent Not Running": see <see cref="ApplyAgentNotRunningAsync"/> for why a server that
-    /// never ran Agent must never be told to start it.
-    ///
-    /// <para>Derived from collected evidence, not tracked in process, so a service restart does not un-learn that a
-    /// server runs Agent. Bounded by the table's retention, and it re-arms when Agent runs again.</para>
+    /// Has SQL Agent EVER been seen running in the retained <c>agent_status</c> history? Gates "Agent Not Running"
+    /// (<see cref="ApplyAgentNotRunningAsync"/>).
+    /// <para>Read from stored evidence so a restart does not un-learn it.</para>
     /// </summary>
     internal Task<bool> HasAgentEverBeenSeenRunningAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
@@ -315,14 +294,10 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// The server's LATEST <c>ag_replica_states</c> snapshot (#991): the rows at the table's own MAX(collection_time),
-    /// plus that timestamp as the caller's freshness signal.
-    /// <para>ONE STATEMENT PER COMMAND: Npgsql only splits multi-statement text into a batch when it parses NAMED
-    /// placeholders. With the POSITIONAL (<c>$1</c>) parameters this file uses, PostgreSQL rejects it with "cannot insert
-    /// multiple commands into a prepared statement".</para>
-    /// <para>Rows whose <c>ag_name</c> or <c>replica_server_name</c> is NULL are DROPPED: they are the alert's state key
-    /// and can read NULL under WSFC quorum loss, so keying them under a placeholder would invent transitions. Zero rows
-    /// is NORMAL on a server with no Availability Groups.</para>
+    /// The server's LATEST <c>ag_replica_states</c> snapshot (#991) and its time, the freshness signal.
+    /// <para>ONE STATEMENT PER COMMAND: with positional <c>$1</c> parameters PostgreSQL rejects multi-statement text.</para>
+    /// <para>Rows with a NULL <c>ag_name</c> or <c>replica_server_name</c> (WSFC quorum loss) are DROPPED: they are the state
+    /// key, and a placeholder would invent transitions. Zero rows is normal without AGs.</para>
     /// </summary>
     internal Task<(DateTime? CollectionTimeUtc, IReadOnlyList<AgReplicaReading> Replicas)> ReadLatestAgReplicaStatesAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
@@ -394,11 +369,9 @@ AND   collection_time = (SELECT MAX(collection_time) FROM ag_replica_states WHER
 ORDER BY ag_name, replica_server_name";
 
     /// <summary>
-    /// The server's LATEST <c>ag_database_replica_states</c> snapshot (#991), with its OWN MAX(collection_time). Separate
-    /// from <see cref="ReadLatestAgReplicaStatesAsync"/> and separately freshness-gated, because the two AG collectors
-    /// have independent schedules: a disabled or failing database-grain collector must not borrow the replica grain's
-    /// healthy timestamp to vouch for its stale rows and keep re-firing "AG Sync Fell Behind". Same NULL-identity drop
-    /// and one-statement-per-command rule.
+    /// The LATEST <c>ag_database_replica_states</c> snapshot (#991) with its OWN timestamp: the collectors are scheduled
+    /// separately, so stale database rows must not borrow the replica grain's freshness. Same NULL drop and
+    /// one-statement rule as <see cref="ReadLatestAgReplicaStatesAsync"/>.
     /// </summary>
     internal Task<(DateTime? CollectionTimeUtc, IReadOnlyList<AgDatabaseReading> Databases)> ReadLatestAgDatabaseReplicaStatesAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)

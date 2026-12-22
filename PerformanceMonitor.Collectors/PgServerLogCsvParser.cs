@@ -15,44 +15,23 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Parses <c>csvlog</c>-format PostgreSQL server log text into <see cref="PgLogEntry"/> records (#4053).
+/// Parses <c>csvlog</c> PostgreSQL server log text into <see cref="PgLogEntry"/> records (#4053), with the shape and
+/// time rule of <see cref="PgLogEntryAssembler.Assemble(string?)"/>. csvlog quotes every field, so a planted newline
+/// cannot forge a log line as it can under <c>stderr</c>.
 ///
-/// <para>Under <c>stderr</c> format a failed login's role or database name lands in the log unescaped
-/// (<see cref="PgLogEntryAssembler"/> reads it off a regex prefix), so a planted newline forges a whole extra log line.
-/// Under <c>csvlog</c> every field is RFC 4180 quoted, so a planted newline stays inside its field. This is the csvlog
-/// twin of <see cref="PgLogEntryAssembler.Assemble(string?)"/>, with the same target shape and
-/// <see cref="PgLogEntry.OccurredAtUtc"/> rule.</para>
+/// <para>PostgreSQL 13 writes 24 columns and 14 through 18 write 26 (#4709). Any other count is discarded.</para>
 ///
-/// <para>PostgreSQL 14 through 18 write 26 columns per record, and PostgreSQL 13 writes the first 24, since
-/// <c>leader_pid</c> and <c>query_id</c> arrived in 14 (#4709). A record with 24 or 26 fields is admitted and any other
-/// count is rejected and counted in <see cref="Parse"/>'s <c>recordsDiscarded</c>. The two missing fields are absent on
-/// a 24-field record, never shifted: the highest index an entry reads is 21 (<c>location</c>), and
-/// <see cref="PgLogEntry.QueryIdText"/> (index 25) is null there.</para>
-///
-/// <para>The tail starts mid-file, so record boundaries are found from the end. A window that starts inside a quoted
-/// field inverts every quote after it, so forward reading cannot recover parity. The body's end is a record boundary (the
-/// syslogger writes whole records), so parity is anchored there and walked backward. A newline outside quotes is a true
-/// boundary and no text inside a quoted field can fake one. When the walk reaches offset 0 outside quotes, offset 0 is a
-/// boundary too (a file under the tail size is read from its first byte) and the first segment is shape-checked. Inside
-/// quotes, the head is a fragment and is excluded.</para>
-///
-/// <para>When the caller cannot state <see cref="CsvBodyEdges.EndsOnRecordBoundary"/>, the text after the last newline is
-/// a partial record of unknown quote state. A single backward pass tags every newline by the parity of the quote count
-/// after it, giving H_even (the body ends outside quotes) and H_odd (inside one). Each is scored once by the text its
-/// parseable records cover, the higher score wins, and a tie goes to the later last mark (#4053). A single statement
-/// bigger than the tail can still straddle an edge and let inverted parity out-score the true one, so a caller that knows
-/// an edge should state it through <see cref="CsvBodyEdges"/>. The partial is not emitted. Every complete record is
-/// shape-checked: 24 or 26 fields, a parseable <c>log_time</c>, a numeric <c>process_id</c>, and a <c>session_id</c>
-/// shaped <c>hex.hex</c>.</para>
+/// <para>A tail can start inside a quoted field, which inverts every quote after it, so boundaries are found walking back
+/// from the body's end (the syslogger writes whole records). When the caller can state neither edge
+/// (<see cref="CsvBodyEdges.None"/>), both parities are scored by the text their records cover (#4053). One statement
+/// bigger than the tail can make inverted parity win, so a caller that knows an edge should state it.</para>
 /// </summary>
 public static class PgServerLogCsvParser
 {
     /// <summary>
-    /// What the caller already knows about <c>body</c>'s two ends. A tail reader starts each read at the previous call's
-    /// <c>consumedLength</c>, a true record boundary by construction, so every read after the first can state
-    /// <see cref="StartsOnRecordBoundary"/>. Whether the read reached the file's current end
-    /// (<see cref="EndsOnRecordBoundary"/>) is the caller's bookkeeping, since a body ending in <c>\n</c> might be raced a
-    /// byte short by the syslogger's next write.
+    /// What the caller knows about <c>body</c>'s two ends. A tail read resuming at the previous call's <c>consumedLength</c>
+    /// starts on a record boundary (see <c>Parse</c> for when that is sound). The end is the caller's bookkeeping: a body
+    /// ending in <c>\n</c> may be raced a byte short by the syslogger's next write.
     /// </summary>
     [Flags]
     public enum CsvBodyEdges
@@ -87,14 +66,11 @@ public static class PgServerLogCsvParser
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// Every complete, resynced record in <paramref name="body"/>, in log order. Infers the edges:
-    /// <see cref="CsvBodyEdges.EndsOnRecordBoundary"/> when <c>body</c> ends in <c>\n</c>, otherwise
-    /// <see cref="CsvBodyEdges.None"/>.
+    /// Every complete, resynced record in <paramref name="body"/>, in log order. Infers the edges from a final <c>\n</c>.
     /// </summary>
-    /// <param name="body">A slab of csvlog text from the tail of a <c>.csv</c> log file. May start and end mid-record.</param>
-    /// <param name="recordsDiscarded">Every record dropped during resync or for a bad shape: the cut head's records up to
-    /// and including the first complete one, plus any later record whose column count is neither 24 nor 26. A trailing
-    /// partial record is not counted, since it was never complete enough to judge.</param>
+    /// <param name="body">csvlog text from the tail of a <c>.csv</c> log file. May start and end mid-record.</param>
+    /// <param name="recordsDiscarded">Records dropped in resync or for a bad shape. A trailing partial is not
+    /// counted.</param>
     public static List<PgLogEntry> Parse(string body, out int recordsDiscarded)
     {
         var edges = !string.IsNullOrEmpty(body) && body[^1] == '\n'
@@ -104,18 +80,16 @@ public static class PgServerLogCsvParser
     }
 
     /// <summary>
-    /// Every complete, resynced record in <paramref name="body"/>, in log order. The caller states the edges it knows.
+    /// Every complete, resynced record in <paramref name="body"/>, in log order, with caller-stated edges.
     /// </summary>
-    /// <param name="body">A slab of csvlog text from the tail of a <c>.csv</c> log file. May start and end mid-record.</param>
-    /// <param name="edges">What the caller already knows about <c>body</c>'s two ends. See <see cref="CsvBodyEdges"/>.</param>
-    /// <param name="recordsDiscarded">Every record dropped during resync or for a bad shape: the cut head's records up to
-    /// and including the first complete one, plus any later record whose column count is neither 24 nor 26. A trailing
-    /// partial record is not counted, since it was never complete enough to judge.</param>
-    /// <param name="consumedLength">The index just past the last true record boundary found. A tail reader carries
+    /// <param name="body">csvlog text from the tail of a <c>.csv</c> log file. May start and end mid-record.</param>
+    /// <param name="edges">What the caller knows about <c>body</c>'s ends. See <see cref="CsvBodyEdges"/>.</param>
+    /// <param name="recordsDiscarded">Records dropped in resync or for a bad shape. A trailing partial is not
+    /// counted.</param>
+    /// <param name="consumedLength">Index past the last record boundary found, zero if none. A tail reader carries
     /// <c>body[consumedLength..]</c> into its next read with <see cref="CsvBodyEdges.StartsOnRecordBoundary"/>. That is sound
-    /// only when this call stated an edge (a forward walk or the fast path). Under <see cref="CsvBodyEdges.None"/> it is
-    /// the winning hypothesis's last boundary, a guess, and a wrong start inverts parity for every later forward walk. Zero
-    /// when no boundary was found.</param>
+    /// only if this call stated an edge: under <see cref="CsvBodyEdges.None"/> it is a guess, and a wrong start inverts
+    /// parity for every later forward walk.</param>
     public static List<PgLogEntry> Parse(string body, CsvBodyEdges edges, out int recordsDiscarded, out int consumedLength)
     {
         var entries = ParseCounted(body, edges, out var discards, out consumedLength);
@@ -262,11 +236,9 @@ public static class PgServerLogCsvParser
     }
 
     /// <summary>
-    /// Two-hypothesis scoring: a single backward pass tags every newline by the parity of the quote count after it, giving
-    /// H_even (the body's end is outside quotes) and H_odd (inside one). Each is scored once with
-    /// <see cref="CoveredByParseableRecords"/>, the length of text its parseable records cover (#12344), and the higher
-    /// wins, ties going to the later last mark. When neither scores above zero, <paramref name="verified"/> is false and the
-    /// marks are good for counting what was seen, never for emitting it (#4709).
+    /// Scores both parities, H_even (the body ends outside quotes) and H_odd (inside one), by the text their parseable
+    /// records cover (#12344). Higher wins, a tie goes to the later last mark. When neither scores,
+    /// <paramref name="verified"/> is false and the marks are only for counting, never for emitting (#4709).
     /// </summary>
     private static List<int> FindBoundariesByScoring(string body, out bool verified)
     {
