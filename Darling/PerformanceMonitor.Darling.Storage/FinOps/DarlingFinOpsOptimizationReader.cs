@@ -179,13 +179,11 @@ ORDER BY ds.total_size_mb DESC";
         : "Idle databases cannot be judged yet: query stats do not cover each of the last 7 days.";
 
     /// <summary>
-    /// The oldest query-stats sample and the count of distinct complete UTC days in [$2, $3) that hold one, which <see cref="IdleCoverageHolds"/> reads.
-    /// The days are one <c>EXISTS</c> probe each over a <c>generate_series</c> of day starts, an index range seek on <c>(server_id, collection_time)</c>
-    /// that stops at its first row (#5492). The probe sits in the select list, not a <c>WHERE</c>: a <c>WHERE EXISTS</c> flattens to a semi join
-    /// and on a hypertable the planner read every chunk of the server. The oldest sample is <c>ORDER BY collection_time LIMIT 1</c> because <c>MIN</c>
-    /// through this view read every row of the server's history. $1 server_id, $2 D-7 00:00, $3 today 00:00 (naive UTC).
-    /// This is the raw-tier form, used only on a store with no materialized database-grain hourly rollup (see <see cref="HasIdleCoverageAtAsync(NpgsqlDataSource, int, DateTime, int, CancellationToken)"/>).
-    /// Otherwise <see cref="IdleCoverageSqlFor"/> runs, because a Timescale raw tier is shorter than 7 days.
+    /// Oldest query-stats sample and the count of complete UTC days in [$2, $3) holding one (<see cref="IdleCoverageHolds"/>).
+    /// One <c>EXISTS</c> per day is an index seek (#5492). It sits in the select list because <c>WHERE EXISTS</c> flattens to a
+    /// semi join that reads every chunk. <c>ORDER BY ... LIMIT 1</c>, not <c>MIN</c>, which reads all history through the view.
+    /// $1 server_id, $2 D-7 00:00, $3 today 00:00 (naive UTC). Raw-tier form, only for a store with no materialized
+    /// database-grain hourly rollup, else <see cref="IdleCoverageSqlFor"/>: a Timescale raw tier is shorter than 7 days.
     /// </summary>
     public const string IdleCoverageSql = @"
 SELECT (SELECT collection_time FROM v_query_stats WHERE server_id = $1 ORDER BY collection_time LIMIT 1),
@@ -199,11 +197,10 @@ SELECT (SELECT collection_time FROM v_query_stats WHERE server_id = $1 ORDER BY 
         WHERE has_sample)";
 
     /// <summary>
-    /// <see cref="IdleCoverageSql"/> over the stitched database-grain hourly rollup (<paramref name="coverage"/>), raw only at or after
-    /// <paramref name="watermarkUtc"/>, with the same two columns. The oldest sample is the lesser of the first rollup bucket's END (a bucket at B
-    /// holds a sample in [B, B + 1 hour), so 7 days of history is never claimed on a bucket's start) and the oldest raw sample.
-    /// The complete days are the distinct UTC dates in [$2, $3) holding a rollup bucket or a raw sample at or after the watermark.
-    /// The relation is stitched from <paramref name="coverageStartUtc"/> (D-7 00:00). $1 server_id, $2 D-7 00:00, $3 today 00:00 (naive UTC).
+    /// <see cref="IdleCoverageSql"/> over the database-grain hourly rollup, raw only at or after
+    /// <paramref name="watermarkUtc"/>. The oldest sample is the lesser of the first bucket's END and the oldest raw sample,
+    /// so 7 days of history is never claimed on a bucket's start. Days are distinct UTC dates in [$2, $3).
+    /// $1 server_id, $2 D-7 00:00, $3 today 00:00 (naive UTC).
     /// </summary>
     public static string IdleCoverageSqlFor(RollupCoverage coverage, DateTime coverageStartUtc, DateTime watermarkUtc)
     {
@@ -473,14 +470,11 @@ ORDER BY bc.total_wait_time_ms DESC";
     }
 
     /// <summary>
-    /// Top-N most expensive queries by total CPU over the window. $1 server_id, $2 cutoff, $3 topN.
-    /// <para>#6803: statements group by the resolved text and carry the plan. The base table is grouped on the narrow keys (text and plan digests),
-    /// the text is looked up by primary key per group, the groups are merged on the resolved text and cut to the top N, and the plan dimension is joined for
-    /// the kept statements only (the old form joined both dimensions onto every row and spilled 380 MB per call). A digest is a hash of the text, so
-    /// two digests never hold one text, and a row with inline text groups by that text. A statement keeps the greatest plan of its rows (inline, else dimension),
-    /// as <c>MAX(query_plan_xml)</c> over the view did.</para>
-    /// <para>#8552: this raw form scans every chunk the window touches, so it runs only on a store whose hourly rollup does not cover the window
-    /// (<see cref="ResolveExpensiveQueriesRouteAsync"/>). Otherwise <see cref="ExpensiveQueriesSqlFor"/> answers from the rollup.</para>
+    /// Top-N most expensive queries by total CPU. $1 server_id, $2 cutoff, $3 topN.
+    /// <para>#6803: groups on the narrow text and plan digests, merges on the resolved text, then joins the plan dimension
+    /// only for the top N (joining every row spills heavily). A statement keeps the greatest plan of its rows.</para>
+    /// <para>#8552: scans every chunk in the window, so it runs only where the hourly rollup does not cover the window
+    /// (<see cref="ResolveExpensiveQueriesRouteAsync"/>), else <see cref="ExpensiveQueriesSqlFor"/>.</para>
     /// </summary>
     public static readonly string ExpensiveQueriesSql = $@"
 WITH grp AS (
@@ -604,16 +598,12 @@ ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_text";
     }
 
     /// <summary>
-    /// #8552: <see cref="ExpensiveQueriesSql"/> over the hourly rollup. $1 server_id, $2 cutoff, $3 topN, the same parameters and columns.
-    /// Three ranges partition the window: whole hours in <c>[ceiling, trailingStart)</c> from the rollup (<see cref="TimescaleSupport.QueryStatsIoHourlyView"/>),
-    /// the partial leading hour <c>[$2, ceiling)</c> from raw, and the unmaterialized <c>[trailingStart, now)</c> from raw. Statements are ranked at the rollup's grain
-    /// (database, sql_handle, query_hash), cut to the top N, and only then is each kept statement's text and plan read, one probe on
-    /// <c>idx_query_stats_server_hash_time</c> newest sample first.
-    /// <para>Differences from the raw statement: (1) a statement is a (database, sql_handle, query_hash) group where the raw one grouped by resolved text, so literal
-    /// variants sharing a hash are one row here, one text with two hashes is two rows, and ties among equal CPU sums break on the hash. (2) The rollup sums every
-    /// sample with an interval, the raw statement only samples with a CPU delta above zero, so executions, reads and averages here include the cheap executions.
-    /// CPU, ranking and window are unchanged. (3) The text and plan are the newest sample's that has one, where raw kept the greatest plan text.
-    /// A statement with a NULL query_hash has no probe key and reads no text or plan.</para>
+    /// #8552: <see cref="ExpensiveQueriesSql"/> over the hourly rollup, same parameters and columns. Whole hours come from
+    /// <see cref="TimescaleSupport.QueryStatsIoHourlyView"/>, the partial leading hour and the unmaterialized tail from raw.
+    /// Statements rank at (database, sql_handle, query_hash), and only the top N have text and plan read, newest sample first.
+    /// <para>Unlike raw: literal variants sharing a hash are one row, one text with two hashes is two, and CPU ties break on
+    /// the hash. Executions, reads and averages also count samples with no CPU delta. CPU, ranking and window are the same.
+    /// Text and plan are the newest sample's that has one, not the greatest plan. A NULL query_hash reads no text or plan.</para>
     /// </summary>
     public static string ExpensiveQueriesSqlFor(ExpensiveQueriesRoute route)
     {

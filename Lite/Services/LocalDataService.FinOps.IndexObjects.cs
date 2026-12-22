@@ -23,17 +23,12 @@ public partial class LocalDataService
     // ============================================
 
     /// <summary>
-    /// Per-table size and growth (indexes rolled up per table) for a server: the latest snapshot's sizes beside the same table's reserved size
-    /// at the snapshot nearest 7 and 30 days ago within a day either side (<see cref="GrowthBaselineReach.Tolerance"/>, the storage-growth
-    /// read's rule) and at the store's earliest snapshot, projected RAW (#3541 A12). The growth figures are derived on
-    /// <see cref="ObjectSizeGrowthBaselineRow"/>, where each can refuse when its baseline does not exist: a <c>COALESCE</c> fallback chain would
-    /// label growth since a nearer snapshot as 30-day growth and report 0 for a table created this week.
-    /// <para>The two cutoff snapshots are resolved once, in <c>span</c> and <c>boundaries</c>, so the baseline CTEs and the projected snapshot
-    /// times cannot disagree about which capture was used. Twin: Darling's <c>DarlingObjectStatsReader.ObjectSizeGrowthSql</c>.</para>
-    /// <para>#5244: <paramref name="databaseNames"/> (null or empty = every database) limits the four snapshot CTEs and NOT <c>boundaries</c>,
-    /// so the anchors and the store's span stay the server's and a filtered and an unfiltered call describe the same snapshots. The cap follows
-    /// the filter: the page is the largest <paramref name="topN"/> tables of the chosen databases. Darling's twin binds the same names as one
-    /// <c>text[]</c> on the same four CTEs.</para>
+    /// Per-table size and growth: the latest snapshot beside those nearest 7 and 30 days ago
+    /// (<see cref="GrowthBaselineReach.Tolerance"/>) and the earliest, projected RAW (#3541). Growth is derived on
+    /// <see cref="ObjectSizeGrowthBaselineRow"/>, which can refuse: a <c>COALESCE</c> fallback would label nearer growth as
+    /// 30-day growth and report 0 for a new table. Twin: Darling's <c>DarlingObjectStatsReader.ObjectSizeGrowthSql</c>.
+    /// <para>#5244: <paramref name="databaseNames"/> (null or empty = all) filters the snapshot CTEs, NOT <c>boundaries</c>,
+    /// so filtered and unfiltered calls use the same snapshots. <paramref name="topN"/> applies after the filter.</para>
     /// </summary>
     public async Task<List<ObjectSizeGrowthBaselineRow>> GetObjectSizeGrowthAsync(
         int serverId, int topN = 100, IReadOnlyList<string>? databaseNames = null)
@@ -275,19 +270,12 @@ AND   collection_time = (SELECT MAX(collection_time) FROM {indexRelation} WHERE 
     }
 
     /// <summary>
-    /// Per-index locking/latch contention at the server's latest snapshot, top objects by total lock+latch wait. Cumulative totals, no delta
-    /// (#1138 §3B). Optionally scoped to one database (the Locking grid's DB selector).
-    /// <para>#3876: "latest" is the server's latest capture, not per <c>database_name</c>. A per-name <c>MAX(collection_time)</c> makes every
-    /// name ever seen an immortal group, so a renamed database's old name stays "the latest for that name" forever. One collector run stamps
-    /// every database with a single <c>collection_time</c> (<c>RemoteCollectorService.DefinitionRunner.cs</c> takes one <c>DateTime.UtcNow</c>
-    /// per run), so for a database in the newest pass the per-name MAX is the server-wide MAX anyway. Same anchor as
-    /// <see cref="GetIndexUsageAsync"/>, Database sizes (<c>LocalDataService.FinOps.Inventory.cs</c>) and Storage growth
-    /// (<c>LocalDataService.FinOps.StorageGrowth.cs</c>).</para>
-    /// <para>#3880: <c>ios.collection_time</c> is projected on the ROW statement so <c>get_object_locking</c> can publish the snapshot's
-    /// <c>captured_at</c>, as on Darling's twin (#3878/#3879, Lite's <c>McpLatestSnapshotStampTests</c> roster). Never a second
-    /// <c>MAX(collection_time)</c> read for the stamp: that one can resolve to the NEXT capture. The grid ignores the column.</para>
-    /// <para>#5312: <paramref name="databaseNames"/> is the saved per-server database filter and ANDs with the one-database box
-    /// (<paramref name="databaseName"/>). Null or empty = no filter.</para>
+    /// Per-index lock and latch contention at the server's latest snapshot, top objects by wait. Cumulative, no delta (#1138).
+    /// <para>#3876: "latest" is the server's, never per <c>database_name</c>, or a renamed database's old name lives on.
+    /// One run stamps every database with one <c>collection_time</c>, so the anchor matches <see cref="GetIndexUsageAsync"/>.</para>
+    /// <para>#3880: <c>collection_time</c> is projected on the row statement for <c>captured_at</c>. Never read a second
+    /// <c>MAX(collection_time)</c> for it: that can resolve to the next capture.</para>
+    /// <para>#5312: <paramref name="databaseNames"/> ANDs with <paramref name="databaseName"/>. Null or empty = no filter.</para>
     /// </summary>
     public async Task<List<IndexLockingRow>> GetIndexLockingAsync(int serverId, int topN = 200, string? databaseName = null, IReadOnlyList<string>? databaseNames = null)
     {
@@ -456,11 +444,9 @@ ORDER BY lower(database_name), database_name";
     // ============================================
 
     /// <summary>
-    /// Data for the per-database object-growth heatmap drill (#1138 §3A): the top-N objects in one database ranked by reserved-MB growth over
-    /// the window, plus their daily reserved-MB series, in two steps so the series only touches the ranked top-N. Returns the ranked summary rows
-    /// (companion grid) and the long-form samples (pivoted to a matrix by FinOpsHeatmapBuilder). Each sample's Day is one day as
-    /// <paramref name="dayZone"/> counts days (see <see cref="DisplayDays"/>): the tab's selected display zone, UTC when null, so the heatmap
-    /// columns read in the same clock as the page.
+    /// The object-growth heatmap drill (#1138): top-N objects in one database by reserved-MB growth, then their daily series
+    /// for those only. Days are counted in <paramref name="dayZone"/> (<see cref="DisplayDays"/>, UTC when null) so the
+    /// columns match the page's clock.
     /// </summary>
     public async Task<(List<ObjectSizeGrowthRow> Objects, List<FinOpsObjectDaySample> Samples)> GetObjectGrowthHeatmapDataAsync(
         int serverId, string databaseName, int daysBack = 30, int topN = 20, TimeZoneInfo? dayZone = null)

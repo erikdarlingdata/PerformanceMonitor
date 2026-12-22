@@ -12,15 +12,12 @@ using System.Text.Json.Serialization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The machine-first projection of a remediation (#2138): the decisions the prose caution and disclosure blocks carry, as named
-/// fields, so an agent never has to regex a T-SQL comment. Built at read time from the persisted
-/// <see cref="ForcePlanTarget"/>s and never persisted itself, so there is one source of truth. Property names are snake_case by
-/// attribute because the MCP surfaces carry no naming policy.
-/// <para>Force-plan only so far: other verbs return null from the builder.</para>
-/// <para>#3652: <see cref="Guidance"/> is the remediation-level sentence for when automatic plan correction is ON for at least
-/// one target's database: the engine is doing this, so intervene only if it reverts or expires (#8628: a target whose
-/// recommendation is already Reverted or Expired is told the engine has backed out). Null when no target is under APC.
-/// Per-target detail is on <see cref="StructuredForcePlanTarget.Guidance"/>.</para>
+/// The machine-first projection of a remediation (#2138): the prose caution and disclosure decisions as named fields. Built
+/// at read time from <see cref="ForcePlanTarget"/>s, never persisted. Names are snake_case by attribute: MCP has no naming
+/// policy. Force-plan only so far: other verbs build null.
+/// <para>#3652: <see cref="Guidance"/> says, when automatic plan correction is ON for a target's database, to intervene only
+/// if it reverts or expires (#8628: a Reverted or Expired target is told the engine backed out). Null with no APC target.
+/// Per-target detail: <see cref="StructuredForcePlanTarget.Guidance"/>.</para>
 /// </summary>
 public sealed record StructuredRemediation(
     [property: JsonPropertyName("fact_key")] string FactKey,
@@ -29,21 +26,13 @@ public sealed record StructuredRemediation(
     [property: JsonPropertyName("guidance")] string? Guidance = null);
 
 /// <summary>
-/// One force-plan target, machine-first. The verdict half (<see cref="Eligible"/> / <see cref="Blockers"/>) is the auto-force
-/// bot's policy surface, filled by <c>FactRemediation.ForcePlanBlockers</c>, the same function the bot consults before acting,
-/// so "never auto-force a flagged target" is a testable data contract. The artifacts are split
-/// (<see cref="ForceSql"/> / <see cref="UnforceSql"/> / <see cref="VerifySql"/>) because agents compose steps. All three are
-/// advisory: the read-only MCP surfaces never execute anything.
-/// <para><b>#3652.</b> <see cref="Blockers"/> is the list of names (the #2138 wire contract, which
-/// <c>OperatorRemediationGate</c> and the bot branch on) and <see cref="Eligible"/> is <c>blockers.Count == 0</c>. The list is
-/// built from the persisted target and a read-time <see cref="ForcePlanTargetState"/>, so eligible means eligible rather than
-/// "not PSP, not on a secondary". The additions carry defaults so hand-built construction sites keep compiling:
-/// <see cref="BlockerEvidence"/> pairs every blocker with the store values and snapshot time it was built from,
-/// <see cref="ForcingState"/> is the raw state, <see cref="StateNote"/> is non-null whenever the state was not available
-/// (reader failed, or no row inside the lookback) so the verdict never reads clean by silence, and <see cref="ApcMode"/> /
-/// <see cref="Guidance"/> carry the verb change when FORCE_LAST_GOOD_PLAN is ON for the target's database.
-/// <see cref="ForceSql"/> stays present under every blocker for the operator who has read the evidence and decided, and the
-/// Apply affordance reads <see cref="Eligible"/>.</para>
+/// One force-plan target. <see cref="Eligible"/> / <see cref="Blockers"/> are the auto-force bot's policy, filled by
+/// <c>FactRemediation.ForcePlanBlockers</c>, which the bot consults before acting. <see cref="ForceSql"/> /
+/// <see cref="UnforceSql"/> / <see cref="VerifySql"/> are advisory: read-only MCP surfaces never execute them.
+/// <para>#3652: <see cref="Blockers"/> is the #2138 wire contract (<c>OperatorRemediationGate</c> and the bot branch on it),
+/// and <see cref="Eligible"/> is <c>blockers.Count == 0</c>. <see cref="StateNote"/> is non-null whenever state was
+/// unavailable, so silence never reads clean. <see cref="ForceSql"/> stays under every blocker for an operator who has
+/// decided. The Apply button reads <see cref="Eligible"/>. The added members have defaults for hand-built sites.</para>
 /// </summary>
 public sealed record StructuredForcePlanTarget(
     [property: JsonPropertyName("database")] string Database,
