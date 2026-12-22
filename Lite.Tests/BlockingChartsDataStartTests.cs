@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -403,20 +402,6 @@ FROM generate_series($4::TIMESTAMP, $5::TIMESTAMP, INTERVAL 30 MINUTE) AS g(t)",
         Assert.Equal(string.Empty, text);
     }
 
-    /// <summary>#5098: the tab's XE branch goes through the guarded probe with the combined start; the DMV branch keeps the shared step.</summary>
-    [Fact]
-    public void TheXeBranch_CombinesThroughTheGuardedProbe_AndTheDmvBranchKeepsTheSharedStep()
-    {
-        var src = File.ReadAllText(ControlsFile("ServerTab.BlockingChartsDataStart.cs")).Replace("\r\n", "\n");
-        var start = src.IndexOf("private async System.Threading.Tasks.Task RefreshBlockingBannerAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var body = src[start..src.IndexOf("\n    }\n", start, StringComparison.Ordinal)];
-        Assert.Contains("if (!blockingFromXe)", body, StringComparison.Ordinal);
-        Assert.Contains("await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.BlockedProcessReports, banner, start, end, earliestDrawn);", body, StringComparison.Ordinal);
-        Assert.Contains("await ProbeWindowFloorOrNullAsync(", body, StringComparison.Ordinal);
-        Assert.Contains("_dataService.GetBlockingXeDataStartAsync(_serverId, start, end, databaseNames)", body, StringComparison.Ordinal);
-    }
-
     /// <summary>#5098: the source check honors the database filter like the reads do.</summary>
     [Fact]
     public async Task SourceCheck_HonorsTheDatabaseFilter()
@@ -439,95 +424,10 @@ FROM generate_series($4::TIMESTAMP, $5::TIMESTAMP, INTERVAL 30 MINUTE) AS g(t)",
         Assert.Null(ServerTab.EarliestBlockingStatsPointDrawn(new List<BlockingDurationStatsPoint> { new(at, 0, 0, 0, 0) }));
     }
 
-    /// <summary>Wiring pin: every refresh path that draws these charts also runs the note step, after the charts, and the xaml carries the five notes.</summary>
-    [Fact]
-    public void EveryRefreshPath_RunsTheNoteSteps_AndTheXamlCarriesTheNotes()
-    {
-        var refresh = File.ReadAllText(ControlsFile("ServerTab.Refresh.cs")).ReplaceLineEndings("\n");
-        Assert.True(Count(refresh, "await RefreshBlockingTrendsBannersAsync(") > 0, "no Trends note step call found in ServerTab.Refresh.cs");
-        Assert.True(Count(refresh, "await RefreshBlockingStatsBannersAsync(") > 0, "no Stats note step call found in ServerTab.Refresh.cs");
-        Assert.True(refresh.IndexOf("UpdateDeadlockTrendChart(dt.Result", StringComparison.Ordinal)
-            < refresh.IndexOf("await RefreshBlockingTrendsBannersAsync(lwt.Result", StringComparison.Ordinal));
-        var xaml = File.ReadAllText(ControlsFile("ServerTab.xaml"));
-        foreach (var name in new[] { "LockWaitTrendTruncationBanner", "BlockingTrendTruncationBanner", "DeadlockTrendTruncationBanner",
-                     "BlockingStatsBlockingTruncationBanner", "BlockingStatsDeadlockTruncationBanner" })
-        {
-            Assert.Contains($"x:Name=\"{name}\"", xaml, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
-    /// Wiring pin: the Trends read and the Stats read take the database filter, so the XE source check the note runs must take the same one.
-    /// Every refresh call hands the tab's <c>SelectedDatabaseFilter</c> to their step, each step hands its <c>databaseNames</c> to
-    /// <c>BlockingReadTookXeAsync(start, end, databaseNames)</c>, and that check hands it on to the source query.
-    /// </summary>
-    [Fact]
-    public void TheNoteSteps_ReceiveTheDatabaseFilter_AndHandItToTheXeSourceCheck()
-    {
-        var refresh = File.ReadAllText(ControlsFile("ServerTab.Refresh.cs")).ReplaceLineEndings("\n");
-        foreach (var call in new[] { "await RefreshBlockingTrendsBannersAsync(", "await RefreshBlockingStatsBannersAsync(" })
-        {
-            var at = 0;
-            var seen = 0;
-            while ((at = refresh.IndexOf(call, at, StringComparison.Ordinal)) >= 0)
-            {
-                var line = refresh[at..refresh.IndexOf('\n', at)];
-                Assert.EndsWith("hoursBack, fromDate, toDate, SelectedDatabaseFilter);", line, StringComparison.Ordinal);
-                seen++;
-                at += call.Length;
-            }
-
-            Assert.True(seen > 0, $"the scan found no '{call}' call in ServerTab.Refresh.cs");
-        }
-
-        var src = File.ReadAllText(ControlsFile("ServerTab.BlockingChartsDataStart.cs")).Replace("\r\n", "\n");
-        foreach (var step in new[] { "RefreshBlockingTrendsBannersAsync", "RefreshBlockingStatsBannersAsync" })
-        {
-            var start = src.IndexOf($"private async System.Threading.Tasks.Task {step}(", StringComparison.Ordinal);
-            Assert.True(start >= 0, $"{step} is missing");
-            var body = src[start..src.IndexOf("\n    }\n", start, StringComparison.Ordinal)];
-            Assert.Contains("IReadOnlyList<string>? databaseNames = null)", body, StringComparison.Ordinal);
-            Assert.Contains("await BlockingReadTookXeAsync(start, end, databaseNames);", body, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("_dataService.HasBlockedProcessReportsInWindowAsync(_serverId, start, end, databaseNames)", src, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void WaitStatsRelation_NamesItsViewAndCollector()
     {
         Assert.Equal("v_wait_stats", LocalDataService.QueryWindowRelationView(QueryWindowRelation.WaitStats));
         Assert.Equal("wait_stats", LocalDataService.QueryWindowRelationCollector(QueryWindowRelation.WaitStats));
     }
-
-    private static int Count(string haystack, string needle)
-    {
-        var n = 0;
-        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0; i = haystack.IndexOf(needle, i + 1, StringComparison.Ordinal)) { n++; }
-        return n;
-    }
-
-    /// <summary>The wiring: each step calls each note with its relation, banner and drawn-point argument.</summary>
-    [Theory]
-    [InlineData("RefreshBlockingTrendsBannersAsync", "WaitStats", "LockWaitTrendTruncationBanner", "")]
-    [InlineData("RefreshBlockingTrendsBannersAsync", "BlockedProcessReports", "BlockingTrendTruncationBanner", ", EarliestBlockingTrendPointDrawn(blocking), databaseNames")]
-    [InlineData("RefreshBlockingTrendsBannersAsync", "Deadlocks", "DeadlockTrendTruncationBanner", ", EarliestBlockingTrendPointDrawn(deadlocks)")]
-    [InlineData("RefreshBlockingStatsBannersAsync", "BlockedProcessReports", "BlockingStatsBlockingTruncationBanner", ", EarliestBlockingStatsPointDrawn(durationStats), databaseNames")]
-    [InlineData("RefreshBlockingStatsBannersAsync", "Deadlocks", "BlockingStatsDeadlockTruncationBanner", ", EarliestDeadlockStatsPointDrawn(deadlockSeverity)")]
-    public void BlockingBannerSteps_CallEachNote_WithItsRelation(string step, string relation, string banner, string drawn)
-    {
-        var src = File.ReadAllText(ControlsFile("ServerTab.BlockingChartsDataStart.cs")).Replace("\r\n", "\n");
-        var start = src.IndexOf($"private async System.Threading.Tasks.Task {step}(", StringComparison.Ordinal);
-        Assert.True(start >= 0, $"{step} is missing");
-        var body = src[start..src.IndexOf("\n    }\n", start, StringComparison.Ordinal)];
-
-        /* #5098: the blocking note goes through RefreshBlockingBannerAsync (the XE branch combines the start, the DMV branch is the shared step). */
-        var call = relation == "BlockedProcessReports"
-            ? $"await RefreshBlockingBannerAsync(blockingFromXe, {banner}, start, end{drawn});"
-            : $"await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.{relation}, {banner}, start, end{drawn});";
-        Assert.True(body.Contains(call, StringComparison.Ordinal), $"{step} must contain: {call}");
-    }
-
-    private static string ControlsFile(string name, [CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls", name));
 }

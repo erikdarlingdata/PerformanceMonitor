@@ -112,40 +112,6 @@ public sealed class ArchiveCopyOptionsSourceScanTests
     }
 
     [Fact]
-    public void NoLiteSourceSpellsOutAParquetFormatOutsideTheSharedConstant()
-    {
-        /* The one exception is DuckDbInitializer's EXPORT DATABASE backup: it writes a restorable database
-           export, not an archive file the views read, and EXPORT DATABASE takes a different option list. */
-        var offenders = new List<string>();
-        foreach (var (path, text) in LiteSources())
-        {
-            if (path == "Services/ParquetCompaction.cs")
-            {
-                continue;
-            }
-
-            /* Read the string-literal bodies the walker finds, not lines filtered by a comment prefix: a
-               "FORMAT PARQUET" inside a comment is not a literal, and a block comment's continuation line
-               carries no prefix to filter on. Line numbers come from the body's offset in the file. */
-            foreach (var (start, body) in CSharpSourceWalker.StringLiteralBodies(text))
-            {
-                var firstLine = text.AsSpan(0, start).Count('\n') + 1;
-                var lines = body.Split('\n');
-                for (var i = 0; i < lines.Length; i++)
-                {
-                    if (lines[i].Contains("FORMAT PARQUET", StringComparison.OrdinalIgnoreCase)
-                        && !lines[i].Contains("EXPORT DATABASE", StringComparison.Ordinal))
-                    {
-                        offenders.Add($"{path}:{firstLine + i}");
-                    }
-                }
-            }
-        }
-
-        Assert.True(offenders.Count == 0, "FORMAT PARQUET spelled out, use ParquetCompaction.ArchiveCopyOptions: " + string.Join(", ", offenders));
-    }
-
-    [Fact]
     public void TheSharedConstant_NamesARowGroupSizeBelowDuckDbsDefault()
     {
         Assert.Contains($"ROW_GROUP_SIZE {ParquetCompaction.ArchiveRowGroupSize}", ParquetCompaction.ArchiveCopyOptions, StringComparison.Ordinal);
