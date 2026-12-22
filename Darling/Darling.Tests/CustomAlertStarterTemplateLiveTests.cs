@@ -25,6 +25,7 @@ namespace Darling.Tests;
 /// #12632 gated live test (DARLING_TEST_PG): the starter templates replayed over seeded captures, one evaluation per due time, with the
 /// evaluator's own metric read, cadence and persistence gate.
 /// </summary>
+[Collection("live-postgres")]
 public sealed class CustomAlertStarterTemplateLiveTests
 {
     /// <summary>One "stays high" template's source: its table, the collector's default interval, and a normal and a high row.</summary>
