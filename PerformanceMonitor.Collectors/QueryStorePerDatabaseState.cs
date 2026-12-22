@@ -11,16 +11,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Every <c>collector_state</c> key query_store owns that is keyed by database name (#2188), the set both hosts prune
-/// when a database is dropped or renamed.
-///
-/// <para>Shared rather than one list per host: the stores prune in different dialects (Postgres anti-join, DuckDB
-/// <c>NOT IN</c>) and a per-host list makes a new prefix a two-place edit whose omission fails nothing. A no-op delete
-/// on a SKU that never writes a prefix is the cost.</para>
-///
-/// <para>A key must be <c>&lt;prefix&gt;&lt;databaseName&gt;</c>, because both prunes rebuild it that way. A
-/// server-scoped key added here would match no database and be deleted every cycle, see
-/// <see cref="NotKeyedByDatabase"/>.</para>
+/// Every <c>collector_state</c> key query_store keys by database name (#2188), pruned by both hosts when a database is dropped or renamed.
+/// One shared list, because with a list per host a missed prefix fails nothing. A key must be <c>&lt;prefix&gt;&lt;databaseName&gt;</c>, as
+/// both prunes rebuild it that way: a server-scoped key here is deleted every cycle (see <see cref="NotKeyedByDatabase"/>).
 /// </summary>
 public static class QueryStorePerDatabaseState
 {
@@ -44,14 +37,11 @@ public static class QueryStorePerDatabaseState
     };
 
     /// <summary>
-    /// Key prefixes deliberately NOT pruned, because a prune cannot rebuild their keys as
-    /// <c>&lt;prefix&gt;&lt;databaseName&gt;</c>. The drift guard demands every declared <c>*KeyPrefix</c> appear in one
-    /// list or the other.
-    ///
-    /// <para><see cref="LegacyLongQuerySession.StateKeyPrefix"/> (#4961) is the record that the long-query session was
-    /// dropped once. The server-scope record is the bare prefix, so a prune that appends a database name would delete it
-    /// every cycle and the one-time drop would rerun. An Azure SQL Database's record is one row per database name and is
-    /// kept.</para>
+    /// Key prefixes deliberately NOT pruned, as their keys are not <c>&lt;prefix&gt;&lt;databaseName&gt;</c>. Every <c>*KeyPrefix</c> must
+    /// be in one
+    /// list. <see cref="LegacyLongQuerySession.StateKeyPrefix"/> (#4961) records the one-time long-query session drop: its server-scope
+    /// record is
+    /// the bare prefix, so a prune would delete it and rerun the drop. Azure SQL Database records are per database and are kept.
     /// </summary>
     public static readonly IReadOnlyList<string> NotKeyedByDatabase = new[]
     {

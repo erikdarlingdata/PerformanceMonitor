@@ -14,25 +14,17 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The measured-cost floors a finding must clear to PAGE (#7084). A finding under its floor is still persisted and shown
-/// on every read surface. It just does not go to a paging channel.
-///
-/// <para>Three families paged on a statistical move alone, with no check that it cost anything. Each floor reads a number
-/// the analysis already held for the window.</para>
-///
+/// The measured-cost floors a finding must clear to PAGE (#7084). Under its floor it is still persisted and shown, just not paged.
 /// <list type="bullet">
-///   <item><description><b>Write latency.</b> <c>ANOMALY_WRITE_LATENCY</c> pages only when the window's average write
-///   latency (<c>avg_latency_ms</c> on the root fact) is at or over <see cref="WriteLatencyAvgFloorMs"/>, the engine's own
-///   write bar (<see cref="AnomalyThresholds.WriteLatencyFloorMs"/>), applied to the window peak only.</description></item>
-///   <item><description><b>Plan-regression chain.</b> A story with <c>PLAN_REGRESSION</c> on its path pages only when the
-///   server's average CPU in the window (<c>CPU_SQL_PERCENT</c>'s <c>avg_total_cpu</c>) is at or over
-///   <see cref="PlanRegressionCpuFloorPercent"/>, or when the PLAN_REGRESSION fact reports queries whose timeouts
-///   (Query Store Aborted runs, which a client attention event produces) rose (<c>timeout_offender_count</c> above 0).
-///   No CPU fact in the pass reads as 0 percent.</description></item>
-///   <item><description><b>PostgreSQL wait profile.</b> <c>ANOMALY_PG_WAIT_PROFILE</c> and
-///   <c>ANOMALY_PG_SAMPLED_WAIT_PROFILE</c> page only when the window's mean wait rate (<c>mean_ms_per_sec</c> divided by
-///   1000, the average number of backends waiting) is at or over <see cref="WaitProfileAvgWaitersFloor"/>, and at most
-///   once per server per story per <see cref="WaitProfileCap"/> (the caller keeps the cap's clock).</description></item>
+///   <item><description><c>ANOMALY_WRITE_LATENCY</c>: the window's <c>avg_latency_ms</c> at or over <see cref="WriteLatencyAvgFloorMs"/>,
+///   the engine's write bar (<see cref="AnomalyThresholds.WriteLatencyFloorMs"/>), which the engine applies only to the window
+///   peak.</description></item>
+///   <item><description>A story with <c>PLAN_REGRESSION</c> on its path: the window's average CPU (<c>CPU_SQL_PERCENT</c>'s
+///   <c>avg_total_cpu</c>, 0 with no fact) at or over <see cref="PlanRegressionCpuFloorPercent"/>, or the fact reports queries whose
+///   timeouts (Query Store Aborted runs) rose (<c>timeout_offender_count</c> above 0).</description></item>
+///   <item><description><c>ANOMALY_PG_WAIT_PROFILE</c> and <c>ANOMALY_PG_SAMPLED_WAIT_PROFILE</c>: <c>mean_ms_per_sec</c> / 1000 (average
+///   waiting backends) at or over <see cref="WaitProfileAvgWaitersFloor"/>, at most once per server per story per
+///   <see cref="WaitProfileCap"/> (the caller keeps the cap's clock).</description></item>
 /// </list>
 /// </summary>
 public static class FindingPageFloor

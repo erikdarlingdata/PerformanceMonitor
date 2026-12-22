@@ -102,12 +102,10 @@ public sealed record IdentityScannedDatabase(string DatabaseName, DateTime Scann
 /// </summary>
 public sealed record IdentityNotYetScannedDatabase(string DatabaseName, DateTime? LastScannedAt);
 
-/// <summary>
-/// A database with no scan marker in the window that the collector skipped on purpose and said why (a readable secondary, a snapshot, a
-/// database the monitoring login cannot enter). Never "clean" and never "not yet scanned": waiting does not change it.
-/// </summary>
+/// <summary>A database with no marker in the window that the collector skipped on purpose: never "clean" or "not yet scanned".</summary>
 /// <param name="DatabaseName">The database.</param>
-/// <param name="Reason">The reason word the collector stored (<see cref="IdentityCapacityCollector.SkipSecondary"/>, <see cref="IdentityCapacityCollector.SkipSnapshot"/>, <see cref="IdentityCapacityCollector.SkipNoAccess"/>).</param>
+/// <param name="Reason">The reason word the collector stored (<see cref="IdentityCapacityCollector.SkipSecondary"/>,
+/// <see cref="IdentityCapacityCollector.SkipSnapshot"/>, <see cref="IdentityCapacityCollector.SkipNoAccess"/>).</param>
 /// <param name="LastScannedAt">Its newest marker before the window (UTC), null when the store holds none.</param>
 public sealed record IdentitySkippedDatabase(string DatabaseName, string Reason, DateTime? LastScannedAt)
 {
@@ -116,12 +114,14 @@ public sealed record IdentitySkippedDatabase(string DatabaseName, string Reason,
 }
 
 /// <summary>What <see cref="DarlingIdentityCapacityReader.ReadAsync"/> found.</summary>
-/// <param name="Columns">Every column above 10 percent in each scanned database's newest scan, fullest first, an excluded one (#10154) marked.</param>
+/// <param name="Columns">Columns above 10 percent in each scanned database's newest scan, fullest first, excluded ones (#10154)
+/// marked.</param>
 /// <param name="Databases">The databases with a marker in the window, by name.</param>
-/// <param name="OmittedDatabases">The scanned databases left out because they were dropped or are OFFLINE (#10247).</param>
-/// <param name="OfflineDatabases">The omitted databases left out because the newest state snapshot records them OFFLINE, not dropped (#10247).</param>
-/// <param name="OfflineAsOf">The collection time of that state snapshot (UTC), set when <paramref name="OfflineDatabases"/> is not empty.</param>
-/// <param name="NotYetScanned">The server's online databases from its newest database config capture that have no marker in the window, each with the time of its last scan when an older one exists. Empty when the server has no config capture.</param>
+/// <param name="OmittedDatabases">Scanned databases left out as dropped or OFFLINE (#10247).</param>
+/// <param name="OfflineDatabases">Those the newest state snapshot records OFFLINE, not dropped (#10247).</param>
+/// <param name="OfflineAsOf">That snapshot's time (UTC), set when <paramref name="OfflineDatabases"/> is not empty.</param>
+/// <param name="NotYetScanned">Online databases (newest config capture) with no marker in the window, with any older scan time. Empty with
+/// no capture.</param>
 public sealed record IdentityCapacityRead(
     IReadOnlyList<IdentityColumnFact> Columns,
     IReadOnlyList<IdentityScannedDatabase> Databases,
@@ -152,23 +152,19 @@ public sealed record IdentityCapacityRead(
 }
 
 /// <summary>
-/// #6875: identity column capacity from <c>collect.identity_capacity</c> (V224): per scanned database one all-NULL marker row
-/// (<c>column_name</c> NULL) plus the top 20 columns above 10 percent, all stamped with the pass's one <c>collection_time</c>. A database
-/// is judged by its own newest marker in the window. The marker separates "scanned, nothing above 10 percent" from "not scanned". The
-/// rate compares each column's newest value with its OWN oldest sample in the window. Values are read as text (<c>numeric(38,0)</c> is
-/// wider than a CLR decimal). Bounded by <c>server_id</c> and <c>collection_time</c> (<c>idx_identity_capacity_time</c>).
+/// #6875: reads <c>collect.identity_capacity</c>. An all-NULL marker row (<c>column_name</c> NULL) per scanned database separates "scanned,
+/// nothing high" from "not scanned", and each database is judged by its own newest marker in the window. A pass stamps every row with one
+/// <c>collection_time</c>. The rate compares a column with its OWN oldest sample in the window. Values are read as text:
+/// <c>numeric(38,0)</c> is wider than a CLR decimal.
 /// </summary>
 public static class DarlingIdentityCapacityReader
 {
     /// <summary>
-    /// Each scanned database with its newest marker, then that scan's columns beside the same column's oldest sample in the window. A
-    /// database with a marker and no column comes back as one row with NULL column fields. $1 server, $2 start, $3 end, $4 database filter.
-    ///
-    /// <para>No CTE is read more than once: PostgreSQL materializes one that is, and the correlated lookup per column then rescanned the
-    /// tuplestore with no index (#6875). The newest marker per database is a <c>DISTINCT ON</c> over the partial marker index, the
-    /// columns of that scan are joined from the base table (the window bound on the join lets the planner use
-    /// <c>idx_identity_capacity_time</c> instead of a seq scan), and the oldest sample per column is one <c>DISTINCT ON</c> pass over the
-    /// window. On a throwaway store with 400 databases and 28 scans in the window: 3,340 ms against 175 ms.</para>
+    /// Each scanned database's newest marker and that scan's columns, each beside its oldest sample in the window (a marker with no column
+    /// is one
+    /// row of NULL column fields). $1 server, $2 start, $3 end, $4 database filter. No CTE is read more than once (#6875): PostgreSQL materializes such
+    /// a one
+    /// and the per-column lookup rescans it unindexed. The window bound on the join lets the planner use <c>idx_identity_capacity_time</c>.
     /// </summary>
     public static string ScanSql(DatabaseFilter databases) => $@"
 SELECT n.database_name, n.scanned_at, c.schema_name, c.table_name, c.column_name, c.data_type, c.type_precision,
@@ -192,16 +188,12 @@ LEFT JOIN (
 ORDER BY c.percent_used DESC NULLS LAST, n.database_name, c.schema_name, c.table_name, c.column_name";
 
     /// <summary>
-    /// The server's online user databases in its newest database config capture at or before the window's end, each with its newest
-    /// marker at or before the end, and the reason the collector stored for skipping it on purpose in the window (newest wins). The reader
-    /// drops the ones that have a marker in the window. A skip row has <c>column_name</c> NULL too, so a marker read says
-    /// <c>skip_reason IS NULL</c>. $1 server, $2 end, $3 database filter, $4 the names the collector never scans, $5 window start.
-    ///
-    /// <para>A database the collector's own database scope (#3477) leaves out is not listed, or it would read "not yet scanned" forever.
-    /// The scope is read from the row the collector's context is built from (<c>config.config_collector_schedules.databases</c> for
-    /// <c>identity_capacity</c>, the server's own row first, then the fleet row, NULL falls through and an empty array means no scope) and
-    /// compared without case, so the reader errs toward listing a database. The server-level exclusion needs no clause:
-    /// <c>v_database_config</c> never holds a database it excludes.</para>
+    /// Online user databases in the newest config capture at or before the end, each with its newest marker up to then and the window's
+    /// newest skip reason (the reader drops those marked in the window). A skip row has NULL <c>column_name</c> too, so a marker read adds
+    /// <c>skip_reason IS NULL</c>. $1 server, $2 end, $3 database filter, $4 names never scanned, $5 window start.
+    /// <para>A database outside the collector's scope (#3477, <c>config_collector_schedules.databases</c>, server row then fleet, empty
+    /// means no scope) is not listed, or it reads "not yet scanned" for good. Names compare without case, erring toward listing.
+    /// Server-level exclusions are already absent from <c>v_database_config</c>.</para>
     /// </summary>
     public static string ListedDatabasesSql(DatabaseFilter databases) => $@"
 SELECT d.database_name,

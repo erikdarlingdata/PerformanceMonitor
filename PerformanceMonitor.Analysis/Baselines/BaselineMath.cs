@@ -29,18 +29,13 @@ public static class BaselineMath
     public const int RestoreThreshold = 15;
 
     /// <summary>
-    /// Selects the most specific baseline bucket for the (hour, day-of-week) coordinate, collapsing to coarser tiers as sample density falls: Full, Hour-only, Flat.
-    /// Hysteresis keeps a Full bucket in the 10-14 sample band (RestoreThreshold vs CollapseThreshold) instead of flapping to hour-only.
-    /// <para>#1743: providers with exact per-tier robust statistics (GROUPING SETS) store the hour-only tier under the sentinel key (hour, -1) and the flat tier under
-    /// (-1, -1). A sentinel entry is AUTHORITATIVE over the pooled synthesis below, because medians cannot be pooled from per-bucket medians and a synthesized tier
-    /// would zero the robust fields. Without sentinels the pooled buckets read Median=0/Mad=0, so the robust path degrades to the classical one.</para>
-    /// <para>
-    /// #3653 A8 option B: a young target's Full bucket clears its sample floor on day one but its day floor (3 distinct same-weekday dates) takes about three weeks, so
-    /// <see cref="BaselineBucket.IsTrustworthy"/> stays false while the coarser HourOnly or Flat tier is already trustworthy, and every z-score detector would sit on the
-    /// absolute bar for weeks. The walk goes only to COARSER tiers and only when the selection is <see cref="BaselineBucket.IsYoung"/>. Trustworthy, zero-history,
-    /// zero-dispersion and thin buckets are returned unchanged: walking a zero-dispersion or thin bucket away from its tier was the original bug. The first coarser tier
-    /// that is trustworthy wins, else the original bucket comes back and the absolute-fallback path applies.
-    /// </para>
+    /// The most specific bucket for (hour, day-of-week), collapsing Full, Hour-only, Flat as samples thin, with hysteresis. Stored sentinel
+    /// tiers
+    /// (hour, -1) and (-1, -1) beat pooled synthesis because medians cannot be pooled (#1743). Only an <see cref="BaselineBucket.IsYoung"/>
+    /// pick
+    /// walks to a trustworthy COARSER tier (#3653): a young Full bucket can lack distinct dates for weeks. Zero-history, thin and
+    /// zero-dispersion
+    /// buckets stay put.
     /// </summary>
     public static BaselineBucket SelectBucket(
         IReadOnlyDictionary<(int HourOfDay, int DayOfWeek), BaselineBucket> baselines,
@@ -173,13 +168,9 @@ public static class BaselineMath
     }
 
     /// <summary>
-    /// Bounded-metric absolute dispersion floor (see BaselineBucket.AbsStdDevFloor). Server-relative metrics have no universal floor and return 0.
-    ///
-    /// <para>#3691: <see cref="MetricNames.PgCpu"/> takes the SQL Server CPU floor by UNIT PARITY, not reuse-by-value. It is a percent of the configured capacity
-    /// ceiling on a 0-100 scale, the unit <see cref="MetricNames.Cpu"/> carries. A bounded percentage that sat still for a month has a variance that collapses to
-    /// nothing, and one ordinary point of movement then reads as a 25 sigma event. The 5-point floor is an engine-defined argument about the scale, not a fleet
-    /// measurement. <see cref="MetricNames.PgWaitMsPerSec"/> stays at 0 like the SQL Server wait-profile metric because ms of wait per second is server-relative,
-    /// and the PostgreSQL tps, session count and deadlock rate fall through for the same reason.</para>
+    /// Absolute dispersion floor for bounded metrics, 0 for server-relative ones. A flat percentage has near-zero variance, so one ordinary
+    /// point
+    /// reads as a huge sigma event. PostgreSQL CPU shares the SQL Server floor: same 0-100 unit (#3691).
     /// </summary>
     public static double AbsStdDevFloorFor(string metricName) => metricName switch
     {

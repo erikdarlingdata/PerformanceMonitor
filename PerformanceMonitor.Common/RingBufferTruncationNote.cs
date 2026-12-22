@@ -13,17 +13,10 @@ using System.Globalization;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The counts a ring-buffer collector leaves on its run when the Extended Events ring buffer it read was truncated
-/// (#6441), and the reader that turns them back into a health band and a sentence.
-///
-/// <para>SQL Server caps a ring_buffer target's XML at about 4 MB and marks the cut with <c>truncated="1"</c>. The
-/// cut keeps the OLDEST events. A collector reading with a time watermark then stores 0 rows and records SUCCESS, so
-/// only these counts say the read is blind. They reach collection_log as the run's note:
-/// <c>ring_buffer_truncated=1 ring_buffer_events_hidden=773 newest_visible_event_age_s=19380</c>.</para>
-///
-/// <para>The labels live in Common because the writer (the Collectors assembly) references Common and the readers
-/// (<see cref="CollectorHealthClassifier"/>, the health-parser reads in Lite and Darling) cannot reference
-/// Collectors.</para>
+/// The counts a ring-buffer collector notes on its run when the XE ring buffer was truncated (#6441), and their reader. SQL Server caps the
+/// XML at about 4 MB keeping the OLDEST events, so a watermark collector stores 0 rows and records SUCCESS: only these counts say it is
+/// blind.
+/// It lives in Common because the readers cannot reference Collectors.
 /// </summary>
 public static class RingBufferTruncationNote
 {
@@ -103,12 +96,10 @@ public static class RingBufferTruncationNote
     }
 
     /// <summary>
-    /// The health-parser reads' answer (Lite and Darling) when a category came back empty and the system_health runs
-    /// of the window say the ring buffer was truncated (#6441).
-    /// <para>#6650: when the read counted events of the type (<paramref name="eventsRead"/> above 0) the first clause
-    /// says so, with the filter that left none (<paramref name="noneQualifiedBecause"/>).</para>
-    /// <para>#6827: <paramref name="stretch"/> is the truncated runs that read the window (inside it and the first one
-    /// after its end). The sentence names how many were truncated and when.</para>
+    /// The health-parser reads' answer (Lite and Darling) for an empty category when the window's system_health runs say the ring buffer
+    /// was
+    /// truncated (#6441). With <paramref name="eventsRead"/> above 0 the first clause says so, with <paramref name="noneQualifiedBecause"/>
+    /// (#6650). <paramref name="stretch"/> is the truncated runs that read the window (inside it and the first after its end) (#6827).
     /// </summary>
     public static string HealthParserMessage(
         string eventType, string serverName, int hoursBack, string truncation, TruncatedStretch stretch,
@@ -141,11 +132,10 @@ public static class RingBufferTruncationNote
     public readonly record struct TruncatedStretch(int Count, DateTime First, DateTime Last, string NewestNote)
     {
         /// <summary>
-        /// The stretch of the runs <paramref name="runs"/> (collection_time naive UTC, the run's note) whose note
-        /// <see cref="TryParse"/> calls truncated, or null when none does. The readers' SQL only pre-filters on the
-        /// label, so a row that matches the SQL but does not parse (a suffixed label, <c>1x</c>, a later
-        /// <c>ring_buffer_truncated=0</c>) is not counted. The newest note is the newest PARSING run's, a time tie
-        /// going to the greater note so both products name the same one.
+        /// The truncated stretch of <paramref name="runs"/> (naive UTC, run note), or null. SQL only pre-filters on the label, so only
+        /// notes
+        /// <see cref="TryParse"/> calls truncated count. A time tie for the newest note goes to the greater one, so both products name the
+        /// same.
         /// </summary>
         public static TruncatedStretch? FromRuns(IEnumerable<(DateTime CollectionTime, string? Note)> runs)
         {

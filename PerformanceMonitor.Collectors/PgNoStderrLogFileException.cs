@@ -11,28 +11,11 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The PostgreSQL target's logging collector is on, but <c>log_destination</c> does not include <c>stderr</c>
-/// (#4019), or <c>log_directory</c> holds no stderr-format log file anyway (#3997). Either way the three
-/// log-reading collectors have no current file to parse, only <c>csvlog</c> and/or <c>jsonlog</c> output.
-///
-/// <para>Nothing is broken on a <c>csvlog</c>-only target. Reading a csvlog or jsonlog file as stderr finds
-/// nothing and reads as a quiet target (#3030), and a csvlog record containing a bracketed number and a label can
-/// match the stderr prefix regex by accident and be stored as an ordinary log line. A csvlog reader is a separate
-/// unbuilt feature, so this refuses by name.</para>
-///
-/// <para>The remedy is a reload: <c>log_destination</c> is <c>sighup</c>, so adding <c>stderr</c> is enough and
-/// the existing <c>csvlog</c>/<c>jsonlog</c> output keeps flowing.</para>
-///
-/// <para>All three collectors' queries open with <see cref="PgServerLogTail.TailCteSql"/> and append
-/// <see cref="PgServerLogTail.NoStderrLogFileMarkerSql"/> as a second <c>UNION ALL</c> arm beside
-/// <see cref="PgServerLogTail.LoggingCollectorOffMarkerSql"/>, and their <c>ReadAsync</c> throws this on
-/// <see cref="Marker"/>. Only the <c>pg_read_file</c> route can produce it. The RDS log API raises its own named
-/// failure (<c>RdsLogSource.NewestLogFileAsync</c>).</para>
-///
-/// <para>The marker fires on the setting, not on an empty directory (#4019). With
-/// <c>log_destination = 'csvlog'</c> the syslogger writes one small stderr-format file that <c>newest</c> would
-/// find and the collectors would read as quiet. A byte-size rule would misread a quiet stderr target, and a text
-/// match goes blind under a translated <c>lc_messages</c>.</para>
+/// The logging collector is on but there is no stderr-format log file: <c>log_destination</c> lacks <c>stderr</c> (#4019) or the directory
+/// holds none (#3997). Reading csvlog or jsonlog as stderr reads as quiet (#3030) or matches by accident. Adding <c>stderr</c> needs only a
+/// reload. Only the <c>pg_read_file</c> route raises this. The marker fires on the setting, as <c>csvlog</c> alone still writes one small
+/// stderr
+/// file, and a size or message-text test fails on a quiet target or under a translated <c>lc_messages</c>.
 /// </summary>
 public sealed class PgNoStderrLogFileException : Exception
 {

@@ -34,15 +34,10 @@ public sealed record PerfCastPlanRiskRow(
     long? GrantSortKb, long? SpillSort);
 
 /// <summary>
-/// PerfCast (#10529): one server's read-only CPU headroom projection over <see cref="ViewerDataService.ReadPerfCastCpuAsync"/>.
-/// The chart draws the projected hourly 95th percentile, its inner 80% and outer 95% bands when measured (the 95% band only
-/// when the projection guardrail tripped, #10653, which also marks the answer low confidence), the limit line and a level
-/// step's window, with the X axis held to <see cref="StepAxisSpan"/> when there is a step. Times draw on the read server's
-/// clock (<see cref="ChartZone"/>). The assumptions list is the engine's sentences, then
-/// <see cref="ViewerPerfCastRead.ReadAssumptions"/>, then <see cref="SqlLimitsAssumptions"/>. The limits table is the CPU row
-/// then one uncapped row per SQL Server and edition limit (<see cref="SqlLimitRows"/>). Each picker change cancels the read in
-/// flight, a server change first clears the last result, and the store read uses the interactive command timeout. Load
-/// failures surface through <see cref="StatusChanged"/>.
+/// PerfCast (#10529): one server's read-only CPU headroom projection on the read server's clock (<see cref="ChartZone"/>). A tripped
+/// guardrail
+/// draws the 95% band alone and marks low confidence (#10653). A picker change cancels the read in flight, a server change first clears the
+/// last result, and load failures go to <see cref="StatusChanged"/>.
 /// </summary>
 public partial class PerfCastTab : UserControl
 {
@@ -659,15 +654,10 @@ public partial class PerfCastTab : UserControl
     private const string LogicalCpusUnit = "logical CPUs";
 
     /// <summary>
-    /// The SQL Server and edition limits rows (#10529): one per summary through <see cref="LimitRows"/>, in
-    /// <see cref="SqlLimitsJudge.Ordered"/>'s order and uncapped, with "untested" after the state words of an untested finding.
-    /// An unknown use shows "not measured" and "no data", never 0 or a verdict, except logical CPUs needed over a cap in cores
-    /// (<see cref="CoresUseNotInUnit"/>) and a virtual machine with unknown socket size (<see cref="CoresUseSocketSizeUnknown"/>).
-    /// An <see cref="SqlLimitFinding.Unverified"/> finding shows its use and <see cref="NotCheckedState"/>. A
-    /// <see cref="SqlLimitFinding.LimitUnknown"/> file shows <see cref="LimitNotKnown"/>. A read with no findings (not collected,
-    /// unavailable, failed) is one row carrying the read's word and sentence, and an ok read with none is one row saying no limit
-    /// was found near. None with no read. A limit the queries multiplier scales is judged at the multiplier applied, so its use
-    /// reads as the use at that load ("600 threads at 2x queries", #10653).
+    /// The SQL Server and edition limit rows (#10529), uncapped. Unverified, untested and unknown-limit findings say so in their cells. An
+    /// unknown
+    /// use never shows 0 or a verdict. A core need that cannot be set against its limit says why (<see cref="CoresUseNotInUnit"/>,
+    /// <see cref="CoresUseSocketSizeUnknown"/>). A non-ok or empty read is one row saying so, and no read gives none (#10653).
     /// </summary>
     internal static IReadOnlyList<PerfCastLimitRow> SqlLimitRows(ViewerPerfCastLimits? limits, double multiplierApplied)
     {

@@ -18,13 +18,10 @@ using System.Windows.Threading;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Standalone Plan Viewer tab management, shared by Lite's MainWindow and the Darling viewer's MainWindow. Owns the inner
-/// plan <see cref="TabControl"/>'s lifecycle: the "+" add-tab sentinel, empty "New Plan" sub-tabs, their open-file, paste
-/// and drag-drop entry points, and teardown.
-///
-/// The host keeps only the outer container reveal and hide, and forwards its drag-over, drop and key-down handlers to
-/// <see cref="HandleDragOver"/>, <see cref="HandleDrop"/> and <see cref="HandleKeyDown"/>. Resources resolve through the
-/// injected tab control's logical tree.
+/// The standalone Plan Viewer tabs shared by Lite's and the Darling viewer's MainWindow: owns the inner <see cref="TabControl"/> (the "+"
+/// sentinel, empty "New Plan" sub-tabs, open, paste, drag-drop, teardown). The host only shows and hides the outer container and forwards
+/// drag-over, drop and key-down to <see cref="HandleDragOver"/>, <see cref="HandleDrop"/> and <see cref="HandleKeyDown"/>. Resources
+/// resolve through the tab control's logical tree.
 /// </summary>
 public sealed class StandalonePlanViewerController
 {
@@ -108,17 +105,12 @@ public sealed class StandalonePlanViewerController
     }
 
     /// <summary>
-    /// The "+" sentinel became the selected tab. In steady state a user clicked "+", so add a fresh empty sub-tab.
-    /// The trap (#2825): WPF also re-asserts this selection from inside the container generator the first time the host tab
-    /// is realized, when "+" is the sole item. Inserting mid-generation throws "Cannot call StartAt when content generation
-    /// is in progress" and kills the app. The generator status cannot tell (it has already flipped to ContainersGenerated),
-    /// but the item count can: only the sentinel present means first-time realization, so the insert is deferred to the
-    /// dispatcher. Every opener adds and selects a real sub-tab right after, so the deferred pass finds "+" unselected and no-ops.
-    ///
-    /// <para>#4684: a UI Automation <c>SelectionItemPattern.Select()</c> selects "+" twice in one gesture (the UIA core focuses
-    /// the item first, and a TabItem selects itself on focus), so a screen reader added two tabs. The first add opens a
-    /// gesture (<see cref="_gestureAddedSubTab"/>), and a "+" selection landing before the dispatcher drains to Background
-    /// priority re-selects the tab just added.</para>
+    /// The "+" tab was selected, so add an empty sub-tab. WPF also re-asserts this from inside the container generator when the host tab is
+    /// first
+    /// realized with only "+", and inserting then kills the app (#2825), so that insert is deferred (the item count tells, the generator
+    /// status
+    /// does not). UI Automation <c>Select()</c> selects "+" twice per gesture, so a second one before the dispatcher reaches Background
+    /// re-selects the new tab (#4684).
     /// </summary>
     private void HandleAddTabSelected()
     {

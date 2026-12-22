@@ -19,15 +19,14 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// Per-database counters of the window, differenced per <c>database_name</c> series and summed, one row per database.
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> window midpoint (for the <c>PG_TPS</c> second-half rate),
-    /// <c>$5</c> <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>: a difference over a longer interval spans a collector
-    /// outage and is left out of every sum and of the observed seconds (#8156).
-    /// Differencing matches <c>DarlingPgDatabaseReader.PgDatabaseSql</c>: the first sample is excluded by ROW_NUMBER, not
-    /// <c>LAG(stats_reset) IS NOT NULL</c>, because a database's first reset moves <c>stats_reset</c> from NULL to a timestamp.
-    /// The fleet card's <c>FleetPgDeadlockSql</c> and the buffer composite use the same shape and must agree.
-    /// <c>intervals</c> counts differences taken, so a zero is a measurement. <c>blks_hit</c>/<c>blks_read</c> belong to the buffer
-    /// composite (D2). No <c>HAVING</c> or <c>LIMIT</c>: the pass sums every database, including the NULL-named shared-relation row.
+    /// Per-database counters of the window. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> midpoint, <c>$5</c> max
+    /// gap: a
+    /// longer interval spans an outage and is left out (#8156). The first sample is excluded by ROW_NUMBER, since a first reset moves
+    /// <c>stats_reset</c> from NULL to a timestamp. <c>PgDatabaseSql</c>, <c>FleetPgDeadlockSql</c> and the buffer composite must match
+    /// this shape.
+    /// <c>blks_hit</c>/<c>blks_read</c> belong to that composite. <c>intervals</c> makes a zero a measurement. No <c>LIMIT</c>: the
+    /// NULL-named
+    /// shared-relation row sums too.
     /// </summary>
     public const string PgTargetDatabaseCountersSql = @"
 WITH differenced AS (
@@ -100,16 +99,11 @@ AND   COALESCE(occurred_at, collection_time) <= $3
 AND   collection_time >= $4";
 
     /// <summary>
-    /// The one <c>pg_database_stats</c> read of the pass, emitting <c>PG_TPS</c>, <c>PG_DEADLOCK_RATE</c> and <c>PG_TEMP_SPILL</c>.
-    /// <c>PG_HIT_RATIO</c> is not emitted: it is an arm of <c>PG_BUFFER_CACHE_PRESSURE</c> and a second fact would double-count it (D2).
-    /// Rates divide by <see cref="AnalysisContext.ObservedDurationMs"/> (#3538), not the nominal window. Each fact is emitted only
-    /// when its own counter moved, and nothing when no difference was taken. The plumbing e2e pins flat counters to the registry fact.
-    /// <c>PG_DEADLOCK_RATE</c> is the counter's rate, never a <c>pg_deadlocks</c> row count, because the log tail is lossy on busy servers.
-    /// <c>counter_count</c> and <c>exemplar_count</c> ride together. The exemplar read has its own degrade and runs only when the counter moved.
-    /// <c>PG_TEMP_SPILL</c> names the top-spilling database. <c>work_mem</c> and <c>max_connections</c> come from the config facts
-    /// emitted earlier (Config before Database).
-    /// <c>temp_spill_bytes_per_sec</c> is stamped onto <c>CONFIG_PG_WORK_MEM</c> because the scorer grades one fact at a time and
-    /// <c>FactScorer.ScoreAll</c> never amplifies a base of 0 (D5).
+    /// Emits <c>PG_TPS</c>, <c>PG_DEADLOCK_RATE</c> and <c>PG_TEMP_SPILL</c>. No <c>PG_HIT_RATIO</c>: it would double-count
+    /// <c>PG_BUFFER_CACHE_PRESSURE</c>. Rates divide by observed, not nominal, duration (#3538). The deadlock rate is the counter, not
+    /// <c>pg_deadlocks</c> rows, as the log tail is lossy. Config facts must come first: <c>work_mem</c> and <c>max_connections</c> come
+    /// from them,
+    /// and the spill rate is stamped on <c>CONFIG_PG_WORK_MEM</c> because <c>FactScorer.ScoreAll</c> never amplifies a base of 0.
     /// </summary>
     private async partial Task CollectDatabaseFactsAsync(AnalysisContext context, List<Fact> facts)
     {

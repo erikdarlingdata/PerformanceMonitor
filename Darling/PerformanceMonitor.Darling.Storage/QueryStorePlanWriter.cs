@@ -24,29 +24,20 @@ namespace PerformanceMonitor.Darling.Storage;
 public readonly record struct FetchedPlan(long PlanId, string? PlanXml, string? PlanHash);
 
 /// <summary>
-/// Writes what the plan fetch landed: the XML into the shared <c>query_plan_dim</c> (gzip, content-keyed,
-/// fleet-wide deduplicated) and one map row per plan pointing at it (#2210).
-///
-/// <para>It reuses <see cref="PayloadDimensionBatch"/> and <see cref="PayloadDimensionWriter"/> so compression, dedup, the GC
-/// and the readers are shared with the other collectors.</para>
-///
-/// <para>Both writes go in ONE transaction, dimension row first. A map row pointing at a digest not yet in the dimension is the
-/// missing-content state. A torn write then leaves content with nothing pointing at it, which the GC reclaims.</para>
+/// Writes fetched plans into the shared <c>query_plan_dim</c> (gzip, content-keyed, fleet-wide dedup) and one map row per plan (#2210),
+/// reusing <see cref="PayloadDimensionBatch"/> and <see cref="PayloadDimensionWriter"/>. Both writes go in ONE transaction, dimension row
+/// first: a map row must never point at a digest the dimension lacks. Content nothing points at is reclaimed by the GC.
 /// </summary>
 public static class QueryStorePlanWriter
 {
     /// <summary>
-    /// Lands a fetch's plans for one database. Returns the plan_ids that landed, in the order supplied, so the caller can clear its
-    /// budget-carry-over set.
-    ///
-    /// <para>A plan with NULL XML gets NO dimension row but DOES get a map row with a NULL digest, the #2312 content-less marker.
-    /// Without it the probe reads the plan as missing and the fetch re-selects it every cycle. A NULL digest joins to no dimension row.</para>
-    ///
-    /// <para>#4348: each plan goes through the statement filter BEFORE its digest is taken, so the dimension row, digest and map
-    /// row all carry the filtered plan. A plan the filter could not fully judge because its per-batch budget ran out
-    /// (<see cref="SensitiveStatements.Session.TryXml"/> false) is DROPPED from the batch and the returned list. With no map row the
-    /// probe refetches it next cycle under a fresh budget, where a marker would stand for it for good. <paramref name="scrub"/> is
-    /// the cycle's session, null starts a standalone one.</para>
+    /// Lands a fetch's plans for one database and returns the landed plan_ids in order, so the caller can clear its carry-over set. NULL
+    /// XML gets
+    /// a map row with a NULL digest (#2312), or the probe re-selects it every cycle. The statement filter runs BEFORE the digest (#4348). A
+    /// plan it
+    /// cannot judge within the batch budget is DROPPED with no map row, so it is refetched under a fresh budget. A null
+    /// <paramref name="scrub"/>
+    /// starts a standalone session.
     /// </summary>
     public static async Task<IReadOnlyList<long>> WriteAsync(
         NpgsqlConnection connection,
