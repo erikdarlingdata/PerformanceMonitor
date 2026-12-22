@@ -318,6 +318,7 @@ WHERE tqp.query_plan IS NOT NULL;";
     /// The connected runtimes from the tick's server snapshot. A registration with no live runtime has no connection to borrow.
     /// Whether to wait for one is <see cref="NextSweepDelay"/>'s question.
     /// </param>
+    /// <param name="targetProvider">Tests pass one to see what the sweep does to a target. Null picks the server's own.</param>
     internal static async Task RunAsync(
         NpgsqlDataSource postgres,
         IReadOnlyList<ServerRuntime> servers,
@@ -356,7 +357,7 @@ WHERE tqp.query_plan IS NOT NULL;";
 
                 try
                 {
-                    await SweepServerAsync(postgres, server, tally, logger, cancellationToken, targetProvider).ConfigureAwait(false);
+                    await SweepServerAsync(postgres, server, tally, logger, targetProvider, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -412,8 +413,8 @@ WHERE tqp.query_plan IS NOT NULL;";
         ServerRuntime server,
         SweepTally tally,
         ILogger? logger,
-        CancellationToken cancellationToken,
-        ITargetProvider? targetProvider)
+        ITargetProvider? targetProvider,
+        CancellationToken cancellationToken)
     {
         var pending = await ClaimAsync(postgres, server.ServerId, cancellationToken, tally, logger).ConfigureAwait(false);
         tally.PlansClaimed += pending.Count;
@@ -442,7 +443,7 @@ WHERE tqp.query_plan IS NOT NULL;";
             var fetchStart = Stopwatch.GetTimestamp();
 
             var session = SessionFor(plan, scrub);
-            var (verdict, planXml, error) = await FetchOnePlanAsync(server, plan, session, logger, cancellationToken, targetProvider)
+            var (verdict, planXml, error) = await FetchOnePlanAsync(server, plan, session, logger, targetProvider, cancellationToken)
                 .ConfigureAwait(false);
 
             if (!ReferenceEquals(session, scrub))
@@ -690,8 +691,8 @@ WHERE tqp.query_plan IS NOT NULL;";
         OversizedPlanBacklog.PendingPlan plan,
         SensitiveStatements.Session scrub,
         ILogger? logger,
-        CancellationToken cancellationToken,
-        ITargetProvider? targetProvider)
+        ITargetProvider? targetProvider,
+        CancellationToken cancellationToken)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(PerPlanBudget);
