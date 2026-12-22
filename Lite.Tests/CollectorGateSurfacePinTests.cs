@@ -248,6 +248,8 @@ public sealed class CollectorGateSurfacePinTests
             var service = new RemoteCollectorService(duckDb, serverManager, schedules);
             var names = schedules.GetDefaultSchedule().Select(s => s.Name).ToList();
             Assert.Contains("wait_stats", names);
+            /* A name the catalog lacks passes every AppliesTo gate, so its collector would run where it must be skipped. */
+            Assert.Empty(names.Except(CollectorCatalog.All.Select(d => d.Name), StringComparer.Ordinal));
 
             using var stopped = new CancellationTokenSource();
             await stopped.CancelAsync();
