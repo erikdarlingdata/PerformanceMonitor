@@ -86,6 +86,20 @@ public sealed class QueryStoreIntervalWideGateTests
     }
 
     [Fact]
+    public void Clause3_NoRowForTheServer_TakesThePurgeCutoffAsItsFloor()
+    {
+        /* #12637: a plain store (no raw floor) with a 30-day window reads raw, because raw can hold rows the purge dropped from the
+           table. A short window, and a raw floor above the cutoff, still read the table. With no clock the answer is raw. */
+        var end = WindowEnd;
+        bool Empty(DateTime start, DateTime? rawFloor, DateTime? utcNow) => QueryStoreIntervalWide.UseTable(
+            end.AddDays(-40), false, rawFloor, start, end, null, end, tableFloor: null, MinWindow, utcNow: utcNow);
+        Assert.False(Empty(end.AddDays(-30), null, end));
+        Assert.True(Empty(end.AddDays(-2), null, end));
+        Assert.True(Empty(end.AddDays(-30), end.AddDays(-4), end));
+        Assert.False(Empty(end.AddDays(-2), null, null));
+    }
+
+    [Fact]
     public void Clause3_YoungServerFloor_PassesOnTheWholeTableFloor_AtOrBeyondTheMargin()
     {
         /* #7746: a server enrolled 30 hours ago has its first intervals as its whole history, so its own floor sits inside the margin.

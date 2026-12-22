@@ -87,7 +87,8 @@ ORDER BY service_host;";
     }
 
     /// <summary>
-    /// Every service host's row. A store without the table (its service predates V174) reads as no rows. Only SQLSTATE 42P01 is
+    /// Every service host's row, less the hosts that stopped while another went on (<see cref="ServiceStartHistory.StoppedHostsSql"/>,
+    /// #12637). A store without the table (its service predates V174) reads as no rows. Only SQLSTATE 42P01 is
     /// answered that way, so a permission or connection failure still surfaces.
     /// </summary>
     public static async Task<IReadOnlyList<ServiceVersionRow>> ReadAsync(
@@ -115,7 +116,36 @@ ORDER BY service_host;";
             return Array.Empty<ServiceVersionRow>();
         }
 
+        if (rows.Count > 1)
+        {
+            var stopped = await ReadStoppedHostsAsync(dataSource, commandTimeoutSeconds, cancellationToken).ConfigureAwait(false);
+            rows.RemoveAll(r => stopped.Contains(r.ServiceHost));
+        }
+
         return rows;
+    }
+
+    /// <summary>A store without the start history (older than V307) names no stopped host.</summary>
+    private static async Task<HashSet<string>> ReadStoppedHostsAsync(
+        NpgsqlDataSource dataSource, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var hosts = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            await using var command = dataSource.CreateCommand(ServiceStartHistory.StoppedHostsSql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                hosts.Add(reader.GetString(0));
+            }
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            hosts.Clear();
+        }
+
+        return hosts;
     }
 
     /// <summary>

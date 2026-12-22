@@ -138,6 +138,9 @@ services:
     #   build: { context: ../.., dockerfile: Darling/Dockerfile }
     image: ghcr.io/erikdarlingdata/performancemonitor-darling:latest
     restart: unless-stopped
+    # #12637: the service start history is kept by host name. Without this it is the container id, which changes at every
+    # image upgrade. Two services writing to one store need two different names here.
+    hostname: darling
     # user: "0:0"   # keeps the pre-1654 behaviour; only until the chown step in the release notes has run
     depends_on:
       store:
