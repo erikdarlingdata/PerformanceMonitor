@@ -51,8 +51,12 @@ public static class DarlingPgBlockingReader
     /// <para>A root is a backend that blocks something and is not itself blocked in the same capture, which needs the whole edge
     /// set per capture.</para>
     ///
-    /// <para>The recursion is depth-capped at 32: a cycle in the edge set would run an uncapped recursive CTE out of memory, and a
-    /// capture can land inside <c>deadlock_timeout</c> (1s by default) and record a true cycle.</para>
+    /// <para>A victim is counted once per root and capture, and its depth is the shortest distance from the root (#12624).
+    /// <c>pg_blocking_pids()</c> returns every conflicting waiter ahead in the queue as well as the holder, so the recursion
+    /// must not enumerate paths.</para>
+    ///
+    /// <para>The recursion is depth-capped at 32: a capture can land inside <c>deadlock_timeout</c> (1s by default) and record a
+    /// true cycle, and the cap is what ends the recursion there.</para>
     ///
     /// <para><c>samples_as_root</c> is keyed on the synthetic backend id, not the pid, so a succession of different backends that
     /// reused a pid is not merged into one stuck backend.</para>
@@ -105,43 +109,77 @@ public static class DarlingPgBlockingReader
                 AND   upstream.blocked_pid = e.blocking_pid
             )
         ),
-        chain AS (
+        /* #12624: pg_blocking_pids() names the lock holder AND every conflicting waiter ahead in the queue, so N queued sessions
+           hold about N*N/2 edges and 2^N distinct paths. The recursion below never follows paths: it runs on distinct pairs,
+           carries no query text, and UNIONs on (capture, root, victim, depth), which bounds it at 32 rows per victim. */
+        pairs AS (
+            SELECT DISTINCT
+                collection_id,
+                blocking_pid,
+                blocked_pid
+            FROM edges
+        ),
+        direct AS (
             SELECT
                 r.collection_id,
                 r.blocking_pid AS root_pid,
-                e.blocked_pid,
-                e.blocked_query,
-                e.blocked_query_duration_ms,
-                1 AS depth,
-                ARRAY[r.blocking_pid, e.blocked_pid] AS visited
+                p.blocked_pid
             FROM roots AS r
-            JOIN edges AS e
-              ON  e.collection_id = r.collection_id
-              AND e.blocking_pid = r.blocking_pid
+            JOIN pairs AS p
+              ON  p.collection_id = r.collection_id
+              AND p.blocking_pid = r.blocking_pid
+        ),
+        chain AS (
+            SELECT
+                collection_id,
+                root_pid,
+                blocked_pid,
+                1 AS depth
+            FROM direct
 
-            UNION ALL
+            UNION
 
             SELECT
                 c.collection_id,
                 c.root_pid,
-                e.blocked_pid,
-                e.blocked_query,
-                e.blocked_query_duration_ms,
-                c.depth + 1,
-                c.visited || e.blocked_pid
+                p.blocked_pid,
+                c.depth + 1
             FROM chain AS c
-            JOIN edges AS e
-              ON  e.collection_id = c.collection_id
-              AND e.blocking_pid = c.blocked_pid
+            JOIN pairs AS p
+              ON  p.collection_id = c.collection_id
+              AND p.blocking_pid = c.blocked_pid
+            /* The cap also ends the recursion on a cycle hanging off a root (the cycle itself is PgBlockingCyclesSql's). */
             WHERE c.depth < 32
-            /* Never revisit a backend already on this walk. Without it a cycle hanging off an otherwise
-               legitimate root is walked until the depth cap: root A blocks B while B/C/D form a cycle among
-               themselves, B is correctly excluded from roots (it IS blocked) but A still qualifies, and the
-               walk goes B -> C -> D -> B -> ... to 32. The cap stops the runaway but chain_stats then reports
-               max_depth = 32 and a worst victim drawn from repeated revisits of the same three backends,
-               which is indistinguishable from a genuine 32-deep chain. With the guard the counts are the
-               DISTINCT set, and the cycle itself is reported by PgBlockingCyclesSql instead. */
-            AND   e.blocked_pid <> ALL(c.visited)
+            /* A direct victim is already at its shortest depth. This is what keeps a plain queue, where every waiter is a
+               direct victim of the holder, to one pass over the edges. */
+            AND   NOT EXISTS (
+                SELECT 1
+                FROM direct AS d
+                WHERE d.collection_id = c.collection_id
+                AND   d.root_pid = c.root_pid
+                AND   d.blocked_pid = p.blocked_pid
+            )
+        ),
+        /* One row per victim, at its SHORTEST distance from the root. The longest path through a queue is as long as the queue
+           itself, whatever is really blocking it. */
+        victims AS (
+            SELECT
+                collection_id,
+                root_pid,
+                blocked_pid,
+                min(depth) AS depth
+            FROM chain
+            GROUP BY collection_id, root_pid, blocked_pid
+        ),
+        /* A blocked backend's own columns are the same on each of its edges, so one edge answers for it. */
+        waiters AS (
+            SELECT DISTINCT ON (collection_id, blocked_pid)
+                collection_id,
+                blocked_pid,
+                blocked_query,
+                blocked_query_duration_ms
+            FROM edges
+            ORDER BY collection_id, blocked_pid, coalesce(blocked_query_duration_ms, -1) DESC
         ),
         chain_stats AS (
             SELECT
@@ -151,7 +189,8 @@ public static class DarlingPgBlockingReader
                 count(DISTINCT blocked_pid) FILTER (WHERE depth = 1)::int AS direct_victims,
                 max(depth)::int AS max_depth,
                 max(coalesce(blocked_query_duration_ms, -1)) AS worst_victim_wait_ms
-            FROM chain
+            FROM victims
+            JOIN waiters USING (collection_id, blocked_pid)
             GROUP BY collection_id, root_pid
         ),
         worst_victim AS (
@@ -159,7 +198,8 @@ public static class DarlingPgBlockingReader
                 collection_id,
                 root_pid,
                 blocked_query
-            FROM chain
+            FROM victims
+            JOIN waiters USING (collection_id, blocked_pid)
             ORDER BY collection_id, root_pid, coalesce(blocked_query_duration_ms, -1) DESC
         ),
         /* Split deliberately in two. DISTINCT ON picks ONE of the root's edges, which is correct only for
@@ -238,11 +278,11 @@ public static class DarlingPgBlockingReader
             v.blocked_query                          AS worst_victim_query,
             c.samples_as_root                        AS samples_as_root,
             a.query_text_may_be_truncated            AS query_text_may_be_truncated,
-            /* #5: the depth cap must announce itself. With the revisit guard in place a max_depth of 32 is
-               no longer a masked cycle — it means a genuinely 32-level walk that the cap stopped, so
-               total_victims and the worst victim are computed over a TRUNCATED walk and read identically to
-               a complete one. Implausible in practice; reported anyway, because this collector's premise is
-               that a short answer must never pass for the whole picture. */
+            /* #5: the depth cap must announce itself. Depth is the shortest distance, so a max_depth of 32 means a
+               genuinely 32-level chain that the cap stopped, and total_victims and the worst victim are computed
+               over a TRUNCATED chain and read identically to a complete one. Implausible in practice; reported
+               anyway, because this collector's premise is that a short answer must never pass for the whole
+               picture. */
             (s.max_depth >= 32)                      AS chain_may_be_truncated
         FROM root_detail AS d
         JOIN chain_stats AS s
@@ -408,13 +448,11 @@ public static class DarlingPgBlockingReader
     /// inside it, and the stored edges are then the only evidence.</para>
     ///
     /// <para>Detected by reachability, not "the collection has no root", which would miss a cycle sharing a capture with an
-    /// ordinary chain. Recursion stops when a walk returns to its start (<c>at_pid &lt;&gt; start_pid</c>), refuses to enter a
-    /// foreign cycle, and is depth-capped.</para>
+    /// ordinary chain. Reachability is computed over distinct (start, at) pairs, never over paths (#12624).</para>
     ///
-    /// <para>One row per cycle, not per capture, with names from the cycle's own edges: grouping on <c>collection_id</c> alone
-    /// merges two deadlocks in one sample, and joining edges on <c>collection_id</c> alone aggregates <c>database_name</c> over
-    /// unrelated edges. Each walk carries its <c>members</c> array so the component can be canonicalised (sorted, then DISTINCT
-    /// collapses the rotations) and scope the join.</para>
+    /// <para>One row per set of backends that can all reach each other, not per capture, with names from its own edges:
+    /// grouping on <c>collection_id</c> alone merges two deadlocks in one sample, and joining edges on <c>collection_id</c>
+    /// alone aggregates <c>database_name</c> over unrelated edges. Cycles that share a backend are one row.</para>
     ///
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row limit.</para>
     /// </summary>
@@ -432,90 +470,85 @@ public static class DarlingPgBlockingReader
             AND   collection_time > $2
             AND   collection_time <= $3
         ),
-        walk AS (
+        /* #12624: reachability on distinct pairs, never on paths. A queue of N sessions has about 2^N paths and N*N/2 pairs. UNION
+           drops a pair already reached, which is also what ends the recursion, so it needs no depth cap. */
+        pairs AS (
+            SELECT DISTINCT
+                collection_id,
+                blocked_pid,
+                blocking_pid
+            FROM edges
+        ),
+        reach AS (
             SELECT
                 collection_id,
                 blocked_pid AS start_pid,
-                blocking_pid AS at_pid,
-                1 AS depth,
-                ARRAY[blocked_pid] AS members
-            FROM edges
+                blocking_pid AS at_pid
+            FROM pairs
 
-            UNION ALL
+            UNION
 
             SELECT
                 w.collection_id,
                 w.start_pid,
-                e.blocking_pid,
-                w.depth + 1,
-                w.members || e.blocked_pid
-            FROM walk AS w
-            JOIN edges AS e
-              ON  e.collection_id = w.collection_id
-              AND e.blocked_pid = w.at_pid
-            WHERE w.depth < 32
-            /* Stop the moment the walk closes on where it started — that IS the detection. */
-            AND   w.at_pid <> w.start_pid
-            /* And never wander into a FOREIGN cycle: without this, a walk that starts outside a cycle and
-               reaches one loops inside it to the depth cap, doing 32 rounds of work per starting edge. */
-            AND   (e.blocking_pid = w.start_pid OR e.blocking_pid <> ALL(w.members))
-        ),
-        closed AS (
-            /* A walk that returned to its own start. Its `members` array is exactly that cycle's
-               participants, which is why the array is carried at all. */
-            SELECT collection_id, members
-            FROM walk
-            WHERE at_pid = start_pid
+                p.blocking_pid
+            FROM reach AS w
+            JOIN pairs AS p
+              ON  p.collection_id = w.collection_id
+              AND p.blocked_pid = w.at_pid
+            /* Nothing new is reachable through the start itself: its own edges are already rows. */
+            WHERE w.at_pid <> w.start_pid
         ),
         components AS (
-            /* Canonicalise: every participant of one cycle produces its own closed walk with the same
-               member SET in a rotated order, so sorting collapses them to one row per actual cycle.
-               DISTINCT then dedupes the rotations.
+            /* A pid's component is every pid it reaches that also reaches it back, which includes itself. A pid on no cycle has
+               no such pid and gets no row. Each participant yields the same sorted members, so DISTINCT leaves one row per
+               component.
 
                Grouping by the component rather than by the capture is load-bearing: two independent
                deadlocks landing in the same one-minute capture are two findings, and grouping on
                collection_id alone merged their pids into one bogus connected component. */
             SELECT DISTINCT
                 collection_id,
-                (SELECT array_agg(m ORDER BY m) FROM unnest(members) AS m) AS members
-            FROM closed
+                members
+            FROM (
+                SELECT
+                    f.collection_id,
+                    array_agg(f.at_pid ORDER BY f.at_pid) AS members
+                FROM reach AS f
+                JOIN reach AS back
+                  ON  back.collection_id = f.collection_id
+                  AND back.start_pid = f.at_pid
+                  AND back.at_pid = f.start_pid
+                GROUP BY f.collection_id, f.start_pid
+            ) AS closed
         ),
         behind AS (
             /* Backends stuck BEHIND the cycle: blocked by a member, transitively, without being a member.
-               These were invisible to BOTH reads, which is the one outcome this collector's design forbids.
-               chains cannot see them — every cycle member is itself blocked, so no member qualifies as a
-               root and no root walk ever reaches their edges. And this query's own walk cannot see them
-               either: a walk starting at such an edge extends into the cycle but is barred from closing on
-               its own start, so it never lands in `closed`. A real, captured blocking relationship therefore
-               appeared nowhere at all. Reported here, attached to the cycle that is causing it, because
+               The chains read cannot see them: every cycle member is itself blocked, so no member qualifies as a
+               root and no root ever reaches their edges. Nor are they members of the cycle. Without this they
+               appear nowhere at all. Reported here, attached to the cycle that is causing it, because
                "this deadlock also has nine sessions queued behind it" is the part that decides urgency. */
             SELECT
                 c.collection_id,
                 c.members,
-                e.blocked_pid,
-                1 AS depth,
-                ARRAY[e.blocked_pid] AS seen
+                e.blocked_pid
             FROM components AS c
-            JOIN edges AS e
+            JOIN pairs AS e
               ON  e.collection_id = c.collection_id
               AND e.blocking_pid = ANY(c.members)
             WHERE e.blocked_pid <> ALL(c.members)
 
-            UNION ALL
+            UNION
 
             SELECT
                 b.collection_id,
                 b.members,
-                e.blocked_pid,
-                b.depth + 1,
-                b.seen || e.blocked_pid
+                e.blocked_pid
             FROM behind AS b
-            JOIN edges AS e
+            JOIN pairs AS e
               ON  e.collection_id = b.collection_id
               AND e.blocking_pid = b.blocked_pid
-            WHERE b.depth < 32
-            AND   e.blocked_pid <> ALL(b.members)
-            AND   e.blocked_pid <> ALL(b.seen)
+            WHERE e.blocked_pid <> ALL(b.members)
         ),
         behind_stats AS (
             SELECT
