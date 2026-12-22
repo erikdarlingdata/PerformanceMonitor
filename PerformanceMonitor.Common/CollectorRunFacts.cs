@@ -13,26 +13,18 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// What <c>collection_log</c> says about one collector on one server: the evidence an empty MCP read needs to tell "the
-/// collector ran and found nothing" from "the collector has barely run" (#5633). Darling reads it from PostgreSQL and Lite
-/// from DuckDB, each supplying only the numbers, so the sentences live here and cannot drift.
-///
-/// <para>Only SUCCESS rows count. A PERMISSIONS or ERROR row is a collector that did not look, so it is never evidence that
-/// there was nothing to find.</para>
+/// What <c>collection_log</c> says about one collector on one server, so an empty MCP read can tell "ran and found nothing"
+/// from "barely ran" (#5633). Darling and Lite supply the numbers, and the sentences live here.
+/// Only SUCCESS rows count: a PERMISSIONS or ERROR row is a collector that did not look.
 /// </summary>
-/// <param name="SuccessfulRuns">The collector's successful runs in all retained history, capped at
-/// <see cref="RunsCap"/> (callers only ask whether there are two).</param>
-/// <param name="SuccessfulRunsInWindow">Successful runs inside the read's window, or null when the caller asked no
-/// window question.</param>
-/// <param name="LastSuccessUtc">The newest successful run, or null when there is none.</param>
-/// <param name="LastSuccessRows"><c>rows_collected</c> of that newest successful run, or null when it was not
-/// recorded (an older log row).</param>
-/// <param name="FirstSuccessInWindowUtc">The earliest successful run inside the read's window (#7442), or null when the store
-/// did not ask or there is none. A window note measures coverage from this instant, as an empty answer's floor does when rows
-/// exist.</param>
-/// <param name="RowsCollectedInWindow">The sum of <c>rows_collected</c> over those runs (#9341), or null when the store did
-/// not ask or no run recorded a count. Above zero, the collector stored rows in the window, so an empty ranking is not "the
-/// collector found nothing".</param>
+/// <param name="SuccessfulRuns">Successful runs in all retained history, capped at <see cref="RunsCap"/>.</param>
+/// <param name="SuccessfulRunsInWindow">Successful runs inside the read's window, or null when no window was asked.</param>
+/// <param name="LastSuccessUtc">The newest successful run, or null.</param>
+/// <param name="LastSuccessRows"><c>rows_collected</c> of that run, or null when not recorded (an older log row).</param>
+/// <param name="FirstSuccessInWindowUtc">The earliest successful run inside the window (#7442), or null. A window note measures
+/// coverage from this instant.</param>
+/// <param name="RowsCollectedInWindow">The sum of <c>rows_collected</c> over those runs (#9341), or null. Above zero, an empty
+/// ranking is not "the collector found nothing".</param>
 public sealed record CollectorRunFacts(
     long SuccessfulRuns,
     long? SuccessfulRunsInWindow,
@@ -59,16 +51,14 @@ public sealed record CollectorRunFacts(
     public bool LastRunFoundNothing => LastSuccessUtc is not null && LastSuccessRows == 0;
 
     /// <summary>
-    /// The sentence for an empty <c>get_top_procedures_by_cpu</c> page, with its status word.
+    /// The status and sentence for an empty <c>get_top_procedures_by_cpu</c> page.
     /// <list type="bullet">
     /// <item>Fewer than two successful runs: <c>unavailable</c>, the two-cycles explanation.</item>
-    /// <item>Two or more runs, and at least one inside the window: <c>empty</c>. The collector looked and no procedure ran
-    /// (or none matched the request).</item>
-    /// <item>Two or more runs, none inside the window: <c>unavailable</c>. The collector did not look at this window, so
-    /// "nothing ran" would be unmeasured.</item>
+    /// <item>Two or more, at least one inside the window: <c>empty</c>.</item>
+    /// <item>Two or more, none inside: <c>unavailable</c>, because the collector did not look at this window.</item>
     /// </list>
-    /// <paramref name="databasesLeftOut"/> (#5633) is how many dropped databases the read left out. In the <c>empty</c> case a
-    /// positive count changes the words so they claim only the databases the server still has.
+    /// A positive <paramref name="databasesLeftOut"/> (dropped databases, #5633) limits the <c>empty</c> claim to the databases
+    /// the server still has.
     /// </summary>
     public (string Status, string Message) ProcedureStatsEmpty(int hoursBack, int databasesLeftOut = 0)
     {
@@ -100,15 +90,11 @@ public sealed record CollectorRunFacts(
     }
 
     /// <summary>
-    /// #6226: the sentence for a ranking that came back empty over a window the collector DID run in, or null when it has no
-    /// successful run inside the window (the caller keeps its <c>unavailable</c>). A collector that stores only what changed
-    /// since its watermark (query_stats, Query Store, pg_stat_statements) logs a SUCCESS with zero rows when nothing did, so
-    /// successful runs and no rows is a measurement. <paramref name="found"/> is the noun phrase for what it looked for.
-    /// <paramref name="scope"/> names a database the caller filtered to, so the sentence claims only that one.
-    /// <paramref name="storedRowsExplanation"/> (#9341) is the caller's reason for an empty ranking when the runs in the
-    /// window stored rows (<see cref="RowsCollectedInWindow"/>), such as an interval-placed window.
-    /// <paramref name="requireDeltaBaseline"/> is for a collector whose FIRST run stores nothing by design, so one run in the
-    /// window is not yet a measurement.
+    /// #6226: the sentence for a ranking empty over a window the collector ran in, or null when it has no successful run there
+    /// (the caller keeps <c>unavailable</c>). A watermark collector logs SUCCESS with zero rows when nothing changed, so that is a
+    /// measurement. <paramref name="found"/> is the noun phrase looked for, <paramref name="scope"/> a filtered database,
+    /// <paramref name="storedRowsExplanation"/> the reason when runs stored rows (#9341). <paramref name="requireDeltaBaseline"/>
+    /// is for a collector whose first run stores nothing.
     /// </summary>
     public string? RanFoundNothing(string collectorName, int hoursBack, string found, string? scope = null, bool requireDeltaBaseline = false,
         string? storedRowsExplanation = null)

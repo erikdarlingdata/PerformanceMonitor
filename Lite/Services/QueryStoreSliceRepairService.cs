@@ -21,22 +21,13 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Lite's half of #1912: repair the Query Store rows that stored a FLUSHED and a still-IN-MEMORY slice of one interval as two rows
-/// (collected before #1907), in the hot DuckDB table AND in the parquet archive that unions into the read views. The slices are
-/// ADDITIVE, so the read-side dedup, which keeps one row per key, reports a fraction of the interval's work.
-/// <para>Lite repairs the whole history where Darling's repair is bounded. Darling reaches only its raw tier, since its long tier is a
-/// rollup that cannot be rebuilt, while Lite's long tier is the parquet archive, which is rewritable.</para>
-/// <para>It runs automatically, once, on the first launch after upgrading, unlike Darling's <c>--collapse-legacy-slices</c> verb. The two
-/// apps share the semantics (the collapse, the weighted math, the disclosure) and each follows its own precedent for invoking it. A repair
-/// behind a button would leave the users least equipped to find it holding wrong numbers. See <see cref="RepairOnStartupAsync"/> for the
-/// once-only marker and the retry-on-partial behavior.</para>
-/// <para>Cancellation (#2465): every entry point takes the DATABASE LOCK before it opens its connection, so a token that does not reach
-/// <c>AcquireReadLock</c> stops at the door (#2454). The five acquisitions are split by what abandoning COSTS. The marker read, the
-/// survey and the archive rewrite-to-temp FORWARD the token, since each abandons into a state the next launch reproduces for free. The
-/// two marker WRITES take <see cref="CancellationToken.None"/>: they record work already done, and dropping the record only makes the
-/// next launch pay the whole survey again. Every site states its own choice.</para>
-/// <para>The two <c>AcquireWriteLock</c> acquisitions have no token overload (CA2016 cannot see them). They are the maintenance-shaped
-/// acquisitions, the hot-table mutation with its CHECKPOINT and the instant a live path's bytes are replaced (#2463).</para>
+/// Lite's half of #1912: repairs Query Store rows (collected before #1907) that stored a flushed and a still-in-memory slice
+/// of one interval as two rows, in the hot table and the parquet archive. The slices are additive, so the read-side dedup
+/// reports a fraction of the work.
+/// <para>Runs once, at the first launch after upgrading, over the whole history. See <see cref="RepairOnStartupAsync"/>.</para>
+/// <para>Cancellation (#2465): the token reaches the lock before the connection opens (#2454). The marker read, survey and
+/// rewrite-to-temp forward it. Marker writes take <see cref="CancellationToken.None"/> because they record work already done.
+/// The <c>AcquireWriteLock</c> calls have no token overload (#2463).</para>
 /// </summary>
 public sealed partial class QueryStoreSliceRepairService
 {
@@ -100,11 +91,8 @@ public sealed partial class QueryStoreSliceRepairService
     }
 
     /// <summary>
-    /// The completion marker, in its OWN table rather than a schema-version bump. <c>RunMigrationsAsync</c> DROPS AND RECREATES tables per
-    /// version step, so a migration that drops <c>query_store_stats</c> would destroy the rows this exists to fix. A partial repair must
-    /// RETRY on the next launch, so the marker is withheld on failure, and the schema version cannot be withheld without re-running the
-    /// table-dropping migrations. The marker is written only on a FULLY successful pass. Retry is safe because the pre-fix signature
-    /// makes the repair idempotent.
+    /// The completion marker, in its own table: <c>RunMigrationsAsync</c> drops and recreates tables per version step, so the
+    /// schema version cannot be withheld for a retry. Written only on a fully successful pass, so a partial repair retries (idempotent).
     /// </summary>
     internal const string MarkerTable = "query_store_slice_repair";
 
@@ -168,11 +156,8 @@ public sealed partial class QueryStoreSliceRepairService
     }
 
     /// <summary>
-    /// Attempts recorded BEFORE the repair runs, so a repair that never returns still leaves a trace (#2748). The completion marker answers
-    /// "did this finish", and this table answers "did we try". A native fast-fail (<c>0xc0000409</c>, <c>FAST_FAIL_FATAL_APP_EXIT</c>) of
-    /// <c>duckdb.dll</c> partway through this repair is not a managed exception, so the <c>catch</c> in <see cref="RepairOnStartupAsync"/>
-    /// never runs and nothing is recorded, and the next launch repeats the same repair and the same crash. Committing the attempt before
-    /// the dangerous work is what survives that.
+    /// Attempts recorded and committed BEFORE the repair runs (#2748): a native fast-fail (<c>0xc0000409</c>) in <c>duckdb.dll</c>
+    /// skips the <c>catch</c> in <see cref="RepairOnStartupAsync"/>, so without this the next launch repeats the same crash.
     /// </summary>
     internal const string AttemptTable = "query_store_slice_repair_attempts";
 
@@ -259,18 +244,11 @@ SELECT
     internal readonly record struct AttemptState(long Count, long HotGroups, long ArchiveFiles, long UnreadableFiles);
 
     /// <summary>
-    /// Records an attempt marker and COMMITS it before the caller does anything dangerous.
-    /// <para>#2748: <see cref="CancellationToken.None"/> throughout. This bookkeeping is only worth anything if it is already durable when
-    /// the next thing goes wrong, and an abandoned write would leave a store that takes <c>duckdb.dll</c> down natively with its count
-    /// unchanged, the crash loop this marker ends. It is two statements against a table of a handful of rows, so the window that cannot be
-    /// abandoned is short (#2761).</para>
-    /// <para>The commit alone survives an abort: killing the process without unwinding (<c>Environment.FailFast</c>, or an external SIGKILL)
-    /// left a populated <c>.wal</c> beside the store, replayed on the next open, and <see cref="AttemptCountAsync"/> read the marker back
-    /// (DuckDB 1.5.5).</para>
-    /// <para>No CHECKPOINT: a committed DuckDB transaction is already flushed to the WAL, and the failure defended against is a native
-    /// <c>abort()</c> where the process dies and the machine does not. CHECKPOINT is MAINTENANCE under this store's locking model (it
-    /// reorganizes the database file, and a reader mid-query gets "Reached the end of the file"), so it belongs under the WRITE lock, which
-    /// would stall readers while this service runs un-awaited at startup.</para>
+    /// Records an attempt marker and commits it before the caller does anything dangerous (#2748).
+    /// <para><see cref="CancellationToken.None"/> throughout: an abandoned write leaves a natively crashing store with its count
+    /// unchanged (#2761).</para>
+    /// <para>No CHECKPOINT: a committed transaction is in the WAL and survives a process abort. CHECKPOINT needs the write lock and
+    /// would stall readers while this runs un-awaited at startup.</para>
     /// </summary>
     private async Task RecordAttemptAsync(long hotGroups, long archiveFiles, long unreadableFiles)
     {
@@ -803,11 +781,9 @@ HAVING SUM(pm_copies) > 1";
     internal static long RewriteCopyBytes(long fileBytes) => fileBytes + (fileBytes / 2);
 
     /// <summary>
-    /// How much DuckDB may spill to its temp folder while one archive file is rewritten (#5653): the free space, less the rewritten copy and
-    /// the store's reserve, within <see cref="RewriteSpillCeilingBytes"/>. It can be negative on a nearly full disk. An unreadable volume
-    /// (null) gets the ceiling, as compaction treats it. The caller skips the file when this is under <see cref="RewriteSpillFloorBytes"/>.
-    /// <para>The cap is not sized from the file: the rewrite aggregates only the key and measurements and needs a small fraction of the file.
-    /// If it runs out of its cap, DuckDB fails the statement and the original stays.</para>
+    /// DuckDB's spill cap for rewriting one archive file (#5653): free space less the rewritten copy and reserve, at most
+    /// <see cref="RewriteSpillCeilingBytes"/>. Can be negative on a nearly full disk. An unreadable volume (null) gets the ceiling.
+    /// The caller skips the file under <see cref="RewriteSpillFloorBytes"/>. Past the cap the statement fails and the original stays.
     /// </summary>
     internal static long RewriteSpillCapBytes(long? freeBytes, long fileBytes, long reserveBytes) =>
         freeBytes is long free
@@ -833,12 +809,8 @@ HAVING SUM(pm_copies) > 1";
     internal Func<DuckDBConnection, Task>? InsideSpillCapHook { get; set; }
 
     /// <summary>
-    /// Opens the DuckDB instance one archive file is rewritten on (#5653): its own in-memory instance with its own <c>temp_directory</c>,
-    /// <c>max_temp_directory_size</c> and <c>memory_limit</c>, as archive compaction does (<see cref="ParquetCompaction.MergeBatchToFile"/>).
-    /// <para>Not the store's instance, because those settings are instance-wide and the repair runs un-awaited at startup while the UI reads.
-    /// A cap there would hold every other query to it.</para>
-    /// <para>If setup fails, the connection is disposed before the error leaves. <paramref name="afterOpen"/> is a test seam (null in
-    /// production) that runs inside that guard.</para>
+    /// Opens a private in-memory DuckDB instance for one archive rewrite (#5653), because temp and memory limits are instance-wide
+    /// and the UI reads while the repair runs. Disposed if setup fails. <paramref name="afterOpen"/> is a test seam.
     /// </summary>
     internal static async Task<DuckDBConnection> OpenRewriteInstanceAsync(
         string spillDirectory, long capBytes, CancellationToken cancellationToken,
@@ -1051,16 +1023,11 @@ COPY (
     }
 
     /// <summary>
-    /// Promotes a rewritten file over the original and makes the store able to READ it. Both live in one helper so a caller cannot forget one.
-    /// <para>DuckDB caches a parquet file's state against its PATH at INSTANCE scope, so after an in-place swap every read, on new connections
-    /// too, fails with "No magic bytes found at end of file" until restart. The swap evicts the cache and rebuilds the archive views.
-    /// A hand-rolled <c>File.Move</c> breaks the archive it just fixed.</para>
-    /// <para>The eviction is the <c>enable_external_file_cache</c> OFF/ON toggle. <c>PRAGMA clear_cache</c> does not exist and
-    /// <c>enable_object_cache</c> is a different cache.</para>
-    /// <para>Monthly archive compaction (#5377) does not need it: on DuckDB 1.5.5 the trap did not reproduce because
-    /// <c>validate_external_file_cache</c> defaults to <c>VALIDATE_ALL</c>.
-    /// <c>ArchiveCompactionLowDiskTests.ACompactedMonthFile_ReadsItsNewBytes_OnTheSameInstanceThatReadItBefore</c> pins it. If it fails after
-    /// a DuckDB upgrade, compaction's swap needs the eviction too.</para>
+    /// Swaps a rewritten file over the original, evicts DuckDB's cache and rebuilds the archive views. DuckDB keys parquet state on
+    /// PATH at instance scope, so otherwise every read fails with "No magic bytes found at end of file" until restart.
+    /// The eviction is the <c>enable_external_file_cache</c> OFF/ON toggle.
+    /// <para>Archive compaction (#5377) skips it: <c>validate_external_file_cache</c> defaults to <c>VALIDATE_ALL</c>, pinned by
+    /// <c>ArchiveCompactionLowDiskTests.ACompactedMonthFile_ReadsItsNewBytes_OnTheSameInstanceThatReadItBefore</c>.</para>
     /// </summary>
     private async Task PromoteRewrittenFileAsync(
         DuckDBConnection connection, string originalPath, string tempPath, CancellationToken cancellationToken)
@@ -1113,15 +1080,11 @@ COPY (
     }
 
     /// <summary>
-    /// The SELECT that rewrites one archive file with its split slices collapsed (#5653).
-    /// <para>A narrow aggregate (the key, the first row's position and the recombined measurements, no text column) is joined back to the
-    /// file on that position. The result keeps the join's order, which is the file's own order in all but a handful of rows.</para>
-    /// <para>No ORDER BY, on purpose: sorting back would sort the whole wide row, and a measured generated file went from 38.2 s with no spill
-    /// to 87.6 s and 9.3 times its size in spill. <see cref="RewriteArchiveFileAsync"/> holds the READ lock for the whole rewrite, so a
-    /// slower rewrite blocks UI reads behind a queued collector write. Row order affects only file size and row group pruning. No Lite reader
-    /// depends on file order (every LIMIT that picks a row, and every "latest" pick, carries its own ORDER BY or <c>arg_max</c>).</para>
-    /// <para>The recombined values are cast back to the column's own type, since <c>SUM</c> of a BIGINT is a HUGEINT that parquet stores as
-    /// DOUBLE. A group of one row is not recombined, so its row passes through byte for byte.</para>
+    /// The SELECT that rewrites one archive file with its split slices collapsed (#5653): a narrow aggregate joined back on row position.
+    /// <para>No ORDER BY: sorting the whole wide row costs time and spill while <see cref="RewriteArchiveFileAsync"/> holds the
+    /// READ lock. No Lite reader depends on file order.</para>
+    /// <para>Sums are cast back to the column type (a BIGINT <c>SUM</c> is a HUGEINT, which parquet stores as DOUBLE).
+    /// A group of one row passes through unchanged.</para>
     /// </summary>
     internal static string BuildRewriteSelect(
         IReadOnlyList<(string Name, string Type)> columns, IReadOnlyList<string> key, string escapedPath)
