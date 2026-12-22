@@ -3423,16 +3423,18 @@ public sealed class PgPlanCaptureGuardedCastLiveTests
 
     private static async Task<List<(long? QueryId, double? DurationMs, string? Plan)>> RunAsync(NpgsqlConnection connection, bool binary, string body, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand(OverLiteralBody(binary), connection);
+        var parameters = PgPlanCaptureCollector.Instance.BuildQuery(Context(binary)).Parameters;
+        await using var command = LiveTailQuery.Command(new CollectorQuery(OverLiteralBody(binary), parameters), connection);
         command.Parameters.AddWithValue("body", body);
         var rows = new List<(long?, double?, string?)>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
             var plan = reader.IsDBNull(2) ? null : reader.GetString(2);
-            /* The logging-collector marker arms read the rig's own settings; they're not what this test is about, and neither is the resume row. */
+            /* The logging-collector marker arms read the rig's own settings; they're not what this test is about, and neither are the resume and seen rows. */
             if (plan == PgLoggingCollectorOffException.Marker || plan == PgNoStderrLogFileException.Marker
-                || (plan is not null && plan.StartsWith(PgServerLogTail.ResumeRowPrefix, StringComparison.Ordinal)))
+                || (plan is not null && (plan.StartsWith(PgServerLogTail.ResumeRowPrefix, StringComparison.Ordinal)
+                    || plan.StartsWith("pm-log-seen|", StringComparison.Ordinal))))
             {
                 continue;
             }
