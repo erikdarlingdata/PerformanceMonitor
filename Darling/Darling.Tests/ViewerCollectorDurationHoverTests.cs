@@ -9,10 +9,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Runtime.ExceptionServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
