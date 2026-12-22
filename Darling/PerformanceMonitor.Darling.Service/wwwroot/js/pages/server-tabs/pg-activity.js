@@ -185,7 +185,7 @@ export function pgConnectionNote(data) {
 
 let pgConnectionGroupBy = "user";
 
-export function pgConnectionBreakdownPanel(server, ctx) {
+export function pgConnectionBreakdownPanel(read, server, ctx) {
   let current = null;
   let drawing = null;
   const outer = getPanelSignal();
@@ -205,7 +205,7 @@ export function pgConnectionBreakdownPanel(server, ctx) {
     const word = PG_CONNECTION_GROUPINGS.find((g) => g.value === pgConnectionGroupBy) || PG_CONNECTION_GROUPINGS[2];
     const panel = tablePanel(
       "Connections by " + word.label,
-      "get_pg_connections",
+      read,
       { server, hours: ctx.hours, group_by: pgConnectionGroupBy, limit: 25 },
       "groups",
       pgConnectionColumns(pgConnectionGroupBy),

@@ -1571,7 +1571,7 @@ export const POSTGRES_TABS = [
          without a third and fourth column of block counts to be misread as a workload measure. */
       /* #12769: who holds the connections, and how the count moves. */
       ...fanout("get_pg_connection_trend", { server, hours: ctx.hours }, pgConnectionTrendSpecs(ctx)),
-      pgConnectionBreakdownPanel(server, ctx),
+      pgConnectionBreakdownPanel("get_pg_connections", server, ctx),
       ...fanout("get_pg_database_stats", { server, hours: ctx.hours, limit: 20 }, [
         {
           title: "Database Activity",
