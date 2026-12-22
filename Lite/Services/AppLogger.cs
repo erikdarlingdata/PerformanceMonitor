@@ -10,6 +10,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.AccessControl;
 using System.Text;
 using System.Threading;
 using Microsoft.Extensions.Logging;
@@ -47,11 +48,27 @@ public static class AppLogger
     /// <see cref="Helpers.MethodProfiler"/>, and covers reproducing a bug and sending the logs.
     /// </summary>
     internal const int RetentionDays = 7;
+
+    /// <summary>
+    /// #12590: the most lines kept for a retry while the log file cannot be written. The oldest go first, and the next
+    /// write that succeeds says how many went.
+    /// </summary>
+    internal const int MaxHeldLines = 10_000;
+
+    /// <summary>#12590: the tries of a flush that has no next flush, and the wait between them (75 ms of waiting at most).</summary>
+    private const int ExitFlushAttempts = 4;
+    private static readonly TimeSpan ExitFlushRetryDelay = TimeSpan.FromMilliseconds(25);
+
     private static readonly ConcurrentQueue<string> s_buffer = new();
     private static readonly Timer s_flushTimer;
     private static string s_logDirectory = "";
     private static bool s_initialized;
     private static readonly object s_flushLock = new();
+
+    /* #12590: the lines of a failed write, older than anything in s_buffer, and how many were dropped from their front.
+       Both are written under s_flushLock. */
+    private static volatile List<string>? s_held;
+    private static int s_droppedLines;
 
     static AppLogger()
     {
@@ -287,9 +304,11 @@ public static class AppLogger
     /// </summary>
     private static void Log(string level, string source, string message)
     {
-        var line = LogLineText.Clean($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level,-5}] [{source}] {message}");
-        s_buffer.Enqueue(line);
+        s_buffer.Enqueue(FormatLine(level, source, message));
     }
+
+    private static string FormatLine(string level, string source, string message) =>
+        LogLineText.Clean($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level,-5}] [{source}] {message}");
 
     /// <summary>
     /// Removes and returns everything buffered but not yet written, so a test can observe whether the gate ADMITTED a call.
@@ -298,7 +317,51 @@ public static class AppLogger
     /// </summary>
     internal static List<string> DrainBufferedLines()
     {
-        var lines = new List<string>();
+        lock (s_flushLock)
+        {
+            var lines = TakePendingLines();
+            s_held = null;
+            s_droppedLines = 0;
+            return lines;
+        }
+    }
+
+    public static void Flush()
+    {
+        if (!s_initialized || (s_buffer.IsEmpty && s_held is null)) return;
+
+        FlushTo(s_logDirectory);
+    }
+
+    /// <summary>
+    /// <see cref="Flush"/> for a process that is about to exit: a failed write is tried again after a short wait, because
+    /// there is no next flush (#12590).
+    /// </summary>
+    public static void FlushBeforeExit()
+    {
+        if (!s_initialized) return;
+
+        FlushToBeforeExit(s_logDirectory);
+    }
+
+    /// <summary>The write half of <see cref="FlushBeforeExit"/>, also for a process that never ran <see cref="Initialize"/>.</summary>
+    /// <param name="pause">Waits between tries. A test passes its own.</param>
+    /// <returns>True when nothing is left to write.</returns>
+    internal static bool FlushToBeforeExit(string logDirectory, Action<TimeSpan>? pause = null)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            if (FlushTo(logDirectory)) return true;
+            if (attempt == ExitFlushAttempts) return false;
+
+            (pause ?? Thread.Sleep)(ExitFlushRetryDelay);
+        }
+    }
+
+    /* The held lines of a failed write first, then what was buffered since. Call under s_flushLock. */
+    private static List<string> TakePendingLines()
+    {
+        var lines = s_held ?? new List<string>();
         while (s_buffer.TryDequeue(out var line))
         {
             lines.Add(line);
@@ -307,51 +370,80 @@ public static class AppLogger
         return lines;
     }
 
-    public static void Flush()
-    {
-        if (!s_initialized || s_buffer.IsEmpty) return;
-
-        FlushTo(s_logDirectory);
-    }
-
     /// <summary>
     /// The write half of <see cref="Flush"/>, taking the directory so a test can drive a real write without
     /// <see cref="Initialize"/>, which repoints the process's logging and starts the 5s timer (as for <see cref="CleanOldLogs"/>
-    /// and <see cref="DrainBufferedLines"/>, #4281). Never throws: a bad directory or encoding failure is caught and swallowed.
+    /// and <see cref="DrainBufferedLines"/>, #4281). Never throws. A write that fails keeps the batch, in order, for the next
+    /// call, up to <see cref="MaxHeldLines"/> lines (#12590).
     /// </summary>
-    internal static void FlushTo(string logDirectory)
+    /// <returns>True when nothing is left to write.</returns>
+    internal static bool FlushTo(string logDirectory)
     {
-        /* Serialize flushes: the 5s timer and Shutdown() can call Flush concurrently, and two
-           File.AppendAllText calls to the same file throw — which the catch below would swallow,
-           silently dropping the lines already dequeued from the buffer. */
+        /* Serialize flushes: the 5s timer and Shutdown() can call Flush concurrently, and the held batch is shared. */
         lock (s_flushLock)
         {
+            var batch = TakePendingLines();
+            if (batch.Count == 0) return true;
+
             try
             {
                 var sb = new StringBuilder();
-                while (s_buffer.TryDequeue(out var line))
+                if (s_droppedLines > 0)
+                {
+                    sb.AppendLine(FormatLine("WARN", "AppLogger",
+                        $"{s_droppedLines} older log lines were dropped because the log file could not be written."));
+                }
+
+                foreach (var line in batch)
                 {
                     sb.AppendLine(line);
                 }
 
-                if (sb.Length > 0)
+                /* #4281 review: a strict UTF-8 encoder throws on a lone surrogate, dropping the whole batch. */
+                var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(sb.ToString());
+                var logFile = Path.Combine(logDirectory, $"lite_{DateTime.Now:yyyyMMdd}.log");
+                using (var stream = OpenForAppend(logFile))
                 {
-                    var logFile = Path.Combine(logDirectory, $"lite_{DateTime.Now:yyyyMMdd}.log");
-                    /* #4281 review: AppendAllText's strict UTF-8 encoder throws on a lone surrogate, dropping the whole batch. */
-                    File.AppendAllText(logFile, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    stream.Write(bytes);
                 }
+
+                s_held = null;
+                s_droppedLines = 0;
+                return true;
             }
             catch
             {
                 /* Don't let logging failures crash the app */
+                var excess = batch.Count - MaxHeldLines;
+                if (excess > 0)
+                {
+                    batch.RemoveRange(0, excess);
+                    s_droppedLines += excess;
+                }
+
+                s_held = batch;
+                return false;
             }
         }
     }
 
+    /* #12590: two Lite processes write the same daily file. The handle asks for append access only, so Windows puts each
+       write at the end of the file whatever the other process wrote since the open, and it lets the other one write too.
+       A FileMode.Append FileStream tracks its own position, so two of those would overwrite each other. The buffer size of
+       1 sends the batch to Windows as one write. */
+    private static FileStream OpenForAppend(string path) =>
+        new FileInfo(path).Create(
+            FileMode.OpenOrCreate,
+            FileSystemRights.AppendData | FileSystemRights.Synchronize,
+            FileShare.ReadWrite,
+            bufferSize: 1,
+            FileOptions.None,
+            fileSecurity: null);
+
     public static void Shutdown()
     {
         s_flushTimer.Change(Timeout.Infinite, Timeout.Infinite);
-        Flush();
+        FlushBeforeExit();
         s_flushTimer.Dispose();
     }
 

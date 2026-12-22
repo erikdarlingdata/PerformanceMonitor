@@ -206,6 +206,13 @@ public sealed class SingleInstanceFailureTests
         Assert.Equal(dialogs, shown.Count);
         Assert.All(shown, text => Assert.Equal("the reason", text));
     }
+
+    /// <summary>#12590: a headless start that leaves the other instance running is not a success to a scheduled task.</summary>
+    [Theory]
+    [InlineData(true, 4)]
+    [InlineData(false, 0)]
+    public void TheStartPlan_MapsAHandoffExit_ToItsOwnCodeOnlyWhenHeadless(bool headless, int expected) =>
+        Assert.Equal(expected, new LiteStartupPlan(Headless: headless, Stop: false).ExitCodeAfterHandoff());
 }
 
 /// <summary>

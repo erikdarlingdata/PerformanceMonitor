@@ -78,6 +78,18 @@ public sealed record LiteStartupPlan(bool Headless, bool Stop, bool PrintMcpToke
     public const int ExitInitFailed = 3;
 
     /// <summary>
+    /// #12590: the exit code of a headless start that ends because another instance owns the single-instance slot. This start
+    /// does not run and did not replace the other one, which a 0 would record as success.
+    /// </summary>
+    public const int ExitOtherInstanceRunning = 4;
+
+    /// <summary>
+    /// The exit code of a start that ends in the single-instance check without failing. A start with a window has handed over
+    /// to the running instance and ends with 0.
+    /// </summary>
+    public int ExitCodeAfterHandoff() => Headless ? ExitOtherInstanceRunning : 0;
+
+    /// <summary>
     /// #9197: the single-instance mutex could not be created or opened and no other instance is running. Both start
     /// modes end with <see cref="ExitInitFailed"/> so a scheduled task's restart-on-failure can fire. A start with a
     /// window first shows <paramref name="showDialog"/> once, a headless start logs the reason only.
@@ -360,8 +372,7 @@ public static class StopCommand
         if (!Directory.Exists(logDirectory))
             return false;
 
-        AppLogger.FlushTo(logDirectory);
-        return true;
+        return AppLogger.FlushToBeforeExit(logDirectory);
     }
 }
 
@@ -392,8 +403,7 @@ public static class StartFailureLog
             return false;
         }
 
-        AppLogger.FlushTo(logDirectory);
-        return true;
+        return AppLogger.FlushToBeforeExit(logDirectory);
     }
 }
 
