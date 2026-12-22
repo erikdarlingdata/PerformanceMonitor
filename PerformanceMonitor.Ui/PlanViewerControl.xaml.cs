@@ -613,35 +613,12 @@ public partial class PlanViewerControl : UserControl
 
         if (hasActualTimes)
         {
-            StatementsGrid.Columns.Add(new DataGridTextColumn
-            {
-                Header = "CPU",
-                Binding = new System.Windows.Data.Binding("CpuDisplay"),
-                Width = new DataGridLength(70),
-                IsReadOnly = true,
-                SortMemberPath = "CpuMs"
-            });
-            StatementsGrid.Columns.Add(new DataGridTextColumn
-            {
-                Header = "Elapsed",
-                Binding = new System.Windows.Data.Binding("ElapsedDisplay"),
-                Width = new DataGridLength(70),
-                IsReadOnly = true,
-                SortMemberPath = "ElapsedMs"
-            });
+            StatementsGrid.Columns.Add(TimeColumn("CPU", "CpuDisplay", "CpuMs"));
+            StatementsGrid.Columns.Add(TimeColumn("Elapsed", "ElapsedDisplay", "ElapsedMs"));
         }
 
         if (hasUdf)
-        {
-            StatementsGrid.Columns.Add(new DataGridTextColumn
-            {
-                Header = "UDF",
-                Binding = new System.Windows.Data.Binding("UdfDisplay"),
-                Width = new DataGridLength(70),
-                IsReadOnly = true,
-                SortMemberPath = "UdfMs"
-            });
-        }
+            StatementsGrid.Columns.Add(TimeColumn("UDF", "UdfDisplay", "UdfMs"));
 
         if (!hasActualTimes)
         {
@@ -703,6 +680,50 @@ public partial class PlanViewerControl : UserControl
         StatementsGrid.ItemsSource = rows;
     }
 
+    /// <summary>Wide enough for 59m 59s whole at the grid's font, with the cell's padding.</summary>
+    private const double TimeColumnWidth = 76;
+
+    /// <summary>
+    /// A Statements time column (#12749). A value too long for the cell ends in an ellipsis and the cell's tooltip holds
+    /// all of it. An empty cell has no tooltip.
+    /// </summary>
+    private static DataGridTextColumn TimeColumn(string header, string displayPath, string sortPath) => new()
+    {
+        Header = header,
+        Binding = new System.Windows.Data.Binding(displayPath),
+        Width = new DataGridLength(TimeColumnWidth),
+        IsReadOnly = true,
+        SortMemberPath = sortPath,
+        ElementStyle = TimeCellStyle
+    };
+
+    private static readonly Style TimeCellStyle = BuildTimeCellStyle();
+
+    private static Style BuildTimeCellStyle()
+    {
+        var style = new Style(typeof(TextBlock), DataGridTextColumn.DefaultElementStyle);
+        style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
+        style.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, new System.Windows.Data.Binding(nameof(TextBlock.Text))
+        {
+            RelativeSource = System.Windows.Data.RelativeSource.Self,
+            Converter = EmptyTextToNull.Instance
+        }));
+        style.Seal();
+        return style;
+    }
+
+    /// <summary>Turns an empty string into null, which gives a tooltip nothing to show.</summary>
+    private sealed class EmptyTextToNull : System.Windows.Data.IValueConverter
+    {
+        internal static readonly EmptyTextToNull Instance = new();
+
+        public object? Convert(object? value, Type targetType, object? parameter, System.Globalization.CultureInfo culture) =>
+            value is string { Length: > 0 } text ? text : null;
+
+        public object ConvertBack(object? value, Type targetType, object? parameter, System.Globalization.CultureInfo culture) =>
+            throw new NotSupportedException();
+    }
+
     private void StatementsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (StatementsGrid.SelectedItem is StatementRow row)
@@ -732,9 +753,23 @@ public partial class PlanViewerControl : UserControl
         CloseStatementsPanel();
     }
 
+    /// <summary>
+    /// The default width, or the width the grid's columns need when that is more, so it opens with no sideways scroll bar (#12749).
+    /// The Query column counts at the <see cref="DataGridFillColumn"/> floor; the vertical scroll bar and the panel border are added.
+    /// </summary>
+    private double StatementsOpeningWidth()
+    {
+        var otherColumns = StatementsGrid.Columns.Where(c => c.Header as string != "Query").Sum(c => c.Width.Value);
+        var needed = otherColumns + DataGridFillColumn.MinFillWidth + SystemParameters.VerticalScrollBarWidth + StatementsPanelBorderWidth;
+        return Math.Max(PlanPanelLayout.DefaultStatementsWidth, Math.Ceiling(needed));
+    }
+
+    /// <summary>The right border of the Statements panel, in px (the panel's BorderThickness in the XAML).</summary>
+    private const double StatementsPanelBorderWidth = 1;
+
     private void ShowStatementsPanel()
     {
-        _statementsWidth = PlanPanelLayout.DefaultStatementsWidth;
+        _statementsWidth = StatementsOpeningWidth();
         _statementsOpenedLast = true;
         if (_closedByFit == SidePanel.Statements)
             _closedByFit = SidePanel.None;
