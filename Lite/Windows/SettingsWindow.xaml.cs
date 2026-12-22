@@ -864,8 +864,8 @@ public partial class SettingsWindow : Window
     /// <summary>
     /// #2413: gates <c>MainWindow.CheckForUpdatesOnStartupAsync</c> and defaults to on. Written through its own
     /// <see cref="App.WriteSetting"/> call, not <c>SaveAlertSettings</c>: it is application behavior, so it must not gray out
-    /// with the "Enable notifications" switch, Restore Defaults must not reset it, and it stays out of the
-    /// <c>LiteSaveAlertSettings_PersistsEveryStaticItAssigns</c> drift guard. AboutWindow's check stays unconditional because
+    /// with the "Enable notifications" switch, Restore Defaults must not reset it, and it is no alert setting:
+    /// the alert Save neither sets nor writes it. AboutWindow's check stays unconditional because
     /// opening About is asking. Lite has no Help menu, so the tooltip says "the sidebar's About button".
     /// </summary>
     private void LoadCheckForUpdates()
@@ -964,7 +964,7 @@ public partial class SettingsWindow : Window
         QueryStoreBackfillCheckBox.IsChecked = App.QueryStoreBackfillEnabled;
         AnalysisNotificationsCheckBox.IsChecked = App.AnalysisNotificationsEnabled;
         AnalysisIntervalBox.Text = App.AnalysisIntervalMinutes.ToString();
-        AnalysisNotifySeverityBox.Text = App.AnalysisNotifySeverity.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+        AnalysisNotifySeverityBox.Text = SettingsNumberText.Format(App.AnalysisNotifySeverity);
         AnalysisNotifyCooldownBox.Text = App.AnalysisNotifyCooldownMinutes.ToString();
         /* #3712: checked = digest (the shipped default), unchecked = page. */
         AnalysisUncorroboratedDigestCheckBox.IsChecked = App.AnalysisUncorroboratedRoute == FindingRoute.Digest;

@@ -7,17 +7,19 @@
  */
 
 using System;
-using System.IO;
-using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
-using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
+
+/* #1776 own-store: the live test mints its own scratch database through ScratchPostgres and touches nothing on the
+   shared one. */
 
 /// <summary>
 /// #1837 (minimal core), Darling half: an enumerated collector whose enumeration query returns NO items
@@ -27,8 +29,8 @@ namespace Darling.Tests;
 /// twin of Lite's per-run telemetry slot. Lite.Tests (<c>EmptyEnumerationNoteTests</c>) pins
 /// the same contract on the same shared constant; parity is the point.
 ///
-/// The zero-items branch needs a live SQL Server, so its wiring is pinned at source (the #1805
-/// DarlingLockTimeoutYieldTests idiom). The record's carrying behavior is pinned for real.
+/// The zero-items branch needs a live SQL Server. The record's carrying behavior and the read that shows the note are
+/// tested for real.
 /// </summary>
 public sealed class DarlingEmptyEnumerationNoteTests
 {
@@ -61,43 +63,46 @@ public sealed class DarlingEmptyEnumerationNoteTests
 
     /* ── #1837 health visibility: the note gets its own column, and it is NOT an error ── */
 
+    /// <summary>The viewer's per-server read maps the note, its count and the inventory flag by ordinal, so a collector
+    /// that reads nothing shows its note and not a plain healthy row. The fleet read carries no message text: ranking
+    /// messages across the fleet turns its aggregate into a sort of the whole window (#1855).</summary>
     [Fact]
-    public void The_Per_Server_Health_Read_Projects_The_Columns_Its_Mapper_Reads_And_The_Fleet_Read_Projects_No_Message()
+    public async Task The_Viewers_Health_Read_Carries_The_Note_Of_A_Collector_That_Read_Nothing()
     {
-        /* The per-server read is the one statement that feeds the viewer's mapper (MapHealthRow), ordinal for ordinal: a column
-           added to the mapper alone would make the read throw on the new ordinal at runtime, a defect no per-SQL test would
-           catch, because each SQL string is individually valid. The fleet-cumulative statement that once shared the mapper was
-           removed (#4999); the status bar and the Overview cards read the by-server fleet statement through a mapper of their own. */
-        var source = ReadRepoFile(Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.CollectionHealth.cs"));
-
-        var perServer = ViewerDataService.CollectionHealthSql;
-        var fleet = ViewerDataService.FleetCollectionHealthByServerSql;
-        foreach (var column in new[] { "AS last_note", "AS note_count", "AS has_user_databases" })
+        var connectionString = System.Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(connectionString), "Set DARLING_TEST_PG to a Postgres connection string.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using (var store = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = "collect,config,public" }.ConnectionString))
         {
-            Assert.Contains(column, perServer);
+            await store.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(store, ct);
+            await using var seed = new NpgsqlCommand(
+                """
+                INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
+                VALUES (1, 1837, 'example-sql-01', 'query_store', (now() AT TIME ZONE 'UTC') - INTERVAL '10 minutes', 5, 'SUCCESS', $1, 0),
+                       (2, 1837, 'example-sql-01', 'query_store', (now() AT TIME ZONE 'UTC') - INTERVAL '5 minutes', 5, 'SUCCESS', $1, 0);
+                """, store);
+            seed.Parameters.AddWithValue(EnumeratedCollectorDriver.EmptyEnumerationMessage);
+            await seed.ExecuteNonQueryAsync(ct);
+            await using var inventory = new NpgsqlCommand(
+                """
+                INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, database_id)
+                VALUES (1, (now() AT TIME ZONE 'UTC') - INTERVAL '5 minutes', 1837, 'example-sql-01', 'example_db', 5);
+                """, store);
+            await inventory.ExecuteNonQueryAsync(ct);
         }
 
-        Assert.Contains("LastNote = reader.IsDBNull(11)", source);
-        Assert.Contains("NoteCount = reader.IsDBNull(12)", source);
-        Assert.Contains("TargetHasUserDatabases = !reader.IsDBNull(13)", source);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, @"\bMapHealthRow\(reader\)"));
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var row = Assert.Single(await viewer.GetCollectionHealthAsync(1837, ct));
 
-        /* #1855: the fleet read carries band INPUTS and not exemplar TEXT. No surface renders a fleet row's message, and ranking
-           them turns a parallel hash aggregate into a serial sort of the whole window (measured 0.84s -> 13.9s over 200 servers /
-           4M rows on PG 18.4). Pinned so a future edit that "completes the parity" has to meet the cost first. The per-server read
-           owns the exemplars outright: real text, never a NULL placeholder, and the note_count aggregate (order-independent and
-           cheap) is real there. */
-        Assert.DoesNotContain("last_error", fleet);
-        Assert.DoesNotContain("AS last_note", fleet);
-        Assert.DoesNotContain("ROW_NUMBER()", fleet);
-        Assert.Contains("COUNT(CASE WHEN status = 'SUCCESS' THEN error_message END) AS note_count", perServer);
-        Assert.DoesNotContain("CAST(NULL AS text)", perServer);
+        Assert.Equal(EnumeratedCollectorDriver.EmptyEnumerationMessage, row.LastNote);
+        Assert.Equal(2, row.NoteCount);
+        Assert.True(row.TargetHasUserDatabases);
 
-        /* #1852 holds the same line for the same reasons plus one of its own: the fleet read groups server_id INTO the result,
-           so there is no single server to probe an inventory for, and a truthful fleet version would be a cross-collector join
-           across every server on a query the status bar re-runs on every refresh. The per-server read owns the subquery. */
-        Assert.Contains("FROM v_database_size_stats", perServer);
-        Assert.DoesNotContain("v_database_size_stats", fleet);
+        var fleetRow = Assert.Single((await viewer.GetFleetCollectionHealthByServerAsync(ct))[1837]);
+        Assert.Null(fleetRow.LastNote);
+        Assert.Null(fleetRow.LastError);
     }
 
     [Fact]

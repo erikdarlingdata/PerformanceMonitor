@@ -240,15 +240,7 @@ if (args.Length > 0 && DarlingCliCommands.IsHardenFilesVerb(args[0]))
 
     /* #5700: --tls-key-files-only runs just the TLS key-file step, for the install and upgrade scripts (not in the
        help text). The other argument, if any, is the config path. */
-    if (!DarlingCliCommands.TryParseHardenFilesArgs(args.Skip(1).ToArray(), out var configPath, out var tlsKeyFilesOnly, out var hardenFilesUsage))
-    {
-        Console.Error.WriteLine(hardenFilesUsage);
-        return 1;
-    }
-
-    return tlsKeyFilesOnly
-        ? DarlingCliCommands.HardenTlsKeyFilesOnly(configPath, Console.Out, Console.Error)
-        : DarlingCliCommands.HardenFiles(configPath, Console.Out, Console.Error);
+    return DarlingCliCommands.RunHardenFiles(args.Skip(1).ToArray(), Console.Out, Console.Error);
 }
 
 /* CLI verb: --grant-cert-key-access (#7718) - give the service account Read on the private key of a certificate in a

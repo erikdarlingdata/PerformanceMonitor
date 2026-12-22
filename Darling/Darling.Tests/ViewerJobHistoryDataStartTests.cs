@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -18,7 +17,6 @@ using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -42,17 +40,6 @@ public sealed class ViewerJobHistoryDataStartTests : IDisposable
 
     /* A store nothing listens on: a probe that starts a query against it fails, one that does not returns at once. */
     private const string UnreachableStore = "Host=127.0.0.1;Port=1;Username=nobody;Database=nothing;Timeout=3;Pooling=false";
-
-    private static string ViewerFile(string file) => ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
-
-    private static int Matches(string source, string pattern) => Regex.Matches(source, pattern).Count;
-
-    private static string MethodBody(string source, string signaturePattern)
-    {
-        var match = Regex.Match(source, signaturePattern + @".*?\r?\n    \}\r?\n", RegexOptions.Singleline);
-        Assert.True(match.Success, $"{signaturePattern} was not found");
-        return match.Value;
-    }
 
     private static DateTime? At(int days, int hours = 0) => RangeStart.AddDays(days).AddHours(hours);
 
@@ -87,26 +74,6 @@ public sealed class ViewerJobHistoryDataStartTests : IDisposable
     }
 
     // ── The tab: one start for the read and the probe, the note after the rows ──
-
-    [Fact]
-    public void TheTab_WorksOutTheWindowsStartOnce_AndHandsItToTheReadAndTheProbe()
-    {
-        var load = MethodBody(ViewerFile("JobHistoryTab.xaml.cs"), @"private async Task LoadJobsAsync\(");
-
-        /* #5562: the window comes from the picker once; its start and end are the ones the read and the probe take. */
-        Assert.Equal(1, Matches(load, @"var nowUtc = windowEndUtc;"));
-        Assert.Equal(1, Matches(load, @"var sinceUtc = windowStartUtc;"));
-        Assert.Equal(1, Matches(load, @"ViewerTimeRangeWindow\.Window\("));
-        Assert.Equal(0, Matches(load, @"DateTime\.UtcNow\.AddHours"));
-        Assert.Equal(1, Matches(load, @"var dataStartTask = ViewerServerTab\.Timed\(timer,\s*""data start read"",\s*_dataService\.GetJobHistoryDataStartAsync\(serverId,\s*sinceUtc,\s*nowUtc,\s*loadToken\)\);"));
-        /* #5562 R6: a finished range hands its end to the read, so the end bound lands before the row cap. */
-        /* #5703: and the tab's Status and Category, so the row cap counts only the runs the grid shows. */
-        Assert.Equal(1, Matches(load, @"var readTask = ViewerServerTab\.Timed\(timer,\s*""job history read"",\s*_dataService\.GetJobHistoryAsync\(sinceUtc,\s*serverId,\s*RowCap,\s*untilUtc:\s*windowIsLive \? null : windowEndUtc,\s*runStatus:\s*statusFilter,\s*category:\s*categoryFilter,\s*cancellationToken:\s*loadToken\)\)"));
-        /* The probe starts beside the read, not after it. */
-        Assert.True(
-            load.IndexOf("GetJobHistoryDataStartAsync(", StringComparison.Ordinal) < load.IndexOf("var readTask = ViewerServerTab.Timed(timer, \"job history read\"", StringComparison.Ordinal),
-            "the probe starts after the read has been awaited");
-    }
 
     // ── What the note says ──
 
@@ -198,5 +165,4 @@ public sealed class ViewerJobHistoryDataStartTests : IDisposable
         Assert.Null(BannerFor(failed, [null, At(5)]));
         Assert.Equal("Showing since 2026-09-04 00:00:00", BannerFor(At(3), [null, At(4)]));
     }
-
 }

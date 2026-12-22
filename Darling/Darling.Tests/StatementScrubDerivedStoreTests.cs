@@ -8,9 +8,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -95,33 +93,6 @@ public sealed class StatementScrubDerivedStoreTests
     {
         Assert.Null(DerivedStoreScrub.Json("{ this is not json"));
     }
-
-    /// <summary>
-    /// The managed-role <c>config.record_custom_alert_resolution</c> function (R10 verdict: it cannot hold a
-    /// statement). Its only caller is <c>CustomAlertTeardown.WriteTeardownResolutionAsync</c>, which builds
-    /// <c>detail_text</c> from the server name, the operator-typed rule name (newline-stripped and capped) and one of
-    /// three fixed reasons. Nothing there reads a collected row. If that message ever starts to carry collected text,
-    /// this pin fails and the write has to go through <see cref="DerivedStoreScrub.Text"/>.
-    /// </summary>
-    [Fact]
-    public void TheCustomAlertResolutionRowCarriesNoCollectedText()
-    {
-        var evaluator = File.ReadAllText(RepoPath("Darling/PerformanceMonitor.Darling.Storage/CustomAlertTeardown.cs"));
-        Assert.Contains("$\"{serverName}: {safeName} resolved because {reason}\"", evaluator, StringComparison.Ordinal);
-        Assert.Contains("RecordCustomAlertResolutionAsync(serverId, serverName, title, message)", evaluator, StringComparison.Ordinal);
-
-        var callers = Directory.EnumerateFiles(RepoPath("Darling"), "*.cs", SearchOption.AllDirectories)
-            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                     && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                     && !f.Contains($"{Path.DirectorySeparatorChar}Darling.Tests{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            .Where(f => File.ReadAllText(f).Contains(".RecordCustomAlertResolutionAsync(", StringComparison.Ordinal))
-            .Select(Path.GetFileName)
-            .ToList();
-        Assert.Equal(new[] { "CustomAlertTeardown.cs" }, callers);
-    }
-
-    private static string RepoPath(string relative, [CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..", relative));
 }
 
 /// <summary>

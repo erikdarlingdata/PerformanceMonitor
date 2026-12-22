@@ -179,18 +179,6 @@ public sealed class JobHistoryPageTests
     }
 
     [Fact]
-    public void TheReaderBoundsTheRunsByTheEndBeforeTheRowLimit()
-    {
-        // R6: the end is applied in SQL (JobHistoryFilter.UntilUtc), inside the per-server top-N, and again exactly in C# before the cap.
-        var reader = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "DarlingJobHistoryReader.cs").ReplaceLineEndings("\n");
-        Assert.Contains("AND   jh.run_datetime <= ${UntilParam(firstParam)} + make_interval(mins => so.offset_minutes)", reader);
-        Assert.Contains("return ApplyWindow(rows, sinceUtc, limit, filter?.UntilUtc);", reader);
-        var tool = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpJobTools.cs").ReplaceLineEndings("\n");
-        Assert.Matches(@"windowEnd,\s*min_duration_seconds\)\s*(?:\{|;)", tool);
-        Assert.Contains("DarlingJobHistoryReader.GetAsync(", tool);
-    }
-
-    [Fact]
     public void TheFiltersReachTheReadAndSurviveARebuild()
     {
         var run = Run();

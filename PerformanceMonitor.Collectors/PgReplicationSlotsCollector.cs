@@ -66,7 +66,11 @@ public sealed class PgReplicationSlotsCollector : PostgresCollectorDefinitionBas
 
        The LSN reference must switch on recovery state: pg_current_wal_lsn() ERRORS on a standby, so a
        reader target would fail the whole collection. pg_last_wal_receive_lsn() is the standby's
-       equivalent. Aurora readers are legitimate targets here, so this is not hypothetical. */
+       equivalent. Aurora readers are legitimate targets here, so this is not hypothetical.
+
+       A slot with no restart_lsn holds no WAL back, so it reads 0. -1 is left for a standby that has no
+       receive position (archive recovery, or a receiver that has not started), where nothing was
+       measured (#12594). */
     internal static string BuildQueryText(int postgresMajorVersion)
     {
         /* #6206: two_phase arrived in PostgreSQL 14, and wal_status / safe_wal_size in 13 (with
@@ -104,11 +108,14 @@ SELECT
     {twoPhase}                                                   AS two_phase,
     {walStatus}                                                  AS wal_status,
     coalesce({safeWalSize}, -1)::bigint                          AS safe_wal_size_bytes,
-    coalesce(
-        (CASE
-             WHEN pg_is_in_recovery() THEN pg_last_wal_receive_lsn()
-             ELSE pg_current_wal_lsn()
-         END - s.restart_lsn)::bigint, -1)                       AS retained_wal_bytes,
+    CASE
+        WHEN s.restart_lsn IS NULL THEN 0::bigint
+        ELSE coalesce(
+            (CASE
+                 WHEN pg_is_in_recovery() THEN pg_last_wal_receive_lsn()
+                 ELSE pg_current_wal_lsn()
+             END - s.restart_lsn)::bigint, -1)
+    END                                                          AS retained_wal_bytes,
     coalesce(age(s.xmin)::bigint, -1)                            AS xmin_age,
     coalesce(age(s.catalog_xmin)::bigint, -1)                    AS catalog_xmin_age,
     {inactiveSince}                                              AS inactive_since,
