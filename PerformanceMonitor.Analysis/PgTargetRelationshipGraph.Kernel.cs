@@ -21,7 +21,6 @@ public sealed partial class PgTargetRelationshipGraph
 {
     private const string KernelCategory = "cpu_burn";
 
-    /* filled by lane 28 */
     private partial void BuildKernelEdges()
     {
         /* Compute-bound → the statement. Requires a fired bad actor in the pass (the alias resolution drops the

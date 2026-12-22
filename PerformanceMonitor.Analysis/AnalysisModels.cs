@@ -62,6 +62,13 @@ public class Fact
     public List<RankedObject> Ranked { get; set; } = [];
 
     /// <summary>
+    /// The exact <c>queryid</c> of the statement this fact names, for a fact whose key and <see cref="ObjectName"/> are taken.
+    /// A <c>long</c> because <see cref="Metadata"/> is doubles, which round a 64-bit id. <c>get_analysis_facts</c> emits it
+    /// as <c>query_id</c> text.
+    /// </summary>
+    public long? QueryId { get; set; }
+
+    /// <summary>
     /// Raw metric values for analysis and audit trail.
     /// Keys are metric-specific (e.g., "wait_time_ms", "waiting_tasks_count").
     /// </summary>

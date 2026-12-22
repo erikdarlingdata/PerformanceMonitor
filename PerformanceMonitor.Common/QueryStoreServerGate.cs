@@ -12,21 +12,16 @@ using System.Threading;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Per-server mutual exclusion between the per-tick <c>query_store</c> collection and the first-contact backfill (#2058),
-/// which both run heavy Query Store text extraction against the same monitored server (#2165).
+/// Per-server mutual exclusion between the tick's <c>query_store</c> collection and the first-contact backfill (#2058,
+/// #2165), which both run heavy text extraction on the monitored server.
 ///
-/// <para>Nothing ever waits. Both callers try-acquire with a zero timeout and skip on failure, because a blocking acquire
-/// would let one slow server stall collection for every other server (the #2148 wedge).</para>
+/// <para>Nothing ever waits: both skip when it is held, so one slow server cannot stall the rest (#2148).</para>
 ///
-/// <para>Skipping is safe here because Query Store collection is watermark-driven (#1960): a skipped pass defers rows and
-/// drops none. Do not reuse this gate for a collector whose window is wall-clock derived, where a skipped pass loses data.</para>
+/// <para>Skipping is safe only because Query Store collection is watermark-driven (#1960). Do not reuse this gate for a
+/// collector with a wall-clock window, where a skipped pass loses data.</para>
 ///
-/// <para>"Tick wins, backfill defers" comes from cadence, not preemption: the tick retries about every minute and the
-/// backfill every five, and a backfill slice is byte-budgeted so it stays short.</para>
-///
-/// <para>One gate per server, held in each host's own keyed dictionary (Darling by <c>int</c> server id, Lite by
-/// <c>string</c>). <see cref="AbandonableStep"/> bounds how long a step may hold a loop, this type bounds what may run
-/// beside it.</para>
+/// <para>The tick wins by cadence, not preemption. One gate per server in each host's keyed dictionary.
+/// <see cref="AbandonableStep"/> bounds how long a step holds a loop, this bounds what runs beside it.</para>
 /// </summary>
 public sealed class QueryStoreServerGate
 {
@@ -44,13 +39,10 @@ public sealed class QueryStoreServerGate
     public bool IsHeld => Volatile.Read(ref _taken) == 1;
 
     /// <summary>
-    /// Takes the server's gate if it is free and returns a lease, or <c>null</c> when the other loop holds it: the caller
-    /// skips this server this cycle.
+    /// Returns a lease on the server's gate, or <c>null</c> when the other loop holds it: skip this server this cycle.
     ///
-    /// <para>A disposable so a leaked lease cannot silently stop one server's Query Store collection. The tick's site is a
-    /// <c>using</c>. The backfill's site hands the lease to its <see cref="AbandonableStep"/> (<c>holdUntilStepEnds</c>)
-    /// instead, because abandonment ends the loop iteration while the slice still executes on the server, and the lease must
-    /// expire with the step's in-flight guard.</para>
+    /// <para>The tick disposes with <c>using</c>. The backfill hands the lease to its <see cref="AbandonableStep"/>
+    /// (<c>holdUntilStepEnds</c>), because an abandoned slice still executes on the server.</para>
     /// </summary>
     public IDisposable? TryAcquire() =>
         Interlocked.CompareExchange(ref _taken, 1, 0) == 0 ? new Lease(this) : null;

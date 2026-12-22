@@ -14,16 +14,9 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The two statements that give a table's rows their missing liveness rows one keyset slice at a time, for the Query Store text's seen table
-/// (<see cref="QueryStoreTextSeen.AdoptSlice"/>) and the payload dimensions' stamp tables (<see cref="PayloadDimensionSeen.AdoptSlice"/>).
-/// A source row lacks a liveness row only when it was written with the insert trigger off (a restore that disables triggers, replica mode),
-/// and a prune that reads the liveness table alone would keep it for good.
-///
-/// <para>Slices bound the work: comparing both primary keys whole reads both indexes end to end. <see cref="UpperKeySql"/> finds the Nth key
-/// from the source primary key alone, and <see cref="InsertSql"/> compares the two ranges with <c>EXCEPT</c>. A liveness key with no source row
-/// (possible in a dimension's stamp table until the dimension GC, <see cref="PayloadDimensionSeenForeignKeyDrop"/>) changes neither statement.</para>
-///
-/// <para>The key columns compare as a row in primary key order. The caller carries one slice's upper key as the next cursor.</para>
+/// Gives rows their missing liveness rows a keyset slice at a time, for <see cref="QueryStoreTextSeen.AdoptSlice"/> and
+/// <see cref="PayloadDimensionSeen.AdoptSlice"/>. A row lacks one only when written with the insert trigger off (restore, replica
+/// mode), and a prune reading only the liveness table would keep it for good. Key columns compare as a row in primary key order.
 /// </summary>
 public sealed class LivenessAdoptSlice
 {
@@ -84,14 +77,11 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Writes the liveness row, stamped with the source row's own stamp, of every source row in the slice that has none.
-    /// <c>EXCEPT</c> and not an anti join on purpose: PostgreSQL estimates a multi-column row comparison from its leading column alone
-    /// (about one row), and an anti join planned from that rereads the liveness range per source key. A set operation reads each range once.
-    /// <c>LATERAL ... OFFSET 0</c> keeps the source read a primary key probe per missing key. <c>ON CONFLICT DO NOTHING</c> keeps a row a
-    /// concurrent insert's trigger wrote first.
-    ///
-    /// <para>Binds: <c>$1</c> the retention pass's cutoff (named only so the bind matches), then the cursor's key values when
-    /// <paramref name="hasCursor"/>, then the upper key's values.</para>
+    /// Adds a liveness row for each source row in the slice that has none. <c>EXCEPT</c>, not an anti join: PostgreSQL estimates a
+    /// row comparison from its leading column alone, and the anti join then rereads the range per key. <c>ON CONFLICT DO NOTHING</c>
+    /// keeps a concurrent trigger's row. <c>LATERAL ... OFFSET 0</c> keeps the source read a primary key probe per missing key.
+    /// <para>Binds: <c>$1</c> retention cutoff (only so the bind matches), the cursor if <paramref name="hasCursor"/>, the upper
+    /// key.</para>
     /// </summary>
     public string InsertSql(bool hasCursor)
     {

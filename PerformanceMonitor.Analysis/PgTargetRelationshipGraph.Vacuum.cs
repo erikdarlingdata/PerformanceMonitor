@@ -14,21 +14,15 @@ namespace PerformanceMonitor.Analysis;
 /// <summary>
 /// The vacuum chain: <c>PG_WRAPAROUND_TREND</c>, <c>PG_AUTOVACUUM_BACKLOG</c> and <c>PG_XMIN_HOLD</c> as a MESH, with
 /// <c>CONFIG_PG_AUTOVACUUM_OFF</c> and <c>CONFIG_PG_MAINT_WORK_MEM</c> as config leaves under the backlog.
-///
-/// <para>The mesh is declared in both directions because which of the three ranks highest after amplification is not
-/// fixed. A one-directional chain would root at the wrong one, form a one-fact story and leave the others unreachable,
-/// so one incident would become three cards. Edge descriptions name the hop's mechanism, not cause or effect.</para>
-///
-/// <para>No edge from <c>PG_XMIN_HOLD</c> to idle-in-transaction or slot xmin: the hold fact carries
-/// <c>holder_source</c> metadata and the advice names the fix per source. The two <c>pg_config</c>-sourced leaves are
-/// one-directional. <c>maintenance_work_mem</c> stays under the story threshold on its own base, and the backlog
-/// co-fire amplifier (<c>PgTargetScorer.Vacuum.cs</c>) lifts it. The bars live in <see cref="PgTargetScorer"/>.</para>
-///
-/// <para><c>CONFIG_PG_AUTOVACUUM_DISABLED</c> (#3691) is the one config key here that can root (it is
-/// <c>pg_vacuum</c>-sourced and sits at 0.9), so its edge with the backlog runs both ways. Both are gated on naming
-/// the SAME table (database and <c>schema.table</c>), because the graph cannot assume the backlog read's ordering.
-/// <c>CONFIG_PG_AUTOVACUUM_OFF</c> ↔ the disabled card runs both ways too: the server-wide setting subsumes every
-/// per-table reloption.</para>
+/// <para>The mesh runs both ways because which of the three ranks highest is not fixed, and one direction would leave one
+/// incident as three cards. Edge descriptions name the hop's mechanism, not cause or effect.</para>
+/// <para>No edge from <c>PG_XMIN_HOLD</c> to idle-in-transaction or slot xmin: the hold fact carries <c>holder_source</c> and
+/// the advice names the fix per source. The two <c>pg_config</c> leaves are one-directional. <c>maintenance_work_mem</c> stays
+/// under the story threshold until the backlog amplifier (<c>PgTargetScorer.Vacuum.cs</c>) lifts it. Bars:
+/// <see cref="PgTargetScorer"/>.</para>
+/// <para><c>CONFIG_PG_AUTOVACUUM_DISABLED</c> (#3691) is the one config key that can root (<c>pg_vacuum</c>-sourced, 0.9), so its
+/// backlog edge runs both ways. Both directions are gated on the SAME table (database and <c>schema.table</c>).
+/// <c>CONFIG_PG_AUTOVACUUM_OFF</c> ↔ the disabled card runs both ways too: the server setting subsumes every reloption.</para>
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {

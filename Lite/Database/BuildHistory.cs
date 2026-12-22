@@ -23,13 +23,13 @@ namespace PerformanceMonitorLite.Database;
 /// <param name="StartedUtc">When the start finished opening the store.</param>
 /// <param name="Build">The informational version with any "+hash" removed, so two builds of one version compare equal.</param>
 /// <param name="FullVersion">The informational version exactly as the assembly carries it, hash included.</param>
-/// <param name="SchemaBefore">The schema version stamped in the store before this start's migrations. 0 for a store that did not exist yet.</param>
+/// <param name="SchemaBefore">The store's schema version before this start's migrations. 0 for a store that did not exist yet.</param>
 /// <param name="SchemaAfter">The schema version stamped after them.</param>
 /// <param name="MigrationMs">Milliseconds the migration steps took. 0 when none ran.</param>
 /// <param name="ArchiveFiles">Parquet files in the archive folder when the start began.</param>
 /// <param name="PreviousBuild">The build of the start before this one. Null for the first row.</param>
-/// <param name="LastSeenUtc">The last time this run was seen alive, filled in by the NEXT start. Null on the newest row, and on an older row
-/// when nothing newer than its own start was found.</param>
+/// <param name="LastSeenUtc">Last seen alive, filled by the NEXT start. Null on the newest row, or when nothing newer than its start was
+/// found.</param>
 public sealed record BuildStartEntry(
     DateTime StartedUtc,
     string Build,
@@ -42,16 +42,12 @@ public sealed record BuildStartEntry(
     DateTime? LastSeenUtc = null);
 
 /// <summary>
-/// Lite's build history (#9425): one row per start, so a change in timings or in the archive can be lined up with the build
-/// that brought it. Kept in <c>build-history.json</c> at the data root beside <c>store-health-history.json</c>.
-///
-/// <para>A file and not a table, for the reasons of <see cref="StoreHousekeepingHistory"/> (#8788): the size reset deletes
-/// <c>monitor.duckdb</c>, a file beside the store survives it, and a start that cannot open the store can still be read from it.</para>
-///
-/// <para>Lite writes no stop time on a clean exit. The next start fills the previous row's <see cref="BuildStartEntry.LastSeenUtc"/>
-/// with the newest of the last housekeeping entry and the last collection log row (see <see cref="RecordStartAsync"/>).</para>
-///
-/// <para>Best effort: a missing or damaged file reads as an empty history, and a failed write is logged at Debug and dropped.</para>
+/// Lite's build history (#9425): one row per start, to line up timing or archive changes with builds. In <c>build-history.json</c>
+/// at the data root. A file, not a table (#8788): the size reset deletes <c>monitor.duckdb</c>, and a start that cannot open the
+/// store can still be read from it.
+/// <para>Lite writes no stop time on exit. The next start fills the previous row's <see cref="BuildStartEntry.LastSeenUtc"/> with
+/// the newest of the last housekeeping entry and the last collection log row (see <see cref="RecordStartAsync"/>).</para>
+/// <para>Best effort: a missing or damaged file reads as empty, and a failed write is logged at Debug and dropped.</para>
 /// </summary>
 public sealed class BuildHistory
 {

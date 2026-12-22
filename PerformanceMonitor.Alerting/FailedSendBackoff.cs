@@ -14,19 +14,12 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The streak bookkeeping behind "an alert whose every channel failed is tried again sooner than its cooldown" (#4752).
-/// A family stamps its cooldown before it delivers, so a send that reached nobody (an HTTP 429 or 5xx, a timeout, an
-/// unreachable mail server) would leave the alert silent for the whole cooldown. The caller counts each such send here,
-/// per (family, key), and gets back how long to wait: a minute, doubling with each further failure in a row, never longer
-/// than the cap it passes, which is the family's own cooldown.
-///
-/// <para><b>What ends a streak.</b> <see cref="RecordDelivered"/> drops the pair, and so does time: a failure more than
-/// twice the cap after the previous one starts over. Twice, not once, because a live streak's gap is a little over one cap
-/// (at the cap the delay equals the cap, and the retry runs on the first sweep after it). Without the time rule, a failure
-/// long after the condition cleared would inherit the streak and wait the longest delay for its first retry.</para>
-///
-/// <para>In memory only, and safe to call from several threads. A restart starts every streak over, which is the safe
-/// direction: the first retry after a restart is only ever earlier.</para>
+/// Retries an alert whose every channel failed (an HTTP 429 or 5xx, a timeout) sooner than its cooldown (#4752), since a
+/// family stamps the cooldown before it delivers. The caller counts each such send per (family, key) and gets back a wait: a
+/// minute, doubling with each further failure in a row, never longer than the cap it passes (the family's cooldown).
+/// <para><see cref="RecordDelivered"/> ends a streak, and so does a failure more than twice the cap after the previous one (at
+/// the cap, a live streak's gap is a little over one cap).</para>
+/// <para>In memory only and thread-safe. A restart resets every streak, so a first retry is only ever earlier.</para>
 /// </summary>
 public sealed class FailedSendBackoff
 {
@@ -44,11 +37,9 @@ public sealed class FailedSendBackoff
 
     /// <summary>
     /// True when the send was attempted and NOTHING reached an operator (#4752): <see cref="AlertDelivery.Sent"/> is false and
-    /// <see cref="AlertDelivery.SendError"/> is set. A failed email records as channel <c>email</c> with its send error, and a
-    /// webhook-only fan-out whose every post failed as <see cref="AlertDelivery.ChannelFailed"/>. A PARTIAL failure (one
-    /// channel delivered) has <c>Sent</c> true and is not retried, because a retry would send the alert twice down the channel
-    /// that worked. <c>null</c> (unreported) stays "delivered", as do a muted, throttled, folded or no-channel fire, since
-    /// none carries a <c>SendError</c>.
+    /// <see cref="AlertDelivery.SendError"/> is set (a failed email, or a webhook fan-out whose every post failed). A PARTIAL
+    /// failure has <c>Sent</c> true and is not retried, or the channel that worked would get it twice. <c>null</c>, muted,
+    /// throttled, folded and no-channel fires carry no <c>SendError</c> and count as delivered.
     /// </summary>
     public static bool EveryChannelFailed(AlertDelivery? delivery) =>
         delivery is { Sent: false, SendError: not null };

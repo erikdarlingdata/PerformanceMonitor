@@ -86,14 +86,11 @@ GROUP BY database_name
 ORDER BY database_name";
 
     /// <summary>
-    /// The hints in each database's newest capture. $1 server, $2 start, $3 end, $4 database filter, $5 query_id or NULL. The hints share
-    /// the marker row's collection_time (one pass stamps one time), so the join is on equality. First seen (#6876) comes from one grouped
-    /// pass over the hint rows (<c>firsts</c>): the earliest row after the hint's last absence.
-    /// <para>The last absence (<c>absent</c>, #11471) is found without joining markers to hint rows, which would replay every hint's rows
-    /// once per marker. See <see cref="AbsentCtes"/>.</para>
-    /// <para>#8909: runs under <see cref="NoNestLoopRead"/>. While the window lies past the end of the <c>collection_time</c> histogram
-    /// (statistics lag a day or more on a busy store), the planner estimates one row and picks nested loops over tens of thousands of
-    /// rows per side.</para>
+    /// The hints in each database's newest capture. $1 server, $2 start, $3 end, $4 database filter, $5 query_id or NULL. Hints
+    /// share the marker row's collection_time, so the join is equality. First seen (#6876) is the earliest hint row after its last
+    /// absence (<c>absent</c>, #11471, see <see cref="AbsentCtes"/>).
+    /// <para>#8909: runs under <see cref="NoNestLoopRead"/>: past the end of the <c>collection_time</c> histogram (stale statistics)
+    /// the planner estimates one row and picks nested loops over many rows per side.</para>
     /// </summary>
     public static string HintsSql(DatabaseFilter databases) => $@"
 WITH {Ctes(databases)},
@@ -141,11 +138,10 @@ newest AS (
     SELECT database_name, MAX(collection_time) AS newest_capture FROM win WHERE query_hint_id IS NULL GROUP BY database_name)";
 
     /// <summary>
-    /// #11471: the steps that define <c>absent</c> (database_name, query_id, query_hint_id, last_absent: the newest marker the hint is
-    /// not present at), by rank. <c>marks</c> numbers each database's distinct marker times <c>mr</c> newest first. <c>presence</c>
-    /// numbers each hint's distinct marker-time sightings <c>i</c> in the same order. Present at markers 1, 2, 4 gives i = 1, 2, 3, so
-    /// the first position where <c>mr</c> differs from <c>i</c> (3) is the newest marker the hint missed. A <c>miss_rank</c> past the last
-    /// marker means no absence. A hint row at a time with no marker has no position. A hint with a NULL query_id has a group of its own
+    /// #11471: defines <c>absent</c>, the newest marker each hint is not present at. <c>marks</c> ranks each database's marker times
+    /// newest first (<c>mr</c>) and <c>presence</c> numbers each hint's sightings <c>i</c> in the same order. The first position where
+    /// they differ is the newest miss (present at markers 1, 2, 4 gives i = 1, 2, 3, so they differ at 3). A <c>miss_rank</c> past
+    /// the last marker means no absence. A hint row at a time with no marker has no position. A NULL query_id hint has its own group
     /// and never joins to <c>firsts</c>.
     /// </summary>
     private const string AbsentCtes = @"marks AS MATERIALIZED (
@@ -166,13 +162,12 @@ absent AS (
     JOIN marks AS mk ON mk.database_name = g.database_name AND mk.mr = g.miss_rank)";
 
     /// <summary>
-    /// Step 1 of the text lookup: the text of each listed query from the newest part of the window. $1 server, $2 the probe's lower bound
-    /// (exclusive), $3 end (inclusive), then two parallel arrays (database, query_id). The text dimension first and the newest inline text
-    /// second, as the grid resolves it. Cut to <see cref="QueryTextChars"/> + 1 characters so the caller can tell a cut. No text anywhere
-    /// returns null.
-    /// <para>#11774: the inline fallback is one LIMIT 1 probe per query over only the last <see cref="QueryTextProbeWindow"/>. A query
-    /// with no stored text anywhere would otherwise walk every chunk of the window, and each compressed chunk decompresses its batches
-    /// before it can reject a row. The older part is <see cref="QueryTextOlderSql"/>, for the queries this statement found nothing for.</para>
+    /// Step 1 of the text lookup: each listed query's text from the newest part of the window. $1 server, $2 probe lower bound
+    /// (exclusive), $3 end (inclusive), then parallel arrays (database, query_id). The text dimension first, then the newest inline
+    /// text, as the grid resolves it, cut to <see cref="QueryTextChars"/> + 1 so the caller can tell a cut. No text returns null.
+    /// <para>#11774: the inline fallback probes only the last <see cref="QueryTextProbeWindow"/>, since a query with no text would
+    /// walk every chunk, each compressed one decompressing before it can reject a row. <see cref="QueryTextOlderSql"/> reads the
+    /// older part for the queries this finds nothing for.</para>
     /// </summary>
     public const string QueryTextProbeSql = @"
 SELECT k.database_name, k.query_id, LEFT(COALESCE(
@@ -184,11 +179,10 @@ SELECT k.database_name, k.query_id, LEFT(COALESCE(
 FROM unnest($4::text[], $5::bigint[]) AS k(database_name, query_id)";
 
     /// <summary>
-    /// Step 2 of the text lookup: the newest inline text of the queries step 1 found nothing for, from the older part of the window.
-    /// $1 server, $2 the window start (exclusive), $3 the probe's lower bound (inclusive), then two parallel arrays (database, query_id).
-    /// Every row here is older than every row step 1 read, so step 1's text is always newer. The two <c>= ANY</c> filters repeat the
-    /// join's targets on the scan itself: chunks are segmented by server_id only, so without them a compressed chunk is decompressed
-    /// whole before the join can reject a row (#11839).
+    /// Step 2 of the text lookup: the newest inline text from the older part of the window, for queries step 1 found nothing for.
+    /// $1 server, $2 window start (exclusive), $3 probe lower bound (inclusive), then parallel arrays (database, query_id). The two
+    /// <c>= ANY</c> filters repeat the join targets on the scan: chunks are segmented by server_id only, so without them a compressed
+    /// chunk is decompressed whole before the join can reject a row (#11839).
     /// </summary>
     public const string QueryTextOlderSql = @"
 SELECT DISTINCT ON (s.database_name, s.query_id) s.database_name, s.query_id, LEFT(s.query_text, 1001)

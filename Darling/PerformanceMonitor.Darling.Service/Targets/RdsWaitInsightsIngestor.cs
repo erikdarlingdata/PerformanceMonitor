@@ -23,23 +23,19 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Aurora PostgreSQL waits by statement from AWS Performance Insights (#12055): one <c>DescribeDimensionKeys</c> call per
-/// cycle for <c>db.load.avg</c> grouped by <c>db.sql_tokenized</c> (the busiest statements of the window) and partitioned by
-/// <c>db.wait_event</c>, stored in <c>collect.pg_wait_insights</c>.
+/// Aurora PostgreSQL waits by statement from AWS Performance Insights (#12055), stored in <c>collect.pg_wait_insights</c>.
 ///
-/// <para><c>GetResourceMetrics</c> groups by one dimension group, so it gives load by statement or by wait but never both,
-/// and <c>PartitionBy</c> is the only way to ask for both. It needs <c>pi:DescribeDimensionKeys</c> beside the
-/// <c>pi:GetResourceMetrics</c> the CPU collector holds. A login without it is a PERMISSIONS outcome naming the grant (the
-/// worker's <see cref="PiMetricsUnavailableException"/> arm), and <c>get_pg_wait_sampling</c> keeps answering from the sampler.</para>
+/// <para>It uses <c>DescribeDimensionKeys</c> with <c>PartitionBy</c>, the only way to get load by statement and wait together.
+/// It needs <c>pi:DescribeDimensionKeys</c> beside <c>pi:GetResourceMetrics</c>. A login without it is a PERMISSIONS outcome
+/// naming the grant, and <c>get_pg_wait_sampling</c> keeps answering from the sampler.</para>
 ///
 /// <para>The writer, <c>DbiResourceId</c>, endpoint check, Performance Insights off as a setup state
 /// (<see cref="PerformanceInsightsOffException"/>) and authorization classification are <see cref="RdsCpuIngestor"/>'s.</para>
 ///
 /// <para>A run reads from the stored <c>window_end</c> (at most <see cref="MaxBackfill"/> back) to <see cref="SettleMargin"/>
-/// behind now, in joined windows of at most fifteen minutes, oldest first, each stored as it is read. The stored start and end are
-/// the REQUESTED ones, never the aligned times Performance Insights returns, so the next window starts where the last ended and
-/// no second is skipped (#12179). A window read late is stamped with the collection time it would have had, because every read
-/// of the table selects by <c>collection_time</c> (#12678).</para>
+/// behind now, in joined windows of at most fifteen minutes, oldest first. The stored start and end are the REQUESTED ones,
+/// not the aligned times Performance Insights returns, so no second is skipped (#12179). A late window is stamped with
+/// the collection time it would have had, because reads select by <c>collection_time</c> (#12678).</para>
 /// </summary>
 public sealed class RdsWaitInsightsIngestor
 {
@@ -316,11 +312,9 @@ public sealed class RdsWaitInsightsIngestor
         BuildRows(response, requestedStart, requestedEnd, out _);
 
     /// <summary>
-    /// The rows of <see cref="BuildRows(DescribeDimensionKeysResponse, DateTime, DateTime)"/>, and in
-    /// <paramref name="ownStatementsLeftOut"/> how many of the answer's statements were the service's own (#12293): the wait
-    /// sampler's sleep is Performance Insights load but not the application's, so no row is stored for it. A key with no text,
-    /// or an application's own <c>pg_sleep</c>, is kept. The service's ceiling of 25 statements is asked for, so a window
-    /// holding one of the service's own stores at most 24.
+    /// <see cref="BuildRows(DescribeDimensionKeysResponse, DateTime, DateTime)"/>'s rows.
+    /// <paramref name="ownStatementsLeftOut"/> counts the service's own statements dropped (#12293): the wait sampler's sleep
+    /// is load but not the application's. A key with no text, or an application's own <c>pg_sleep</c>, is kept.
     /// </summary>
     internal static List<PgWaitInsightsCollector.Row> BuildRows(
         DescribeDimensionKeysResponse response, DateTime requestedStart, DateTime requestedEnd, out int ownStatementsLeftOut)

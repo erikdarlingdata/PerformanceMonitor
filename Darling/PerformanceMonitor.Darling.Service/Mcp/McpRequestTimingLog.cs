@@ -76,29 +76,22 @@ internal readonly record struct McpTimingLine(
     string ConnectionId);
 
 /// <summary>
-/// The MCP request timing log (#10446): one line per MCP HTTP request in <c>darling-mcp-timing_yyyyMMdd.log</c> (UTC
-/// date) in the service's log folder, so an operator can tell whether the service saw a slow request late, answered it
-/// late, or the time went outside the service. Only while <c>mcp.requestTimingLog</c> is on: with it off the host builds
-/// no instance and adds no middleware.
-///
+/// The MCP request timing log (#10446): one line per MCP HTTP request in <c>darling-mcp-timing_yyyyMMdd.log</c> (UTC date), to tell
+/// whether the service saw a slow request late, answered it late, or the time went outside it. With <c>mcp.requestTimingLog</c> off,
+/// there is no instance and no middleware.
 /// <para>A line is <c>arrived=&lt;UTC ms&gt; first_byte_ms=&lt;offset&gt; end_ms=&lt;offset&gt; status=&lt;code&gt;
-/// method=&lt;MCP method&gt; tool=&lt;tool name&gt; route=&lt;path&gt; conn=&lt;connection id&gt;</c>, plus <c>aborted=1</c>
-/// when the client had gone by the end. Offsets are milliseconds from the first middleware. A response the pipeline had
-/// not started when the request ended goes out as it returns (the SDK's 202 for a notification), so <c>first_byte_ms</c>
-/// equals <c>end_ms</c>. An unseen field is <c>-</c>. Method and tool are the only values taken from the body, cut to
-/// <see cref="MaxTextLength"/> with anything outside letters, digits and <c>_ - . / :</c> replaced by <c>?</c>, so a
-/// client cannot put a second line or an argument into the file.</para>
-///
-/// <para>A request that ended 400, 401, 403, 415 or 429 before <see cref="PeekAsync"/> (a Host, address, token or media
-/// type refusal) gets no line, because a scanner can send tens of thousands a day and blind the log. It adds 1 to a
-/// per-status counter, and the writer appends <c># refused status=&lt;code&gt; n=&lt;count&gt;</c> for each non-zero
-/// counter at most once a minute, on dispose, and before the UTC day rolls over.</para>
-///
-/// <para>Lines are written off the request thread through a bounded channel and one writer task. A full queue drops the
-/// line and counts it (a <c>#</c> line says how many), and never blocks the request. A day's file is held to
-/// <see cref="MaxFileBytes"/>: past it request lines are dropped and counted until the next UTC day, but the
-/// <c># refused</c> summary is still written. The service log's daily sweep
-/// (<see cref="DarlingFileLoggerProvider.SweepOldFiles(string)"/>) deletes these files with the service log's retention.</para>
+/// method=&lt;MCP method&gt; tool=&lt;tool name&gt; route=&lt;path&gt; conn=&lt;connection id&gt;</c>, plus <c>aborted=1</c> if the client had gone. Offsets are ms
+/// from the first middleware. A response not started when the request ended (the SDK's 202 for a notification) has
+/// <c>first_byte_ms</c> equal to <c>end_ms</c>. An unseen field is <c>-</c>. Only method and tool come from the body,
+/// cut to <see cref="MaxTextLength"/> with anything outside letters, digits and <c>_ - . / :</c> replaced by <c>?</c>,
+/// so a client cannot add a line or an argument.</para>
+/// <para>A request ended 400, 401, 403, 415 or 429 before <see cref="PeekAsync"/> (Host, address, token or media type refusal) gets
+/// no line, so a scanner cannot blind the log. It is counted per status and written as <c># refused status=&lt;code&gt; n=&lt;count&gt;</c>
+/// at most once a minute, on dispose, and before the UTC day rolls over.</para>
+/// <para>One writer task drains a bounded channel: a full queue drops and counts the line (a <c>#</c> line says how many) and never
+/// blocks the request. Past <see cref="MaxFileBytes"/> a day's request lines are dropped and counted until the next UTC day, but
+/// <c># refused</c> is still written. <see cref="DarlingFileLoggerProvider.SweepOldFiles(string)"/> deletes these files with the service
+/// log's retention.</para>
 /// </summary>
 internal sealed class McpRequestTimingLog : IAsyncDisposable
 {

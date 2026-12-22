@@ -19,16 +19,10 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Shared pieces of the blocked-process-report pair-row query used to reconstruct blocking chains: Lite's
-/// <c>BlockingPairRowQuery</c> ported onto Npgsql, with byte-identical SQL fragments and reader mapping.
-///
-/// <para><see cref="SpidFilter"/> drops Lite's missing-blocker sentinel (spid 0), so no consumer invents a SPID-0 apex.</para>
-///
-/// <para><see cref="LeadingColumns"/> is the single source of truth for ordinals 0-8, so the queries cannot feed <see cref="Read"/>
-/// mismapped columns. Only the two SQL-text expressions (ordinals 9-10) stay per-site.</para>
-///
-/// <para>PG port: the command factory and parameters are the Npgsql equivalents of Lite's DuckDB ones, and DateTimes bind naive-UTC
-/// Kind-Unspecified (the PgCollectorRowWriter discipline).</para>
+/// Shared pieces of the blocked-process-report pair-row query that rebuilds blocking chains: Lite's <c>BlockingPairRowQuery</c>
+/// on Npgsql, with byte-identical SQL fragments and reader mapping. <see cref="SpidFilter"/> drops the missing-blocker
+/// sentinel (spid 0). <see cref="LeadingColumns"/> owns ordinals 0-8, and each query adds 9-10. DateTimes bind naive-UTC
+/// Kind-Unspecified.
 /// </summary>
 internal static class PgBlockingPairRowQuery
 {
@@ -253,24 +247,14 @@ AND   v.collection_time >= $7{ChainLevelTextTail}";
     public static long ToInt64(object value) => Convert.ToInt64(value);
 
     /// <summary>
-    /// Fetches DMV-snapshot pair-rows (the always-on blocking fallback) for the window and merges them into <paramref name="rows"/>
-    /// (BPR-preferred, see <see cref="BlockingPairRowMerge"/>), using the same column fragments against v_dmv_blocking_snapshots so
-    /// <see cref="Read"/> maps it unchanged. Takes a command factory so the caller's connection runs it.
-    ///
-    /// <para>#2443: the token is required, not defaulted. Two of the three callers are on the analysis pass, and a default would let
-    /// them pass nothing. The viewer's call has no pass to abandon and says so at its own call site.</para>
-    ///
-    /// <para>#9340: <paramref name="excludeMonitorOnlyPairs"/> cuts a pair whose two sessions are both the monitor's own inside the
-    /// read, before its cap. The fact and the drill-down set it. The viewer keeps those rows.</para>
-    ///
-    /// <para>#9346: <paramref name="separateDatabases"/>, a master target's separately monitored databases, are cut inside the read too.
-    /// It applies only with <paramref name="excludeMonitorOnlyPairs"/>.</para>
-    ///
-    /// <para><b>#2874: <paramref name="createCommand"/> MUST return a command that already carries a <c>CommandTimeout</c>.</b> This
-    /// method sets only <c>CommandText</c>, and a bare <c>connection.CreateCommand</c> inherits Npgsql's 30 s default. The deadline is
-    /// not set here because the three callers sit in different budget regimes (60 s analysis pass, 30 s drill-down, the viewer's
-    /// interactive deadline), and a "floor if unset" cannot tell Npgsql's default 30 from the drill-down's deliberate 30. Keeping it at
-    /// the call sites also keeps it where the assembly's own pin can see it.</para>
+    /// Merges DMV-snapshot pair-rows (the always-on blocking fallback) into <paramref name="rows"/>, BPR-preferred
+    /// (<see cref="BlockingPairRowMerge"/>), read from v_dmv_blocking_snapshots so <see cref="Read"/> maps them.
+    /// <para>#2443: the token is required, not defaulted, so an analysis-pass caller cannot omit it.</para>
+    /// <para>#9340: <paramref name="excludeMonitorOnlyPairs"/> drops monitor-only pairs inside the read, before its cap (the viewer
+    /// keeps them). #9346: <paramref name="separateDatabases"/>, a master target's separately monitored databases, are cut there
+    /// too, only with that flag.</para>
+    /// <para><b>#2874: <paramref name="createCommand"/> MUST return a command that already carries a <c>CommandTimeout</c></b>, or
+    /// it inherits Npgsql's 30 s default. The three callers have different budgets, so each sets it.</para>
     /// </summary>
     internal static async Task AppendDmvSnapshotRowsAsync(
         Func<NpgsqlCommand> createCommand, List<BlockingPairRow> rows, int serverId, DateTime start, DateTime end,

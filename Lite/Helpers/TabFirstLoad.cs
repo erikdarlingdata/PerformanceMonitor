@@ -29,14 +29,11 @@ internal enum LoadStarter
 }
 
 /// <summary>
-/// #9232: the first load of a tab or sub-tab, written to the log once with its elapsed milliseconds as <c>First load of ...</c>.
-/// A load a newer request abandoned is not a first open, so its replay is the one that gets the line.
-///
-/// <para>#9366: the total runs from the PICK (the selection change, see <see cref="Pick"/>) to the first drawn row, split into the wait before the refresh started,
-/// the steps before the read, the read with its read lock wait, and the draw.</para>
-///
-/// <para>#11757: a later load the user started (a Refresh, a range pick, a tab or sub-tab pick) is measured the same way and written as <c>{starter} load of ...</c>.
-/// A load is the user's when a <see cref="Pick"/> stamped its key and has not been written yet. The timer's tick stamps nothing, so an open tab does not write a line a minute.</para>
+/// #9232: logs a tab or sub-tab's first load once with its elapsed ms (<c>First load of ...</c>). An abandoned load does not
+/// count, so its replay gets the line. #9366: the total runs from the <see cref="Pick"/> to the first drawn row, split into
+/// pre-refresh wait, pre-read steps, read with lock wait, and draw.
+/// <para>#11757: a later user load (Refresh, range, tab or sub-tab pick) logs as <c>{starter} load of ...</c>: its key has a
+/// <see cref="Pick"/> stamp not yet written. The timer stamps nothing, so an open tab does not log every minute.</para>
 /// </summary>
 internal sealed class TabFirstLoad
 {
@@ -58,11 +55,10 @@ internal sealed class TabFirstLoad
 
     /// <param name="write">Receives the line.</param>
     /// <param name="time">The clock. A test moves it by hand.</param>
-    /// <param name="afterRender">Completes once the UI has had its next render pass, so rows handed to a grid are on screen.
-    /// The server tab passes a Dispatcher pass at Loaded priority.</param>
-    /// <param name="writeQuick">#11847: receives a line whose total is under <see cref="InfoThresholdMs"/>. Null sends every line to <paramref name="write"/>.</param>
-    /// <param name="logUnpainted">#11847: true writes a line for a load that ended without painting (superseded after its read finished, or its read was cancelled).
-    /// False writes nothing for it.</param>
+    /// <param name="afterRender">Completes after the next UI render pass, so grid rows are on screen (server tab: Dispatcher at
+    /// Loaded).</param>
+    /// <param name="writeQuick">#11847: gets lines under <see cref="InfoThresholdMs"/>. Null sends all to <paramref name="write"/>.</param>
+    /// <param name="logUnpainted">#11847: true logs a load that ended without painting (superseded after its read, or cancelled).</param>
     public TabFirstLoad(Action<string> write, TimeProvider? time = null, Func<Task>? afterRender = null, Action<string>? writeQuick = null, bool logUnpainted = false)
     {
         _write = write;
@@ -114,19 +110,15 @@ internal sealed class TabFirstLoad
     public static void RowsHanded() => s_current.Value?.RowsHanded();
 
     /// <summary>
-    /// Runs <paramref name="load"/>. The first time <paramref name="key"/> completes it writes
-    /// <c>First load of {label}: {ms} ms, first (queued .., before read .., read .., read lock wait .. over N connections, draw ..)</c>.
-    /// A read through the tab's Query Store read gate (#11757) adds <c>gate wait .. ms</c> after the read lock wait, and the read part excludes it.
-    /// A grid answered by a kept answer (#11757) adds <see cref="AnswerKeptPart"/> in the same place.
-    /// A later run of the key that a <see cref="Pick"/> stamped writes <c>{starter} load of {label}: {ms} ms, repeat (...)</c>
-    /// (#11847: the word after the total is <c>first</c> or <c>repeat</c> on every line). A later run nobody picked (the timer's tick) writes nothing.
-    /// A null key is not tracked. <paramref name="abandoned"/> is asked once the load ends: true means a newer request superseded it,
-    /// so it is not counted as a paint and its stamp stays for the replay.
-    /// With <c>logUnpainted</c> an abandoned load writes one line with no draw time: <c>superseded</c> when its reads ran to their end,
-    /// <c>cancelled</c> when it threw <see cref="OperationCanceledException"/> (#11847). Any other throw writes nothing.
-    /// <paramref name="passStartedAt"/> is <see cref="Timestamp"/> from when the refresh pass started, so the steps before this call are told apart from the wait before the pass.
-    /// <paramref name="timerPass"/> is true for a pass the timer's tick started (#11757): its load neither takes nor clears a stamp the user left,
-    /// and it writes a line only for the key's first load.
+    /// Runs <paramref name="load"/>. The first completion of <paramref name="key"/> writes <c>First load of {label}: {ms} ms, first
+    /// (...)</c>.
+    /// A later run that a <see cref="Pick"/> stamped writes <c>{starter} load of {label}: {ms} ms, repeat (...)</c> (#11847), and any
+    /// other later run (the timer) writes nothing. A null key is not tracked.
+    /// <paramref name="abandoned"/> true at the end means superseded: no paint is counted and the stamp stays for the replay.
+    /// With <c>logUnpainted</c>, a load ending unpainted logs <c>superseded</c> (abandoned, reads finished) or <c>cancelled</c>
+    /// (<see cref="OperationCanceledException"/>) with no draw time (#11847). Other throws write nothing.
+    /// <paramref name="passStartedAt"/> is the refresh pass's <see cref="Timestamp"/>. <paramref name="timerPass"/> (#11757) neither
+    /// takes nor clears the user's stamp and writes only the key's first load.
     /// </summary>
     public async Task<T> RunAsync<T>(string? key, string label, Func<Task<T>> load, Func<bool>? abandoned = null, long? passStartedAt = null, bool timerPass = false)
     {

@@ -37,24 +37,23 @@ public sealed record MemoryTrendPoint(
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Total wait time across all wait types as one per-second series (Lite's <c>GetTotalWaitTrendAsync</c>). A <c>per_collection</c> CTE
-    /// sums <c>delta_wait_time_ms</c> and takes the collection's stored interval (#3540), deriving it from the LAG of the prior
-    /// collection_time only for pre-V127 collections. A collection whose interval is unknowable yields NULL and is dropped. The viewer has no
-    /// per-user ignore config, so Lite's <c>IgnoredWaitTypes</c> clause is absent.
+    /// Total wait time across all wait types as one per-second series (Lite's <c>GetTotalWaitTrendAsync</c>). Uses the stored
+    /// interval (#3540), from the LAG of collection_time only for pre-V127 collections, and drops an unknowable one.
+    /// The viewer has no ignore config, so Lite's <c>IgnoredWaitTypes</c> clause is absent.
     ///
-    /// <para>#4234: bucketed. A rate is the summed delta over the summed interval, the rule <c>WaitTrendsSql</c> uses, and a bucket with
-    /// no rated collection is dropped (<c>HAVING</c>). <c>first_collection_time</c> and <c>collection_count</c> let the reader stamp a
-    /// single-collection bucket at its raw time. $4 is the bucket width in minutes.</para>
+    /// <para>#4234: bucketed as summed delta over summed interval, like <c>WaitTrendsSql</c>, dropping a bucket with no rated
+    /// collection. <c>first_collection_time</c> and <c>collection_count</c> let a single-collection bucket stamp its raw time.
+    /// $4 is the bucket width in minutes.</para>
     /// </summary>
     public static readonly string TotalWaitTrendSql = ServerTrendSql.TotalWaits;
 
     /// <summary>
-    /// The memory trend (Lite's <c>GetMemoryTrendAsync</c>). The four MB metrics from <c>v_memory_stats</c> are <c>numeric(18,2)</c>, so all
-    /// are CAST to double precision for the typed GetDouble reader.
+    /// The memory trend (Lite's <c>GetMemoryTrendAsync</c>). The MB metrics are <c>numeric(18,2)</c>, so CAST to double
+    /// precision for GetDouble.
     ///
-    /// <para>#4234: bucketed. All four are gauges, so each bucket is the average of its collections with no peak column.
-    /// <c>first_collection_time</c> and <c>collection_count</c> let the reader stamp a single-collection bucket at its raw time. $4 is the
-    /// bucket width in minutes.</para>
+    /// <para>#4234: bucketed. They are gauges, so a bucket is their average with no peak column.
+    /// <c>first_collection_time</c> and <c>collection_count</c> let a single-collection bucket stamp its raw time.
+    /// $4 is the bucket width in minutes.</para>
     /// </summary>
     public static readonly string MemoryTrendSql = $"""
         SELECT

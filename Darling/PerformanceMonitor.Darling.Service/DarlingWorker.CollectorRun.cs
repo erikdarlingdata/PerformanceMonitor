@@ -164,26 +164,25 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Runs one collector for a server and logs its outcome to collection_log. Returns the rows written (0 on
-    /// skip/permissions/error) so an on-demand snapshot can tally them.
+    /// Runs one collector for a server and logs the outcome to collection_log. Returns rows written (0 on skip, permissions
+    /// or error).
     /// </summary>
     /// <param name="peerMaxAtDispatchMs">
-    /// The sweep body's peer high-water mark AS AT DISPATCH (#2864), or null outside a scheduled body. Not re-read from
-    /// <c>server.SweepPeerMaxMs</c> at completion because <c>query_store</c> and <c>plan_correction</c> are fire-and-forget and
-    /// outlive the body, so a late read describes an unrelated tick.
+    /// The sweep body's peer high-water mark as at dispatch (#2864), null outside a scheduled body. Not re-read at completion:
+    /// fire-and-forget collectors outlive the body and would read an unrelated tick.
     /// </param>
     /// <param name="detachedDaily">
-    /// #4938: true for a daily collector's scheduled run, which RunDueCollectorsAsync detaches. It takes the per-(server, collector)
-    /// single-flight slot, then a fleet daily-run permit, and does not fold into the peer mark (<see cref="FoldsIntoSweepPeerMark"/>).
+    /// #4938: a daily collector's detached scheduled run. It takes the (server, collector) single-flight slot, then a fleet
+    /// daily-run permit, and does not fold into the peer mark (<see cref="FoldsIntoSweepPeerMark"/>).
     /// </param>
     /// <param name="runTimeHandOff">
-    /// #4938: set by the pass for a collector with a run time. Once the run holds its slot, today's slot counts as served. A run
-    /// that finds the slot held records none of it, so the slot stays due.
+    /// #4938: for a collector with a run time. Today's slot counts as served once the run holds its slot. A run that finds it
+    /// held records nothing, so the slot stays due.
     /// </param>
     /// <param name="runOutcome">#4938: when given, set to whether this run succeeded.</param>
     /// <param name="dueUtc">
-    /// The slot's due time, when known. A daily run refused because its previous run has not finished counts its lost slot from
-    /// it, so the collection_cycle gap starts where the slot was due. Null counts the refusal from the moment it happens.
+    /// The slot's due time, when known. A daily run refused because the previous one is unfinished counts the lost slot from
+    /// it. Null counts from the refusal.
     /// </param>
     private async Task<int> RunOneAsync(
         ServerLoopState server, DarlingCollectorRunner runner, string collectorName, int? peerMaxAtDispatchMs, CancellationToken cancellationToken,
@@ -1448,14 +1447,11 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #8528: the read of a capture collector (deadlocks, blocked_process_report, attention), which starts a session it finds
-    /// stopped before any row is written. A read that finds the session missing runs
-    /// <see cref="EnsureAlwaysOnXeSessionsAsync"/> once and reads again, and the row notes that nothing was captured while the
-    /// session was stopped. It does not ensure when this run already did, when its own session's ensure has a retry pending, or
-    /// when <see cref="CaptureSessionRestarts.TryBeginReadEnsure"/> refuses (an ensure ran since the collector's previous row,
-    /// an earlier run of the same SESSION_MISSING streak already ensured, or a read-time start happened twice within the hour).
-    /// A session that stays unreadable is left to the hourly pass and records SESSION_MISSING, so Capture Down fires. An ensure
-    /// fault ends the run as the gates before the read do (PERMISSIONS for a refusal, SESSION_MISSING otherwise).
+    /// #8528: the read of a capture collector (deadlocks, blocked_process_report, attention) starts a stopped session before
+    /// any row is written. A missing session runs <see cref="EnsureAlwaysOnXeSessionsAsync"/> once, reads again and notes the
+    /// gap. No ensure if this run already did one, its ensure has a retry pending, or
+    /// <see cref="CaptureSessionRestarts.TryBeginReadEnsure"/> refuses. A still unreadable session records SESSION_MISSING so
+    /// Capture Down fires. An ensure fault records PERMISSIONS for a refusal, SESSION_MISSING otherwise.
     /// </summary>
     /// <summary>#8528: the note on the row of a capture run whose ensure at its read started the stopped session.</summary>
     internal const string SessionStartedAtReadNote =

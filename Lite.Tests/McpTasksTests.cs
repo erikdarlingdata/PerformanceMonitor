@@ -76,7 +76,9 @@ public sealed class McpTasksTests : IClassFixture<SharedDuckDbFixture>, IDisposa
 
     private static Task<McpClient> ClientAsync(WebApplication app, string token, bool withTasks)
     {
-        var options = new McpClientOptions();
+        /* The default 5 s discover probe falls back to initialize on a busy machine, and that protocol version has no tasks:
+           the call then answers in place, with no task handle. */
+        var options = new McpClientOptions { DiscoverProbeTimeout = Timeout.InfiniteTimeSpan };
         if (withTasks)
         {
             options.Capabilities = new ClientCapabilities

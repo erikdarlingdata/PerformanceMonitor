@@ -85,13 +85,9 @@ SELECT total_runnable_tasks_count, runnable_tasks_warning
 FROM newest";
 
     /// <summary>
-    /// Collects the runnable-task-queue pressure signal from the existing cpu_scheduler_stats snapshot (total_runnable_tasks_count =
-    /// SUM(runnable_tasks_count), runnable_tasks_warning = SUM(runnable_tasks_count) >= cpu_count) as one RUNNABLE_TASKS context fact
-    /// (Source "cpu", carried into the FactScorer amplifier lookup but never scored or rooted, like every Source="cpu" key besides
-    /// CPU_SQL_PERCENT/CPU_SPIKE). The THREADPOOL amplifier reads the warning flag to confirm scheduler CPU pressure behind a thread
-    /// exhaustion. Not collected on Azure SQL DB, where the fact is absent and the amplifier no-ops. The read is bounded to
-    /// [TimeRangeStart, TimeRangeEnd] (a lower bound, as CpuUtilizationSql has) so a lapsed collection surfaces no stale snapshot.
-    /// Same as Lite's DuckDbFactCollector.CollectRunnableTaskFactsAsync.
+    /// The RUNNABLE_TASKS context fact from cpu_scheduler_stats (Source "cpu": never scored or rooted). The THREADPOOL amplifier
+    /// reads its warning flag to confirm CPU pressure behind thread exhaustion. Not collected on Azure SQL DB. Bounded to the
+    /// window so a lapsed collection gives no stale snapshot. Same as Lite's DuckDbFactCollector.CollectRunnableTaskFactsAsync.
     /// </summary>
     private async Task CollectRunnableTaskFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -479,13 +475,10 @@ FROM ranked
 WHERE rnk = 1";
 
     /// <summary>
-    /// Collects the plan-cache single-use bloat signal from the latest plan_cache_stats snapshot. Mirrors the Dashboard's
-    /// report.plan_cache_bloat (install/47_create_reporting_views.sql:1456-1496): SUM the plan/size counts over the newest collection_time,
-    /// derive single_use_percent. The newest snapshot is within <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see>
-    /// of the window's end (#3896), with the lookback start bound as $2 so the plan does not walk every retained chunk. DENSE_RANK() selects
-    /// every row of the newest collection (QUALIFY is DuckDB-only and banned in the shared PG dialect). The FactScorer applies the
-    /// &gt; 50/30/20% tiers and the single_use_size_mb &gt;= 100 noise guard. Same as Lite's DuckDbFactCollector.CollectPlanCacheFactsAsync.
-    /// The plan and single-use figures are over COMPILED plans only (#7445, <see cref="PlanCacheBloatRule"/>), as the live badges are.
+    /// Plan-cache single-use bloat, as report.plan_cache_bloat and Lite's DuckDbFactCollector.CollectPlanCacheFactsAsync. Reads
+    /// the newest collection within <see cref="AnalysisContext.LatestValueLookbackFor">the collector's lookback</see> (#3896),
+    /// its start bound as $2 so not every chunk is walked, with DENSE_RANK() (QUALIFY is banned in the shared PG dialect).
+    /// Plan and single-use figures cover COMPILED plans only (#7445, <see cref="PlanCacheBloatRule"/>), like the live badges.
     /// </summary>
     private async Task CollectPlanCacheFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -551,12 +544,9 @@ AND   collection_time >= $2
 AND   collection_time <= $3";
 
     /// <summary>
-    /// Collects ring-buffer physical-memory-pressure notifications from memory_pressure_events. Mirrors the Dashboard's
-    /// report.memory_pressure_events (install/47_create_reporting_views.sql:220-238), whose severity keys off memory_indicators_process /
-    /// memory_indicators_system (&gt;= 3 HIGH, &gt;= 2 MEDIUM, else LOW). Window-bounded to [TimeRangeStart, TimeRangeEnd]. NOISE GATE: emit
-    /// only when a MEDIUM+ indicator occurred (max &gt;= 2), so the steady 0-1 samples on healthy servers stay silent (install/47:232-233).
-    /// Value = the max overall indicator, event_count = the MEDIUM+ sample count. Same as Lite's
-    /// DuckDbFactCollector.CollectMemoryPressureEventFactsAsync.
+    /// Ring-buffer physical memory pressure from memory_pressure_events, as report.memory_pressure_events and Lite's
+    /// DuckDbFactCollector.CollectMemoryPressureEventFactsAsync. Emitted only when an indicator reached MEDIUM (2) in the window,
+    /// so healthy servers' 0-1 samples stay silent. Value is the max indicator, event_count the MEDIUM+ sample count.
     /// </summary>
     private async Task CollectMemoryPressureEventFactsAsync(AnalysisContext context, List<Fact> facts)
     {

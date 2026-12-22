@@ -356,7 +356,10 @@ public sealed class McpCallTimingTests : IClassFixture<SharedDuckDbFixture>, IAs
             var provider = services.BuildServiceProvider();
             var stop = new CancellationTokenSource();
             var run = provider.GetRequiredService<McpServer>().RunAsync(stop.Token);
-            var client = await McpClient.CreateAsync(new StreamClientTransport(c2s.Writer.AsStream(), s2c.Reader.AsStream()));
+            /* #8134: a discover probe that times out on a busy machine leaves this stream session refusing initialize. */
+            var client = await McpClient.CreateAsync(
+                new StreamClientTransport(c2s.Writer.AsStream(), s2c.Reader.AsStream()),
+                new McpClientOptions { DiscoverProbeTimeout = Timeout.InfiniteTimeSpan });
             return new ServerHost(provider, stop, run, client);
         }
 

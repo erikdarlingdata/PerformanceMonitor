@@ -19,29 +19,21 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// #8244: how the service's own posts meet an endpoint that paces them. State is keyed by destination (the URL, or the
-/// PagerDuty routing key), because two routes can point one channel at two places and the limit is the place's.
-/// <para><b>HTTP 429</b> says the endpoint is pacing the sender, not refusing the message. When <c>Retry-After</c> asks for
-/// no more than what is left of the send's bound (<see cref="DefaultRetryAfter"/> when the header is missing or unusable),
-/// the destination is held for that long, the post waits it out and is sent once more, and only the retry's answer is
-/// recorded, so a 429 that clears moves no failure count and raises no "Notification Channel Failing". A 429 on the retry
-/// is the destination's failure, body logged. A <c>Retry-After</c> over what is left is not waited out: the post fails and
-/// the destination is held for what was asked (at most <see cref="MaxHold"/>), so later posts inside the hold do not
-/// hammer it.</para>
-/// <para><b>The bound.</b> One send waits at most <see cref="MaxRetryAfter"/> in all: the hold, the Per-event slot and a
-/// 429's <c>Retry-After</c> add up to no more. A turn further off than what is left is not waited for: the post fails
-/// without a request and moves no slot. This keeps a wait out of the alert passes: Darling evaluates alerts a few servers
-/// at a time and Lite holds a server's alert gate while it sends.</para>
-/// <para><b>The hold</b> is the destination's own: one place's 429 never holds another. A post with no spacing (a Summary
-/// card, a notice, a self-alert) waits for the hold alone, and a Per-event post waits for the later of the hold and its
-/// slot.</para>
-/// <para><b>Per-event spacing.</b> A Per-event delivery posts one message per incident to one destination back to back,
-/// and an incoming webhook that allows about one message a second answers the burst with 429s. A Per-event post takes the
-/// destination's next slot and moves it <see cref="PerEventPostSpacing"/> on. A post with no spacing neither takes a slot
-/// nor waits for one, so a Summary card or a "Collection Stopped" self-alert never queues behind a burst.</para>
-/// <para>The clock and the wait are seams (<see cref="PacingClock"/>, <see cref="Delay"/>), as are the pooled HTTP clients
-/// (<see cref="HttpHandlerOverride"/>) and the bound on one post (<see cref="PostTimeout"/>), so tests run against a fixed
-/// clock and end a held post by their own token. Production construction sites set none of them.</para>
+/// #8244: how the service's own posts meet an endpoint that paces them. State is keyed by destination (URL or PagerDuty
+/// routing key), because the limit is the place's.
+/// <para><b>HTTP 429</b> is pacing, not refusal. When <c>Retry-After</c> (<see cref="DefaultRetryAfter"/> if missing or unusable)
+/// fits in what is left of the bound, the destination is held, the post waits and is sent once more, and only the retry's
+/// answer is recorded. A 429 on the retry is the destination's failure, body logged. A longer ask is not waited out: the post
+/// fails and the destination is held for it (at most <see cref="MaxHold"/>).</para>
+/// <para><b>The bound.</b> Hold, Per-event slot and <c>Retry-After</c> together stay within <see cref="MaxRetryAfter"/>. A turn
+/// further off fails without a request and moves no slot: Darling evaluates alerts a few servers at a time and Lite holds a
+/// server's alert gate while it sends.</para>
+/// <para><b>The hold</b> is per destination. A post with no spacing waits for the hold alone, a Per-event post for the later
+/// of the hold and its slot.</para>
+/// <para><b>Per-event spacing.</b> Back-to-back incident posts draw 429s, so a Per-event post takes the destination's next slot
+/// and moves it <see cref="PerEventPostSpacing"/> on. A post with no spacing neither takes nor waits for one.</para>
+/// <para><see cref="PacingClock"/>, <see cref="Delay"/>, <see cref="HttpHandlerOverride"/> and <see cref="PostTimeout"/> are test
+/// seams. Production sets none of them.</para>
 /// </summary>
 public partial class WebhookAlertService
 {
@@ -102,12 +94,10 @@ public partial class WebhookAlertService
     private readonly record struct Turn(string? Refusal, TimeSpan Waited);
 
     /// <summary>
-    /// The service's own post to <paramref name="webhookUrl"/>: waits for <paramref name="destination"/>'s turn, posts, and
-    /// on a 429 within what is left of the bound holds the destination for <c>Retry-After</c> and posts once more. Null
-    /// when delivered, the error text when not. Same contract as the static post for everything but the 429.
+    /// Waits for <paramref name="destination"/>'s turn and posts to <paramref name="webhookUrl"/>. On a 429 within what is left of
+    /// the bound, holds the destination and posts once more. Null when delivered, else the error text. Otherwise the static
+    /// post's contract.
     /// </summary>
-    /// <param name="destination">What the pacing is keyed by: the URL for the token channels, the routing key for PagerDuty.</param>
-    /// <param name="spacing"><see cref="PerEventPostSpacing"/> for a Per-event post, zero for any other.</param>
     private async Task<string?> PostPacedAsync(
         string channel,
         string destination,

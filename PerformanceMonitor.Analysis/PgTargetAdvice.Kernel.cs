@@ -36,7 +36,6 @@ public static partial class PgTargetAdvice
         "of the generic plan not fitting every parameter. No host CPU percent is known here: pg_stat_kcache counts CPU " +
         "seconds, not cores installed, so read the host's own metrics for the ceiling before adding cores.";
 
-    /* filled by lane 28 */
     private static partial AdviceBlock? ComposeKernel(string key, IReadOnlyDictionary<string, Fact> factsByKey) =>
         key switch
         {
@@ -270,9 +269,9 @@ public static partial class PgTargetAdvice
     /// <summary>The top-statement sentence, shared by the proxy's block and the anomaly's.</summary>
     private static void AppendTopStatement(StringBuilder sb, Fact burn)
     {
-        if (KnobMeta(burn, PgTargetScorer.KernelTopQueryIdKey) is not { } topId) return;
+        if (burn.QueryId is not { } topId) return;
         var share = KnobMeta(burn, PgTargetScorer.KernelTopQueryShareKey) ?? 0;
-        sb.Append("Statement ").Append(QueryId(topId));
+        sb.Append("Statement ").Append(topId.ToString(CultureInfo.InvariantCulture));
         if (!string.IsNullOrEmpty(burn.ObjectName))
             sb.Append(" in ").Append(burn.ObjectName);
         sb.Append(" burned ").Append(KnobPct(share)).Append(" of it: the CPU bad actor, ranked by kernel time, which is not the same " +
@@ -363,7 +362,7 @@ public static partial class PgTargetAdvice
 
     private static AdviceBlock? s_cpuBurnStatic;
 
-    /* filled by lane 28 — the ANOMALY_PG_CPU_BURN arm of ComposeAnomaly delegates here (PgTargetAdvice.Anomaly.cs), so
+    /* The ANOMALY_PG_CPU_BURN arm of ComposeAnomaly delegates here (PgTargetAdvice.Anomaly.cs), so
        the anomaly's prose lives with its family and the shared prefix routing never reaches a SQL Server composer. */
     private static partial AdviceBlock? ComposeCpuBurnAnomaly(IReadOnlyDictionary<string, Fact> factsByKey)
     {
@@ -407,6 +406,4 @@ public static partial class PgTargetAdvice
 
     private static string Cores(double cores) =>
         cores.ToString("0.##", CultureInfo.InvariantCulture) + (cores == 1 ? " core" : " cores");
-
-    private static string QueryId(double id) => id.ToString("0", CultureInfo.InvariantCulture);
 }

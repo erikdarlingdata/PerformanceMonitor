@@ -16,27 +16,12 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// Brings a stored <c>contentious_object</c> label to the <c>blocked_process_report</c> collector's conventions before it becomes
-/// an incident identity (#1876).
-///
-/// <para>
-/// Two collectors write that column. <c>blocked_process_report</c> writes a plain <c>schema.object</c>, or an
-/// <c>Unresolved: key lock, database: Foo</c> sentinel when the lookup failed. <c>dmv_blocking_snapshots</c> writes a
-/// <c>QUOTENAME</c>'d <c>[schema].[object]</c>, and for a KEY, PAGE or RID lock the raw wait resource. Both feed
-/// <see cref="BlockingIncidentGrouper"/>, which hashes the label into the dedup key, so one contended table alerted twice.
-/// </para>
-///
-/// <para>
-/// The raw wait resource (<c>KEY: 5:72057594041991168 (8194443284a0)</c>) carries a hobt id and a per-value lock hash, so it is a
-/// new identity for almost every row. Collapsing it to the sentinel gives those rows the (lock type, database) grouping the
-/// report side has.
-/// </para>
-///
-/// <para>
-/// A total, idempotent function on the column, because the <c>top_blocking_chains</c> drill-down <c>UNION</c>s the two sources
-/// and cannot tell them apart. A label already in report form has no bracket to strip and cannot match the wait-resource shape
-/// (an ALL-CAPS leading token), so it is returned untouched.
-/// </para>
+/// Normalizes a stored <c>contentious_object</c> label to the <c>blocked_process_report</c> form before it becomes an
+/// incident identity (#1876). <c>dmv_blocking_snapshots</c> writes <c>[schema].[object]</c> or, for KEY/PAGE/RID locks,
+/// the raw wait resource, which would alert one table twice. A raw wait resource carries a per-value lock hash, so it
+/// collapses to the <c>Unresolved:</c> sentinel.
+/// <para>Total and idempotent: the <c>top_blocking_chains</c> drill-down <c>UNION</c>s both sources and cannot tell them
+/// apart.</para>
 /// </summary>
 public static class ContentiousObjectLabel
 {
@@ -186,13 +171,10 @@ public static class ContentiousObjectLabel
 }
 
 /// <summary>
-/// Groups raw blocked-process rows into distinct incidents (#1140, #1141). One blocking chain appeared several times in an alert
-/// (one row per sample, differing by wait time). This collapses rows sharing an incident identity into one group with the true
-/// occurrence count and wait range, and attaches the stable dedup fingerprint. Both apps' "Blocking Detected" builders call it.
-/// <para>
-/// Incident identity (volatile fields excluded): the resolved contentious object when available (stable across index rebuilds),
-/// else database + literal-stripped blocked/blocking query pair.
-/// </para>
+/// Groups raw blocked-process rows into distinct incidents with occurrence count, wait range and dedup fingerprint
+/// (#1140, #1141). Both apps' "Blocking Detected" builders call it.
+/// <para>Identity is the resolved contentious object (stable across index rebuilds), else database plus the
+/// literal-stripped blocked/blocking query pair.</para>
 /// </summary>
 public static class BlockingIncidentGrouper
 {
@@ -227,12 +209,10 @@ public static class BlockingIncidentGrouper
     private static readonly Regex s_whitespace = new(@"\s+", RegexOptions.Compiled);
 
     /// <summary>
-    /// Collapses the events into one group per distinct incident, in order of first appearance, with the highest occurrence count
-    /// first. Empty input returns an empty list.
+    /// One group per distinct incident, highest occurrence count first, ties in order of first appearance.
     /// </summary>
-    /// <param name="cutStatement">How the per-event card cuts a blocked or blocking statement (#5320). A caller whose events carry raw
-    /// statement text passes a judge-then-cut (this project cannot reference the statement filter), null keeps the plain cut. The
-    /// group's identity never reads it.</param>
+    /// <param name="cutStatement">Cuts the card's statements (#5320). Callers with raw statement text pass a judge-then-cut
+    /// (this project cannot reference the statement filter), null keeps the plain cut. Identity never reads it.</param>
     public static List<BlockingGroup> Group(
         string serverName, IEnumerable<BlockedEvent> events, Func<string, string>? cutStatement = null)
     {

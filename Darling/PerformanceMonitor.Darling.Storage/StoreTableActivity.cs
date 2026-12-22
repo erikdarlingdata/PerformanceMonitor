@@ -17,32 +17,22 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #9413: what the monitoring store's OWN tables did each hour, as deltas. <c>get_store_metrics</c> keeps size and row count and
-/// <c>get_store_table_health</c> reads live counters from the last statistics reset, so neither says which table an hourly pass wrote or read.
+/// #9413: hourly activity deltas for the store's own tables, which <c>get_store_metrics</c> and <c>get_store_table_health</c> cannot
+/// give. <c>collect.store_table_activity</c> (V308) holds differences taken per relation before the roll-up, because retention drops
+/// chunks, so a rolled-up raw sum falls and reads as a reset.
 ///
-/// <para><c>collect.store_table_activity</c> (V308) holds one row per store table per active hour: tuples inserted, updated (and HOT) and
-/// deleted, heap and index blocks read and hit, scans, vacuums and analyzes, and how many relations (chunks, compressed chunks, partitions)
-/// were scanned. The values are the hour's DIFFERENCES, unlike the raw counters of <c>store_metrics</c>, because a table's raw counters are the
-/// sum over its chunks and retention drops chunks daily, so a rolled-up raw sum falls and reads as a statistics reset. The difference is taken
-/// per relation before the roll-up.</para>
+/// <para><c>collect.store_table_activity_baseline</c> holds the last counters per relation (only non-zero ones, missing means zero) and
+/// the statistics reset time, so a restart costs nothing. The first capture writes no activity rows. If most relations fell below their
+/// baselines, every counter counts from zero, even one climbed back above: a PG 15+ crash can leave the reset time NULL before and
+/// after, so no changed time is needed (#12690). With the same reset time, index counters are left out of that test (DROP INDEX lowers
+/// them). Otherwise a counter below its baseline means its table was reset and the new value is the difference. A single-table reset
+/// moves the reset time too, so the time alone does not say every table was reset (#12644).
+/// The checkpointer rows store NULL there because they keep raw counters. <c>interval_seconds</c> shows a skipped tick.</para>
 ///
-/// <para><c>collect.store_table_activity_baseline</c> holds the last capture's counters per relation (keyed by oid) and the statistics reset
-/// time it was read at, so a service restart costs nothing. It holds only relations with a non-zero counter, and a missing one has a baseline
-/// of zero, so a chunk created in the hour counts its whole life. The first capture writes no activity rows, since its counters began at the last
-/// statistics reset. Most relations fallen below their baselines means every counter is counted from zero, even one that has climbed back above
-/// its old baseline. A crash on PostgreSQL 15+ discards the statistics and can leave the reset time NULL before and after, so this does not
-/// need a different reset time (#12690). With the same reset time the index counters are left out of that test, since DROP INDEX lowers them.
-/// Otherwise a counter below its baseline means its table was reset, and its new value is the difference. A reset of one table
-/// (<c>pg_stat_reset_single_table_counters()</c>) moves the reset time too, so the time alone does not say every table was reset (#12644).
-/// The checkpointer rows store NULL there because they keep raw counters. Each row carries
-/// <c>interval_seconds</c>, so a skipped tick shows as a longer interval and not a busy hour.</para>
-///
-/// <para>Roll-up: a plain chunk or a native partition leaf goes to its inheritance parent. A compressed chunk is in no inheritance chain from
-/// 2.29 on (and the wrong one before), so it goes through <c>compression_settings.compress_relid</c> to its chunk and the hypertable, the join
-/// the sizing statements use. A continuous aggregate is named by its view, as <c>store_metrics</c> does. Only relations active in the hour roll up.</para>
-///
-/// <para>Retention is the capture's own DELETE past <see cref="StoreSelfMetrics.RetentionDays"/>. Both tables are plain tables outside the
-/// collector catalog, so no hypertable conversion or retention purge reaches them. The baseline is replaced each capture.</para>
+/// <para>Roll-up: plain chunks and partition leaves go to their inheritance parent. A compressed chunk is in no inheritance chain from
+/// 2.29 (the wrong one before), so it goes through <c>compression_settings.compress_relid</c>, the sizing statements' join. A continuous aggregate is named by its
+/// view, as <c>store_metrics</c> does. Retention is a DELETE past <see cref="StoreSelfMetrics.RetentionDays"/>: both are plain tables outside the collector catalog,
+/// so no hypertable conversion or retention purge reaches them.</para>
 /// </summary>
 public static class StoreTableActivity
 {
@@ -238,11 +228,10 @@ JOIN pg_namespace n ON n.oid = c.relnamespace
     public const string RetentionDeleteSql = "DELETE FROM collect.store_table_activity WHERE metric_time < $1";
 
     /// <summary>
-    /// One capture: the hour's differences into <c>store_table_activity</c>, then the baseline replaced, in ONE repeatable-read transaction so
-    /// the baseline is exactly what the differences were measured against. Retention follows outside it. Returns the activity rows written.
-    ///
-    /// <para>Never fails the tick: any error but a cancellation is logged and the hour has no rows. The next capture reads the older baseline,
-    /// so its interval is longer and only the hour boundary is lost.</para>
+    /// One capture: the differences, then the new baseline, in ONE repeatable-read transaction, so the baseline is exactly what they were
+    /// measured against. Retention follows outside it. Returns the activity rows written.
+    /// <para>Never fails the tick: any error but cancellation is logged. The next capture reads the older baseline, so only the hour
+    /// boundary is lost.</para>
     /// </summary>
     public static async Task<int> CaptureAsync(
         NpgsqlConnection connection,

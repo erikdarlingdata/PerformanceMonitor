@@ -16,15 +16,12 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// Service-side reads for the latch and spinlock MCP tools (<see cref="DarlingMcpLatchSpinlockTools"/>), the same data as the
-/// Dashboard's <c>McpLatchSpinlockTools</c> and the viewer's <c>ViewerDataService.LatchSpinlock</c>, adapted so the MCP host
-/// never references the WPF viewer project. Stored reads by <c>server_id</c>, windowed on naive-UTC <c>collection_time</c>.
-/// <para>The collectors store the last interval's <c>delta_*</c> beside its <c>sample_interval_seconds</c> (V127, #3540), and the
-/// per-class <c>LAG</c> interval remains the fallback for earlier rows. Each read aggregates the window per class (top N) and
-/// carries the latest interval's per-second rate and last delta. The rate is null when that interval was unknowable (a stored 0:
-/// first sighting, counter reset, gap past the policy).</para>
-/// <para>The Dashboard's <c>severity</c>, <c>latch_description</c>, <c>recommendation</c> and <c>spinlock_description</c> are not
-/// stored columns. They are the view's own CASE derivations, reproduced as pure static helpers here. Every SQL string is a public
-/// const so Darling.Tests can pin it without a live Postgres.</para>
+/// Dashboard's <c>McpLatchSpinlockTools</c> and the viewer's <c>ViewerDataService.LatchSpinlock</c>, so the MCP host never
+/// references the WPF viewer. Reads by <c>server_id</c>, windowed on naive-UTC <c>collection_time</c>.
+/// <para>Collectors store <c>delta_*</c> with its <c>sample_interval_seconds</c> (V127, #3540), with per-class <c>LAG</c>
+/// for earlier rows. The latest rate is null when the interval is unknowable (a stored 0: first sighting, reset, gap).</para>
+/// <para><c>severity</c>, the descriptions and <c>recommendation</c> are not stored: they are derived here as static helpers.
+/// SQL strings are public consts so Darling.Tests can pin them.</para>
 /// </summary>
 internal static class DarlingLatchSpinlockReader
 {
@@ -146,12 +143,10 @@ internal static class DarlingLatchSpinlockReader
     /* ─────────────────────────── spinlock stats (top N over the window) ─────────────────────────── */
 
     /// <summary>
-    /// The top-N spinlocks over the window, the collision analog of <see cref="LatchStatsTopNSql"/> (top by total delta collisions).
-    /// Per-second rates come from the latest interval's stored <c>sample_interval_seconds</c> (the gap to the previous in-window row
-    /// for pre-V127 rows), null when unknowable, with that interval as <c>latest_interval_seconds</c> so a caller sees why
-    /// (#3541, #3653). On <c>v_spinlock_stats</c>. $1 server_id, $2 start, $3 end (naive UTC), $4 top.
-    /// <para>#5495: the window is read once by a hash aggregate and the newest row of each top-N name is fetched by its
-    /// (server_id, collection_time) index key. Window-sorting every row took 3-5 s for a 7-day window.</para>
+    /// The top-N spinlocks over the window by delta collisions, the analog of <see cref="LatchStatsTopNSql"/>, on
+    /// <c>v_spinlock_stats</c>. Rates use the latest stored <c>sample_interval_seconds</c> (pre-V127 rows: the previous row's
+    /// gap), null when unknowable, published as <c>latest_interval_seconds</c> (#3541, #3653). $1 server_id, $2 start, $3 end, $4 top.
+    /// <para>#5495: a hash aggregate reads the window once and each top name's newest row comes by index key.</para>
     /// </summary>
     public const string SpinlockStatsTopNSql = """
         WITH agg AS

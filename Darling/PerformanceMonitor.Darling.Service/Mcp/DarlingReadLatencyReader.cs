@@ -16,24 +16,17 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The read for <c>get_read_latency</c> (#4442 scope 2): what is really slow, answered from the hourly histograms
-/// <see cref="ReadLatencyAccumulator"/> flushes into <c>collect.read_latency</c>, the <c>collector_cost</c> shape
-/// <see cref="DarlingCollectorCostReader"/> reads, applied to <c>/api/read/*</c> and composed-panel reads.
-/// <para>Two aggregations, not one pass over an exploded row set: <c>totals</c> sums <c>run_count</c>, <c>total_ms</c>, <c>max_ms</c> and the timeout
-/// count straight off <c>collect.read_latency</c>. <c>buckets</c> explodes <c>bucket_counts</c> with <c>unnest(...) WITH ORDINALITY</c> and sums it
-/// element-wise (grouped by ordinal, re-collected with <c>array_agg(... ORDER BY ord)</c>). Summing <c>run_count</c> off the exploded rows would multiply
-/// every row by its bucket-array length. <see cref="ReadLatencyPercentiles.FromBuckets"/> answers p50/p95/p99 from the summed histogram, never per hour,
-/// because an average of hourly percentiles is not the window's percentile. <c>bucket_counts</c> has a fixed length for every row
-/// (<see cref="ReadLatencyAccumulator.BucketUpperBoundsMs"/>), whichever release wrote it.</para>
-/// <para>Timeouts are counted separately (<c>run_count</c> where <c>outcome = 'timeout'</c>, the spelling <see cref="ReadLatencyAccumulator.FlushAsync"/> writes),
-/// because a route's latency and its timeout rate are different questions. The histogram sums every outcome of a read that ran (ok, timeout, error, limit),
-/// since a timed-out or errored read still took wall-clock time (<c>get_read_latency</c>'s note says so).</para>
-/// <para>#5506 part 3: rows that are not a read running stay out of <c>run_count</c>, the histogram, <c>total_ms</c>, <c>max_ms</c>, <c>max_in_flight</c> and
-/// <c>wait_total_ms</c> (<see cref="NonRunOutcomes"/>): <c>queue_wait</c> (a read that waited for a long-read slot, its elapsed being the wait), <c>busy</c> (a refused read),
-/// <c>cache_hit</c> (an answer from memory) and <c>cancelled</c> (a caller that left). They are counted on their own: <c>queued</c> and <c>queue_wait_ms</c> are the
-/// queue_wait rows' run count and summed elapsed, <c>queue_wait_p95_ms</c> comes from their own histogram, <c>rejected</c> is the busy rows' run count and
-/// <c>cache_hits</c> the cache_hit rows'. A cache miss is a read that ran, so it has no row of its own. A (surface, route, band) with only such rows
-/// still returns, with a run count of zero.</para>
+/// The read for <c>get_read_latency</c> (#4442): the hourly histograms <see cref="ReadLatencyAccumulator"/> flushes into
+/// <c>collect.read_latency</c>, for <c>/api/read/*</c> and composed-panel reads.
+/// <para>Totals and histogram buckets aggregate separately, because summing <c>run_count</c> over unnested buckets would
+/// multiply it by the array length. Percentiles come from the summed histogram, as an average of hourly percentiles is not
+/// the window's percentile.</para>
+/// <para>Timeouts (<c>outcome = 'timeout'</c>) are counted separately. The histogram sums every outcome of a read that ran
+/// (ok, timeout, error, limit).</para>
+/// <para>#5506: rows that are not a read running (<see cref="NonRunOutcomes"/>: <c>queue_wait</c> for a long-read slot,
+/// refused <c>busy</c>, <c>cache_hit</c>, <c>cancelled</c>) stay out of the run counts, histogram, times and in-flight figures.
+/// queue_wait, busy and cache_hit rows count in the queued, rejected and cache_hits figures, queue waits with their own histogram. A cache miss is
+/// a read that ran, with no row of its own. A (surface, route, band) with only such rows still returns, with a run count of zero.</para>
 /// </summary>
 internal static class DarlingReadLatencyReader
 {

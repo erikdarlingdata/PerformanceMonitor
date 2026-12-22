@@ -13,31 +13,19 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetBaselineProvider
 {
     /// <summary>
-    /// <c>pg_sampled_wait_ms_per_sec</c>: stock PostgreSQL's all-types sampled wait rate per collection,
-    /// <c>Δsample_count × profile_period_ms</c> summed over every (event_type, event, query_id) series, CPU/Running
-    /// excluded, over the milliseconds the sampler was watching. It matches the wait partial's stock read
-    /// (<c>PgTargetFactCollector.PgWaitSamplingSql</c>) and the detector window read
-    /// (<c>PgTargetAnomalyDetector.SampledWaitRateWindowSql</c>). It has its own metric name, never
-    /// <c>pg_wait_ms_per_sec</c>, because a sample count quantised at the sampling period has a different noise
-    /// distribution from the engine's measured microsecond sum and pooling them is the unit error #3689 §5 refused.
-    ///
-    /// <para>The denominator is <c>sampled_ms</c> (V133), and NULL means the whole interval. The #3604 service sampler
-    /// watches 30 s of each 300 s cycle and stores <c>sampled_ms = 30000</c> on every row of a collection. The
-    /// <c>pg_wait_sampling</c> extension arm watches the whole interval and stores NULL, as does every pre-V133 row. So the
-    /// observed time is <c>coalesce(sampled_ms / 1000, LAG interval)</c>, never a guessed 30 s. A window that straddles the
-    /// V133 install holds pre-install collections that read about 10× low on the sampler arm, and the detector reads its
-    /// window the same way, so the two agree (<c>sampled_ms_known</c> on the fact).</para>
-    ///
-    /// <para>The differencing is the reader's. Per series, <c>LAG(sample_count)</c> per consecutive collection. A count
-    /// that went backwards is taken whole, never <c>GREATEST</c>'s silent zero (<c>DarlingPgWaitSamplingReader</c>). A
-    /// series is differenced from its newest row at or before the window's first collection within the lookback. One with
-    /// no such row is credited its whole count when it was not in the profile then, and nothing at its first row otherwise
-    /// (#12055, #12233, <c>DarlingPgWaitSamplingReader.PrevCountSql</c>). The window functions run after the
-    /// <c>GROUP BY collection_time</c>, so the gap is the <c>LAG</c> over the grouped collection times. The first
-    /// collection has no predecessor and drops out of <c>clean</c>. <c>::DOUBLE PRECISION</c> on the value.</para>
-    ///
-    /// <para><c>pg_wait_sampling</c> is in <c>DarlingRetentionHorizons.BaselineServingRawCollectors</c> because its
-    /// user-editable 30-day schedule default was the only thing covering the window.</para>
+    /// <c>pg_sampled_wait_ms_per_sec</c>: stock PostgreSQL's sampled wait rate per collection, <c>Δsample_count ×
+    /// profile_period_ms</c> over all series but CPU/Running, over the watched time. It matches
+    /// <c>PgTargetFactCollector.PgWaitSamplingSql</c> and <c>PgTargetAnomalyDetector.SampledWaitRateWindowSql</c>. It is never
+    /// pooled with <c>pg_wait_ms_per_sec</c>: sample counts and measured microseconds differ in noise (#3689).
+    /// <para>Watched time is <c>coalesce(sampled_ms / 1000, LAG interval)</c>, never a guessed constant. <c>sampled_ms</c> (V133)
+    /// is NULL when the whole interval was watched (the extension arm) and on pre-V133 rows, where the sampler arm reads low.
+    /// The detector window reads alike (<c>sampled_ms_known</c>).</para>
+    /// <para>Per series, <c>LAG(sample_count)</c>, from the newest row at or before the window's first collection within the
+    /// lookback. A count that went backwards is taken whole, never zeroed. A series with no earlier row is credited whole if it
+    /// was not in the profile then, else nothing at its first row (#12055, #12233, <c>DarlingPgWaitSamplingReader.PrevCountSql</c>).
+    /// The gap is the <c>LAG</c> over grouped collection times, and the first collection drops out.</para>
+    /// <para><c>pg_wait_sampling</c> is in <c>DarlingRetentionHorizons.BaselineServingRawCollectors</c>, so an edited schedule
+    /// cannot shorten the baseline window.</para>
     /// </summary>
     private static partial string? SampledWaitBaselineQuery() => @"
 WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",

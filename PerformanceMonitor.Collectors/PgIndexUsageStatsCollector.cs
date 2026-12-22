@@ -15,25 +15,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-index usage, whether an index earns its keep (#2541).
-/// <para>An unused index costs more on PostgreSQL than on SQL Server: besides write throughput and space it takes part in every <c>VACUUM</c>, so a dead
-/// index on a hot table slows the maintenance that <see cref="PgAutovacuumStatsCollector"/> and <see cref="PgWraparoundStatsCollector"/> watch.</para>
-///
-/// <para>More than <c>idx_scan</c> is collected, because "unused" is not "droppable". Every row carries whether the index backs a constraint, is a primary key,
-/// is unique, is the replica identity, is partial or an expression index, and its <c>pg_get_indexdef</c> text. See <see cref="PayloadColumns"/>.</para>
-///
-/// <para><c>stats_reset</c> travels with every row instead of being joined from <see cref="PgDatabaseStatsCollector"/>. <c>idx_scan</c> is cumulative since the
-/// last reset, so "0 scans" means nothing without it, and a database reset an hour ago would report every index unused. It is per database, so it costs one
-/// scalar subquery per cycle, and a cross-collector join cannot be relied on because <c>pg_database_stats</c> can be disabled or lack a sample in the window.</para>
-///
-/// <para>This census is the REPORTABLE SUBSET, a strict subset of <see cref="PgIndexBloatCollector"/>'s for the same target (#3158). The whole gap is
-/// <see cref="MinimumIndexBytes"/>. <c>pg_index_bloat</c> applies no size floor and answers "how many indexes does this instance have". This one floors because
-/// usage statistics for an 8 kB index are noise. <c>pg_index_bloat</c> is btree-only and still returns more rows than this all-access-method collector, because
-/// one floor accounts for the whole gap, not relkind, partitioning, materialized views or schema filtering.</para>
-///
-/// <para>Runs once per database, since <c>pg_stat_user_indexes</c> shows only the connected database (the same constraint as <see cref="PgAutovacuumStatsCollector"/>).
-/// The cadence is inherited from <c>index_object_stats</c> but daily, since "has anything scanned this index" is a structural question and an hourly sample would
-/// repeat the same catalog facts and pay the fan-out connections 24 times as often.</para>
+/// Per-index usage (#2541). "Unused" is not "droppable", so rows also carry what can make a drop unsafe and the index definition.
+/// <c>stats_reset</c> travels with every row because <c>idx_scan</c> is cumulative since it, and <c>pg_database_stats</c> may be disabled.
+/// A strict subset of <see cref="PgIndexBloatCollector"/>'s census: the whole gap is <see cref="MinimumIndexBytes"/> (#3158).
+/// Runs once per database. Daily, since whether anything scans an index is a structural question.
 /// </summary>
 public sealed class PgIndexUsageStatsCollector : PostgresCollectorDefinitionBase<PgIndexUsageStatsCollector.Row>
 {
@@ -44,16 +29,10 @@ public sealed class PgIndexUsageStatsCollector : PostgresCollectorDefinitionBase
     }
 
     /// <summary>
-    /// Indexes at or above this size are collected. The case for dropping an unused index is write amplification, space and vacuum cleanup, which all scale with size.
-    /// 64 KB is eight pages: an empty btree is one page, so the floor removes "you could reclaim 16 KB" findings without removing an index worth dropping.
-    /// <para>It is a fan-out cost control. Collecting every index in every database scales with schema size on the large clusters where the fan-out is already
-    /// expensive (#2468 was this shape for query_store). An INVALID index is kept regardless of size, because a failed <c>CREATE INDEX CONCURRENTLY</c>
-    /// is a finding at any size: the planner will not use it while writes still maintain it.</para>
-    ///
-    /// <para>This floor is the entire difference from <see cref="PgIndexBloatCollector"/>'s census (#3158) and is deliberately not aligned with it.
-    /// Every index only <c>pg_index_bloat</c> had was under the floor. Read #3158 before aligning the two: the answer was documentation, not a query change.</para>
-    ///
-    /// <para>The <c>OR NOT is_valid</c> escape has not been observed to return a row, so the arm is reasoned, not observed.</para>
+    /// Indexes at or above this size (eight pages) are collected, a fan-out cost control (#2468) since the row count scales with schema
+    /// size.
+    /// An INVALID index is kept at any size: the planner ignores it while writes still maintain it. This floor is the entire difference
+    /// from <see cref="PgIndexBloatCollector"/>'s census, so read #3158 before aligning the two.
     /// </summary>
     internal const long MinimumIndexBytes = 65536;
 
@@ -198,11 +177,8 @@ ORDER BY s.index_scans ASC, s.index_bytes DESC";
     public override string TargetTable => "pg_index_usage_stats";
 
     /// <summary>
-    /// Writers only, for the reason <see cref="PgAutovacuumStatsCollector"/> is: on a standby the counters are the STANDBY's own, not the writer's.
-    /// <para>An index the primary scans heavily reads <c>idx_scan = 0</c> on a replica nobody queries, and a zero here is a judgement about whether to drop.
-    /// A missing answer sends someone looking, a wrong one sends them to <c>DROP INDEX</c>.</para>
-    /// <para><see cref="PgBlockingCollector"/> and <see cref="PgIoStatsCollector"/> run ON standbys because the standby's numbers are the finding there.
-    /// The question is whose counters answer the question being asked.</para>
+    /// Writers only: a standby's counters are its own, so an index the primary scans heavily can read <c>idx_scan = 0</c> there, and a
+    /// false zero leads to <c>DROP INDEX</c>.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsInRecovery;
 

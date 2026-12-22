@@ -10,32 +10,25 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The Warning-to-Critical escalation rule for a two-level alert (#5641), as a helper a fire site opts into.
-/// <para>Every alert holds a per-(server, metric) cooldown, so a Warning that worsens to Critical inside the window
-/// would be held for the rest of it. While an incident is open and the highest tier delivered is Warning, the first
-/// evaluation graded Critical is an escalation: the fire site lets it past its own cooldown and flags the context
-/// (<see cref="AlertContext.EscalationBypassesCooldown"/>) so the email and webhook cooldowns and the repeat ceiling
-/// let it through too. Delivering it records Critical, which restarts the clock. Critical going back to Warning
-/// delivers nothing new. <see cref="Close"/> ends the incident.</para>
-/// <para>A fire whose every channel failed delivered nothing, so the fire site puts the tier back
-/// (<see cref="Restore"/>) and the retry is still the escalation.</para>
-/// <para>The tier lives in memory, so a restart mid-incident would forget a delivered Warning while the cooldowns
-/// (seeded from the alert history) hold the first Critical (#5715). The engine seeds each instance once per server
-/// key per process, at the start of that server's sweep, from <c>IAlertHistoryStore.GetLastFiredTierAsync</c>: the tier
-/// of the newest fire of each family's metric inside that family's cooldown, applied with <see cref="Restore"/> when
-/// this process has not touched the key (<see cref="IsTouched"/>). The read returns null when no such fire exists,
-/// when a resolution row is as new as the fire or newer, and for a fire whose every channel failed. A muted fire
-/// counts. A failed read seeds nothing, is logged and counted, and retries on the next sweep.</para>
-/// <para>Only a Warning seeds: a seeded Critical can never create an escalation (<see cref="IsEscalation"/> is
-/// <c>tier &gt; highest</c>) and, since <see cref="Record"/> keeps the higher tier, could only cancel the next
-/// incident's escalation. Only rows older than the engine start count (the engine passes its start instant as an
-/// exclusive upper bound). The seed for a key stops at the first of: a read succeeds, this process touches the key, or
-/// one cooldown has passed since the engine started. Lite writes no resolution rows, so a Warning whose incident
-/// cleared inside the window still seeds there, and the next incident's first Critical goes out at once.</para>
-/// <para>Opt-in: one instance per alert family, held by the engine. The fire site calls <see cref="IsEscalation"/>
-/// before its cooldown test, <see cref="Record"/> when it fires and <see cref="Close"/> when the incident clears.
-/// <see cref="IsOptedIn"/> names the metrics that do so, for the Darling viewer's tray-toast cooldown, which has only
-/// the metric name. Every other two-level alert waits for its cooldown.</para>
+/// The Warning-to-Critical escalation for a two-level alert (#5641), which a fire site opts into.
+/// <para>While an incident is open with Warning the highest delivered tier, the first Critical is an escalation: the fire site
+/// lets it past its own cooldown and sets <see cref="AlertContext.EscalationBypassesCooldown"/> so the email and webhook
+/// cooldowns and the repeat ceiling pass it too. Delivery records Critical and restarts the clock, and falling back to Warning
+/// delivers nothing. <see cref="Close"/> ends the incident. If every channel failed, the site calls <see cref="Restore"/> so the
+/// retry still escalates.</para>
+/// <para>The tier is in memory, so the engine seeds it once per server key per process, at the start of that server's sweep, from
+/// <c>IAlertHistoryStore.GetLastFiredTierAsync</c> (#5715): the newest fire of each family metric inside its cooldown, applied
+/// with <see cref="Restore"/> when <see cref="IsTouched"/> is false. The read returns null with no such fire, when a resolution
+/// row is as new or newer, and for a fire whose every channel failed. A muted fire counts. A failed read seeds nothing, is logged
+/// and counted, and retries next sweep.</para>
+/// <para>Only a Warning seeds: a seeded Critical can never create an escalation (<c>tier &gt; highest</c>) and, as
+/// <see cref="Record"/> keeps the higher tier, could only cancel the next one. Only rows older than the engine start count
+/// (exclusive). Seeding a key stops at the first of a successful read, a local touch, or one cooldown since engine start. Lite
+/// writes no resolution rows, so a Warning cleared inside the window still seeds there, and the next incident's first Critical
+/// goes out at once.</para>
+/// <para>One instance per alert family, held by the engine: <see cref="IsEscalation"/> before the cooldown test,
+/// <see cref="Record"/> on fire, <see cref="Close"/> on clear. <see cref="IsOptedIn"/> names the opted-in metrics for the Darling
+/// viewer's tray-toast cooldown, which has only the metric name. Every other two-level alert waits for its cooldown.</para>
 /// </summary>
 public sealed class TierEscalation
 {

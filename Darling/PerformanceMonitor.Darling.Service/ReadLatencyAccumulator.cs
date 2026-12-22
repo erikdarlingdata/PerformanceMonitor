@@ -28,15 +28,12 @@ public enum ReadSurface
     Mcp,
 }
 
-/// <summary>How a read finished (#4442 scope 2), read by <see cref="ReadOutcomeClassifier"/>. <c>Ok</c> is success.
-/// <c>Timeout</c> is a caught 57014 naming the store's own statement_timeout. <c>Cancelled</c> is the caller's own token
-/// going away, or a 57014 this process cannot attribute to the store's timeout (a user cancel). <c>FallbackRaw</c> (#5097) is
-/// a read whose interval-table path faulted, or whose hourly-edges route was skipped because the hour ledger did not yet cover
-/// the window (<see cref="ReadFallback.LedgerUncovered"/>, #4605), so it was answered from raw. <c>GateFailed</c> (#5097) is a
-/// read whose source decision faulted, so it read raw without one. Both are noted through <see cref="ReadScope"/> and only
-/// replace an otherwise <c>Ok</c> outcome. <c>Limit</c> (#4605) is a caught 53400 <c>configuration_limit_exceeded</c>, the
-/// viewer/mcp role's <c>temp_file_limit</c> refusing an on-disk spill, a deliberate refusal unlike a <c>Timeout</c>.
-/// <c>Error</c> is everything else.</summary>
+/// <summary>How a read finished (#4442), per <see cref="ReadOutcomeClassifier"/>. <c>Timeout</c> is a 57014 naming the
+/// store's own statement_timeout. <c>Cancelled</c> is the caller's token, or a 57014 not attributable to that timeout (a user cancel).
+/// <c>FallbackRaw</c> (#5097) was answered from raw because the interval-table path faulted or the hour ledger did not cover
+/// the window (<see cref="ReadFallback.LedgerUncovered"/>, #4605). <c>GateFailed</c> (#5097) read raw because the source
+/// decision faulted. Those two are noted through <see cref="ReadScope"/> and only replace <c>Ok</c>. <c>Limit</c> (#4605) is
+/// a 53400, the viewer/mcp role's <c>temp_file_limit</c> deliberately refusing a spill. <c>Error</c> is the rest.</summary>
 public enum ReadOutcome
 {
     Ok,
@@ -60,19 +57,12 @@ public enum ReadOutcome
 }
 
 /// <summary>
-/// The tool's own read-latency histogram (#4442 scope 2), the <see cref="CollectorCostAccumulator"/> shape applied to
-/// <c>/api/read/*</c> and composed-panel reads, so "which read is really bad, and how often does it time out" answers from a
-/// stored series rather than the slow-query log tail (which only shows the newest offender, never a percentile).
-///
-/// <para>Keyed by <c>(Surface, Route, Outcome)</c>: an hourly flush writes one row per combination hit, not one per read.</para>
-///
-/// <para><b>The buckets are fixed and shared.</b> <see cref="BucketUpperBoundsMs"/> is one static array, so a percentile from
-/// one release's stored rows means the same as another's and two routes' histograms sum bucket for bucket. Changing the
-/// bounds would silently break that for every stored row.</para>
-///
-/// <para>Thread-safe as <see cref="CollectorCostAccumulator"/> is: a <see cref="ConcurrentDictionary{TKey,TValue}"/> with a
-/// per-bucket lock around the fields one <see cref="Record"/> call touches, contended only by concurrent reads of the same
-/// (surface, route, outcome).</para>
+/// The tool's read-latency histogram (#4442), the <see cref="CollectorCostAccumulator"/> shape for <c>/api/read/*</c> and
+/// composed-panel reads, so slow or timing-out reads show in a stored series, not only the slow-query log.
+/// <para>Keyed by <c>(Surface, Route, Outcome)</c> and flushed hourly.</para>
+/// <para>Never change <see cref="BucketUpperBoundsMs"/>: stored rows from every release and route are compared and summed
+/// bucket for bucket.</para>
+/// <para>Thread-safe: a <see cref="ConcurrentDictionary{TKey,TValue}"/> with a per-bucket lock in <see cref="Record"/>.</para>
 /// </summary>
 public sealed class ReadLatencyAccumulator
 {

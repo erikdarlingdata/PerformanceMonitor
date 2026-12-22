@@ -221,7 +221,7 @@ public sealed class ObjectUsageImportStraddleTests : IDisposable
         {
             _goPlace.Set();
             Assert.True(_staged.Wait(Limit), "the copy never staged its file");
-            Assert.True(SpinWait.SpinUntil(() => _placed.IsSet || store.UnbudgetedWriterCountForTests > 0, Limit), "the copy neither placed its file nor queued for the write lock");
+            Assert.True(SpinWait.SpinUntil(() => _placed.IsSet || store.WriterIsWaiting, Limit), "the copy neither placed its file nor queued for the write lock");
             return _placed.IsSet;
         }
 

@@ -9,12 +9,10 @@
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// One webhook destination's failures in a row (#4750). The count only: a webhook error can carry the endpoint's URL,
-/// and the URL is the credential. <paramref name="Channel"/> is a <see cref="NotificationRouter"/> channel name, and
-/// <paramref name="RouteId"/> is the route whose destination this is, or null for the settings row's. Two routes can
-/// point one channel at two destinations, so each is counted on its own. <paramref name="Configured"/> is whether the
-/// destination is still there to send to. A destination turned off (disabled, or its URL or key removed) is not a
-/// failure to announce.
+/// One webhook destination's consecutive failures (#4750). The count only: a webhook error can carry the URL, which is
+/// the credential. <paramref name="Channel"/> is a <see cref="NotificationRouter"/> channel name, and
+/// <paramref name="RouteId"/> the route, or null for the settings row. Each destination is counted on its own.
+/// <paramref name="Configured"/> is whether it can still be sent to: a disabled or removed one is not announced.
 /// </summary>
 public readonly record struct WebhookChannelFailureCount(string Channel, int ConsecutiveFailures, bool Configured, int? RouteId = null)
 {
@@ -52,16 +50,14 @@ public enum WebhookChannelNotice
 }
 
 /// <summary>
-/// The single definition of when a failing webhook channel is announced (#4750), shared by Darling's "Notification
-/// Channel Failing" self-alert and Lite's tray notice so the two apps cannot drift (the
-/// <see cref="ConnectionAlertDecision"/> discipline).
-/// <para>An edge, not a standing condition: announced once when the count first reaches the threshold, closed once
-/// when the count returns to 0 (<see cref="WebhookChannelNotice.Recovered"/>) or the channel has no destination left
-/// (<see cref="WebhookChannelNotice.TurnedOff"/>).</para>
-/// <para>Recovery is a count of exactly 0. A count of 1 or 2 after an announcement means the channel delivered and
-/// failed again between two observations, so it stays announced until an observation finds 0.</para>
-/// <para>A channel with no destination is never failing and never announced, and an announced channel that is not
-/// configured closes as <see cref="WebhookChannelNotice.TurnedOff"/> whatever its count.</para>
+/// The one definition of when a failing webhook channel is announced (#4750), shared by Darling's "Notification Channel
+/// Failing" self-alert and Lite's tray notice (the <see cref="ConnectionAlertDecision"/> discipline).
+/// <para>An edge: announced once at the threshold, closed once when the count returns to 0
+/// (<see cref="WebhookChannelNotice.Recovered"/>) or no destination is left (<see cref="WebhookChannelNotice.TurnedOff"/>).
+/// </para>
+/// <para>Recovery is exactly 0: 1 or 2 after an announcement stays announced.</para>
+/// <para>A channel with no destination is never announced, and an announced one not configured closes as
+/// <see cref="WebhookChannelNotice.TurnedOff"/> whatever its count.</para>
 /// </summary>
 public static class WebhookChannelFailurePolicy
 {

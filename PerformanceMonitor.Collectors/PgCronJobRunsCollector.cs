@@ -16,30 +16,25 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// pg_cron job outcomes (#12103), the twin of SQL Agent job history. Two kinds of row land in one table, told
-/// apart by <c>run_id</c>.
+/// pg_cron job outcomes (#12103), the twin of SQL Agent job history.
 ///
-/// <para>A job row (<c>run_id</c> NULL) is the job as <c>cron.job</c> lists it now. #12116: the whole list is
-/// stored as one snapshot when it differs from the newest stored one, or when that one is
-/// <see cref="JobHeartbeat"/> old, not on every run. The list at a moment is the newest snapshot at or before it.
-/// The host adds a marker row (job_id and run_id NULL) to each snapshot, so an empty list is a stored snapshot.
-/// A run row carries the job columns and the outcome of one finished run.</para>
+/// <para>A job row (<c>run_id</c> NULL) is the job as <c>cron.job</c> lists it. The list is stored as a whole snapshot only
+/// when it changed or the newest is <see cref="JobHeartbeat"/> old (#12116), and the list at a moment is the newest
+/// snapshot at or before it. The host adds a marker row (job_id and run_id NULL), so an empty list is stored too.
+/// A run row is the outcome of one finished run.</para>
 ///
-/// <para>The command text is never read: <c>cron.job.command</c> can hold literals, and statement text is kept
-/// only behind the log collectors' redaction. The return message is cut to its first line and 200 characters
-/// because its DETAIL and CONTEXT lines can hold data values.</para>
+/// <para><c>cron.job.command</c> is never read: it can hold literals, and statement text is kept only behind the log
+/// collectors' redaction. The return message is cut to its first line and truncated, because DETAIL and CONTEXT lines can
+/// hold data values.</para>
 ///
-/// <para>The high-water mark is <c>end_time</c>, not <c>runid</c>. A long run started earlier has a lower
-/// <c>runid</c> than a short run that ends after it, so a <c>runid</c> mark would skip the long run while it was
-/// still running. Only finished runs are read, in end-time order. A run that never ends is not read.</para>
+/// <para>The high-water mark is <c>end_time</c>, not <c>runid</c>: a long run has a lower <c>runid</c> than a short one that
+/// ends after it starts, so a <c>runid</c> mark would skip it. A run that never ends is not read.</para>
 ///
-/// <para>pg_cron lives in one database, <c>cron.database_name</c>, which accepts <c>CREATE EXTENSION pg_cron</c>.
-/// The collector names that setting (<see cref="SingleDatabaseSetting"/>) so the host sweeps only that
-/// database. A server with no value (pg_cron not preloaded) is swept in its first listed database, which answers
-/// as a missing extension.</para>
+/// <para>pg_cron lives only in <c>cron.database_name</c> (<see cref="SingleDatabaseSetting"/>), so the host sweeps only
+/// that database. With no value the first listed database is swept and answers as a missing extension.</para>
 ///
-/// <para><c>pg_monitor</c> does not cover the <c>cron</c> schema. A refused read is a 42501, recorded as
-/// PERMISSIONS, and the read names the grants.</para>
+/// <para><c>pg_monitor</c> does not cover the <c>cron</c> schema. A refused read is 42501, recorded as PERMISSIONS, and the
+/// read names the grants.</para>
 /// </summary>
 public sealed class PgCronJobRunsCollector : PostgresCollectorDefinitionBase<PgCronJobRunsCollector.Row>
 {

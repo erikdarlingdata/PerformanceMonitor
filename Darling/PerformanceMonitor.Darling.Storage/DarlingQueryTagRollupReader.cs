@@ -54,28 +54,28 @@ public static class DarlingQueryTagRollupReader
     public static bool QueryStoreMayReadTable(DateTime startUtc, DateTime endUtc) =>
         StorageVersion.SchemaVersion >= QueryStoreTableMinSchemaVersion && endUtc - startUtc >= QueryStoreMinWindow;
 
-    /// <summary>What <see cref="ReadQueryStoreAsync"/> decided and read: the servers the gate allowed with the start the table provably holds
-    /// for them, the servers it refused with why, the facts read for the allowed ones, and whether the interval table itself was missing.
-    /// <paramref name="UsedHashHourly"/>: the fleet route read built hours from <c>collect.query_store_hash_hourly</c> (#6800).
-    /// <paramref name="RoutedStarts"/> is each server's start rounded up to the hour (<paramref name="Allowed"/> keeps the gate's own starts).
-    /// <paramref name="WindowEdgesNote"/> says the partial first hour was not read (null when the start was on the hour).
-    /// <paramref name="UsedHashDaily"/>: the route also read whole UTC days from <c>collect.query_store_hash_daily</c>.
-    /// <paramref name="StartDroppedFrom"/> (#6831) is the requested start the note names, null when the start was on the hour.
-    /// <paramref name="BacklogHoursWaiting"/> (#6865) is above 0 when the route left out the hours still waiting for the hourly builder,
-    /// and is how many of those hours are backlog. <paramref name="BacklogHoursLeftOut"/> is how many whole hours the read leaves out,
-    /// from the window's first whole hour to where it starts. When only backlog hours let the route answer, <paramref name="UsedHashHourly"/>
-    /// is false: the wide table's tail served it alone.</summary>
+    /// <summary>What <see cref="ReadQueryStoreAsync"/> decided and read: allowed servers with the start the table
+    /// provably holds, refused servers with why, their facts, and whether the interval table was missing.
+    /// <paramref name="UsedHashHourly"/>: the fleet route built hours from <c>collect.query_store_hash_hourly</c> (#6800).
+    /// <paramref name="UsedHashDaily"/>: it also read whole UTC days from <c>collect.query_store_hash_daily</c>.
+    /// <paramref name="RoutedStarts"/> is each start rounded up to the hour (<paramref name="Allowed"/> keeps the gate's).
+    /// <paramref name="WindowEdgesNote"/> says the partial first hour was not read, and
+    /// <paramref name="StartDroppedFrom"/> (#6831) is the requested start it names. Both null when on the hour.
+    /// <paramref name="BacklogHoursWaiting"/> (#6865) counts backlog hours left out while awaiting the hourly builder.
+    /// <paramref name="BacklogHoursLeftOut"/> is the whole hours left out from the window's first whole hour to the
+    /// read start. When only backlog hours let the route answer, <paramref name="UsedHashHourly"/> is false: the wide
+    /// table's tail served it alone.</summary>
     public readonly record struct QueryStoreRead(
         Dictionary<int, DateTime> Allowed, Dictionary<int, string> Refused, List<QueryTagRollupFact> Facts, bool TableMissing, bool UsedHashHourly = false,
         Dictionary<int, DateTime>? RoutedStarts = null, string? WindowEdgesNote = null, bool UsedHashDaily = false, DateTime? StartDroppedFrom = null, int BacklogHoursWaiting = 0, int BacklogHoursLeftOut = 0);
 
     /// <summary>
-    /// The Query Store gate and the read it authorizes, per server: the interval table is read only where the gate every other reader of
-    /// it applies lets it be (<see cref="QueryStoreMayReadTable"/>, then <see cref="QueryStoreIntervalWide.ResolveReadAsync"/>: coverage
-    /// exists, no pending batch, the window is long enough). The decision and the read share ONE connection in ONE read-only REPEATABLE
-    /// READ transaction, as <c>get_query_store_top</c> does, so a compose pass cannot be half-seen. There is no raw fallback: raw
-    /// <c>query_store_stats</c> re-collects an open interval every pass, so summing raw counts one interval many times. A refused server
-    /// is reported <c>unavailable</c> with the reason, never <c>empty</c> (#3553).
+    /// The Query Store gate and the read it authorizes, per server: the interval table is read only where the gate
+    /// every reader applies allows it (<see cref="QueryStoreMayReadTable"/>, then
+    /// <see cref="QueryStoreIntervalWide.ResolveReadAsync"/>). Decision and read share ONE read-only REPEATABLE READ
+    /// transaction, so a compose pass cannot be half-seen. No raw fallback: raw <c>query_store_stats</c> re-collects
+    /// open intervals, so sums count them many times. A refused server is <c>unavailable</c> with the reason, never
+    /// <c>empty</c> (#3553).
     /// </summary>
     public static async Task<QueryStoreRead> ReadQueryStoreAsync(
         NpgsqlDataSource postgres, int[] serverIds, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken, int readSeconds = DefaultReadSeconds)

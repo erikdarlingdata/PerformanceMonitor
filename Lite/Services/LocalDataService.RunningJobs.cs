@@ -108,20 +108,16 @@ FROM
     }
 
     /// <summary>
-    /// Gets the latest snapshot of running jobs for a server, and only while that snapshot is the collector's current answer. When no job
-    /// is listed because the last good collection is older than the freshness bound, <see cref="RunningJobsRead.LastGoodCollection"/>
-    /// carries its time.
-    /// <para>The collector writes no row when no job is running, so the newest snapshot can be weeks old. The collector's latest SUCCESS run
-    /// (<c>v_collection_log</c>, which logs SUCCESS with zero rows for a run that found nothing) decides: a run that stored rows means the
-    /// newest snapshot is that run's, and a run that stored none means nothing is running, unless a newer snapshot exists (rows stored,
-    /// log row not yet written). A store with no such log row (retention) keeps the newest snapshot. Darling twin: <c>ViewerDataService.RunningJobsSql</c>.</para>
-    /// <para>The snapshot must also be newer than the #1812 bound (<see cref="RunningJobsCurrency.Cutoff"/>, three missed cycles at the
-    /// effective running_jobs cadence), whatever the log says.</para>
+    /// The latest running-jobs snapshot, only while it is the collector's current answer. When none is listed because the last
+    /// good collection is too old, <see cref="RunningJobsRead.LastGoodCollection"/> carries its time.
+    /// <para>The collector writes no row when no job runs, so its latest SUCCESS run in <c>v_collection_log</c> decides: a run
+    /// with no rows means nothing is running, unless a newer snapshot exists (log row not yet written). With no log row left
+    /// (retention) the newest snapshot stands. Darling twin: <c>ViewerDataService.RunningJobsSql</c>.</para>
+    /// <para>The snapshot must also pass the #1812 bound (<see cref="RunningJobsCurrency.Cutoff"/>), whatever the log says.</para>
     /// </summary>
     /// <param name="serverId">The server.</param>
     /// <param name="onStoreBusy">#11264: called once, on the reading thread, when the store's read lock is not free within
-    /// <see cref="StoreBusyNoticeAfter"/>. The read keeps waiting and still answers, and the tab uses the call to say it is waiting.
-    /// Null waits for the lock as every other read does.</param>
+    /// <see cref="StoreBusyNoticeAfter"/>, so the tab can say it is waiting. The read still answers. Null just waits.</param>
     public async Task<RunningJobsRead> ReadRunningJobsAsync(int serverId, Action? onStoreBusy = null)
     {
         var cutoff = RunningJobsCurrency.Cutoff(DateTime.UtcNow, RunningJobsCadenceMinutes(serverId));
@@ -241,15 +237,14 @@ ORDER BY current_duration_seconds DESC";
     }
 
     /// <summary>
-    /// Gets running jobs that exceed the anomaly threshold (multiplier x average duration), excluding jobs with avg &lt; 60s.
-    /// <para><c>start_time</c> is the monitored server's own clock, so its collected UTC offset is projected beside it, and NOT
-    /// <c>COALESCE(..., 0)</c>: the alert body renders an absent offset as an unconverted server-clock instant, not UTC
-    /// (<c>PerformanceMonitor.Notifications.AlertTimestamp</c>). Each job's <c>UtcOffsetMinutes</c> is the offset in force at its
-    /// <c>start_time</c>, using the newest properties row's <c>time_zone_id</c> (#4821). Same projection as Darling's <c>AnomalousJobsSql</c>.</para>
-    /// <para>#10165: <paramref name="maxMinutes"/> above zero also returns a job whose current run is at least that many minutes, when it
-    /// has a successful run in the last 30 days (<c>successful_run_count</c> above zero). 0 is off. The test is the count, not the average,
-    /// because the average is a truncated integer and a sub-second job averages 0. <c>percent_of_average</c> is NULL when the average is not
-    /// above 0 (RunningJobsCollector), so such a job returns a NULL percent and the ORDER BY says NULLS LAST.</para>
+    /// Running jobs over multiplier x their average duration. That arm skips jobs averaging under a minute.
+    /// <para><c>start_time</c> is the monitored server's clock, so its UTC offset is projected beside it, never
+    /// <c>COALESCE(..., 0)</c>: <c>PerformanceMonitor.Notifications.AlertTimestamp</c> renders an absent offset as server-clock
+    /// time, not UTC. Each <c>UtcOffsetMinutes</c> is the offset in force at <c>start_time</c>, by the newest properties row's
+    /// <c>time_zone_id</c> (#4821). Same projection as Darling's <c>AnomalousJobsSql</c>.</para>
+    /// <para>#10165: <paramref name="maxMinutes"/> above 0 (0 is off) also returns a job running at least that long with a
+    /// successful run in the last 30 days. It tests <c>successful_run_count</c>, not the average, which truncates to 0 for a
+    /// sub-second job. Such a job has a NULL <c>percent_of_average</c>, so the ORDER BY says NULLS LAST.</para>
     /// </summary>
     public async Task<List<AnomalousJobInfo>> GetAnomalousJobsAsync(int serverId, int multiplier, int maxMinutes = 0)
     {

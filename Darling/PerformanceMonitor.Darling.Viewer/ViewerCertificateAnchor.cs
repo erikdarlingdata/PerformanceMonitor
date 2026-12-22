@@ -13,29 +13,23 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Resolves which certificate file Npgsql opens for a <c>Root Certificate</c> value (#1970), anchored at the directory of the
-/// darling.json the viewer loaded.
-///
-/// <para>Npgsql hands a bare <c>Root Certificate=server.crt</c> to the file system as given, so a relative value resolves against
-/// the process working directory. With a working directory an attacker can write, a planted <c>server.crt</c> becomes the pinned
-/// root of a <c>VerifyFull</c> connection. Anchoring at the config directory pins the certificate the operator exported beside
-/// their config.</para>
-///
-/// <para>The connection string (<see cref="Anchor"/>, called from <see cref="ViewerSettings"/>) and the startup diagnostics
-/// (#1954, <see cref="ViewerConfigDiagnostics"/>) must agree on the path, so <see cref="Anchor"/> wraps <see cref="Resolve"/> and
-/// the diagnostics call <see cref="Resolve"/> directly. <c>ViewerConfigDiagnosticsTests</c> pins the routing and the agreement.</para>
-///
-/// <para>Pure and total: it reads no process state and never throws, because both callers run on the startup path.</para>
+/// Resolves which file Npgsql opens for a <c>Root Certificate</c> value (#1970), anchored at the loaded darling.json's
+/// directory.
+/// <para>Npgsql resolves a relative value against the working directory, so a <c>server.crt</c> planted in one an attacker
+/// can write would become the pinned root of a <c>VerifyFull</c> connection.</para>
+/// <para><see cref="ViewerSettings"/> calls <see cref="Anchor"/>, which wraps <see cref="Resolve"/>, and the startup
+/// diagnostics (#1954, <see cref="ViewerConfigDiagnostics"/>) call <see cref="Resolve"/>, so both agree on the path
+/// (<c>ViewerConfigDiagnosticsTests</c> pins it). Pure and never throws: both run at startup.</para>
 /// </summary>
 public static class ViewerCertificateAnchor
 {
     /// <summary>
-    /// The absolute path a <c>Root Certificate</c> value names, or null when there is no value or it cannot be a path. An
-    /// absolute value resolves to itself, a bare name or relative subpath against <paramref name="configDirectory"/>.
+    /// The absolute path a <c>Root Certificate</c> value names, or null when there is no value or it cannot be a path. A
+    /// relative value resolves against <paramref name="configDirectory"/>.
     /// </summary>
     /// <param name="rootCertificate">The connection string's <c>Root Certificate</c> value, as written.</param>
-    /// <param name="configDirectory">The directory of the loaded darling.json (<see cref="ViewerConfigLocation.Directory"/>).
-    /// Null falls back to the process working directory, which is what Npgsql would do.</param>
+    /// <param name="configDirectory">The loaded darling.json's directory (<see cref="ViewerConfigLocation.Directory"/>). Null
+    /// falls back to the working directory, as Npgsql would.</param>
     public static string? Resolve(string? rootCertificate, string? configDirectory)
     {
         if (string.IsNullOrWhiteSpace(rootCertificate))
@@ -59,13 +53,9 @@ public static class ViewerCertificateAnchor
     }
 
     /// <summary>
-    /// The connection string as Npgsql should see it: a relative <c>Root Certificate</c> is rewritten to the absolute path
-    /// <see cref="Resolve"/> produces.
-    ///
-    /// <para>Untouched when there is no <c>Root Certificate</c> (the keyword is never added), when the value is already fully
-    /// qualified, when there is no <paramref name="configDirectory"/>, or when the string will not parse. The rewrite does not
-    /// gate on <c>SSL Mode</c>: gating would leave a working-directory anchor behind for an operator who later tightens the
-    /// mode, which is when the pin has to be right.</para>
+    /// The connection string with a relative <c>Root Certificate</c> rewritten to <see cref="Resolve"/>'s absolute path. Left
+    /// alone with no certificate or <paramref name="configDirectory"/>, a fully qualified value, or a string that will not parse.
+    /// Not gated on <c>SSL Mode</c>, so an operator who later tightens the mode already has the right pin.
     /// </summary>
     public static string Anchor(string connectionString, string? configDirectory)
     {

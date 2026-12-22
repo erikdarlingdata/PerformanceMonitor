@@ -14,23 +14,15 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Turns a theme dictionary's XAML text plus color overrides into the XAML text of the same dictionary with those
-/// <c>&lt;Color&gt;</c> declarations rewritten, which <see cref="ThemeManager.Apply"/> parses (#3577).
+/// Rewrites a theme dictionary's <c>&lt;Color&gt;</c> declarations in its XAML text, which <see cref="ThemeManager.Apply"/>
+/// then parses (#3577).
 ///
-/// <para>Why regenerate rather than merge an override dictionary: WPF resolves a <c>StaticResource</c> inside a compiled
-/// dictionary at load, to the object. Every brush is declared <c>Color="{StaticResource XColor}"</c> and every control style
-/// sets brushes with <c>{StaticResource XBrush}</c>, so a later dictionary that redefines the key changes only the
-/// <c>DynamicResource</c> consumers and leaves styled controls in the stock palette.</para>
+/// <para>Not a merged override dictionary: WPF resolves a <c>StaticResource</c> inside a compiled dictionary to the object
+/// at load, so redefining a key reaches only <c>DynamicResource</c> consumers. Nor mutating loaded brushes: values realised
+/// from <c>Application.Resources</c> are frozen (<c>ResourceDictionary.SealValue</c>).</para>
 ///
-/// <para>Mutating the loaded brushes does not work either: values realised from an <c>Application.Resources</c> dictionary
-/// are frozen (<c>ResourceDictionary.SealValue</c>), and setting <c>Color</c> throws.</para>
-///
-/// <para>So the override is applied in the text, before parsing. Each app embeds its theme files a second time as plain text,
-/// this class rewrites the overridden <c>&lt;Color x:Key="…"&gt;</c> declarations, and every <c>{StaticResource XColor}</c>
-/// resolves against the new value with no color to brush map to maintain. <see cref="BrushDependencies"/> derives the map from
-/// the text only so tests can prove the result honours every dependency.</para>
-///
-/// <para>Cost: one runtime XAML parse of the dictionary per Apply on a theme with overrides.</para>
+/// <para>So each app also embeds its theme files as plain text to rewrite before parsing.
+/// <see cref="BrushDependencies"/> derives the color to brush map only so tests can prove every dependency is honoured.</para>
 /// </summary>
 public static class ThemeXamlRewriter
 {

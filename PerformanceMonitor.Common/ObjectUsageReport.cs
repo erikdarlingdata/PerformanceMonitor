@@ -38,7 +38,8 @@ public sealed record ObjectExecutionWindow(
     IReadOnlyList<ObjectExecutionTotals> Modules,
     int? DaysWithData = null,
     string? QueryCaptureMode = null,
-    [property: System.Text.Json.Serialization.JsonIgnore] int? DaySums = null);
+    [property: System.Text.Json.Serialization.JsonIgnore] int? DaySums = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] int? DaySumsOf = null);
 
 /// <summary>One procedure, function or view in the stored object list (Darling's <c>object_inventory</c>, #8784).</summary>
 /// <param name="SchemaName">The schema.</param>
@@ -886,8 +887,9 @@ public static class ObjectUsageReport
     }
 
     /// <summary>Adds <c>answered_from</c> (#9885) so a slow first call can be told from a chain read, and <c>day_sums</c> (#12496), the server's days in the
-    /// window the read took from per-day sums, so a first call during the backfill reads as not built yet. Each is left out where the product keeps none, so its reply is unchanged.</summary>
-    private static JsonObject WithAnsweredFrom(JsonObject tables, string? answeredFrom, int? daySums)
+    /// window the read took from per-day sums, so a first call during the backfill reads as not built yet, and <c>day_sums_of</c> (#12565), the days with
+    /// rows the plan looked at. Each is left out where the product keeps none, so its reply is unchanged.</summary>
+    private static JsonObject WithAnsweredFrom(JsonObject tables, string? answeredFrom, int? daySums, int? daySumsOf)
     {
         if (answeredFrom is not null)
         {
@@ -897,6 +899,11 @@ public static class ObjectUsageReport
         if (daySums is not null)
         {
             tables["day_sums"] = daySums;
+        }
+
+        if (daySumsOf is not null)
+        {
+            tables["day_sums_of"] = daySumsOf;
         }
 
         return tables;
@@ -925,7 +932,7 @@ public static class ObjectUsageReport
                 ["index_resets"] = t.IndexResets,
                 ["resets"] = new JsonArray(t.Resets.Take(20).Select(ResetJson).ToArray()),
                 ["answering_servers"] = new JsonArray(t.AnsweringServerNames.Select(n => (JsonNode?)JsonValue.Create(n)).ToArray()),
-            }, side.AnsweredFrom, side.Executions?.DaySums),
+            }, side.AnsweredFrom, side.Executions?.DaySums, side.Executions?.DaySumsOf),
             ["executions"] = side.Executions is { } e
                 ? new JsonObject
                 {

@@ -214,7 +214,16 @@ CREATE TABLE collect.pg_replication_slot_stats (
     catalog_xmin_age bigint,
     inactive_since timestamp without time zone,
     invalidation_reason text,
-    conflicting boolean
+    conflicting boolean,
+    spill_txns bigint,
+    spill_count bigint,
+    spill_bytes bigint,
+    stream_txns bigint,
+    stream_count bigint,
+    stream_bytes bigint,
+    total_txns bigint,
+    total_bytes bigint,
+    stats_reset timestamp without time zone
 );
 
 CREATE TABLE collect.pg_xmin_horizon (

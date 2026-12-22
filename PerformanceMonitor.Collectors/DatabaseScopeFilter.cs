@@ -11,22 +11,18 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Builds the parameterized per-collector database-scope fragment (#3477), the allow-list twin of
-/// <see cref="DatabaseExclusionFilter"/>. Each name is a <see cref="CollectorParameterType.NVarChar128"/> parameter
-/// compared by the engine with <c>IN</c>, so a scoped-in name matches the way an excluded name does on that engine
-/// (SQL Server folds case under its default collations, PostgreSQL compares <c>datname</c> byte for byte).
-///
-/// <para>A non-empty scope means ONLY the named databases: a database created later stays out until an operator names it.
-/// An empty scope produces no clause.</para>
+/// The parameterized per-collector database-scope fragment (#3477), the allow-list twin of <see cref="DatabaseExclusionFilter"/>.
+/// Names are <see cref="CollectorParameterType.NVarChar128"/> parameters compared with <c>IN</c>, so they match as excluded names
+/// do (SQL Server folds case under default collations, PostgreSQL compares bytes).
+/// <para>A non-empty scope means ONLY those databases, so a new one stays out until named. An empty scope gives no clause.</para>
 /// </summary>
 public static class DatabaseScopeFilter
 {
     /// <summary>
-    /// The vendor-controlled database names (#1565, #6889): Amazon RDS's admin database and Google Cloud SQL's. Every login can
-    /// enter <c>rdsadmin</c> on RDS, so a per-database list without this screen collects Amazon's own database. One definition
-    /// for every default screen. The names are <see cref="PerformanceMonitor.Common.VendorControlledDatabase"/>'s (#11071).
-    /// A const because const SQL texts splice it, so a name added to <see cref="PerformanceMonitor.Common.VendorControlledDatabase.Names"/>
-    /// is added here too.
+    /// The vendor-controlled database names (#1565, #6889): every login can enter <c>rdsadmin</c> on RDS, so a list without this
+    /// screen collects Amazon's database. One definition for every default screen, from
+    /// <see cref="PerformanceMonitor.Common.VendorControlledDatabase"/> (#11071). A const because const SQL texts splice it, so a
+    /// name added to <see cref="PerformanceMonitor.Common.VendorControlledDatabase.Names"/> is added here too.
     /// </summary>
     public const string VendorControlledDatabaseNames =
         "N'" + PerformanceMonitor.Common.VendorControlledDatabase.RdsAdmin + "', N'" + PerformanceMonitor.Common.VendorControlledDatabase.CloudSqlAdmin + "'";
@@ -59,13 +55,13 @@ public static class DatabaseScopeFilter
     }
 
     /// <summary>
-    /// The composed enumeration predicate every fan-out enumeration splices: <c>IN (scope) AND NOT IN (excluded)</c> (#3477).
-    /// A database named in both lists stays OUT, so <c>excludedDatabases</c> keeps winning as the coarse instrument.
+    /// The enumeration predicate every fan-out splices: <c>IN (scope) AND NOT IN (excluded)</c> (#3477). A database in both
+    /// stays OUT, so <c>excludedDatabases</c> wins.
     /// </summary>
     /// <summary>
-    /// The collector whose database scope <paramref name="collectorName"/> runs under: itself, except <c>object_inventory</c> and
-    /// <c>object_dependencies</c> (#8784), which take <c>index_object_stats</c>'s. <c>get_object_usage</c> reads the list and the
-    /// counters together, and a database with one and not the other reads wrongly. A scope set on <c>object_inventory</c> itself has no effect.
+    /// The collector whose scope <paramref name="collectorName"/> runs under: itself, except <c>object_inventory</c> and
+    /// <c>object_dependencies</c> (#8784) use <c>index_object_stats</c>'s, since <c>get_object_usage</c> reads list and counters
+    /// together. A scope set on <c>object_inventory</c> has no effect.
     /// </summary>
     public static string ScopeOwner(string collectorName) =>
         string.Equals(collectorName, "object_inventory", System.StringComparison.OrdinalIgnoreCase)

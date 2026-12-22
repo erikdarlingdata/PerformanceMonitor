@@ -77,14 +77,11 @@ internal sealed record PgPlanComparison(
 }
 
 /// <summary>
-/// Compares two captured PostgreSQL plans node by node (#12275 part 3). Nodes align by node type, relation and index name: both trees are walked
-/// in pre-order, and inside each pair of parents the first unmatched child of B with the same key pairs with each child of A in turn. A child
-/// of A with no partner is <c>removed</c> with everything beneath it, and a child of B left over is <c>added</c> with everything beneath it. The
-/// roots pair only when their keys match: a plan whose top node changed has every node removed or added, which is what a different plan is.
-///
-/// <para>The figures compared are the planner's row estimate, the rows per loop, the node's own time and its buffers, each as read by
-/// <see cref="PgPlanTree"/>. A figure one side lacks (an estimate-only plan, a node without timing) is absent in the difference and never makes a
-/// node <c>changed</c>: it cannot be compared, and it reads as 0 nowhere.</para>
+/// Compares two captured PostgreSQL plans node by node (#12275 part 3). Nodes align by node type, relation and index name:
+/// under each pair of parents, each child of A in turn takes the first unmatched child of B with the same key. Unpaired A
+/// children are <c>removed</c> and left-over B children <c>added</c>, with everything beneath. Roots pair only on a key match.
+/// <para>Compared: planner row estimate, rows per loop, own time and buffers (<see cref="PgPlanTree"/>). A figure one side
+/// lacks is absent from the difference, never reads as 0, and never makes a node <c>changed</c>.</para>
 /// </summary>
 internal static class PgPlanCompare
 {

@@ -17,19 +17,11 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The Queries, Performance Trends sub-tab: a 2x2 grid of trend charts (query duration, procedure duration, Query Store duration,
-/// execution count), copied from Lite's <c>ServerTab.Charts.cs</c> with the data layer rewired to <see cref="ViewerDataService"/>.
-/// The plot X is the naive-UTC <c>collection_time</c> with labels in <see cref="ViewerTimeHelper.CurrentDisplayZone"/> (#4766),
-/// where Lite shifts by <c>UtcOffsetMinutes</c>. The "Show Active Queries at This Time" drill-down is wired in
-/// <c>ViewerServerTab.DrillDown.cs</c> with the items of <c>ViewerServerTab.ChartContextMenu.cs</c>.
-///
-/// <para><b>Baseline-discontinuity markers (#3653 A5).</b> The identity-epoch carriers (#3694, #3705) forget a server's delta
-/// baselines on restart, failover, rename or statistics reset, so a delta-family series steps across such an instant as the
-/// instrument re-baselines, not as the workload moves. The tab reads the window's markers once
-/// (<see cref="ViewerDataService.GetBaselineDiscontinuitiesAsync"/>, the read the MCP trend tools publish as <c>discontinuities[]</c>)
-/// and each chart draws a dashed vertical line per marker through <see cref="ChartStyle.AddDiscontinuityMarker"/>, legend-named with
-/// <see cref="BaselineDiscontinuities.Sentence"/>. It is drawn only on a chart that has a series, because an empty chart has no axis
-/// to place a line on.</para>
+/// The Queries, Performance Trends sub-tab: a 2x2 grid of trend charts (query, procedure and Query Store duration, execution
+/// count). The plot X is naive-UTC <c>collection_time</c>, labelled in <see cref="ViewerTimeHelper.CurrentDisplayZone"/> (#4766).
+/// <para>Each chart with a series draws a dashed line per baseline discontinuity (#3653, #3694, #3705): after a restart,
+/// failover, rename or statistics reset a delta series steps because it re-baselines, not because the workload moved. The
+/// markers are the MCP trend tools' <c>discontinuities[]</c>.</para>
 /// </summary>
 public partial class ViewerServerTab
 {
@@ -131,13 +123,10 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// What a routed trend chart says about what it served (#3653): the chart form of the MCP payload's <c>source</c> /
-    /// <c>effective_start</c> / <c>window_truncated</c> triple, as the plot title. It always names the tier, because a series from
-    /// the hourly rollup is a different measurement from one read per collection (bucket-width denominator, up to three hours
-    /// behind the clock). It names the first served point only when the series is truncated, where the axis (the requested window)
-    /// and the data disagree and the chart would present four days as seven (the #1661 disclosure). The tier is the payload's own
-    /// word (<see cref="QueryTrendSeries.Source"/>: <c>raw</c> / <c>hourly</c>), as in <c>get_query_duration_trend</c>. A raw
-    /// series whose buckets merged collections (<see cref="QueryTrendSeries.BucketMinutes"/> &gt; 0, #4234) names its width.
+    /// The chart title saying what a routed trend served (#3653), the chart form of the MCP <c>source</c> / <c>effective_start</c> /
+    /// <c>window_truncated</c> triple. It always names the tier, because an hourly-rollup series is a different measurement (bucket
+    /// denominator, up to three hours behind). It names the first served point only when truncated (#1661). A raw series whose
+    /// buckets merged collections names its width (#4234).
     /// </summary>
     internal static string DescribeTrendCoverage(QueryTrendSeries series)
         => ComposeTrendCoverage(
@@ -166,13 +155,9 @@ public partial class ViewerServerTab
         => minutes == 1 ? "minute" : minutes % 60 == 0 ? (minutes == 60 ? "hour" : $"{minutes / 60} hours") : $"{minutes} minutes";
 
     /// <summary>
-    /// The Query Store duration chart's coverage title (#3653), through <see cref="ComposeTrendCoverage"/> like
-    /// <see cref="DescribeTrendCoverage"/>. The tier word is the payload's (<see cref="QueryStoreTrendSeries.Source"/>:
-    /// <c>rollup+raw</c> / <c>raw</c>) and the parenthetical says what a point IS on each route, because #2736's seam changes the
-    /// grain mid-series (one point per collection-hour bucket below the watermark, one per Query Store interval from it). The "data
-    /// begins" clause hangs on <see cref="QueryStoreTrendSeries.HeadUnserved"/> and its reason is this route's own: the corrected
-    /// rollup has not MATERIALIZED the head (the rows may exist and were deliberately not ranked, #2736), so the remedy is named.
-    /// Without a title a seven-day chart on a never-backfilled store plotted the rollup under an axis that said seven (#3666).
+    /// The Query Store duration chart's coverage title (#3653). It says what a point is on each route, because the grain changes
+    /// mid-series (#2736): per hour before the raw start, per Query Store interval from it. "Data begins" appears on
+    /// <see cref="QueryStoreTrendSeries.HeadUnserved"/>: the rollup has not MATERIALIZED the head, so the remedy is named (#3666).
     /// </summary>
     internal static string DescribeQueryStoreTrendCoverage(QueryStoreTrendSeries series)
         => ComposeTrendCoverage(

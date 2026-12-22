@@ -18,14 +18,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #6130: the first sentence of an <c>unavailable</c> answer from a server that has had no recent collection at all.
-/// <para>The usual <c>unavailable</c> advice (check the collector, confirm pg_stat_statements, look at get_collection_health) assumes the server is being collected.
-/// A server last collected days ago has a simpler explanation that outranks them: nothing is reaching the store. The answer says that first, with the last collection time.</para>
-/// <para>One rule, shared with every headline surface: a server is offline when <see cref="DarlingMcpDataTools.FreshnessStatus"/> says <c>Offline</c> for the
-/// instant of its newest SUCCESS collector run (#7167, <see cref="FreshnessSql"/>), because only a run that reached the server is "heard from".
-/// <c>list_servers</c>, the Overview card, the sidebar dot, the fleet card and the Admin grid read that run too (#8464), and Lite's
-/// <c>GetLastSuccessfulCollectionAsync</c> is the same rule. The exception is <c>get_collection_health</c>'s <c>server_connection</c> and the stored failed-connect flag
-/// (<see cref="ConnectDownSinceSql.Healed"/>): there any collector row proves the connect worked, whatever the collector then found.</para>
+/// #6130: the first sentence of an <c>unavailable</c> answer from a server with no recent collection, which outranks the
+/// usual check-the-collector advice.
+/// <para>One rule, shared with every headline surface: a server is offline when
+/// <see cref="DarlingMcpDataTools.FreshnessStatus"/> says <c>Offline</c> for its newest SUCCESS collector run (#7167, #8464,
+/// <see cref="FreshnessSql"/>), and Lite's <c>GetLastSuccessfulCollectionAsync</c> is the same rule. The exception is
+/// <c>get_collection_health</c>'s <c>server_connection</c> and the stored failed-connect flag
+/// (<see cref="ConnectDownSinceSql.Healed"/>): there any collector row proves the connect worked.</para>
 /// </summary>
 internal static class DarlingServerOfflineNote
 {
@@ -176,14 +175,13 @@ internal static class DarlingServerOfflineNote
         UnavailableAsync(postgres, serverId, displayName, message, null, cancellationToken);
 
     /// <summary>
-    /// #6155: <paramref name="answer"/>, when it says <c>empty</c> for a server that is offline by the SUCCESS-run rule, as an <c>unavailable</c> answer that opens with
-    /// <see cref="LeadAsync"/>'s sentence. An offline server's empty read is not a true negative: "no dead tuples" or "no replication slots" would be an all-clear
-    /// built from missing data. The original answer's wording is dropped with its word.
-    /// With <paramref name="windowStartUtc"/> and a collection inside the window (#7724) the answer is <see cref="McpHelpers.CollectedThroughStatus"/> instead (the offline lead,
-    /// then the collected-through sentence). Any other answer, any answer for a server that is not offline, and any answer whose window ends at or before the server's newest
-    /// collection (inside collected history, so its emptiness is a real finding) comes back unchanged.
-    /// With <paramref name="snapshotCollector"/> and <paramref name="windowStartUtc"/> (#9339) an <c>empty</c> answer for a server that is not
-    /// offline gains <see cref="CollectionGapNote"/> when the window holds skipped slots or that collector's failed runs.
+    /// #6155: turns an <c>empty</c> <paramref name="answer"/> for an offline server into an <c>unavailable</c> one opening with
+    /// <see cref="LeadAsync"/>'s sentence, because an all-clear built from missing data is not a true negative.
+    /// With <paramref name="windowStartUtc"/> and a collection inside the window (#7724) it is
+    /// <see cref="McpHelpers.CollectedThroughStatus"/> instead. Any other answer, a server that is not offline, and a window
+    /// ending at or before the newest collection come back unchanged. But with <paramref name="snapshotCollector"/> and
+    /// <paramref name="windowStartUtc"/> (#9339), an <c>empty</c> answer for a server that is not offline gains
+    /// <see cref="CollectionGapNote"/> when the window holds skipped slots or that collector's failed runs.
     /// </summary>
     internal static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowEndUtc, string answer, CancellationToken cancellationToken,

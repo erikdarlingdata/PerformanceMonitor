@@ -11,34 +11,23 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Every <c>collector_state</c> key a PostgreSQL collector owns that is keyed by database name (#3153), the set the
-/// host prunes against the database list its own sweep enumerated.
+/// Every <c>collector_state</c> key a PostgreSQL collector keys by database name (#3153), pruned against the host's own database list.
 ///
-/// <para>Not an entry in <see cref="QueryStorePerDatabaseState"/>: that list is pruned by
-/// <c>PruneOrphanedDatabaseStateKeysSql</c>, which anti-joins <c>collect.database_states</c>, a SQL Server snapshot
-/// with no rows for a PostgreSQL <c>server_id</c>. A PostgreSQL prefix there would delete nothing, every cycle.</para>
+/// <para>Not in <see cref="QueryStorePerDatabaseState"/>: its prune anti-joins <c>collect.database_states</c>, which has no PostgreSQL
+/// rows, so it would delete nothing.</para>
 ///
-/// <para>The live-database source is the sweep's own <c>pg_database</c> enumeration. The host must prune only when that
-/// list is non-empty, because an empty list is how a login that cannot read <c>pg_database</c> presents, and pruning
-/// against it would delete every cursor on the server.</para>
+/// <para>Prune only when the <c>pg_database</c> list is non-empty: a login that cannot read it gets an empty list, and pruning against that
+/// would delete every cursor.</para>
 ///
-/// <para>A key must be <c>&lt;prefix&gt;&lt;databaseName&gt;</c>, because the prune reconstructs it that way. A
-/// server-scoped key belongs in <see cref="NotKeyedByDatabase"/>.
-/// <c>CollectorStateContractTests.EveryDeclaredStateKeyPrefixHasAPruneVerdict</c> checks every <c>*KeyPrefix</c> in this
-/// assembly.</para>
+/// <para>A key must be <c>&lt;prefix&gt;&lt;databaseName&gt;</c>. A server-scoped key belongs in <see cref="NotKeyedByDatabase"/>.
+/// <c>CollectorStateContractTests.EveryDeclaredStateKeyPrefixHasAPruneVerdict</c> checks every <c>*KeyPrefix</c>.</para>
 /// </summary>
 public static class PgPerDatabaseCollectorState
 {
     /// <summary>
-    /// The (state owner, key prefix) pairs to prune. Owner and prefix travel together for the reason
-    /// <see cref="QueryStorePerDatabaseState.PrunableKeys"/> gives: a prefix pruned under the wrong
-    /// <c>collector_name</c> silently deletes nothing.
-    ///
-    /// <para>Empty because no collector declares <see cref="ICollectorSchemaInfo.StateKeys"/> (#3234). The class and its
-    /// guard stay for the next per-database cursor.</para>
-    ///
-    /// <para>The owner is the definition's own name: both hosts load and persist under <c>definition.Name</c>, and the
-    /// prune must delete under the name the writer used. Read it off the definition so a rename cannot desync the pair.</para>
+    /// The (state owner, key prefix) pairs to prune. A prefix under the wrong <c>collector_name</c> silently deletes nothing, so take the
+    /// owner from <c>definition.Name</c>, which both hosts write under. Empty because no collector declares
+    /// <see cref="ICollectorSchemaInfo.StateKeys"/> (#3234).
     /// </summary>
     public static readonly IReadOnlyList<(string Owner, string Prefix)> PrunableKeys =
         System.Array.Empty<(string Owner, string Prefix)>();

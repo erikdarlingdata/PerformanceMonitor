@@ -269,7 +269,6 @@ ORDER BY t.growth_bytes DESC NULLS LAST, t.index_bytes DESC";
     /// </summary>
     private async partial Task CollectBloatFactsAsync(AnalysisContext context, List<Fact> facts)
     {
-        /* filled by lane 13 of #3691 — the marker the collect-surface census pins by exact text. */
         await ReadTableBloatTrendAsync(context, facts);
         await ReadIndexBloatTrendAsync(context, facts);
     }

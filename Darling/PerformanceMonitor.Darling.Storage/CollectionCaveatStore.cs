@@ -19,12 +19,11 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The store side of #3691: <c>collect.analysis_collection_caveats</c> (V141), one row per (server, family) currently failing to read, the
-/// <see cref="OversizedPlanBacklog"/> shape applied to the analysis pass's collection caveats.
-/// <para>It sits beside the in-memory <c>PerformanceMonitor.Analysis.CollectionCaveatLedger.Shared</c> (shared with Lite) because a Viewer
-/// process cannot read the ledger of the process that ran the pass. This table is what both can reach.</para>
-/// <para>It holds the current state only: <see cref="ApplyPassAsync"/> upserts each unread family and deletes each family read successfully.</para>
-/// <para>Best effort: a store failure must not fail the analysis pass (#2826), so every public method logs once at Warning and swallows.</para>
+/// The store side of #3691: <c>collect.analysis_collection_caveats</c> (V141), one row per (server, family) currently failing to
+/// read, in the <see cref="OversizedPlanBacklog"/> shape. A Viewer cannot read the pass process's in-memory
+/// <c>PerformanceMonitor.Analysis.CollectionCaveatLedger.Shared</c> (shared with Lite). This table is what both reach.
+/// <para><see cref="ApplyPassAsync"/> upserts each unread family and deletes each one read successfully.</para>
+/// <para>Best effort: a store failure must not fail the analysis pass (#2826), so every public method warns once and swallows.</para>
 /// </summary>
 public static class CollectionCaveatStore
 {
@@ -44,16 +43,12 @@ public static class CollectionCaveatStore
     public readonly record struct UnreadFamily(string Family, string Reason);
 
     /// <summary>
-    /// Upserts every family this pass could not read (<paramref name="unread"/>), keeping <c>first_seen_utc</c> and refreshing
-    /// <c>last_seen_utc</c> and <c>reason</c>, and deletes every OTHER row the server had: a family not in <paramref name="unread"/> was read
-    /// successfully (or stopped existing). No collector names its successful families (<see cref="AnalysisContext.CollectionFailures"/> names
-    /// only failures), so replacing the server's row set with the unread list is the only way to retire read ones.
-    /// <para>It always runs the DELETE, even when <paramref name="unread"/> is empty, to avoid reading the table first. The upsert is skipped
-    /// when nothing is unread.</para>
-    /// <para>Scheduled passes only (#5633): the worker's pass, as the service role, calls this. An on-demand pass (the MCP <c>analyze_server</c>
-    /// tool) never writes the table, and the <c>mcp</c> role holds no write on it (see <c>DarlingAnalysisService.AnalyzeAsync</c>'s
-    /// <c>persistCollectionCaveats</c>).</para>
-    /// <para>Never throws. A failure is logged once at Warning, and the next pass tries again.</para>
+    /// Upserts every family this pass could not read (<paramref name="unread"/>), keeping <c>first_seen_utc</c>, and deletes every
+    /// OTHER row the server had: <see cref="AnalysisContext.CollectionFailures"/> names only failures, so replacing the set is
+    /// the only way to retire read ones. The DELETE runs even when <paramref name="unread"/> is empty.
+    /// <para>Scheduled passes only (#5633), as the service role. An on-demand pass (MCP <c>analyze_server</c>) never writes, and
+    /// <c>mcp</c> holds no write (see <c>DarlingAnalysisService.AnalyzeAsync</c>'s <c>persistCollectionCaveats</c>).</para>
+    /// <para>Never throws.</para>
     /// </summary>
     public static async Task ApplyPassAsync(
         NpgsqlDataSource postgres,

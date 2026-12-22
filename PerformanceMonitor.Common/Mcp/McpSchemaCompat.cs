@@ -20,13 +20,11 @@ using PerformanceMonitor.Common;
 namespace Microsoft.Extensions.DependencyInjection;
 
 /// <summary>
-/// MCP tool registration that produces JSON schemas tolerated by stricter function-calling validators (Gemini, Antigravity).
-/// The stock <c>WithTools&lt;T&gt;()</c> emits <c>{ "type": ["string", "null"], "default": null }</c> for a nullable-with-default
-/// parameter. Gemini rejects union <c>type</c> arrays and <c>default</c> and drops the whole tool set (#1074).
-/// This registers tools like the SDK's <c>WithTools&lt;T&gt;()</c> with a schema transform that collapses nullable unions and strips
-/// <c>default</c>. Optionality stays conveyed by <c>required</c>, and the .NET default still applies at invocation.
-/// It is also where the two-tier description split happens (#3898): a description carrying <see cref="McpToolGuide.Marker"/> is
-/// served as its head, and its tail is recorded in the <see cref="McpToolGuideCatalog"/> that <c>get_tool_guide</c> reads.
+/// MCP tool registration with JSON schemas that strict function-calling validators accept. The stock <c>WithTools&lt;T&gt;()</c>
+/// emits union <c>type</c> arrays and <c>default</c> for nullable defaults, which Gemini rejects, dropping the whole tool set
+/// (#1074). The transform collapses nullable unions and strips <c>default</c>. <c>required</c> still conveys optionality and
+/// the .NET default applies at invocation. Also splits descriptions at <see cref="McpToolGuide.Marker"/>, recording the tail
+/// in <see cref="McpToolGuideCatalog"/> for <c>get_tool_guide</c> (#3898).
 /// </summary>
 public static class McpSchemaCompat
 {
@@ -64,13 +62,11 @@ public static class McpSchemaCompat
     };
 
     /// <summary>
-    /// #4075: a per-provider copy of <see cref="GeminiCompatSchemaOptions"/> whose <c>IncludeParameter</c> excludes DI-service
-    /// parameters by type. The SDK records DI parameters keyed by <see cref="ParameterInfo"/> reference identity from one
-    /// <c>GetParameters()</c> call, then looks them up after a second call in <c>CreateFunctionJsonSchema</c>.
-    /// <c>RuntimeMethodInfo</c> fills its parameter cache non-atomically, so a concurrent first call can return two different arrays,
-    /// the lookup misses, and the DI service leaks into the served schema. This check is ANDed with the SDK's and ignores identity.
-    /// Binding at invocation is unaffected. The SDK's request-scoped types take the same path, so <see cref="IsRequestScoped"/>
-    /// excludes the one a tool takes (#9388: <c>McpServer</c>) by type too.
+    /// #4075: a per-provider copy of <see cref="GeminiCompatSchemaOptions"/> excluding DI-service parameters by type. The SDK
+    /// records them by <see cref="ParameterInfo"/> reference identity, but <c>RuntimeMethodInfo</c> fills its parameter cache
+    /// non-atomically, so a concurrent first call can miss the lookup and leak a service into the schema. ANDed with the SDK's
+    /// check. Binding is unaffected. Request-scoped types take the same path, so <see cref="IsRequestScoped"/> excludes the one
+    /// a tool takes (#9388: <c>McpServer</c>).
     /// </summary>
     internal static AIJsonSchemaCreateOptions SchemaOptionsFor(IServiceProvider services)
     {

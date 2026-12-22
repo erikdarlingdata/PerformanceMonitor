@@ -12,23 +12,14 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The live monitored-server registry, published by the worker after every privileged config load and observed by
-/// <see cref="DarlingMcpHostService"/>'s plan-fetch resolver (#2298). It is the same seam as
-/// <see cref="McpRuntimeState"/> (#1560), carrying the server set.
-///
-/// <para>The MCP host cannot re-read <c>config_monitored_servers</c> over its own <c>mcp</c>-role connection: the read
-/// selects <c>encrypted_password</c>, which the secret ACL carves out of <c>mcp</c>, and the 42501 failed the whole view
-/// read, so live plan fetch fell back to darling.json, which lacks servers a seeded store holds (#2254). The worker
-/// already loads the rows over its privileged connection, so this state sources them from there.</para>
-///
-/// <para>No MCP tool exposes this state. It feeds only the in-process
-/// <see cref="PerformanceMonitor.Darling.Analysis.PgPlanFetcher"/> resolver and the <c>mcp</c> role's grants are
-/// unchanged, so a token-holder still cannot obtain a stored credential. The carve keeps credentials off the MCP wire,
-/// not out of this process.</para>
-///
-/// <para>One writer (the worker's startup and reload path), readers on the host's per-fetch resolution. State swaps as one
-/// immutable snapshot reference. Null until the worker first publishes, when the reader falls back to darling.json and
-/// heals on the next resolve, because resolution reads this state per call.</para>
+/// The live monitored-server registry, published by the worker after every privileged config load and read by
+/// <see cref="DarlingMcpHostService"/>'s plan-fetch resolver (#2298), like <see cref="McpRuntimeState"/> (#1560).
+/// <para>The MCP host cannot read <c>config_monitored_servers</c> as <c>mcp</c>: <c>encrypted_password</c> is carved out of that
+/// role, so the read failed with 42501 and plan fetch missed servers only the store holds (#2254).</para>
+/// <para>No MCP tool exposes this state. It feeds only the in-process <see cref="PerformanceMonitor.Darling.Analysis.PgPlanFetcher"/>
+/// resolver and the <c>mcp</c> grants are unchanged, so a token-holder cannot obtain a stored credential.</para>
+/// <para>One writer (worker), readers per fetch, swapped as one immutable reference. Null until first published, when the reader
+/// falls back to darling.json and heals on the next resolve.</para>
 /// </summary>
 public sealed class MonitoredServerRegistryState
 {

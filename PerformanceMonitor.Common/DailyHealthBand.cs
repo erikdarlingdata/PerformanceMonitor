@@ -268,11 +268,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// The high-CPU arm of the composite band (#3539 A2): the hot-sample count against a bar that scales with the window,
-        /// the greater of an excursion-scale minimum and a sustained-heat rate. Public so the fleet sweep's would-have-paged
-        /// ledger fires on the arm the verdict banded with. Below about 4.8 hours the minimum decides, and at 24 hours the day needs
-        /// 30 hot samples for Critical and 6 for Warning. A pure rate would band one routine two-sample excursion Critical at the
-        /// hourly sweep, and a rate that refused sub-hour windows would leave a 15-minute sweep unable to band a pinned server Critical.
+        /// The high-CPU arm of the composite band (#3539 A2): hot samples against a bar that is the greater of an
+        /// excursion-scale minimum and a sustained-heat rate, so one short excursion is not Critical and a short sweep can still be.
+        /// Public so the fleet sweep's would-have-paged ledger fires on the arm the verdict banded with.
         /// </summary>
         public static HealthSeverity HighCpuSeverity(long highCpuEvents, TimeSpan window, DailyHealthThresholds? thresholds = null)
         {
@@ -295,11 +293,9 @@ namespace PerformanceMonitor.Common
             collectionRuns > 0 ? collectionErrors * 100.0 / collectionRuns : null;
 
         /// <summary>
-        /// The collection-error arm of the composite band (#3539 A2): Warning when the ERROR share of the window's collector runs
-        /// exceeds <see cref="CollectorHealthClassifier.WarningFailureRatePercent"/>, otherwise Healthy, never Critical. This is the
-        /// bar and tier the collector-health surface uses for a collector erroring at any rate short of total silence, and a single
-        /// transient ERROR row must not paint a whole day red (#1805). Below the bar the errors still show on the cell with their
-        /// share. Dark collection is judged by the surfaces that measure collection (#3539 A8d).
+        /// The collection-error arm of the composite band (#3539 A2): Warning when the ERROR share of collector runs exceeds
+        /// <see cref="CollectorHealthClassifier.WarningFailureRatePercent"/>, else Healthy, never Critical, as collector health
+        /// does short of total silence (#1805). Dark collection is judged elsewhere (#3539 A8d).
         /// With no denominator declared a non-zero error count bands Warning, and a zero count bands Healthy.
         /// </summary>
         public static HealthSeverity CollectionErrorSeverity(long collectionErrors, long collectionRuns)
@@ -367,15 +363,15 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// <see cref="Describe(in DailyHealthSignals)"/> for a day judged against the store's retention horizon (#3541 A9, #3653):
-        /// the same signal lines plus the day's <see cref="DailySummaryDataState"/> in one sentence for a calendar cell. A purged day
-        /// was collected, so "No data collected." would be false. The wording follows <see cref="DailySummaryRetention.Note"/>, shortened.
+        /// <see cref="Describe(in DailyHealthSignals)"/> for a day judged against the retention horizon (#3541 A9, #3653): adds the
+        /// day's <see cref="DailySummaryDataState"/> in one sentence, because a purged day was collected.
+        /// The wording follows <see cref="DailySummaryRetention.Note"/>, shortened.
         /// </summary>
         /// <param name="signals">The day's signals, with <see cref="DailyHealthSignals.HasData"/> already folded
         /// through the state (false for purged / past-horizon).</param>
         /// <param name="state">The reader's verdict on the row's counts.</param>
-        /// <param name="retentionHorizon">The horizon the state was judged against, named in the two past-horizon
-        /// sentences; null falls back to the sentence without a date.</param>
+        /// <param name="retentionHorizon">The horizon the state was judged against, named in the past-horizon sentences,
+        /// null for the sentence without a date.</param>
         /// <param name="signalSourcesPresent">How many of the <see cref="DailySummaryRetention.SignalSourceCount"/>
         /// signal sources still hold rows for the day, used in the past-horizon sentence.</param>
         public static string Describe(
@@ -406,9 +402,8 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// The day-detail "Why this day is &lt;band&gt;" reasons: one line per non-zero signal that drove the band, in the same
-        /// wording as the calendar tooltip (<see cref="Describe"/>). A positive <paramref name="peakBlockMs"/> is appended to the
-        /// blocking line. A quiet day returns "No issues detected." and a day with no collection returns "No collection this day."
+        /// The day-detail "Why this day is &lt;band&gt;" reasons: one line per non-zero signal, worded as the calendar tooltip
+        /// (<see cref="Describe"/>). A quiet day and a day with no collection each get their own sentence.
         /// </summary>
         /// <param name="signals">The day's rolled-up signal counts.</param>
         /// <param name="peakBlockMs">The day's peak/max block wait in ms (0 = unknown / not carried), shown on the blocking line.</param>

@@ -58,11 +58,11 @@ public sealed class PostgresTargetProvider : ITargetProvider
     internal const string SearchPathSql = "SELECT pg_catalog.current_setting('search_path')";
 
     /// <summary>
-    /// #6143: a connection to a PostgreSQL target. When the connection string carries the search_path pin
-    /// (<see cref="MonitoredServerConnection.PinnedSearchPathOption"/>), every new physical connection reads its search_path once, before any
-    /// caller's statement, and is refused with <see cref="DarlingServerConnector.EnsureSearchPathPinned"/>'s precondition when a pooler dropped
-    /// the pin. The connect-time check covers only the first session. A string without the pin is not a service-built monitoring connection and
-    /// opens as before.
+    /// A connection to a PostgreSQL target (#6143). With the search_path pin
+    /// (<see cref="MonitoredServerConnection.PinnedSearchPathOption"/>), every new
+    /// physical connection checks search_path before any caller's statement and is refused if a pooler dropped the pin (the connect-time
+    /// check covers only the first session). A string without the pin is not a monitoring connection and opens
+    /// unchecked.
     /// </summary>
     internal static NpgsqlConnection CreatePinnedConnection(string connectionString) =>
         s_dataSources.GetOrAdd(connectionString, static cs => new Lazy<NpgsqlDataSource>(() => BuildDataSource(cs))).Value.CreateConnection();
@@ -121,12 +121,11 @@ public sealed class PostgresTargetProvider : ITargetProvider
     internal static readonly TimeSpan TlsConfirmInterval = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// #12189: a collection tick that opened <paramref name="connection"/> from the pool checks whether its session is still encrypted. A pooled
-    /// connection handshakes once, so the validation callback alone leaves the certificate's seen time at that handshake and its expiry warning
-    /// would stop after the stale window. When a certificate is recorded for the host and port and is older than
-    /// <see cref="TlsConfirmInterval"/>, this reads <see cref="TlsInUseSql"/> and an encrypted answer moves the seen time
-    /// (<see cref="PostgresServerCertificateObserver.ConfirmStillPresented"/>). Any other tick sends nothing. An unencrypted session changes
-    /// nothing, since <see cref="NoteTls"/> forgot the certificate at open. A failed read never fails the open.
+    /// A pooled connection handshakes once, so the validation callback alone would let the certificate's expiry warning go stale (#12189).
+    /// When the
+    /// recorded certificate is older than <see cref="TlsConfirmInterval"/>, this reads <see cref="TlsInUseSql"/> and an encrypted answer
+    /// refreshes it.
+    /// An unencrypted session changes nothing (<see cref="NoteTls"/> forgot it at open). A failed read never fails the open.
     /// </summary>
     internal static async System.Threading.Tasks.Task ConfirmTlsStillInUseAsync(DbConnection connection, System.Threading.CancellationToken cancellationToken)
     {
@@ -252,18 +251,10 @@ public sealed class PostgresTargetProvider : ITargetProvider
     };
 
     /// <summary>
-    /// SQLSTATE-based classification. Every code was observed on our own Aurora fleet, not taken from documentation:
-    /// <list type="bullet">
-    /// <item>42501: <c>pg_monitor</c> lacks the grant (e.g. <c>aurora_stat_logical_wal_cache()</c> needs <c>rds_replication</c>).</item>
-    /// <item>42P01 / 42883: the relation or function is not there, as with a version-gated feature or an uncreated extension.</item>
-    /// <item>0A000: <c>feature_not_supported</c>. Aurora returns this for <c>pg_stat_wal</c>.</item>
-    /// <item>55000 / 55P03: wrong object state, or a lock could not be taken. Aurora raises a 55-class error for
-    /// <c>aurora_stat_optimized_reads_cache()</c> when the feature is disabled.</item>
-    /// <item>57014: <c>query_canceled</c>, from a target <c>statement_timeout</c>, <c>pg_cancel_backend()</c>, or the client CancelRequest Npgsql
-    /// sends on its own <c>CommandTimeout</c>. One answer covers all three, and the code cannot tell them apart, so naming the side that
-    /// cancelled belongs to <c>CollectorFaultCancelOrigin</c>.</item>
-    /// <item>08*: connection exceptions. 57P01/57P02/57P03: shutdown and unavailability.</item>
-    /// </list>
+    /// SQLSTATE classification. Aurora quirks: 0A000 is returned for <c>pg_stat_wal</c>, and a 55-class error for
+    /// <c>aurora_stat_optimized_reads_cache()</c> when disabled. 57014 covers a target <c>statement_timeout</c>, <c>pg_cancel_backend()</c>
+    /// and Npgsql's own <c>CommandTimeout</c> cancel. The code cannot tell them apart, so
+    /// <c>CollectorFaultCancelOrigin</c> names the side.
     /// </summary>
     public CollectorTargetFault Classify(Exception exception, bool yieldsOnLockTimeout)
     {
@@ -317,14 +308,11 @@ public sealed class PostgresTargetProvider : ITargetProvider
         => new NpgsqlConnectionStringBuilder(connectionString) { Database = databaseName }.ConnectionString;
 
     /// <summary>
-    /// Enumerates from wherever the service is already connected: <c>pg_database</c> is a shared catalog.
-    /// <para><c>datistemplate</c> excludes <c>template0</c> and <c>template1</c> (<c>template0</c> is frozen and rejects connections).
-    /// <c>datallowconn</c> excludes databases an administrator closed, often mid-restore or being retired.</para>
-    /// <para><c>rdsadmin</c> needs its own screen: RDS leaves <c>datallowconn = true</c> and <c>datistemplate = false</c> on it, so it enumerates
-    /// like a user database, then <c>pg_hba.conf</c> rejects the connection (SQLSTATE 28000) for every principal a customer can hold. It is
-    /// excluded by name unconditionally, like the SQL Server screen (#1565), since vendor names cannot collide with customer data.
-    /// Self-hosted PostgreSQL has no such database.</para>
-    /// <para>A name literal, not a parameter, since it is not operator input, so an empty <c>excludedDatabases</c> still produces no parameters.</para>
+    /// Enumerates from the current connection, since <c>pg_database</c> is a shared catalog, skipping templates and databases closed to
+    /// connections.
+    /// <para>RDS leaves <c>rdsadmin</c> looking like a user database but <c>pg_hba.conf</c> rejects it (28000), so it is excluded by name,
+    /// like the SQL Server screen (#1565). It is a literal so an empty <c>excludedDatabases</c> produces no
+    /// parameters.</para>
     /// </summary>
     public (string ConnectionString, CollectorQuery Query) BuildDatabaseListPlan(
         string connectionString, IReadOnlyList<string>? excludedDatabases, IReadOnlyList<string>? databaseScope)

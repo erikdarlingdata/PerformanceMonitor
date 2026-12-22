@@ -15,24 +15,18 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Operating-system CPU and disk per query: <c>pg_stat_kcache</c> (#2603).
+/// Operating-system CPU and disk per query: <c>pg_stat_kcache</c> (#2603). <c>queryid</c> joins
+/// <c>pg_statement_stats</c>.
 ///
-/// <para>It adds what the KERNEL charged the backend (user CPU, system CPU, bytes that reached the disk) to the elapsed time of <c>pg_stat_statements</c>.
-/// High total time with near-zero CPU was waiting, high CPU with no I/O is burning processor. <c>queryid</c> joins <c>pg_statement_stats</c>.</para>
+/// <para><c>read_bytes = 0</c> does NOT mean nothing was read: <c>getrusage</c> counts only I/O that reached the
+/// DEVICE, not OS page cache hits. Neither figure compares to logical reads.</para>
 ///
-/// <para><c>read_bytes = 0</c> does NOT mean the query read nothing. The counters come from <c>getrusage</c> and measure I/O that reached the DEVICE, so a read
-/// served from the OS page cache is zero here. Zero reads with high CPU is a cached workload working properly. Neither figure is comparable to a logical-read figure.</para>
+/// <para>Only top-level statements: with <c>pg_stat_statements.track = 'all'</c> a nested statement also counts
+/// inside its caller, so summing double-counts.</para>
 ///
-/// <para>Only top-level statements are collected. The function reports a <c>top</c> flag, and with <c>pg_stat_statements.track = 'all'</c> a nested statement
-/// appears both on its own row and inside its caller's, so summing double-counts every function body. The filter is inert under <c>track = 'top'</c>.</para>
-///
-/// <para>Times are stored in milliseconds (the function reports seconds), converted once here rather than in each reader.</para>
-///
-/// <para>Cumulative, so the read deltas it, as <c>pg_wait_sampling</c> and <c>pg_statement_stats</c>. <c>stats_since</c> travels with each row so a reset is a fact
-/// rather than inferred from a counter that went backwards.</para>
-///
-/// <para>Cluster-wide but legitimately per database. The function exposes <c>dbid</c> and <c>pg_database</c> is a SHARED catalog, so the name resolves from
-/// whichever database the collector connected to. <c>pg_wait_sampling</c> carries no <c>database_name</c> because its catalog cannot support attribution (#2599).</para>
+/// <para>Times are converted from seconds to milliseconds here. Cumulative, so the read deltas it, and
+/// <c>stats_since</c> travels with each row to show resets. Cluster-wide, with database names from the SHARED
+/// <c>pg_database</c>. <c>pg_wait_sampling</c> cannot attribute a database (#2599).</para>
 /// </summary>
 public sealed class PgKernelStatsCollector : PostgresCollectorDefinitionBase<PgKernelStatsCollector.Row>
 {

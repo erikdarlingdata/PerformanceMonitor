@@ -299,19 +299,26 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     }
 
     /// <summary>
-    /// Builds the days with no equal fingerprint in the catalog, newest first, in slices that each hold the read lock (#12495), within
-    /// <paramref name="maxDays"/> and <paramref name="budget"/> (#12496) and no new day or grown rebuild past <see cref="BuildTargetBytes"/> of <paramref name="resetPoint"/> (#12536, #12575).
-    /// Returns the days built. <paramref name="afterStep"/> is a test seam called with the step's name after each hold.
+    /// Builds the days with no equal fingerprint in the catalog, in slices that each hold the read lock (#12495). The days of the last
+    /// <see cref="AskedDays"/> days come first, one server at a time, the server with the most source rows in them first; older days follow,
+    /// newest first across servers (#12565). A pass stays within <paramref name="maxDays"/> and <paramref name="budget"/> (#12496) and no new day or grown rebuild past <see cref="BuildTargetBytes"/> of <paramref name="resetPoint"/> (#12536, #12575).
+    /// Returns the days built. <paramref name="moreDueNow"/> is called when the budget ended the pass with days still due, no size target or
+    /// day cap held a day back and no writer waits, so the next pass can run at once (#12565).
+    /// <paramref name="afterStep"/> is a test seam called with the step's name after each hold.
     /// </summary>
     internal static async Task<int> BuildAsync(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken,
-        Action<string>? afterStep = null, TimeSpan? budget = null, TimeProvider? time = null, HotStoreResetLimit? resetPoint = null)
+        Action<string>? afterStep = null, TimeSpan? budget = null, TimeProvider? time = null, HotStoreResetLimit? resetPoint = null,
+        Action? moreDueNow = null)
     {
-        return await Task.Run(() => Build(duckDb, logger, maxDays, nowUtc, afterStep, budget, time ?? TimeProvider.System, resetPoint, cancellationToken), cancellationToken).ConfigureAwait(false);
+        return await Task.Run(() => Build(duckDb, logger, maxDays, nowUtc, afterStep, budget, time ?? TimeProvider.System, resetPoint, moreDueNow, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The days a pass tries before its budget can end it, so a store with many servers still builds the days a fixed pass built.</summary>
     internal const int BudgetFloorTries = 4;
+
+    /// <summary>The newest days a read is most likely to ask for, which a pass builds before older ones (#12565).</summary>
+    internal const int AskedDays = 30;
 
     /// <summary>The longest hold of a pass that goes to the log at information level.</summary>
     internal static readonly TimeSpan LongHoldLogThreshold = TimeSpan.FromSeconds(1);
@@ -431,6 +438,9 @@ AND   c.day < CAST($3 AS DATE)";
         /// <summary>The measure at the end of the last pass: a later measure that differs from it holds every day that pass built (#12575).</summary>
         internal bool PassEnded;
         internal long EndUsed;
+
+        /// <summary>The new days tried by the passes that ran back to back up to the last one, so the day cap holds across them (#12565).</summary>
+        internal int ChainNewTried;
     }
 
     private static readonly ConditionalWeakTable<DuckDbInitializer, BoundState> s_bound = new();
@@ -520,12 +530,12 @@ AND   c.day < CAST($3 AS DATE)";
 
     private static int Build(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, Action<string>? afterStep, TimeSpan? budget, TimeProvider time,
-        HotStoreResetLimit? resetPoint, CancellationToken cancellationToken)
+        HotStoreResetLimit? resetPoint, Action? moreDueNow, CancellationToken cancellationToken)
     {
         var holds = new PassHolds(duckDb, logger, afterStep, cancellationToken);
         try
         {
-            return BuildPass(holds, duckDb, logger, maxDays, nowUtc, budget, time, resetPoint, cancellationToken);
+            return BuildPass(holds, duckDb, logger, maxDays, nowUtc, budget, time, resetPoint, moreDueNow, cancellationToken);
         }
         finally
         {
@@ -535,9 +545,8 @@ AND   c.day < CAST($3 AS DATE)";
 
     private static int BuildPass(
         PassHolds holds, DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, TimeSpan? budget, TimeProvider time,
-        HotStoreResetLimit? resetPoint, CancellationToken cancellationToken)
+        HotStoreResetLimit? resetPoint, Action? moreDueNow, CancellationToken cancellationToken)
     {
-        var started = time.GetTimestamp();
         var today = nowUtc.Date;
         var floor = FirstKeptDay(nowUtc);
         var recentFrom = DateTime.SpecifyKind(today.AddDays(-RecentDays), DateTimeKind.Unspecified);
@@ -579,6 +588,7 @@ AND   c.day < CAST($3 AS DATE)";
         long? startMeasure = null;
         var newCap = int.MaxValue;
         Exception? measureFailure = null;
+        var sized = true;
         var boundState = s_bound.GetOrCreateValue(duckDb);
         if (bounded)
         {
@@ -606,10 +616,12 @@ AND   c.day < CAST($3 AS DATE)";
                     boundState.LastUsed = measure;
                     boundState.LastRows = rows;
                     boundState.LastDays = cataloged.Count;
+                    boundState.ChainNewTried = 0;
                     perRow = rows > 0 && measure > 0 ? (double)measure / rows : null;
                 }
 
                 startMeasure = measure;
+                sized = perRow is not null;
                 boundState.PassEnded = false;
                 bound = new GrowthBound(target, usedAtStart, perRow, closed: false);
                 newCap = Math.Max(1, boundState.LastDays);
@@ -617,17 +629,38 @@ AND   c.day < CAST($3 AS DATE)";
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 measureFailure = ex;
+                sized = false;
                 bound = new GrowthBound(target, 0, null, closed: true);
             }
         }
+        else if (due.Count > 1)
+        {
+            cataloged = holds.Run("catalog", ReadCatalogedDays);
+        }
+
+        /* A server's rank counts its recent days, summed ones included, so it stays put while its days are built. */
+        var askedFrom = today.AddDays(-AskedDays);
+        var rank = due.Concat(cataloged.Select(c => (c.Key.ServerId, c.Key.Day, Rows: c.Value)))
+            .Where(d => d.Day >= askedFrom)
+            .DistinctBy(d => (d.ServerId, d.Day))
+            .GroupBy(d => d.ServerId)
+            .ToDictionary(g => g.Key, g => g.Sum(d => d.Rows));
+        var ordered = due.OrderByDescending(d => d.Day >= askedFrom)
+            .ThenByDescending(d => d.Day >= askedFrom ? rank[d.ServerId] : 0)
+            .ThenBy(d => d.Day >= askedFrom ? d.ServerId : 0)
+            .ThenByDescending(d => d.Day);
 
         var built = 0;
         var attempted = 0;
-        var newTried = 0;
+        var newTried = bounded ? boundState.ChainNewTried : 0;
         var newBuilt = 0;
         var heldBack = false;
+        var anyCapped = false;
+        var budgetSpent = false;
         var settled = new HashSet<(int ServerId, DateTime Day)>();
-        foreach (var (serverId, day, dayRows) in due.OrderByDescending(d => d.Day))
+        /* The budget's clock starts after the due scans, so a first pass builds as many days as a later one (#12565). */
+        var started = time.GetTimestamp();
+        foreach (var (serverId, day, dayRows) in ordered)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -639,6 +672,7 @@ AND   c.day < CAST($3 AS DATE)";
             /* The budget ends a pass between days, after the floor of tries, a failed try or an uncataloged day counting as one (#12496). */
             if (attempted >= BudgetFloorTries && budget is { } limit && time.GetElapsedTime(started) >= limit)
             {
+                budgetSpent = true;
                 break;
             }
 
@@ -653,6 +687,7 @@ AND   c.day < CAST($3 AS DATE)";
             if (bounded && !(isNew ? bound.TakeNew(dayRows, newTried, newCap, out capped) : bound.TakeRebuild(dayRows - catalogedRows, out capped)))
             {
                 heldBack |= !capped;
+                anyCapped |= capped;
                 continue;
             }
 
@@ -763,6 +798,15 @@ AND   c.day < CAST($3 AS DATE)";
             {
                 logger?.LogWarning(ex, "Could not prune the object usage sums");
             }
+        }
+
+        /* The size target and the day cap rest on one pass per CHECKPOINT (#12575, #12655), so a pass they held back waits its interval, as
+           does one that built nothing, whose days may always fail. */
+        var followOn = budgetSpent && built > 0 && !heldBack && !anyCapped && sized && (!bounded || newTried < newCap) && !duckDb.WriterIsWaiting;
+        boundState.ChainNewTried = followOn ? newTried : 0;
+        if (followOn)
+        {
+            moreDueNow?.Invoke();
         }
 
         return built;
@@ -1024,6 +1068,12 @@ internal sealed class ObjectUsageDayPlan
         SummedDays = summedDays;
         RawRanges = rawRanges;
     }
+
+    /// <summary>How many days with rows the plan looked at (#12565). Null when the plan query did not run.</summary>
+    internal int? WindowDays { get; private init; }
+
+    /// <summary>This plan with the count of days it looked at.</summary>
+    internal ObjectUsageDayPlan LookedAt(int windowDays) => new(SummedDays, RawRanges) { WindowDays = windowDays };
 
     /// <summary>The days whose sums the read takes.</summary>
     internal IReadOnlyList<DateOnly> SummedDays { get; }

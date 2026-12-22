@@ -37,18 +37,13 @@ public sealed record RawObjectDependency(
     bool IsAmbiguous);
 
 /// <summary>
-/// Turns the rows of <c>sys.sql_expression_dependencies</c> into the edges the view usage read walks (#8784), leaving
-/// out rows that are never a reference to a user object in the same database:
-/// <list type="bullet">
-/// <item>a reference on a linked server or into another database (the other database reads it as an inbound edge
-/// through <see cref="ToInboundEdge"/>);</item>
-/// <item>the bogus multi-part names that <c>xmlcol.value('...')</c> and the other XML type methods leave, where the
-/// "database" part is really a table alias;</item>
-/// <item>references into <c>sys</c> and <c>INFORMATION_SCHEMA</c>;</item>
-/// <item><c>inserted</c> and <c>deleted</c> inside a trigger.</item>
-/// </list>
-/// <para>Caller-dependent and ambiguous rows are kept: a kept row can only make a view look used, while a dropped one
-/// could make a used view look unused.</para>
+/// Turns <c>sys.sql_expression_dependencies</c> rows into the edges the view usage read walks (#8784), leaving out what is never a
+/// reference to a user object in the same database: a reference on a linked server or into another database (the other database
+/// reads it as an inbound edge through <see cref="ToInboundEdge"/>), the bogus multi-part names XML type methods such as
+/// <c>xmlcol.value('...')</c> leave (the "database" is a table alias), <c>sys</c> and <c>INFORMATION_SCHEMA</c>, and <c>inserted</c> and
+/// <c>deleted</c> inside a trigger.
+/// <para>Caller-dependent and ambiguous rows are kept: a kept row only makes a view look used, a dropped one could make a used view
+/// look unused.</para>
 /// </summary>
 public static class ObjectDependencyFilter
 {

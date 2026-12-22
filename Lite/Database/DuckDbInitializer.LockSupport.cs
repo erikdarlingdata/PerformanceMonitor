@@ -68,10 +68,6 @@ public partial class DuckDbInitializer
 
     internal int ParkedWriterCountForTests => Volatile.Read(ref _parkedWriters);
 
-    /* Test seam (#12743): this initializer's own unbudgeted writers between asking for the write lock and holding it. Per instance, so a
-       test sees its own writer whatever the other initializers in the process are doing. */
-    internal int UnbudgetedWriterCountForTests => Volatile.Read(ref _unbudgetedWriters);
-
     /* Test seam (#9994): runs on the budgeted writer's own thread as it becomes a parked writer, after it is counted in
        ParkedWriterCountForTests and before it waits for the lock. A test waits on what it signals rather than sampling the count,
        which is above zero only for the length of the tail, a window a starved sampler can miss. Null in the product. */
@@ -80,6 +76,10 @@ public partial class DuckDbInitializer
     /* Test seam (#8490): this initializer's own readers between asking for the read lock and holding it. Per instance, unlike
        WaitingReadCountForTests, for the same reason as the writer counts above. */
     internal int WaitingReaderCountForTests => Volatile.Read(ref _waitingReaders);
+
+    /// <summary>True while a writer of this initializer polls or parks for the write lock (#12565).</summary>
+    internal bool WriterIsWaiting =>
+        Volatile.Read(ref _pollingWriters) > 0 || Volatile.Read(ref _parkedWriters) > 0 || Volatile.Read(ref _blockedWriters) > 0;
 
     private static long ToTimestampTicks(TimeSpan duration) => (long)(duration.TotalSeconds * Stopwatch.Frequency);
 
