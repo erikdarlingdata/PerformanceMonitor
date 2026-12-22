@@ -36,13 +36,11 @@ namespace PerformanceMonitor.Darling.Service;
 public static partial class DarlingWebEndpoints
 {
     /// <summary>
-    /// The pending agent notes routes (#5903): <c>GET /api/investigation-notes/pending</c> and
-    /// <c>PUT /api/investigation-notes/{id}/approve</c> or <c>.../reject</c>. Writes need <c>application/json</c> and are gated by
-    /// <see cref="Hosting.DarlingWebSeat.IsRequestAllowed"/>. Answers: 404 when the note is gone or decided, 403 with
-    /// <see cref="NoteDecisionRefusedMessage"/> on SQLSTATE 42501 (deciding is an <c>admin</c> role write, the web host runs as
-    /// <c>viewer</c> on a managed or compose store), 400 when <see cref="InvestigationPersonWrites.ValidateActor"/> refuses the seat's
-    /// name, a fixed-sentence 500 or 503 otherwise. The decision is stamped with <see cref="DarlingWebSeat.EditorPrincipal"/> as
-    /// <c>person:&lt;name&gt;</c>. The list body goes through the statement sweep (#4348).
+    /// The pending agent notes routes (#5903). Writes need <c>application/json</c>, gated by
+    /// <see cref="Hosting.DarlingWebSeat.IsRequestAllowed"/>. 404 for a note gone or decided, 403 with
+    /// <see cref="NoteDecisionRefusedMessage"/> on SQLSTATE 42501 (deciding is an <c>admin</c> write and the web host runs as
+    /// <c>viewer</c> on managed and compose stores), 400 for a name <see cref="InvestigationPersonWrites.ValidateActor"/> refuses.
+    /// Decisions are stamped <c>person:&lt;name&gt;</c> (<see cref="DarlingWebSeat.EditorPrincipal"/>). The list is swept (#4348).
     /// </summary>
     private static void MapInvestigationNotes(WebApplication app, NpgsqlDataSource postgres, InvestigationRequestStore notes, ILogger logger, bool managedStore = false,
         WebAdminArm? adminArm = null)
@@ -217,11 +215,8 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The agent setup routes (#6264): <c>GET /api/agent-setup/access</c>, <c>POST /api/notification-routes</c>,
-    /// <c>PUT</c> and <c>DELETE /api/notification-routes/{id}</c>, <c>GET /api/environment-profiles</c> and
-    /// <c>PUT /api/environment-profiles</c>. Webhook URLs and the routing key are sealed and never answered. Writes need
-    /// <c>application/json</c>, answer 403 on SQLSTATE 42501, 404 for a gone route and 400 for a refused value.
-    /// The work is <see cref="DarlingWebAgentSetup"/>'s.
+    /// The agent setup routes (#6264) over <see cref="DarlingWebAgentSetup"/>. Webhook URLs and the routing key are sealed and never
+    /// answered. Writes need <c>application/json</c>, answer 403 on SQLSTATE 42501, 404 for a gone route and 400 for a refused value.
     /// </summary>
     private static void MapAgentSetup(WebApplication app, NpgsqlDataSource postgres, ILogger logger, IPasswordKeyRing? passwordKeys, bool managedStore = false,
         WebAdminArm? adminArm = null)
@@ -492,11 +487,10 @@ public static partial class DarlingWebEndpoints
         ErrorResult(AgentChangeRefusedMessage(managedStore, adminWritesOff), StatusCodes.Status403Forbidden);
 
     /// <summary>
-    /// The Agent changes routes (#5917): <c>GET /api/agent-changes</c> (with <c>can_decide</c>, false under the viewer role),
-    /// <c>GET /api/agent-changes/{id}/muted-alerts</c>, <c>PUT /api/agent-changes/{id}/undo</c> and <c>PUT /api/agent-changes/switch</c>.
-    /// Writes need <c>application/json</c>, answer 403 with <see cref="AgentChangeRefusedMessage"/> on a privilege refusal, 404 when
-    /// the call is not in the journal, 409 with the refusal and 400 for a bad body or login. Journal text goes through
-    /// <c>InvestigationFieldMasking.JournalDetail</c> at the web's level.
+    /// The Agent changes routes (#5917). <c>can_decide</c> is false under the viewer role. Writes need <c>application/json</c> and
+    /// answer 403 with <see cref="AgentChangeRefusedMessage"/> on a privilege refusal, 404 for a call not in the journal, 409 with the
+    /// refusal and 400 for a bad body or login. Journal text goes through <c>InvestigationFieldMasking.JournalDetail</c> at the web's
+    /// level.
     /// </summary>
     private static void MapAgentChanges(WebApplication app, NpgsqlDataSource postgres, AgentChangeUndo changes, ILogger logger, StoreOwnerSource? ownerSource = null,
         bool managedStore = false, WebAdminArm? adminArm = null)
@@ -814,20 +808,15 @@ public static partial class DarlingWebEndpoints
     /* ─────────────────────── #3450 mute rules: the dedicated write endpoints ─────────────────────── */
 
     /// <summary>
-    /// The mute-rule write routes (#3450): create, update, set-enabled and delete, the web twins of the four MCP verbs.
-    /// Each is a thin mapping over the same core: <see cref="Mcp.DarlingMcpAlertTools.CreateMuteRuleCore"/>,
-    /// <see cref="Mcp.DarlingMcpAlertTools.UpdateMuteRuleCore"/>, <see cref="Mcp.DarlingMcpAlertTools.SetMuteRuleEnabledCore"/> and
-    /// <see cref="Mcp.DarlingMcpAlertTools.DeleteMuteRuleCore"/>, on the viewer pool (its floor is provisioned in
-    /// <c>DarlingManagedRoles</c>). The body is the verb's own envelope and only the status is added
-    /// (<see cref="MuteRuleEnvelopeStatus"/>). A refusal's prose uses the MCP verb names.
-    /// <para>No route names a seat. The host's write gate (<see cref="Hosting.DarlingWebSeat.IsRequestAllowed"/>) refuses a read-only
-    /// seat every unsafe method. <c>application/json</c> is required on every route, the DELETE included (CSRF, see
+    /// The mute-rule write routes (#3450): web twins of the four MCP verbs over the same cores in <see cref="Mcp.DarlingMcpAlertTools"/>,
+    /// on the viewer pool (its floor is provisioned in <c>DarlingManagedRoles</c>). The body is the verb's envelope, so refusals name
+    /// the MCP verbs.
+    /// <para>No route names a seat: the host's write gate (<see cref="Hosting.DarlingWebSeat.IsRequestAllowed"/>) refuses a read-only
+    /// seat every unsafe method. <c>application/json</c> is required on every route, DELETE included (CSRF, see
     /// <see cref="IsJsonContentType"/>).</para>
-    /// <para>Alert rows spell <c>server_name</c> two ways: self-alerts use the display-short name, engine alerts the registry name.
-    /// A rule typed with the wrong spelling goes inert, so copy it from <c>/api/read/get_alert_history</c>.</para>
-    /// <para>Create is a POST returning 201 with no <c>Location</c> header, there is no per-rule GET. Update is a PATCH because the
-    /// body is partial and an explicit null clears a field. Set-enabled is a PUT of <c>{"enabled": bool}</c>. The id is the
-    /// rule's GUID string.</para>
+    /// <para>Alert rows spell <c>server_name</c> two ways (self-alerts the display-short name, engine alerts the registry name) and a
+    /// rule with the wrong one goes inert, so copy it from <c>/api/read/get_alert_history</c>.</para>
+    /// <para>Create answers 201 with no <c>Location</c> (there is no per-rule GET). In a PATCH an explicit null clears a field.</para>
     /// </summary>
     private static void MapMuteRules(WebApplication app, NpgsqlDataSource postgres, ILogger logger)
     {

@@ -6,22 +6,15 @@ namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
 /// The holds of a compare's keyed read after its key pass (#11484): which databases, or which keys of one database, each
-/// statement hold reads. A pure step with no clock and no store: the caller feeds back each hold's time and setup and asks for
-/// the next hold's pieces.
-/// <para>
-/// A hold's statement time past its setup is priced as <c>a x database rows + c x keys</c>. A cut piece of a database still
-/// reads every row of that database, so a piece counts its whole database's rows and only its own keys. The rates are refitted
-/// after every hold by least squares over the newest <see cref="FitHolds"/> holds plus two prior pseudo-holds. A hold's room is
-/// its target less the path's fixed cost, and a database priced over the room is cut.
-/// </para>
-/// <para>
-/// A hold takes whole databases, largest first, while their price fits the room, or the keys of the head database in key order
-/// when the head alone does not fit. A key is read in exactly one hold. A cut piece takes at least a sixth of its database's
-/// keys, so a database is read in at most six holds. The first piece of a database no earlier hold has read is priced against a
-/// share of the room (<see cref="FirstPieceRoomDivisor"/>) and may take a twelfth of its keys, because a first scan costs more
-/// than the fit says. What is left goes in one final hold when its price times
-/// <see cref="DuckDbFactCollector.PlanRegressionRemainderRateMargin"/>, with the fixed cost, is inside the writers' park tail.
-/// </para>
+/// statement hold reads. Pure, with no clock or store: the caller feeds back each hold's time and setup.
+/// <para>Statement time past setup is priced as <c>a x database rows + c x keys</c>, refitted after every hold by least
+/// squares over the newest <see cref="FitHolds"/> holds plus prior pseudo-holds. A cut piece still reads every row of its
+/// database, so it counts all of them and only its own keys. A hold's room is its target less the path's fixed cost.</para>
+/// <para>A hold takes whole databases, largest first, while they fit, else keys of the head database in key order. A key is
+/// read in exactly one hold. A cut piece has a minimum share of its database's keys, which bounds the holds per database.
+/// The first piece of an unread database has a smaller minimum and less room (<see cref="FirstPieceRoomDivisor"/>), because
+/// a first scan costs more than the fit says. The rest goes in one final hold when its price times
+/// <see cref="DuckDbFactCollector.PlanRegressionRemainderRateMargin"/>, plus the fixed cost, fits the writers' park tail.</para>
 /// </summary>
 internal sealed class PlanRegressionKeyedHoldSizer
 {
@@ -293,12 +286,11 @@ internal sealed class PlanRegressionKeyedHoldSizer
     private double HeadLimit(bool isNew) => isNew ? _roomMicros / FirstPieceRoomDivisor : _roomMicros;
 
     /// <summary>
-    /// Feeds back the hold the last batch ran in: <paramref name="held"/> is its time from the lock to the end of its statement
-    /// and <paramref name="setup"/> what it spent before the statement. The rates are refitted, and what is left is set against
-    /// the park tail: <see cref="Folds"/> when the fixed cost and its price at the new fit, times the remainder margin, are
-    /// inside it, <paramref name="rowsCap"/> (when set) holds the rows left, and <paramref name="allowFold"/> is not false (the
-    /// caller's own estimate of the rest is a second rule). <paramref name="holdFixedCost"/> is the fixed cost the hold measured
-    /// (#9994: its setup when that is past the path's), and the next room and the estimate take it, never less than the path's.
+    /// Feeds back the last batch's hold: <paramref name="held"/> runs from the lock to the end of the statement and
+    /// <paramref name="setup"/> is the part before it. Refits the rates and sets <see cref="Folds"/> when the fixed cost plus the
+    /// rest's price times the remainder margin fits the park tail, <paramref name="rowsCap"/> (when set) holds the rows left and
+    /// <paramref name="allowFold"/> is not false (the caller's second rule). <paramref name="holdFixedCost"/> is the hold's
+    /// measured fixed cost (#9994), used for the next room and estimate, never below the path's.
     /// </summary>
     internal void Measured(TimeSpan held, TimeSpan setup, long? rowsCap = null, bool allowFold = true, TimeSpan? holdFixedCost = null)
     {

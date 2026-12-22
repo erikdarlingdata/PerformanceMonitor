@@ -13,31 +13,27 @@ using System.Linq;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// One row of the sparse notification-routes table (#3598, <c>config.config_notification_routes</c>) as the send path
-/// sees it: what it matches, and a destination per channel type. An empty destination falls through to the parent
-/// <c>config_notification</c> row for that channel.
+/// One row of the sparse notification-routes table (#3598, <c>config.config_notification_routes</c>) as the send path sees it.
+/// An empty destination inherits the parent <c>config_notification</c> row for that channel.
 /// </summary>
 /// <remarks>
-/// A route overrides any subset of channels and inherits the rest. A non-empty column enables a channel the parent
-/// may not have, so a paging channel on the <c>performance</c> route alone means "only pages page". An empty column
-/// inherits, so a route cannot silence a channel the parent has. Proxies, the generic channel's headers and body
-/// template, and PagerDuty's EU-region flag stay on the parent: they say how a channel type is reached, not where
-/// this family lands.
-/// <para><b>Scope (#5750).</b> A route is limited to one server (<see cref="ScopeServerId"/>) or to a tag and its
-/// subtree (<see cref="ScopeTagId"/>), never both. The loader expands the scope to <see cref="ExpandedServerIds"/>
-/// (with <see cref="NotificationRouteScopeExpander"/>) and the router reads only that set.</para>
+/// A non-empty column enables a channel the parent may not have, so a paging channel on the <c>performance</c> route alone means
+/// "only pages page". An empty one inherits, so a route cannot silence a parent channel. Proxies, the generic channel's headers and
+/// body template, and PagerDuty's EU-region flag stay on the parent.
+/// <para>A route is limited to one server (<see cref="ScopeServerId"/>) or a tag and its subtree (<see cref="ScopeTagId"/>), never
+/// both. The router reads only <see cref="ExpandedServerIds"/>, which the loader expands with
+/// <see cref="NotificationRouteScopeExpander"/> (#5750).</para>
 /// </remarks>
-/// <param name="RouteId">The identity key, for the ledger's provenance and the editors' updates.</param>
+/// <param name="RouteId">The identity key, for ledger provenance and editor updates.</param>
 /// <param name="MetricMatch">A family name (<see cref="AlertFamily.All"/>, case-insensitive), an exact metric name,
-/// <c>Analysis: {category}</c> (#5632), or <c>Analysis: *</c> (#7999). Exact wins over category, category over
-/// <c>Analysis: *</c>, and that over family.</param>
+/// <c>Analysis: {category}</c> (#5632) or <c>Analysis: *</c> (#7999). Exact beats category, category beats <c>Analysis: *</c>,
+/// which beats family.</param>
 /// <param name="TeamsUrl">Teams incoming-webhook URL, or empty to inherit.</param>
 /// <param name="SlackUrl">Slack incoming-webhook URL, or empty to inherit.</param>
-/// <param name="GenericUrl">The generic JSON-POST endpoint, or empty to inherit. Headers, body template and
-/// proxy come from the parent.</param>
+/// <param name="GenericUrl">The generic JSON-POST endpoint, or empty to inherit.</param>
 /// <param name="PagerDutyRoutingKey">Events API v2 routing key, or empty to inherit.</param>
-/// <param name="SmtpRecipients">Comma-separated recipient list, or empty to inherit. Email is delivered only where
-/// the parent's host, from and credentials are set.</param>
+/// <param name="SmtpRecipients">Comma-separated list, or empty to inherit. Email is delivered only where the parent's host, from and
+/// credentials are set.</param>
 /// <param name="Enabled">A disabled route is skipped at resolution.</param>
 public sealed record NotificationRoute(
     int RouteId,

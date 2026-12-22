@@ -19,11 +19,9 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Reads, for one call, the stored database names of the server the call names that equal the given name ignoring letter case:
-/// the newest list's, plus the given spelling itself when the host finds it on an earlier list in its look-back. Null when there
-/// is nothing to resolve against (the server does not resolve, or the store holds no database list for it): the call then runs
-/// with the name as given. An empty list means the server has a list and no such name is on it. The answer carries the time the
-/// newest list was taken, so what the filter tells the caller about that list is dated.
+/// The stored database names of the call's server that equal the given one ignoring case: the newest list's, plus the given
+/// spelling when an earlier list in the look-back has it. Null when the server does not resolve or has no database list, and
+/// the call runs with the name as given. Empty means a list exists without the name.
 /// </summary>
 /// <param name="services">The request's services.</param>
 /// <param name="serverName">The call's <c>server_name</c>, or null when it sent none.</param>
@@ -39,19 +37,14 @@ public delegate Task<McpDatabaseNameLookup?> McpDatabaseNameSource(
 public sealed record McpDatabaseNameLookup(IReadOnlyList<string> Names, DateTime? ListTakenUtc = null);
 
 /// <summary>
-/// #9065: the call-tool filter that resolves a call's <c>database_name</c> to its stored spelling before the tool runs
-/// (<see cref="McpDatabaseNameResolver"/>), so no tool compares it case-sensitively against a differently cased stored name.
-///
-/// <para>An exact match, a blank name and a server with no database list pass through untouched. One case-insensitive match
-/// rewrites the argument and adds <see cref="McpDatabaseNameResolver.ResolvedField"/>, except for a tool that changes state
-/// (<see cref="McpDatabaseNameResolver.ChangesState"/>): that call is refused with the stored spelling. Two or more matches
-/// refuse the call with the list. No match runs the call and adds <see cref="McpDatabaseNameResolver.NoteField"/>. Each says when the
-/// newest list was taken, so an old list is not read as the server's present state.</para>
-///
-/// <para>The lookup is cut off at <see cref="LookupDeadline"/>. A timeout or failure is logged (tool name only) and the call runs
-/// with the name given.</para>
-///
-/// <para>The answer is edited as the tool's own JSON, so register this outside masking filters and inside re-encoding ones.</para>
+/// #9065: resolves a call's <c>database_name</c> to its stored spelling before the tool runs
+/// (<see cref="McpDatabaseNameResolver"/>), so no tool compares it case-sensitively.
+/// <para>An exact match, a blank name and no database list pass through. One case-insensitive match rewrites the argument
+/// (<see cref="McpDatabaseNameResolver.ResolvedField"/>), except that a state-changing tool
+/// (<see cref="McpDatabaseNameResolver.ChangesState"/>) is refused with the stored spelling. Two or more matches refuse with
+/// the list. No match runs and adds <see cref="McpDatabaseNameResolver.NoteField"/>. Each dates the newest list.</para>
+/// <para>A lookup timeout (<see cref="LookupDeadline"/>) or failure is logged (tool name only) and the call runs as given.</para>
+/// <para>It edits the tool's own JSON: register it outside masking filters and inside re-encoding ones.</para>
 /// </summary>
 public static class McpDatabaseNameFilter
 {

@@ -76,29 +76,21 @@ public sealed record FleetSweepWatchItem(
     string? EvidenceJson);
 
 /// <summary>
-/// The fleet sweep's state store (#3466): the sweep-over-sweep memory the alert engine is not. Four tables in <c>collect</c> (the run, its per-server verdicts,
-/// its would-have-paged ledger and the watch-item worklist), the writer the sweep engine calls and the readers the web feed and MCP surface call.
-/// The V123 rung concatenates <see cref="CreateTablesSql"/> (the V38/V121 idiom), so the store's shape and these statements cannot drift.
-/// <para>Rows, not a rendered artifact: a run row per sweep (immutable, so no UPDATE touches the run or its children here) and a watch-item worklist that carries condition state across sweeps.</para>
-/// <para>The per-server verdicts are a normalized child table because the engine joins sweep N-1's verdicts to sweep N's per server, the web timeline renders cards by key,
-/// and the daily rollup ranks a day's worst episodes across sweeps. A JSON block can be rendered but not joined.</para>
-/// <para>Instrument liveness is a verdict column (<c>instruments_alive</c>, which the timeline and connect-level reads band on) beside its evidence block
-/// (<c>instrument_liveness_json</c>, so a reader can disagree with the boolean). Both are NOT NULL: a sweep that did not prove its instruments cannot be written,
-/// so an empty ledger with a dead reader renders as a loud failure, never a green sweep (#3464).</para>
-/// <para>The would-have-paged ledger is rows, not a count. Under <c>alerts_enabled: false</c> the sweep still runs and carries what would have paged, per server and family.
-/// Rows keyed (sweep_id, server_id, alert_family) let the daily rollup count and rank them in SQL and let an operator audit one afternoon's mute without deserializing every document.</para>
-/// <para>The watch-item table is a worklist, not a series. One row per (server_id, item_key): re-sightings advance the row's state machine (<see cref="FleetSweepWatchStateMachine"/>),
-/// first-seen stamps are written once and never touched by the upsert, and per-sweep history lives in the sweep documents. <c>server_id</c> 0 is the fleet-scope sentinel for items
-/// about the fleet, and it can sit in the PRIMARY KEY where the mute registry's NULL-means-global cannot.</para>
-/// <para>Plain tables, none a hypertable. They are absent from <c>CollectorCatalog</c>, so <see cref="TimescaleSupport"/>'s catalog-driven conversion and <c>DarlingRetention</c>'s
-/// catalog purge never reach them (as for <c>collect.store_metrics</c> and <c>collect.oversized_plan_backlog</c>). The run table is a time series but small, and its children key on
-/// <c>sweep_id</c>, while a hypertable's unique constraint must include the partitioning column.</para>
-/// <para>Retention: runs and their children prune on <c>swept_at</c> at the base data horizon (<c>DarlingRetention.DataRetentionBaseDays</c>), and watch items prune on
-/// <c>last_seen_at</c> so an episode still carried never loses its row.</para>
-/// <para>No ACL work: the <c>collect</c> schema carries blanket SELECT for admin, viewer and mcp (re-asserted every managed start, with <c>ALTER DEFAULT PRIVILEGES</c> for new tables),
-/// and the engine writes as the service owner. A GRANT in the rung would be an unreviewed ACL decision (<c>FleetSweepStateRungTests</c> pins its absence).</para>
-/// <para>Postgres discipline (PgCollectorRowWriter, PgFindingStore): timestamps are written naive-UTC Kind-Unspecified and tagged Utc on read, "now" is always the caller's bound parameter,
-/// and SQL is exposed const so the rung tests pin the dialect.</para>
+/// The fleet sweep's state store (#3466): the <c>collect</c> tables for runs, per-server verdicts, the would-have-paged
+/// ledger and the watch-item worklist, with the engine's writer and the web and MCP readers. The V123 rung concatenates
+/// <see cref="CreateTablesSql"/>, so shape and statements cannot drift. Rows, not JSON, because verdicts are joined across
+/// sweeps and ranked. No UPDATE here touches a run or its children.
+/// <para>Instrument liveness columns are NOT NULL, so a sweep that did not prove its instruments cannot be written and a
+/// dead reader never renders green (#3464). Under <c>alerts_enabled: false</c> the sweep still records what would have paged.</para>
+/// <para>Watch items are one row per (server_id, item_key), and the upsert never touches first-seen stamps. <c>server_id</c> 0
+/// is the fleet-scope sentinel, which can sit in the PRIMARY KEY where NULL cannot.</para>
+/// <para>Plain tables, absent from <c>CollectorCatalog</c>, so <see cref="TimescaleSupport"/> and the catalog purge never
+/// reach them. Runs and their children prune on <c>swept_at</c> at <c>DarlingRetention.DataRetentionBaseDays</c>, watch
+/// items on <c>last_seen_at</c> so a carried episode keeps its row.</para>
+/// <para>No GRANT in the rung: the <c>collect</c> schema's blanket SELECT and default privileges cover the tables, and the
+/// engine writes as the service owner (<c>FleetSweepStateRungTests</c> pins the absence).</para>
+/// <para>Timestamps are written naive-UTC Kind-Unspecified and tagged Utc on read, "now" is always the caller's parameter,
+/// and SQL is const so the rung tests pin the dialect.</para>
 /// </summary>
 public static class FleetSweepStore
 {
@@ -128,11 +120,11 @@ public static class FleetSweepStore
     public const int FleetScopeServerId = 0;
 
     /// <summary>
-    /// The DDL, owned here and concatenated into the V123 rung (the V38/V121 idiom), so the store's shape and the statements below cannot drift.
-    /// <para>One index per table, the primary key. The run reads are latest and by-span over dozens of rows a day, the children's reads lead on <c>sweep_id</c>,
-    /// and the watch reads lead on state or scan a small worklist. An index for an unmeasured ORDER BY would be a guess. If the by-span read gets slow, add <c>(swept_at)</c> on the run table.</para>
-    /// <para>No foreign keys from the children to the run, as for every collect-schema relationship (servers to collector rows, findings to incidents): the writer's single transaction
-    /// makes a sweep atomic and retention prunes on the same horizon, so a constraint would only order every future prune.</para>
+    /// The DDL, concatenated into the V123 rung so shape and statements cannot drift.
+    /// <para>Primary keys are the only indexes: the reads are small. If the by-span read gets slow, add <c>(swept_at)</c> on the
+    /// run table.</para>
+    /// <para>No foreign keys to the run, as across the <c>collect</c> schema: one transaction makes a sweep atomic and retention
+    /// prunes on one horizon, so a constraint would only order every prune.</para>
     /// </summary>
     public const string CreateTablesSql = @"
 CREATE TABLE IF NOT EXISTS collect.fleet_sweep_runs

@@ -239,21 +239,11 @@ public sealed class DarlingMcpPgStatementTools
     }
 
     /// <summary>
-    /// The response body, split out from the tool so the WIRE SHAPE can be asserted directly (#2548). The
-    /// tool itself needs a live store and a resolved server, neither of which a serialization guard has any
-    /// business standing up — and a guard that re-implements the projection instead would keep passing while
-    /// the shipped one drifted underneath it.
-    ///
-    /// <para><b>The denominator is the window's, not the page's</b> (#3541 A7). <paramref name="page"/> carries
-    /// <c>WindowTotalExecTimeMs</c> from the same statement as its rows, and every <c>pct_of_total_time</c> divides
-    /// by THAT. The previous shape divided by the sum of the rows fetched, so at <c>limit = 3</c> the three
-    /// shares summed to 100% and read as "these three are everything" to any agent holding only the JSON.
-    /// The page's own sum still travels, under a name that says what it is (<c>returned_exec_time_ms</c>), and
-    /// the ratio of the two is stated once as <c>returned_pct_of_total</c> — the honest form of "the top N
-    /// account for X%".</para>
-    ///
-    /// <para><paramref name="page"/> holds up to <c>limit + 1</c> rows; the extra one is the truncation signal
-    /// and is cut before the projection. The window total is unaffected by the cut by construction.</para>
+    /// The response body, split from the tool so a test can assert the wire shape without a store (#2548).
+    /// <para><b>The denominator is the window's, not the page's</b> (#3541): every <c>pct_of_total_time</c> divides by
+    /// <paramref name="page"/>'s <c>WindowTotalExecTimeMs</c>, so a small limit does not read as everything. The page's own sum
+    /// is <c>returned_exec_time_ms</c>, and its share of the window is <c>returned_pct_of_total</c>.</para>
+    /// <para>The extra row past <c>limit</c> in <paramref name="page"/> is the truncation signal, cut before the projection.</para>
     /// </summary>
     internal static string BuildTopQueriesJson(
         string serverName,
@@ -526,12 +516,10 @@ public sealed class DarlingMcpPgStatementTools
     }
 
     /// <summary>
-    /// #4677: pg_stat_statements evicts its least-used entries (about 5% of pg_stat_statements.max per pass) when the
-    /// table is full, so a rarely-run statement can be missing and a re-admitted one counts only from then. The count
-    /// is eviction PASSES, not entries. Unknown (no run in the window observed the counter) is <c>known = false</c>
-    /// with a null count, never 0: 0 means the counter was read and no pass happened. <c>aurora_without_extension</c>
-    /// (#8075) is true when the unknown is explained by the Aurora native path: the target is Aurora and the extension
-    /// inventory shows pg_stat_statements created in no database, so the web's short sentence can name that cause.
+    /// #4677: a full pg_stat_statements evicts its least-used entries (about 5% of its max per pass), so a rare statement can be
+    /// missing and a re-admitted one counts only from then. The count is eviction PASSES, not entries. Unknown is
+    /// <c>known = false</c> with a null count, never 0: 0 means no pass happened. <c>aurora_without_extension</c> (#8075): the
+    /// target is Aurora with pg_stat_statements created in no database, so the web can name that cause.
     /// </summary>
     internal static object BuildEvictions(DarlingPgStatementReader.PgEvictionInfo? info)
     {

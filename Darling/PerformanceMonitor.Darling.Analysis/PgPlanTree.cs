@@ -47,13 +47,11 @@ internal sealed record PgPlanTreeRow(
     bool IsHottest);
 
 /// <summary>
-/// The plan tree the web dashboard and the Viewer show for a captured PostgreSQL plan (#12275 part 2). The web page carries the same rules in
-/// <c>pg-plan-tree.js</c>, and both are tested against the same fixtures.
-///
-/// <para><b>Time.</b> <c>Actual Total Time</c> is the average over one loop, so inclusive time is that times <c>Actual Loops</c>.
-/// Below a <c>Gather</c> or <c>Gather Merge</c> the per-loop time is already an average over the processes that ran the node, so the loops
-/// are first divided by <c>Workers Launched</c> plus the leader. Exclusive time is floored at 0 because an InitPlan or a CTE can sit
-/// under a node whose own time does not include it.</para>
+/// The plan tree for a captured PostgreSQL plan (#12275), on the web dashboard and the Viewer. <c>pg-plan-tree.js</c> carries
+/// the same rules, and both are tested against the same fixtures.
+/// <para><c>Actual Total Time</c> is per loop, so inclusive time is that times <c>Actual Loops</c>. Below a <c>Gather</c> or
+/// <c>Gather Merge</c> it already averages over the processes, so loops are first divided by <c>Workers Launched</c> plus the
+/// leader. Exclusive time is floored at 0: an InitPlan or CTE can sit under a node whose time excludes it.</para>
 /// </summary>
 internal static class PgPlanTree
 {
