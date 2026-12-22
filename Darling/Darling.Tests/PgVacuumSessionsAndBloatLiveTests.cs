@@ -13,6 +13,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -87,6 +89,25 @@ public sealed class PgVacuumSessionsAndBloatLiveTests
     }
 
     [Fact]
+    public void ARunningVacuumsRow_IsNotSaidToHaveNoSnapshot()
+    {
+        var at = new DateTime(2031, 6, 10, 12, 0, 0, DateTimeKind.Unspecified);
+        var vacuum = new DarlingPgSessionStatesReader.PgSessionStateRow(
+            BackendId: 1, Pid: 1, DatabaseName: "appdb", Username: "u", ApplicationName: "psql", ClientAddr: null,
+            BackendType: "client backend", LastState: "active", LastWaitEventType: null, LastWaitEvent: null,
+            LastCommandTag: "VACUUM", LastQueryId: null, FirstSeenAt: at, LastSeenAt: at, SampleCount: 3,
+            IdleInTransactionSamples: 0, HorizonHolderSamples: 0, PeakStateDurationMs: 60_000, PeakXactDurationMs: 60_000,
+            PeakQueryDurationMs: 60_000, PeakBackendDurationMs: 61_000, PeakHorizonAge: -1, PeakXminAge: 500, PeakXidAge: -1,
+            StateWasRedacted: false, TotalSessions: 5, ActiveSessions: 1, IdleInTransactionSessions: 0, ReportableSessions: 1,
+            CaptureWasTruncated: false);
+
+        var finding = DarlingMcpPgSessionStatesTools.HorizonFinding(vacuum);
+
+        Assert.Contains("VACUUM", finding, StringComparison.Ordinal);
+        Assert.DoesNotContain("no snapshot", finding, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ARealRunningVacuum_IsNotNamedByEitherCollector()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -133,7 +154,7 @@ public sealed class PgVacuumSessionsAndBloatLiveTests
         }
         finally
         {
-            await run.CancelAsync();
+            run.Cancel();
             try
             {
                 await running;

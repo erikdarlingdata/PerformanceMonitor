@@ -31,8 +31,8 @@ namespace PerformanceMonitor.Collectors;
 ///   <c>backend_xid</c> NULL. Pins the horizon via its snapshot.</description></item>
 /// </list>
 /// <para><c>horizon_age</c> uses the GREATER of the two ages (as <see cref="PgXminHorizonCollector"/> does), so a
-/// causal claim is made only where the data supports it. It is <c>-1</c>, not <c>0</c>, when the session holds
-/// neither, because "holds nothing" and "holds the newest xid" are opposite findings. <c>is_horizon_holder</c> marks
+/// causal claim is made only where the data supports it. It is <c>-1</c>, not <c>0</c>, when the session is a plain
+/// VACUUM or holds neither, because "holds nothing" and "holds the newest xid" are opposite findings. <c>is_horizon_holder</c> marks
 /// the row that should agree with that collector's <c>session</c> row in the same capture window.</para>
 ///
 /// <para>This is a sample, like <see cref="PgBlockingCollector"/>: <c>pg_stat_activity</c> is point-in-time, so a
