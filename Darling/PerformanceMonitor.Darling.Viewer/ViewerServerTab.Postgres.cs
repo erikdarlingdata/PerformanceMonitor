@@ -909,10 +909,6 @@ public partial class ViewerServerTab
                   + "collector saw the SAME line while it stayed inside the log tail it re-reads.");
     }
 
-    /// <summary>
-    /// The Locks sub-tab (#2544): lock mode and relation, which decide the remedy. The note leads with the queued count,
-    /// because granted locks are normal.
-    /// </summary>
     /// <summary>#12757: the Functions sub-tab, time per function ordered by self time.</summary>
     private async Task LoadPgFunctionStatsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
@@ -944,6 +940,10 @@ public partial class ViewerServerTab
         PgFunctionStatsNote.Text = note;
     }
 
+    /// <summary>
+    /// The Locks sub-tab (#2544): lock mode and relation, which decide the remedy. The note leads with the queued count,
+    /// because granted locks are normal.
+    /// </summary>
     private async Task LoadPgLockStatsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         if (PgCollectorIsGatedOff("pg_lock_stats"))
