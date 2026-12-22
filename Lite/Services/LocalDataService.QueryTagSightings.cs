@@ -22,7 +22,8 @@ public partial class LocalDataService
 {
     /// <summary>
     /// The sightings seen within the last <paramref name="windowHours"/> hours (one server, or every server when <paramref name="serverId"/>
-    /// is null), newest first, capped at <paramref name="maxRows"/>. Read-only: the map pass writes them (#5990).
+    /// is null), capped at <paramref name="maxRows"/>. Read-only: the map pass writes them (#5990).
+    /// #12706: the key seen most recently comes first and a key's rows are together, so a cut lands in one key only.
     /// </summary>
     public async Task<List<QueryTagSightingRow>> GetQueryTagSightingsAsync(int? serverId, int windowHours, int maxRows)
     {
@@ -33,7 +34,7 @@ SELECT server_id, key_kind, key, database_name, object_name, application_name, l
 FROM query_tag_sightings
 WHERE last_seen >= $1
 AND   ($2 IS NULL OR server_id = $2)
-ORDER BY last_seen DESC, server_id, key_kind, key
+ORDER BY max(last_seen) OVER (PARTITION BY server_id, key_kind, key) DESC, server_id, key_kind, key, last_seen DESC
 LIMIT $3";
         command.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-windowHours) });
         command.Parameters.Add(new DuckDBParameter { Value = (object?)serverId ?? DBNull.Value });

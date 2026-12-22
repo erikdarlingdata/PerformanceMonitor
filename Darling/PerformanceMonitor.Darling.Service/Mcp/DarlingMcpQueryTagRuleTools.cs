@@ -574,7 +574,7 @@ public sealed class DarlingMcpQueryTagRuleTools
 
     /// <summary>
     /// The first <see cref="TestSightingRows"/> rows of a read that was cut, less every row of the key the cut landed in (the key of the
-    /// extra row): that key's older sightings were not read, so resolving it would judge it on a partial set. The rows come newest first.
+    /// extra row): that key's older sightings were not read, so resolving it would judge it on a partial set. A key's rows come together.
     /// </summary>
     private static List<QueryTagSightingRow> CutAtKeyBoundary(IReadOnlyList<QueryTagSightingRow> fetched)
     {

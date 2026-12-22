@@ -58,7 +58,7 @@ public sealed partial class DarlingWorker : BackgroundService
        user-authored threshold rules are not poison-wait-urgent, and this halves the fleet compose-query cost.
        Doubles as the per-rule cadence default and the rule-cache TTL; a rule may override its own interval
        (floored at 30s). */
-    private static readonly TimeSpan s_customAlertSweepInterval = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan s_customAlertSweepInterval = CustomAlertEvaluator.SweepInterval;
 
     /* The command plane's poll cadence (Stage 2): a tighter 5-second tick, run on its OWN loop
        independent of the 15-second collection sweep and the 30-second alert sweep, so an operator
