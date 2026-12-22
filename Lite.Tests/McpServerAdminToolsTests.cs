@@ -107,8 +107,8 @@ public sealed class McpServerAdminToolsTests : IDisposable
         Assert.Null(rename["note"]);
         Assert.Equal(1, changes);
 
-        var moved = Parse(await Call("Invoices", "{\"database\":\"Ledger\",\"password\":\"" + NewSecret + "\"}"));
-        Assert.Equal("updated", moved["status"]!.GetValue<string>());
+        var moved = Parse(await Call("Invoices", "{\"read_only_intent\":true,\"password\":\"" + NewSecret + "\"}"));
+        Assert.True(moved["status"]!.GetValue<string>() == "updated", moved.ToJsonString());
         Assert.Contains("no history and no tags", moved["note"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Equal(2, changes);
     }
