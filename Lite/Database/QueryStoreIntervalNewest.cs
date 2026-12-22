@@ -16,21 +16,15 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// Keeps <c>qs_interval_newest</c>, the newest Regular row of every Query Store interval of the hot table, with the bounds a
-/// reduced read needs (#9994 part 2, <see cref="QueryStoreIntervalNewestSql"/>). The collector's publish appends the batch's
-/// Regular rows to <c>qs_interval_pending</c> in the transaction that inserts them into query_store_stats, and a refresh on the
-/// housekeeping tick folds them in. A reader reads the newest table plus the pending tail.
-///
-/// <para>The collector only appends because a MERGE per publish would put a join, an update and a conflict surface in the
-/// collector's transaction, where a failure would lose the tick's batch.</para>
-///
-/// <para>The refresh aggregates the pending rows, MERGEs them and deletes them in ONE transaction. A collector commit during the
-/// refresh is outside the snapshot, so its rows stay pending for the next refresh. A collection_id watermark does not work: ids
-/// are assigned before commit, so a slow batch would commit under the mark.</para>
-///
-/// <para>Every mutation of the newest table or of the hot rows holds the store's write lock: the refresh, <see cref="Rebuild"/>,
-/// <see cref="DeleteBefore"/> and the slice repair. The backfill holds the read lock across its write and its copy removal, which
-/// keeps the refresh out until the copies' pending rows are gone (<see cref="RemovePendingCopies"/>).</para>
+/// Keeps <c>qs_interval_newest</c>, the newest Regular row of every Query Store interval in the hot table (#9994,
+/// <see cref="QueryStoreIntervalNewestSql"/>). Publish appends to <c>qs_interval_pending</c> in the insert's transaction
+/// and a housekeeping refresh folds it in. Readers read both. Publish only appends, since a MERGE failing there would lose
+/// the tick's batch.
+/// <para>The refresh MERGEs and deletes pending rows in ONE transaction, so later commits stay pending. No collection_id
+/// watermark: ids are assigned before commit.</para>
+/// <para>Every mutation of the newest table or hot rows holds the store's write lock (refresh, <see cref="Rebuild"/>,
+/// <see cref="DeleteBefore"/>, slice repair). The backfill holds the read lock across its write and copy removal, keeping
+/// the refresh out until <see cref="RemovePendingCopies"/> is done.</para>
 /// </summary>
 internal static class QueryStoreIntervalNewest
 {

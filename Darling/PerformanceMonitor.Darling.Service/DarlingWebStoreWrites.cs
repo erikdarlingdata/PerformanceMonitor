@@ -9,12 +9,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The one sentence builder for a web write the store refuses (#6445). The web host signs in as the read-only <c>viewer</c> role unless
-/// <c>postgres.webConnectionString</c> names another login. The sentence depends on <see cref="PostgresConfig.Managed"/>: on the managed
-/// store that setting is a validation error, so the sentence says the dashboard lists only and the Viewer app makes the change. A store
-/// the operator brought points <c>postgres.webConnectionString</c> at the web role the roles script creates, never an admin or owner login
-/// (#9894). With <c>web.allowAdminWrites</c> off on the managed store (#6600) it says changes are turned off and names that switch, and
-/// with it on the refusal is about the login's privilege and names no switch (#7402).
+/// Builds the sentence for a web write the store refuses (#6445). The web host signs in as read-only <c>viewer</c> unless
+/// <c>postgres.webConnectionString</c> names another login, which a managed store rejects: there the Viewer app makes the
+/// change. A store the operator brought points it at the roles script's web role, never an admin or owner login (#9894).
+/// On the managed store with <c>web.allowAdminWrites</c> off (#6600) the sentence names that switch. With it on, the
+/// refusal is about privilege and names none (#7402).
 /// </summary>
 internal static class DarlingWebStoreWrites
 {
@@ -79,12 +78,11 @@ internal static class DarlingWebStoreWrites
 }
 
 /// <summary>
-/// The web dashboard's second, small connection pool for its Admin writes on the managed store (#6600). The dashboard reads as the
-/// <c>web</c> role there, which holds no grant for those writes. This arm signs in as the managed <c>admin</c> role and serves only a
-/// signed-in admin seat (<see cref="DarlingWebSeat.IsSignedInAdmin"/>), for the write and for the access check that shows the page its
-/// controls. Reads stay on the dashboard's own pool. It exists only on the managed store with <c>web.allowAdminWrites</c> on. The data
-/// source is built on first use: while the credential file is missing the arm answers "not available" and retries on the next request.
-/// It never falls back to the owner connection.
+/// A second small pool for web Admin writes on the managed store (#6600), where the dashboard's <c>web</c> role lacks the
+/// grant. It signs in as managed <c>admin</c> and serves only a signed-in admin seat
+/// (<see cref="DarlingWebSeat.IsSignedInAdmin"/>), for the write and the check that shows its controls. Exists only with
+/// <c>web.allowAdminWrites</c> on. A missing credential file answers "not available" and is retried. It never falls back to
+/// the owner connection.
 /// </summary>
 public sealed class WebAdminArm : IDisposable
 {
