@@ -18,18 +18,14 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The "View Cached Plan" surfaces. The SERVICE holds the live connection to the monitored server, so these hand a handle
-/// to it over the command channel (<see cref="ViewerDataService.FetchLivePlanAsync"/>, a <c>fetch_plan</c> command) and open
-/// the plan it reads from the live plan cache in <see cref="OpenPlanTab"/>. Two keys:
+/// The "View Cached Plan" surfaces. The SERVICE holds the monitored-server connection, so these send it a handle as a
+/// <c>fetch_plan</c> command (<see cref="ViewerDataService.FetchLivePlanAsync"/>) and open the plan in <see cref="OpenPlanTab"/>.
 /// <list type="bullet">
-///   <item>the query / procedure grids' <c>plan_handle</c>, the plan currently cached, which can differ from the stored one;</item>
-///   <item>a deadlock-graph process's or blocked-process-report frame's <c>sql_handle</c> + statement offsets, which opens the
-///   plan for any process in the graph and not just the stored victim plan.</item>
+///   <item>query / procedure grids: <c>plan_handle</c>, the currently cached plan, which can differ from the stored one;</item>
+///   <item>deadlock or blocked-process frames: <c>sql_handle</c> + statement offsets, for any process in the graph.</item>
 /// </list>
-///
-/// <para>Each fetch enqueues a command, which is a config write, so a read-only <c>viewer</c> seat is refused, with
-/// <see cref="ViewerReadOnlyException"/> as the backstop. The ACTUAL plan (re-executing the query with SET STATISTICS XML) is
-/// not offered here because it has side effects and belongs behind Apply Fix's informed-consent gate.</para>
+/// <para>Each fetch is a config write, so a read-only seat is refused (<see cref="ViewerReadOnlyException"/>). The ACTUAL plan
+/// re-executes the query, so it belongs behind Apply Fix's informed-consent gate and is not offered here.</para>
 /// </summary>
 public partial class ViewerServerTab
 {

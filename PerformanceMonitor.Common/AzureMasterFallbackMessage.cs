@@ -12,18 +12,12 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The text of the error thrown when master cannot be read on Azure SQL Database and the connection has no target database
-/// to fall back to. One copy for both products (#5647).
-///
-/// 40615 is a firewall rejection ("Client with IP address ... is not allowed to access the server"). A missing database
-/// setting never causes it, so the message leads with the firewall and the client IP the server reported, then adds that
-/// Azure checks a database-level IP rule only for connections to that database: a user allowed by such a rule who
-/// registered no database connects to master and gets 40615, so setting the database fixes it. That sentence is worded as
-/// an "if". Any other known error number (4060, 18456) gets the set-a-database advice alone. Only a caller with no number
-/// keeps the combined message.
-///
-/// The decision is made on the SQL error number, never on the message text, so a translated server message cannot change
-/// the advice. Only the client IP is read out of the server's text, and its absence just leaves the IP out.
+/// The error text when master cannot be read on Azure SQL Database and the connection has no target database to fall back to.
+/// One copy for both products (#5647).
+/// 40615 is a firewall rejection, so the message leads with the firewall and the reported client IP, then says that IF the user
+/// relies on a database-level IP rule, setting the database fixes it. Other known numbers (4060, 18456) get only the
+/// set-a-database advice, and a caller with no number gets the combined message.
+/// The choice is made on the error number, never the message text, so a translated message cannot change the advice.
 /// </summary>
 public static class AzureMasterFallbackMessage
 {

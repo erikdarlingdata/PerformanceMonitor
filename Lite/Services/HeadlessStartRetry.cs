@@ -36,18 +36,17 @@ public static class HeadlessStartRetry
     }
 
     /// <summary>
-    /// Runs <paramref name="attempt"/> until it succeeds or the window is spent. A failed attempt logs its number, its error and the
-    /// next delay. The last delay is cut to the window's remainder. The attempt that ends the window logs that Lite is giving up
-    /// and its exception is rethrown.
+    /// Runs <paramref name="attempt"/> until it succeeds or the window is spent. Each failure is logged, the last delay is cut to
+    /// the remainder, and the final exception is rethrown.
     /// </summary>
     /// <param name="attempt">One try at the step. A throw is a failed attempt.</param>
     /// <param name="beforeWait">Runs before each wait. The caller opens the stop listener here, so <c>--stop</c> reaches a
-    /// start that is waiting.</param>
-    /// <param name="afterWait">Runs after each wait, including one ended by <paramref name="stopRequested"/>, before the next
-    /// attempt starts. The caller closes the stop listener here, because a newer build that finds it open during the store open
-    /// kills the process after 20 seconds. Each callback must be safe to call when its work is already done.</param>
-    /// <param name="stopRequested">Cancelled when <c>--stop</c> asks this instance to exit. It ends a wait at once and ends the
-    /// retry without another attempt: <see cref="OperationCanceledException"/> is thrown.</param>
+    /// waiting start.</param>
+    /// <param name="afterWait">Runs after each wait, even a cancelled one. The caller closes the stop listener here, because a
+    /// newer build that finds it open during the store open kills the process. Each callback must be safe to call when its work is already
+    /// done.</param>
+    /// <param name="stopRequested">Cancelled by <c>--stop</c>. Ends a wait and the retry at once with
+    /// <see cref="OperationCanceledException"/>.</param>
     public static async Task RunAsync(
         Func<Task> attempt, Timing timing, Action<string> log, Action beforeWait, Action afterWait, CancellationToken stopRequested)
     {

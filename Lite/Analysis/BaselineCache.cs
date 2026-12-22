@@ -9,16 +9,11 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// The shared tier of baseline buckets over one DuckDB store (#3941), twin of Darling's <c>BaselineCache</c>. Each analysis
-/// pass builds a fresh <see cref="AnalysisService"/> and provider, so a provider's own cache never outlives a pass.
-/// Providers handed this tier (<see cref="For"/>) compute a series once per analysis hour between them.
-///
-/// <para>An entry answers only the analysis hour it was computed for (the compute window ends at that hour), and is dead
-/// <see cref="BaselineProvider.CacheTtl"/> after its compute. Dead entries are swept. A daily-cache metric
-/// (<see cref="BaselineProvider.IsDailyCacheMetric"/>) is exempt from the TTL (#4248): its key's analysis-day component
-/// stops matching when the UTC day ends. See <see cref="BaselineProvider.IsFresh"/>. Only a successful compute is shared.
-/// Thresholds and settings do not invalidate, since they apply after the lookup, and neither does a server's removal.</para>
-///
+/// The shared tier of baseline buckets over one DuckDB store (#3941), twin of Darling's <c>BaselineCache</c>. Providers from
+/// <see cref="For"/> compute a series once per analysis hour between them.
+/// <para>An entry answers only its analysis hour and dies <see cref="BaselineProvider.CacheTtl"/> after compute. Daily-cache
+/// metrics are exempt from the TTL (#4248, <see cref="BaselineProvider.IsFresh"/>). Only a successful compute is shared.
+/// Thresholds, settings and server removal do not invalidate.</para>
 /// <para>One instance per <see cref="DuckDbInitializer"/>, never a process static: two stores can reuse a server id.</para>
 /// </summary>
 public sealed class BaselineCache

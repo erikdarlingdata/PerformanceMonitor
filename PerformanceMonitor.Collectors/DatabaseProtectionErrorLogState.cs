@@ -201,18 +201,14 @@ public static class DatabaseProtectionErrorLogState
     }
 
     /// <summary>
-    /// Picks the archives to read. The current log is always read, then up to <paramref name="perCycle"/> archives: new ones
-    /// past the steady marker oldest first, then the backfill below its marker newest first. An archive at
-    /// <see cref="MaxArchiveAttempts"/> is skipped.
-    ///
-    /// <para>#8865: archives are taken a date at a time, because the list dates to the minute and reading part of a date
-    /// would mark the rest read. A date with more archives than <paramref name="perCycle"/> is read whole in a cycle of its
-    /// own. A date whose archive numbers exceed <see cref="MaxArchiveListLength"/> characters is read in part and skipped
-    /// in that same cycle.</para>
-    ///
-    /// <para>#8865: a list that was refused or failed (<paramref name="enumerateOk"/> false) reads the current log only and
-    /// leaves the loaded state as it was. Marking the backfill done here would make the next working list set the steady
-    /// marker to its newest archive, and no retained archive would ever be read.</para>
+    /// Picks the archives to read: always the current log, then up to <paramref name="perCycle"/> archives, new ones past the
+    /// steady marker oldest first, then the backfill newest first. Archives at <see cref="MaxArchiveAttempts"/> are skipped.
+    /// <para>Archives are taken a date at a time, because the list dates to the minute and reading part of a date would mark the
+    /// rest read (#8865). A date with more than <paramref name="perCycle"/> is read whole in its own cycle. A date whose numbers
+    /// exceed <see cref="MaxArchiveListLength"/> characters is read in part and skipped in that cycle.</para>
+    /// <para>A refused or failed list (<paramref name="enumerateOk"/> false) reads the current log only and leaves the state
+    /// alone: marking the backfill done would make the next good list set the steady marker to the newest archive, and no
+    /// retained archive would ever be read (#8865).</para>
     /// </summary>
     public static ErrorLogPlan PlanArchives(
         LoadedState loaded, IReadOnlyList<ArchiveInfo> enumerated, bool enumerateOk, int perCycle, int? enumerateError = null)

@@ -14,19 +14,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Runs the post-round alert checks with one sweep in flight at a time (#11847). Overlapping sweeps queued their collected-store
-/// reads behind each other and behind the tabs' reads for the shared archive-read slots. The alert reads take their own
-/// one-slot <see cref="ArchiveReadLimiter.Alerts"/>, and this runner keeps a sweep from overlapping the next.
-///
-/// <para>Within a sweep every server's check starts at once: a check also waits on network I/O, live msdb reads and alert delivery,
-/// which take their connect and command timeouts on an unresponsive server, so a fixed order would delay every later server's alerts.</para>
-///
-/// <para>A request that arrives while a sweep runs becomes the one pending sweep, replacing an older pending list, which it covers
-/// with fresher numbers. A sweep ends when its slowest check ends, so a check waiting out a timeout holds the next sweep.
-/// Called on the UI thread, so the checks continue on it.</para>
-///
-/// <para>A check that throws is logged and the other servers' checks go on. The check keeps its own handling (the engine's
-/// failure streak log).</para>
+/// Runs the post-round alert checks with one sweep in flight at a time (#11847), so sweeps do not queue their store reads
+/// behind each other and the tabs'. Alert reads take their own slot, <see cref="ArchiveReadLimiter.Alerts"/>.
+/// <para>All servers' checks start at once: a check waits on network I/O and timeouts, so a fixed order would delay later
+/// servers' alerts. A request during a sweep becomes the one pending sweep, replacing an older one. A sweep ends with its
+/// slowest check. Called on the UI thread, so checks continue there. A check that throws is logged and the others go on.</para>
 /// </summary>
 internal sealed class AlertSweepRunner
 {
