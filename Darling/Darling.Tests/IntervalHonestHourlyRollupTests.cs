@@ -346,7 +346,7 @@ public sealed class IntervalHonestHourlyRollupTests
         var successor = TimescaleSupport.QueryStatsIntervalHourlyView;
 
         /* No evidence at all: the legacy, which every store has. */
-        Assert.Equal(legacy, RollupCoverage.Unknown.HourlyRelationFor(legacy, DaysAgo(10)));
+        Assert.Equal(legacy, RollupCoverage.Unknown.HourlyRelationNameFor(legacy, DaysAgo(10)));
 
         /* The two-argument constructor (every pre-#3653 caller) carries no availability, so it is the legacy too
            even with a deeper successor floor on file — naming a relation coverage alone cannot prove present
@@ -354,7 +354,7 @@ public sealed class IntervalHonestHourlyRollupTests
         var noAvailability = new RollupCoverage(
             new Dictionary<string, DateTime>(StringComparer.Ordinal) { [legacy] = DaysAgo(5), [successor] = DaysAgo(40) },
             new Dictionary<string, DateTime>(StringComparer.Ordinal));
-        Assert.Equal(legacy, noAvailability.HourlyRelationFor(legacy, DaysAgo(10)));
+        Assert.Equal(legacy, noAvailability.HourlyRelationNameFor(legacy, DaysAgo(10)));
 
         /* A store on a service that predates the successors: legacy, even when the legacy is EMPTY (where the
            bare rule would answer "successor"). */
@@ -362,26 +362,26 @@ public sealed class IntervalHonestHourlyRollupTests
             new Dictionary<string, DateTime>(StringComparer.Ordinal),
             new Dictionary<string, DateTime>(StringComparer.Ordinal),
             RollupAvailability.WithoutIntervalHourlies);
-        Assert.Equal(legacy, older.HourlyRelationFor(legacy, DaysAgo(10)));
+        Assert.Equal(legacy, older.HourlyRelationNameFor(legacy, DaysAgo(10)));
 
         /* Upgraded store, day one: legacy deep, successor holding its first refresh. A 10-day window goes to
            the legacy; a window inside the successor's reach goes to the successor. */
         var dayOne = Coverage(legacyFloor: DaysAgo(80), successorFloor: DaysAgo(1));
-        Assert.Equal(legacy, dayOne.HourlyRelationFor(legacy, DaysAgo(10)));
-        Assert.Equal(successor, dayOne.HourlyRelationFor(legacy, DaysAgo(1)));
-        Assert.Equal(successor, dayOne.HourlyRelationFor(legacy, Now.AddHours(-6)));
+        Assert.Equal(legacy, dayOne.HourlyRelationNameFor(legacy, DaysAgo(10)));
+        Assert.Equal(successor, dayOne.HourlyRelationNameFor(legacy, DaysAgo(1)));
+        Assert.Equal(successor, dayOne.HourlyRelationNameFor(legacy, Now.AddHours(-6)));
 
         /* Backfilled to raw's oldest, or ninety days on: the successor covers the tier. */
         var covered = Coverage(legacyFloor: DaysAgo(80), successorFloor: DaysAgo(80));
-        Assert.Equal(successor, covered.HourlyRelationFor(legacy, DaysAgo(10)));
-        Assert.Equal(successor, covered.HourlyRelationFor(legacy, DaysAgo(200)));
+        Assert.Equal(successor, covered.HourlyRelationNameFor(legacy, DaysAgo(10)));
+        Assert.Equal(successor, covered.HourlyRelationNameFor(legacy, DaysAgo(200)));
 
         /* Fresh store post-build: both empty, both present — the successor, which is the one that fills. */
         var fresh = new RollupCoverage(
             new Dictionary<string, DateTime>(StringComparer.Ordinal),
             new Dictionary<string, DateTime>(StringComparer.Ordinal),
             RollupAvailability.All);
-        Assert.Equal(successor, fresh.HourlyRelationFor(legacy, DaysAgo(10)));
+        Assert.Equal(successor, fresh.HourlyRelationNameFor(legacy, DaysAgo(10)));
 
         /* Every pair, not only the query-grain one. */
         foreach (var (pairLegacy, pairSuccessor, _) in TimescaleSupport.SupersededHourlyRollups)
@@ -390,16 +390,16 @@ public sealed class IntervalHonestHourlyRollupTests
                 new Dictionary<string, DateTime>(StringComparer.Ordinal) { [pairLegacy] = DaysAgo(80), [pairSuccessor] = DaysAgo(80) },
                 new Dictionary<string, DateTime>(StringComparer.Ordinal),
                 RollupAvailability.All);
-            Assert.Equal(pairSuccessor, eachCovered.HourlyRelationFor(pairLegacy, DaysAgo(10)));
-            Assert.Equal(pairLegacy, RollupCoverage.Unknown.HourlyRelationFor(pairLegacy, DaysAgo(10)));
+            Assert.Equal(pairSuccessor, eachCovered.HourlyRelationNameFor(pairLegacy, DaysAgo(10)));
+            Assert.Equal(pairLegacy, RollupCoverage.Unknown.HourlyRelationNameFor(pairLegacy, DaysAgo(10)));
         }
 
         /* The Query Store family has no successor here and comes back as handed — the corrected pair is
            the compose router's own business (#1849). */
-        Assert.Equal(TimescaleSupport.QueryStoreStatsHourlyView, covered.HourlyRelationFor(TimescaleSupport.QueryStoreStatsHourlyView, DaysAgo(10)));
-        Assert.Equal(TimescaleSupport.QueryStoreStatsCorrectedHourlyView, covered.HourlyRelationFor(TimescaleSupport.QueryStoreStatsCorrectedHourlyView, DaysAgo(10)));
+        Assert.Equal(TimescaleSupport.QueryStoreStatsHourlyView, covered.HourlyRelationNameFor(TimescaleSupport.QueryStoreStatsHourlyView, DaysAgo(10)));
+        Assert.Equal(TimescaleSupport.QueryStoreStatsCorrectedHourlyView, covered.HourlyRelationNameFor(TimescaleSupport.QueryStoreStatsCorrectedHourlyView, DaysAgo(10)));
 
-        Assert.Throws<ArgumentNullException>(() => covered.HourlyRelationFor(null!, DaysAgo(10)));
+        Assert.Throws<ArgumentNullException>(() => covered.HourlyRelationNameFor(null!, DaysAgo(10)));
     }
 
     /// <summary>The hand-over milestone, pure: the successor's floor at or before the hourly tier's horizon.</summary>
@@ -679,8 +679,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
         var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
         Assert.Equal(hour, coverage.FloorOf(TimescaleSupport.QueryStatsHourlyView));
         Assert.Equal(hour, coverage.FloorOf(TimescaleSupport.QueryStatsIntervalHourlyView));
-        Assert.Equal(TimescaleSupport.QueryStatsIntervalHourlyView, coverage.HourlyRelationFor(TimescaleSupport.QueryStatsHourlyView, hour.AddDays(-30)));
-        Assert.Equal(TimescaleSupport.QueryStatsDbIntervalHourlyView, coverage.HourlyRelationFor(TimescaleSupport.QueryStatsDbHourlyView, hour));
+        Assert.Equal(TimescaleSupport.QueryStatsIntervalHourlyView, coverage.HourlyRelationNameFor(TimescaleSupport.QueryStatsHourlyView, hour.AddDays(-30)));
+        Assert.Equal(TimescaleSupport.QueryStatsDbIntervalHourlyView, coverage.HourlyRelationNameFor(TimescaleSupport.QueryStatsDbHourlyView, hour));
 
         /* The upgraded-store shape, made on the same store: re-create the successor empty (WITH NO DATA) so
            the legacy is the deeper supply — the rule sends a window reaching into the hour to the legacy and a
@@ -696,8 +696,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)", connection);
         await ExecuteAsync(connection, TimescaleSupport.CreateQueryStatsIntervalDailySql, ct);
         var upgraded = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
         Assert.Null(upgraded.FloorOf(TimescaleSupport.QueryStatsIntervalHourlyView));
-        Assert.Equal(TimescaleSupport.QueryStatsHourlyView, upgraded.HourlyRelationFor(TimescaleSupport.QueryStatsHourlyView, hour));
-        Assert.Equal(TimescaleSupport.QueryStatsHourlyView, upgraded.HourlyRelationFor(TimescaleSupport.QueryStatsHourlyView, hour.AddDays(-30)));
+        Assert.Equal(TimescaleSupport.QueryStatsHourlyView, upgraded.HourlyRelationNameFor(TimescaleSupport.QueryStatsHourlyView, hour));
+        Assert.Equal(TimescaleSupport.QueryStatsHourlyView, upgraded.HourlyRelationNameFor(TimescaleSupport.QueryStatsHourlyView, hour.AddDays(-30)));
 
         /* And the start-time instrument runs clean against the real catalog, saying so for all three pairs. */
         var log = new CapturingTestLogger();

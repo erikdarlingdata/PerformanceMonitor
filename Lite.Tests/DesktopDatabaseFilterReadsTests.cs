@@ -292,12 +292,12 @@ WITH file_totals AS (
 
     /* ───────────────────────── Persistent version store ───────────────────────── */
 
-    private Task SeedPvsAsync(string db, int minutesAgo, double pvsMb) =>
+    private Task SeedPvsAsync(string db, int minutesAgo, double? pvsMb) =>
         ExecAsync(@"INSERT INTO pvs_stats
             (collection_id, collection_time, server_id, server_name, database_name, database_id,
              is_accelerated_database_recovery_on, persistent_version_store_size_mb, database_data_size_mb)
             VALUES ($1, $2, $3, 'Srv', $4, 5, true, $5, 1000)",
-            _nextId++, Minute(minutesAgo), ServerId, db, pvsMb);
+            _nextId++, Minute(minutesAgo), ServerId, db, (object?)pvsMb ?? DBNull.Value);
 
     [Fact]
     public async Task PvsStats_FilterReturnsOnlyTheChosenDatabases()
@@ -339,6 +339,21 @@ WITH file_totals AS (
 
         var empty = await _service.GetPvsTrendAsync(ServerId, since, new List<string>());
         Assert.Equal(all.Count, empty.Count);
+    }
+
+    /// <summary>
+    /// #3653: a collection that could not read the version store has no size. The read carries it as null, so the chart leaves
+    /// it out and the tool says it was not measured, where 0 MB would draw a cliff into a series that has none.
+    /// </summary>
+    [Fact]
+    public async Task PvsTrend_CarriesAnUnmeasuredCollectionAsNull_NotZero()
+    {
+        await SeedPvsAsync("DbA", 30, 10);
+        await SeedPvsAsync("DbA", 5, null);
+
+        var trend = await _service.GetPvsTrendAsync(ServerId, DateTime.UtcNow.AddHours(-2));
+
+        Assert.Equal(new double?[] { 10, null }, trend.Select(p => p.PvsSizeMb).ToArray());
     }
 
     /* ───────────────────────── Object locking ───────────────────────── */
