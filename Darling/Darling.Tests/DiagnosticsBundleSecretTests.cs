@@ -269,6 +269,9 @@ public sealed class DiagnosticsBundleSecretTests
     [InlineData("""Password="ab""cd";x=1""", "Password=[redacted];x=1")]
     [InlineData("""{"password":"ab\"cd","n":1}""", """{"password":[redacted],"n":1}""")]
     [InlineData("""{"token":"ab\\","n":"v"}""", """{"token":[redacted],"n":"v"}""")]
+    [InlineData("""body {\"password\":\"abc\",\"n\":1}""", """body {\"password\":[redacted],\"n\":1}""")]
+    [InlineData("open PWD='ab cd", "open PWD=[redacted]")]
+    [InlineData("""{"n":1,"password":"ab cd""", """{"n":1,"password":[redacted]""")]
     /* A backslash before the closing quote of a connection string value is part of the value, not an escape. */
     [InlineData("""Password="ab\";token="cd" """, """Password=[redacted];token=[redacted] """)]
     /* The unquoted value of the first key runs into the second key: its quoted value goes too. */
