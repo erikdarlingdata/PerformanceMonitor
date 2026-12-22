@@ -16,12 +16,11 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// <c>find_tools</c> (#9388): a search over the tools a caller can call, so a client that loads every <c>tools/list</c> definition
-/// up front can ask for the two or three a question needs. Shared by both SKUs' twin tool classes, like <see cref="McpToolGuide"/>.
+/// <c>find_tools</c> (#9388): search over the tools a caller can call. Shared by both SKUs, like <see cref="McpToolGuide"/>.
 ///
-/// <para>The search runs over the tools the caller's request serves, never the registration catalog: the SDK's
-/// <c>McpServer.ServerOptions.ToolCollection</c> after the host's per-request options hook ran. A tool that a token's policy, a write
-/// switch or a path profile leaves out is never named. It reads no store data and no monitored server.</para>
+/// <para>It searches what the request serves (<c>McpServer.ServerOptions.ToolCollection</c> after the per-request options
+/// hook), never the registration catalog, so a tool that policy, a write switch or a path profile leaves out is never
+/// named. It reads no store and no monitored server.</para>
 /// </summary>
 public static class McpToolSearch
 {
@@ -56,20 +55,17 @@ public static class McpToolSearch
     private const int EnvelopeBytes = 2_048;
 
     /// <summary>
-    /// The <see cref="ToolName"/> answer over <paramref name="served"/>. Never throws for a caller's input: an empty query, an unknown
-    /// <paramref name="detail"/> and an out-of-range <paramref name="limit"/> are answered in the result. An answer with results or no
-    /// match ends its notes with <see cref="ReconnectNote"/>, then <paramref name="skuNote"/> when the SKU has one. The empty-query error
-    /// carries no note.
-    /// Tools rank by how many query words their names hold. <paramref name="featureNames"/> maps a tool name to the feature names it
-    /// answers to (#11219): a query word equal to one counts as a word in that tool's name, once (#11237). A tie goes, in order, to more
-    /// words that are a whole part of the name, more feature-name words, more words in the description head, then name order. A name part
-    /// is whole when underscores or the name's ends bound it, so <c>save</c> is whole in <c>save_perfcast_projection</c> and not in
-    /// <c>get_saved_perfcast_projections</c>. A word that is a feature name of any tool does not count in the whole-part step, so a feature
-    /// name inside another tool's name never lifts that tool over the feature's own tool, and a whole name hit on another query word does
-    /// (#11237). A query with no feature word ranks exactly as without the map.
-    /// A query word is trimmed of leading and trailing punctuation, so <c>perfcast?</c> searches as <c>perfcast</c> (#11237). A query
-    /// that is one word equal to a tool's whole name, ignoring case, lists that tool first, so <c>get_blocking</c> comes before
-    /// <c>get_blocking_plan_xml</c> (#11467). Letters outside the Basic Multilingual Plane count as punctuation at a word's edge (#11317).
+    /// The <see cref="ToolName"/> answer over <paramref name="served"/>. Never throws for a caller's input: an empty query, an
+    /// unknown <paramref name="detail"/> or a bad <paramref name="limit"/> is answered in the result. Results or no match end
+    /// the notes with <see cref="ReconnectNote"/> then <paramref name="skuNote"/>; the empty-query error has no note.
+    /// Tools rank by how many query words their names hold. A word equal to one of a tool's <paramref
+    /// name="featureNames"/>
+    /// counts as a name word, once (#11219, #11237). Ties go, in order, to more whole-part name words (bounded by
+    /// underscores or name ends),
+    /// more feature-name words, more description-head words, then name. A feature word of any tool is skipped in the
+    /// whole-part step, so it cannot lift another tool over the feature's own. Edge punctuation is trimmed from a query word,
+    /// and letters outside the BMP count as punctuation there (#11317). A one-word query equal to a whole tool name, any case,
+    /// lists that tool first (#11467).
     /// </summary>
     public static string Render(
         IEnumerable<McpServerTool>? served,

@@ -17,29 +17,23 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// One-time scrub of the legacy <c>state_unavailable:</c> evidence line in <c>collect.plan_force_actions.detail</c>, for
-/// rows an older build wrote before #4326/#4363 stopped the producers (<c>PgPlanForceActionStore.TryGetTargetStatesAsync</c>
-/// and <c>ForcePlanBotPolicy.Blockers</c>) from putting raw exception text there (#4346). <c>JournalAsync</c> does not
-/// sanitize, so a new row is safe only because its producers are.
+/// One-time scrub of the legacy <c>state_unavailable:</c> line in <c>collect.plan_force_actions.detail</c>, which can
+/// hold raw exception text (#4346). <c>JournalAsync</c> does not sanitize, so a new row is safe only because its
+/// producers are (#4326/#4363).
 ///
-/// <para>This class is the one reader of the raw column (#4377/#4384). Every other reader goes through
-/// <c>PgPlanForceActionStore.ReadRecord</c> (#4376), which applies <see cref="PgPlanForceActionStore.SanitizeDetailForAudit"/>
-/// on the way out, so a scrub built on those readers could never find what it fixes. Its own SELECT reads <c>detail</c>
-/// directly, decides with the same <see cref="PgPlanForceActionStore.SanitizeDetailForAudit"/>, and writes back only that
-/// output. The public surface is counts only (see <see cref="Summary"/>).</para>
+/// <para>The one reader of the raw column (#4377/#4384): every other reader sanitizes on the way out
+/// (<c>PgPlanForceActionStore.ReadRecord</c>, #4376) and could never find what this fixes. It writes back only
+/// <see cref="PgPlanForceActionStore.SanitizeDetailForAudit"/>'s output, and its public surface is counts only.</para>
 ///
-/// <para>The marker reuses <c>collect.collector_state</c> (V44) under the fleet-sentinel <c>server_id</c>
-/// (<see cref="DarlingObservability.FleetServerId"/>), like <see cref="PgSettingScrub"/>. The sanitizer has one fixed
-/// allow-list (#4376), so the value is a fixed literal, and a later allow-list change that needs another pass is a new
-/// key.</para>
+/// <para>A plain table, never converted (V107), so batches are by row count with a keyed UPDATE on
+/// <c>action_id</c>.</para>
 ///
-/// <para><c>collect.plan_force_actions</c> is a plain table with a <c>bigint GENERATED ALWAYS AS IDENTITY</c> key (V107),
-/// never converted (see <c>DarlingRetention</c>), so batches are by row count with an ordinary keyed UPDATE on
-/// <c>action_id</c>. <see cref="MaxKeysPerUpdate"/> is a courtesy cap.</para>
+/// <para>The marker is in <c>collect.collector_state</c> under <see cref="DarlingObservability.FleetServerId"/>. A
+/// later
+/// allow-list change that needs another pass takes a new key.</para>
 ///
-/// <para>A batch that throws is logged once at WARNING (SQLSTATE only, since the exception text could carry the secret
-/// being scrubbed) and the run stops. The marker is written only when every batch succeeded, so the next start retries
-/// all of them.</para>
+/// <para>A batch that throws logs one WARNING with the SQLSTATE only (exception text could carry the secret) and stops the
+/// run. The marker is written only when every batch succeeded, so the next start retries.</para>
 /// </summary>
 public static class PlanForceActionDetailScrub
 {
@@ -102,13 +96,11 @@ VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (server_id, collector_name, state_key)
 DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at";
 
-    /// <summary>The coarse filter: a superset of every row the sanitizer could change, any row whose <c>detail</c> mentions
-    /// the block's prefix. Over-inclusive on purpose. The fine decision is
-    /// <see cref="PgPlanForceActionStore.SanitizeDetailForAudit"/>, run per candidate row. This is the one exempted raw read
-    /// of the column (#4377/#4384).
+    /// <summary>Coarse filter: a superset of every row the sanitizer could change. The sanitizer decides per row. This is the
+    /// one exempted raw read of the column (#4377/#4384).
     ///
-    /// <para>Named <c>LegacyDetailCandidateSql</c> because <c>PgSettingScrub</c> and <c>QueryStoreBackfill</c> each declare
-    /// an unrelated <c>CandidateSql</c>, and a guard matching that bare name fails on the real tree.</para></summary>
+    /// <para>Not named <c>CandidateSql</c>: <c>PgSettingScrub</c> and <c>QueryStoreBackfill</c> declare unrelated ones, and a
+    /// guard matching the bare name would fail.</para></summary>
     private const string LegacyDetailCandidateSql = @"
 SELECT action_id, detail
 FROM collect.plan_force_actions
