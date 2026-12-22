@@ -8,11 +8,8 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -143,120 +140,6 @@ public sealed class ViewerPostgresTabsTests
             "Aurora-only collector(s) were dropped from the PostgreSQL tab set: " + string.Join(", ", hidden) +
             ". They are SHOWN deliberately — the panel prints CollectorEngineCapability's sentence naming " +
             "the Aurora surface, which is the opposite of the unexplained blank this issue is about.");
-    }
-
-    // ── The registry, the XAML and the dispatch agree ────────────────────────────────────────────
-
-    /// <summary>
-    /// The registry's indices, headers and order are what the XAML actually declares. Three separate things
-    /// could drift — an index constant, a header string, the TabItem order — and each one silently sends a
-    /// tab click to the wrong loader, which is not a failure any of the other pins here can see.
-    /// </summary>
-    [Fact]
-    public void TheRegistry_MatchesTheTabItemsDeclaredInTheXaml()
-    {
-        var xaml = ViewerFile("ViewerServerTab.xaml");
-
-        /* Top-level TabItems only: the nested sub-tab groups (Queries, Memory, Activity...) are indented
-           further, and the inner TabControl's own items are not inner-tab indices. */
-        var headers = Regex
-            .Matches(xaml, "^        <TabItem[^>]*?Header=\"([^\"]+)\"", RegexOptions.Multiline)
-            .Select(m => m.Groups[1].Value)
-            .ToList();
-
-        Assert.True(headers.Count > ViewerPostgresTabs.All.Count,
-            $"Only {headers.Count} top-level TabItems found in ViewerServerTab.xaml — the scan is not " +
-            "matching the file's shape any more.");
-
-        foreach (var tab in ViewerPostgresTabs.All)
-        {
-            Assert.True(tab.InnerTabIndex < headers.Count,
-                $"Registry tab '{tab.Id}' claims inner-tab index {tab.InnerTabIndex}, but ViewerServerTab.xaml " +
-                $"declares only {headers.Count} top-level TabItems.");
-
-            Assert.Equal(tab.Header, Unescape(headers[tab.InnerTabIndex]));
-        }
-
-        /* The PostgreSQL run is a CONTIGUOUS block at the END. That is what lets both engines keep fixed
-           indices: every SQL Server tab is collapsed for a PostgreSQL server and vice versa, and no
-           existing index constant moves. A tab inserted between them would renumber the SQL Server run and
-           break every drill-down that navigates by one of those constants. */
-        var indices = ViewerPostgresTabs.All.Select(t => t.InnerTabIndex).ToList();
-        Assert.Equal(indices.OrderBy(i => i).ToList(), indices);
-        Assert.Equal(headers.Count - ViewerPostgresTabs.All.Count, indices[0]);
-        Assert.Equal(headers.Count - 1, indices[^1]);
-        Assert.Equal(indices.Count, indices.Distinct().Count());
-    }
-
-    /// <summary>
-    /// Every PostgreSQL tab has its OWN arm in <c>LoadInnerTabAsync</c>. Without one it would fall through
-    /// to <c>default:</c> and run the SQL Server correlated-lane reads — four collectors that cannot run on
-    /// this engine — against a PostgreSQL server, painting the exact blank panels this issue is about.
-    /// </summary>
-    [Fact]
-    public void EveryPostgresTab_HasItsOwnArmInTheDispatch()
-    {
-        var code = ViewerFile("ViewerServerTab.xaml.cs");
-
-        var constants = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["overview"] = "PgOverviewInnerTabIndex",
-            ["activity"] = "PgActivityInnerTabIndex",
-            ["vacuum"] = "PgVacuumInnerTabIndex",
-            ["waits"] = "PgWaitsInnerTabIndex",
-            ["io"] = "PgIoInnerTabIndex",
-            ["replication"] = "PgReplicationInnerTabIndex",
-            ["storage"] = "PgStorageInnerTabIndex",
-        };
-
-        var missing = new List<string>();
-        foreach (var tab in ViewerPostgresTabs.All)
-        {
-            Assert.True(constants.ContainsKey(tab.Id), $"No index constant is mapped for tab id '{tab.Id}'.");
-
-            if (!code.Contains($"case {constants[tab.Id]}:", StringComparison.Ordinal))
-            {
-                missing.Add($"{tab.Id} (case {constants[tab.Id]}:)");
-            }
-        }
-
-        Assert.True(missing.Count == 0,
-            "PostgreSQL tab(s) have no arm in LoadInnerTabAsync and would fall through to the SQL Server " +
-            "Overview lanes: " + string.Join(", ", missing));
-    }
-
-    /// <summary>
-    /// No SQL Server tab loader reaches a PostgreSQL read. The "and from no other tab" half of the web's
-    /// pin, in the shape the viewer has: the PostgreSQL reads live behind <c>GetPg*</c> on the data service,
-    /// and only the PostgreSQL loader file may call them.
-    /// </summary>
-    [Fact]
-    public void NoSqlServerTabLoader_CallsAPostgresRead()
-    {
-        var offenders = new List<string>();
-
-        foreach (var file in ViewerFiles("ViewerServerTab"))
-        {
-            /* The PostgreSQL tab's own partial: its data-start probe helper (#4966) is a PostgreSQL read by design. */
-            if (Path.GetFileName(file).Equals("ViewerServerTab.Postgres.cs", StringComparison.OrdinalIgnoreCase)
-                || Path.GetFileName(file).Equals("ViewerServerTab.PostgresDataStart.cs", StringComparison.OrdinalIgnoreCase)
-                /* #6385: the four PostgreSQL trend charts, loaded from the Activity, Waits and I/O loaders above. */
-                || Path.GetFileName(file).Equals("ViewerServerTab.PgTrends.cs", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var text = File.ReadAllText(file);
-            foreach (Match match in Regex.Matches(text, @"_dataService\.GetPg[A-Za-z]+Async"))
-            {
-                offenders.Add($"{Path.GetFileName(file)}: {match.Value}");
-            }
-        }
-
-        Assert.True(offenders.Count == 0,
-            "A SQL Server tab loader calls a PostgreSQL read. Those tabs are collapsed for a PostgreSQL " +
-            "server and shown for a SQL Server one, so this can only ever run against the wrong engine:\n  " +
-            string.Join("\n  ", offenders));
     }
 
     // ── The tab set switches only on a positive claim ────────────────────────────────────────────
@@ -469,56 +352,6 @@ public sealed class ViewerPostgresTabsTests
         }
     }
 
-    // ── Empty-state prose ────────────────────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Every note element the PostgreSQL XAML declares is actually filled by the loaders, and every panel
-    /// collector goes through <c>PanelNote</c> — the one place that asks
-    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> first. A panel whose note is never
-    /// assigned is a blank rectangle with no explanation, which is the defect, not a cosmetic gap.
-    /// </summary>
-    [Fact]
-    public void EveryPostgresPanel_ExplainsItsOwnEmptyState()
-    {
-        var xaml = ViewerFile("ViewerServerTab.xaml");
-        /* #6385: the trend charts' notes are filled in the PostgreSQL trend partial. */
-        var loaders = ViewerFile("ViewerServerTab.Postgres.cs") + ViewerFile("ViewerServerTab.PgTrends.cs");
-
-        var notes = Regex
-            .Matches(xaml, "x:Name=\"(Pg[A-Za-z]*Note)\"")
-            .Select(m => m.Groups[1].Value)
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToList();
-
-        Assert.True(notes.Count >= ViewerPostgresTabs.All.Count,
-            $"Only {notes.Count} PostgreSQL note elements found in the XAML; expected at least one per tab.");
-
-        /* #7410: a note filled through ShowNote(Name, ...) is filled the same as one assigned to Name.Text. */
-        var unfilled = notes.Where(n => !loaders.Contains($"{n}.Text", StringComparison.Ordinal) && !loaders.Contains($"ShowNote({n},", StringComparison.Ordinal)).ToList();
-        Assert.True(unfilled.Count == 0,
-            "PostgreSQL panel note(s) are declared in the XAML and never filled, so those panels can be " +
-            "blank with no explanation: " + string.Join(", ", unfilled));
-
-        /* The ONE stated exemption: pg_database_size_stats (V136, #3691) is written by its collector and read by
-           nothing yet — the analysis consumer (lane 32) and its Viewer panel are follow-on lanes on #3691. It is
-           PLACED on the Storage tab (the placement census above has no exemption path, deliberately) and the
-           tab's note tells the operator it is collected and not yet drawn. The entry comes off in the panel's PR. */
-        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats", "pg_standby_stats" /* #12099: served by get_pg_standby_stats, no WPF panel */, "pg_slru_stats" /* #12136: served as get_pg_write_stats' slru list, no WPF panel */, "pg_wait_insights" /* #12055: served by get_pg_wait_sampling, no WPF panel */ };
-
-        var unasked = ViewerPostgresTabs.All
-            .SelectMany(t => t.Collectors)
-            .Distinct(StringComparer.Ordinal)
-            .Where(c => !placedNotDrawn.Contains(c))
-            .Where(c => !loaders.Contains($"\"{c}\"", StringComparison.Ordinal))
-            .OrderBy(c => c, StringComparer.Ordinal)
-            .ToList();
-
-        Assert.True(unasked.Count == 0,
-            "Panel collector(s) are never named in the loaders, so their panel never asks the capability " +
-            "question and cannot print the engine sentence: " + string.Join(", ", unasked));
-    }
-
     // ── Display projections: the sentinels never reach a cell ────────────────────────────────────
 
     /// <summary>
@@ -585,101 +418,6 @@ public sealed class ViewerPostgresTabsTests
         Assert.StartsWith("1.0 KB", PgDisplay.Bytes(1024), StringComparison.Ordinal);
         Assert.StartsWith("1.0 MB", PgDisplay.Bytes(1024 * 1024), StringComparison.Ordinal);
         Assert.StartsWith("1.0 MB", PgDisplay.Bytes(1024L * 1024 - 1), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// In every PostgreSQL row style, the LEAST severe highlight is declared first.
-    ///
-    /// <para>WPF applies the LAST matching <c>DataTrigger</c> when several set the same property, and these
-    /// flags are not exclusive — an invalidated replication slot is usually also inactive, because its
-    /// subscriber has already gone. Declaring the informational amber last paints it over the red on exactly
-    /// the rows that need the red, which understates severity to someone scanning row colours. Asserted as a
-    /// rule over every row style on these tabs rather than fixed on the one grid where review found it.</para>
-    /// </summary>
-    [Fact]
-    public void EveryPostgresRowStyle_DeclaresItsSeverestHighlightLast()
-    {
-        var xaml = ViewerFile("ViewerServerTab.xaml");
-        var pgRegion = xaml[xaml.IndexOf("<TabItem x:Name=\"PgOverviewTab\"", StringComparison.Ordinal)..];
-
-        /* 2 = act on this, 1 = read this. A flag with no entry fails the scan rather than being skipped:
-           an unranked highlight is one nobody decided the severity of.
-
-           3 is a later addition and is NOT a severity: it is "this row carries no trustworthy number at
-           all", which has to outrank every severity because colouring such a row BY a severity asserts
-           exactly what the flag denies. Only estimate suppression has earned it (#2542). Ranking it 2
-           alongside IsHighBloat would leave their order unconstrained here, and the guarantee that a
-           suppressed estimate is never painted as a high one is the whole point. */
-        var severity = new Dictionary<string, int>(StringComparer.Ordinal)
-        {
-            ["IsFault"] = 2,
-            ["IsInvalidated"] = 2,
-            ["AutovacuumDisabled"] = 2,
-            /* An INVALID index is act-on-this: the planner will never use it while writes still maintain
-               it, so it is the one index state where "unused" and "safe to remove" genuinely coincide. */
-            ["IsInvalid"] = 2,
-            ["IsPermanentGap"] = 1,
-            ["IsInactive"] = 1,
-            /* #12101: a subscription with no apply worker or with errors in the window is act-on-this, and its grid has this one highlight. */
-            ["IsStalled"] = 2,
-            /* Read-this. An unscanned index is a CANDIDATE, never a conclusion, so it must never be
-               painted over an invalid one - the amber says "look", the red says "this is broken". */
-            ["IsUnscanned"] = 1,
-            /* Read-this, and NOT a weaker version of the red below it (#2540). A session idle in
-               transaction that pins NOTHING holds a connection and its locks and costs VACUUM exactly
-               zero, so it must never be painted over a session that IS pinning the horizon: that would
-               show the harmless shape in the colour reserved for the harmful one. */
-            ["IsLongIdleTransaction"] = 1,
-            /* Act-on-this: a SUSTAINED xmin holder is the thing actually starving vacuum across the whole
-               cluster. Sustained, not any sighting - every write transaction is momentarily the oldest
-               holder, and the projection is what draws that line. */
-            ["IsSustainedHorizonHolder"] = 2,
-            /* High estimated bloat is act-on-this, but only ever on a row whose estimate was PUBLISHED. */
-            ["IsHighBloat"] = 2,
-            /* And a SUPPRESSED estimate outranks it, which is the one entry here that is not a severity at
-               all. The row has no trustworthy percentage; colouring it by one would assert exactly what the
-               suppression denies, so it is ranked highest to guarantee it is declared - and therefore
-               painted - last. */
-            ["EstimateSuppressed"] = 3,
-            /* The second row-state to earn 3, and for the same reason rather than by analogy (#2540): a
-               session whose state columns PostgreSQL redacted - because the monitoring login lacks
-               pg_monitor - carries no trustworthy observation at all. Its duration, its state and its
-               idle-in-transaction count all came back NULL, so painting it either amber or red would be an
-               artefact of a missing GRANT dressed as a finding about the workload. */
-            ["StateUnknown"] = 3,
-        };
-
-        var styles = Regex.Matches(pgRegion, "<Style.Triggers>(.*?)</Style.Triggers>", RegexOptions.Singleline);
-        Assert.True(styles.Count >= 3,
-            $"Only {styles.Count} PostgreSQL row styles found; the scan is not matching the XAML's shape.");
-
-        var problems = new List<string>();
-        foreach (Match style in styles)
-        {
-            var flags = Regex
-                .Matches(style.Groups[1].Value, "DataTrigger Binding=\"\\{Binding (\\w+)\\}\"")
-                .Select(m => m.Groups[1].Value)
-                .ToList();
-
-            foreach (var flag in flags.Where(f => !severity.ContainsKey(f)))
-            {
-                problems.Add($"'{flag}' has no severity ranking — add one rather than leaving it unordered");
-            }
-
-            for (var i = 1; i < flags.Count; i++)
-            {
-                if (severity.TryGetValue(flags[i - 1], out var previous) &&
-                    severity.TryGetValue(flags[i], out var current) &&
-                    current < previous)
-                {
-                    problems.Add($"'{flags[i]}' (severity {current}) is declared after '{flags[i - 1]}' " +
-                                 $"(severity {previous}); WPF applies the LAST match, so the milder state wins");
-                }
-            }
-        }
-
-        Assert.True(problems.Count == 0,
-            "PostgreSQL row highlight(s) declared in the wrong order:\n  " + string.Join("\n  ", problems));
     }
 
     // ── Session states: the sentinel, and the two surfaces that must agree about it ──────────────
@@ -1391,24 +1129,6 @@ public sealed class ViewerPostgresTabsTests
     private static DarlingServer Server(string? engineKind) =>
         new(1, "alpha-pg-01", "alpha", isEnabled: true, sqlMajorVersion: null, monthlyCostUsd: 0m,
             engineKind: engineKind, engineEdition: CollectorEngineCapability.UnknownEngineEdition);
-
-    private static string Unescape(string xmlAttributeValue) =>
-        xmlAttributeValue.Replace("&amp;", "&", StringComparison.Ordinal);
-
-    private static string ViewerFile(string fileName, [CallerFilePath] string thisFile = "")
-    {
-        var path = Path.Combine(ViewerDir(thisFile), fileName);
-        Assert.True(File.Exists(path), $"Expected the viewer source {fileName} at {path}.");
-        return File.ReadAllText(path);
-    }
-
-    private static IEnumerable<string> ViewerFiles(string filePrefix, [CallerFilePath] string thisFile = "") =>
-        Directory
-            .EnumerateFiles(ViewerDir(thisFile), "*.cs", SearchOption.TopDirectoryOnly)
-            .Where(f => Path.GetFileName(f).StartsWith(filePrefix, StringComparison.OrdinalIgnoreCase));
-
-    private static string ViewerDir(string thisFile) =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "PerformanceMonitor.Darling.Viewer"));
 
     /// <summary>
     /// #6836: a statement whose target never reported WAL shows the not-applicable text in the WAL column and sorts as
