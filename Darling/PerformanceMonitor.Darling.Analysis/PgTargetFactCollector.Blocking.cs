@@ -37,7 +37,7 @@ SELECT
     collection_time,
     blocked_pid,
     blocking_pid,
-    coalesce(blocked_query_duration_ms, -1)          AS blocked_query_ms,
+    coalesce(blocked_wait_ms, blocked_query_duration_ms, -1) AS blocked_query_ms,
     coalesce(blocked_xact_duration_ms, -1)           AS blocked_xact_ms,
     coalesce(blocking_is_idle_in_transaction, false) AS blocking_is_idle_in_transaction,
     coalesce(database_name, '')                      AS database_name,
@@ -456,8 +456,8 @@ LIMIT 25";
         bool QueryTextTruncated);
 
     /// <summary>One head blocker in one capture: a blocker that is not itself blocked in that capture, with the
-    /// sessions behind it (every waiter reachable through the blocked → blocking edges), the depth of the longest
-    /// path, and the head's own state as the edge rows carried it.</summary>
+    /// sessions behind it (every waiter reachable through the blocked → blocking edges), the longest of their shortest
+    /// distances from it, and the head's own state as the edge rows carried it.</summary>
     internal sealed record PgBlockingHead(
         int Pid,
         string ApplicationName,
@@ -481,8 +481,8 @@ LIMIT 25";
     /// The <c>BlockingChainReconstructor</c> idea, ported and not its code: the SQL Server reconstructor's
     /// (spid, ecid, monitor_loop) triples, 1900-01-01 sentinel and report dedupe do not exist here. A PostgreSQL capture is
     /// one moment's edge list. A head is a <c>blocking_pid</c> that is not any row's <c>blocked_pid</c> in the capture,
-    /// the sessions behind it are the waiters reachable by "who is blocked by X" edges, and depth is the longest such
-    /// path. A waiter blocked by two pids (parallel workers, multiple lock holders) is counted behind each head. A visited
+    /// the sessions behind it are the waiters reachable by "who is blocked by X" edges, and depth is the largest
+    /// shortest distance from the head to one of them. A waiter blocked by two pids (parallel workers, multiple lock holders) is counted behind each head. A visited
     /// set on every walk tolerates cycles, and a blocked pid no head reaches is a cycle in flight, reported on the capture.
     /// </summary>
     internal static PgBlockingCapture ReconstructBlockingCapture(DateTime capturedAt, IReadOnlyList<PgBlockingEdgeSample> edges)
@@ -565,7 +565,7 @@ LIMIT 25";
     /// the deepest chain, the peak blocked count, the head with the most sessions behind it summed over its captures (the
     /// named head, <see cref="Fact.ObjectName"/> <c>application as role</c> and <see cref="Fact.DatabaseName"/>), and the
     /// most captures any head was root of (the persistence witness, since the chronic head need not be the most-blocked
-    /// one). <see cref="Fact.Value"/> is the longest blocked statement in seconds and
+    /// one). <see cref="Fact.Value"/> is the longest blocked wait in seconds and
     /// <see cref="PgTargetScorer.BlockingMaxBlockedQueryMsKey"/> is what grades. No edge in the window gives no fact. The
     /// fact carries <c>captures_total</c> from <c>collection_log</c> beside <c>captures_with_blocking</c>, so "blocking in
     /// 3 captures" reads as 3 of 240 looks, never three events.

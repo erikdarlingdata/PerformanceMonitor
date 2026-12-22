@@ -7,8 +7,10 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,6 +24,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Hosting;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Notifications;
@@ -53,6 +56,7 @@ public sealed class AlertNotebookLinkAndResolvesLiveTests
         public required NpgsqlDataSource Postgres { get; init; }
         public required NpgsqlConnection Connection { get; init; }
         public required TestServer Server { get; init; }
+        public required CapturingTestLogger Log { get; init; }
 
         public async ValueTask DisposeAsync()
         {
@@ -82,10 +86,11 @@ public sealed class AlertNotebookLinkAndResolvesLiveTests
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(postgres);
         var app = builder.Build();
-        DarlingWebEndpoints.MapAll(app, postgres, new CollectorRuntimeState(), new CapturingTestLogger());
+        var log = new CapturingTestLogger();
+        DarlingWebEndpoints.MapAll(app, postgres, new CollectorRuntimeState(), log);
         await app.StartAsync(ct);
 
-        return new Store { Scratch = scratch, Postgres = postgres, Connection = connection, Server = app.GetTestServer() };
+        return new Store { Scratch = scratch, Postgres = postgres, Connection = connection, Server = app.GetTestServer(), Log = log };
     }
 
     private static DateTime HoursAgo(int hours) => DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddHours(-hours));
@@ -113,12 +118,15 @@ VALUES ($1, $2, $3, $4, 1, 1, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL, $
                 serverId.ToString(CultureInfo.InvariantCulture), serverName, metric, title, "cleared"))
                 with { AlertTimeUtc = at });
 
-    private static async Task<JsonDocument> OpenNotebookAsync(Store store, string server, string metric, DateTime at, CancellationToken ct)
+    private static Task<JsonDocument> OpenNotebookAsync(Store store, string server, string metric, DateTime at, CancellationToken ct) =>
+        OpenLinkAsync(store, "/api/alert-notebook", server, metric, at, ct);
+
+    private static async Task<JsonDocument> OpenLinkAsync(Store store, string path, string server, string metric, DateTime at, CancellationToken ct)
     {
         var context = await store.Server.SendAsync(ctx =>
         {
             ctx.Request.Method = "GET";
-            ctx.Request.Path = "/api/alert-notebook";
+            ctx.Request.Path = path;
             ctx.Request.QueryString = new QueryString("?server=" + Uri.EscapeDataString(server)
                 + "&metric=" + Uri.EscapeDataString(metric) + "&at=" + Uri.EscapeDataString(Stamp(at)));
         }, ct);
@@ -177,6 +185,197 @@ VALUES ($1, $2, $3, $4, 1, 1, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL, $
         using var document = await OpenNotebookAsync(store, link, "High CPU", anchor, ct);
 
         Assert.Equal(own, AlertTimeOf(document.RootElement.GetProperty("alert")));
+    }
+
+    /* #12681: SQL1 is part of SQL10's name. Only SQL10 is monitored, and every SQL10 row below is nearer or later than SQL1's. */
+    private static async Task<(DateTime Anchor, DateTime Own)> SeedRemovedSql1Async(Store store, CancellationToken ct)
+    {
+        var anchor = HoursAgo(3);
+        var own = anchor.AddMinutes(-5);
+        await RegisterAsync(store, Other, "SQL10", "SQL10", true, ct);
+        await FireAsync(store, own, Mine, "SQL1", "High CPU", ct);
+        await FireAsync(store, anchor, Other, "SQL10", "High CPU", ct);
+        await ClearAsync(store, anchor.AddMinutes(30), Other, "SQL10", "High CPU", "CPU Resolved");
+        return (anchor, own);
+    }
+
+    [Fact]
+    public async Task RemovedServer_WhoseNameIsPartOfAnothers_OpensItsOwnAlert_WithNoPanels()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var (anchor, own) = await SeedRemovedSql1Async(store, ct);
+
+        using var document = await OpenNotebookAsync(store, "SQL1", "High CPU", anchor, ct);
+        var root = document.RootElement;
+
+        Assert.Equal(own, AlertTimeOf(root.GetProperty("alert")));
+        Assert.StartsWith("Unknown", root.GetProperty("status").GetString(), StringComparison.Ordinal);
+        Assert.False(root.TryGetProperty("scope_server", out _));
+        Assert.DoesNotContain(
+            root.GetProperty("definition").GetProperty("cells").EnumerateArray(),
+            cell => cell.GetProperty("type").GetString() is "read" or "panel");
+        Assert.DoesNotContain("SQL10", root.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RemovedServer_WhoseNameIsPartOfAnothers_TriageReadsOnlyItsOwnRows()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var (anchor, own) = await SeedRemovedSql1Async(store, ct);
+
+        using var document = await OpenLinkAsync(store, "/api/triage", "SQL1", "High CPU", anchor, ct);
+        var root = document.RootElement;
+
+        Assert.Equal(own, AlertTimeOf(root.GetProperty("alert")));
+        Assert.Empty(root.GetProperty("related_alerts").EnumerateArray());
+        Assert.Empty(root.GetProperty("sections").EnumerateArray());
+        Assert.DoesNotContain("SQL10", root.GetRawText(), StringComparison.Ordinal);
+
+        /* A name with no rows at all reads no history, not every server's. */
+        using var none = await OpenLinkAsync(store, "/api/triage", "SQL", "High CPU", anchor, ct);
+        Assert.Equal(JsonValueKind.Null, none.RootElement.GetProperty("alert").ValueKind);
+        Assert.DoesNotContain("SQL10", none.RootElement.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExternalAlert_ForAPartOfAMonitoredName_ReadsTheNoServerBucket()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        const string metric = "External:probe:disk";
+        await RegisterAsync(store, Other, "SQL10", "SQL10", true, ct);
+        await FireAsync(store, anchor.AddMinutes(-5), 0, "SQL1", metric, ct);
+        await FireAsync(store, anchor, Other, "SQL10", metric, ct);
+
+        using var document = await OpenNotebookAsync(store, "SQL1", metric, anchor, ct);
+
+        Assert.Equal(anchor.AddMinutes(-5), AlertTimeOf(document.RootElement.GetProperty("alert")));
+        Assert.DoesNotContain("SQL10", document.RootElement.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FullDisplayName_AndARenamedServersOldName_ReadThatServer_AndTypedPartialNamesStillResolve()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        await RegisterAsync(store, Mine, "sql1-host", "SQL1 Prod", true, ct);
+        await RegisterAsync(store, Other, "sql1-dr", "SQL1 Prod DR", true, ct);
+        await FireAsync(store, anchor, Mine, "Old Name", "High CPU", ct);
+
+        foreach (var link in new[] { "sql1 prod", "Old Name" })
+        {
+            using var document = await OpenNotebookAsync(store, link, "High CPU", anchor, ct);
+            var root = document.RootElement;
+            Assert.Equal("sql1-host", root.GetProperty("scope_server").GetString());
+            var servers = root.GetProperty("definition").GetProperty("cells").EnumerateArray()
+                .Where(cell => cell.GetProperty("type").GetString() == "read")
+                .Select(cell => cell.GetProperty("params").GetProperty("server").GetString())
+                .Distinct();
+            Assert.Equal("sql1-host", Assert.Single(servers));
+
+            using var triage = await OpenLinkAsync(store, "/api/triage", link, "High CPU", anchor, ct);
+            Assert.Equal(Mine, triage.RootElement.GetProperty("server_id").GetInt32());
+            Assert.NotEmpty(triage.RootElement.GetProperty("sections").EnumerateArray());
+        }
+
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(store.Postgres, "Prod DR", ct);
+        Assert.Null(error);
+        Assert.Equal(Other, resolved.ServerId);
+    }
+
+    /* Puts a view over the registry that fails the enabled-server list read from its Nth call on. Every other read of
+       the table still works. One server row means one call per list read. */
+    private static Task FailServerListFromAsync(Store store, int call, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(store.Connection, ct, $@"
+CREATE SEQUENCE server_list_reads;
+CREATE FUNCTION server_list_gate(flag boolean) RETURNS boolean LANGUAGE plpgsql VOLATILE AS $f$
+BEGIN
+    IF position('WHERE is_enabled' in current_query()) > 0 THEN
+        IF nextval('server_list_reads') >= {call} THEN
+            RAISE EXCEPTION 'server list gate closed';
+        END IF;
+    END IF;
+    RETURN flag;
+END $f$;
+ALTER TABLE servers RENAME TO servers_real;
+DO $d$
+BEGIN
+    EXECUTE (
+        SELECT 'CREATE VIEW servers AS SELECT '
+            || string_agg(CASE WHEN column_name = 'is_enabled' THEN 'server_list_gate(is_enabled) AS is_enabled'
+                               ELSE quote_ident(column_name) END, ', ' ORDER BY ordinal_position)
+            || ' FROM servers_real'
+        FROM information_schema.columns
+        WHERE table_name = 'servers_real');
+END $d$;");
+
+    private static List<string?> NotesOf(JsonDocument document) =>
+        document.RootElement.GetProperty("notes").EnumerateArray().Select(note => note.GetString()).ToList();
+
+    /* failFrom 1: the link's own lookup fails. failFrom 2: that one works and finds no match, and the next one fails. */
+    [Theory]
+    [InlineData("/api/triage", 1)]
+    [InlineData("/api/triage", 2)]
+    [InlineData("/api/alert-notebook", 1)]
+    [InlineData("/api/alert-notebook", 2)]
+    public async Task ServerListReadFails_ThePageSaysSo_AndTheLogRecordsItOnce(string path, int failFrom)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var (anchor, _) = await SeedRemovedSql1Async(store, ct);
+        await FailServerListFromAsync(store, failFrom, ct);
+
+        using var document = await OpenLinkAsync(store, path, "SQL1", "High CPU", anchor, ct);
+        var notes = NotesOf(document);
+
+        Assert.Single(notes, note => note == DarlingWebFailureLog.GenericMessage);
+        Assert.DoesNotContain(AlertNotebookEndpoint.ServerCellsLeftOutNote, notes);
+        Assert.Single(store.Log.Lines, line => line.Contains("server list gate closed", StringComparison.Ordinal));
+        Assert.DoesNotContain("SQL10", document.RootElement.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("/api/triage")]
+    [InlineData("/api/alert-notebook")]
+    public async Task ServerListReadWorks_AndNothingMatches_TheNoteSaysNoServerMatched(string path)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var (anchor, _) = await SeedRemovedSql1Async(store, ct);
+
+        using var document = await OpenLinkAsync(store, path, "SQL1", "High CPU", anchor, ct);
+
+        Assert.Contains(AlertNotebookEndpoint.ServerCellsLeftOutNote, NotesOf(document));
+    }
+
+    [Fact]
+    public async Task RenamedServersOldName_WithNoRowOfTheMetric_KeepsThatServersPanelsOnBothPages()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var anchor = HoursAgo(3);
+        await RegisterAsync(store, Mine, "sql1-host", "SQL1 Prod", true, ct);
+        await FireAsync(store, anchor, Mine, "Old Name", "High CPU", ct);
+
+        using var document = await OpenNotebookAsync(store, "Old Name", "Blocking Detected", anchor, ct);
+        var root = document.RootElement;
+
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("alert").ValueKind);
+        Assert.Equal("sql1-host", root.GetProperty("scope_server").GetString());
+        var servers = root.GetProperty("definition").GetProperty("cells").EnumerateArray()
+            .Where(cell => cell.GetProperty("type").GetString() == "read")
+            .Select(cell => cell.GetProperty("params").GetProperty("server").GetString())
+            .Distinct();
+        Assert.Equal("sql1-host", Assert.Single(servers));
+        Assert.DoesNotContain(AlertNotebookEndpoint.ServerCellsLeftOutNote, NotesOf(document));
+
+        using var triage = await OpenLinkAsync(store, "/api/triage", "Old Name", "Blocking Detected", anchor, ct);
+        Assert.NotEmpty(triage.RootElement.GetProperty("sections").EnumerateArray());
+        Assert.DoesNotContain(AlertNotebookEndpoint.ServerCellsLeftOutNote, NotesOf(triage));
     }
 
     [Fact]

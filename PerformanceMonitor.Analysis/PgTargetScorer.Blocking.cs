@@ -20,7 +20,7 @@ namespace PerformanceMonitor.Analysis;
 /// fact's grade must state that its source is a SAMPLE, since a chain shorter than the capture interval was never seen.
 ///
 /// <para>Every graded duration is the blocked (or running) session's OWN clock as PostgreSQL reported it
-/// (<c>blocked_query_duration_ms</c>, <c>after N ms</c> on the engine's log line, <c>query_duration_ms</c>), never
+/// (<c>blocked_wait_ms</c>, <c>after N ms</c> on the engine's log line, <c>query_duration_ms</c>), never
 /// captures seen × cadence, which would invent a duration from the collector's schedule. Persistence of the same head
 /// across captures is an AMPLIFIER, never a bar.</para>
 ///
@@ -39,7 +39,7 @@ public static partial class PgTargetScorer
 
     /* ── Metadata keys the collector writes and the scorer / advice / graph read, by constant. ── */
 
-    /// <summary>Metadata key: the longest <c>blocked_query_duration_ms</c> of any blocked edge in the window — the
+    /// <summary>Metadata key: the longest lock wait (<c>blocked_wait_ms</c>, else <c>blocked_query_duration_ms</c>) of any blocked edge in the window — the
     /// number the chain fact is GRADED on (<see cref="Fact.Value"/> carries the same figure in seconds).</summary>
     public const string BlockingMaxBlockedQueryMsKey = "max_blocked_query_ms";
     /// <summary>Metadata key: the longest <c>blocked_xact_duration_ms</c> of any blocked edge in the window — stated,
@@ -132,9 +132,9 @@ public static partial class PgTargetScorer
     /* ── Bars. Every one unmeasured; every fact stamps threshold_lineage = 0. ── */
 
     /// <summary>
-    /// The longest BLOCKED statement duration (<c>blocked_query_duration_ms</c> on a sampled edge, <c>after N ms</c> on an
+    /// The longest BLOCKED wait (<c>blocked_wait_ms</c> on a sampled edge, the query duration when it is NULL, <c>after N ms</c> on an
     /// engine-written lock-wait line) at which the chain or event fact is CONCERNING (0.5) and CRITICAL (1.0).
-    /// unmeasured: chosen, not measured. Calibrate against <c>pg_blocking_edges.blocked_query_duration_ms</c> and the
+    /// unmeasured: chosen, not measured. Calibrate against <c>pg_blocking_edges.blocked_wait_ms</c> and the
     /// <c>lock_wait</c> family's `after N ms` before the next release. The warning bar is past any statement timeout an
     /// OLTP application sets on purpose, and the critical bar is a waiter nobody is coming back for. The fact carries
     /// threshold_lineage = 0.
@@ -171,7 +171,7 @@ public static partial class PgTargetScorer
     public const double DeadlockTimeoutDefaultMs = 1_000;
 
     /// <summary>
-    /// Layer-1 base severity for the <c>pg_blocking</c> source: the chain on its longest blocked statement, the events on
+    /// Layer-1 base severity for the <c>pg_blocking</c> source: the chain on its longest blocked wait, the events on
     /// their longest written wait (the same two bars), the long runner on its longest active statement. Each is ZERO below
     /// its warning bar, so a fired blocking fact always means a wait past the bar and a sibling predicate can ask presence.
     /// An <c>unavailable</c> or <c>no_events</c> event fact makes no claim and scores 0 with its stamp. Every fact stamps

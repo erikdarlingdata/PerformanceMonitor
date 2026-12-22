@@ -587,6 +587,23 @@ public static class AlertContextSerializer
         return contextJson.Contains(BuildDedupKeyJsonFragment(dedupKey), StringComparison.Ordinal);
     }
 
+    /// <summary>The detail headings of a persisted context, empty on null, blank or unparseable JSON.</summary>
+    public static IReadOnlyList<string> ReadDetailHeadings(string? contextJson)
+    {
+        if (string.IsNullOrWhiteSpace(contextJson))
+            return Array.Empty<string>();
+
+        try
+        {
+            return JsonSerializer.Deserialize<AlertContextDto>(contextJson)?.Details?.Select(d => d.Heading ?? "").ToList()
+                ?? (IReadOnlyList<string>)Array.Empty<string>();
+        }
+        catch (JsonException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
     /// <summary>
     /// #7068: true when one detail item of <paramref name="contextJson"/> carries every one of <paramref name="fields"/> with an
     /// equal label and value (ordinal). Equality, not substring: a context naming database <c>Sales2</c> does not name

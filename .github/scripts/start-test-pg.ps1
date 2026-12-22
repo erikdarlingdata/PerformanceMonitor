@@ -225,6 +225,8 @@ Add-Content -Path "$dataDir\postgresql.conf" -Value "port = $storePort"
 Add-Content -Path "$dataDir\postgresql.conf" -Value "listen_addresses = '127.0.0.1'"
 Add-Content -Path "$dataDir\postgresql.conf" -Value "timescaledb.max_background_workers = 76"
 Add-Content -Path "$dataDir\postgresql.conf" -Value "max_worker_processes = 87"
+# #12639: the lock-stats live test prepares transactions, which the default of 0 refuses.
+Add-Content -Path "$dataDir\postgresql.conf" -Value "max_prepared_transactions = 10"
 Add-Content -Path "$dataDir\postgresql.conf" -Value "fsync = off"
 # synchronous_commit stays on (#7012): a commit that returns before its WAL is flushed leaves the committed hint bits unset, so VACUUM cannot mark pages all-visible and an index scan cannot mark dead entries. With fsync off the flush never waits on disk.
 Add-Content -Path "$dataDir\postgresql.conf" -Value "full_page_writes = off"

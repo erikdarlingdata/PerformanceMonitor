@@ -40,31 +40,17 @@ public enum LegacyQueryStoreFreeze
 }
 
 /// <summary>
-/// The legacy Query Store hourly rollup (<see cref="QueryStoreStatsHourlyView"/>) stops refreshing once the corrected hourly has taken over the whole
-/// hourly tier (#10227).
+/// The legacy Query Store hourly rollup (<see cref="QueryStoreStatsHourlyView"/>) stops refreshing once the corrected
+/// hourly, which groups the same raw rows by the same keys, covers the whole hourly tier (#10227).
 ///
-/// <para><see cref="QueryStoreStatsHourlyView"/> and <see cref="QueryStoreStatsCorrectedHourlyView"/> group the same raw table by the same keys, so once
-/// the router reads the corrected view for every hourly-tier window, the legacy refresh materializes the same rows twice and nothing reads them.</para>
+/// <para>The first detach also waits for <see cref="TimescaleSupport.CopyLegacyQueryStoreDailyAsync"/>: the legacy daily
+/// is hierarchical from the legacy hourly, and the router reads it alone before the corrected daily's first day. A
+/// detached store stays <see cref="LegacyQueryStoreFreeze.Frozen"/> while the marker is done or the milestone holds.</para>
 ///
-/// <para>The freeze point is a per-store fact: the corrected pair starts empty on a store that predates it, so the legacy view keeps refreshing until
-/// the corrected hourly reaches the hourly tier's horizon (<see cref="SuccessorCoversHourlyTier"/>, the interval-honest successors' milestone).</para>
-///
-/// <para>The first detach also waits for the corrected daily copy. The legacy daily is hierarchical from the legacy hourly, so a frozen parent leaves
-/// it with no new day, and the router reads the legacy daily alone for a window starting before the corrected daily's first day. The first detach
-/// waits until the legacy daily's older days are copied (<see cref="TimescaleSupport.CopyLegacyQueryStoreDailyAsync"/>, whose marker says when it is
-/// whole). A detached store stays <see cref="LegacyQueryStoreFreeze.Frozen"/> while the marker is done or the milestone holds, so a slipped milestone or
-/// lost marker does not re-attach the policy, and an unreadable marker is <see cref="LegacyQueryStoreFreeze.Unknown"/>.</para>
-///
-/// <para>The policy is detached through <see cref="RemoveFrozenRollupRefreshPolicySql"/> (as <see cref="FrozenRollupAggregates"/> do) by the ensure
-/// sweep at every start and the hourly Periodic pass. The legacy view leaves the raw purge's coverage
-/// (<see cref="CoverageWithoutFrozenLegacyQueryStoreHourly"/>, read by <c>MeasureRetentionCoverageAsync</c>), the hole repair walk and purge gate
-/// (<see cref="WithoutFrozenLegacyQueryStoreHourly"/>) and the collection-history audit, each from one read
-/// (<see cref="ReadLegacyQueryStoreHourlyFreezeAsync"/>) so none drops it before the policy is gone or waits on it after. Dropped later, the frozen
-/// view's oldest bucket ages out and an empty coverage slot holds the raw purge for good (<see cref="SupersededHourlyRollups"/>).</para>
-///
-/// <para>A failed read changes nothing (<see cref="LegacyQueryStoreFreeze.Unknown"/>): the ensure sweep attaches the policy only on
-/// <see cref="LegacyQueryStoreFreeze.NotReached"/>. The registrations (<see cref="HourlyAggregates"/>, <see cref="RawTierCoverage"/>, the audit's
-/// probed set) are unchanged, and the view keeps its place on the refresh phase grid and its own retention and compression.</para>
+/// <para>Purge coverage (<see cref="CoverageWithoutFrozenLegacyQueryStoreHourly"/>), the hole repair and purge gate
+/// (<see cref="WithoutFrozenLegacyQueryStoreHourly"/>) and the history audit drop the view from the same read
+/// (<see cref="ReadLegacyQueryStoreHourlyFreezeAsync"/>): dropped later, its emptied slot holds the raw purge for good.
+/// </para>
 /// </summary>
 public static partial class TimescaleSupport
 {
@@ -109,15 +95,12 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
     }
 
     /// <summary>
-    /// Has this store reached the freeze point (<see cref="LegacyQueryStoreHourlyFreezes"/>)? The milestone is the corrected hourly's oldest bucket
-    /// (<see cref="ReadCorrectedHourlyOldestBucketAsync"/>), read only where it decides the verdict.
-    /// <para>Before the first detach: <see cref="LegacyQueryStoreFreeze.NotReached"/> while the corrected daily copy is not whole (no milestone read),
-    /// and <see cref="LegacyQueryStoreFreeze.Frozen"/> at the milestone once the copy's marker is done. Once the policy is detached: Frozen while the
-    /// marker is done, read before the four views are checked so a sweep rebuilding one does not re-attach the policy. For a detached policy short of a
-    /// whole copy the freeze latch is read before the milestone: no latch means never frozen (NotReached), and with the latch it is Frozen while the
-    /// milestone holds and <see cref="LegacyQueryStoreFreeze.Unknown"/> once it has slipped.</para>
-    /// <see cref="LegacyQueryStoreFreeze.NotReached"/> when the store has no TimescaleDB or lacks any of the four views.
-    /// <see cref="LegacyQueryStoreFreeze.Unknown"/> when a read fails, so no consumer acts on it. A cancelled read throws.
+    /// Whether this store has reached the freeze point (<see cref="LegacyQueryStoreHourlyFreezes"/>).
+    /// <para>Before the first detach it is <see cref="LegacyQueryStoreFreeze.NotReached"/> until the daily copy is whole, then
+    /// <see cref="LegacyQueryStoreFreeze.Frozen"/> at the milestone. Once detached, a done marker means Frozen, read before
+    /// the views so a sweep rebuilding one does not re-attach the policy. With no latch it is NotReached, and with a latch
+    /// but a slipped milestone <see cref="LegacyQueryStoreFreeze.Unknown"/>.</para>
+    /// A failed read is Unknown, so no consumer acts on it. A cancelled read throws.
     /// </summary>
     public static async Task<LegacyQueryStoreFreeze> ReadLegacyQueryStoreHourlyFreezeAsync(
         NpgsqlConnection connection, DateTime utcNow, CancellationToken cancellationToken = default)
@@ -202,12 +185,9 @@ AND   ca.view_name = '{QueryStoreStatsHourlyView}'";
         => ReadBaselineCoverageOldestAsync(connection, view, cancellationToken);
 
     /// <summary>
-    /// The corrected hourly's oldest bucket, null when it holds none: the answer <c>min(bucket)</c> over the view gives
-    /// (<see cref="BaselineCoverageOldestSql"/>). The view is a compressed continuous aggregate, and a min(bucket) over it is planned over every
-    /// chunk, so this reads the materialization from the catalog and its oldest bucket as the copy's done gate does
-    /// (<see cref="ReadMaterializationOldestBucketAsync"/>): the min below the oldest chunk's upper edge, which plans that chunk alone, then the min over
-    /// every chunk when it holds no row. Chunks do not overlap, so a row in the oldest chunk is the minimum. A view that is not a continuous aggregate,
-    /// or whose materialization holds no row, reads the view itself, so a real-time view over an empty materialization still answers. Throws when a read fails.
+    /// The corrected hourly's oldest bucket, or null. A <c>min(bucket)</c> over the compressed aggregate view plans every
+    /// chunk, so it reads the materialization's oldest chunk first (<see cref="ReadMaterializationOldestBucketAsync"/>).
+    /// A non-aggregate or empty materialization reads the view. Throws when a read fails.
     /// </summary>
     internal static async Task<DateTime?> ReadCorrectedHourlyOldestBucketAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {

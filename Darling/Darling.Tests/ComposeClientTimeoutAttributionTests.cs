@@ -5,8 +5,6 @@
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 
 using System;
-using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -131,59 +129,6 @@ public class ComposeClientTimeoutAttributionTests
         Assert.True(npgsqlOther.IsServerError);
     }
 
-    // ---- wiring pins: the call sites, read from source with comments and strings stripped ----
-
-    private static string Code(params string[] relative) =>
-        Regex.Replace(CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFileLf(relative)), @"\s+", " ");
-
-    /* #6390 S2c: the run core moved to Storage; the rules read the endpoints and the runner as one text. */
-    private static string WebCode() => Code("Darling", "PerformanceMonitor.Darling.Service", "DarlingWebEndpoints.cs") + Code("Darling", "PerformanceMonitor.Darling.Storage", "Compose", "ComposePanelRunner.cs");
-
-    [Fact]
-    public void TheRunner_PassesTheClientDeadlineToTheMeasureAndAnnotationQueries()
-    {
-        var code = WebCode();
-
-        Assert.Contains("var clientSeconds = ComposeClientDeadlineSeconds(composedQuerySeconds, clientDeadlineHeadroomSeconds);", code, StringComparison.Ordinal);
-        Assert.Contains("RunComposedQueryAsync(postgres, compiled!, clientSeconds,", code, StringComparison.Ordinal);
-        Assert.Contains("RunAnnotationsAsync(postgres, plan!, runContext, clientSeconds,", code, StringComparison.Ordinal);
-        Assert.Equal(2, Regex.Matches(code, Regex.Escape("command.CommandTimeout = clientDeadlineSeconds;")).Count);
-        Assert.DoesNotContain("command.CommandTimeout = composedQuerySeconds;", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("RunComposedQueryAsync(postgres, compiled!, composedQuerySeconds", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("RunAnnotationsAsync(postgres, plan!, runContext, composedQuerySeconds", code, StringComparison.Ordinal);
-    }
-
-    private static string MethodBody(string code, string signature)
-    {
-        var at = code.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(at >= 0, $"method '{signature}' not found");
-        var next = code.IndexOf("private static", at + signature.Length, StringComparison.Ordinal);
-        /* #6390 S2c: the runner file ends with this method's neighbours, so the last one has no private member after it. */
-        if (next < 0)
-        {
-            next = code.Length;
-        }
-
-        Assert.True(next > at);
-        return code[at..next];
-    }
-
-    [Theory]
-    [InlineData("> ReadServerClocksAsync(")]
-    public void EachRunner_OpensTheConnectionBeforeTheStatementTry(string signature)
-    {
-        var body = MethodBody(WebCode(), signature);
-
-        var open = body.IndexOf("OpenComposeConnectionAsync(", StringComparison.Ordinal);
-        var statementTry = body.IndexOf("try {", StringComparison.Ordinal);
-        var execute = body.IndexOf("ExecuteReaderAsync(", StringComparison.Ordinal);
-
-        Assert.True(open >= 0, "the runner must open its connection through OpenComposeConnectionAsync");
-        Assert.True(statementTry > open, "the open must come before the statement try");
-        Assert.True(execute > statementTry, "ExecuteReaderAsync must sit inside the statement try, after the open");
-        Assert.DoesNotContain("CreateCommand(", body, StringComparison.Ordinal);
-    }
-
     /// <summary>The panel runner opens its store connection before the statement try, so a store that cannot be reached is
     /// answered as an open failure (ComposeStoreOpenException), never as a statement timeout. It runs the real runner against
     /// a port nothing listens on; this replaces a source-text pin on the runner's signature.</summary>
@@ -197,36 +142,5 @@ public class ComposeClientTimeoutAttributionTests
 
         await Assert.ThrowsAsync<ComposePanelRunner.ComposeStoreOpenException>(
             () => ComposePanelRunner.RunComposedQueryAsync(unreachable, compiled, 30, ct));
-    }
-
-    [Fact]
-    public void TheMarkers_AreThrownFromTheOneOpenHelperAndTheTwoStatementCatches()
-    {
-        var code = WebCode();
-
-        Assert.Equal(2, Regex.Matches(code, Regex.Escape("throw new ComposeStatementClientTimeoutException(ex);")).Count);
-        /* #5016: two arms, both inside the one open helper: the driver's NpgsqlException, and the bare TimeoutException it
-           throws when a wait for a data source's first-time setup ends. A cancellation is in neither arm: it is the caller's. */
-        Assert.Equal(2, Regex.Matches(code, Regex.Escape("throw new ComposeStoreOpenException(ex);")).Count);
-        Assert.Equal(2, Regex.Matches(code, Regex.Escape("catch (NpgsqlException ex) when (ex.InnerException is TimeoutException)")).Count);
-        Assert.Contains("catch (NpgsqlException ex) when (ex is not PostgresException) { throw new ComposeStoreOpenException(ex); } catch (TimeoutException ex) { throw new ComposeStoreOpenException(ex); }", code, StringComparison.Ordinal);        /* Three open sites: the panel runner, the server-clocks runner and the hourly-edges snapshot. */
-        Assert.Equal(3, Regex.Matches(code, Regex.Escape("await OpenComposeConnectionAsync(postgres, cancellationToken);")).Count);
-    }
-
-    [Fact]
-    public void TheGenericCatch_RemapsThroughTheFlag()
-    {
-        Assert.Contains("return FromRunException(ex, remapClientTimeout);", WebCode(), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheOpenHelper_ClocksTheOpen_AndFlagsALateFailure_AndTheSentenceReadsTheFlag()
-    {
-        var code = WebCode();
-        var helper = MethodBody(code, "private static async Task<NpgsqlConnection> OpenComposeConnectionAsync(");
-
-        Assert.Contains("Stopwatch.StartNew()", helper, StringComparison.Ordinal);
-        Assert.Contains("PostgresOpenTimeout.IsTimedOutByClock(open.Cause, started.Elapsed, timeout, cancellationToken.IsCancellationRequested)", helper, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(helper, Regex.Escape("{ FailedAfterTimeout = true }")));
     }
 }

@@ -355,9 +355,11 @@ public sealed class StartupCommandTimeoutTests
             $"serial-loop deadline {seconds}s is at or above Npgsql's inherited 30s default, so it buys "
             + "nothing on a thread that blocks the whole fleet's cycle while it runs");
 
-        /* The tick, read out of DarlingWorker rather than restated here, because the defect this replaces
+        /* The tick, read off the compiled DarlingWorker rather than restated here, because the defect this replaces
            was an inequality against a number that did not measure what its name said. */
-        var tick = CommandPlaneCommandTimeoutTests.SecondsOfPrivateTimeSpan("DarlingWorker.cs", "s_sweepInterval");
+        var tick = (int)((TimeSpan)typeof(PerformanceMonitor.Darling.Service.DarlingWorker)
+            .GetField("s_sweepInterval", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .GetValue(null)!).TotalSeconds;
 
         Assert.Equal(15, tick);
 

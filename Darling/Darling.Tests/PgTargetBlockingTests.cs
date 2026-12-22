@@ -614,7 +614,7 @@ public sealed class PgTargetBlockingTests
             {
                 var at = windowStart.AddMinutes(minute);
                 var collectionId = CollectionIdGenerator.Next();
-                await PlantEdgeAsync(connection, collectionId, at, blockedPid: 9001, blockingPid: 9000, blockedQueryMs: 400_000, blockedXactMs: 410_000, blockingIdle: true, blockingQueryMs: -1, blockingXactMs: 900_000, ct);
+                await PlantEdgeAsync(connection, collectionId, at, blockedPid: 9001, blockingPid: 9000, blockedQueryMs: 900_000, blockedXactMs: 410_000, blockingIdle: true, blockingQueryMs: -1, blockingXactMs: 900_000, ct, blockedWaitMs: 400_000);
                 await PlantEdgeAsync(connection, collectionId, at, blockedPid: 9002, blockingPid: 9001, blockedQueryMs: 200_000, blockedXactMs: 210_000, blockingIdle: false, blockingQueryMs: 400_000, blockingXactMs: 410_000, ct);
                 await PlantEdgeAsync(connection, collectionId, at, blockedPid: 9003, blockingPid: 9002, blockedQueryMs: 100_000, blockedXactMs: 110_000, blockingIdle: false, blockingQueryMs: 200_000, blockingXactMs: 210_000, ct);
             }
@@ -1218,7 +1218,7 @@ WHERE (EXTRACT(EPOCH FROM (m - $3)) / 60)::bigint % $7 = 0", connection);
 
     private static async Task PlantEdgeAsync(
         NpgsqlConnection connection, long collectionId, DateTime at, int blockedPid, int blockingPid, long blockedQueryMs, long blockedXactMs,
-        bool blockingIdle, long blockingQueryMs, long blockingXactMs, CancellationToken ct)
+        bool blockingIdle, long blockingQueryMs, long blockingXactMs, CancellationToken ct, long? blockedWaitMs = null)
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO pg_blocking_edges
@@ -1226,12 +1226,12 @@ INSERT INTO pg_blocking_edges
      blocked_username, blocked_application_name, blocked_state, blocked_wait_event_type, blocked_wait_event, blocked_query,
      blocked_xact_duration_ms, blocked_query_duration_ms,
      blocking_username, blocking_application_name, blocking_state, blocking_query, blocking_xact_duration_ms, blocking_query_duration_ms,
-     blocked_pid_count, blocking_is_idle_in_transaction, query_text_may_be_truncated)
+     blocked_pid_count, blocking_is_idle_in_transaction, query_text_may_be_truncated, blocked_wait_ms)
 VALUES ($1, $2, $3, $4, $5, $6, 'appdb',
         'app', 'web', 'active', 'Lock', 'transactionid', 'UPDATE orders SET status = $1 WHERE id = $2',
         $7, $8,
         'billing', 'billing-worker', $9, 'UPDATE orders SET total = $1 WHERE id = $2', $10, $11,
-        1, $12, false)", connection);
+        1, $12, false, $13)", connection);
         command.Parameters.AddWithValue(collectionId);
         command.Parameters.AddWithValue(at);
         command.Parameters.AddWithValue(ServerId);
@@ -1244,6 +1244,7 @@ VALUES ($1, $2, $3, $4, $5, $6, 'appdb',
         command.Parameters.AddWithValue(blockingXactMs);
         command.Parameters.AddWithValue(blockingQueryMs);
         command.Parameters.AddWithValue(blockingIdle);
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)blockedWaitMs ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint });
         await command.ExecuteNonQueryAsync(ct);
     }
 

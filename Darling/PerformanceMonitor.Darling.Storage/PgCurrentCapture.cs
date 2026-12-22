@@ -80,8 +80,9 @@ public static class PgCurrentCapture
     /// <summary>The CTE for the wraparound collector. Join it as <c>cw</c>.</summary>
     public const string WraparoundCte = Head + "pg_wraparound_stats" + Tail;
 
-    /* The collectors below write a row for every object on every run, so an object with no row since the cut was not in the newest
-       run (#12636). A run that found nothing still counts, and with fewer than two eligible runs nothing is dropped. */
+    /* The collectors below write a new snapshot on every run, so an object with no row since the cut was not in the newest
+       run (#12636). A run that found nothing still counts, and with fewer than two eligible runs nothing is dropped.
+       pg_column_stats keeps only the columns under PgColumnStatsCollector's per-database cap, largest tables first, so a column outside it leaves too. */
 
     /// <summary>The CTE for the index bloat collector.</summary>
     public const string IndexBloatCte = Head + "pg_index_bloat" + Tail;

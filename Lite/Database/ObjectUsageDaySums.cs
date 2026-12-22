@@ -422,10 +422,11 @@ AND   c.day < CAST($3 AS DATE)";
         internal bool Stopped;
         internal bool MeasureFailed;
 
-        /// <summary>The last measure known to hold every usable day, and the source rows of those days.</summary>
+        /// <summary>The last measure known to hold every usable day, the source rows of those days, and how many days they are.</summary>
         internal bool Measured;
         internal long LastUsed;
         internal long LastRows;
+        internal int LastDays;
 
         /// <summary>The measure at the end of the last pass: a later measure that differs from it holds every day that pass built (#12575).</summary>
         internal bool PassEnded;
@@ -441,9 +442,11 @@ AND   c.day < CAST($3 AS DATE)";
         internal static readonly GrowthBound None = new(0, 0, null, false);
 
         private double _taken;
+        private bool _unsizedTried;
 
-        /// <summary>Whether a new day of <paramref name="rows"/> source rows fits beside what the pass took. With no size to project from, a pass tries one new day.
-        /// <paramref name="capped"/> tells that the day was refused for the cap on new days alone (the one new day included), which is not a stop at the bound.</summary>
+        /// <summary>Whether a new day of <paramref name="rows"/> source rows fits beside what the pass took. With no size to project from, a pass tries one new day
+        /// or one grown rebuild (#12655).
+        /// <paramref name="capped"/> tells that the day was refused for a cap on days alone (that one try included), which is not a stop at the bound.</summary>
         internal bool TakeNew(long rows, int newDaysTried, int newCap, out bool capped)
         {
             capped = false;
@@ -454,7 +457,7 @@ AND   c.day < CAST($3 AS DATE)";
 
             if (perRow is not { } bytes)
             {
-                capped = newDaysTried > 0;
+                capped = !TakeUnsized();
                 return !capped;
             }
 
@@ -462,8 +465,31 @@ AND   c.day < CAST($3 AS DATE)";
             return !capped && Take(bytes * rows);
         }
 
-        /// <summary>Whether a rebuild whose source rows grew by <paramref name="growth"/> fits. A rebuild whose rows did not grow, or with no size to project from, replaces its own sums.</summary>
-        internal bool TakeRebuild(long growth) => growth <= 0 || perRow is not { } bytes || Take(bytes * growth);
+        /// <summary>Whether a rebuild whose source rows grew by <paramref name="growth"/> fits. A rebuild whose rows did not grow replaces its own sums.
+        /// With no size to project from, a grown rebuild takes the pass's one try, and <paramref name="capped"/> tells that it was taken already (#12655).</summary>
+        internal bool TakeRebuild(long growth, out bool capped)
+        {
+            capped = false;
+            if (growth <= 0)
+            {
+                return true;
+            }
+
+            if (perRow is not { } bytes)
+            {
+                capped = !TakeUnsized();
+                return !capped;
+            }
+
+            return Take(bytes * growth);
+        }
+
+        private bool TakeUnsized()
+        {
+            var free = !_unsizedTried;
+            _unsizedTried = true;
+            return free;
+        }
 
         private bool Take(double bytes)
         {
@@ -579,13 +605,14 @@ AND   c.day < CAST($3 AS DATE)";
                     boundState.Measured = true;
                     boundState.LastUsed = measure;
                     boundState.LastRows = rows;
+                    boundState.LastDays = cataloged.Count;
                     perRow = rows > 0 && measure > 0 ? (double)measure / rows : null;
                 }
 
                 startMeasure = measure;
                 boundState.PassEnded = false;
                 bound = new GrowthBound(target, usedAtStart, perRow, closed: false);
-                newCap = Math.Max(1, cataloged.Count);
+                newCap = Math.Max(1, boundState.LastDays);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -619,10 +646,11 @@ AND   c.day < CAST($3 AS DATE)";
                only while they equal its rows. A rebuild counts only its rows' growth; a day cataloged unusable has no sums, so it is new. */
             var isNew = !cataloged.TryGetValue((serverId, day), out var catalogedRows);
 
-            /* A pass tries no more new days than the catalog holds usable days, and one with no size to project from, so a low bytes per row
-               cannot build many days before a measure corrects it (#12575). A day the cap alone leaves is due at the next pass and is no stop. */
+            /* A pass tries no more new days than the last full measure held usable days (#12655), so a low bytes per row cannot build many
+               days before a measure corrects it (#12575). With no size to project from, it tries one new day or one grown rebuild.
+               A day a cap alone leaves is due at the next pass and is no stop. */
             var capped = false;
-            if (bounded && !(isNew ? bound.TakeNew(dayRows, newTried, newCap, out capped) : bound.TakeRebuild(dayRows - catalogedRows)))
+            if (bounded && !(isNew ? bound.TakeNew(dayRows, newTried, newCap, out capped) : bound.TakeRebuild(dayRows - catalogedRows, out capped)))
             {
                 heldBack |= !capped;
                 continue;

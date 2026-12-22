@@ -158,6 +158,9 @@ public sealed class CustomAlertEvaluator
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
+    /// <summary>How often the worker sweeps a server's custom rules, and so the interval of a rule that names none.</summary>
+    internal static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(60);
+
     /// <summary>The <c>config_alert_log</c> / mute / cooldown key for a rule — the immutable id, never the
     /// name, so a rename does not orphan history or break mute rules.</summary>
     public static string MetricNameFor(long ruleId) =>

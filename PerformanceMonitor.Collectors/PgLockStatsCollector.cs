@@ -51,7 +51,9 @@ public sealed class PgLockStatsCollector : PostgresCollectorDefinitionBase<PgLoc
     /// database is still identifiable.</param>
     /// <param name="RelationName">NULL when the relation lives in a database other than the connected one, which is not an absence
     /// of contention.</param>
-    /// <param name="OldestWaitMs">How long the longest-waiting backend in this group has waited. Null on granted rows.</param>
+    /// <param name="BackendCount">Distinct sessions holding or waiting for these locks; each prepared transaction counts as one.</param>
+    /// <param name="OldestWaitMs">The longest current wait in this group. Null means not measured: a granted row, PostgreSQL 13 and
+    /// earlier, or a wait that has only just begun.</param>
     public readonly record struct Row(
         string? DatabaseName,
         string? LockType,
@@ -62,22 +64,21 @@ public sealed class PgLockStatsCollector : PostgresCollectorDefinitionBase<PgLoc
         long BackendCount,
         double? OldestWaitMs);
 
-    /* pg_locks joined to pg_stat_activity for the wait clock, and to pg_database for the database NAME -
-       which is resolvable cluster-wide, unlike the relation name.
+    /* pg_database gives the database NAME cluster-wide. The relation join is LEFT and allowed to miss (see the type header), and matches
+       only the connected database or a shared relation, since OIDs repeat across databases (a TEMPLATE copy keeps them all). */
+    internal static string BuildQueryText(int postgresMajorVersion)
+    {
+        /* #12639: pg_locks.waitstart (PostgreSQL 14) is the only record of when a lock wait began. It is NULL for a moment after the
+           wait starts, and earlier versions have no such column: both are "not measured", never 0. Major 0 (not probed) reads as the newest. */
+        var oldestWait = postgresMajorVersion is 0 or >= 14
+            ? """
+              max(CASE WHEN NOT l.granted
+                           THEN EXTRACT(EPOCH FROM (clock_timestamp() - l.waitstart)) * 1000
+                      END)
+              """
+            : "NULL::double precision";
 
-       The relation join is deliberately LEFT and deliberately allowed to miss: see the type header. A row
-       whose relation_name is NULL is either a non-relation lock (transactionid, virtualxid, advisory - which
-       have no relation at all) or a relation in another database. relation_oid tells those apart, so both
-       are honestly representable without inventing a name.
-
-       pg_backend_pid() is excluded so the collector never reports its own AccessShareLocks on the catalogs
-       it is reading - a self-marker, the same rule the statement collector applies.
-
-       Wait time comes from pg_stat_activity.state_change rather than query_start: a backend waiting on a
-       lock has been in its current STATE since it started waiting, whereas query_start also covers the work
-       it did before hitting the lock. Reporting the latter would overstate every wait by however long the
-       statement had already been running. */
-    private const string QueryText = @"
+        return @"
 SELECT
     d.datname::text                                       AS database_name,
     l.locktype::text                                      AS lock_type,
@@ -85,33 +86,26 @@ SELECT
     l.granted                                             AS granted,
     l.relation::bigint                                    AS relation_oid,
     c.relname::text                                       AS relation_name,
-    count(*)::bigint                                      AS backend_count,
-    " + /* Granted rows have no wait to report, and MAX over an empty filtered set is NULL rather than 0 -
-       which is the honest answer, since 0 would read as 'granted instantly'. */ @"
-    max(CASE WHEN NOT l.granted
-             THEN EXTRACT(EPOCH FROM (clock_timestamp() - a.state_change)) * 1000
-        END)                                              AS oldest_wait_ms
+    " + /* Sessions, not locks. A prepared transaction has no pid and counts as one, by its virtualtransaction (-1/xid). */ @"
+    count(DISTINCT coalesce(l.pid::text, l.virtualtransaction))::bigint AS backend_count,
+    " + /* NULL on granted rows: 0 would read as 'granted instantly'. */ oldestWait + @" AS oldest_wait_ms
 FROM pg_catalog.pg_locks AS l
 LEFT JOIN pg_catalog.pg_database AS d
   ON d.oid = l.database
 LEFT JOIN pg_catalog.pg_class AS c
-  ON c.oid = l.relation
+  ON  c.oid = l.relation
+  AND l.database IN (0, (SELECT cur.oid FROM pg_catalog.pg_database AS cur WHERE cur.datname = current_database()))
 LEFT JOIN pg_catalog.pg_stat_activity AS a
   ON a.pid = l.pid
-WHERE l.pid <> pg_catalog.pg_backend_pid()
-" + /* #7428: nor the service's OTHER connections. This collector's own pid is excluded above, but the service holds several
-   connections to the target and runs collectors on them side by side, so whichever of them is mid-query holds granted
-   AccessShareLocks on the catalogs it reads. On an idle target those were the only rows, held by one backend in nearly
-   every capture, and read as a standing lock on the user's server. Same exclusion by application_name, and the same
-   pinned literals, as the wait sampler. The tradeoff: a lock the service's own connection really does hold on the
-   target (a remediation action in flight) is not shown here either. The service takes no lock it keeps on the user's
-   objects, so this costs nothing the monitored workload can feel. The coalesce keeps a lock whose pg_stat_activity row is
-   missing, which the LEFT JOIN yields as a NULL application_name. */ @"
+" + /* The collector's own catalog locks are left out. IS DISTINCT FROM keeps a prepared transaction's locks, whose pid is NULL. */ @"
+WHERE l.pid IS DISTINCT FROM pg_catalog.pg_backend_pid()
+" + /* #7428: nor the service's OTHER connections, which hold AccessShareLocks on the catalogs while their collectors run. The
+   coalesce keeps a lock with no pg_stat_activity row. */ @"
 AND   coalesce(a.application_name, '') NOT IN ('" + PgWaitSamplingCollector.ServiceApplicationName + "', '" + PgWaitSamplingCollector.ServiceRemediationApplicationName + @"')
 GROUP BY d.datname, l.locktype, l.mode, l.granted, l.relation, c.relname
-" + /* Ungranted first, then the biggest queues: the row that matters is always a queue, and a grid that opened
-   with a hundred granted AccessShareLocks would bury it. */ @"
-ORDER BY l.granted, count(*) DESC, l.mode";
+" + /* Ungranted first, then the biggest queues: the row that matters is always a queue. */ @"
+ORDER BY l.granted, backend_count DESC, l.mode";
+    }
 
     public override string Name => "pg_lock_stats";
 
@@ -123,7 +117,7 @@ ORDER BY l.granted, count(*) DESC, l.mode";
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
+    public override CollectorQuery BuildQuery(CollectorContext context) => new(BuildQueryText(context.Target.PostgresMajorVersion));
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {

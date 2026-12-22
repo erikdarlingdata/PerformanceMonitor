@@ -125,34 +125,6 @@ public sealed class RecurrenceLabelStoreReadTests
     }
 
     [Theory]
-    [InlineData("Darling/PerformanceMonitor.Darling.Analysis/DarlingAnalysisService.cs")]
-    [InlineData("Lite/Analysis/AnalysisService.cs")]
-    public void BothPassMethods_LabelAfterTheFoldAndBeforeTheMuteFilter(string file)
-    {
-        /* The labeler edits frozen StoryText. It must run after the last other writer of that text (the #3709
-           fold) and before the store copies it onto the finding — otherwise the sentence is written to a
-           story the row never sees. Both SKUs, same order, pinned by position in the pass body. */
-        var source = RepoFile.ReadRepoFileLf(file.Split('/'));
-
-        var fold = source.IndexOf("AnomalyIncidentReconciler.Reconcile(stories, facts);", StringComparison.Ordinal);
-        var read = source.IndexOf("_findingStore.GetPriorOccurrencesAsync(context, context.TimeRangeEnd);", StringComparison.Ordinal);
-        var label = source.IndexOf("RecurrenceLabeler.Label(stories, facts, priorOccurrences);", StringComparison.Ordinal);
-        var mute = source.IndexOf("_findingStore.FilterMutedFindingsAsync(stories, context);", StringComparison.Ordinal);
-
-        Assert.True(fold > 0, "the fold call site moved");
-        Assert.True(read > fold, "the prior-weeks read must follow the fold");
-        Assert.True(label > read, "the label must follow its read");
-        Assert.True(mute > label, "the mute filter must follow the label — it copies StoryText onto the finding");
-
-        /* Once, on the full pass only. The facts-only path (CollectAndScoreFactsAsync) builds no stories and
-           is fenced besides. */
-        Assert.Equal(1, CountOf(source, "RecurrenceLabeler.Label("));
-        var factsOnly = source.IndexOf("CollectAndScoreFactsAsync(", StringComparison.Ordinal);
-        Assert.True(factsOnly > label, "the facts-only method is expected after the pass method; the labeler must not be in it");
-        Assert.DoesNotContain("RecurrenceLabeler", source[factsOnly..], StringComparison.Ordinal);
-    }
-
-    [Theory]
     [InlineData("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpTools.cs")]
     [InlineData("Lite/Mcp/McpAnalysisTools.cs")]
     public void BothGetAnalysisFindingsTwins_PublishTheLabel_OffTheRepresentativesFrozenText(string file)

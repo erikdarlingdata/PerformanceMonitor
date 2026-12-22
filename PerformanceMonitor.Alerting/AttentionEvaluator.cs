@@ -465,7 +465,9 @@ public static class AttentionEvaluator
             : AttentionBaselineMath.ClampMultiples(relative.WarningMultiple, relative.CriticalMultiple);
         var warning = relative is null ? warningFloor : EffectiveBar(warningFloor, warningMultiple, relative.Baseline);
         var critical = relative is null ? criticalFloor : Math.Max(warning, EffectiveBar(criticalFloor, criticalMultiple, relative.Baseline));
-        var bars = relative is null ? null : new BarBasis(relative.Baseline, warningFloor, criticalFloor, warningMultiple, criticalMultiple);
+        var bars = relative is null
+            ? null
+            : new BarBasis(relative.Baseline, warningFloor, criticalFloor, warningMultiple, criticalMultiple) { NoBaselineReason = relative.NoBaselineReason };
         var fullRate = Math.Round(reading.TotalCount / reading.CoveredMinutes, 2, MidpointRounding.AwayFromZero);
         if (!Grade(fullRate, warning, critical, out var fullSeverity, out var fullBar))
         {
@@ -631,8 +633,9 @@ public static class AttentionEvaluator
         var multiple = finding.Severity == AlertSeverityLevel.Critical ? bars.CriticalMultiple : bars.WarningMultiple;
         if (bars.Baseline is null)
         {
+            var why = bars.NoBaselineReason is { } reason ? $" because {reason}" : "";
             return string.Create(CultureInfo.InvariantCulture,
-                $"This server has under {AttentionBaselineMath.MinimumCaptureDays} day of capture and no baseline yet, so the {tier} bar is the floor, {floor} per minute.");
+                $"This server has no baseline yet{why}, so the {tier} bar is the floor, {floor} per minute.");
         }
 
         var baseline = bars.Baseline.Value;
@@ -651,12 +654,16 @@ public static class AttentionEvaluator
     }
 
     /// <summary>The numbers the bars of one grading came from (#5736).</summary>
-    /// <param name="Baseline">The server's baseline, or null when it has under a day of capture.</param>
+    /// <param name="Baseline">The server's baseline, or null when it has none (<see cref="BarBasis.NoBaselineReason"/> says why).</param>
     /// <param name="WarningFloor">The Warning floor setting.</param>
     /// <param name="CriticalFloor">The Critical floor setting.</param>
     /// <param name="WarningMultiple">The Warning multiple.</param>
     /// <param name="CriticalMultiple">The Critical multiple.</param>
-    public sealed record BarBasis(double? Baseline, int WarningFloor, int CriticalFloor, int WarningMultiple, int CriticalMultiple);
+    public sealed record BarBasis(double? Baseline, int WarningFloor, int CriticalFloor, int WarningMultiple, int CriticalMultiple)
+    {
+        /// <summary>Why <see cref="Baseline"/> is null.</summary>
+        public string? NoBaselineReason { get; init; }
+    }
 
     /// <summary>One reading over a bar.</summary>
     /// <param name="Severity">Warning, or Critical when the rate reached the Critical bar.</param>

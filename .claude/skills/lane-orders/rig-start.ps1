@@ -58,6 +58,7 @@ try {
         "listen_addresses = '127.0.0.1'",
         "timescaledb.max_background_workers = 74",
         "max_worker_processes = 85",
+        "max_prepared_transactions = 10",
         "fsync = off",
         "full_page_writes = off",
         "log_line_prefix = '%m [%p] %c %d '",

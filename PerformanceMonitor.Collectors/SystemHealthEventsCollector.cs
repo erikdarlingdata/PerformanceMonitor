@@ -135,7 +135,7 @@ public sealed class SystemHealthEventsCollector : CollectorDefinitionBase<System
     /// </summary>
     internal const int BufferReReadFactor = 6;
 
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { BookmarkStateKey };
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { BookmarkStateKey, LastReadState.StateKey };
 
     /// <summary>
     /// The bookmark <see cref="ReadAsync"/> left behind: the last buffer it read plus the newest event time it stored.
@@ -827,11 +827,11 @@ SELECT
         target.IsAzureManagedInstance ? ManagedInstanceReadPath : null;
 
     /// <summary>
-    /// The cutoff a pass reads past: the most recent event_time in the host store, or <see cref="CollectorContext.EventFallbackWindow"/>
-    /// back on a first run. <see cref="ReadAsync"/> stamps it on a bookmark at a scan position no stored row carries.
+    /// The cutoff a pass reads past: the most recent event_time in the host store, or with none the last complete read
+    /// (<see cref="LastReadState"/>). <see cref="ReadAsync"/> stamps it on a bookmark at a scan position no stored row carries.
     /// </summary>
     private static DateTime CutoffOf(CollectorContext context) =>
-        context.Watermark ?? context.CollectionTime - CollectorContext.EventFallbackWindow;
+        context.Watermark ?? LastReadState.CutoffWithNoStoredEvent(context);
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -967,6 +967,12 @@ SELECT
             {
                 context.Measure(EventFileShredMsMeasurement, shredMs);
             }
+        }
+
+        /* A capped pass stopped short of the newest events, so it is not a read: the next cutoff stays behind them. */
+        if (scanFile is null)
+        {
+            LastReadState.Stage(context, context.CollectionTime);
         }
 
         /* Resume the next pass at the last buffer this pass read. A pass that read nothing new keeps the

@@ -32,6 +32,9 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      # #12637: the service start history is kept by host name. Without this it is the pod's name, which changes with every
+      # new pod. A release name may hold a dot and a host name may not.
+      hostname: {{ include "performancemonitor-darling.fullname" . | replace "." "-" }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:

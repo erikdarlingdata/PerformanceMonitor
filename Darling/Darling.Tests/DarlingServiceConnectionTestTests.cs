@@ -179,6 +179,11 @@ public sealed class DarlingServiceConnectionTestTests
             _readsBeforeReply = readsBeforeReply;
         }
 
+        public Exception? ReadFault { get; init; }
+
+        /// <summary>What a cancel answers: false is a row the service already claimed.</summary>
+        public bool RowStillPending { get; init; } = true;
+
         public List<string> Enqueued { get; } = new();
 
         public List<long> Cancelled { get; } = new();
@@ -195,6 +200,11 @@ public sealed class DarlingServiceConnectionTestTests
         public Task<(string Status, string? ResultStatus, string? ResultJson)?> ReadAsync(long commandId, CancellationToken cancellationToken)
         {
             _reads++;
+            if (ReadFault is not null)
+            {
+                return Task.FromException<(string, string?, string?)?>(ReadFault);
+            }
+
             return Task.FromResult<(string, string?, string?)?>(
                 _reply is not null && _reads >= _readsBeforeReply ? _reply : ("pending", null, null));
         }
@@ -202,7 +212,7 @@ public sealed class DarlingServiceConnectionTestTests
         public Task<bool> CancelPendingAsync(long commandId, CancellationToken cancellationToken)
         {
             Cancelled.Add(commandId);
-            return Task.FromResult(true);
+            return Task.FromResult(RowStillPending);
         }
 
         public Task DeleteAsync(long commandId, CancellationToken cancellationToken)
@@ -275,6 +285,25 @@ public sealed class DarlingServiceConnectionTestTests
         Assert.False(second.Answered);
         Assert.Contains("not running", first.NotAnsweredReason, StringComparison.Ordinal);
         Assert.Empty(queue.Enqueued);
+    }
+
+    [Theory]
+    [InlineData(true, "request was cancelled")]
+    [InlineData(false, "may be running it or may have run it")]
+    public async Task AStoreErrorWhileWaiting_IsNotAnswered_CancelsTheRow_AndIsNotAskedAgain(bool rowStillPending, string expected)
+    {
+        var queue = new FakeQueue(null) { ReadFault = new TimeoutException("the store read timed out"), RowStillPending = rowStillPending };
+        var tester = Tester(queue, "Running");
+
+        var first = await tester.TestAsync(Windows(), CancellationToken.None);
+        var second = await tester.TestAsync(Windows("sql03"), CancellationToken.None);
+
+        Assert.False(first.Answered);
+        Assert.Contains("the store read timed out", first.NotAnsweredReason, StringComparison.Ordinal);
+        Assert.Contains(expected, first.NotAnsweredReason, StringComparison.Ordinal);
+        Assert.False(second.Answered);
+        Assert.Single(queue.Enqueued);
+        Assert.Equal(new long[] { 1 }, queue.Cancelled);
     }
 
     [Fact]

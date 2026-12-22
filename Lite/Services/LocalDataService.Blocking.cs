@@ -137,7 +137,7 @@ SELECT
     /// <c>get_deadlock_detail</c>'s <c>limit</c> counts graphs. Filtering for XML in C# after a capped fetch let a run of
     /// graph-less rows at the newest end hide older graphs behind the cap.</para>
     /// </summary>
-    public async Task<List<DeadlockRow>> GetRecentDeadlocksAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, int limit = DeadlockGridCap, bool graphOnly = false, bool windowOnCollectionTime = false)
+    public async Task<List<DeadlockRow>> GetRecentDeadlocksAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null, int limit = DeadlockGridCap, bool graphOnly = false, bool windowOnCollectionTime = false, int graphRows = int.MaxValue)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
@@ -179,7 +179,7 @@ LIMIT $4";
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
-            items.Add(new DeadlockRow
+            var row = new DeadlockRow
             {
                 CollectionTime = reader.GetDateTime(0),
                 DeadlockTime = reader.IsDBNull(1) ? null : reader.GetDateTime(1),
@@ -187,7 +187,13 @@ LIMIT $4";
                 VictimSqlText = reader.IsDBNull(3) ? "" : reader.GetString(3),
                 DeadlockGraphXml = reader.IsDBNull(4) ? "" : reader.GetString(4),
                 DatabaseName = reader.IsDBNull(5) ? null : reader.GetString(5)
-            });
+            };
+            if (items.Count >= graphRows)
+            {
+                row.DropGraph();
+            }
+
+            items.Add(row);
         }
 
         return items;
@@ -763,6 +769,58 @@ SELECT
     /// </summary>
     public async Task<List<BlockedProcessReportRow>> GetRecentBlockedProcessReportsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int limit = BlockedProcessReportGridCap, bool xmlOnly = false, bool windowOnCollectionTime = false, bool excludeMonitorOnlyPairs = false) =>
         (await ReadRecentBlockedProcessReportsAsync(serverId, hoursBack, fromDate, toDate, databaseNames, asOfUtc, limit, xmlOnly, windowOnCollectionTime, excludeMonitorOnlyPairs)).Rows;
+
+    /// <summary>
+    /// #12630: the alert engine's blocking read, one row per wait of each source with no row cap, on collection_time and
+    /// without pairs that are both the monitor's own. The twin of the Darling alert adapter's two statements.
+    /// </summary>
+    public async Task<List<BlockedProcessAlertRow>> GetBlockingAlertWaitsAsync(int serverId, int hoursBack)
+    {
+        using var connection = await OpenConnectionAsync();
+        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, null);
+        var pairClause = " AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate;
+        const string columns = "event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, lock_mode, blocked_sql_text, blocking_sql_text, ";
+
+        var xe = "SELECT " + columns + "blocked_process_report_xml, contentious_object FROM "
+            + StoredEventCopies.BlockedProcessReports("server_id = $1 AND collection_time <= $3" + pairClause, collectedFrom: "$2") + " AS ev";
+        var dmv = "SELECT " + columns + "CAST(NULL AS VARCHAR) AS blocked_process_report_xml, contentious_object FROM v_dmv_blocking_snapshots "
+            + "WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3" + pairClause;
+
+        async Task<List<BlockedProcessAlertRow>> ReadAsync(string source, string sourceName)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = BlockedProcessReportMerge.AlertWaitsSql(PerformanceMonitor.Common.BlockingWaits.SqlDialect.DuckDb, source);
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = startTime });
+            command.Parameters.Add(new DuckDBParameter { Value = endTime });
+
+            var rows = new List<BlockedProcessAlertRow>();
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                rows.Add(new BlockedProcessAlertRow
+                {
+                    EventTime = reader.IsDBNull(0) ? null : reader.GetDateTime(0),
+                    DatabaseName = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                    BlockedSpid = reader.IsDBNull(2) ? 0 : reader.GetInt32(2),
+                    BlockingSpid = reader.IsDBNull(3) ? 0 : reader.GetInt32(3),
+                    WaitTimeMs = reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
+                    LockMode = reader.IsDBNull(5) ? "" : reader.GetString(5),
+                    BlockedSqlText = reader.IsDBNull(6) ? "" : reader.GetString(6),
+                    BlockingSqlText = reader.IsDBNull(7) ? "" : reader.GetString(7),
+                    BlockedProcessReportXml = reader.IsDBNull(8) ? "" : reader.GetString(8),
+                    ContentiousObject = reader.IsDBNull(9) ? "" : reader.GetString(9),
+                    Source = sourceName
+                });
+            }
+
+            return rows;
+        }
+
+        var items = await ReadAsync(xe, BlockedProcessAlertRow.XeReportSource);
+        BlockedProcessReportMerge.AppendDmvFallbackRows(items, await ReadAsync(dmv, BlockedProcessAlertRow.DmvSnapshotSource), cap: int.MaxValue);
+        return items;
+    }
 
     /// <summary>The Blocked Process Reports grid's row cap: the default <c>limit</c> of
     /// <see cref="GetRecentBlockedProcessReportsAsync"/> and <see cref="ReadRecentBlockedProcessReportsAsync"/>, and the

@@ -372,6 +372,24 @@ public sealed class McpQueryTagToolTests : IClassFixture<SharedDuckDbFixture>
         Assert.DoesNotContain("widened", enough.GetProperty("message").GetString());
     }
 
+    /// <summary>#12706: a key seen again recently has an older caller that sorts past the cap by time. It is judged on both.</summary>
+    [Fact]
+    public async Task TestRule_CutAtTheCap_JudgesAKeyOnItsOlderCallersToo()
+    {
+        var tagId = await _data.CreateQueryTagAsync("Billing", null);
+        var cap = McpQueryTagTools.MaxSightingRows;
+        string Utc(int minutesAgo) => DateTime.UtcNow.AddMinutes(-minutesAgo).ToString("yyyy-MM-dd HH:mm:ss.ffffff", System.Globalization.CultureInfo.InvariantCulture);
+        await ExecAsync($@"INSERT INTO query_tag_sightings (server_id, key_kind, key, application_name, last_seen)
+            SELECT 1, 'hash', 'k' || i::VARCHAR, 'App', TIMESTAMP '{Utc(60)}' FROM range({cap}) t(i)");
+        await ExecAsync($@"INSERT INTO query_tag_sightings (server_id, key_kind, key, application_name, last_seen) VALUES
+            (1, 'hash', 'shared', 'App', TIMESTAMP '{Utc(1)}'), (1, 'hash', 'shared', 'billing', TIMESTAMP '{Utc(600)}')");
+
+        var result = Parse(await McpQueryTagTools.TestRuleCore(_data, [1], null, "application", "billing", tagId, 100, null, 168));
+
+        Assert.True(result.GetProperty("sightings_truncated").GetBoolean());
+        Assert.Equal(1, result.GetProperty("keys_matched").GetInt32());
+    }
+
     [Fact]
     public async Task TestRule_CutAtTheCap_SaysTruncated_ExactlyTheCapDoesNot()
     {

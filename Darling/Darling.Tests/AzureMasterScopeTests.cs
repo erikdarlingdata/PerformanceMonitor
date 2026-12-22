@@ -65,4 +65,14 @@ public sealed class AzureMasterScopeTests
         bool scopeSaysMaster = Run(true, db, T("a", "GP")).Any();
         Assert.Equal(collectorsSaysMaster, scopeSaysMaster);
     }
+
+    [Theory]
+    [InlineData("tcp:x.database.windows.net,1433", true)]
+    [InlineData("X.database.windows.net,1433", true)]
+    [InlineData("x.database.windows.net,3342", false)]
+    [InlineData("x.database.windows.net\\named", false)]
+    public void HostSpellingsOfOneServerMatch(string other, bool same) =>
+        Assert.Equal(same ? 1 : 0, AzureMasterScope.SeparatelyMonitoredDatabases(
+            true, "1", "x.database.windows.net", "master",
+            new[] { new AlertTargetIdentity("2", other, "app", Enabled: true, ReadOnlyIntent: false) }).Count);
 }

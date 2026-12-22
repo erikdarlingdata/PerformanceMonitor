@@ -715,16 +715,16 @@ public sealed class DarlingMcpCustomAlertTools
         "(exact, then partial); omitted, the servers the rule is in scope for. hours is the span (default 24, at most 168); " +
         "as_of is the end of the span (default now). " +
         "STEP: the larger of the source's collection cadence on that server (the scheduler's own override, fleet, default " +
-        "resolution) and span / 288. At each step the rule's metric is read as of that step over the rule's own window (the " +
+        "resolution) and span / 288, cut to the rule's window, and never shorter than the live evaluation period " +
+        "(evaluationIntervalSeconds, default 60, in whole 60-second sweeps). At each step the rule's metric is read as of that step over the rule's own window (the " +
         "same scalar seam test_custom_alert_rule and the sweep run), and the value goes through the persistence gate with the " +
         "rule's breachSamples / clearSamples from a fresh streak: a no-data step freezes the streak and is never a breach or a " +
         "clear, as on the live engine. So the fire and clear points are where the live engine would have fired and cleared on " +
         "those samples. What a replay cannot reproduce: a sample the store no longer holds (retention), a streak already open " +
         "before the span, the channel side (mutes, throttles, failed sends), and the streak's clock: the live engine counts " +
-        "breachSamples / clearSamples once per evaluation (every evaluationIntervalSeconds, default 60) and a replay counts them " +
-        "once per step, so with breachSamples above 1 a sustained breach takes breachSamples x step_seconds here against " +
-        "breachSamples x evaluationIntervalSeconds live - read a replay of a multi-sample rule as a floor on the live fires, and " +
-        "do the arithmetic from step_seconds and breach_samples in the answer. " +
+        "breachSamples / clearSamples once per evaluation and a replay once per step, so with breachSamples above 1 a sustained " +
+        "breach takes breachSamples x step_seconds here - a floor on the live fires for a breach that holds between steps, " +
+        "not for one that clears between them. Do the arithmetic from step_seconds and breach_samples in the answer. " +
         "ANSWER: {status, rule_id, name, span_hours, start_utc, end_utc, effective_start, window_truncated, truncation_note, breach_samples, clear_samples, queries_run, elapsed_ms, servers:[{server, status, reason, " +
         "step_seconds, steps, steps_run, samples_evaluated, no_data_steps, breaching_samples, fire_count, clear_count, fires:[{at_utc, " +
         "value, severity}], clears:[{at_utc, value}] (value is null on a clear whose window had no rows), firing_at_end, covered_from_utc, covered_to_utc}]}. status is ok when every " +
@@ -876,7 +876,9 @@ public sealed class DarlingMcpCustomAlertTools
             var serverIdsByServer = new Dictionary<int, IReadOnlyList<int>?>();
             foreach (var target in covered)
             {
-                var step = CustomAlertBacktest.StepFor(span, CustomAlertBacktest.CadenceFor(def.Plan.Measure.SourceTable, target.ServerId, overrides));
+                var step = CustomAlertBacktest.StepFor(
+                    span, CustomAlertBacktest.CadenceFor(def.Plan.Measure.SourceTable, target.ServerId, overrides),
+                    TimeSpan.FromHours(def.WindowHours), def.EvaluationIntervalSeconds);
                 var stepTimes = CustomAlertBacktest.StepTimes(windowEnd, span, step);
                 Func<DateTime, bool>? collectorRanAt = null;
                 if (def.NoRowsIsClear)

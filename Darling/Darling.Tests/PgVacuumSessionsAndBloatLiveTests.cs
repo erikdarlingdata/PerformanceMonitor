@@ -79,8 +79,11 @@ public sealed class PgVacuumSessionsAndBloatLiveTests
             CurrentDatabaseName = observer.Database,
         };
         PgBlockingCollector.Row? edge = null;
+        var until = DateTime.UtcNow.AddSeconds(30);
         while (edge is null)
         {
+            Assert.True(DateTime.UtcNow < until, $"backend {waiter.ProcessID} never showed a blocking edge");
+            await Task.Delay(100, ct);
             await using var command = new NpgsqlCommand(PgBlockingCollector.Instance.BuildQuery(context).Text, observer);
             await using var reader = await command.ExecuteReaderAsync(ct);
             var edges = await PgBlockingCollector.Instance.ReadAsync(reader, context, ct);
@@ -162,7 +165,7 @@ public sealed class PgVacuumSessionsAndBloatLiveTests
             BackendId: 1, Pid: 1, DatabaseName: "appdb", Username: "u", ApplicationName: "psql", ClientAddr: null,
             BackendType: "client backend", LastState: "active", LastWaitEventType: null, LastWaitEvent: null,
             LastCommandTag: "VACUUM", LastQueryId: null, FirstSeenAt: at, LastSeenAt: at, SampleCount: 3,
-            IdleInTransactionSamples: 0, HorizonHolderSamples: 0, PeakStateDurationMs: 60_000, PeakXactDurationMs: 60_000,
+            IdleInTransactionSamples: 0, HorizonHolderSamples: 0, PeakStateDurationMs: 60_000, PeakIdleInTransactionDurationMs: -1, PeakXactDurationMs: 60_000,
             PeakQueryDurationMs: 60_000, PeakBackendDurationMs: 61_000, PeakHorizonAge: -1, PeakXminAge: 500, PeakXidAge: -1,
             StateWasRedacted: false, TotalSessions: 5, ActiveSessions: 1, IdleInTransactionSessions: 0, ReportableSessions: 1,
             CaptureWasTruncated: false);

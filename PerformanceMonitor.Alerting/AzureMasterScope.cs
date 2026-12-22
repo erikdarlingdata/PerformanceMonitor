@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Alerting;
 
@@ -40,13 +41,14 @@ public static class AzureMasterScope
             return Array.Empty<string>();
         }
 
-        var hostKey = host.Trim();
+        /* #12630: tcp:, a default port and case are the same server; another port or a named instance is not. */
+        var hostKey = ServerHostSetting.SqlMachineKey(host);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var result = new List<string>();
         foreach (var t in targets)
         {
             if (t.Id == selfId || !t.Enabled || t.ReadOnlyIntent
-                || !string.Equals(t.Host.Trim(), hostKey, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(ServerHostSetting.SqlMachineKey(t.Host), hostKey, StringComparison.Ordinal)
                 || IsBlankOrMaster(t.Database))
             {
                 continue;

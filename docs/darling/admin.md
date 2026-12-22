@@ -398,6 +398,8 @@ The project name is `performancemonitor-darling` in every release, so the new fo
          - "127.0.0.1:55153:5153"
          - "127.0.0.1:5152:5152"
    ```
+   The release's file gives the `darling` service the fixed host name `darling` ([#12637](https://github.com/erikdarlingdata/PerformanceMonitor/issues/12637)). The service start history is kept by host name, and without a fixed one the name is the container id, which changes at every upgrade. If you keep your own compose file, add `hostname: darling` under the `darling` service. The first start under the new name has no previous stop and lists no build change, and the rows of the old containers read as not current. Two services that write to one store need two different names.
+
 4. From the new folder, pull the images and start the stack. Use `up -d` and not `restart`. `restart` keeps each container as it was made, with the old image, the old flags and the old secrets, and only `up -d` recreates a container whose compose file changed:
 
    ```bash

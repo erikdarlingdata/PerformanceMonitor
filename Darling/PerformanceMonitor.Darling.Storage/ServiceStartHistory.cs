@@ -174,6 +174,17 @@ SET schema_version_before = COALESCE(s.schema_version_before, EXCLUDED.schema_ve
     errors_30m = COALESCE(s.errors_30m, EXCLUDED.errors_30m),
     warns_30m = COALESCE(s.warns_30m, EXCLUDED.warns_30m);";
 
+    /// <summary>A start whose last flush is this far behind the newest flush of any start no longer runs. A running start flushes
+    /// about every minute. A stopped container keeps its host name for good when the compose file sets none (#12637).</summary>
+    public const string StoppedAfterSql = "interval '5 minutes'";
+
+    /// <summary>The hosts whose every start stopped flushing while another host's start went on.</summary>
+    public const string StoppedHostsSql = @"
+SELECT service_host
+FROM collect.service_starts
+GROUP BY service_host
+HAVING max(last_flush_at) < (SELECT max(last_flush_at) FROM collect.service_starts) - " + StoppedAfterSql + ";";
+
     /// <summary>One rung row. A row written twice (a flush that failed after the insert) is kept as it was. $1 id, $2 version, $3 attempt, $4 name, $5 started, $6 elapsed ms, $7 outcome, $8 error text.</summary>
     public const string InsertRungSql = @"
 INSERT INTO collect.service_start_rungs (start_id, rung_version, attempt, rung_name, started_at, elapsed_ms, outcome, error_text)
@@ -182,14 +193,22 @@ ON CONFLICT (start_id, rung_version, attempt) DO NOTHING;";
 
     /// <summary>
     /// The retention: removes the starts whose last flush is before $1 (naive UTC) and, in the same statement, their rungs and the objects of those rungs
-    /// (#9438). The running start flushes every minute, so it is never removed.
+    /// (#9438). The running start flushes every minute, so it is never removed. A host that keeps no start loses its
+    /// <c>config.service_version</c> row too (#12637).
     /// </summary>
     public const string RetentionSql = @"
 WITH gone AS
 (
     DELETE FROM collect.service_starts
     WHERE last_flush_at < $1
-    RETURNING start_id
+    RETURNING start_id, service_host
+),
+gone_hosts AS
+(
+    DELETE FROM config.service_version AS v
+    USING gone
+    WHERE v.service_host = gone.service_host
+    AND   NOT EXISTS (SELECT 1 FROM collect.service_starts AS k WHERE k.service_host = v.service_host AND k.last_flush_at >= $1)
 ),
 gone_rungs AS
 (
@@ -207,7 +226,8 @@ WHERE o.start_id = gone.start_id;";
 SELECT s.start_id, s.service_host, s.product_version, s.commit_id, s.process_started_at, s.schema_version_before, s.schema_version_after,
        s.store_ready_at, s.previous_stop_at, s.last_flush_at, s.error_count, s.warn_count, s.first_errors, s.first_warns,
        s.errors_10m, s.warns_10m, s.errors_30m, s.warns_30m,
-       NOT EXISTS (SELECT 1 FROM collect.service_starts AS n WHERE n.service_host = s.service_host AND n.process_started_at > s.process_started_at) AS is_current
+       NOT EXISTS (SELECT 1 FROM collect.service_starts AS n WHERE n.service_host = s.service_host AND n.process_started_at > s.process_started_at)
+       AND s.last_flush_at >= (SELECT max(m.last_flush_at) FROM collect.service_starts AS m) - " + StoppedAfterSql + @" AS is_current
 FROM collect.service_starts AS s
 WHERE ($2::text IS NULL OR s.service_host = $2::text)
 AND   ($3::timestamp IS NULL OR s.process_started_at >= $3::timestamp)
