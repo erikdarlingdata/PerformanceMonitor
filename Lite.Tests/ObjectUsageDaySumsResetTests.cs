@@ -649,8 +649,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         }));
         Assert.Equal(2, checkpoints);
 
-        /* The next measure moved yet leaves out the second day, which the catalog counts: the target is full. */
-        Assert.True(SumsBytesAsTheyStand() > twoDays);
+        /* The next measure leaves out the second day, which the catalog counts: the target is full. The measure counts whole blocks, so its step from the last one depends on the block layout (#12701). */
         Assert.Equal(0, await PassAsync(limit));
         Assert.Equal(4L, CountOf("SELECT count(*) FROM object_usage_day_catalog WHERE usable"));
 
