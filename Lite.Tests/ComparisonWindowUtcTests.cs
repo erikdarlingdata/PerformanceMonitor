@@ -7,6 +7,9 @@
  */
 
 using System;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Services;
@@ -21,8 +24,9 @@ namespace PerformanceMonitorLite.Tests;
 /// server-local window instead: a custom range (ServerTab.Comparison.cs's old parameterless
 /// <c>GetComparisonRange()</c>, and ServerTab.Refresh.cs's <c>cStart</c>/<c>cEnd</c>) and a slicer drag
 /// (ServerTab.Slicers.cs's <c>fromServer</c>/<c>toServer</c>). On a server not on UTC, that shifted the
-/// comparison window by the server's offset. These tests call <see cref="ServerTab.ShiftComparisonRange"/>'s
-/// pure day-shift arithmetic directly.
+/// comparison window by the server's offset. Pins <see cref="ServerTab.ShiftComparisonRange"/>'s pure day-shift
+/// arithmetic directly, and the call sites via source scan (the handlers are UI-bound, same approach
+/// QueryWindowTruncationTests took for #4279/#4231).
 /// </summary>
 public sealed class ComparisonWindowUtcTests
 {
@@ -84,4 +88,68 @@ public sealed class ComparisonWindowUtcTests
         var eightHours = endUtc.AddHours(-8);
         Assert.Equal((eightHours.AddDays(-1), endUtc.AddDays(-1)), ServerTab.ShiftComparisonRange(1, eightHours, endUtc));
     }
+
+    /// <summary>
+    /// #4284 ruling item 6's source pin: every Refresh...ComparisonAsync call site passes a UTC bound -- never
+    /// the server-local fromServer/toServer a slicer drag produces, nor a cStart built from fromDate in
+    /// ServerTab.Refresh.cs. Confirmed by checking out ServerTab.Comparison.cs, ServerTab.Refresh.cs and
+    /// ServerTab.Slicers.cs from origin/dev at 80948a66 (pre-#4284) and re-running this test: every assertion
+    /// below failed against that pre-fix source.
+    /// </summary>
+    [Fact]
+    public void ComparisonCallSites_TakeUtcBounds_NotServerLocalOnes()
+    {
+        var comparisonSource = File.ReadAllText(ControlsFile("ServerTab.Comparison.cs"));
+        var refreshSource = File.ReadAllText(ControlsFile("ServerTab.Refresh.cs"));
+        var slicersSource = File.ReadAllText(ControlsFile("ServerTab.Slicers.cs"));
+        var combinedSource = comparisonSource + "\n" + refreshSource + "\n" + slicersSource;
+
+        // No caller anywhere still calls the old parameterless GetComparisonRange() -- it now requires the
+        // caller's own current UTC window as an argument.
+        Assert.False(Regex.IsMatch(combinedSource, @"GetComparisonRange\(\)"),
+            "a caller still invokes the parameterless GetComparisonRange() (#4284) -- it now takes the " +
+            "caller's current UTC window as an argument.");
+
+        // Slicer handlers: comparisons take e.StartUtc/e.EndUtc, never the server-local fromServer/toServer
+        // the grid read beside them uses.
+        var slicerComparisonCallsOnUtc = Regex.Matches(slicersSource,
+            @"Refresh(?:QueryStats|ProcStats|QueryStore)ComparisonAsync\(e\.StartUtc,\s*e\.EndUtc\)").Count;
+        Assert.True(slicerComparisonCallsOnUtc == 3,
+            $"expected all 3 OnXSlicerChanged comparison calls to pass e.StartUtc, e.EndUtc (found {slicerComparisonCallsOnUtc}) " +
+            "-- fromServer/toServer are server-local and the comparison reads compare straight against UTC " +
+            "collection_time (#4284).");
+        Assert.False(Regex.IsMatch(slicersSource, @"Refresh(?:QueryStats|ProcStats|QueryStore)ComparisonAsync\([^)]*fromServer,\s*toServer\)"),
+            "a slicer comparison call still passes server-local fromServer/toServer (#4284).");
+
+        // ServerTab.Refresh.cs: no comparison call site builds its own cStart from fromDate any more.
+        Assert.False(Regex.IsMatch(refreshSource, @"var\s+cStart\d?\s*="),
+            "a comparison call site in ServerTab.Refresh.cs still builds a server-local cStart from fromDate (#4284).");
+
+        // Every Refresh.cs comparison call shares the IDENTICAL windowStart/windowEnd tuple the banner call right
+        // beside them uses -- computed once, handed to both (ruling item 1). How many such calls there are is not
+        // the rule, so the scan only has to reach at least one and leave none out.
+        var comparisonCalls = Regex.Matches(refreshSource,
+            @"Refresh(?:QueryStats|ProcStats|QueryStore)ComparisonAsync\(").Count;
+        var pairedCalls = Regex.Matches(refreshSource,
+            @"Refresh(?:QueryStats|ProcStats|QueryStore)ComparisonAsync\((windowStart\d?),\s*(windowEnd\d?)\)(?:;\s*await |,\s*\(\) => )" +
+            @"RefreshWindowTruncatedBannerAsync\(QueryWindowRelation\.\w+,\s*\w+,\s*\1,\s*\2(?:,\s*ct: ct)?\)[;,]");
+        Assert.True(comparisonCalls > 0, "found no comparison call in ServerTab.Refresh.cs -- the scan reached nothing.");
+        Assert.True(pairedCalls.Count == comparisonCalls,
+            $"{comparisonCalls - pairedCalls.Count} of the {comparisonCalls} ServerTab.Refresh.cs comparison calls do not share the SAME " +
+            "windowStart/windowEnd tuple the adjacent banner call uses -- a divergent tuple means the comparison " +
+            "and the banner could disagree about the window again (#4284).");
+
+        // #5371: CompareToCombo_SelectionChanged no longer builds a window of its own: it asks the refresh
+        // coordinator for the visible tab, whose reads are the Refresh.cs calls pinned above (the SAME
+        // GetQueriesTabWindowUtc tuple as the grid beside each). So nothing in the handler may call a comparison
+        // read with a window it made up (a bare DateTime.UtcNow/fromDate pair).
+        Assert.False(Regex.IsMatch(comparisonSource, @"Refresh(?:QueryStats|ProcStats|QueryStore)ComparisonAsync\((?!DateTime currentStart)"),
+            "ServerTab.Comparison.cs calls a comparison read directly (#5371): it must go through the coordinator's pass, " +
+            "which reads each comparison over the grid's own UTC window (#4284).");
+    }
+
+    private static string ControlsFile(string name) => Path.Combine(ControlsDir(), name);
+
+    private static string ControlsDir([CallerFilePath] string thisFile = "") =>
+        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls"));
 }
