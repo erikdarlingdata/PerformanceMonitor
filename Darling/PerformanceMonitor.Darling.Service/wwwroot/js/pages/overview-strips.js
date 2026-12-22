@@ -68,6 +68,7 @@ const PLOT_H = 96;
 const STRIP_GAP = 8;
 const STRIP_H = HEADER_H + PLOT_H;
 const AXIS_H = 22;
+const stripsHeight = (count) => count * (STRIP_H + STRIP_GAP) + AXIS_H;
 const BRUSH_MIN_PX = 8;
 const DEFAULT_W = 1000;
 
@@ -342,7 +343,7 @@ export function drawStrips(strips, domain, width, onZoom) {
   const plotR = W - M_RIGHT;
   const plotW = plotR - plotL;
   const span = domain.to - domain.from;
-  const H = strips.length * (STRIP_H + STRIP_GAP) + AXIS_H;
+  const H = stripsHeight(strips.length);
   const x = (t) => plotL + ((t - domain.from) / span) * plotW;
   const root = svg("svg", { class: "overview-strips", width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Overview strips on a shared time axis" });
   root.style.touchAction = "pan-y";
@@ -571,6 +572,8 @@ const READS = [
  * out together; a strip whose read failed keeps its error on its own row while the others draw.
  */
 export function fillOverviewStrips(body, server, ctx) {
+  /* #12569: the height the loading body holds (app.css `.loading-strips`) is the drawn height of the strips buildStrips makes. */
+  body.style?.setProperty?.("--strips-h", stripsHeight(buildStrips({}).length) + "px");
   (async () => {
     const asked = windowFromHours(ctx.hours);
     const baselineStart = new Date(asked ? asked.windowStart : Date.now() - ctx.hours * 3600000).toISOString();

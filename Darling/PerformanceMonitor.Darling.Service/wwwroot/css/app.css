@@ -454,8 +454,8 @@ a:hover { text-decoration: underline; }
 .panel-body.loading-stat:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: 4.5rem; }
 .panel-body.loading-table:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: 10rem; }
 .panel-body.loading-bandlist:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: 6rem; }
-/* #12569: the drawn height of overview-strips.js drawStrips for five strips. */
-.panel-body.loading-strips:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: calc(5 * (30px + 96px + 8px) + 22px); }
+/* #12569: --strips-h is the strips' drawn height, set by overview-strips.js fillOverviewStrips. */
+.panel-body.loading-strips:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: var(--strips-h, 0px); }
 /* #12569: the blank tiles of a loading stat panel (panels.js loadingTiles) are dimmed. */
 .stats.loading { opacity: 0.55; }
 /* A panel whose body holds only its empty-state line (the Deadlock trend beside a drawn Blocked process report trend) is as tall as its row, so the
