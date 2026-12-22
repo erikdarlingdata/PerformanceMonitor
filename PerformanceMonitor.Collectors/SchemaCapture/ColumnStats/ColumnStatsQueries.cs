@@ -246,6 +246,12 @@ DROP TABLE #pm_cs_base;
         sb.Append("SELECT object_id, stats_id, ").Append(headerSelectColumns).Append(" FROM #hdr ORDER BY object_id, stats_id;\r\n");
         sb.Append("SELECT object_id, stats_id, ROW_NUMBER() OVER (PARTITION BY object_id, stats_id ORDER BY ord) AS ord, all_density, average_length FROM #dv ORDER BY object_id, stats_id, #dv.ord;\r\n");
         sb.Append("SELECT object_id, stats_id, error_number, error_message FROM #errs ORDER BY object_id, stats_id;\r\n");
+
+        /* A database-scoped connection runs this batch at session scope, so its #temp tables are dropped after the last read (#12737). */
+        sb.Append("IF OBJECT_ID(N'tempdb..#errs') IS NOT NULL DROP TABLE #errs;\r\n");
+        sb.Append("IF OBJECT_ID(N'tempdb..#dv') IS NOT NULL DROP TABLE #dv;\r\n");
+        sb.Append("IF OBJECT_ID(N'tempdb..#hdr') IS NOT NULL DROP TABLE #hdr;\r\n");
+        sb.Append("IF OBJECT_ID(N'tempdb..#todo') IS NOT NULL DROP TABLE #todo;\r\n");
         return sb.ToString();
     }
 
