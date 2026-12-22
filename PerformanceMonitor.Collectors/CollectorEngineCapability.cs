@@ -13,62 +13,13 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Whether a collector can EVER run against a server of a given SQL Server engine edition — and the one
-/// sentence both SKUs return to a caller whose read is served by a collector that cannot (#2511).
-///
-/// <para><b>The defect this closes.</b> Twelve collectors gate themselves off on Azure SQL Database, and the
-/// reads they feed did not know. On a live Azure SQL Database (<c>EngineEdition</c> 5, General Purpose and
-/// Hyperscale alike) <c>sys.dm_xe_sessions</c> does not exist, so the <c>system_health</c> ring buffer can
-/// never be read there; <see cref="SystemHealthEventsCollector"/> gates off correctly, and all nine
-/// health-parser reads then told the operator to "check that collection is running for this server and that
-/// its system_health session is started". Collection WAS running, and the session cannot be started on that
-/// engine. A confident, specific, wrong instruction is worse than silence.</para>
-///
-/// <para><b>The answer is derived, never transcribed.</b> The capability question is answered by asking the
-/// collector's OWN gate — <see cref="CollectorCatalog.AppliesTo(string, CollectorTargetInfo)"/>, the same
-/// surface both runners dispatch through — over every target shape an engine edition permits. A hand-kept
-/// list of "collectors Azure SQL DB does not have" would go stale in exactly the direction that makes it
-/// pass: a gate that opened up would leave the list claiming a permanent gap that no longer exists, and
-/// nothing would say so. Here, opening a gate silently stops the claim, which is the correct direction to
-/// fail in.</para>
-///
-/// <para><b>Why "every target shape" rather than one representative target.</b> Engine edition is the only
-/// fact the store holds for certain (<c>servers.sql_engine_edition</c>, stamped by the registration upsert on
-/// every connect). Version, msdb access and RDS-ness are separate facts, and two of them are FIXABLE — an
-/// operator can grant msdb access, and an upgrade moves the version floor. So the claim made here is
-/// deliberately the narrow one: <i>there is no target with this engine edition, under any combination of the
-/// other facts, for which this collector runs.</i> That is what makes "permanent" honest. A collector gated
-/// off only for want of msdb access, or only below a version floor, is NOT reported as an engine gap — its
-/// read keeps the <c>unavailable</c> vocabulary, which is what sends an operator to look, correctly.</para>
-///
-/// <para><b>The message lives here, not in the two MCP trees.</b> Both SKUs must answer this byte-identically,
-/// and every shared sentence that lives twice has eventually been reworded once
-/// (<c>McpMissMessageParityPinTests</c> exists because of it). One function called from both surfaces makes
-/// parity structural rather than pinned.</para>
-///
-/// <para><b>Two axes, asked in order (#2530).</b> Engine KIND is asked first and engine EDITION second,
-/// because a PostgreSQL target has no edition at all — <c>SERVERPROPERTY</c> does not exist there, the
-/// connector stamps 0, and the edition axis therefore (correctly) declines to claim anything about it. Kind
-/// is the coarser and more permanent fact of the two: an edition can change under an operator (a migration
-/// to Azure SQL Database, an upgrade), while a target's DIALECT is what decides whether a collector's query
-/// text could ever be sent at it. Both axes are answered by asking
-/// <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/> — the collectors' own
-/// dispatch gate — over every target shape the axis permits, for the same reason: a hand-kept list of "what
-/// PostgreSQL does not have" would go stale in the direction that keeps passing.</para>
-///
-/// <para><b>Each axis sweeps what it does not fix (#2532).</b> The edition sweep fixes the two Azure flags
-/// and varies msdb access, RDS-ness and the SQL major version; the kind sweep fixes
-/// <see cref="CollectorTargetInfo.IsAurora"/> on the PostgreSQL side and varies the PostgreSQL version floors
-/// and the recovery state. Same discipline both times: a fact an operator can change is never allowed to
-/// produce a "never will", and a fact nothing can change is what a permanence claim is made of. That is why
-/// <c>pg_wait_stats</c> — reading <c>aurora_stat_system_waits()</c>, which core PostgreSQL has in no version
-/// — is a permanent gap on stock PostgreSQL, while <c>pg_stat_io</c>'s PG16 floor and the writer-only
-/// autovacuum read are not and keep the <c>unavailable</c> vocabulary.</para>
+/// Whether a collector can EVER run against a server of a given engine edition or kind, and the not-collected
+/// sentence both SKUs return for a read it feeds (#2511, #2530). Derived by sweeping the collector's own gate over
+/// every target shape, so only facts nothing can change yield "never" (#2532). The message is shared so both match.
 /// </summary>
 /// <summary>
-/// Which Amazon RDS for SQL Server shape a server is, for the not-collected answer (#6893, #6894). REQUIRED at every call of
-/// <see cref="CollectorEngineCapability.NotCollectedMessage"/> and the surfaces' gap helpers, so each call site decides it in the
-/// open, and one value cannot say two things at once (a bool pair could say "Web or Express" without "RDS").
+/// The Amazon RDS for SQL Server shape of a server, for the not-collected answer (#6893, #6894). Required at every
+/// <see cref="CollectorEngineCapability.NotCollectedMessage"/> call, so no call site can skip the question.
 /// </summary>
 public enum AwsRdsKind
 {
@@ -84,12 +35,8 @@ public enum AwsRdsKind
 
 public static class CollectorEngineCapability
 {
-    /// <summary>The probe returned no edition — a server that has never connected, or a PostgreSQL target
-    /// (<c>SERVERPROPERTY</c> does not exist there and the connector stamps 0). No capability claim is made
-    /// for it on the EDITION axis: "we do not know" must never render as "this will never work". Since
-    /// #2530 the store records engine KIND separately, so a PostgreSQL target IS distinguishable from an
-    /// unconnected one — but that distinction is made there, not here, and this constant keeps meaning
-    /// exactly what it meant.</summary>
+    /// <summary>No edition probed (never connected, or PostgreSQL, where <c>SERVERPROPERTY</c> does not exist and
+    /// the connector stamps 0). The edition axis makes no capability claim for it (#2530).</summary>
     public const int UnknownEngineEdition = 0;
 
     /// <summary><c>SERVERPROPERTY('EngineEdition')</c> for Azure SQL Database — the one edition that produces
@@ -100,28 +47,14 @@ public static class CollectorEngineCapability
     public const int AzureManagedInstanceEngineEdition = 8;
 
     /// <summary>
-    /// The SQL major versions swept when asking whether ANY target of an engine edition runs a collector.
-    /// <para>0 is "unknown, assume newest" (the value every version gate in the library already treats as a
-    /// pass) and 99 is a version above any floor. The real majors in between are carried anyway so a future
-    /// gate written as a RANGE — supported on 15 and 16 but not 17 — is answered correctly rather than by
-    /// whichever single representative value happened to be chosen here.</para>
-    /// <para>Dropping a major from this list is not a cosmetic edit: a gate that only that major satisfies
-    /// then matches no swept shape and is reported as a permanent engine gap.
-    /// <c>AVersionGate_IsAnsweredAcrossTheRealMajors_NotByOneRepresentativeValue</c> asserts every value here
-    /// is reachable on its own (#2518).</para>
+    /// SQL major versions swept per engine edition. 0 is "unknown, assume newest" and 99 is above any floor.
+    /// Real majors are all carried: a missing one hides a range gate and reports a false permanent gap (#2518).
     /// </summary>
     private static readonly int[] MajorVersionSweep = { 0, 11, 12, 13, 14, 15, 16, 17, 99 };
 
     /// <summary>
-    /// What a gated-off collector would have captured, in a noun phrase that completes "…so X is not
-    /// collected for this server". PROSE ONLY: nothing here decides whether a gap exists, so an entry that
-    /// falls out of date makes a message vaguer, never wrong. A collector with no entry still gets a correct
-    /// message through the fallback in <see cref="NotCollectedMessage"/>.
-    /// <para>Public so the tests can hold it to the catalog: every key must be a real collector name, and
-    /// every key must be either a collector its OWN gate shuts out somewhere or one a shipped read asks the
-    /// capability question about, so an entry cannot outlive the reason it exists. The "its own gate" half
-    /// deliberately excludes the DIALECT gap every collector now has on every other engine — a check that
-    /// counted that would pass for any name anyone typed.</para>
+    /// Noun phrase completing "so X is not collected for this server". Prose only, a missing entry uses the fallback
+    /// in <see cref="NotCollectedMessage"/>. Public so tests can hold each key to the collector catalog.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> CapturePathByCollector =
         new Dictionary<string, string>(StringComparer.Ordinal)
@@ -252,10 +185,8 @@ public static class CollectorEngineCapability
         };
 
     /// <summary>
-    /// True when <c>SERVERPROPERTY('Edition')</c> names the Web or Express edition (<c>Web Edition (64-bit)</c>,
-    /// <c>Express Edition (64-bit)</c>, <c>Express Edition with Advanced Services (64-bit)</c>). Whether that blocks Extended Events
-    /// also needs the RDS flag: a box-product Web or Express can create XE sessions. <c>SERVERPROPERTY('EngineEdition')</c> is 2 for both
-    /// Web and Standard and 4 for Express, so the edition name is the only probe that tells them apart (#6893).
+    /// True when <c>SERVERPROPERTY('Edition')</c> names Web or Express. EngineEdition is 2 for Web and Standard
+    /// alike, so only the name tells them apart. XE is blocked only on RDS, not on a boxed product (#6893).
     /// </summary>
     public static bool IsWebOrExpressEditionName(string? edition) =>
         !string.IsNullOrWhiteSpace(edition) &&
@@ -263,9 +194,7 @@ public static class CollectorEngineCapability
          edition.TrimStart().StartsWith("Express Edition", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// Human-readable <c>SERVERPROPERTY('EngineEdition')</c> description. The single copy: Darling's
-    /// connector delegates here rather than keeping a second switch, because two edition tables in one repo
-    /// drift and the one that drifts is never the one being read.
+    /// Human-readable EngineEdition description. Darling's connector delegates here so there is one table.
     /// </summary>
     public static string DescribeEngineEdition(int engineEdition) => engineEdition switch
     {
@@ -282,19 +211,9 @@ public static class CollectorEngineCapability
     };
 
     /// <summary>
-    /// Every target shape an engine edition permits, for the exhaustive gate sweep. The two Azure flags are
-    /// FIXED by the edition (they are what the probe derives them from); everything else varies, because
-    /// none of it is implied by the edition and all of it can differ server to server.
-    /// <para>Public so a test can assert the sweep actually spans the dimensions the gates read, rather than
-    /// trusting that it does.</para>
-    /// <para><b>Adding a field to <see cref="CollectorTargetInfo"/> that a SQL Server gate reads means adding
-    /// it here too.</b> A fact this sweep never varies sits at its CLR default in every shape, so a gate
-    /// written on it fails all of them and the derivation reports a permanent engine gap for a collector that
-    /// runs — silently, because the gap set still looks plausible. That is not left to review:
-    /// <c>EveryFactASqlServerGateReads_IsVariedBySweepOrFixedByEdition</c> decodes every SQL Server gate's IL
-    /// for the <see cref="CollectorTargetInfo"/> getters it calls and fails if any of them names a fact this
-    /// sweep leaves constant (#2518). Vary it here, or derive it from the engine edition the way the two
-    /// Azure flags are — there is no third option and no list to add it to instead.</para>
+    /// Every target shape an engine edition permits. Public so tests can check the dimensions swept.
+    /// A new <see cref="CollectorTargetInfo"/> fact read by a SQL Server gate must be varied here, or derived from
+    /// the edition, else the gate never matches and reports a false permanent gap (#2518).
     /// </summary>
     public static IEnumerable<CollectorTargetInfo> TargetsWithEngineEdition(int engineEdition)
     {
@@ -323,61 +242,22 @@ public static class CollectorEngineCapability
     }
 
     /// <summary>
-    /// The PostgreSQL major versions swept when asking whether ANY target of an engine KIND runs a collector
-    /// (#2532). Same shape and same reasoning as <see cref="MajorVersionSweep"/> one engine over: 0 is
-    /// "unknown, assume newest" and 99 is above any floor, with the real majors carried so a gate written as
-    /// a RANGE is answered rather than by whichever representative value happened to be picked.
-    /// <para>13 is the floor because that is the oldest major any monitored target could plausibly be; the
-    /// list is deliberately generous, since a major MISSING from it can only make the derivation claim a gap
-    /// that a real target does not have.</para>
+    /// PostgreSQL major versions swept per engine kind (#2532). 0 is "unknown, assume newest", 99 is above any
+    /// floor. A missing major can only claim a gap that a real target does not have.
     /// </summary>
     private static readonly int[] PostgresMajorVersionSweep = { 0, 13, 14, 15, 16, 17, 99 };
 
     /// <summary>
-    /// The <c>server_version_num</c> values swept alongside the major. Carried as its OWN dimension rather
-    /// than derived from the major, because the gates that will read it are MINOR-version gates
-    /// (<c>aurora_stat_resource_usage()</c> needs 16.9+/17.5+ and is absent on 17.4), and a sweep that
-    /// derived the minor from the major would answer every such gate from one arbitrary minor.
-    /// <para><b>The cross product includes incoherent pairs</b> — major 16 alongside version 170005 — and
-    /// that is deliberate. A superset of the real target shapes can only ever find MORE shapes that pass a
-    /// gate, so its error direction is under-claiming: a gate satisfiable only by a combination no real
-    /// server has would be reported as collected, and the read keeps its <c>unavailable</c> vocabulary. The
-    /// opposite error — a shape that no sweep produces, so a gate matches nothing and the derivation
-    /// announces a permanent gap — is the one this whole mechanism exists to prevent, and a superset cannot
-    /// make it.</para>
+    /// <c>server_version_num</c> values swept separately from the major because some gates are minor-version
+    /// gates. Incoherent major/num pairs are intentional: a superset can only under-claim a permanent gap.
     /// </summary>
     private static readonly int[] PostgresVersionNumSweep = { 0, 160008, 160009, 170004, 170005, 999999 };
 
     /// <summary>
-    /// Every target shape an engine KIND permits, for the exhaustive gate sweep — the engine-kind twin of
-    /// <see cref="TargetsWithEngineEdition"/> (#2532).
-    ///
-    /// <para><b>What the kind fixes, and what it must not.</b> On the PostgreSQL side the kind fixes exactly
-    /// one fact: <see cref="CollectorTargetInfo.IsAurora"/>, which is what separates the two PostgreSQL
-    /// tokens and is not something an operator can change — a stock PostgreSQL server does not become Aurora.
-    /// Everything else varies, because none of it is implied by the kind and all of it is FIXABLE: an upgrade
-    /// moves <see cref="CollectorTargetInfo.PostgresMajorVersion"/> and
-    /// <see cref="CollectorTargetInfo.PostgresVersionNum"/> past a floor, and a connection to the writer
-    /// moves <see cref="CollectorTargetInfo.IsInRecovery"/>. Claiming permanence over any of those would be
-    /// the #2511 over-claim one engine over.</para>
-    ///
-    /// <para><b>The SQL Server arm varies the Azure flags</b>, where
-    /// <see cref="TargetsWithEngineEdition"/> fixes them — because the KIND does not decide an edition. That
-    /// is what keeps the two axes from answering each other's question: a collector gated off on Azure SQL
-    /// Database still runs on some SQL Server, so it is not a kind gap, and the edition axis is left to say
-    /// so with the edition named. The impossible both-Azure-flags shape is generated rather than skipped, for
-    /// the superset reason above and because skipping it would break the full-cross-product property that
-    /// makes conjunctive gates answerable.</para>
-    ///
-    /// <para><b>An unknown, absent or unrecognised kind yields NOTHING.</b> Callers must ask
-    /// <see cref="MonitoredEngineKind.IsKnown"/> first; an empty sweep read as "no shape runs it" would turn
-    /// silence into the most confident claim in the vocabulary.</para>
-    ///
-    /// <para><b>Adding a field to <see cref="CollectorTargetInfo"/> that a PostgreSQL gate reads means adding
-    /// it here too.</b> A fact this sweep never varies sits at its CLR default in every shape, so a gate
-    /// written on it fails all of them and the derivation reports a permanent engine gap for a collector that
-    /// runs. <c>EveryFactAPostgresGateReads_IsVariedBySweepOrFixedByKind</c> decodes every PostgreSQL gate's
-    /// IL and fails the build when it happens — the twin of the #2518 guard on the edition axis.</para>
+    /// Every target shape an engine KIND permits (#2532). Only <see cref="CollectorTargetInfo.IsAurora"/> is fixed
+    /// on PostgreSQL, everything else is fixable so it varies. The SQL Server arm varies the Azure flags too.
+    /// An unknown kind yields nothing, so callers must check <see cref="MonitoredEngineKind.IsKnown"/> first.
+    /// A new <see cref="CollectorTargetInfo"/> fact read by a PostgreSQL gate must be swept here (#2518).
     /// </summary>
     public static IEnumerable<CollectorTargetInfo> TargetsWithEngineKind(string? engineKind)
     {
@@ -476,11 +356,8 @@ public static class CollectorEngineCapability
     private static readonly CollectorTargetInfo PostgresProbe = new() { Engine = CollectorTargetEngine.PostgreSql };
 
     /// <summary>
-    /// The bare probe for an engine kind, or <c>null</c> for a kind this build does not recognise. Used only
-    /// to ask which of the two reasons a kind gap has — a foreign DIALECT, which the dispatch gate's engine
-    /// half stops, or the collector's own gate — so the message can name the real one. The gap itself is
-    /// decided by <see cref="IsCollectedOnEngineKind(ICollectorSchemaInfo, string?)"/> over the sweep, never
-    /// here.
+    /// The bare probe for an engine kind, null if unrecognised. Only picks which gap reason the message names.
+    /// <see cref="IsCollectedOnEngineKind(ICollectorSchemaInfo, string?)"/> decides the gap itself.
     /// </summary>
     private static CollectorTargetInfo? ProbeForKind(string? engineKind) =>
         MonitoredEngineKind.EngineOf(engineKind) switch
@@ -498,22 +375,8 @@ public static class CollectorEngineCapability
         "enabling a collector or starting a capture cannot change it.";
 
     /// <summary>
-    /// Where the same question IS answered on this target, for the gaps that have a sibling (#2625).
-    ///
-    /// <para>
-    /// "and never will" is the right thing to say about the SOURCE and the wrong thing to leave an operator
-    /// with when another collector covers the question. A stock-PostgreSQL operator reading the
-    /// <c>pg_wait_stats</c> gap message learns that Aurora's wait instrumentation is unreachable, which is
-    /// true, and concludes that wait analysis is unavailable, which is false - <c>pg_wait_sampling</c> has
-    /// been sampling the same events all along.
-    /// </para>
-    ///
-    /// <para>
-    /// Deliberately sparse. An entry is a promise that the named collector answers substantially the same
-    /// question on the same target, and a pointer at something merely adjacent is worse than none: it sends
-    /// the reader to a panel that does not answer what they asked, and spends the credibility the rest of
-    /// this message depends on. A gap with no honest sibling gets no pointer.
-    /// </para>
+    /// The sibling collector that answers the same question on a target where a collector is a gap (#2625).
+    /// Keep it sparse: a pointer to something merely adjacent is worse than none.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> CoveredInsteadBy =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -526,11 +389,8 @@ public static class CollectorEngineCapability
         };
 
     /// <summary>
-    /// The sentence appended to a permanent-gap message when <see cref="CoveredInsteadBy"/> names a sibling,
-    /// and nothing at all when it does not.
-    /// <para>#8074: it sends the reader to the sibling's own panel, the window read, and says that a trend over the
-    /// same question follows whichever source the server collects. The sibling's window read has no time axis, so
-    /// a sentence that only said "check that panel" sent a trend caller to a read that cannot answer a trend.</para>
+    /// Sentence appended to a permanent-gap message when <see cref="CoveredInsteadBy"/> names a sibling. It names
+    /// the sibling's panel and covers trend callers, since that window read has no time axis (#8074).
     /// </summary>
     private static string CoveredInsteadSuffix(string collectorName) =>
         CoveredInsteadBy.TryGetValue(collectorName, out var sibling)
@@ -540,12 +400,8 @@ public static class CollectorEngineCapability
             : string.Empty;
 
     /// <summary>
-    /// True when SOME server of this engine edition runs <paramref name="collectorName"/> — i.e. the
-    /// collector is not excluded by the engine alone.
-    /// <para>Unknown (0) editions answer TRUE. So does an unknown collector name, matching
-    /// <see cref="CollectorCatalog.AppliesTo(string, CollectorTargetInfo)"/>'s own true-on-miss default: a
-    /// typo must not silently manufacture a permanent-gap claim. The test that scans the reads' collector
-    /// names against the catalog is what keeps that default from hiding one.</para>
+    /// True when some server of this engine edition runs <paramref name="collectorName"/>. Unknown editions and
+    /// unknown names answer true, so neither can manufacture a permanent-gap claim.
     /// </summary>
     public static bool IsCollectedOnEngineEdition(string collectorName, int engineEdition)
     {
@@ -557,20 +413,7 @@ public static class CollectorEngineCapability
     }
 
     /// <summary>
-    /// The same question asked of a DEFINITION rather than a catalog name. The by-name overload above is
-    /// exactly this plus <see cref="CollectorCatalog.Find"/>'s true-on-miss lookup, so the two cannot answer
-    /// differently — there is one sweep, not two.
-    ///
-    /// <para><b>Why the pair exists (#2518).</b> By name, this function can only ever be handed a gate that
-    /// SHIPS, and a shipped gate is fixed at test time. Every assertion anyone can write against the by-name
-    /// form is therefore a statement about today's collectors, and would pass just as well against a
-    /// hard-coded set of gaps that happened to match them — which is precisely the failure the derivation
-    /// exists to prevent. Taking a definition lets a caller hand the sweep a gate it CONTROLS and move it,
-    /// so "the answer follows the gate" becomes something that can be demonstrated rather than believed.
-    /// It is the same by-name/by-definition pair
-    /// <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/> already carries,
-    /// for the same reason: the definition is the thing that owns the answer, and the name is a way of
-    /// finding one.</para>
+    /// The same question for a DEFINITION, so a test can hand the sweep a gate it controls (#2518).
     /// </summary>
     public static bool IsCollectedOnEngineEdition(ICollectorSchemaInfo definition, int engineEdition)
     {
@@ -602,9 +445,8 @@ public static class CollectorEngineCapability
     public const string SupportedVersionsDescription = "SQL Server 2016 SP2 to 2025";
 
     /// <summary>
-    /// True when a SQL Server of this probed major is older than the supported floor (#9099): a known major below
-    /// <see cref="CollectorTargetInfo.SupportedFloorMajorVersion"/> on a box that is neither Azure SQL Database nor Managed Instance
-    /// (an Azure SQL Database reports major 12, which is not a product year there). Zero is unknown and is never below.
+    /// True for a known SQL Server major below <see cref="CollectorTargetInfo.SupportedFloorMajorVersion"/> (#9099).
+    /// Zero is unknown. Azure SQL Database reports major 12, so it and Managed Instance are never below.
     /// </summary>
     public static bool IsBelowSupportedVersion(int sqlMajorVersion, int engineEdition) =>
         sqlMajorVersion is > 0 and < CollectorTargetInfo.SupportedFloorMajorVersion
@@ -612,12 +454,8 @@ public static class CollectorEngineCapability
         && engineEdition != AzureManagedInstanceEngineEdition;
 
     /// <summary>
-    /// The not-collected sentence for a collector whose SQL needs a newer engine than this SQL Server has (#9099), or <c>null</c> when it
-    /// makes no claim: the server is not SQL Server, its version is unknown (0) or Azure, the collector runs on it, or the collector's
-    /// gate is closed on every supported version too (an engine or RDS gap, which a later axis words). It asks the collector's own gate
-    /// at the real major and at each supported one, so the answer follows the gate and no list of collectors is kept here.
-    /// A server below <see cref="CollectorTargetInfo.SupportedFloorMajorVersion"/> also says which versions are supported. The
-    /// sentence does not say "never": a server upgrade is what starts the collector.
+    /// The not-collected sentence for a collector needing a newer SQL Server than this one (#9099), or null for no
+    /// claim. Asks the collector's own gate at the real major and each supported one. Never says "never".
     /// </summary>
     public static string? VersionGapMessage(
         string serverName, int engineEdition, string? engineKind, ICollectorSchemaInfo definition, AwsRdsKind awsRdsKind, int sqlMajorVersion)
@@ -664,10 +502,8 @@ public static class CollectorEngineCapability
     }
 
     /// <summary>
-    /// #12056: true when the collector runs on a server of this engine kind ONLY when the endpoint is an Amazon RDS host. A stock PostgreSQL
-    /// kind covers self-hosted and RDS servers alike, and this asks the kind alone: the stored RDS fact (<c>servers.is_aws_rds</c>) is NULL for a
-    /// PostgreSQL target until it next connects (#12551), so the kind cannot say whether such a collector is due. Aurora has the fact in its
-    /// kind and the collector applies there, so the answer is false for it.
+    /// True when the collector runs on this engine kind only against an Amazon RDS host. The kind alone cannot say
+    /// whether a stock PostgreSQL server is RDS, since the stored RDS fact stays NULL until it connects (#12056, #12551).
     /// </summary>
     public static bool NeedsAwsRdsEndpoint(ICollectorSchemaInfo definition, string? engineKind)
     {
@@ -685,11 +521,8 @@ public static class CollectorEngineCapability
     public static readonly TimeSpan RdsEndpointRunLookback = TimeSpan.FromDays(2);
 
     /// <summary>
-    /// #12296: the not-collected sentence for a collector that runs only on an Aurora or RDS endpoint (<see cref="NeedsAwsRdsEndpoint"/>) when a
-    /// PostgreSQL server of the stock kind has no run of it on record, or <c>null</c> when it does or the collector has no such gate. The stock
-    /// kind covers self-hosted and RDS servers, and the stored RDS fact is NULL for a PostgreSQL target until it next connects (#12551), so the kind
-    /// cannot say which this server is: the collector's own run record does (the worker dispatches it on an RDS endpoint and never otherwise). This is the
-    /// decision <c>DarlingPgRdsOnlyStatus</c> makes for the MCP reads, for the surfaces that cannot reach the service.
+    /// The not-collected sentence for an Aurora or RDS only collector on a stock-kind server with no run on record,
+    /// else null. The run record is the evidence, since the RDS fact can be NULL (#12296, #12551).
     /// </summary>
     /// <param name="ranRecently">True when the collector has a run for this server within <see cref="RdsEndpointRunLookback"/> of the window end.</param>
     public static string? RdsEndpointGapMessage(string serverName, string? engineKind, string collectorName, bool ranRecently)
@@ -707,13 +540,8 @@ public static class CollectorEngineCapability
     }
 
     /// <summary>
-    /// #12021: the not-collected sentence for a PostgreSQL collector this server's stored facts keep out, or <c>null</c> when it makes no claim.
-    /// Two facts decide it: the role (<paramref name="isInRecovery"/>: <c>pg_is_in_recovery()</c>, a read replica) and the major version. Each is
-    /// optional: null or 0 is a server that has not reported it yet, and a fact not known filters nothing, so the collector stays due. The
-    /// collector's own gate is asked over the swept shapes of this engine kind that match the known facts, so the answer follows the gate and no
-    /// list of collectors is kept here. A gate that closes only on the role says so (pg_index_usage_stats does not run on a replica), and one that
-    /// closes on the version says which major opens it (pg_io_stats reads <c>pg_stat_io</c>, which arrived in 16). Neither says "never": a
-    /// failover or an upgrade is what starts the collector, and the next connect reports the new fact.
+    /// The not-collected sentence for a PostgreSQL collector kept out by role (<paramref name="isInRecovery"/>) or
+    /// major version, else null. An unknown fact filters nothing. Never says "never": a failover or upgrade fixes it (#12021).
     /// </summary>
     public static string? PostgresGapMessage(string serverName, string? engineKind, ICollectorSchemaInfo definition, int postgresMajorVersion, bool? isInRecovery)
     {
@@ -784,15 +612,8 @@ public static class CollectorEngineCapability
     public const string AwsRdsWebOrExpressDescription = "Amazon RDS for SQL Server Web or Express edition";
 
     /// <summary>
-    /// True when SOME Amazon RDS for SQL Server target of this <paramref name="kind"/> runs <paramref name="definition"/> (#6894): the third
-    /// axis, after engine KIND and engine EDITION. Derived exactly like the edition axis, by asking the collector's own gate over every shape
-    /// the fact permits: the RDS fact is fixed, the Web or Express fact is fixed by the kind (#6893), the two Azure flags are fixed false (an
-    /// RDS instance is neither), and the msdb access and the SQL major version vary, because an operator can change both. A collector that is
-    /// gated on RDS only for want of msdb access or a version floor is therefore not reported as an RDS gap, and a gate that opens up stops
-    /// the claim by itself.
-    /// <para><see cref="AwsRdsKind.None"/>, a PostgreSQL collector, a PostgreSQL target and an unrecognised collector make no claim (true):
-    /// the question does not apply to them, the same way <see cref="IsCollectedOnEngineEdition(ICollectorSchemaInfo, int)"/> treats a
-    /// foreign dialect.</para>
+    /// The third axis: true when some RDS for SQL Server target of this <paramref name="kind"/> runs
+    /// <paramref name="definition"/> (#6893, #6894). No claim for <see cref="AwsRdsKind.None"/>, PostgreSQL or unknown.
     /// </summary>
     public static bool IsCollectedOnAwsRds(ICollectorSchemaInfo definition, string? engineKind, AwsRdsKind kind)
     {
@@ -814,9 +635,7 @@ public static class CollectorEngineCapability
     }
 
     /// <summary>
-    /// The kind a server's two stored RDS facts make (#6893): the RDS fact decides whether there is any claim at all, and the Web or Express
-    /// fact only refines it. A Web or Express fact without the RDS fact is no claim, because the edition limit is Amazon RDS's, not the
-    /// edition's.
+    /// Web or Express only refines the RDS fact, because the edition limit is Amazon RDS's (#6893).
     /// </summary>
     public static AwsRdsKind AwsRdsKindOf(bool isAwsRds, bool isAwsRdsWebOrExpress) =>
         !isAwsRds ? AwsRdsKind.None : isAwsRdsWebOrExpress ? AwsRdsKind.RdsWebOrExpress : AwsRdsKind.Rds;
@@ -830,11 +649,8 @@ public static class CollectorEngineCapability
     }
 
     /// <summary>
-    /// True when SOME server of this engine KIND runs <paramref name="collectorName"/> — the second axis
-    /// (#2530), and the one that separates a PostgreSQL target from a SQL Server that has never connected.
-    /// <para>An absent, unrecognised, or unclassifiable kind answers TRUE, as does an unknown collector name
-    /// — the same true-on-miss default the edition axis carries, for the same reason: nothing to ask means
-    /// nothing to claim.</para>
+    /// True when some server of this engine kind runs <paramref name="collectorName"/> (#2530).
+    /// Unknown or absent kinds and unknown collector names answer true.
     /// </summary>
     public static bool IsCollectedOnEngineKind(string collectorName, string? engineKind)
     {
@@ -844,35 +660,9 @@ public static class CollectorEngineCapability
     }
 
     /// <summary>
-    /// The engine-KIND question asked of a DEFINITION rather than a catalog name — the pair exists for the
-    /// reason the edition axis's does: by name this can only ever be handed a gate that ships, so nothing
-    /// asserted through it could distinguish a derivation from a list that happens to match.
-    ///
-    /// <para><b>The whole dispatch gate, over a sweep (#2532).</b> #2530 asked only
-    /// <see cref="CollectorCatalog.EngineMatches(ICollectorSchemaInfo, CollectorTargetInfo)"/> — the engine
-    /// half — and deliberately left the collectors' own <c>AppliesTo</c> out of it, because a gate on a
-    /// FIXABLE fact must never be reported as permanent. That is still the rule; what changed is that the
-    /// sweep now separates the fixable facts from the one the kind fixes, so the question can be asked in
-    /// full: <i>is there any target of this engine kind, under any combination of the facts the kind does not
-    /// decide, for which this collector runs?</i> <see cref="TargetsWithEngineKind"/> varies the PostgreSQL
-    /// version floors and the recovery state — an upgrade and a writer connection move those — and fixes
-    /// <see cref="CollectorTargetInfo.IsAurora"/>, which nothing moves. So <c>pg_stat_io</c>'s PG16 floor and
-    /// the writer-only autovacuum read keep the <c>unavailable</c> vocabulary, while <c>pg_wait_stats</c>
-    /// reading <c>aurora_stat_system_waits()</c> is a permanent gap on stock PostgreSQL, which is what it
-    /// is.</para>
-    ///
-    /// <para>It is still DERIVED in both directions: flip a definition's
-    /// <see cref="ICollectorSchemaInfo.TargetEngine"/> and the dialect answer flips with it; shut its
-    /// <c>AppliesTo</c> on Aurora-ness and the stock-PostgreSQL answer flips with that. Both are demonstrated
-    /// by moving a gate rather than asserted about the shipped ones
-    /// (<c>CollectorEngineCapabilityMovingGateTests</c>), and
-    /// <c>EveryFactAPostgresGateReads_IsVariedBySweepOrFixedByKind</c> is what stops the sweep quietly
-    /// leaving a fact at its default and manufacturing a gap for a collector that runs (#2518's twin).</para>
-    ///
-    /// <para><b>An unknown kind still claims nothing</b>, and the check is explicit rather than falling out
-    /// of an empty sweep: <see cref="TargetsWithEngineKind"/> yields no shapes for a token this build does
-    /// not recognise, and "no shape runs it" would otherwise read as the most confident claim in the
-    /// vocabulary instead of the silence it has to be.</para>
+    /// The engine-kind question for a DEFINITION, so tests can move a gate (#2532). It asks the whole dispatch gate
+    /// over <see cref="TargetsWithEngineKind"/>. An unknown kind claims nothing, checked explicitly because an empty
+    /// sweep would read as a permanent gap.
     /// </summary>
     public static bool IsCollectedOnEngineKind(ICollectorSchemaInfo definition, string? engineKind)
     {
@@ -896,27 +686,10 @@ public static class CollectorEngineCapability
     }
 
     /// <summary>
-    /// The <c>not_collected</c> explanation for a read whose collector cannot run on this server's engine, or
-    /// <c>null</c> when the engine DOES support it (in which case the read keeps its own miss vocabulary —
-    /// <c>empty</c> for a genuine all-clear, <c>unavailable</c> for a gap worth chasing).
-    ///
-    /// <para>Returning the decision and the words as ONE value is deliberate: a caller that asked "is it
-    /// gated?" and then separately built a message could answer one question and print the other.</para>
-    ///
-    /// <para><b>KIND before EDITION (#2530).</b> A PostgreSQL target's <paramref name="engineEdition"/> is 0,
-    /// which the edition axis reads as "no claim" — correctly, since it genuinely knows nothing. Asking the
-    /// kind axis first is what turns that silence into the true answer, and it must stay first: reversing the
-    /// order would return null for every PostgreSQL target and the read would fall back to
-    /// <c>unavailable</c>, which is exactly the wrong-cause message this closes.</para>
-    ///
-    /// <para><paramref name="engineKind"/> is <c>null</c> for a target whose kind the store does not record —
-    /// a pre-#2530 row, a server that has not connected since the rung landed, or a SKU with no engine-kind
-    /// column at all (Lite, which has no PostgreSQL target seam). Null makes NO claim on this axis; the
-    /// edition axis then answers exactly as it did before.</para>
-    ///
-    /// <para><paramref name="awsRdsKind"/> is REQUIRED, like <paramref name="engineKind"/>, so each call site decides it in the open (#6894):
-    /// pass the surface's real Amazon RDS fact, or an explicit <see cref="AwsRdsKind.None"/> where it has none or cannot apply (a PostgreSQL
-    /// panel, a collector with no RDS gate). <see cref="AwsRdsKind.None"/> makes no RDS claim.</para>
+    /// The not-collected explanation when this server's engine cannot run the collector, else null.
+    /// The kind axis comes before edition (#2530): a PostgreSQL edition is 0, so edition alone returns no claim.
+    /// A null <paramref name="engineKind"/> makes no kind claim. <paramref name="awsRdsKind"/> is required
+    /// so each call site decides it (#6894).
     /// </summary>
     public static string? NotCollectedMessage(string serverName, int engineEdition, string? engineKind, string collectorName, AwsRdsKind awsRdsKind, IReadOnlyCollection<string>? extensionsNotOffered = null, int sqlMajorVersion = 0, int postgresMajorVersion = 0, bool? postgresIsInRecovery = null)
     {
@@ -1048,10 +821,8 @@ public static class CollectorEngineCapability
     };
 
     /// <summary>
-    /// #8913: the collectors whose whole job is one optional extension that Amazon Aurora PostgreSQL does not offer. The extension is
-    /// absent from <c>pg_available_extensions</c> there, so no setup step exists, and a precondition that sends the operator to a
-    /// parameter-group change and a reboot cannot work. #12551: the engine kind alone answers this first
-    /// (<see cref="ManagedPostgresExtensions"/>), so the stored extension census does not decide what these two read.
+    /// Collectors wholly dependent on an extension Aurora does not offer. No setup step exists there, so no
+    /// precondition is reported (#8913). The engine kind alone answers this (#12551).
     /// </summary>
     public static readonly IReadOnlySet<string> AuroraOptionalExtensionCollectors = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -1060,10 +831,8 @@ public static class CollectorEngineCapability
     };
 
     /// <summary>
-    /// The extensions a server's newest census shows as absent, narrowed to the ones <paramref name="collectorName"/> cannot run without,
-    /// or <c>null</c> when <paramref name="engineKind"/> is not Aurora, the collector is not one of
-    /// <see cref="AuroraOptionalExtensionCollectors"/>, or the census does not say the extension is absent. Unknown is not absent: a
-    /// census that has not run, or a server that offers the extension, makes no claim.
+    /// Census-absent extensions <paramref name="collectorName"/> cannot run without, or null when not Aurora or
+    /// not an <see cref="AuroraOptionalExtensionCollectors"/> entry. Unknown is not absent.
     /// </summary>
     public static string? AuroraAbsentExtensionOf(string? engineKind, string collectorName, IReadOnlyCollection<string>? extensionsNotOffered)
     {
@@ -1125,11 +894,8 @@ public static class CollectorEngineCapability
     }
 
     /// <summary>
-    /// The note for the tempdb file latency chart on an Azure SQL Database, or null anywhere else (#6861). The file_io_stats
-    /// collector does run there, so <see cref="NotCollectedMessage"/> has no gap to report, but it reads
-    /// <c>sys.dm_io_virtual_file_stats(DB_ID(), NULL)</c>, which returns only the current database's files, so tempdb's files are
-    /// never among the rows. The Lite tab and the Darling viewer both show this sentence, in the wording of the engine-edition
-    /// gap above and ending on the same <see cref="PermanentGapEpilogue"/>.
+    /// The tempdb file latency note on Azure SQL Database, else null (#6861). file_io_stats runs there, but
+    /// <c>sys.dm_io_virtual_file_stats(DB_ID(), NULL)</c> returns only the current database's files.
     /// </summary>
     public static string? TempDbFileIoNotCollectedMessage(string serverName, int engineEdition) =>
         engineEdition == AzureSqlDatabaseEngineEdition

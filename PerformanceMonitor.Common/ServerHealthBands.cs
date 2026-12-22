@@ -557,12 +557,12 @@ namespace PerformanceMonitor.Common
 
         /// <summary>
         /// Freshness from a read that only sees collections from <paramref name="searchedFromUtc"/> on (#3935, #3967): with
-        /// none, a server registered earlier is Offline, else never-collected. See the <c>attempted</c> overload (#8464).
+        /// none, an older registration is Offline, else never-collected. See the <c>attempted</c> overload (#8464).
         /// </summary>
-        /// <param name="lastCollectionUtc">The newest collection the read found, or null when it found none.</param>
-        /// <param name="registeredAtUtc">When the server was registered for collection, or null when unknown.</param>
-        /// <param name="searchedFromUtc">The earliest instant the read could have found a collection at.</param>
-        /// <param name="nowUtc">The reference instant the ladder measures age from.</param>
+        /// <param name="lastCollectionUtc">Newest collection the read found, or null.</param>
+        /// <param name="registeredAtUtc">Registration time, or null when unknown.</param>
+        /// <param name="searchedFromUtc">Earliest instant the read could have found a collection at.</param>
+        /// <param name="nowUtc">Reference instant for age.</param>
         public static ServerFreshness ClassifyFreshness(
             DateTime? lastCollectionUtc,
             DateTime? registeredAtUtc,
@@ -704,8 +704,8 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// CPU band: &gt;= 95% Critical, &gt;= 80% Warning, no bandable percentage Unknown (#3271). The percentage must be of a
-        /// fixed capacity (#3267): PI's CPU is of allocated capacity, so serverless bands on ACU utilization (#3281).
+        /// CPU band: 95% or more Critical, 80% Warning, none Unknown (#3271). A percentage of fixed capacity only (#3267), so
+        /// serverless bands on ACU utilization (#3281).
         /// </summary>
         /// <param name="cpuPercentForAlert">Total non-idle CPU, from whichever collector has it.</param>
         /// <param name="capacityUtilizationPercent">Percent of the capacity ceiling in use, or null.</param>
@@ -758,14 +758,13 @@ namespace PerformanceMonitor.Common
             RatePerHour(blockingCount, window, ServerHealthThresholds.BlockingRateMinimumWindow);
 
         /// <summary>
-        /// Blocking band (#3539): longest single block, then events per HOUR, then the wait arm's Warning. No source is Unknown
-        /// (#3272). Wait arms are not rate-normalised. An unrateable window (#3368) reads Warning above zero, Unknown at zero.
-        /// The tiers suit <c>blocked_process_reports</c>: DMV snapshot counts are coarser.
+        /// Blocking band (#3539): longest block, then events per hour, then the wait arm. No source is Unknown (#3272). An
+        /// unrateable window (#3368) is Warning above zero. Wait arms are not rate-normalised. Tiers suit blocked_process_reports.
         /// </summary>
         /// <param name="blockingCountOrNullWhenUnmeasured">Events in the window, or null with no blocking source.</param>
         /// <param name="maxBlockedSeconds">The longest single block in the window.</param>
-        /// <param name="peakSnapshotWaitSeconds">#7028: largest gated snapshot total in seconds, or null (Lite). The arm needs
-        /// a value and a snapshot tier above 0.</param>
+        /// <param name="peakSnapshotWaitSeconds">#7028: largest gated snapshot total in seconds, or null (Lite). Needs a
+        /// snapshot tier above 0.</param>
         /// <param name="window">How long the count covers. Required, so a bare count is never banded.</param>
         public static HealthSeverity BlockingSeverity(
             long? blockingCountOrNullWhenUnmeasured,
@@ -978,11 +977,10 @@ namespace PerformanceMonitor.Common
             RatePerHour(deadlockCount, window, ServerHealthThresholds.DeadlockRateMinimumWindow);
 
         /// <summary>
-        /// Deadlock band (#3368): deadlocks per HOUR against <paramref name="thresholds"/>. No source is Unknown (#3272).
-        /// An unrateable window reads Warning above zero and Unknown at zero, never Critical.
+        /// Deadlock band (#3368): deadlocks per hour. No source is Unknown (#3272). An unrateable window reads Warning above
+        /// zero and Unknown at zero, never Critical.
         /// </summary>
-        /// <param name="deadlockCount">Deadlocks in the window, or null with no source (#3525). PostgreSQL differences
-        /// <c>pg_stat_database.deadlocks</c> (#3539), so it is null below two samples.</param>
+        /// <param name="deadlockCount">Count, or null with no source (#3525). PostgreSQL needs two samples (#3539).</param>
         /// <param name="window">How long that count covers. Required, so a bare count is never banded.</param>
         /// <param name="thresholds">The store's tiers. Required, so surfaces match <c>get_alert_settings</c>.</param>
         public static HealthSeverity DeadlockSeverity(
@@ -1639,13 +1637,12 @@ namespace PerformanceMonitor.Common
             note is not null && note.Contains(DidNotLookNoteWords, StringComparison.Ordinal);
 
         /// <summary>
-        /// Whether the newest DENIAL postdates the newest SUCCESS, so <c>last_error</c> (one undated slot) is current (#3010).
-        /// Not an input to <see cref="Classify"/>.
+        /// Whether the newest denial postdates the newest success, so the undated <c>last_error</c> is current (#3010).
         /// </summary>
-        /// <param name="permissionDeniedCount">PERMISSIONS runs in the window (<c>permission_denied_count</c>).</param>
+        /// <param name="permissionDeniedCount">PERMISSIONS runs in the window.</param>
         /// <param name="errorCount">ERROR runs in the window. Any makes this false.</param>
-        /// <param name="lastSuccessTimeUtc">Newest SUCCESS/SKIPPED, or null when none, so any denial is newest.</param>
-        /// <param name="lastDeniedTimeUtc">Newest PERMISSIONS (<c>last_denied_time</c>). Null returns false.</param>
+        /// <param name="lastSuccessTimeUtc">Newest SUCCESS/SKIPPED, or null, so any denial is newest.</param>
+        /// <param name="lastDeniedTimeUtc">Newest PERMISSIONS. Null returns false.</param>
         public static bool DeniedSinceLastSuccess(
             long permissionDeniedCount,
             long errorCount,
@@ -1669,10 +1666,10 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// A collector that stored rows and now reports a named skip every cycle has regressed (#3819): the status arms need
-        /// <c>successCount == 0</c> and miss it. Takes instants because the skip words live in the collector assembly.
+        /// A collector that stored rows and now reports a named skip every cycle has regressed (#3819). Takes instants because
+        /// the skip words live in the collector assembly.
         /// </summary>
-        /// <param name="lastRunTimeUtc">Newest run of ANY status. Null means no row in the window.</param>
+        /// <param name="lastRunTimeUtc">Newest run of any status. Null means no row in the window.</param>
         /// <param name="lastNonSkipTimeUtc">Newest run that was not a named skip. Null means every run was a skip.</param>
         /// <param name="lastProductiveTimeUtc">Newest run that stored rows. Null means nothing to regress from.</param>
         public static bool RegressedFromProductive(
@@ -1709,17 +1706,14 @@ namespace PerformanceMonitor.Common
         public const long ProductiveZeroRunStreak = 3;
 
         /// <summary>
-        /// A collector that stored rows and now records SUCCESS with zero rows run after run has regressed (#3885), disjoint
-        /// from <see cref="RegressedFromProductive"/>. Activity-sourced collectors also need
+        /// Stored rows before, now zero-row SUCCESS run after run (#3885). Activity-sourced collectors also need
         /// <see cref="ActivitySourcedQuietBar"/> (#4620). Event and on-load collectors are excluded.
         /// </summary>
-        /// <param name="collectorName">For the two exclusions. Null is neither event nor on-load.</param>
-        /// <param name="trailingZeroRowSuccessRuns">Zero-row SUCCESS runs counting back from the newest. Any other outcome
-        /// resets it.</param>
+        /// <param name="collectorName">For the two exclusions. Null is neither.</param>
+        /// <param name="trailingZeroRowSuccessRuns">Consecutive zero-row SUCCESS runs counting back from the newest.</param>
         /// <param name="lastProductiveTimeUtc">Newest run that stored rows. Null means nothing to regress from.</param>
         /// <param name="frequencyMinutes">Effective interval (#7242), activity-sourced arm only. Zero or less: wall clock.</param>
-        /// <param name="observedQuietMinutes">Observed quiet minutes of the streak (<see cref="ObservedQuietGaps.Minutes"/>),
-        /// or null to use runs times the interval.</param>
+        /// <param name="observedQuietMinutes">Observed quiet minutes (<see cref="ObservedQuietGaps.Minutes"/>), or null.</param>
         public static bool ProducedThenStopped(
             string? collectorName,
             long trailingZeroRowSuccessRuns,
@@ -1729,11 +1723,11 @@ namespace PerformanceMonitor.Common
             ProducedThenStopped(collectorName, trailingZeroRowSuccessRuns, lastProductiveTimeUtc, DateTime.UtcNow, frequencyMinutes, observedQuietMinutes);
 
         /// <summary>
-        /// The clock-aware overload (#4473). Interval-sourced collectors can gap longer than their cadence, so they also need
-        /// <see cref="QueryStoreLongestIntervalSlack"/> strictly exceeded since <paramref name="lastProductiveTimeUtc"/>.
-        /// Activity-sourced ones (#4620) use <see cref="ActivitySourcedQuietBar"/>.
+        /// Clock-aware overload (#4473). Interval-sourced collectors can gap past cadence, so they also need more than
+        /// <see cref="QueryStoreLongestIntervalSlack"/> since <paramref name="lastProductiveTimeUtc"/>. Activity-sourced use
+        /// <see cref="ActivitySourcedQuietBar"/> (#4620).
         /// </summary>
-        /// <param name="nowUtc">The instant to measure the gap against, a parameter so tests can hold the clock still.</param>
+        /// <param name="nowUtc">The instant to measure the gap against.</param>
         /// <param name="frequencyMinutes">Effective interval (#7242). Zero or less: activity arm uses wall clock alone.</param>
         /// <param name="observedQuietMinutes">Observed quiet minutes (<see cref="ObservedQuietGaps.Minutes"/>), or null to use
         /// <paramref name="trailingZeroRowSuccessRuns"/> times the interval.</param>
@@ -1814,13 +1808,13 @@ namespace PerformanceMonitor.Common
             && nowUtc - lastProductiveTimeUtc.Value > ActivitySourcedQuietBar;
 
         /// <summary>
-        /// The zero-row streak ESTIMATED from two instants and the shipped cadence (#3885), so a stall reads high on purpose.
-        /// Counting runs would cost a fleet-wide sort (#3735). Cadence 0 returns 0.
+        /// Estimates the zero-row streak from two instants and the cadence (#3885), so a stall reads high on purpose. Counting
+        /// runs would cost a fleet-wide sort (#3735). Cadence 0 returns 0.
         /// </summary>
-        /// <param name="lastRunTimeUtc">The newest run of ANY status (<c>last_run_time</c>).</param>
-        /// <param name="lastStreakBreakTimeUtc">Newest run that was NOT a zero-row success. Null makes the total the answer.</param>
-        /// <param name="totalRuns">Runs in the window, the answer when nothing breaks the streak.</param>
-        /// <param name="frequencyMinutes">The collector's shipped cadence in minutes.</param>
+        /// <param name="lastRunTimeUtc">Newest run of any status.</param>
+        /// <param name="lastStreakBreakTimeUtc">Newest run that was not a zero-row success. Null makes the total the answer.</param>
+        /// <param name="totalRuns">Runs in the window.</param>
+        /// <param name="frequencyMinutes">The collector's shipped cadence.</param>
         public static long EstimateTrailingZeroRowSuccessRuns(
             DateTime? lastRunTimeUtc,
             DateTime? lastStreakBreakTimeUtc,
@@ -1891,18 +1885,17 @@ namespace PerformanceMonitor.Common
                 : band;
 
         /// <summary>
-        /// Whether every success stored nothing and every run since the newest is <see cref="ExtensionMissing"/> (#9101).
-        /// Without this the extension-missing arm needs no success and the row bands FAILING after a day. A Performance
-        /// Insights collector past the STALE cutoff qualifies even with rows: PI off is the operator's setting (#11926, #12431).
+        /// Every success stored nothing and every later run is <see cref="ExtensionMissing"/> (#9101), else the row bands
+        /// FAILING after a day. A Performance Insights collector past the STALE cutoff qualifies even with rows (#11926, #12431).
         /// </summary>
         /// <param name="totalRuns">Every run in the window.</param>
         /// <param name="successCount">Runs recorded SUCCESS.</param>
         /// <param name="extensionMissingCount">Runs recorded <c>EXTENSION_MISSING</c>.</param>
-        /// <param name="lastRunTimeUtc">The newest run of any status (<c>last_run_time</c>).</param>
-        /// <param name="lastNonSkipTimeUtc">The newest run that was not a named skip (<c>last_non_skip_time</c>).</param>
-        /// <param name="lastProductiveTimeUtc">The newest run that stored rows (<c>last_productive_time</c>).</param>
-        /// <param name="collectorName">Only a Performance Insights collector reads it (#11926, #12431).</param>
-        /// <param name="hoursSinceLastSuccess">Hours since the newest success, Performance Insights only.</param>
+        /// <param name="lastRunTimeUtc">Newest run of any status.</param>
+        /// <param name="lastNonSkipTimeUtc">Newest run that was not a named skip.</param>
+        /// <param name="lastProductiveTimeUtc">Newest run that stored rows.</param>
+        /// <param name="collectorName">Read only for a Performance Insights collector (#11926, #12431).</param>
+        /// <param name="hoursSinceLastSuccess">Performance Insights only.</param>
         /// <param name="frequencyMinutes">The collector's cadence, Performance Insights only.</param>
         public static bool EmptySuccessesBeforeExtensionMissing(
             long totalRuns,
@@ -2085,11 +2078,11 @@ namespace PerformanceMonitor.Common
 
         /// <summary>
         /// The sentence a regressed collector carries (#3819), or null. It names a restart or upgrade because nothing changed
-        /// on the monitored server. A skip stores nothing, so <paramref name="rowsInPriorWindow"/> is all pre-regression.
+        /// on the monitored server.
         /// </summary>
-        /// <param name="rowsInPriorWindow">Rows stored over the window (<c>rows_stored</c>).</param>
-        /// <param name="lastNonSkipTimeUtc">The newest run that was not a named skip.</param>
-        /// <param name="currentStatus">The status reported since. Null where a surface does not read it, which answers null.</param>
+        /// <param name="rowsInPriorWindow">Rows stored over the window. A skip stores nothing, so all are pre-regression.</param>
+        /// <param name="lastNonSkipTimeUtc">Newest run that was not a named skip.</param>
+        /// <param name="currentStatus">Status reported since. Null where a surface does not read it, which answers null.</param>
         public static string? FormatRegressedFromProductiveFinding(
             long rowsInPriorWindow,
             DateTime? lastNonSkipTimeUtc,
@@ -2119,11 +2112,9 @@ namespace PerformanceMonitor.Common
             Math.Max(StaleFloorHours, StaleCadenceMultiplier * (frequencyMinutes / 60.0));
 
         /// <summary>
-        /// Bands one collector's trailing-window roll-up. Order: NEVER_RUN, EXTENSION_MISSING (#3240), NO_PERMISSIONS, STOPPED,
-        /// FAILING, STALE, WARNING (failure or abandon rate, or a half-failed newest run note, #4748), HEALTHY.
-        /// <paramref name="latestRunNote"/> is read only where HEALTHY would return. <paramref name="abandonedCount"/> counts
-        /// #2673 budget give-ups. <paramref name="hoursSinceLastSuccess"/> is 999 for never. <paramref name="hoursSinceLastRun"/>
-        /// counts any status. On-load collectors pass a 1440 <paramref name="frequencyMinutes"/> (#4000, #3929).
+        /// Bands a collector's window roll-up, in order: NEVER_RUN, EXTENSION_MISSING (#3240), NO_PERMISSIONS, STOPPED,
+        /// FAILING, STALE, WARNING (failure or abandon rate #2673, or half-failed newest note #4748), HEALTHY.
+        /// <paramref name="hoursSinceLastSuccess"/> is 999 for never. On-load collectors pass 1440 (#4000, #3929).
         /// </summary>
         public static string Classify(
             long totalRuns,
@@ -2323,17 +2314,15 @@ namespace PerformanceMonitor.Common
             && (long)failed * 2 >= total;
 
         /// <summary>
-        /// The note a collector's non-failing runs left (#1837), qualified by how much of the window carried it. Empty when
-        /// there is none. Not a band: <see cref="Classify"/> reads only the newest partial-failure note (#4748), since an empty
-        /// target must read HEALTHY.
+        /// The note a collector's non-failing runs left (#1837), qualified by how much of the window carried it, or empty. Not a
+        /// band: <see cref="Classify"/> reads only the newest partial-failure note (#4748), since an empty target reads HEALTHY.
         /// </summary>
-        /// <param name="lastNote">The NEWEST run's note (<c>last_note</c>, #1855). Null or blank renders nothing.</param>
-        /// <param name="noteCount">Runs in the window that carried a note (<c>note_count</c>).</param>
-        /// <param name="totalRuns">Runs in the window (<c>total_runs</c>).</param>
+        /// <param name="lastNote">Newest run's note (#1855). Null or blank renders nothing.</param>
+        /// <param name="noteCount">Runs in the window that carried a note.</param>
+        /// <param name="totalRuns">Runs in the window.</param>
         /// <param name="collectorName">Decides whether an empty enumeration is worth qualifying
         /// (<see cref="ExpectsUserDatabases"/>).</param>
-        /// <param name="targetHasUserDatabases">User databases seen in the window (#1852). False is silent, and the fleet
-        /// rollup passes nothing.</param>
+        /// <param name="targetHasUserDatabases">User databases seen in the window (#1852). False is silent.</param>
         /// <param name="readSource">#6254: where the newest run read from. Null or blank adds nothing.</param>
         public static string FormatCollectionNote(
             string? lastNote,
@@ -2589,14 +2578,14 @@ namespace PerformanceMonitor.Common
             + "what the monitored engine counted.";
 
         /// <summary>
-        /// The sentence for a collector that spent time and stored nothing (#3017, #3160), empty when rows were stored. Not a
-        /// band: a zero can be correct (#1852). Runs with a note defer to it (#2511). Any faulted run withholds "read and found
-        /// nothing" (#3754). PERMISSIONS, EXTENSION_MISSING, ABANDONED and YIELDED are not counted as faults.
+        /// The sentence for a collector that spent time and stored nothing (#3017, #3160), empty when rows were stored. Noted
+        /// runs defer to the note (#2511), and a faulted run withholds "read and found nothing" (#3754). PERMISSIONS,
+        /// EXTENSION_MISSING, ABANDONED and YIELDED do not count as faults.
         /// </summary>
-        /// <param name="faultedRuns"><c>error_count + session_missing_count</c>: runs that recorded a fault.</param>
-        /// <param name="isEventCollector"><see cref="IsEventCollector"/> for the row, which picks the resting-state sentence.</param>
-        /// <param name="rowsStored">Rows the window's runs stored (<c>rows_stored</c>). Positive = silent.</param>
-        /// <param name="totalRuns">Runs in the window (<c>total_runs</c>), the spend this qualifies.</param>
+        /// <param name="faultedRuns"><c>error_count + session_missing_count</c>.</param>
+        /// <param name="isEventCollector"><see cref="IsEventCollector"/>, which picks the resting-state sentence.</param>
+        /// <param name="rowsStored">Rows the window's runs stored. Positive is silent.</param>
+        /// <param name="totalRuns">Runs in the window.</param>
         /// <param name="deniedSinceLastSuccess"><see cref="DeniedSinceLastSuccess"/> for the same row.</param>
         /// <param name="noteCount">Runs that recorded a note about what the run found (#3160).</param>
         /// <param name="newestRunDidNotLook">The newest note says it did not look (#12153), so claim no read.</param>
@@ -2815,12 +2804,12 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// #7242: the gaps between runs of one zero-row streak, so quiet time needs no interval. Each gap is capped at
-    /// <see cref="GapCapMinutes"/>, so service downtime counts only the cap.
+    /// #7242: gaps between runs of one zero-row streak. Each is capped at <see cref="GapCapMinutes"/>, so downtime counts
+    /// only the cap.
     /// </summary>
-    /// <param name="Runs">How many runs came after the run that broke the streak.</param>
-    /// <param name="ShortGapMinutes">The sum of the gaps of <see cref="GapFloorMinutes"/> or less.</param>
-    /// <param name="LongGapMinutes">Each gap longer than <see cref="GapFloorMinutes"/>, in minutes.</param>
+    /// <param name="Runs">Runs after the run that broke the streak.</param>
+    /// <param name="ShortGapMinutes">Sum of the gaps of <see cref="GapFloorMinutes"/> or less.</param>
+    /// <param name="LongGapMinutes">Each gap longer than <see cref="GapFloorMinutes"/>.</param>
     public sealed record ObservedQuietGaps(long Runs, double ShortGapMinutes, IReadOnlyList<double> LongGapMinutes)
     {
         /// <summary>No gap is capped below this, so a store sums gaps up to it and lists the longer ones.</summary>
@@ -3011,16 +3000,16 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>One server's sweep-pressure answer: verdict, numbers and the #2446 peak travel together.</summary>
-    /// <param name="BusyMsPerMinute">Amortized milliseconds of collector work per minute of wall time.</param>
+    /// <param name="BusyMsPerMinute">Amortized collector work per wall-clock minute.</param>
     /// <param name="BusyPercent"><paramref name="BusyMsPerMinute"/> against <see cref="SweepPressureClassifier.SweepBudgetMs"/>.</param>
-    /// <param name="Verdict">OK / AT_RISK / SATURATED, the SUSTAINED answer only.</param>
-    /// <param name="PeakCycleMs">Body cost on the cycle where every cadence coincides.</param>
+    /// <param name="Verdict">OK / AT_RISK / SATURATED, the sustained answer only.</param>
+    /// <param name="PeakCycleMs">Cost on the cycle where every cadence coincides.</param>
     /// <param name="PeakCyclePercent"><paramref name="PeakCycleMs"/> against the same budget.</param>
-    /// <param name="PeakCycleRisk">FITS / BODY_OVERRUN, the SINGLE-SWEEP answer. Never a verdict value.</param>
-    /// <param name="PeakCollectorName">The largest contributor to that cycle, or null when nothing is scheduled.</param>
-    /// <param name="PeakCollectorPeakRunMs">Its HEAVY single-run cost (<see cref="SweepPressureClassifier.PeakRunMs"/>).</param>
-    /// <param name="PeakCollectorAvgDurationMs">Its MEAN single-run cost. A gap from the peak means bimodal.</param>
-    /// <param name="PeakCollectorFrequencyMinutes">Its cadence, which makes its amortized share small.</param>
+    /// <param name="PeakCycleRisk">FITS / BODY_OVERRUN, the single-sweep answer. Never a verdict value.</param>
+    /// <param name="PeakCollectorName">Largest contributor to that cycle, or null when nothing is scheduled.</param>
+    /// <param name="PeakCollectorPeakRunMs">Its heavy single-run cost (<see cref="SweepPressureClassifier.PeakRunMs"/>).</param>
+    /// <param name="PeakCollectorAvgDurationMs">Its mean run cost. A gap from the peak means bimodal.</param>
+    /// <param name="PeakCollectorFrequencyMinutes">Its cadence.</param>
     public sealed record SweepPressure(
         double BusyMsPerMinute,
         double BusyPercent,
