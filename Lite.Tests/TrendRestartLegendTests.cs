@@ -205,7 +205,7 @@ public sealed class TrendRestartLegendTests
         {
             var found = new List<string>();
             var chart = TrendChart(series, Sentence, out var plotted);
-            var helper = new ChartHoverHelper(chart, "ms/sec");
+            var helper = new ChartHoverHelper(chart, "ms/sec", displayZone: null);
             helper.Add(plotted, series);
 
             // The first height at which the legend shows the sentence's start and an ellipsis.

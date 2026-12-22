@@ -239,7 +239,7 @@ public sealed class RdsLogEventIngestor
 
         /* The held stderr entry moves with the marker and only when it advanced, as the csvlog carry does. The position is
            saved past it all the same (below): a restart between here and the next read loses the one entry held. */
-        if (entryKey is not null && resumeAdvanced)
+        if (entryKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
             _entryCarry.Commit(entryKey, entryFileName, nextEntry);
         }
