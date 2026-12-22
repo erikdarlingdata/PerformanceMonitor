@@ -62,22 +62,14 @@ public static partial class TimescaleSupport
     internal const string EarlierFloorMarker = "/* coverage-floor:earlier */";
 
     /// <summary>
-    /// #4539: for each rollup PRESENT in <paramref name="availability"/>, its materialization's OLDEST chunk, the identity
-    /// the floor cache keys on. A floor moves only when the oldest chunk changes (retention drops it, or an older backfill
-    /// creates an earlier one), so this catalog read lets <see cref="DetectRollupCoverageAsync"/> skip re-sorting a chunk
-    /// that has not moved. A rollup with no chunks reads a NULL chunk name, which the caller treats as "always measure".
+    /// For each rollup present in <paramref name="availability"/>, its oldest materialization chunk, the floor cache's
+    /// identity (#4539). A rollup with no chunks reads NULL, meaning "always measure".
     ///
-    /// <para>Also reads the materialization hypertable identity. A DROP and re-CREATE of the aggregate mints a new
-    /// hypertable whose first chunk can reuse a previous incarnation's generated chunk name, so the chunk name alone is not
-    /// a reliable identity. Either changing means re-measure.</para>
+    /// <para>The identity also holds the materialization hypertable, since a re-created aggregate can reuse a chunk name, and
+    /// the database OID, since a recreated database reproduces both (#4957).</para>
     ///
-    /// <para>#4957: every row also carries the database's OID. A database dropped and recreated under the same name with
-    /// the same layout reproduces both names, and the floor cache is held per store, so the OID is the third part of the
-    /// identity.</para>
-    ///
-    /// <para>#5808: one row per raw table in <see cref="RolledRawTables"/> (<c>is_raw</c> true) gives its oldest chunk, NULL
-    /// when it has none. Raw retention is <c>drop_chunks</c>, so <see cref="MeasureRollupCoverageAsync"/> re-reads the raw
-    /// floor on the same probe instead of serving a floor the drop made too early.</para>
+    /// <para>Raw tables (<c>is_raw</c>) report their oldest chunk too, so the raw floor is re-read after
+    /// <c>drop_chunks</c> (#5808).</para>
     /// </summary>
     public static string? RollupOldestChunkSql(RollupAvailability availability)
     {
@@ -294,11 +286,9 @@ LEFT JOIN LATERAL (
     internal readonly record struct RollupFloorPlan(IReadOnlySet<string> Inline, IReadOnlySet<string> Background);
 
     /// <summary>
-    /// #4957: which present views of <paramref name="oldestNow"/> a coverage cycle can serve from
-    /// <paramref name="cached"/>. A view with no entry or a changed identity (oldest chunk, materialization hypertable or
-    /// database OID) is <see cref="RollupFloorPlan.Inline"/>. A view with a matching identity and an entry at least
-    /// <see cref="RollupFloorMaxReuse"/> old is <see cref="RollupFloorPlan.Background"/> (#5808). A view with no chunk
-    /// (NULL chunk name) matches like any identity, since its first chunk changes it.
+    /// Which views a coverage cycle serves from <paramref name="cached"/> (#4957): a changed or missing identity is
+    /// <see cref="RollupFloorPlan.Inline"/>, a matching one at least <see cref="RollupFloorMaxReuse"/> old is
+    /// <see cref="RollupFloorPlan.Background"/> (#5808).
     /// </summary>
     internal static RollupFloorPlan PlanRollupFloorMeasurements(
         IReadOnlyDictionary<string, RollupFloorCacheEntry> cached,
@@ -336,12 +326,9 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #5329: the bounded "anything earlier than the cached floor?" read for <paramref name="views"/>, one column each,
-    /// <c>$1</c>, <c>$2</c>... being each view's cached floor. <c>min(m.bucket) ... WHERE m.bucket &lt; floor</c> is answered
-    /// from chunk constraints and, on a compressed chunk, batch metadata, so a rollup with nothing earlier costs a metadata
-    /// read, not the cold sort of <see cref="RollupColdFloorSql"/>. A non-NULL answer IS the new floor. NULL means the cached
-    /// floor stands. The statement carries <see cref="EarlierFloorMarker"/> and the cold probe <see cref="ColdFloorMarker"/>,
-    /// which the floor-cache tests count to prove the cold probe is not re-run.
+    /// The "anything earlier than the cached floor?" read, one column per view with its floor as a parameter (#5329). The
+    /// bounded <c>min</c> is answered from chunk constraints and batch metadata, not a cold sort. A non-NULL answer is the new
+    /// floor. Carries <see cref="EarlierFloorMarker"/>, which the floor-cache tests count.
     /// </summary>
     internal static string RollupEarlierFloorProbeSql(IReadOnlyList<string> views)
         => RollupEarlierFloorProbeSql(views, Array.Empty<string>());
@@ -432,11 +419,8 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #4957: writes one coverage cycle's result into a store's cache, touching only what that cycle measured: a measured
-    /// view gets its new entry (or none when empty), a view whose rollup is gone is dropped, every other view is left as
-    /// the cache holds it. The cycle's result came from a snapshot taken before the slow measure, so overwriting the whole
-    /// cache would undo a newer measurement made meanwhile by another data source or the background re-measure. For a view
-    /// both cycles measured, the last writer wins.
+    /// Writes one cycle's result into a store's cache, touching only what it measured (#4957): the cycle's snapshot predates
+    /// the slow measure, so overwriting everything would undo newer measurements.
     /// </summary>
     internal static void ApplyRollupFloorMeasurements(
         Dictionary<string, RollupFloorCacheEntry> cache,
@@ -464,22 +448,15 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// Every rollup's materialized floor and every rolled raw table's oldest row, from the per-store floor cache
-    /// (<see cref="MeasureRollupCoverageAsync"/> says where each floor comes from). <paramref name="availability"/> comes from
-    /// <see cref="DetectRollupsAsync"/> in the same probe cycle and decides which relations are named.
+    /// (<see cref="MeasureRollupCoverageAsync"/>). <paramref name="availability"/> comes from <see cref="DetectRollupsAsync"/>
+    /// in the same cycle.
     ///
-    /// <para>A DAILY rollup's floor is the day-FLOOR of its oldest hourly bucket, so it can read up to a day earlier than
-    /// its hourly source. That over-claims coverage by at most one bucket, the semantics the arming gate already runs on.</para>
+    /// <para>A daily rollup's floor is day-floored, so it can over-claim by one bucket.</para>
     ///
-    /// <para>#4539: a floor is re-measured only for a rollup whose oldest materialization chunk changed. <c>min(bucket)</c>
-    /// on a compressed chunk sorts all of its batches by batch metadata before decompressing the first, which is heavy
-    /// temp I/O every five minutes on a store whose oldest Query Store rollup chunks hold tens of thousands of batches.
-    /// <see cref="RollupOldestChunkSql"/> decides which rollups need the sort. A reused floor can only be LATER than the
-    /// true one, the conservative direction for routing.</para>
-    ///
-    /// <para>#5329: each reused view is also asked "is any bucket earlier than the floor I hold?"
-    /// (<see cref="RollupEarlierFloorProbeSql"/>), because a fill of earlier buckets usually lands in the chunk the cache
-    /// already knows and moves neither identity. #5808: a failed catalog read serves the cached floors and queues the aged
-    /// ones to the background drain. A plain-PostgreSQL store has no rollup present and never reads the catalog.</para>
+    /// <para>A floor is re-measured only when the oldest chunk changed (<see cref="RollupOldestChunkSql"/>), since
+    /// <c>min(bucket)</c> on a compressed chunk is heavy temp I/O (#4539). A reused floor can only be later than the true
+    /// one, the safe direction. Each reused view is also probed for earlier buckets
+    /// (<see cref="RollupEarlierFloorProbeSql"/>), which change neither identity (#5329).</para>
     /// </summary>
     public static Task<RollupCoverage> DetectRollupCoverageAsync(
         NpgsqlDataSource dataSource, RollupAvailability availability, CancellationToken cancellationToken = default)
@@ -507,11 +484,8 @@ LEFT JOIN LATERAL (
         };
 
     /// <summary>
-    /// #11841: the floors the tag rollup routes read (<c>DarlingQueryTagRollupRouting.ChooseStatsRoutesAsync</c>): for the
-    /// plan-cache and the procedures section each, the legacy hourly and daily pair, the stitch's interval successor of each,
-    /// and the io hourly and io daily (<see cref="RollupCoverage.For"/>, <see cref="RollupCoverage.HourlyEndCeiling"/> and
-    /// <see cref="RollupCoverage.FloorOf"/> read no others). The wait and Query Store rollups are not read, so a first read
-    /// does not wait on every rollup's floor.
+    /// The floors the tag rollup routes read (<c>DarlingQueryTagRollupRouting.ChooseStatsRoutesAsync</c>), so a first read
+    /// does not wait on every rollup's floor (#11841).
     /// </summary>
     public static IReadOnlyCollection<string> QueryTagFloorViews
         => new[]
@@ -523,12 +497,9 @@ LEFT JOIN LATERAL (
         };
 
     /// <summary>
-    /// #10098: <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/> for a caller
-    /// that reads the floors of <paramref name="inlineViews"/> only. A view outside the set with no floor to serve is neither
-    /// measured on the calling thread nor queued for the drain: it is named in <see cref="RollupCoverage.PendingViews"/> and
-    /// the answer carries <see cref="RollupCoverage.FloorsPending"/>, so no all-views caller caches it. A view outside the
-    /// set that serves a last floor, or is aged, is queued for re-measure as for any caller. Null measures every cold view
-    /// inline.
+    /// Coverage for a caller that reads only <paramref name="inlineViews"/> (#10098). A view outside it with no floor is not
+    /// measured or queued: it is named in <see cref="RollupCoverage.PendingViews"/> and the answer is
+    /// <see cref="RollupCoverage.FloorsPending"/>. Null measures every cold view inline.
     /// </summary>
     public static Task<RollupCoverage> DetectRollupCoverageAsync(
         NpgsqlDataSource dataSource, RollupAvailability availability, IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
@@ -537,24 +508,15 @@ LEFT JOIN LATERAL (
     /// <summary>
     /// The coverage cycle behind <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/>.
     ///
-    /// <para>#5808: a view whose cached identity (oldest chunk, materialization hypertable, database) matches the catalog is
-    /// served from the cache at any age, and queued for the drain when at least <see cref="RollupFloorMaxReuse"/> old. A view
-    /// with a new or changed identity takes its floor from the catalog: no bucket is earlier than its oldest chunk's range
-    /// start, so when a bucket sits exactly there (<see cref="RollupCatalogFloorCheckSql"/>) the range start IS the floor.
-    /// Otherwise the oldest chunk starts before the first real bucket (a young rollup, or one created over existing history),
-    /// the range start would claim coverage the view lacks, and the drain measures it with <c>min(bucket)</c>
-    /// (<see cref="DrainRollupFloorWorkAsync"/>). Until then it is served its LAST floor when only its oldest chunk changed
-    /// (a compression job replaces the chunk without moving the floor, a retention drop moves it later by one chunk). A view
-    /// with no last floor to serve is measured on the calling thread to completion (#5818: a null floor would route a
-    /// past-horizon window to raw), unless the drain already holds it or its last measure failed, which serves none. An answer
-    /// that serves a last floor or none for a cold view carries <see cref="RollupCoverage.FloorsPending"/>, so no caller
-    /// caches it. No statement names more than one rollup to find a floor.</para>
+    /// <para>A view whose cached identity matches the catalog is served at any age and queued for the drain once
+    /// <see cref="RollupFloorMaxReuse"/> old (#5808). A new or changed one takes its oldest chunk's range start when a bucket
+    /// sits there (<see cref="RollupCatalogFloorCheckSql"/>). Otherwise the range start would over-claim coverage, so
+    /// <see cref="DrainRollupFloorWorkAsync"/> measures <c>min(bucket)</c>, serving the last floor meanwhile. With none to
+    /// serve it is measured inline, since a null floor routes a past-horizon window to raw (#5818). Cold answers carry
+    /// <see cref="RollupCoverage.FloorsPending"/> so callers do not cache them. No statement names more than one rollup.</para>
     ///
-    /// <para>A failed chunk-catalog read serves every cached floor and queues each aged one to the drain against its cached
-    /// identity. It logs at Warning on the first failure and once an hour while it persists.</para>
-    ///
-    /// <para>The raw tables' oldest rows are cached the same way: read inline only when a table has no entry for this
-    /// database, refreshed in the background once an entry is <see cref="RollupFloorMaxReuse"/> old.</para>
+    /// <para>A failed chunk-catalog read serves cached floors, logging a Warning at most hourly. Raw tables' oldest rows are
+    /// cached the same way.</para>
     /// </summary>
     private static async Task<RollupCoverage> MeasureRollupCoverageAsync(
         NpgsqlDataSource dataSource, RollupAvailability availability, DateTime now, IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
@@ -985,15 +947,11 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #10239: the newest bucket each legacy daily of <see cref="SupersededDailyRollups"/> holds a row for, one
-    /// <c>max(bucket)</c> per view, for <see cref="RollupCoverage.DailyStitchBoundary"/>, which must not hand a day to a legacy
-    /// that ends before it. #10226: each frozen interval daily of <see cref="IoSupersededDailyRollups"/> is read the same way.
-    /// Only a legacy with a floor beside an existing successor daily is read, because only that pair is stitched. The legacy
-    /// stopped taking new days at the #3653 freeze, so the answer is cached per store with the floors' identity and the view's
-    /// materialization ceiling, and measured again only when either changes. A view whose measure fails is left out (an
-    /// unknown end, which the boundary reads as "the legacy holds the first day") and retried after
-    /// <see cref="RollupFloorRetryDelay"/>. A caller reading <paramref name="inlineViews"/> only does not measure a view
-    /// outside it, and a failed chunk-catalog read (<paramref name="chunksNow"/> null) measures nothing and serves the cache.
+    /// The newest bucket of each legacy daily that is stitched with a successor daily, so
+    /// <see cref="RollupCoverage.DailyStitchBoundary"/> never hands a day to a legacy that ends before it (#10239, #10226).
+    /// Cached per store until the floor identity or ceiling changes. A failed measure is omitted, read as "the legacy holds
+    /// the first day", and retried after <see cref="RollupFloorRetryDelay"/>. With <paramref name="inlineViews"/> only those
+    /// are measured, and a failed catalog read (<paramref name="chunksNow"/> null) serves the cache.
     /// </summary>
     private static async Task<Dictionary<string, DateTime>> ReadLegacyDailyLastBucketsAsync(
         NpgsqlDataSource dataSource,
@@ -1088,18 +1046,13 @@ LEFT JOIN LATERAL (
     private readonly record struct ColdFloorMeasure(RollupFloorJob Job, RollupFloorCacheEntry? Entry, Exception? Failure);
 
     /// <summary>
-    /// #10098: measures <paramref name="jobs"/> at most <see cref="RollupColdMeasureParallelism"/> at a time and returns every
-    /// outcome in the jobs' order. No clock stops a measure (#5818): only <paramref name="cancellationToken"/> does, and it
-    /// propagates once every started measure has ended. A failure is recorded (<see cref="RecordRollupFloorFailure"/>) and
-    /// returned without stopping the others. <paramref name="hook"/> is awaited with each view's name just before its measure,
-    /// inside the bound.
+    /// Measures <paramref name="jobs"/> at most <see cref="RollupColdMeasureParallelism"/> at a time, outcomes in job order
+    /// (#10098). Only <paramref name="cancellationToken"/> stops a measure (#5818). A failure is recorded and returned.
+    /// <paramref name="hook"/> is awaited with each view name just before its measure.
     ///
-    /// <para>#11579: a view is measured once at a time per store. A probe asking for a view another probe is measuring against
-    /// the same identity (<see cref="RollupFloorCache.InlineMeasuring"/>) awaits that outcome and holds no slot while it waits,
-    /// and a view whose entry another probe wrote after this probe's snapshot is not measured again. Two callers reaching the
-    /// same cold views together (a warm-up and a first routed read) otherwise contend on the pool and the statement timeout
-    /// until a measure fails. A measure its own caller cancelled hands its joiners no answer, and each live joiner measures the
-    /// view itself.</para>
+    /// <para>A view is measured once at a time per store: a second probe awaits the first's outcome without holding a slot,
+    /// else they contend on the pool and statement timeout (#11579). A joiner whose measure owner was cancelled measures
+    /// the view itself.</para>
     /// </summary>
     private static async Task<ColdFloorMeasure[]> MeasureColdRollupFloorsAsync(
         NpgsqlDataSource dataSource,
@@ -1236,12 +1189,9 @@ LEFT JOIN LATERAL (
             && job.Now < failure.RetryAt;
 
     /// <summary>
-    /// #11483 pure: how long a view whose floor measure failed <paramref name="failures"/> times in a row, the last one
-    /// <paramref name="timedOut"/> or not, waits before the next try. Any other failure waits
-    /// <see cref="RollupFloorRetryDelay"/>. A statement timeout is usually contention (a duplicate cold measure, a refresh
-    /// job, a busy store), so the first is retried by the very next probe and a run of them backs off one step behind the
-    /// others. Until that retry the view is held, its floor is pending and a High Impact read answers raw
-    /// (<see cref="RollupFloorRetryNotDue"/>).
+    /// The wait before retrying a view whose floor measure failed <paramref name="failures"/> times in a row (#11483). A
+    /// statement timeout is usually contention, so the first is retried at once and a run of them lags one step behind other
+    /// failures (<see cref="RollupFloorRetryDelay"/>).
     /// </summary>
     internal static TimeSpan RollupFloorRetryDelayFor(int failures, bool timedOut)
         => !timedOut ? RollupFloorRetryDelay(failures)
@@ -1291,11 +1241,8 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #11579: the ceiling cached beside <paramref name="view"/>'s floor, read after the floor was found. It is only the cached
-    /// fallback of <see cref="ComposeRollupCeilings"/>, since every probe reads each view's fresh ceiling. A read that throws
-    /// (a client command timeout, or a failure <see cref="RollupMaterializationWatermark.GetAsync"/> does not absorb) costs
-    /// only that cached ceiling, which stays null, not the floor just found. A caller's cancellation and a disposed data
-    /// source still propagate. <see cref="RollupFloorCache.CeilingReadHook"/> is a test seam awaited first with the view's name.
+    /// The ceiling cached beside <paramref name="view"/>'s floor (#11579), only a fallback for
+    /// <see cref="ComposeRollupCeilings"/>. A failed read leaves it null and keeps the floor. Cancellation propagates.
     /// </summary>
     private static async Task<DateTime?> ReadCeilingCachedWithFloorAsync(
         NpgsqlDataSource dataSource, RollupFloorCache cache, string view, TimeSpan bucketWidth, CancellationToken cancellationToken)
@@ -1355,11 +1302,8 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #7240: the fallback when the one-statement watermark read (<see cref="RollupMaterializationWatermark.GetManyAsync"/>)
-    /// fails with a <see cref="PostgresException"/>: each view's ceiling from <see cref="RollupMaterializationWatermark.GetAsync"/>,
-    /// which answers <c>max(bucket)</c> plus the bucket width when <c>cagg_watermark</c> does not resolve. That is an expected
-    /// store shape and the answer is fresh, so it logs at Debug. A view that read does not answer keeps the ceiling cached
-    /// with its floor, and when none answers the original failure is logged at Warning.
+    /// The per-view fallback when the one-statement watermark read fails with a <see cref="PostgresException"/> (#7240). A view
+    /// with no answer keeps its cached ceiling.
     /// </summary>
     private static async Task<Dictionary<string, DateTime>?> ReadRollupCeilingsPerViewAsync(
         NpgsqlDataSource dataSource, RollupFloorCache cache, IEnumerable<string> views, DateTime now,
@@ -1568,15 +1512,9 @@ LEFT JOIN LATERAL (
         => $"SELECT EXISTS (SELECT 1 FROM collect.{view} WHERE bucket = $1) {CatalogFloorMarker}";
 
     /// <summary>
-    /// #5808: the cold floor of ONE view, with <see cref="ColdFloorMarker"/>: how far back the rollup has MATERIALIZED
-    /// (#1759). An aggregate created <c>WITH NO DATA</c> over existing history serves only what was materialized, so its
-    /// floor, not the age ladder, decides whether it can answer a window.
-    ///
-    /// <para><c>min(bucket)</c> is the SAME value <see cref="RetentionArmSafetySql"/> gates arming on (which reads compressed
-    /// batch metadata through <see cref="OldestRowSql"/>, #10567, and falls back to this plain <c>min</c>), so routing and
-    /// arming agree about what a rollup covers. A view is named only when <see cref="RollupAvailability"/> proved it present,
-    /// since a relation is resolved at PARSE time and no in-statement <c>to_regclass</c> test could keep this off a missing
-    /// view. Only the drain, and a probe measuring a view with no floor to serve, run it.</para>
+    /// The cold floor of one view (<see cref="ColdFloorMarker"/>, #5808): how far back it has materialized (#1759), the same
+    /// value <see cref="RetentionArmSafetySql"/> gates arming on (#10567), so routing and arming agree. Named only when
+    /// <see cref="RollupAvailability"/> proved the view present, since relations resolve at parse time.
     /// </summary>
     internal static string RollupColdFloorSql(string view)
         => $"SELECT (SELECT {ColdFloorMarker} min(bucket) FROM collect.{view})";
@@ -1843,11 +1781,8 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #5808: the store's background drain. Takes one job at a time until the queue is empty: the raw refresh, or one view,
-    /// which keeps its floor when a bucket sits at its oldest chunk's range start and is otherwise measured with
-    /// <see cref="RollupColdFloorSql"/>. Each cold measure logs one line naming the view and why it was cold. Runs on no
-    /// caller's token. A failed measure leaves the entry as it was, and the next probe that finds the view cold or aged retries
-    /// after <see cref="RollupFloorRetryDelayFor"/>. A repeated failure logs once at Warning (<see cref="RecordRollupFloorFailure"/>).
+    /// The store's background drain (#5808): one job at a time, the raw refresh or one view's floor, on no caller's token. A
+    /// failed measure leaves the entry and retries after <see cref="RollupFloorRetryDelayFor"/>.
     /// </summary>
     private static async Task DrainRollupFloorWorkAsync(NpgsqlDataSource dataSource, RollupFloorCache cache, long databaseOid)
     {

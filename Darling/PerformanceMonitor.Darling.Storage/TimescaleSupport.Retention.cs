@@ -26,47 +26,30 @@ public static partial class TimescaleSupport
     public const string RawRetentionInterval = "4 days";
 
     /// <summary>
-    /// Hourly-CAGG-tier retention horizon, past the daily CAGG's 4-day refresh window (5 days for a daily-parented daily)
-    /// so the hourly drop never outruns the daily aggregate. The interval-grain daily carries
-    /// <see cref="IntervalDailyRetentionInterval"/> (#1958).
-    ///
-    /// <para>90 days (#1937) so month-plus viewer windows find hourly data. Raising it needs
-    /// <see cref="RetentionTierRouter.HourlyMaxAge"/> and, for existing stores, <see cref="ConvergeRetentionHorizonSql"/>
-    /// to follow.</para>
+    /// Hourly-tier retention, past the daily's refresh window so the drop never outruns it (#1958). 90 days so month-plus
+    /// viewer windows find hourly data (#1937). Raising it needs <see cref="RetentionTierRouter.HourlyMaxAge"/> and
+    /// <see cref="ConvergeRetentionHorizonSql"/> to follow.
     /// </summary>
     public const string HourlyRetentionInterval = "90 days";
 
     /// <summary>
-    /// Retention horizon for the INTERVAL-grain dedup layer (#1849): keep <see cref="QueryStoreStatsIntervalHourlyView"/>
-    /// 7 days, sized in #1849 and #1581.
-    ///
-    /// <para>It must exceed <see cref="RawRetentionInterval"/> with margin, because the raw purge is gated on this view
-    /// covering raw's oldest row and equal horizons would race. Nothing reads this view, and its consumers refresh over
-    /// at most <see cref="DailyRefreshStartOffset"/>.</para>
+    /// Retention of the interval-grain dedup layer <see cref="QueryStoreStatsIntervalHourlyView"/> (#1849, #1581). It must
+    /// exceed <see cref="RawRetentionInterval"/> with margin, since the raw purge is gated on this view covering raw.
     /// </summary>
     public const string IntervalRetentionInterval = "7 days";
 
     /// <summary>
-    /// Retention horizon for the interval-grain DAILY dedup layer (#1869): keep
-    /// <see cref="QueryStoreStatsIntervalDailyView"/> 12 days, sized in #1581.
-    ///
-    /// <para>The interval-grain hourly's purge is gated on THIS view covering it, so this view must outlive its source or
-    /// that gate never releases. 12 against 7 leaves a margin, pinned as a test invariant.
-    /// <see cref="QueryStoreStatsDayGrainDailyView"/> is kept indefinitely like every other daily.</para>
+    /// Retention of <see cref="QueryStoreStatsIntervalDailyView"/> (#1869, #1581). The interval hourly's purge is gated on it,
+    /// so it must outlive its source (a pinned test invariant).
     /// </summary>
     public const string IntervalDailyRetentionInterval = "12 days";
 
     /// <summary>
-    /// A TimescaleDB retention policy: a background job that DROPs chunks older than <paramref name="dropAfter"/>.
-    /// <c>if_not_exists</c> so a restart re-converges. The drop is a chunk-level DROP TABLE, so it needs no off-hours
-    /// window.
+    /// A retention policy that drops chunks older than <paramref name="dropAfter"/>.
     ///
-    /// <para>No <c>scheduled</c> argument (#1705): <c>add_retention_policy</c> has never accepted one on TimescaleDB 2.x
-    /// and passing it fails with <c>42883</c>. The caller creates and pauses inside ONE transaction instead
-    /// (<see cref="PauseJobSql"/>, #1680).</para>
-    ///
-    /// <para>Returns the new policy's <c>job_id</c>, or <c>-1</c> when <c>if_not_exists</c> matched an existing policy.
-    /// The caller must not feed that -1 to <c>alter_job</c>.</para>
+    /// <para><c>add_retention_policy</c> takes no <c>scheduled</c> argument on 2.x (42883), so the caller creates and pauses in
+    /// one transaction (<see cref="PauseJobSql"/>, #1680, #1705). Returns the <c>job_id</c>, or <c>-1</c> for an existing
+    /// policy, which must not be passed to <c>alter_job</c>.</para>
     /// </summary>
     public static string AddRetentionPolicySql(string relation, string dropAfter)
         => $"SELECT add_retention_policy('collect.{relation}', drop_after => INTERVAL '{dropAfter}', if_not_exists => true)";
@@ -86,13 +69,8 @@ public static partial class TimescaleSupport
         => SetRetentionScheduleSql(relation, scheduled: true);
 
     /// <summary>
-    /// Moves an EXISTING retention policy onto the current horizon constant (#1937) and touches nothing else.
-    /// <c>add_retention_policy(if_not_exists =&gt; true)</c> returns -1 for an existing policy and leaves its old
-    /// <c>drop_after</c> in place, so an upgraded store would keep the old horizon.
-    ///
-    /// <para>The <c>IS DISTINCT FROM</c> guard compares as INTERVAL, so a policy on the right horizon is a no-op. Only
-    /// <c>config</c> is named, so the job's SCHEDULED state and <c>next_start</c> are preserved: a policy #1877 holds
-    /// paused stays paused, and converging never triggers an immediate purge.</para>
+    /// Moves an existing retention policy onto the current horizon (#1937): <c>add_retention_policy(if_not_exists)</c> keeps
+    /// the old <c>drop_after</c>. Only <c>config</c> is named, so a policy held paused stays paused and nothing purges at once.
     /// </summary>
     public static string ConvergeRetentionHorizonSql(string relation)
         => $@"SELECT alter_job(j.job_id, config => jsonb_set(j.config, '{{drop_after}}', to_jsonb($1::text)))
@@ -103,13 +81,9 @@ AND   j.hypertable_name = '{relation}'
 AND   (j.config->>'drop_after')::interval IS DISTINCT FROM $1::interval";
 
     /// <summary>
-    /// #4299: the three raw retention jobs (<see cref="RawTierCoverage"/>) are NEVER scheduled by TimescaleDB's job
-    /// runner. This forces <c>scheduled = false</c> and records the coverage gate's verdict in
-    /// <c>config-&gt;&gt;'darling_armed'</c>, so the service triggers the purge with <c>CALL run_job(id)</c> from the
-    /// hourly Periodic pass (never Startup).
-    ///
-    /// <para>The <c>||</c> merge keeps the existing keys (<c>drop_after</c>), which a bare <c>config =</c> would drop.
-    /// <c>$1</c> is the armed verdict (<c>true</c> = covered, <c>false</c> = held), measured by the caller.</para>
+    /// The raw retention jobs are never scheduled by TimescaleDB (#4299): this forces <c>scheduled = false</c> and records the
+    /// gate's verdict (<c>$1</c>) in <c>config-&gt;&gt;'darling_armed'</c>, and the service runs them. The <c>||</c> merge
+    /// keeps <c>drop_after</c>.
     /// </summary>
     public static string ConvergeRawArmedStateSql(string relation)
         => $@"SELECT alter_job(j.job_id, scheduled => false, config => j.config || jsonb_build_object('darling_armed', $1::boolean))
@@ -275,11 +249,8 @@ AND   j.hypertable_name = '{relation}'";
         "SELECT floor(extract(epoch FROM pg_postmaster_start_time()) * 1e6)::bigint";
 
     /// <summary>
-    /// #4299: stamps <paramref name="relation"/>'s raw retention job with the repair epoch that just finished. <c>$1</c>
-    /// is the <see cref="PostmasterStartEpochMicrosecondsSql"/> value read BEFORE the repair started. Reached only from a
-    /// completion that neither threw nor was cancelled (<c>DarlingWorker.RunMaterializationHoleRepairAsync</c>), so an
-    /// incomplete repair never makes the trigger's epoch check pass. Guarded with <c>IS DISTINCT FROM</c> so a repeat
-    /// stamp writes no row. A <c>||</c> merge keeps <c>drop_after</c> and <c>darling_armed</c>.
+    /// Stamps <paramref name="relation"/>'s raw job with the finished repair's epoch (<c>$1</c>, read before the repair) (#4299).
+    /// Reached only from a completed repair. <c>IS DISTINCT FROM</c> avoids a needless write and <c>||</c> keeps other keys.
     /// </summary>
     public static string RawRepairEpochStampSql(string relation)
         => $@"SELECT alter_job(j.job_id, config => j.config || jsonb_build_object('darling_repair_epoch', $1::bigint))
@@ -303,11 +274,8 @@ AND   j.hypertable_name = '{relation}'
 AND   j.config->>'darling_repair_epoch' IS NOT NULL";
 
     /// <summary>
-    /// #4299: <c>lock_timeout</c> for the service's OWN <c>CALL run_job(id)</c> against a raw retention job. Bounded
-    /// because <c>drop_chunks</c> takes <c>ACCESS EXCLUSIVE</c> on the hypertable and every chunk it touches, so a run
-    /// queued behind a live reader would hold up every later reader, the hazard
-    /// <see cref="PgTableTuning.DropLockTimeoutSeconds"/> guards for its <c>DROP INDEX</c>. A blocked run raises
-    /// <c>55P03 lock_not_available</c> and the next hourly pass retries.
+    /// <c>lock_timeout</c> for the service's own raw purge (#4299): <c>drop_chunks</c> takes <c>ACCESS EXCLUSIVE</c>, so a run
+    /// queued behind a reader would block later readers. A 55P03 is retried next pass.
     /// </summary>
     private const string RunRetentionPurgeJobLockTimeout = "5s";
 
@@ -318,11 +286,8 @@ AND   j.config->>'darling_repair_epoch' IS NOT NULL";
     private const int RunRetentionPurgeJobTimeoutSeconds = SetupTimeoutSeconds;
 
     /// <summary>
-    /// #4299: the SET LOCAL statement, run first inside the transaction <see cref="RunRetentionPurgeJobAsync"/> opens.
-    /// The bound applies INSIDE <c>run_job</c>: a blocked run raises <c>55P03 lock_not_available</c> and aborts the
-    /// transaction, so <see cref="RunRetentionPurgeJobAsync"/> issues a best-effort <c>ROLLBACK</c> on every caught
-    /// failure. Its own command because Npgsql's extended protocol rejects several statements in one
-    /// <see cref="NpgsqlCommand"/> (<c>42601</c>).
+    /// The SET LOCAL run first in <see cref="RunRetentionPurgeJobAsync"/>'s transaction (#4299). Its own command, because
+    /// Npgsql's extended protocol rejects multiple statements (<c>42601</c>).
     /// </summary>
     private const string RunRetentionPurgeJobSetLocalSql = "SET LOCAL lock_timeout = '" + RunRetentionPurgeJobLockTimeout + "'";
 
@@ -340,13 +305,9 @@ AND   j.config->>'darling_repair_epoch' IS NOT NULL";
     public sealed record RetentionPurgeOutcome(bool Ran, string? SqlState);
 
     /// <summary>
-    /// Runs <see cref="RunRetentionPurgeJobSql"/> for <paramref name="jobId"/>, the service triggering ITS OWN raw purge
-    /// from the hourly Periodic pass only. A failure is logged at Warning and swallowed: the next hourly pass is the
-    /// retry. <see cref="RetentionPurgeOutcome.Ran"/> is true only when the CALL completed inside both bounds.
-    ///
-    /// <para>#4299: an explicit <see cref="NpgsqlTransaction"/>, because Npgsql's positional-parameter mode cannot send
-    /// <c>BEGIN; SET LOCAL lock_timeout; CALL run_job(&lt;id&gt;); COMMIT;</c> as ONE command (see
-    /// <see cref="RunRetentionPurgeJobSetLocalSql"/>).</para>
+    /// The service's own raw purge, from the hourly Periodic pass only. A failure is logged and left for the next pass.
+    /// <see cref="RetentionPurgeOutcome.Ran"/> is true only when the CALL completed in time. An explicit transaction, because
+    /// Npgsql positional mode cannot send BEGIN, SET LOCAL, CALL and COMMIT as one command (#4299).
     /// </summary>
     public static async Task<RetentionPurgeOutcome> RunRetentionPurgeJobAsync(
         NpgsqlConnection connection, long jobId, ILogger? logger, CancellationToken cancellationToken = default)
@@ -444,11 +405,8 @@ AND   j.hypertable_name = '{relation}'";
     public const string IntervalHonestSourceFilter = "sample_interval_seconds IS DISTINCT FROM 0";
 
     /// <summary>
-    /// The placeholder <see cref="RetentionArmSafetySql"/> writes where a stitched slot's fallback horizon goes (#4981).
-    /// The horizon is BOUND, not computed in the statement: <c>now()::timestamp</c> renders in the session's TimeZone
-    /// while every <c>bucket</c> and <c>collection_time</c> is naive UTC (see
-    /// <see cref="BaselineBackfillProbeSql(string, string)"/>). The caller binds <see cref="RetentionArmSafetyHorizon"/>
-    /// only when the text carries the placeholder.
+    /// Where <see cref="RetentionArmSafetySql"/> binds a stitched slot's fallback horizon (#4981), since
+    /// <c>now()::timestamp</c> follows the session TimeZone and the store's columns are naive UTC.
     /// </summary>
     public const string RetentionArmSafetyHorizonPlaceholder = "$1";
 
@@ -477,25 +435,15 @@ AND   j.hypertable_name = '{relation}'";
         + " AND to_regprocedure('_timescaledb_functions.to_timestamp_without_timezone(bigint)') IS NOT NULL";
 
     /// <summary>
-    /// #10567: the oldest <paramref name="column"/> value of <c>collect.<paramref name="relation"/></c> that
-    /// <paramref name="filter"/> admits (no filter when empty), always the value of
-    /// <c>(SELECT min(column) FROM collect.relation WHERE filter)</c>.
+    /// The oldest <paramref name="column"/> of <c>collect.<paramref name="relation"/></c> that <paramref name="filter"/>
+    /// admits, always equal to the plain <c>min</c> (#10567).
     ///
-    /// <para>With a filter, or without <paramref name="batchMetadata"/>, it is that plain <c>min</c>. Otherwise the
-    /// relation's chunks (a continuous aggregate's sit under its materialization hypertable) are walked oldest range
-    /// first and the walk stops at the first chunk that holds a row. A compressed chunk is answered from its batches'
-    /// <c>_ts_meta_min_N</c> metadata plus the minimum of its uncompressed rows, so no batch is decompressed, where the
-    /// plain <c>min</c> decompresses and sorts every row of a partly compressed chunk whose orderby does not lead with
-    /// the column (the query store rollups). An empty chunk moves the walk on, and a range bound is never the
-    /// answer.</para>
+    /// <para>With <paramref name="batchMetadata"/> and no filter, chunks are walked oldest first, stopping at the first with a
+    /// row. A compressed chunk is answered from <c>_ts_meta_min_N</c> metadata, because a plain <c>min</c> decompresses every
+    /// row when the orderby does not lead with the column. The plain <c>min</c> answers when the walk cannot.</para>
     ///
-    /// <para>The plain <c>min</c> answers when the walk cannot: a compressed chunk with no metadata column stops the
-    /// walk, and no chunk, only empty chunks or a non-hypertable leaves it with no row.</para>
-    ///
-    /// <para>#11141: a real-time continuous aggregate (<c>materialized_only = false</c>) is walked too, but only rows of
-    /// its materialization hypertable below the aggregate's watermark count, since the view adds raw-computed buckets at
-    /// or above it. A walk value at or above the watermark, or a NULL watermark, leaves the plain <c>min</c> through
-    /// the view to answer.</para>
+    /// <para>On a real-time aggregate only materialized rows below the watermark count. Otherwise the plain <c>min</c> answers
+    /// (#11141).</para>
     /// </summary>
     internal static string OldestRowSql(string relation, string column, string filter, bool batchMetadata)
         => OldestRowWalkSql("collect", relation, $"collect.{relation}", column, filter, batchMetadata);
@@ -608,55 +556,30 @@ AND   j.hypertable_name = '{relation}'";
     }
 
     /// <summary>
-    /// Is it safe to arm <paramref name="relation"/>'s retention policy, i.e. does EVERY tier below it already cover
-    /// everything this relation holds? Emits the source's oldest row followed by one <c>min(bucket)</c> column per
-    /// coverage relation, in <paramref name="coverageRelations"/> order. A store that is not yet covered stays paused and
-    /// arms on the first evaluation after a backfill (#3812).
+    /// Whether arming <paramref name="relation"/>'s retention policy is safe: every coverage relation below it must already
+    /// hold all it holds (#3812). Emits the source's oldest row, then one <c>min(bucket)</c> column per coverage relation.
     ///
-    /// <para>The verdict is an AND over all coverage relations (#1849), evaluated in
-    /// <see cref="MeasureRetentionCoverageAsync"/>, not folded into SQL: <c>GREATEST</c> skips NULLs, so an empty new
-    /// rollup would vanish from the comparison.</para>
+    /// <para>The AND over coverage is computed in <see cref="MeasureRetentionCoverageAsync"/>, because SQL <c>GREATEST</c>
+    /// skips NULLs and would drop an empty rollup (#1849).</para>
     ///
-    /// <para>Stitched coverage (#3653, #4186): a coverage relation that is an interval-honest successor
-    /// (<see cref="SupersededHourlyRollups"/>) stitches the legacy's floor with the successor's, so an upgrading store
-    /// whose successor is still empty does not read Short forever. The stitch is NOT gap-free: a store stopped longer
-    /// than <see cref="HourlyRefreshStartOffset"/> before the successor's first refresh leaves raw rows between the
-    /// legacy's last bucket and the successor's floor that neither materializes (see <c>MaterializationHoles.cs</c>). So
-    /// the SQL probes bucket by bucket over the legacy's interior and the seam together (#4301), sharing
-    /// <see cref="LegacySuccessorHoleExistsSql"/> text-identically with the repair walk. The probe runs from raw's own
-    /// filtered floor to the successor's first bucket above the legacy's last, minus one bucket width. It is not bounded
-    /// on the successor's <c>min(bucket)</c>, because an interior repair moves that floor down and would hide the seam.
-    /// Any hole makes the slot NULL, which <c>MeasureRetentionCoverageAsync</c> reads as <c>Short</c>. With no hole, or a
-    /// legacy that never materialized (<c>l.mx IS NULL</c>), the slot is <c>LEAST(legacy.min, successor.min)</c>.</para>
+    /// <para>A coverage relation with an interval-honest successor (<see cref="SupersededHourlyRollups"/>) stitches both
+    /// floors (#3653, #4186). Any hole in the legacy interior or the seam makes the slot NULL, read as Short (#4301). The
+    /// probe shares <see cref="LegacySuccessorHoleExistsSql"/> with the repair walk. It does not bound on the successor's
+    /// <c>min(bucket)</c>, which an interior repair lowers, hiding the seam.</para>
     ///
-    /// <para><see cref="RepairMaterializationHolesAsync"/> repairs seam and interior holes with a SEAM scan window down to
-    /// the legacy's last bucket (#4186), PROVIDED the raw purge was held when the store stopped: PostgreSQL runs its
-    /// overdue retention jobs at start, before the service's start sweep (#4299). The hourly Periodic pass runs a
-    /// seam-only repair before it re-judges coverage (#4300). Gaps below the raw floor cannot be detected or repaired,
-    /// and the frozen views never re-enter the walk (<see cref="MaterializationHoleTargets"/>).
-    /// <c>--backfill-rollups</c> (<see cref="RollupBackfill"/>) fills a successor down to raw's oldest row, which the
-    /// gate cannot.</para>
+    /// <para>Gaps below the raw floor cannot be detected or repaired. PostgreSQL runs overdue retention jobs at start,
+    /// before the repair, so the raw jobs (<see cref="RawRelations"/>) stay unscheduled
+    /// (<see cref="ConvergeRawArmedStateSql"/>) and only the hourly Periodic pass triggers the purge
+    /// (<see cref="RunRetentionPurgeJobAsync"/>), after a repair under the current <c>pg_postmaster_start_time()</c>
+    /// (#4299, #4300). A DBA's own <c>run_job</c> is not gated.</para>
     ///
-    /// <para>Each coverage slot has its own filtered floor, <c>source_oldest_i</c>, from that slot's own CREATE through
-    /// <see cref="MaterializationHoleSourceFilterFor"/> (#4300, #4423). A slot with no <c>WHERE</c> of its own, or not
-    /// found, uses <see cref="IntervalHonestSourceFilter"/>. <c>query_stats</c> has two consumers with different row
-    /// filters, and one shared filter could pin a slot's floor to a row its rollup never materializes. The FIRST,
-    /// unfiltered <c>source_oldest</c> column is the empty-store check and sees every row.</para>
+    /// <para>Each slot has its own filtered floor from <see cref="MaterializationHoleSourceFilterFor"/> (#4423), since a
+    /// shared filter could pin it to a row the rollup never materializes. The first <c>source_oldest</c> column is
+    /// unfiltered, for the empty-store check.</para>
     ///
-    /// <para>The raw purge never runs by itself (#4299). The three raw jobs (<see cref="RawRelations"/>) stay
-    /// unscheduled (<see cref="ConvergeRawArmedStateSql"/>) and the verdict goes to <c>config-&gt;&gt;'darling_armed'</c>.
-    /// The service triggers the purge (<see cref="RunRetentionPurgeJobAsync"/>) from the hourly Periodic pass only, gated
-    /// on a fresh Covered verdict AND a repair finished under the CURRENT <c>pg_postmaster_start_time()</c>, never on
-    /// Startup, so PostgreSQL's start-time run of an overdue job cannot race the repair. A DBA's own
-    /// <c>alter_job</c>/<c>run_job</c> against a raw job executes immediately.</para>
-    ///
-    /// <para>One parameter (#4981): a stitched slot's fallback horizon is
-    /// <see cref="RetentionArmSafetyHorizonPlaceholder"/>, bound as <see cref="RetentionArmSafetyHorizon"/>, so the
-    /// verdict does not move with the session's time zone.</para>
-    ///
-    /// <para><paramref name="batchMetadata"/> (#10567, from <see cref="BatchMetadataCatalogSql"/>) reads each unfiltered
-    /// oldest row through <see cref="OldestRowSql"/>'s walk. An oldest-row expression the statement names more than once
-    /// (#11141) is read once, from a materialized CTE.</para>
+    /// <para>The one parameter is <see cref="RetentionArmSafetyHorizon"/>, bound so the verdict ignores the session time
+    /// zone (#4981). <paramref name="batchMetadata"/> (<see cref="BatchMetadataCatalogSql"/>) reads oldest rows through
+    /// <see cref="OldestRowSql"/>'s walk (#10567), once per expression (#11141).</para>
     /// </summary>
     public static string RetentionArmSafetySql(
         string relation, string sourceTimeColumn, IReadOnlyList<string> coverageRelations, IReadOnlySet<string>? absentRelations = null,
@@ -891,13 +814,9 @@ AND   j.hypertable_name = '{relation}'";
     }
 
     /// <summary>
-    /// May <paramref name="relation"/>'s expired chunks be dropped right now without destroying history no aggregate holds
-    /// (#1784)? True for any table that is not coverage-gated. It is the SAME predicate the #1680 arming gate uses and
-    /// inherits its fail-closed behavior: an indeterminate coverage state answers "not safe".
-    ///
-    /// <para>The judgement is binary, not a clamped cutoff: <c>drop_chunks</c> removes only the OLDEST chunks, and when
-    /// coverage lags those are the uncovered ones, so no cutoff drops the covered tail and spares the uncovered
-    /// head.</para>
+    /// Whether <paramref name="relation"/>'s expired chunks can be dropped without losing unaggregated history (#1784), true
+    /// for any ungated table. Same fail-closed predicate as the arming gate (#1680). Binary, not a clamped cutoff:
+    /// <c>drop_chunks</c> removes the oldest chunks, which are the uncovered ones when coverage lags.
     /// </summary>
     public static async Task<bool> IsRawTierDropSafeAsync(
         NpgsqlConnection connection, string relation, CancellationToken cancellationToken = default)
@@ -940,11 +859,9 @@ AND   j.hypertable_name = '{relation}'";
     }
 
     /// <summary>
-    /// #7961: where the raw purge's hole scan of <paramref name="view"/> starts. A rollup judged only within its own armed
-    /// retention (<paramref name="horizonCovered"/>, #7114) drops its older buckets on its own, so a missing bucket below
-    /// that horizon is not a hole the raw purge must wait for. Its scan starts at the bucket that holds now - R + one
-    /// bucket width, where the measure's gap check starts. Every other rollup is scanned from
-    /// <paramref name="dropFrom"/>.
+    /// Where the raw purge's hole scan of <paramref name="view"/> starts (#7961). A rollup judged within its own retention
+    /// (<paramref name="horizonCovered"/>, #7114) drops older buckets itself, so its scan starts at that horizon. Others start
+    /// at <paramref name="dropFrom"/>.
     /// </summary>
     internal static DateTime RawPurgeHoleScanFrom(
         DateTime dropFrom, string view, TimeSpan bucketWidth, IReadOnlyList<HorizonCoveredConsumer> horizonCovered, DateTime utcNow)
@@ -984,28 +901,16 @@ AND   j.hypertable_name = '{relation}'";
     }
 
     /// <summary>
-    /// How far <paramref name="relation"/>'s consumers reach relative to what it holds (#1680): <c>Covered</c> when the source is empty
-    /// or EVERY relation in <paramref name="coverageRelations"/> reaches at least as far back as the source, <c>Short</c> when one is
-    /// measurably behind, <c>Unknown</c> when the probe could not answer. Also returns EVERY short consumer (#6081), so the warning
-    /// names each tier to backfill and <see cref="FillSmallFloorGapsAsync"/> can judge each. The verdict is an AND across consumers (#1849).
+    /// How far <paramref name="relation"/>'s consumers reach (#1680): <c>Covered</c> when the source is empty or every
+    /// relation in <paramref name="coverageRelations"/> reaches as far back, <c>Short</c> when one is behind,
+    /// <c>Unknown</c> when the probe fails. Returns every short consumer (#6081). The verdict is an AND (#1849).
     ///
-    /// <para>A consumer is judged only within its own horizon (#7114). When its <c>policy_retention</c> job is scheduled with
-    /// <c>drop_after</c> R, it covers the slot when its oldest bucket is no later than max(the slot's oldest source row, now - R + one
-    /// bucket width of that consumer). TimescaleDB drops a chunk only when all of it is older than the run time minus R, so the
-    /// consumer's oldest bucket is at most one bucket later than now - R, and older rows are ones it drops anyway. Without this a held
-    /// source that outlived its consumer's retention stayed Short forever.</para>
+    /// <para>A consumer with a scheduled retention <c>drop_after</c> R is judged only back to now - R plus one bucket, the
+    /// rows it would drop anyway (#7114). A source outage across that horizon still covers it when the source holds no row
+    /// between the horizon and the consumer's oldest bucket (#7961).</para>
     ///
-    /// <para>A source gap at the horizon (#7961): when the source has no rows across the consumer's horizon (a store outage), the
-    /// consumer's run trims it to the first bucket after the gap. It still covers the slot when the source holds no row from the bucket
-    /// that holds now - R + one bucket width up to the consumer's oldest bucket. One source row in that span is Short.</para>
-    ///
-    /// <para>The horizon rule needs the consumer's OWN gate to be Covered on this same measure (its entry in
-    /// <see cref="RetentionPolicies"/>, same "now"), since a consumer about to be held may still be needed for a backfill. The sweep
-    /// judges a source before its consumer, so the scheduled flag alone could be stale.</para>
-    ///
-    /// <para>A consumer with no retention policy, an unscheduled one, one that holds nothing, or one not in <see cref="RollupViews"/>
-    /// keeps the strict rule: its oldest bucket must reach the source's oldest row. "now" is the service's UTC clock, bound as a
-    /// parameter, never <c>now()</c> in the SQL (#4981).</para>
+    /// <para>That rule needs the consumer's own gate Covered on the same "now", since a consumer about to be held may still
+    /// be needed for a backfill. Other consumers keep the strict rule. "now" is bound, never SQL <c>now()</c> (#4981).</para>
     /// </summary>
     private static async Task<(RetentionCoverage Verdict, IReadOnlyList<string> ShortConsumers)> MeasureRetentionCoverageAsync(
         NpgsqlConnection connection, string relation, string sourceTimeColumn, IReadOnlyList<string> coverageRelations, CancellationToken cancellationToken)
@@ -1373,39 +1278,21 @@ AND   j.scheduled";
     }
 
     /// <summary>
-    /// Attaches the tiered retention policies. The raw tables drop at <see cref="RawRetentionInterval"/> and the hourly HISTORY CAGGs at
-    /// <see cref="HourlyRetentionInterval"/>. The daily history CAGGs get no policy. The interval-identity dedup layers
-    /// (<see cref="IntervalRetentionInterval"/>, <see cref="IntervalDailyRetentionInterval"/>) and the baseline aggregates
-    /// (<see cref="BaselineRetentionInterval"/>) are off that ladder, and the logged summary names all of them so an operator can
-    /// cross-check <c>timescaledb_information.jobs</c> (#1958).
-    /// Ordering safety is by HORIZON, not run order: each tier's drop stays past the next tier's refresh start_offset
-    /// (<see cref="HourlyRefreshStartOffset"/>, <see cref="DailyRefreshStartOffset"/>). Idempotent (<c>if_not_exists</c>) and
-    /// failure-isolated per policy. MUST run AFTER <see cref="EnsureContinuousAggregatesAsync"/>. Returns the sweep's tally as a
-    /// <see cref="RetentionPolicySweepSummary"/>, where <see cref="RetentionPolicySweepSummary.InPlace"/> proves every policy's SQL
-    /// was valid on this TimescaleDB.
+    /// Attaches the tiered retention policies: raw at <see cref="RawRetentionInterval"/>, hourly history at
+    /// <see cref="HourlyRetentionInterval"/>, none on daily history. The interval dedup layers
+    /// (<see cref="IntervalRetentionInterval"/>, <see cref="IntervalDailyRetentionInterval"/>) and baseline aggregates
+    /// (<see cref="BaselineRetentionInterval"/>) are off that ladder (#1958).
+    /// Safety is by horizon, not run order: each tier drops past the next tier's refresh start_offset. Idempotent and
+    /// failure-isolated per policy. MUST run AFTER <see cref="EnsureContinuousAggregatesAsync"/>.
     ///
-    /// <para>Cold start on an existing store (#1759): <see cref="MeasureRetentionCoverageAsync"/> is fail-closed, so raw history older
-    /// than the hourly CAGG has materialized is not lost. The raw policies are created PAUSED and the per-policy WARN names the short
-    /// rollup. After a backfill (<c>--backfill-rollups</c>) carries a rollup past the raw horizon, the gate arms the policy on the next
-    /// evaluation with no manual step.</para>
+    /// <para>Raw policies are created PAUSED on a store the rollups do not yet cover, and arm after a backfill (#1759),
+    /// within the hour (#3812, <see cref="RetentionSweepPass.Periodic"/>).</para>
     ///
-    /// <para>The next evaluation is hourly, not the next restart (#3812): the running service calls this on its hourly tick
-    /// (<see cref="RetentionSweepPass.Periodic"/>). Every step is safe to repeat: <c>if_not_exists</c> returns -1 for an existing policy
-    /// (a NOTICE when the arguments match, measured on 2.28.1), the horizon converge is a no-op once converged, an <c>Unknown</c> verdict
-    /// touches nothing, and arm/hold are idempotent state sets.</para>
+    /// <para>"Armed" counts policies switched on this pass (<see cref="RetentionPolicyScheduledSql"/>), "Held" is a state
+    /// count. A coverage list that grows re-holds an armed policy, since <c>if_not_exists</c> alone would leave it armed, but
+    /// only on a positive measurement, so a probe failure never stops retention (#1877).</para>
     ///
-    /// <para>The counts are transitions where the operator needs them. "Armed" counts policies that switched from paused into scheduled THIS pass,
-    /// read from the job's <c>scheduled</c> flag BEFORE the flip (<see cref="RetentionPolicyScheduledSql"/>). "Held" is a STATE count,
-    /// the number an operator waiting on a backfill watches reach zero. The armed to held transition (#1877) is
-    /// <see cref="RetentionPolicySweepSummary.ReHeld"/> and warns every time, because coverage regressing under an armed policy is
-    /// an event on any pass.</para>
-    ///
-    /// <para>A coverage list that grows (#1877): <c>add_retention_policy(if_not_exists =&gt; true)</c> returns -1 for an existing policy,
-    /// so nothing paused an armed policy when a build added a consumer to its gate (as #1869 did), capping how deep that consumer could
-    /// be backfilled. It is re-held, but ONLY on a positive measurement, so a probe failure never stops retention fleet-wide.</para>
-    ///
-    /// <para>This overload is the START-PATH shape (<see cref="RetentionSweepPass.Startup"/>). The hourly tick names the pass through
-    /// the four-argument overload.</para>
+    /// <para>This overload is the <see cref="RetentionSweepPass.Startup"/> shape.</para>
     /// </summary>
     public static Task<RetentionPolicySweepSummary> EnsureRetentionPoliciesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
         => EnsureRetentionPoliciesAsync(connection, logger, RetentionSweepPass.Startup, cancellationToken);
@@ -1430,18 +1317,14 @@ AND   j.scheduled";
     }
 
     /// <summary>
-    /// What one retention sweep did, the tally behind the one unconditional line each pass writes (#3812). Every policy in
-    /// <see cref="RetentionPolicies"/> lands in EXACTLY ONE of <see cref="Held"/>, <see cref="Armed"/>, <see cref="Unchanged"/> or
-    /// <see cref="Failed"/>, so <c>Held + Armed + Unchanged + Failed == RetentionPolicies.Count</c> on every pass.
+    /// What one retention sweep did (#3812). Every policy lands in exactly one of <see cref="Held"/>, <see cref="Armed"/>,
+    /// <see cref="Unchanged"/> or <see cref="Failed"/>.
     ///
-    /// <para><see cref="InPlace"/> counts policies whose create-or-already-exists step succeeded, and is not one of the four buckets: a
-    /// policy that got past its create and then failed in the converge or the gate counts in both <see cref="InPlace"/> and
-    /// <see cref="Failed"/>.</para>
+    /// <para><see cref="InPlace"/> counts successful create steps and overlaps <see cref="Failed"/>.</para>
     ///
-    /// <para><see cref="Held"/> is a STATE: policies the gate holds after this pass (verdict Short). <see cref="Armed"/> is a
-    /// TRANSITION: paused into scheduled on this pass. <see cref="ReHeld"/> is scheduled into paused (#1877), a SUBSET of
-    /// <see cref="Held"/>. <see cref="Unchanged"/> also carries every Unknown verdict, counted in <see cref="Indeterminate"/>.
-    /// <see cref="Converged"/> is horizons moved onto their constant (#1937), independent of the four buckets.</para>
+    /// <para><see cref="Held"/> is a state, <see cref="Armed"/> a paused-to-scheduled transition, <see cref="ReHeld"/> the
+    /// reverse and a subset of <see cref="Held"/> (#1877). Unknown verdicts are in <see cref="Unchanged"/> and
+    /// <see cref="Indeterminate"/>. <see cref="Converged"/> is independent (#1937).</para>
     /// </summary>
     public sealed record RetentionPolicySweepSummary(
         int InPlace, int Held, int Armed, int Unchanged, int ReHeld, int Indeterminate, int Converged, int Failed)
@@ -1452,11 +1335,8 @@ AND   j.scheduled";
     }
 
     /// <summary>
-    /// One retention policy's <c>scheduled</c> flag, read BEFORE the sweep flips it (#3812), which turns "armed" from a verdict count
-    /// into a transition count. <c>alter_job</c> returns only the job's NEW row, and the arm/hold statements stay unconditional state
-    /// sets (<see cref="SetRetentionScheduleSql"/>, pinned by <c>RetentionHorizonConvergeCannotArmTests</c>). Same three filters as the
-    /// flip. <c>hypertable_name</c> resolves to the user view for a continuous aggregate's policy. Zero rows when the policy does not
-    /// exist, read as "nothing to transition".
+    /// One retention policy's <c>scheduled</c> flag, read before the sweep flips it (#3812), so "armed" counts transitions:
+    /// <c>alter_job</c> returns only the new row. Zero rows means nothing to transition.
     /// </summary>
     public static string RetentionPolicyScheduledSql(string relation)
         => $@"SELECT j.scheduled
@@ -1481,14 +1361,12 @@ AND   j.hypertable_name = '{relation}'";
         && pg.MessageText.Contains("tuple concurrently updated", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Runs one retention catalog write and reruns it, up to <see cref="CatalogRaceRetries"/> times with a growing wait, when it loses
-    /// the <see cref="IsCatalogRace"/> race (#12170), so a statement that would succeed a moment later does not log a false "failed"
-    /// Warning. Any other error, and a race that outlasts the last retry, is thrown unchanged. <paramref name="delay"/> is the test seam.
+    /// Runs one retention catalog write, rerunning it when it loses the <see cref="IsCatalogRace"/> race (#12170). Other
+    /// errors and a race that outlasts the retries are thrown. <paramref name="delay"/> is a test seam.
     ///
-    /// <para>Npgsql closes the connection on an XX-class error, so after ANY failure the connection is reopened when closed, through
-    /// <see cref="ReopenBrokenConnectionAsync"/> (#11529, #11527). The retry needs it, and so does the next relation's write when the race
-    /// outlasts the last retry. The reopen restores the session name and nothing else, because the sweep sets no other session state. A
-    /// failed reopen is logged and the write runs anyway, so the caller sees its own error. Each delegate begins its own transaction.</para>
+    /// <para>Npgsql closes the connection on an XX-class error, so after any failure it is reopened
+    /// (<see cref="ReopenBrokenConnectionAsync"/>, #11529, #11527). The sweep sets no other session state. A failed reopen is
+    /// logged and the write runs anyway.</para>
     /// </summary>
     internal static async Task<T> RetryCatalogRaceAsync<T>(
         NpgsqlConnection connection, Func<Task<T>> write, ILogger? logger, string relation, CancellationToken cancellationToken,

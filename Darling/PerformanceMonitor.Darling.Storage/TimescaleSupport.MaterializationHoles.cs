@@ -20,44 +20,30 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The materialization-hole repair (#3653, #3698): at service start, find each bucket range INSIDE a continuous aggregate's materialized span where
-/// the source holds rows and the aggregate holds none, and close it with one targeted <c>refresh_continuous_aggregate</c> over exactly its bounds.
+/// The materialization-hole repair (#3653, #3698): at service start, each bucket range inside an aggregate's materialized
+/// span where the source holds rows and the aggregate none is closed by one targeted
+/// <c>refresh_continuous_aggregate</c>.
 ///
-/// <para>A refresh policy re-materializes only <c>[now - start_offset, now - end_offset]</c>. After an outage longer than
-/// <see cref="HourlyRefreshStartOffset"/> the raw between the last refresh window's end and the stop (about two hours) is never materialized.
-/// The backfill measures the floor and cannot see a hole above it. A targeted refresh beats a wider <c>start_offset</c>, which makes every hourly
-/// refresh rescan the extra span (#3012).</para>
+/// <para>A refresh policy re-materializes only <c>[now - start_offset, now - end_offset]</c>, so an outage longer than
+/// <see cref="HourlyRefreshStartOffset"/> leaves a hole. A wider start_offset would make every refresh rescan the extra
+/// span (#3012). Holes below the floor belong to the backfill.</para>
 ///
-/// <para>Detection is by shape: per bucket, does the materialization hold a row, and does the source hold a row the aggregate's own <c>WHERE</c>
-/// admits (<see cref="MaterializationHoleSourceFilterFor"/>). Both are index probes, fenced per <see cref="MaterializationHoleScanSql"/> (#3933).
-/// Buckets below the floor are the backfill's, and buckets past the last materialized one are the policy's.</para>
+/// <para>A successor in <c>SupersededHourlyRollups</c> also gets a seam window down to raw's filtered floor, unclamped by
+/// the horizon, because <c>RollupCoverage.StitchedRelationSql</c> needs it contiguous (#4186, #4301).</para>
 ///
-/// <para>Seam (#4186, #4301): a successor in <c>SupersededHourlyRollups</c> can have an un-materialized span below its own floor, which nothing
-/// rescans because the frozen views are excluded from <see cref="MaterializationHoleTargets"/>. <see cref="MaterializationHoleScanWindows"/> adds
-/// a seam window down to raw's own filtered floor, unclamped by the horizon, because <c>RollupCoverage.StitchedRelationSql</c> needs the successor
-/// contiguous with everything raw admits. It is repaired newest first, and a span wider than <see cref="MaterializationHoleRepairCapBuckets"/>
-/// closes over several starts. Once repaired, <see cref="RetentionArmSafetySql"/>'s seam probe releases the raw purge gate.</para>
+/// <para>Each start repairs at most one policy window per aggregate, oldest first, since retention makes the oldest hole
+/// permanent. Failure is isolated per aggregate (#1775).</para>
 ///
-/// <para>Per aggregate per start, at most one policy window of buckets is refreshed, OLDEST FIRST, since retention makes the oldest hole permanent.
-/// The rest is logged and left for the next start. Failure is isolated per aggregate (#1775). The pass returns its tally
-/// (<see cref="MaterializationHoleRepairSummary"/>) and the worker writes the one summary line per start (#3756).</para>
+/// <para>A plain refresh runs first and a forced one only on a measured remainder, as
+/// <see cref="RollupBackfill.RunSliceAsync"/> escalates to <see cref="RollupBackfill.RepairAsync"/>: a surviving hole has
+/// no invalidation behind it. A pre-2.18 store cannot force (42883).</para>
 ///
-/// <para>Plain refresh first, forced only on a measured remainder, as the backfill escalates (<see cref="RollupBackfill.RunSliceAsync"/> then
-/// <see cref="RollupBackfill.RepairAsync"/>). A hole that survives a plain refresh has no invalidation behind it
-/// (<see cref="RollupBackfill.RefreshSliceSql"/> documents the trap), and a pre-2.18 store cannot force (its 42883 is caught per aggregate).
-/// Every refresh carries the backfill's 55P03 retry and its <see cref="RefreshDisclosure"/>.</para>
+/// <para>Targets walk in <see cref="RollupBackfill.Targets"/> order, since a hole propagates down the tier. A repaired
+/// successor-hourly seam also refreshes its daily below the daily's own window (#4300, <see cref="ChainedDailyRange"/>).
+/// </para>
 ///
-/// <para>Targets walk in <see cref="RollupBackfill.Targets"/> order (a hole propagates down the tier), then the baseline aggregates.</para>
-///
-/// <para>A repaired successor-hourly seam chains its successor daily (#4300): the pass refreshes the dependent daily over the part strictly older
-/// than the daily's own window, aligned to whole days and capped (<see cref="ChainedDailyRange"/>), on the start-path walk too. A chase error is
-/// logged at Warning and never fails the pass. The chase defers a range whose hourly still holds a hole. A day already refreshed by #4716 is left
-/// out (<see cref="ChaseRangesAfterRefresh"/>).</para>
-///
-/// <para>Launched, not awaited, like the baseline backfill (#1757), so a restarted service is not held dark. Order against
-/// <see cref="EnsureRetentionPoliciesAsync"/> is not load-bearing (#4299): the only raw purge trigger is the hourly Periodic pass, gated on a repair
-/// finished under the CURRENT <c>pg_postmaster_start_time()</c> (<see cref="RetentionArmSafetySql"/>). The first start after the upgrade and a DBA's
-/// own <c>alter_job</c>/<c>run_job</c> bypass the gate.</para>
+/// <para>Launched, not awaited (#1757). The first start after an upgrade and a DBA's own <c>run_job</c> bypass the raw
+/// purge gate (#4299).</para>
 /// </summary>
 public static partial class TimescaleSupport
 {
@@ -81,10 +67,8 @@ public static partial class TimescaleSupport
             .ToArray();
 
     /// <summary>
-    /// The same descriptor as <see cref="MaterializationHoleTargets"/> over EVERY member of <see cref="RollupViews"/>, including the six frozen ones that
-    /// <see cref="RollupBackfill.Targets"/> excludes. The daily summary's not-carried probe still names a frozen legacy rollup, while the repair walk
-    /// (<see cref="RepairMaterializationHolesAsync"/>) must never refresh one. The CREATE text comes from <see cref="HourlyAggregates"/>,
-    /// <see cref="DailyAggregates"/> or <see cref="FrozenRollupAggregates"/>.
+    /// Like <see cref="MaterializationHoleTargets"/> over every <see cref="RollupViews"/> member, frozen ones included. The
+    /// daily summary's not-carried probe names them, but the repair walk must never refresh them.
     /// </summary>
     public static IReadOnlyList<MaterializationHoleTarget> RollupCoverageProbeTargets =>
         RollupViews
@@ -156,25 +140,16 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// The scan for one aggregate: every bucket in <c>[$1, $2]</c> at <c>$3</c> width that the materialization hypertable holds NO row for and the source
-    /// holds a row for that the aggregate's filter admits, oldest first, the order the cap consumes. Two correlated <c>EXISTS</c> probes per bucket, so
-    /// cost follows the bucket count. <paramref name="materialization"/> is read directly so a real-time aggregate's un-materialized tail does not count
-    /// as covered (<see cref="ResolveMaterializationAsync"/>).
+    /// Every bucket in <c>[$1, $2]</c> at width <c>$3</c> with no materialized row but a source row the aggregate admits,
+    /// oldest first. <paramref name="materialization"/> is read directly so a real-time tail does not count as covered
+    /// (<see cref="ResolveMaterializationAsync"/>).
     ///
-    /// <para>Fences (#3933): bare <c>NOT EXISTS</c> and <c>EXISTS</c> get pulled up into joins that read the WHOLE materialization hypertable and a
-    /// <c>Materialize</c> of the WHOLE source, spilling past <c>work_mem</c> (the #3905 defect in <see cref="DailySummarySql"/>). Each probe carries
-    /// <c>OFFSET 0</c>, which PostgreSQL will not pull up (<c>simplify_EXISTS_query</c>), and the candidate buckets are fenced the same way.</para>
+    /// <para>Each probe and the candidate buckets carry <c>OFFSET 0</c>, else PostgreSQL pulls <c>EXISTS</c> up into joins
+    /// that read the whole materialization and source (#3933). The source is probed first (#10415).</para>
     ///
-    /// <para>The source is probed first, and the materialization only for buckets the source holds rows for (#10415), so the compressed-heap scan never
-    /// runs for an empty source window. The set and order are the same either way.</para>
-    ///
-    /// <para>The materialization probe is a range pair, not an equality (#5521). <c>m.bucket = b.bucket</c> Seq Scanned a whole uncompressed chunk for a
-    /// missing bucket, because a chunk with few distinct bucket values estimates <c>bucket = $param</c> to match nearly every row and a SubPlan under
-    /// <c>EXISTS</c> is costed for its first row. <c>m.bucket &gt;= b.bucket AND m.bucket &lt;= b.bucket</c> returns the same rows for a
-    /// <c>timestamp</c>, and PostgreSQL falls back to its flat 0.5% default for two non-constant bounds, so the index wins and a missing bucket costs one seek.</para>
-    ///
-    /// <para>Not bounded by <c>server_id</c> instead (#5521): it still Seq Scanned, and listing every <c>server_id</c> costs a seek per server per chunk. The
-    /// range pair alone needs no list or index check and covers the Query Store interval hourly rollup's materialization, which has no <c>server_id</c> index.</para>
+    /// <para>The materialization probe is a range pair, not <c>m.bucket = b.bucket</c>, which seq scans a chunk for a missing
+    /// bucket because <c>= $param</c> estimates most rows. The pair gets the default selectivity and uses the index, also
+    /// on a materialization with no <c>server_id</c> index (#5521).</para>
     /// </summary>
     public static string MaterializationHoleScanSql(MaterializationHoleTarget target, (string Schema, string Name) materialization)
     {
@@ -198,15 +173,11 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// #10563: <see cref="MaterializationHoleScanSql"/> for one server, the check a read of one server's rows makes before it trusts the rollup over
-    /// <c>[$1, $2]</c> at <c>$3</c> width. A bucket is a hole when the source holds an admitted row of server <c>$4</c> and the rollup holds none of that
-    /// server's. Another server's rows never decide it.
+    /// <see cref="MaterializationHoleScanSql"/> for one server's read (#10563): a bucket is a hole when the source holds an
+    /// admitted row of server <c>$4</c> and the rollup holds none of that server's.
     ///
-    /// <para>The store-wide scan has no server, and the raw tables index the time only after the server, so the planner reads each source probe as a bitmap
-    /// over every server's rows in the hour. The server bound makes the rollup probe a range on <c>(server_id, bucket)</c> and the source probe one range.</para>
-    ///
-    /// <para>The rollup is probed first, since this read's buckets lie inside raw retention and nearly every one holds source rows. The fences and range pair
-    /// stay for the reasons <see cref="MaterializationHoleScanSql"/> gives. The repair pass and the retention gate keep the store-wide scan.</para>
+    /// <para>The server bound makes both probes ranges, where the store-wide scan bitmaps every server's hour. The repair pass
+    /// and retention gate keep the store-wide scan.</para>
     /// </summary>
     public static string ServerMaterializationHoleScanSql(MaterializationHoleTarget target, (string Schema, string Name) materialization)
     {
@@ -231,16 +202,12 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// #11213: <see cref="MaterializationHoleScanSql"/> for a read, not the repair: the same buckets in the same order, probed so a fleet-wide check stays
-    /// cheap. A bucket is a hole when the rollup holds no row for it and the source holds an admitted row of some server. This is the statement
-    /// <see cref="RollupHoleFreeAsync"/> runs.
+    /// <see cref="MaterializationHoleScanSql"/> for a read (#11213, <see cref="RollupHoleFreeAsync"/>), probed to keep a
+    /// fleet-wide check cheap.
     ///
-    /// <para>The repair's source probe has no server and the raw tables index the time only after the server, so proving one row exists reads an hour as a
-    /// bitmap over every server's entries.</para>
-    ///
-    /// <para>The rollup is probed first, so a healthy store never reads the source. For a missing bucket the source probe is driven from the registered
-    /// servers (<c>servers</c> and <c>config.config_monitored_servers</c>), one index range per server that stops at its first admitted row. A source row of
-    /// an unregistered server id is not seen: no fleet read returns it.</para>
+    /// <para>The raw tables index time only after the server, so a serverless source probe bitmaps every server's hour. The
+    /// rollup is probed first, and the source only for a missing bucket, once per registered server. A source row of an
+    /// unregistered server id is not seen.</para>
     /// </summary>
     public static string FleetMaterializationHoleScanSql(MaterializationHoleTarget target, (string Schema, string Name) materialization)
     {
@@ -269,13 +236,9 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// ONE hole definition for a frozen-legacy/successor pair (#4301), used by <see cref="TimescaleSupport.RetentionArmSafetySql"/>: a bucket in
-    /// <c>[<paramref name="fromExpr"/>, <paramref name="toExpr"/>]</c> is a hole when raw admits a row in <c>[bucket, bucket + width)</c> AND neither the
-    /// legacy nor the successor has materialized it. The bounds are SQL expressions so each caller supplies its own. OFFSET 0 fenced (#3933). A bucket
-    /// below raw's current floor is never a hole here and never holds the purge.
-    ///
-    /// <para>The repair walk does NOT share this definition: it fills the successor down to raw's own filtered floor, so it uses the successor-only
-    /// <see cref="MaterializationHoleScanSql"/>.</para>
+    /// One hole definition for a frozen-legacy and successor pair (#4301): raw admits a row in a bucket of
+    /// <c>[<paramref name="fromExpr"/>, <paramref name="toExpr"/>]</c> that neither has materialized. OFFSET 0 fenced (#3933).
+    /// The repair walk uses <see cref="MaterializationHoleScanSql"/> instead, since it fills the successor to raw's floor.
     /// </summary>
     public static string LegacySuccessorHoleExistsSql(
         string relation, string sourceTimeColumn, string sourceFilter, string legacy, string successor,
@@ -382,12 +345,9 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// The cap applied to the merged ranges: up to <paramref name="capBuckets"/> buckets in total are repaired this start and the rest are reported and left.
-    /// A range that straddles the cap is split at it. Pure.
-    ///
-    /// <para>Oldest-first (<paramref name="newestFirst"/> <c>false</c>) splits a straddler at its NEWER edge, safe for the ordinary window above the floor.
-    /// Newest-first (#4186) splits at its OLDER edge so the kept portion stays adjacent to what is materialized: the seam window's floor is a bare
-    /// <c>min(bucket)</c> with no contiguity check, so only a gapless top-down descent keeps every unrepaired row inside the gate's probe window.</para>
+    /// Caps the merged ranges at <paramref name="capBuckets"/> buckets, splitting a straddler. Oldest-first splits it at its
+    /// newer edge. Newest-first (#4186) splits at its older edge, so the kept part stays adjacent to what is materialized and
+    /// the gate's probe still covers what is left.
     /// </summary>
     public static (IReadOnlyList<(DateTime Start, DateTime End)> Repair, IReadOnlyList<(DateTime Start, DateTime End)> Deferred) CapMaterializationHoleRepairs(
         IReadOnlyList<(DateTime Start, DateTime End)> ranges, int capBuckets, TimeSpan bucketWidth, bool newestFirst = false)
@@ -438,16 +398,12 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// The scan window(s) for one aggregate this start, from its <paramref name="floor"/> and <paramref name="ceiling"/>, the horizon
-    /// <see cref="MaterializationHoleScanSpanFor"/> computes, and the seam bound (<paramref name="seamFloor"/>, equal to <paramref name="floor"/> when
-    /// there is no frozen legacy or raw's filtered floor does not reach past it). Pure.
+    /// The scan window(s) for one aggregate from its <paramref name="floor"/> and <paramref name="ceiling"/>, the
+    /// <paramref name="seamFloor"/> and the <see cref="MaterializationHoleScanSpanFor"/> horizon.
     ///
-    /// <para>Two windows (#4186): clamping the seam by the horizon drops the rest of a seam longer than the horizon, so the gate's seam probe keeps finding
-    /// unrepaired rows and the raw purge never releases. The horizon skips rows raw retention purged, but an outage leaves the seam empty, not purged, and an
-    /// empty span costs one cheap index range per bucket. So the seam gets its own window <c>[seamFloor, floor)</c> in full, and the ordinary window stays
-    /// <c>[max(floor, horizon), ceiling]</c>.</para>
-    ///
-    /// <para>The seam reaches raw's own filtered floor (#4301) because <c>RollupCoverage.StitchedRelationSql</c> needs contiguity upward from the successor's floor.</para>
+    /// <para>The seam gets its own unclamped window <c>[seamFloor, floor)</c> (#4186): an outage leaves it empty, not purged,
+    /// so clamping by the horizon would leave the raw purge held. It reaches raw's filtered floor because
+    /// <c>RollupCoverage.StitchedRelationSql</c> needs contiguity (#4301).</para>
     /// </summary>
     public static IReadOnlyList<(DateTime From, DateTime To)> MaterializationHoleScanWindows(
         DateTime floor, DateTime ceiling, DateTime horizon, DateTime seamFloor, TimeSpan bucketWidth)
@@ -478,28 +434,22 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// What one start's pass did: the tally the worker's one summary line reports (#3756) and the live test asserts.
+    /// What one start's pass did, for the worker's one summary line (#3756) and the live test.
     ///
-    /// <para><see cref="AggregatesScanned"/> were probed and <see cref="AggregatesSkipped"/> had a reason not to be (not a continuous aggregate here, never
-    /// materialized, or, absent a seam, a span entirely below the source's horizon). <see cref="HolesFound"/> counts contiguous hole RANGES before the cap
-    /// and <see cref="BucketsFound"/> the buckets they span, so <c>BucketsFound == BucketsRepaired + BucketsDeferred</c>, while
-    /// <c>HolesRepaired + HolesDeferred</c> exceeds <c>HolesFound</c> by one per range the cap split (<see cref="CapMaterializationHoleRepairs"/>).
-    /// <see cref="HolesRemaining"/> is buckets still holes after both refresh paths. <see cref="Failures"/> counts isolated scan or repair throws plus
-    /// (#10663) off-grid aggregates whose chunk width could not be set. <see cref="HolesForced"/> are holes only the forced refresh closed.
-    /// <see cref="Elapsed"/> is the pass's own wall clock.</para>
+    /// <para><see cref="HolesFound"/> counts contiguous ranges before the cap, so
+    /// <c>HolesRepaired + HolesDeferred</c> exceeds it by one per split range (<see cref="CapMaterializationHoleRepairs"/>),
+    /// while <c>BucketsFound == BucketsRepaired + BucketsDeferred</c>. <see cref="Failures"/> also counts off-grid aggregates
+    /// whose chunk width could not be set (#10663).</para>
     ///
-    /// <para><see cref="DailyBucketsChained"/> (#4300, #4716) is the DAYS of a dependent daily a closed repair range was also refreshed over: the seam
-    /// chase's days plus the days a closed hourly range invalidated in a daily that already held them, plus dailies chained behind those. A day both reach
-    /// counts once (<see cref="ChaseRangesAfterRefresh"/>). A failed daily refresh and a day whose hourly still holds a hole are not counted.</para>
+    /// <para><see cref="DailyBucketsChained"/> is dependent-daily days refreshed, each counted once (#4300, #4716,
+    /// <see cref="ChaseRangesAfterRefresh"/>).</para>
     /// </summary>
     public sealed record MaterializationHoleRepairSummary(
         int AggregatesScanned, int AggregatesSkipped, int HolesFound, int BucketsFound, int HolesRepaired, int BucketsRepaired, int HolesDeferred, int BucketsDeferred, int HolesRemaining, int Failures, int HolesForced, TimeSpan Elapsed, int DailyBucketsChained = 0);
 
     /// <summary>
-    /// THE PASS: scan every registered continuous aggregate for holes and close each with one forced, targeted refresh, oldest first, up to the cap.
-    /// <paramref name="utcNow"/> is the service clock, the horizon anchor, bound as a parameter and never written as <c>now()</c> in store SQL
-    /// (<see cref="BaselineBackfillProbeSql(string, string)"/>). It only returns the tally, since the summary line is the caller's (#3756).
-    /// A store without the extension, or an aggregate that is a plain fallback view, is skipped with a Debug line.
+    /// The repair pass: closes each aggregate's holes, oldest first, up to the cap. <paramref name="utcNow"/> is bound, never
+    /// <c>now()</c>. Returns the tally, and the summary line is the caller's (#3756).
     /// </summary>
     public static Task<MaterializationHoleRepairSummary> RepairMaterializationHolesAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,
@@ -507,10 +457,8 @@ ORDER BY c.bucket";
         => RepairMaterializationTargetsAsync(connection, logger, utcNow, MaterializationHoleTargets, seamOnly: false, cancellationToken, dataSource);
 
     /// <summary>
-    /// #4300: the SEAM-ONLY repair the hourly Periodic pass runs (<c>DarlingWorker.ReevaluateRetentionPoliciesAsync</c>), so a seam an outage opened across
-    /// the upgrade closes within the hour. It runs the per-target body of <see cref="RepairMaterializationHolesAsync"/> for targets with a frozen legacy
-    /// (<see cref="LegacyOf"/> non-null), seam window alone. A target with only an interior hole, or a closed seam, is skipped, since the retention
-    /// sweep's coverage read covers its ordinary window.
+    /// The seam-only repair of the hourly Periodic pass (#4300), so a seam opened by an outage closes within the hour. Only
+    /// targets with a frozen legacy (<see cref="LegacyOf"/>). Interior holes are left to the coverage read.
     /// </summary>
     public static Task<MaterializationHoleRepairSummary> RepairMaterializationSeamsAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken,
@@ -1085,12 +1033,9 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// #4299: the hole scan's lower bound for a raw-sourced target, aligned down to a bucket boundary: the oldest row <paramref name="target"/>'s source
-    /// still holds, or <c>utcNow - MaterializationHoleScanSpanFor(target.Source)</c> when the source is empty.
-    ///
-    /// <para>The time horizon is unsafe here: the raw purge is a service-triggered <c>CALL run_job(id)</c> gated on this repair finding no hole
-    /// (<see cref="HoleFreeThroughAsync"/>), so until the gate passes raw holds rows older than the horizon, and clamping there would leave a real hole
-    /// unscanned for as long as the purge is held.</para>
+    /// The hole scan's lower bound for a raw-sourced target (#4299): the oldest row the source holds, bucket-aligned, or the
+    /// time horizon when empty. Raw holds older rows while the purge is held on this repair, so clamping at the horizon would
+    /// hide a hole.
     /// </summary>
     public static async Task<DateTime> RawFloorHorizonAsync(
         NpgsqlConnection connection, MaterializationHoleTarget target, DateTime utcNow, CancellationToken cancellationToken)
@@ -1104,10 +1049,8 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// #4299: the raw purge's trigger gate, a FRESH scan of the exact range the purge is about to drop, never a stale repair tally, since a range clean
-    /// at the last repair can have grown a hole (a plain refresh that regressed, a collection gap). True only when every bucket in
-    /// <c>[dropFrom, dropTo)</c> is covered by the materialization AND not in <paramref name="deferredRanges"/>: a range the cap left for the next start
-    /// counts as a hole. <paramref name="deferredRanges"/> is the union of seam-deferred and ordinary-deferred ranges from the SAME pass.
+    /// The raw purge's gate (#4299): a fresh scan of the range about to be dropped, since a range clean at the last repair can
+    /// have grown a hole. <paramref name="deferredRanges"/> (left by the cap) count as holes.
     /// </summary>
     public static async Task<bool> HoleFreeThroughAsync(
         NpgsqlConnection connection, MaterializationHoleTarget target, (string Schema, string Name) materialization,
@@ -1156,11 +1099,9 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// The hole check a read makes before it trusts the rollup <paramref name="view"/> over <c>[from, to)</c>: the registered target
-    /// (<see cref="RollupCoverageProbeTargets"/>) through <see cref="HoleFreeThroughAsync"/>. True when every bucket has a rollup row or the raw source
-    /// holds nothing for it. A measured ceiling says the rollup was refreshed up to a bucket, not that every bucket below it was built.
-    /// With <paramref name="fromRawFloor"/> the range starts no earlier than the bucket of the oldest raw row, since earlier buckets have no raw
-    /// rows to fall back to.
+    /// The check a read makes before trusting <paramref name="view"/> over <c>[from, to)</c>
+    /// (<see cref="HoleFreeThroughAsync"/>): a measured ceiling does not prove every bucket below it was built.
+    /// <paramref name="fromRawFloor"/> starts no earlier than the oldest raw row's bucket.
     /// </summary>
     public static async Task<bool> RollupHoleFreeAsync(
         NpgsqlDataSource dataSource, string view, DateTime from, DateTime to, bool fromRawFloor, CancellationToken cancellationToken)
@@ -1203,10 +1144,8 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// #11213: <see cref="RollupHoleFreeAsync"/> bound to server <paramref name="serverId"/> (<see cref="ServerHoleFreeThroughAsync"/>), for a read that
-    /// ranks one server's rows (#10563). The store-wide scan probes every server's source rows, and a bucket the rollup lacks for another server does not
-    /// decide this one. <paramref name="fromRawFloor"/>: the floor is the oldest raw row of the whole table, at or before this server's own, so a bucket
-    /// between the two has no row of this server and is not a hole.
+    /// <see cref="RollupHoleFreeAsync"/> for one server (#11213, #10563): another server's missing bucket does not decide it.
+    /// With <paramref name="fromRawFloor"/> the whole table's oldest raw row is the floor, at or before this server's.
     /// </summary>
     public static async Task<bool> RollupServerHoleFreeAsync(
         NpgsqlDataSource dataSource, string view, int serverId, DateTime from, DateTime to, bool fromRawFloor, CancellationToken cancellationToken)
@@ -1267,16 +1206,12 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// #4300: which part, if any, of a just-repaired successor-hourly range <c>[repairedStart, repairedEnd)</c> the dependent successor DAILY should be
-    /// chased over. The daily never materializes below its own 4-day window (<see cref="DailyRefreshStartSpan"/>), and the hourly's 90-day retention is
-    /// armed only through the daily's coverage (<see cref="RequireSuccessorDailyOf"/>), so an unchased gap holds that retention indefinitely.
+    /// The part of a repaired successor-hourly range the successor daily is chased over, or null (#4300). The daily never
+    /// materializes below its own window (<see cref="DailyRefreshStartSpan"/>), and the hourly's retention arms only through
+    /// the daily's coverage (<see cref="RequireSuccessorDailyOf"/>), so an unchased gap holds it indefinitely.
     ///
-    /// <para>The range is aligned OUT to whole days, <c>[AlignDown(repairedStart, 1 day), AlignUp(repairedEnd, 1 day))</c>, since the daily only
-    /// materializes whole-day buckets, then clipped to the part strictly older than <paramref name="dailyPolicyWindowStart"/>. A range inside the
-    /// window returns <c>null</c>, and a straddler returns only the OLDER part.</para>
-    ///
-    /// <para>Capped to <paramref name="capDays"/>, newest first (<see cref="CapMaterializationHoleRepairs"/>'s <c>newestFirst</c>), so what a pass
-    /// leaves behind is adjacent to what the next pass picks up. Pure.</para>
+    /// <para>Aligned out to whole days, clipped to before <paramref name="dailyPolicyWindowStart"/>, capped to
+    /// <paramref name="capDays"/> newest first.</para>
     /// </summary>
     public static (DateTime Start, DateTime End)? ChainedDailyRange(
         DateTime repairedStart, DateTime repairedEnd, DateTime dailyPolicyWindowStart, int capDays)
@@ -1408,11 +1343,9 @@ ORDER BY c.bucket";
     }
 
     /// <summary>
-    /// #4716: after an hourly range closes, force-refreshes the complete days (<see cref="CompleteDaysTouched"/>) each dependent daily already holds a row
-    /// for (<see cref="DailyRowExistsAsync"/>), oldest first, at most <see cref="MaterializationHoleRepairCapBuckets"/> per daily, with
-    /// <see cref="RollupBackfill.RepairAsync"/>. A day older than the daily policy window is never refreshed again and would become the only copy when the
-    /// hourly ages out. A day with no row is left to the daily's own hole scan. A throw is a Warning per daily and never fails the hourly repair. Returns the
-    /// (daily, day) pairs refreshed, chained dailies included, for the caller's count and the seam chase (<see cref="ChaseRangesAfterRefresh"/>).
+    /// After an hourly range closes, force-refreshes the complete days each dependent daily already holds, oldest first, capped
+    /// (#4716). A day older than the daily's policy window is never refreshed again and becomes the only copy when the hourly
+    /// ages out. A throw is a Warning. Returns the (daily, day) pairs refreshed (<see cref="ChaseRangesAfterRefresh"/>).
     /// </summary>
     internal static async Task<IReadOnlyList<(string Daily, DateTime Day)>> RefreshDependentDailiesAsync(
         NpgsqlConnection connection, ILogger? logger, RefreshDisclosure disclosure, string closedView,
@@ -1593,11 +1526,9 @@ FROM d";
         DateTime? FailedDay = null, string? FailureCode = null);
 
     /// <summary>
-    /// #4716: the one-time heal of ONE daily. A day older than the daily policy window is never refreshed again, so a day left partial by an hourly hole
-    /// repair becomes the only copy when the hourly ages out. Compares sums with <see cref="PartialDailyDaySamplesSql"/> over
-    /// <see cref="PartialDailyHealDays"/>, rebuilds each day <see cref="PartialDayNeedsRefresh"/> names with <see cref="RollupBackfill.RepairAsync"/>,
-    /// and chains to the dependents (<see cref="RefreshDependentDailiesAsync"/>). A failure other than cancellation is logged once at Warning and returned
-    /// as incomplete, so no marker is written and the next start walks the daily again.
+    /// The one-time heal of one daily (#4716): a day left partial by an hourly hole repair becomes the only copy when the hourly
+    /// ages out. Rebuilds the days <see cref="PartialDayNeedsRefresh"/> names and chains to dependents. A failure is returned
+    /// as incomplete, so no marker is written and the next start retries.
     /// </summary>
     public static async Task<PartialDailyHealOutcome> HealPartialDailyAsync(
         NpgsqlConnection connection, ILogger? logger, RefreshDisclosure disclosure, string daily, string source,
@@ -1716,12 +1647,8 @@ FROM d";
             .ToArray();
 
     /// <summary>
-    /// #6070: the days the PARENT daily's materialization holds and the child's does not, newest first, <c>LIMIT</c>ed to <c>$3</c>. <c>$1</c> is the
-    /// oldest day (inclusive), <c>$2</c> the newest (the last complete day). Reads the materialization hypertables, never the views.
-    ///
-    /// <para>One probe per day: <c>generate_series</c> over <c>[$1, $2]</c>, an <c>EXISTS</c> on the parent and a <c>NOT EXISTS</c> on the child on the
-    /// bucket index, fenced with <c>OFFSET 0</c> like <see cref="LegacySuccessorHoleExistsSql"/>. A <c>SELECT DISTINCT bucket</c> over the parent reads
-    /// every row of every day, decompressing chunks.</para>
+    /// The days the parent daily's materialization holds and the child's lacks, newest first (#6070). One indexed probe per
+    /// day, <c>OFFSET 0</c> fenced, because <c>SELECT DISTINCT bucket</c> would decompress every chunk.
     /// </summary>
     public static string DailyChildHoleDaysSql((string Schema, string Name) parent, (string Schema, string Name) child)
     {
@@ -1743,11 +1670,8 @@ LIMIT $3";
         int DailiesScanned, int DaysFound, int DaysRefreshed, int Failures, bool DaysRemaining, TimeSpan Elapsed);
 
     /// <summary>
-    /// #6070: refreshes each day a daily-parented daily lacks although its parent has it, newest first, at most <see cref="DailyChildHoleRepairCapDays"/>
-    /// per daily, within the parent's materialized extent and only for COMPLETE days (<paramref name="utcNow"/> aligned down). The hole scan skips a
-    /// daily that materialized nothing and the partial-daily heal leaves rows-without-a-daily-row days to that scan, so neither sees this gap.
-    ///
-    /// <para>Repairs with <see cref="RollupBackfill.RepairAsync"/>. A throw is one Warning and the next daily still runs.</para>
+    /// Refreshes the complete days a daily-parented daily lacks though its parent has them, newest first, capped (#6070).
+    /// The hole scan skips a daily that materialized nothing, and the partial-daily heal does not see these days.
     /// </summary>
     public static async Task<DailyChildHoleRepairSummary> RepairDailyChildHolesAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime utcNow, CancellationToken cancellationToken, NpgsqlDataSource? dataSource = null)
