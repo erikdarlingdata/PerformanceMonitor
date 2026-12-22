@@ -18,12 +18,8 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>
-/// #12749: the CPU, Elapsed and UDF cells of the plan viewer's Statements grid hold a time such as 59m 59s whole, end a longer
-/// value in an ellipsis with the whole value in the cell's tooltip, give an empty cell no tooltip, and the panel opens wide enough
-/// for the widest set of columns with no sideways scroll bar. The control is hosted on the shared STA thread in a window, laid out
-/// at a stated width, and everything is read from the laid-out visual tree.
-/// </summary>
+/// <summary>#12749: the Statements grid's time cells hold a short time whole, trim a long one with the whole value in a tooltip,
+/// give an empty cell no tooltip, and the panel opens with no sideways scroll bar. Read from the laid-out visual tree.</summary>
 public sealed class PlanViewerStatementsTimeColumnsTests
 {
     private const string Ns = "http://schemas.microsoft.com/sqlserver/2004/07/showplan";

@@ -58,8 +58,8 @@ public partial class PlanViewerControl : UserControl
     private bool _insightsSetByUser;
     private bool _applyingInsightsFit;
 
-    // The width the Statements panel asks for: 450 px as it opens, then the width its splitter left it at, from a drag or
-    // from the arrow keys. The width it is given can be narrower (FitSidePanels).
+    // The width the Statements panel asks for: StatementsOpeningWidth as it opens, then the width its splitter left it at,
+    // from a drag or from the arrow keys. The width it is given can be narrower (FitSidePanels).
     private double _statementsWidth = PlanPanelLayout.DefaultStatementsWidth;
     // The width the last fit gave the Statements column. A column that is not that wide was moved by its splitter.
     private double _statementsFittedWidth = PlanPanelLayout.DefaultStatementsWidth;
