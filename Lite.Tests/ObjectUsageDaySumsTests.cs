@@ -889,7 +889,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     /// <summary>
     /// A collection that lands during the read, with rows past every raw range (a day with no rows before, or a day whose newest row is the
     /// range's upper bound), is outside both reads' raw predicate, so the read does not run again and the reply is the one before it landed.
-    /// Only the covered-to end moves, since it reads the store's newest collection.
+    /// Only the covered-to end and the count of days with data move, since both read the store's newest rows through now.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -922,8 +922,8 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         });
 
         Assert.Equal(1, fired);
-        Assert.Equal(Canon(beforeExecutions with { CoveredToUtc = executions.CoveredToUtc }), Canon(executions));
-        Assert.Equal(Canon(beforeReferences with { CoveredToUtc = references.CoveredToUtc }), Canon(references));
+        Assert.Equal(Canon(beforeExecutions with { CoveredToUtc = executions.CoveredToUtc, DaysWithData = executions.DaysWithData }), Canon(executions));
+        Assert.Equal(Canon(beforeReferences with { CoveredToUtc = references.CoveredToUtc, DaysWithData = references.DaysWithData }), Canon(references));
     }
 
     /// <summary>
