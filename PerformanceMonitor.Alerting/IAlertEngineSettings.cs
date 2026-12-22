@@ -292,7 +292,7 @@ public interface IAlertEngineSettings
     int PvsFloorGb { get; }
 
     /// <summary>
-    /// Rise gate: a file growing at least this many MB PER HOUR over <see cref="FileGrowthLookbackMinutes"/> (#2349,
+    /// Rise gate: a file growing at least this many MB PER HOUR, averaged over <see cref="FileGrowthLookbackMinutes"/> (#2349,
     /// #3539). Primary over the level, which would re-page every cooldown (#2157). A rate despite the <c>Mb</c> name, which
     /// the stored column and MCP key keep. Scaled by <see cref="AlertContextBuilders.FileGrowthRiseBarMb"/>.
     /// </summary>
