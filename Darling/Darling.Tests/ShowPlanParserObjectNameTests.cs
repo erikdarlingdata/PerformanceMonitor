@@ -14,8 +14,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #12713, the object-name fixes PerformanceStudio made in #940: a name a plan quotes is unquoted once, so a
-/// literal "]" ("]]" in the plan) and a "." inside brackets stay in the name, and the missing index script
-/// quotes each name once with "]" doubled. The analyzer cuts the schema off an object name by the schema's
+/// literal "]" ("]]" in the plan) and a "." inside brackets stay in the name, and the missing index and Eager Index Spool scripts
+/// quote each name once with "]" doubled. The analyzer cuts the schema off an object name by the schema's
 /// length, so a table whose name holds a dot is still the scan's own table.
 /// </summary>
 [Trait("Stage", "Guard")]
@@ -210,6 +210,51 @@ public sealed class ShowPlanParserObjectNameTests
             "ON [odd.sch].[Orders] ([CustomerId], [PlacedOn])\n" +
             "INCLUDE ([Total]);",
             index.CreateStatement);
+    }
+
+    // ---------------------------------------------------------------
+    // The Eager Index Spool script
+    // ---------------------------------------------------------------
+
+    // Showplan writes the Column attribute bare and the Schema and Table attributes bracketed.
+    private static string EagerSpool(string schema, string table, string[] keys, string[] outputs)
+    {
+        string Column(string name) =>
+            "<ColumnReference Schema=\"" + schema + "\" Table=\"" + table + "\" Column=\"" + name + "\" />";
+
+        return
+            "<RelOp NodeId=\"0\" PhysicalOp=\"Index Spool\" LogicalOp=\"Eager Spool\" EstimateRows=\"1\" EstimateIO=\"0.1\" " +
+            "EstimateCPU=\"0.1\" AvgRowSize=\"9\" EstimatedTotalSubtreeCost=\"1\" Parallel=\"0\" " +
+            "EstimateRebinds=\"0\" EstimateRewinds=\"0\" EstimatedExecutionMode=\"Row\">" +
+            "<OutputList>" + string.Concat(outputs.Select(Column)) + "</OutputList>" +
+            "<Spool><SeekPredicateNew><SeekKeys><Prefix ScanType=\"EQ\">" +
+            "<RangeColumns>" + string.Concat(keys.Select(Column)) + "</RangeColumns>" +
+            "<RangeExpressions><ScalarOperator ScalarString=\"x\" /></RangeExpressions>" +
+            "</Prefix></SeekKeys></SeekPredicateNew></Spool></RelOp>";
+    }
+
+    [Fact]
+    public void TheEagerSpoolScript_QuotesEachNameOnce_WithABracketDoubled()
+    {
+        var spool = EagerSpool(
+            "[odd.sch]", OddTable, ["a]b", "k.2"], ["a]b", "k.2", "inc ]1.x"]);
+
+        var node = Parse(spool).RootNode!.Children.Single();
+
+        Assert.Equal(
+            "CREATE INDEX [a]]b_k.2] ON [odd.sch].[my ]]table.x's] ([a]]b], [k.2]) INCLUDE ([inc ]]1.x]);",
+            node.SuggestedIndex);
+    }
+
+    [Fact]
+    public void TheEagerSpoolScript_ForATempTable_NamesTheTableWithoutItsPaddingAndSuffix()
+    {
+        var padded = "#tmp" + new string('_', 100) + "0000000000A86";
+        var spool = EagerSpool("[dbo]", "[" + padded + "]", ["k"], ["k"]);
+
+        var node = Parse(spool).RootNode!.Children.Single();
+
+        Assert.Equal("CREATE INDEX [k] ON [dbo].[#tmp] ([k]);", node.SuggestedIndex);
     }
 
     // ---------------------------------------------------------------

@@ -1203,11 +1203,13 @@ public static class ShowPlanParser
                             .Where(c => !string.IsNullOrEmpty(c) && !keyColumns.Contains(c))
                             .ToList() ?? new List<string?>();
 
-                        var prefix = !string.IsNullOrEmpty(tblSchema) ? $"{tblSchema}.{tblName}" : tblName;
-                        var keyStr = string.Join(", ", keyColumns);
-                        var sql = $"CREATE INDEX [{string.Join("_", keyColumns)}] ON {prefix} ({keyStr})";
+                        // Showplan writes Column bare, so every identifier is bracketed here (#12713).
+                        var quotedTable = BracketName(CleanTempTableName(tblName));
+                        var prefix = !string.IsNullOrEmpty(tblSchema) ? $"{BracketName(tblSchema)}.{quotedTable}" : quotedTable;
+                        var keyStr = string.Join(", ", keyColumns.Select(BracketName));
+                        var sql = $"CREATE INDEX {BracketName(string.Join("_", keyColumns))} ON {prefix} ({keyStr})";
                         if (includeCols.Count > 0)
-                            sql += $" INCLUDE ({string.Join(", ", includeCols)})";
+                            sql += $" INCLUDE ({string.Join(", ", includeCols.Select(c => BracketName(c!)))})";
                         sql += ";";
                         node.SuggestedIndex = sql;
                     }
