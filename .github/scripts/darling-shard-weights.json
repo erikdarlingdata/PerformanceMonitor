@@ -4400,7 +4400,6 @@
     "Darling.Tests.ViewerServerStoreTests": 0.02,
     "Darling.Tests.ViewerServerSummaryDisplayTests": 0,
     "Darling.Tests.ViewerServerTabBarCellWatchLifetimeTests": 1.44,
-    "Darling.Tests.ViewerServerTabCapabilityPinTests": 0.01,
     "Darling.Tests.ViewerServerTabChartLayoutTests": 15.24,
     "Darling.Tests.ViewerServerTabFirstRefreshTests": 6.96,
     "Darling.Tests.ViewerServerTabGridColumnLayoutTests": 0.39,

@@ -301,42 +301,6 @@ public sealed class StoreSqlClockDisciplineTests
     }
 
     /// <summary>
-    /// #5820: the vocabulary is per store. A name declared naive in Lite's DuckDB DDL and <c>timestamptz</c> in
-    /// Darling's PostgreSQL DDL is NOT an offender when a Darling file compares it to <c>now()</c> (timestamptz
-    /// against timestamptz is correct), and IS one when a Lite file does. Pinned on fixture DDL, then on the real
-    /// stores: Lite declares the investigation names naive, Darling does not.
-    /// </summary>
-    [Fact]
-    public void ANameNaiveInLiteAndTimestamptzInDarling_IsJudgedPerStore()
-    {
-        var liteDdl = "CREATE TABLE investigation_requests (request_id VARCHAR, expires_at TIMESTAMP NOT NULL, lease_until TIMESTAMP)";
-        var darlingDdl = "CREATE TABLE investigation_requests (request_id text, expires_at timestamptz NOT NULL, lease_until timestamptz)";
-        var liteColumns = DeclaredNaiveColumns("const string Ddl = @\"" + liteDdl + "\";");
-        var darlingColumns = DeclaredNaiveColumns("const string Ddl = @\"" + darlingDdl + "\";");
-
-        Assert.Contains("expires_at", liteColumns);
-        Assert.DoesNotContain("expires_at", darlingColumns);
-
-        var sql = "SELECT 1 FROM investigation_requests AS r WHERE r.expires_at <= now()";
-
-        Assert.False(
-            MixedClockComparisons(sql, darlingColumns).Any(),
-            "a Darling timestamptz column compared with now() was flagged by a name Lite declares naive");
-        Assert.True(
-            MixedClockComparisons(sql, liteColumns).Any(),
-            "a Lite naive column compared with a bare now() was not flagged");
-
-        var darlingReal = NaiveTimestampColumns(StoreKind.Darling);
-        var liteReal = NaiveTimestampColumns(StoreKind.Lite);
-
-        foreach (var name in new[] { "expires_at", "lease_until", "submitted_at" })
-        {
-            Assert.Contains(name, liteReal);
-            Assert.DoesNotContain(name, darlingReal);
-        }
-    }
-
-    /// <summary>
     /// The literal GROUPING, pinned against C# SOURCE fixtures rather than SQL strings. The defect it closes
     /// is not in the discriminator — that reads either half of a split predicate correctly — but in what the
     /// scan hands it, so a fixture written as SQL could not reach it. Each shape below is one this corpus

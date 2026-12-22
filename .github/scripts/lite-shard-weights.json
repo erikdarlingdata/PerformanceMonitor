@@ -371,7 +371,6 @@
     "Lite.Tests.ServerIdentityEngineAndPortTests": 0,
     "Lite.Tests.ServerListEnterKeyTests": 0,
     "Lite.Tests.ServerPropertiesCollectorDefinitionTests": 0,
-    "Lite.Tests.ServerTabCapabilityPinTests": 0.01,
     "Lite.Tests.ServerTabHistoryOverlayTests": 0,
     "Lite.Tests.ServerTabIncidentTabsTests": 1.92,
     "Lite.Tests.ServerTabLabelsTests": 0,
