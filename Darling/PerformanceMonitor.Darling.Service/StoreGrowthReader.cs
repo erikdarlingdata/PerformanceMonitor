@@ -35,7 +35,7 @@ internal sealed record StoreGrowthReading(IReadOnlyList<StoreGrowthSeries> Serie
 /// last day's rise is unknown. The rate is unknown, not usual (#10871, #10897).
 /// <see cref="Stepped"/>: below an older high, grew two days running over its line, known not to climb and held by no open alert.
 /// An open line there stays crossed as taking in (#10881, #10897). Only the judge tests read it (#10915).
-/// <see cref="Kept"/>: crossed only as an open line, below an older high and not climbing (#10897).
+/// <see cref="Kept"/>: crossed only as an open line, below an older high and not known to climb (#10897).
 /// <see cref="NotSteady"/>: true unless the last day is a known steady climb. Every stepped and held line is one (#10900, #10915).
 /// <see cref="Kind"/> is its series' kind.</summary>
 internal sealed record StoreGrowthLine(string Name, bool IsStore, long GrowthBytes, long? BaselineBytes, bool Crossed, bool TakingIn = false, bool Held = false, bool Stepped = false, bool Kept = false, string Kind = "", bool NotSteady = false);

@@ -80,15 +80,13 @@ public partial class LocalDataService
     /// <summary>
     /// #5990: the tag map pass, one tag per sighted key from the shared <see cref="QueryTagResolver"/>. With <c>rules_version</c> ahead of
     /// <c>built_version</c> it REBUILDS: replaces every map row in one transaction and sets <c>built_version</c>. Otherwise it EXTENDS:
-    /// resolves
-    /// only keys seen at or after <paramref name="cursors"/> (a missing server starts at the epoch), at most <paramref name="keyCap"/> per
+    /// resolves only keys seen at or after <paramref name="cursors"/> (a missing server starts at the epoch), at most <paramref name="keyCap"/> per
     /// server, oldest first. <paramref name="cursors"/> is updated after the commit.
     /// <para>#9308: an extend also rebuilds the oldest due server (<see cref="QueryTagMapCursor.MaxRebuildAge"/>), so keys whose sightings
     /// retention deleted leave the map. The rebuild waits for <see cref="QueryTagMapCursor.RebuildStartupGrace"/> of
     /// <paramref name="serviceAge"/>. A null age never staggers.</para>
     /// <para>Lite writes rebuild and extends in ONE transaction, so a failed age rebuild rolls back the pass. With
-    /// <paramref name="ageBackoffUntil"/>
-    /// given, that server is recorded for <see cref="QueryTagMapCursor.AgeRebuildBackoff"/> and the pass reruns without age rebuild. A
+    /// <paramref name="ageBackoffUntil"/> given, that server is recorded for <see cref="QueryTagMapCursor.AgeRebuildBackoff"/> and the pass reruns without age rebuild. A
     /// second failure propagates.</para>
     /// A key with no tag has no map row. The write happens in this pass, never inside the rule or assignment write.
     /// </summary>

@@ -24,8 +24,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// old day and rebuilds short ones one at a time. This class orders the dailies (<see cref="TimescaleSupport.PartialDailyHealOrder"/>),
 /// keeps the markers and totals the run.</para>
 /// <para>The marker is in <c>collect.collector_state</c> under the fleet <c>server_id</c>
-/// (<see cref="DarlingObservability.FleetServerId"/>),
-/// as in <see cref="PlanForceActionDetailScrub"/>: <c>state_key</c> is the view, <c>state_value</c> is <see cref="DoneStateValue"/>.
+/// (<see cref="DarlingObservability.FleetServerId"/>), as in <see cref="PlanForceActionDetailScrub"/>: <c>state_key</c> is the view, <c>state_value</c> is <see cref="DoneStateValue"/>.
 /// It is written only after the whole walk and every refresh succeed, else the daily is walked again next start.</para>
 /// <para>A failed daily logs one Warning, counts in <see cref="Summary.Failures"/> and the next runs. Cancellation propagates
 /// and writes no marker.</para>

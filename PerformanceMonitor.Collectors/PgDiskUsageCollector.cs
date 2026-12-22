@@ -20,9 +20,9 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// Disk a self-hosted PostgreSQL server uses and whether its WAL archiver keeps up (#12096, #12097): a failing <c>archive_command</c> piles
 /// WAL into <c>pg_wal</c>.
-/// <para>Needs PostgreSQL 12+ and <c>pg_monitor</c>. <c>archive_mode</c> is stored so the read can say archiving is off. Disk sizes are
-/// measured at most hourly (#12107)
-/// and carried onto rows between. Core PostgreSQL has no free-space figure.</para>
+/// <para>The archive backlog is the <c>.ready</c> files of <c>pg_ls_archive_statusdir()</c> (PostgreSQL 12+, <c>pg_monitor</c>), NULL
+/// below 12. <c>archive_mode</c> is stored so the read can say archiving is off. Disk sizes are measured at most hourly (#12107) and
+/// carried onto rows between. Core PostgreSQL has no free-space figure.</para>
 /// <para>An unreadable part is NULL, never zero. A directory function without EXECUTE raises 42501 and fails the whole row, so each listing
 /// is a string passed to <c>query_to_xml</c> behind <c>has_function_privilege</c> in a lazy <c>CASE</c>, with a
 /// <c>*_readable</c> flag: a plain <c>FROM pg_ls_waldir()</c> is checked at plan
@@ -46,8 +46,7 @@ public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDis
     /// <param name="TablespaceMeasuredAt">Collection time of the run that measured <paramref name="Tablespaces"/>, NULL when not on this
     /// row.</param>
     /// <param name="BaseBackup">#12190: newest <c>.backup</c> history file of <c>pg_wal</c>, merged into <c>tablespaces</c> by
-    /// <see cref="WithBaseBackup"/>
-    /// in <see cref="WritePayload"/>. No store column. NULL when the main statement did not return it.</param>
+    /// <see cref="WithBaseBackup"/> in <see cref="WritePayload"/>. No store column. NULL when the main statement did not return it.</param>
     public readonly record struct Row(
         string? ArchiveMode,
         long? ArchivedCount,

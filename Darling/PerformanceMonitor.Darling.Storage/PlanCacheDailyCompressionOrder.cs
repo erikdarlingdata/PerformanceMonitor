@@ -15,9 +15,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// ordered by <c>query_hash, bucket DESC</c> (<see cref="TimescaleSupport.AggregateCompressionOrderByFor(string)"/>), because
 /// <c>get_query_fleet_summary</c> reads one hash over every compressed daily chunk. Either can be the one read
 /// (<c>DailyMidPlan.DailyRelation</c>).
-/// <para>Like V294: the ALTER runs only when TimescaleDB is installed and the rollup compresses, and existing chunks keep <c>bucket
-/// DESC</c>
-/// until recompressed. A refusal records <c>skipped</c>. <c>lock_not_available</c> is re-raised for the runner's lock retry.
+/// <para>Like V294: the ALTER runs only when TimescaleDB is installed and the rollup compresses, and existing chunks keep
+/// <c>bucket DESC</c> until recompressed. A refusal records <c>skipped</c>. <c>lock_not_available</c> is re-raised for the runner's lock retry.
 /// Outcomes go in <c>collect.aggregate_compression_order_history</c>.</para>
 /// <para><see cref="SentinelIndex"/> is on that table, present since V279, so it marks the rung ran with or without TimescaleDB.</para>
 /// </summary>
