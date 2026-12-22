@@ -15,13 +15,12 @@ using System.Text;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// One tempdb collection in a chart window, for the tempdb log (#8881): who holds the oldest open tempdb transaction and
-/// why the log cannot clear. It is the window's newest collection for the chart caption, and for <c>get_tempdb_trend</c>
-/// either the newest collection or the window's peak log-pressure sample (#10350). Lite, the Darling viewer and the web
-/// page fill one from their own store and word it through <see cref="TempDbLogHolderLine.Build"/>. The Lite and Viewer
-/// captions pass <c>includeLogin: true</c>, and the web page's <c>log_holder_note</c> leaves the login out (#10369).
-/// <see cref="SessionId"/> is null when the collector captured no holder, which it does below
-/// <see cref="MinLogUsedPercent"/> percent of the log used and on an engine that cannot report one.
+/// One tempdb collection in a chart window for the tempdb log (#8881): who holds the oldest open tempdb transaction and
+/// why the log cannot clear. It is the newest collection for the chart caption, and for <c>get_tempdb_trend</c> the
+/// newest or the peak log-pressure sample (#10350). Lite, the Darling viewer and the web page word it via
+/// <see cref="TempDbLogHolderLine.Build"/>. Lite and Viewer captions pass <c>includeLogin: true</c>; the web page's
+/// <c>log_holder_note</c> omits the login (#10369). <see cref="SessionId"/> is null when no holder was captured: below
+/// <see cref="MinLogUsedPercent"/> percent of log used, or an engine that cannot report one.
 /// <see cref="LogTotalMb"/> and <see cref="LogReuseWaitDesc"/> are read only by <c>get_tempdb_trend</c>.
 /// </summary>
 internal sealed record TempDbLogHolder(
@@ -53,12 +52,11 @@ internal static class TempDbLogHolderLine
         holder is not null && (holder.SessionId is not null || holder.BeginTimeUtc is not null || holder.LogBytesUsed is not null);
 
     /// <summary>
-    /// "Oldest tempdb log transaction: session 87, login app_user, program MyApp, open 14 minutes, 3.2 GB of log used."
-    /// followed by the holdup reason unless it is NOTHING. Null when there is no holder. The age is measured to the
-    /// collection's own time, so a window ending in the past reads the same as it did then.
-    /// The login is named only when <paramref name="includeLogin"/> is true (the chart captions). An MCP note leaves it
-    /// out (#10369), because the login is its own field there, where <c>mcp.dataDetail</c> masks it, and the note is
-    /// free text kept at every detail level.
+    /// The holder sentence (session, login, program, open time, log used) plus the holdup reason unless NOTHING. Null
+    /// with no holder. Age is measured to the collection's own time.
+    /// The login is named only when <paramref name="includeLogin"/> is true (chart captions). MCP notes omit it
+    /// (#10369): the login is its own field there, masked by <c>mcp.dataDetail</c>, and the note is free text kept at
+    /// every detail level.
     /// </summary>
     public static string? Build(TempDbLogHolder? holder, bool includeLogin = false)
     {

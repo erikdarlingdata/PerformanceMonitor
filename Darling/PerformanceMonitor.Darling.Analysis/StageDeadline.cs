@@ -15,23 +15,20 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #9879: runs one read of an on-demand pass under a stage's time budget, for both engines. The family stage
-/// (<see cref="AnalysisContext.FamilyDeadline"/>), detector dispatch (<see cref="AnalysisContext.DetectorDeadline"/>), the
-/// configuration change compare (<see cref="AnalysisContext.ConfigCompareDeadline"/>, SQL Server only) and the drill-down stage
-/// (<see cref="AnalysisContext.DrillDownDeadline"/>) give their reads to this, and the PostgreSQL-target collector its heavy
-/// families (#9966). A read no stage owns runs under the pass's last instant (<see cref="RunUnownedAsync"/>).
+/// #9879: runs one read of an on-demand pass under a stage's time budget, for both engines, and the PostgreSQL-target
+/// collector's heavy families (#9966). <see cref="AnalysisContext.ConfigCompareDeadline"/> is SQL Server only. A read
+/// no stage owns runs under the pass's last instant (<see cref="RunUnownedAsync"/>).
 /// </summary>
 internal static class StageDeadline
 {
     /// <summary>
-    /// Runs <paramref name="detectors"/> one after another and appends their facts to <paramref name="anomalies"/>, for both
+    /// Runs <paramref name="detectors"/> one after another, appending facts to <paramref name="anomalies"/>, for both
     /// engines (#9966).
     ///
-    /// <para>With a <see cref="AnalysisContext.DetectorDeadline"/> (an on-demand pass), each detector reads through a token that
-    /// also ends at the deadline and keeps its facts aside until it finishes. One the deadline stops, or one not started after it
-    /// fired, adds no fact and no failure line and is named in <see cref="AnalysisContext.DetectorsLeftOutForTime"/>
-    /// (<see cref="PgAnomalyDetector.DetectorName"/>). With no deadline each detector gets the shared list and the pass's
-    /// token.</para>
+    /// <para>With a <see cref="AnalysisContext.DetectorDeadline"/>, each detector reads through a token that also ends
+    /// there and keeps its facts aside until done. One stopped or not started adds no fact and no failure line and is
+    /// named in <see cref="AnalysisContext.DetectorsLeftOutForTime"/>. Without one, detectors use the shared list and
+    /// the pass's token.</para>
     /// </summary>
     internal static async Task RunDetectorsInTurnAsync(
         AnalysisContext context, List<Fact> anomalies, IReadOnlyList<Func<AnalysisContext, List<Fact>, Task>> detectors)
@@ -196,13 +193,12 @@ internal static class StageDeadline
     }
 
     /// <summary>
-    /// Starts the anomaly read of an on-demand pass beside a collector's family reads (#9879, #9966), or returns null when the pass
-    /// carries none or its window was not observed. The read runs on its own flow: its failures go to
-    /// <see cref="AnomalyReadBesideFamilies.Failures"/>, so the pass's list holds only family failures until the families it could
-    /// not read are counted, and no family's deadline token reaches it. With a <paramref name="gate"/> the read holds one of its
-    /// slots and carries it, so a detector running several reads at once takes their slots from it. A collector whose families run
-    /// one after another passes none. The collector waits for the task (<see cref="SettleAsync"/>) before its stage ends and does not
-    /// rethrow its failure: the pass awaits the task where it runs the detector.
+    /// Starts an on-demand pass's anomaly read beside the family reads (#9879, #9966), or null when there is none or the
+    /// window was not observed. Its failures go to <see cref="AnomalyReadBesideFamilies.Failures"/>, so the pass's list
+    /// holds only family failures until those are counted, and no family's deadline token reaches it. With a
+    /// <paramref name="gate"/> it holds one slot and carries the gate for its own parallel reads. Families run one after
+    /// another pass none. The collector waits (<see cref="SettleAsync"/>) before its stage ends without rethrowing: the
+    /// pass awaits the task where it runs the detector.
     /// </summary>
     internal static Task<List<Fact>>? StartAnomalyReadBeside(AnalysisContext context, SemaphoreSlim? gate)
     {

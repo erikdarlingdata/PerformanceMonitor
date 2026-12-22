@@ -53,25 +53,21 @@ public sealed record StoreSettingChange(
     bool? NewPendingRestart);
 
 /// <summary>
-/// #9427: a row for each change to a store setting between service starts, with its old and new value, source and
-/// <c>pending_restart</c>. <c>collect.store_setting_state</c> holds the last reading and <c>collect.store_setting_changes</c> one row per
-/// change (V313, naive UTC times).
+/// #9427: one row per change to a store setting between readings. <c>collect.store_setting_state</c> holds the last
+/// reading and <c>collect.store_setting_changes</c> the changes (V313, naive UTC).
 ///
-/// <para>A change is a value, source or <c>pending_restart</c> that differs from the state, compared NULL-safely (a role that cannot
-/// read a value sees NULL, and a source file or line is NULL for a non-file source). A move of the file, line or unit alone refreshes the
-/// state with no row. A new setting joins the state with no row.</para>
+/// <para>A change is a value, source or <c>pending_restart</c> that differs, compared NULL-safely (a role that cannot
+/// read a value sees NULL). A move of file, line or unit alone, or a new setting, writes no row.</para>
 ///
-/// <para><c>pg_settings.source</c> and <c>pending_restart</c> are per backend, and the service reads on a pooled connection, so a
-/// <c>session</c> and <c>override</c> flip (<see cref="ConnectionVaryingSourcesSql"/>) with the value unchanged is not a change.
-/// A <c>pending_restart</c> move alone writes a row only when <c>pg_conf_load_time()</c> is later than the setting's newest change row
-/// (or its first tracking), meaning a reload happened (#11217). The read lists a flag move alone only when the flag turns on after a reload
-/// for a setting the command line does not fix (#11928). The read also hides stored flip rows, so no migration rewrites history.</para>
+/// <para><c>source</c> and <c>pending_restart</c> are per backend on a pooled connection, so a flip between
+/// <see cref="ConnectionVaryingSourcesSql"/> with the value unchanged is not a change. A <c>pending_restart</c> move
+/// alone writes a row only after a later reload (#11217). The read lists it only when the flag turns on after a reload
+/// for a setting the command line does not fix (#11928), and hides stored flip rows, so no migration rewrites history.</para>
 ///
-/// <para>The first capture on a store finds the state empty, stores every setting and writes no change row
-/// (<see cref="StoreSettingCapture.IsBaseline"/>). Values go through <see cref="PgSettingRedactor.Redact"/> before the compare, so a
-/// <c>primary_conninfo</c> password never lands here. The state is written only for a setting whose reading differs, because rewriting
-/// 500+ rows a minute leaves that many dead row versions. Retention is <see cref="StoreSelfMetrics.RetentionDays"/>, deleted in the
-/// capture that wrote a change.</para>
+/// <para>The first capture writes no change row (<see cref="StoreSettingCapture.IsBaseline"/>). Values go through
+/// <see cref="PgSettingRedactor.Redact"/> before the compare, so a <c>primary_conninfo</c> password never lands here.
+/// State is written only for a differing setting, to avoid dead row versions. Retention is
+/// <see cref="StoreSelfMetrics.RetentionDays"/>, applied by the capture that wrote a change.</para>
 /// </summary>
 public static class StoreSettingChanges
 {
@@ -237,11 +233,10 @@ SELECT count(*)::integer, min(tracked_since)
 FROM collect.store_setting_state";
 
     /// <summary>
-    /// Changes since a time, newest first. <c>$1</c> window start (naive UTC), <c>$2</c> setting name or NULL, <c>$3</c> fetch size
-    /// (limit plus one). The name filter is ahead of the LIMIT. The WHERE hides two kinds of stored row so old ones never crowd real changes
-    /// off a page: a source-only flip between two <see cref="ConnectionVaryingSourcesSql"/> (#10087), and a <c>pending_restart</c>-only move
-    /// unless the flag went false to true after a reload (#11217) on a setting the command line does not fix (#11928). The recorder
-    /// still writes some of those rows, so no migration rewrites history.
+    /// Changes since a time, newest first. <c>$1</c> window start (naive UTC), <c>$2</c> setting name or NULL, <c>$3</c>
+    /// fetch size (limit plus one). Both the name filter and the hiding run ahead of the LIMIT. Hidden: a source-only
+    /// flip between two <see cref="ConnectionVaryingSourcesSql"/> (#10087), and a <c>pending_restart</c>-only move unless
+    /// it went false to true after a reload (#11217) on a setting the command line does not fix (#11928).
     /// </summary>
     public const string ListSql = @"
 WITH h AS

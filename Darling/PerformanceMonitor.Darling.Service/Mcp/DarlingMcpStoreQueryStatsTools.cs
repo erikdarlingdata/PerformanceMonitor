@@ -24,11 +24,11 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store's OWN per-statement timings (#3899): which statements the monitoring store spends its time on, by the role that ran
-/// them, for "the web viewer / MCP tools are slow, which query?". On a managed or compose store each surface has its own login
-/// (<see cref="RoleIdentities"/>). A bring-your-own store runs a web or MCP host with no login of its own (#3914) as the owner, and
-/// the answer says so. Reads the two SECURITY DEFINER functions <see cref="StoreStatementStats"/> creates. A store without them, or
-/// without the library loaded, answers <c>precondition</c> with the remedy, decided from the catalog before the read.
+/// The store's OWN per-statement timings by role (#3899), for "which query is slow?". Managed and compose stores give
+/// each surface its own login (<see cref="RoleIdentities"/>). A bring-your-own store runs a web or MCP host that has
+/// no login of its own as the owner (#3914), and the answer says so. Reads the SECURITY DEFINER functions of
+/// <see cref="StoreStatementStats"/>. Without them or the library it answers <c>precondition</c> with the remedy,
+/// decided from the catalog before the read.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpStoreQueryStatsTools
@@ -74,12 +74,10 @@ public sealed class DarlingMcpStoreQueryStatsTools
         "CASE WHEN f.role_name = (SELECT pg_catalog.pg_get_userbyid(d.datdba) FROM pg_catalog.pg_database AS d WHERE d.datname = pg_catalog.current_database()) THEN 'owner' ELSE f.role_name END";
 
     /// <summary>
-    /// What the tool needs to know before it reads, from the catalog alone, so every state a store can be in is named rather than
-    /// raised: whether the reader exists and this role may run it, the installed extension version, whether the library is loaded,
-    /// whether utility statements are tracked, and whether this connection IS the store owner (#3914). Loaded is read from
-    /// <c>pg_settings</c>, where the module's settings appear only once loaded (see <see cref="StoreStatementStats.ProbeSql"/>).
-    /// <c>has_function_privilege</c> over a missing function is null, not an error, because <c>to_regprocedure</c> answers null and the
-    /// function is strict.
+    /// The catalog-only state read, so every store state is named instead of raised, including whether this
+    /// connection IS the store owner (#3914). Library loaded is read from <c>pg_settings</c> (see
+    /// <see cref="StoreStatementStats.ProbeSql"/>). <c>has_function_privilege</c> on a missing function is null, not an
+    /// error: <c>to_regprocedure</c> is null and the function is strict.
     /// </summary>
     public static readonly string StateSql = $@"
 SELECT
@@ -415,16 +413,13 @@ LIMIT $2";
     private static double Round(double value) => Math.Round(value, 2);
 
     /// <summary>
-    /// The text shown for a reader row: the two sentinels as they are, and every other text masked by the SQL lexer
-    /// (<see cref="PgLogTextRedactor.RedactStoredStatement"/>), withheld when it cannot be read to its end. pg_stat_statements keeps the
-    /// RAW text, literals and all, when a statement's entry is gone at executor end (evicted during a long execution, or reset between
-    /// a protocol Parse and its Execute: <c>pgss_store</c> with no jumble state, PostgreSQL 18). Such a text passes the reader's
-    /// allowlist like any SELECT. A caller of the reader function in SQL still reads it unmasked.
+    /// The text shown for a reader row: the two sentinels as is, all else masked by the SQL lexer
+    /// (<see cref="PgLogTextRedactor.RedactStoredStatement"/>) and withheld when it cannot be read to its end.
+    /// pg_stat_statements keeps RAW literals when an entry is gone at executor end (PostgreSQL 18), and such text passes
+    /// the reader's allowlist. A SQL caller of the reader function still reads it unmasked.
     ///
-    /// <para>A text the shared sensitive-statement filter withheld in SQL arrives as <see cref="PgSensitiveStatementFilter.PlaceholderText"/>
-    /// (applied in <see cref="BuildStatementsSql"/> and <see cref="DarlingMcpStoreQueryHistoryTools.TextSql"/>). The placeholder is a SQL
-    /// line comment the lexer strips, which would leave an empty string, so it reads as <see cref="StoreStatementStats.WithheldText"/>
-    /// before the lexer runs.</para>
+    /// <para><see cref="PgSensitiveStatementFilter.PlaceholderText"/> is a SQL line comment the lexer would strip to
+    /// empty, so it reads as <see cref="StoreStatementStats.WithheldText"/> before the lexer runs.</para>
     /// </summary>
     internal static string ShownText(string text)
     {

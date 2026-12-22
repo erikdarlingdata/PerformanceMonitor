@@ -256,13 +256,11 @@ internal static class DarlingNetworkConfigEditor
     }
 
     /// <summary>
-    /// Insert or replace <c>parentKey.network</c> with <paramref name="networkBlock"/> (text starting at <c>"network":</c>,
-    /// no leading indent). A LIVE block is replaced in place, otherwise the block is appended as the parent's last member,
-    /// and a missing parent is created at the root.
+    /// Insert or replace <c>parentKey.network</c> with <paramref name="networkBlock"/> (text from <c>"network":</c>, no
+    /// indent). A LIVE block is replaced in place, else appended as the parent's last member, creating a missing parent.
     ///
-    /// <para>Replacing keeps members the wizard does not own (#4743), such as <c>web.network.tls</c> and
-    /// <c>web.network.oidc</c>. Every old member not in <paramref name="ownedKeys"/> is copied verbatim with its same-line
-    /// comment. Names compare case-insensitively like the config parser. The insert path ignores
+    /// <para>Replacing keeps members not in <paramref name="ownedKeys"/> verbatim with their same-line comment, such as
+    /// <c>web.network.tls</c> and <c>oidc</c> (#4743). Names compare case-insensitively. Insert ignores
     /// <paramref name="ownedKeys"/>. Pure.</para>
     /// </summary>
     internal static string UpsertNetworkBlock(
@@ -472,14 +470,11 @@ internal static class DarlingNetworkConfigEditor
         ChildIndent + "}";
 
     /// <summary>
-    /// #5288: the text written as <c>mcp.network.allowFrom</c> / <c>web.network.allowFrom</c>. One entry comes back as typed.
-    /// A list (two or more entries, or a comma list that de-duplicates to one) comes back as
-    /// <c>CidrAllowList.ToString()</c>: masked, de-duplicated, joined by <c>,</c> with no spaces.
+    /// The text written as <c>mcp.network.allowFrom</c> / <c>web.network.allowFrom</c> (#5288). One entry and text
+    /// <see cref="CidrAllowList.TryParse"/> refuses come back as typed. A list comes back as
+    /// <c>CidrAllowList.ToString()</c>: masked, de-duplicated, comma-joined.
     ///
-    /// <para>Always ONE JSON string, never an array. The settings converter still reads an array, but a service older
-    /// than #5288 cannot deserialize one and fails to start, collection included.</para>
-    ///
-    /// <para>Text <see cref="CidrAllowList.TryParse"/> refuses comes back as typed. Pure.</para>
+    /// <para>Always ONE JSON string: a service older than #5288 cannot deserialize an array and fails to start. Pure.</para>
     /// </summary>
     internal static string AllowFromText(string allowFrom)
         => CidrAllowList.TryParse(allowFrom, out var list)
