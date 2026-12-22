@@ -607,6 +607,8 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         }
 
         AddFiller(Large, _today.AddDays(-35).AddHours(5), 20000, 900_000_000);
+        /* Both servers were asked about, so each may fill the whole target. */
+        ObjectUsageDaySums.NoteAsked(_store, Large, _today.AddHours(12));
         var start = _today.AddDays(-9);
 
         /* The small server's day is in the last 30 days and the large one's is older (#12565), so it is the day built from empty sums and the one the measure holds. */
