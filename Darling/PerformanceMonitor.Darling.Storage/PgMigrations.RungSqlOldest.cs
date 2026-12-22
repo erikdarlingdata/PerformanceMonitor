@@ -83,8 +83,9 @@ CREATE TABLE IF NOT EXISTS config_mute_rules (
 );";
 
     /// <summary>
-    /// V4: <c>analysis_findings</c>, <c>analysis_muted</c> and the <c>v_*</c> views. Findings has no primary key (hypertable
-    /// rule, bulk COPY). <c>muted_date</c> has no DEFAULT CURRENT_TIMESTAMP: that stamps the server's local clock.
+    /// V4: <c>analysis_findings</c>, <c>analysis_muted</c> and the <c>v_*</c> views. Findings has no primary key
+    /// (hypertable rule, bulk COPY). <c>muted_date</c> has no DEFAULT CURRENT_TIMESTAMP: that stamps the server's
+    /// local clock.
     /// </summary>
     private const string V4Sql = @"
 CREATE TABLE IF NOT EXISTS analysis_findings (
@@ -284,17 +285,18 @@ CREATE TABLE IF NOT EXISTS collect.long_query_completions (
 CREATE INDEX IF NOT EXISTS idx_long_query_completions_time ON collect.long_query_completions(server_id, collection_time);";
 
     /// <summary>
-    /// V30: <c>web_enabled</c> and <c>web_port</c> on <c>config_service</c> (#1562). <c>config.</c>-qualified, or the migrate
-    /// <c>search_path</c> resolves the bare name to <c>collect</c>.
+    /// V30: <c>web_enabled</c> and <c>web_port</c> on <c>config_service</c> (#1562). <c>config.</c>-qualified, or the
+    /// migrate <c>search_path</c> resolves the bare name to <c>collect</c>.
     /// </summary>
     private const string V30Sql = @"
 ALTER TABLE config.config_service ADD COLUMN IF NOT EXISTS web_enabled boolean NOT NULL DEFAULT FALSE;
 ALTER TABLE config.config_service ADD COLUMN IF NOT EXISTS web_port integer NOT NULL DEFAULT 5153;";
 
     /// <summary>
-    /// V31: the web dashboard's custom views (#1563). <c>config.</c>-qualified because <c>search_path</c> puts <c>collect</c>
-    /// first. <c>version</c> is optimistic concurrency. No <c>config_bump_version</c> trigger: a bump per save would reload
-    /// the service. The viewer's write grant is an explicit single-table grant (provisioning and <c>provision-roles.sql</c>).
+    /// V31: the web dashboard's custom views (#1563). <c>config.</c>-qualified because <c>search_path</c> puts
+    /// <c>collect</c> first. <c>version</c> is optimistic concurrency. No <c>config_bump_version</c> trigger: a bump
+    /// per save would reload the service. The viewer's write grant is an explicit single-table grant (provisioning and
+    /// <c>provision-roles.sql</c>).
     /// </summary>
     private const string V31Sql = @"
 CREATE TABLE IF NOT EXISTS config.custom_views (
@@ -309,11 +311,12 @@ CREATE TABLE IF NOT EXISTS config.custom_views (
 );";
 
     /// <summary>
-    /// V32: the fleet tags, <c>server_tags</c> (a tree) and <c>server_tag_map</c> (many-to-many). A side table because a column
-    /// on <c>config_monitored_servers</c> would need a <c>ViewerRestrictedConfigTables</c> ACL edit, widen <c>mcp</c>'s writes
-    /// and reload the service per tag write. Depth and cycles are enforced by <c>ServerTagRules</c>. The unique index uses
-    /// <c>COALESCE(parent_id, 0)</c> because NULLs are distinct in Postgres. If tags ever hold customer identifiers, revoke
-    /// from <c>mcp</c> in provisioning, after its blanket grant.
+    /// V32: the fleet tags, <c>server_tags</c> (a tree) and <c>server_tag_map</c> (many-to-many). A side table because
+    /// a column on <c>config_monitored_servers</c> would need a <c>ViewerRestrictedConfigTables</c> ACL edit, widen
+    /// <c>mcp</c>'s writes and reload the service per tag write. Depth and cycles are enforced by
+    /// <c>ServerTagRules</c>. The unique index uses <c>COALESCE(parent_id, 0)</c> because NULLs are distinct in
+    /// Postgres. If tags ever hold customer identifiers, revoke from <c>mcp</c> in provisioning, after its blanket
+    /// grant.
     /// </summary>
     private const string V32Sql = @"
 CREATE TABLE IF NOT EXISTS config.server_tags (
@@ -388,7 +391,8 @@ CREATE TABLE IF NOT EXISTS collect.ag_database_replica_states (
 CREATE INDEX IF NOT EXISTS idx_ag_database_replica_states_time ON collect.ag_database_replica_states(server_id, collection_time);";
 
     /// <summary>
-    /// V35: the AG alert knobs (#991). Lag ships on, redo queue off because a healthy queue size depends on the workload.
+    /// V35: the AG alert knobs (#991). Lag ships on, redo queue off because a healthy queue size depends on the
+    /// workload.
     /// </summary>
     private const string V35Sql = @"
 ALTER TABLE config.config_alert_settings
@@ -397,8 +401,8 @@ ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS ag_redo_queue_alert_kb bigint NOT NULL DEFAULT 0;";
 
     /// <summary>
-    /// V36: AG latency columns (#991), a separate rung because V34's CREATE no-ops on a migrated store. Append order matches
-    /// <see cref="PgSchemaGenerator.CreateTable"/>.
+    /// V36: AG latency columns (#991), a separate rung because V34's CREATE no-ops on a migrated store. Append order
+    /// matches <see cref="PgSchemaGenerator.CreateTable"/>.
     /// </summary>
     private const string V36Sql = @"
 ALTER TABLE collect.ag_database_replica_states
@@ -410,8 +414,8 @@ ALTER TABLE collect.ag_database_replica_states
     ADD COLUMN IF NOT EXISTS est_send_drain_time_min double precision;";
 
     /// <summary>
-    /// V37: <c>is_local</c> lets the alert count one failover once, not once per monitored node (#1696). NULL is unknown,
-    /// and a snapshot with no known-local row is kept whole. Also the AG disconnect re-fire knob (#1659).
+    /// V37: <c>is_local</c> lets the alert count one failover once, not once per monitored node (#1696). NULL is
+    /// unknown, and a snapshot with no known-local row is kept whole. Also the AG disconnect re-fire knob (#1659).
     /// </summary>
     private const string V37Sql = @"
 ALTER TABLE collect.ag_replica_states
@@ -421,8 +425,8 @@ ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS ag_disconnect_refire_minutes integer NOT NULL DEFAULT 0;";
 
     /// <summary>
-    /// V39: partial indexes for the dimension GC's bound (#1795). Each predicate must match the GC's <c>min(collection_time)</c>
-    /// probe exactly for an index-edge read.
+    /// V39: partial indexes for the dimension GC's bound (#1795). Each predicate must match the GC's
+    /// <c>min(collection_time)</c> probe exactly for an index-edge read.
     /// </summary>
     private const string V39Sql = @"
 CREATE INDEX IF NOT EXISTS ix_query_stats_digest_floor
@@ -434,15 +438,16 @@ CREATE INDEX IF NOT EXISTS ix_procedure_stats_digest_floor
     WHERE query_plan_digest IS NOT NULL;";
 
     /// <summary>
-    /// V40: <c>blocking_wait_seconds_threshold</c> (#1839): a count cannot tell an hour of blocking from a second. 0 is off.
+    /// V40: <c>blocking_wait_seconds_threshold</c> (#1839): a count cannot tell an hour of blocking from a second. 0
+    /// is off.
     /// </summary>
     private const string V40Sql = @"
 ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS blocking_wait_seconds_threshold integer NOT NULL DEFAULT 0;";
 
     /// <summary>
-    /// V41: the Query Store interval identity on <c>query_store_stats</c> (#1841). Not backfilled: readers fall back to
-    /// <c>first_execution_time</c> (#1845). The view is re-created because <c>SELECT *</c> is frozen.
+    /// V41: the Query Store interval identity on <c>query_store_stats</c> (#1841). Not backfilled: readers fall back
+    /// to <c>first_execution_time</c> (#1845). The view is re-created because <c>SELECT *</c> is frozen.
     /// </summary>
     private const string V41Sql = @"
 ALTER TABLE query_store_stats ADD COLUMN IF NOT EXISTS runtime_stats_interval_id bigint;
@@ -467,8 +472,8 @@ ALTER TABLE config.config_notification
     ADD COLUMN IF NOT EXISTS pagerduty_proxy text NOT NULL DEFAULT '';";
 
     /// <summary>
-    /// V44: per-server collector state the rows cannot carry (#1962): <c>default_trace_events</c> needs the trace file read
-    /// even on cycles with zero rows. Lite's twin is <c>Schema.CreateCollectorStateTable</c>.
+    /// V44: per-server collector state the rows cannot carry (#1962): <c>default_trace_events</c> needs the trace file
+    /// read even on cycles with zero rows. Lite's twin is <c>Schema.CreateCollectorStateTable</c>.
     /// </summary>
     private const string V44Sql = @"
 CREATE TABLE IF NOT EXISTS collect.collector_state (
@@ -481,9 +486,9 @@ CREATE TABLE IF NOT EXISTS collect.collector_state (
 );";
 
     /// <summary>
-    /// V47: <c>pvs_stats</c> (#1951) for existing stores, column order matching the generator's. The view statement stays
-    /// UNQUALIFIED: the <c>DarlingObservabilityTests</c> drift guard only sees the bare <c>CREATE OR REPLACE VIEW v_x</c>
-    /// form, which keeps it in <c>PgSchemaGenerator.AllPassthroughViews</c>.
+    /// V47: <c>pvs_stats</c> (#1951) for existing stores, column order matching the generator's. The view statement
+    /// stays UNQUALIFIED: the <c>DarlingObservabilityTests</c> drift guard only sees the bare
+    /// <c>CREATE OR REPLACE VIEW v_x</c> form, which keeps it in <c>PgSchemaGenerator.AllPassthroughViews</c>.
     /// </summary>
     private const string V47Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pvs_stats (
@@ -530,8 +535,8 @@ ALTER TABLE config.config_alert_settings
     ADD COLUMN IF NOT EXISTS pvs_floor_gb integer NOT NULL DEFAULT 1;";
 
     /// <summary>
-    /// V49: the database-state alert. <c>config.database_state_expected</c> is seeded from the first non-critical observation
-    /// (a critical first one stays pending and alerts). The <c>(ignore)</c> sentinel opts a database out.
+    /// V49: the database-state alert. <c>config.database_state_expected</c> is seeded from the first non-critical
+    /// observation (a critical first one stays pending and alerts). The <c>(ignore)</c> sentinel opts a database out.
     /// Viewer SELECT is granted in <c>provision-roles.sql</c> and <c>DarlingManagedRoles</c>.
     /// </summary>
     private const string V49Sql = @"
@@ -566,9 +571,9 @@ ALTER TABLE config.server_tags
     ADD COLUMN IF NOT EXISTS colour text;";
 
     /// <summary>
-    /// V51: <c>host_object_name</c> on <c>query_stats</c> (#2012), so hash-grouped readers can split <c>INSERT...EXEC</c>
-    /// callers. <c>v_query_stats</c> resolves payloads (#1767) and the column lands mid-list, so it is DROPped and rebuilt
-    /// from the generator.
+    /// V51: <c>host_object_name</c> on <c>query_stats</c> (#2012), so hash-grouped readers can split
+    /// <c>INSERT...EXEC</c> callers. <c>v_query_stats</c> resolves payloads (#1767) and the column lands mid-list, so
+    /// it is DROPped and rebuilt from the generator.
     /// </summary>
     private const string V51Sql = @"
 ALTER TABLE query_stats
@@ -581,8 +586,8 @@ ALTER TABLE analysis_findings
     ADD COLUMN IF NOT EXISTS drill_down_json text;";
 
     /// <summary>
-    /// V53: the store self-metrics table (#2068). Kept out of <c>CollectorCatalog.All</c> so hypertable conversion and purge
-    /// never run on the table that measures them. The sweep does its own retention.
+    /// V53: the store self-metrics table (#2068). Kept out of <c>CollectorCatalog.All</c> so hypertable conversion and
+    /// purge never run on the table that measures them. The sweep does its own retention.
     /// </summary>
 
     private const string V53Sql = @"
@@ -601,8 +606,8 @@ CREATE TABLE IF NOT EXISTS collect.store_metrics (
 CREATE INDEX IF NOT EXISTS idx_store_metrics_time ON collect.store_metrics(metric_time);";
 
     /// <summary>
-    /// V54: gzip plan content in <c>query_plan_gz</c> (#2069), because PostgreSQL has no zstd TOAST. Readers take gz, else
-    /// text. V38's generated body pre-adds the column for stores upgrading from below it.
+    /// V54: gzip plan content in <c>query_plan_gz</c> (#2069), because PostgreSQL has no zstd TOAST. Readers take gz,
+    /// else text. V38's generated body pre-adds the column for stores upgrading from below it.
     /// </summary>
     private const string V54Sql = @"
 ALTER TABLE query_plan_dim
@@ -667,9 +672,10 @@ ALTER TABLE config.database_state_expected
     ADD COLUMN IF NOT EXISTS last_alerted_at timestamp;";
 
     /// <summary>
-    /// V61: monotonic per-fingerprint occurrence counters (#2216, keyed by the #1140 dedup fingerprint). Not columns on
-    /// <c>config_edge_trigger_watermarks</c>: Lite's partial <c>INSERT OR REPLACE</c> would reset them on every alert.
-    /// Readers ignore rows older than the read window (<c>last_observed_at</c>), since a dead host strands a row.
+    /// V61: monotonic per-fingerprint occurrence counters (#2216, keyed by the #1140 dedup fingerprint). Not columns
+    /// on <c>config_edge_trigger_watermarks</c>: Lite's partial <c>INSERT OR REPLACE</c> would reset them on every
+    /// alert. Readers ignore rows older than the read window (<c>last_observed_at</c>), since a dead host strands a
+    /// row.
     /// </summary>
     private const string V61Sql = @"
 CREATE TABLE IF NOT EXISTS config.incident_occurrences (
@@ -702,8 +708,8 @@ BEGIN
 END $$;";
 
     /// <summary>
-    /// V63: <c>pg_wait_stats</c>, cumulative Aurora wait counters. Column order follows the generator for the binary COPY.
-    /// <c>wait_time_us</c> is MICROSECONDS (the AWS docs disagree, and read as ms the totals are impossible).
+    /// V63: <c>pg_wait_stats</c>, cumulative Aurora wait counters. Column order follows the generator for the binary
+    /// COPY. <c>wait_time_us</c> is MICROSECONDS (the AWS docs disagree, and read as ms the totals are impossible).
     /// Both id and name are stored: the id is stable, event name casing differs between Aurora majors.
     /// </summary>
     private const string V63Sql = @"
@@ -727,8 +733,9 @@ CREATE INDEX IF NOT EXISTS idx_pg_wait_stats_time
     ON collect.pg_wait_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V64: <c>pg_statement_stats</c> from <c>aurora_stat_statements()</c>. No query text column: a dim-feeding table added
-    /// this late makes the generated V38 ALTER a table an upgraded store has not created, which fails the migration.
+    /// V64: <c>pg_statement_stats</c> from <c>aurora_stat_statements()</c>. No query text column: a dim-feeding table
+    /// added this late makes the generated V38 ALTER a table an upgraded store has not created, which fails the
+    /// migration.
     /// </summary>
     private const string V64Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_statement_stats (
@@ -777,8 +784,8 @@ CREATE INDEX IF NOT EXISTS idx_pg_statement_stats_time
     ON collect.pg_statement_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V65: <c>pg_wraparound_stats</c>, XID and MultiXact freeze headroom per database, each fatal alone. Percentages are
-    /// stored because their denominators are per-server settings.
+    /// V65: <c>pg_wraparound_stats</c>, XID and MultiXact freeze headroom per database, each fatal alone. Percentages
+    /// are stored because their denominators are per-server settings.
     /// </summary>
     private const string V65Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_wraparound_stats (
@@ -804,8 +811,8 @@ CREATE INDEX IF NOT EXISTS idx_pg_wraparound_stats_time
     ON collect.pg_wraparound_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V66: <c>pg_xmin_horizon</c>. <c>is_winner</c> is stamped at collection, so a filtered read cannot crown the wrong
-    /// holder. Zero rows is healthy, and <c>standby_feedback</c> is absent on Aurora.
+    /// V66: <c>pg_xmin_horizon</c>. <c>is_winner</c> is stamped at collection, so a filtered read cannot crown the
+    /// wrong holder. Zero rows is healthy, and <c>standby_feedback</c> is absent on Aurora.
     /// </summary>
     private const string V66Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_xmin_horizon (
@@ -824,8 +831,8 @@ CREATE INDEX IF NOT EXISTS idx_pg_xmin_horizon_time
     ON collect.pg_xmin_horizon(server_id, collection_time);";
 
     /// <summary>
-    /// V67: <c>pg_replication_slot_stats</c>. <c>safe_wal_size</c> is NULL when <c>max_slot_wal_keep_size</c> is -1, so
-    /// <c>retained_wal_bytes</c> is computed. Older majors store NULL or false for columns they lack.
+    /// V67: <c>pg_replication_slot_stats</c>. <c>safe_wal_size</c> is NULL when <c>max_slot_wal_keep_size</c> is -1,
+    /// so <c>retained_wal_bytes</c> is computed. Older majors store NULL or false for columns they lack.
     /// </summary>
     private const string V67Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_replication_slot_stats (
@@ -855,8 +862,8 @@ CREATE INDEX IF NOT EXISTS idx_pg_replication_slot_stats_time
     ON collect.pg_replication_slot_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V68: <c>collect.pg_autovacuum_stats</c>. Thresholds honor per-table <c>reloptions</c>. The insert-vacuum columns are
-    /// PostgreSQL 13+ and <c>-1</c> before.
+    /// V68: <c>collect.pg_autovacuum_stats</c>. Thresholds honor per-table <c>reloptions</c>. The insert-vacuum
+    /// columns are PostgreSQL 13+ and <c>-1</c> before.
     /// </summary>
     private const string V68Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_autovacuum_stats (
@@ -928,8 +935,8 @@ CREATE INDEX IF NOT EXISTS idx_pg_io_stats_time
     ON collect.pg_io_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V70: <c>engine</c> and <c>port</c> on monitored servers, or a PostgreSQL target round-trips as <c>sqlserver</c>.
-    /// <c>port</c> 0 means the driver default.
+    /// V70: <c>engine</c> and <c>port</c> on monitored servers, or a PostgreSQL target round-trips as
+    /// <c>sqlserver</c>. <c>port</c> 0 means the driver default.
     /// </summary>
     private const string V70Sql = @"
 ALTER TABLE config.config_monitored_servers
@@ -984,8 +991,8 @@ CREATE INDEX IF NOT EXISTS idx_pg_blocking_edges_time
     ON collect.pg_blocking_edges(server_id, collection_time);";
 
     /// <summary>
-    /// V73: <c>collect.pg_statement_text</c> (#2219). <c>queryid</c> changes across a major upgrade, and old ids' text cannot
-    /// be fetched again. Inline text, since a dimension row can be swept from under live facts
+    /// V73: <c>collect.pg_statement_text</c> (#2219). <c>queryid</c> changes across a major upgrade, and old ids' text
+    /// cannot be fetched again. Inline text, since a dimension row can be swept from under live facts
     /// (<see cref="QueryStorePlanMap"/>).
     /// </summary>
     private const string V73Sql = @"
@@ -1001,16 +1008,17 @@ CREATE INDEX IF NOT EXISTS idx_pg_statement_text_last_seen
     ON collect.pg_statement_text(last_seen);";
 
     /// <summary>
-    /// V82: the target engine on <c>collect.servers</c> (#2530). The vocabulary is <c>MonitoredEngineKind</c>, not a CHECK, so a
-    /// newer service can still insert. No DEFAULT: it would mislabel PostgreSQL targets until they reconnect.
+    /// V82: the target engine on <c>collect.servers</c> (#2530). The vocabulary is <c>MonitoredEngineKind</c>, not a
+    /// CHECK, so a newer service can still insert. No DEFAULT: it would mislabel PostgreSQL targets until they
+    /// reconnect.
     /// </summary>
     private const string V82Sql = @"
 ALTER TABLE collect.servers
     ADD COLUMN IF NOT EXISTS engine_kind text;";
 
     /// <summary>
-    /// V83: <c>collect.pg_database_stats</c> (#2539), per database because <c>stats_reset</c> is. <c>numbackends</c> is V133's
-    /// (#3691), repeated here for fresh stores (V101 rule).
+    /// V83: <c>collect.pg_database_stats</c> (#2539), per database because <c>stats_reset</c> is. <c>numbackends</c>
+    /// is V133's (#3691), repeated here for fresh stores (V101 rule).
     /// </summary>
     private const string V83Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_database_stats (
@@ -1094,8 +1102,9 @@ CREATE INDEX IF NOT EXISTS idx_pg_index_usage_stats_time
     ON collect.pg_index_usage_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V85: <c>collect.pg_table_bloat_stats</c> (#2542). <c>estimate_unavailable</c> marks a login without SELECT: <c>pg_stats</c>
-    /// is then empty and the estimator returns a wrong percentage without failing. Stale width statistics skew it too.
+    /// V85: <c>collect.pg_table_bloat_stats</c> (#2542). <c>estimate_unavailable</c> marks a login without SELECT:
+    /// <c>pg_stats</c> is then empty and the estimator returns a wrong percentage without failing. Stale width
+    /// statistics skew it too.
     /// </summary>
     private const string V85Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_table_bloat_stats (
@@ -1136,10 +1145,10 @@ CREATE INDEX IF NOT EXISTS idx_pg_table_bloat_stats_time
     ON collect.pg_table_bloat_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V86: <c>collect.pg_session_states</c> (#2540). <c>horizon_age</c> is -1, not 0, for a session that pins nothing.
-    /// No query text, which carries literal values. <c>query_id</c> joins to <c>pg_statement_stats</c>.
-    /// <c>state_is_redacted</c> marks backends hidden without <c>pg_monitor</c>. It is derived from the privilege, because
-    /// background workers report NULL state too.
+    /// V86: <c>collect.pg_session_states</c> (#2540). <c>horizon_age</c> is -1, not 0, for a session that pins
+    /// nothing. No query text, which carries literal values. <c>query_id</c> joins to <c>pg_statement_stats</c>.
+    /// <c>state_is_redacted</c> marks backends hidden without <c>pg_monitor</c>. It is derived from the privilege,
+    /// because background workers report NULL state too.
     /// </summary>
     private const string V86Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_session_states (
@@ -1181,8 +1190,8 @@ CREATE INDEX IF NOT EXISTS idx_pg_session_states_time
     ON collect.pg_session_states(server_id, collection_time);";
 
     /// <summary>
-    /// V87: <c>pg_plan_capture_readiness</c> (#2564), one row per facet since each has its own remedy. <c>observed</c> is the
-    /// server's answer verbatim because GUC units differ.
+    /// V87: <c>pg_plan_capture_readiness</c> (#2564), one row per facet since each has its own remedy. <c>observed</c>
+    /// is the server's answer verbatim because GUC units differ.
     /// </summary>
     private const string V87Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_plan_capture_readiness (
@@ -1200,8 +1209,8 @@ CREATE INDEX IF NOT EXISTS idx_pg_plan_capture_readiness_time
     ON collect.pg_plan_capture_readiness(server_id, collection_time);";
 
     /// <summary>
-    /// V88: <c>collect.pg_write_stats</c> (#2544). The columns are the union across PostgreSQL majors, so all are NULLABLE.
-    /// The three <c>stats_reset</c> stamps reset independently. <c>wal_bytes</c> can exceed 2^63.
+    /// V88: <c>collect.pg_write_stats</c> (#2544). The columns are the union across PostgreSQL majors, so all are
+    /// NULLABLE. The three <c>stats_reset</c> stamps reset independently. <c>wal_bytes</c> can exceed 2^63.
     /// <c>postmaster_start_time</c> is V139's (#3955), repeated here for fresh stores (V101 rule).
     /// </summary>
     private const string V88Sql = @"
@@ -1245,8 +1254,8 @@ CREATE INDEX IF NOT EXISTS idx_pg_write_stats_time
     ON collect.pg_write_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V89: <c>collect.pg_extension_availability</c> (#2545). <c>installed_version</c> covers the connected database only.
-    /// Versions are free-form TEXT, compared for equality only.
+    /// V89: <c>collect.pg_extension_availability</c> (#2545). <c>installed_version</c> covers the connected database
+    /// only. Versions are free-form TEXT, compared for equality only.
     /// </summary>
     private const string V89Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_extension_availability (
@@ -1267,8 +1276,9 @@ CREATE INDEX IF NOT EXISTS idx_pg_extension_availability_time
     ON collect.pg_extension_availability(server_id, collection_time);";
 
     /// <summary>
-    /// V90: <c>collect.pg_lock_stats</c> (#2544). A relation in another database has a NULL name (<c>pg_class</c> is per
-    /// database). <c>relation_oid</c> is <c>bigint</c> because OIDs are unsigned. <c>oldest_wait_ms</c> is NULL when granted.
+    /// V90: <c>collect.pg_lock_stats</c> (#2544). A relation in another database has a NULL name (<c>pg_class</c> is
+    /// per database). <c>relation_oid</c> is <c>bigint</c> because OIDs are unsigned. <c>oldest_wait_ms</c> is NULL
+    /// when granted.
     /// </summary>
     private const string V90Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_lock_stats (
@@ -1290,8 +1300,9 @@ CREATE INDEX IF NOT EXISTS idx_pg_lock_stats_time
     ON collect.pg_lock_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V91: <c>collect.pg_column_stats</c> (#2543). No <c>most_common_vals</c> or <c>histogram_bounds</c>: they hold raw values
-    /// (#2538). Negative <c>n_distinct</c> is a ratio. Zero rows can mean no column privilege, not no problems.
+    /// V91: <c>collect.pg_column_stats</c> (#2543). No <c>most_common_vals</c> or <c>histogram_bounds</c>: they hold
+    /// raw values (#2538). Negative <c>n_distinct</c> is a ratio. Zero rows can mean no column privilege, not no
+    /// problems.
     /// </summary>
     private const string V91Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_column_stats (
@@ -1343,9 +1354,9 @@ CREATE INDEX IF NOT EXISTS idx_pg_replication_stats_time
     ON collect.pg_replication_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V93: <c>collect.pg_buffer_usage</c> (#2544, #2545). Buffers of other databases keep a NULL <c>relation_name</c> (filenodes
-    /// can collide). The join is on <c>pg_relation_filenode(oid)</c>: <c>oid</c> fails after <c>VACUUM FULL</c> and mapped
-    /// catalogs have <c>relfilenode = 0</c>.
+    /// V93: <c>collect.pg_buffer_usage</c> (#2544, #2545). Buffers of other databases keep a NULL <c>relation_name</c>
+    /// (filenodes can collide). The join is on <c>pg_relation_filenode(oid)</c>: <c>oid</c> fails after
+    /// <c>VACUUM FULL</c> and mapped catalogs have <c>relfilenode = 0</c>.
     /// </summary>
     private const string V93Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_buffer_usage (
@@ -1367,10 +1378,10 @@ CREATE INDEX IF NOT EXISTS idx_pg_buffer_usage_time
     ON collect.pg_buffer_usage(server_id, collection_time);";
 
     /// <summary>
-    /// V107: the force-plan bot's append-only journal and per-server opt-in (#2138). Reviews are new rows, never UPDATEs.
-    /// Retention is a batched DELETE because the identity PK keeps <c>TimescaleSupport</c> off it.
-    /// <c>reasons</c> is comma-joined text so a Lite twin can share the shape.
-    /// <c>plan_force_bot_enabled</c> is write-gate 2 behind the global <c>forcePlanBot.enabled</c> and <c>dryRun</c> (#2254).
+    /// V107: the force-plan bot's append-only journal and per-server opt-in (#2138). Reviews are new rows, never
+    /// UPDATEs. Retention is a batched DELETE because the identity PK keeps <c>TimescaleSupport</c> off it.
+    /// <c>reasons</c> is comma-joined text so a Lite twin can share the shape. <c>plan_force_bot_enabled</c> is
+    /// write-gate 2 behind the global <c>forcePlanBot.enabled</c> and <c>dryRun</c> (#2254).
     /// </summary>
     private const string V107Sql = @"
 CREATE TABLE IF NOT EXISTS collect.plan_force_actions
@@ -1406,8 +1417,9 @@ ALTER TABLE config.config_monitored_servers
     ADD COLUMN IF NOT EXISTS plan_force_bot_enabled boolean NOT NULL DEFAULT FALSE;";
 
     /// <summary>
-    /// V108: the <c>open:</c> and <c>drain:</c> split of <c>sql_duration_ms</c> on <c>collection_log</c> (#2851). Readers derive
-    /// the residual. <c>watermark_ms</c> runs before that stopwatch starts. NULL means not recorded. No Lite twin.
+    /// V108: the <c>open:</c> and <c>drain:</c> split of <c>sql_duration_ms</c> on <c>collection_log</c> (#2851).
+    /// Readers derive the residual. <c>watermark_ms</c> runs before that stopwatch starts. NULL means not recorded. No
+    /// Lite twin.
     /// </summary>
     private const string V108Sql = @"
 ALTER TABLE collect.collection_log
@@ -1421,10 +1433,10 @@ ALTER TABLE collect.collection_log
 CREATE OR REPLACE VIEW collect.v_collection_log AS SELECT * FROM collect.collection_log;";
 
     /// <summary>
-    /// V109: what an abandoned collection cycle was doing (#2864, #2673). <c>sql_drain_ms - drain_last_read_ms</c> is the
-    /// time with nothing arriving. NULL <c>drain_last_read_ms</c> means no row arrived, 0 means the first came at once.
-    /// Elsewhere NULL means not recorded. <c>drain_bytes_read</c> counts UTF-16 string and binary bytes, not wire size.
-    /// Read <c>sweep_peer_max_ms</c> against its own baseline. No Lite twin, no backfill (V80).
+    /// V109: what an abandoned collection cycle was doing (#2864, #2673). <c>sql_drain_ms - drain_last_read_ms</c> is
+    /// the time with nothing arriving. NULL <c>drain_last_read_ms</c> means no row arrived, 0 means the first came at
+    /// once. Elsewhere NULL means not recorded. <c>drain_bytes_read</c> counts UTF-16 string and binary bytes, not
+    /// wire size. Read <c>sweep_peer_max_ms</c> against its own baseline. No Lite twin, no backfill (V80).
     /// </summary>
     private const string V109Sql = @"
 ALTER TABLE collect.collection_log
@@ -1440,11 +1452,11 @@ ALTER TABLE collect.collection_log
 CREATE OR REPLACE VIEW collect.v_collection_log AS SELECT * FROM collect.collection_log;";
 
     /// <summary>
-    /// V111: the store's own server log as a self-monitoring source (#3021). Not a collector, so catalog-driven hypertable
-    /// conversion and retention skip it (<see cref="StoreLogSweep.RetentionDays"/>). One row per class per capture.
-    /// The read marker is in <c>config</c> so retention does not age it out. It is keyed by file (weekday rotation), and
-    /// <c>last_size</c> catches truncation (<see cref="StoreLogSlab.ResolveResume"/>). Timestamps are the sweep's naive UTC,
-    /// because the log's <c>%m</c> follows <c>log_timezone</c> (#3915, #3944). No Lite twin.
+    /// V111: the store's own server log as a self-monitoring source (#3021). Not a collector, so catalog-driven
+    /// hypertable conversion and retention skip it (<see cref="StoreLogSweep.RetentionDays"/>). One row per class per
+    /// capture. The read marker is in <c>config</c> so retention does not age it out. It is keyed by file (weekday
+    /// rotation), and <c>last_size</c> catches truncation (<see cref="StoreLogSlab.ResolveResume"/>). Timestamps are
+    /// the sweep's naive UTC, because the log's <c>%m</c> follows <c>log_timezone</c> (#3915, #3944). No Lite twin.
     /// </summary>
     private const string V111Sql = @"
 CREATE TABLE IF NOT EXISTS collect.store_log_events
@@ -1488,9 +1500,9 @@ CREATE TABLE IF NOT EXISTS config.store_log_read_marker
 
     /// <summary>
     /// V110: the per-database plan and text fetch split, summed over the fan-out onto the run's row (#2860).
-    /// <c>collection_log</c> is one row per run, so V80's <c>slowest_item</c> columns name the database. Ids attempted and
-    /// probe ids show a growing carryover backlog, which has no eviction (#2902). Not extended to the Azure per-database split
-    /// (#2855). NULL means no fetch ran, or one under 1 ms. No Lite twin.
+    /// <c>collection_log</c> is one row per run, so V80's <c>slowest_item</c> columns name the database. Ids attempted
+    /// and probe ids show a growing carryover backlog, which has no eviction (#2902). Not extended to the Azure
+    /// per-database split (#2855). NULL means no fetch ran, or one under 1 ms. No Lite twin.
     /// </summary>
     private const string V110Sql = @"
 ALTER TABLE collect.collection_log
@@ -1511,8 +1523,8 @@ ALTER TABLE collect.collection_log
 CREATE OR REPLACE VIEW collect.v_collection_log AS SELECT * FROM collect.collection_log;";
 
     /// <summary>
-    /// V112: <c>collect.collector_stall_probes</c>, what the monitored instance waited on during a collector stall (#2880).
-    /// Its own table: a probe folded into <c>collection_log</c> would be awaited by the stalled run. Join on
+    /// V112: <c>collect.collector_stall_probes</c>, what the monitored instance waited on during a collector stall
+    /// (#2880). Its own table: a probe folded into <c>collection_log</c> would be awaited by the stalled run. Join on
     /// <c>(server_id, collector_name, probe_time)</c>. <c>outcome</c> has no CHECK, so reads bucket by explicit list.
     /// A positive <c>scheduler_count</c> makes an empty wait list an all-clear. No Lite twin.
     /// </summary>
@@ -1553,9 +1565,9 @@ CREATE INDEX IF NOT EXISTS idx_collector_stall_probes_time
 
     /// <summary>
     /// V113: the per-server remediation credential and the journal's <c>actor</c> (#2138). Monitoring stays read-only.
-    /// NULL credential means no write surface. It is always SQL auth.
-    /// <c>actor</c> keeps the bot from unforcing an operator's force. Its DEFAULT <c>'bot'</c> backfills old rows, then is
-    /// dropped so an INSERT that omits it fails.
+    /// NULL credential means no write surface. It is always SQL auth. <c>actor</c> keeps the bot from unforcing an
+    /// operator's force. Its DEFAULT <c>'bot'</c> backfills old rows, then is dropped so an INSERT that omits it
+    /// fails.
     /// </summary>
     private const string V113Sql = @"
 ALTER TABLE config.config_monitored_servers
@@ -1602,17 +1614,17 @@ CREATE INDEX IF NOT EXISTS idx_collector_cost_lookup
     ON collect.collector_cost(server_id, collector_name, metric_time);";
 
     /// <summary>
-    /// V104: the <c>pg_deadlocks</c> lookup index (#2661), its own rung because the generator check allows one index per
-    /// collector rung. Not UNIQUE: two servers can produce identical graph text. Reads dedupe (#3008, #3009).
+    /// V104: the <c>pg_deadlocks</c> lookup index (#2661), its own rung because the generator check allows one index
+    /// per collector rung. Not UNIQUE: two servers can produce identical graph text. Reads dedupe (#3008, #3009).
     /// </summary>
     private const string V104Sql = @"
 CREATE INDEX IF NOT EXISTS idx_pg_deadlocks_identity
     ON collect.pg_deadlocks(server_id, deadlock_hash);";
 
     /// <summary>
-    /// V103: <c>collect.pg_deadlocks</c> (#2661). <c>deadlock_hash</c> is over the graph text and dedupes the overlapping
-    /// <c>pg_read_file</c> tail (RDS repeats: #3008, #3009). <c>graph_text</c> is stored whole because the format varies with
-    /// the lock type. Value columns are nullable to match the generated schema.
+    /// V103: <c>collect.pg_deadlocks</c> (#2661). <c>deadlock_hash</c> is over the graph text and dedupes the
+    /// overlapping <c>pg_read_file</c> tail (RDS repeats: #3008, #3009). <c>graph_text</c> is stored whole because the
+    /// format varies with the lock type. Value columns are nullable to match the generated schema.
     /// </summary>
     private const string V103Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_deadlocks (
@@ -1634,8 +1646,8 @@ CREATE INDEX IF NOT EXISTS idx_pg_deadlocks_time
     ON collect.pg_deadlocks(server_id, collection_time);";
 
     /// <summary>
-    /// V106: <c>collect.pg_cpu_utilization</c> (#2719), from the RDS and Performance Insights API only. Identical to the
-    /// generator's output, including V115's capacity columns (#3281).
+    /// V106: <c>collect.pg_cpu_utilization</c> (#2719), from the RDS and Performance Insights API only. Identical to
+    /// the generator's output, including V115's capacity columns (#3281).
     /// </summary>
     private const string V106Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_cpu_utilization (
@@ -1660,9 +1672,9 @@ CREATE INDEX IF NOT EXISTS idx_pg_cpu_utilization_time
     ON collect.pg_cpu_utilization(server_id, collection_time);";
 
     /// <summary>
-    /// V102: <c>collect.pg_server_config</c> (#2658). Nothing is filtered at collection. <c>pg_settings</c> is per backend, so
-    /// <c>source</c> separates server settings from the collector's session. CI worker counts derive from the catalog
-    /// count, so adding a collector is also a workflow edit.
+    /// V102: <c>collect.pg_server_config</c> (#2658). Nothing is filtered at collection. <c>pg_settings</c> is per
+    /// backend, so <c>source</c> separates server settings from the collector's session. CI worker counts derive from
+    /// the catalog count, so adding a collector is also a workflow edit.
     /// </summary>
     private const string V102Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_server_config (
@@ -1691,10 +1703,10 @@ CREATE INDEX IF NOT EXISTS idx_pg_server_config_time
     ON collect.pg_server_config(server_id, collection_time);";
 
     /// <summary>
-    /// V101: PostgreSQL 18's measured <c>pg_stat_io</c> byte totals (#2655). 18 removed <c>op_bytes</c>, and count times block
-    /// size undercounts vectored reads. <c>numeric(28,0)</c> must match the collector's <c>Decimal(28, 0)</c>. NULL means
-    /// "does not apply". Added in two places: the CREATE for fresh stores and this ALTER, since <c>IF NOT EXISTS</c>
-    /// never re-runs.
+    /// V101: PostgreSQL 18's measured <c>pg_stat_io</c> byte totals (#2655). 18 removed <c>op_bytes</c>, and count
+    /// times block size undercounts vectored reads. <c>numeric(28,0)</c> must match the collector's
+    /// <c>Decimal(28, 0)</c>. NULL means "does not apply". Added in two places: the CREATE for fresh stores and this
+    /// ALTER, since <c>IF NOT EXISTS</c> never re-runs.
     /// </summary>
     private const string V101Sql = @"
 ALTER TABLE collect.pg_io_stats
@@ -1703,17 +1715,18 @@ ALTER TABLE collect.pg_io_stats
     ADD COLUMN IF NOT EXISTS extend_bytes numeric(28,0);";
 
     /// <summary>
-    /// V100: the PostgreSQL major on <c>collect.servers</c> (#2653), so reads can tell a column this version lacks from a
-    /// missed measurement (#2511, #2623). Separate from <c>sql_major_version</c> because 17 is a major in both engines.
+    /// V100: the PostgreSQL major on <c>collect.servers</c> (#2653), so reads can tell a column this version lacks
+    /// from a missed measurement (#2511, #2623). Separate from <c>sql_major_version</c> because 17 is a major in both
+    /// engines.
     /// </summary>
     private const string V100Sql = @"
 ALTER TABLE collect.servers
     ADD COLUMN IF NOT EXISTS postgres_major_version integer;";
 
     /// <summary>
-    /// V99: <c>collect.pg_plan_capture</c> (#2566, #2538), <c>auto_explain</c> plans from the log. Its own table because
-    /// <c>query_plan_dim</c> holds XML. No query text or literals: <c>auto_explain</c> prints them, so every string is redacted
-    /// (#2565). Self-hosted only: needs <c>pg_read_file</c>, while Aurora and RDS need the RDS API.
+    /// V99: <c>collect.pg_plan_capture</c> (#2566, #2538), <c>auto_explain</c> plans from the log. Its own table
+    /// because <c>query_plan_dim</c> holds XML. No query text or literals: <c>auto_explain</c> prints them, so every
+    /// string is redacted (#2565). Self-hosted only: needs <c>pg_read_file</c>, while Aurora and RDS need the RDS API.
     /// </summary>
     private const string V99Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_plan_capture (
@@ -1759,8 +1772,8 @@ CREATE INDEX IF NOT EXISTS idx_pg_predicate_stats_time
     ON collect.pg_predicate_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V97: <c>collect.pg_kernel_stats</c> from <c>pg_stat_kcache</c> (#2603). <c>exec_read_bytes = 0</c> can still mean reads:
-    /// <c>getrusage</c> misses OS cache hits. Top-level statements only, or nested ones count twice.
+    /// V97: <c>collect.pg_kernel_stats</c> from <c>pg_stat_kcache</c> (#2603). <c>exec_read_bytes = 0</c> can still
+    /// mean reads: <c>getrusage</c> misses OS cache hits. Top-level statements only, or nested ones count twice.
     /// </summary>
     private const string V97Sql = @"
 CREATE TABLE IF NOT EXISTS collect.pg_kernel_stats (
@@ -1784,8 +1797,8 @@ CREATE INDEX IF NOT EXISTS idx_pg_kernel_stats_time
     ON collect.pg_kernel_stats(server_id, collection_time);";
 
     /// <summary>
-    /// V96: <c>collect.pg_wait_sampling</c> (#2603). <c>sample_count</c> is a tally, so <c>profile_period_ms</c> travels beside
-    /// it. It is cumulative, so a decrease is a reset. Idle <c>Activity</c> waits are not stored.
+    /// V96: <c>collect.pg_wait_sampling</c> (#2603). <c>sample_count</c> is a tally, so <c>profile_period_ms</c>
+    /// travels beside it. It is cumulative, so a decrease is a reset. Idle <c>Activity</c> waits are not stored.
     /// <c>sampled_ms</c> is V133's (#3691), repeated here for fresh stores.
     /// </summary>
     private const string V96Sql = @"
@@ -1807,8 +1820,8 @@ CREATE INDEX IF NOT EXISTS idx_pg_wait_sampling_time
     ON collect.pg_wait_sampling(server_id, collection_time);";
 
     /// <summary>
-    /// V95: <c>database_name</c> on the three per-database PostgreSQL tables (#2599), or rows collide across databases.
-    /// V89, V91 and V94's CREATE carry it too, and this ALTER covers stores that already ran them (#2119).
+    /// V95: <c>database_name</c> on the three per-database PostgreSQL tables (#2599), or rows collide across
+    /// databases. V89, V91 and V94's CREATE carry it too, and this ALTER covers stores that already ran them (#2119).
     /// </summary>
     private const string V95Sql = @"
 ALTER TABLE collect.pg_column_stats
@@ -1821,9 +1834,9 @@ ALTER TABLE collect.pg_extension_availability
     ADD COLUMN IF NOT EXISTS database_name text;";
 
     /// <summary>
-    /// V94: <c>collect.pg_index_bloat</c> via <c>pgstatindex</c> (#2561), not the ioguix estimate: <c>pg_stats</c> is empty for a
-    /// <c>pg_monitor</c>-only login (#2542). <c>avg_leaf_density</c> stays raw: healthy indexes sit near 90, so
-    /// <c>100 - density</c> invents bloat. b-tree only, since <c>pgstatindex</c> raises on GIN, BRIN and hash.
+    /// V94: <c>collect.pg_index_bloat</c> via <c>pgstatindex</c> (#2561), not the ioguix estimate: <c>pg_stats</c> is
+    /// empty for a <c>pg_monitor</c>-only login (#2542). <c>avg_leaf_density</c> stays raw: healthy indexes sit near
+    /// 90, so <c>100 - density</c> invents bloat. b-tree only, since <c>pgstatindex</c> raises on GIN, BRIN and hash.
     /// Also carries V114's columns (#3234) to match the generator.
     /// </summary>
     private const string V94Sql = @"
@@ -1859,9 +1872,9 @@ CREATE INDEX IF NOT EXISTS idx_pg_index_bloat_time
     ON collect.pg_index_bloat(server_id, collection_time);";
 
     /// <summary>
-    /// V81: tempdb's growth ceiling on <c>tempdb_stats</c> (#2515). Without it, a small allocation on Azure reads nearly full
-    /// against a far higher <c>max_size</c> (#2512). Stored because <c>database_size_stats</c> never sees tempdb on Azure SQL
-    /// Database. NULL reads as 0, so history keeps its old percentage.
+    /// V81: tempdb's growth ceiling on <c>tempdb_stats</c> (#2515). Without it, a small allocation on Azure reads
+    /// nearly full against a far higher <c>max_size</c> (#2512). Stored because <c>database_size_stats</c> never sees
+    /// tempdb on Azure SQL Database. NULL reads as 0, so history keeps its old percentage.
     /// </summary>
     private const string V81Sql = @"
 ALTER TABLE collect.tempdb_stats
@@ -1889,8 +1902,8 @@ ALTER TABLE collect.collection_log
 CREATE OR REPLACE VIEW collect.v_collection_log AS SELECT * FROM collect.collection_log;";
 
     /// <summary>
-    /// V79: the file-growth alert (#2349). <c>file_growth_rise_mb</c> is MB per hour averaged over the lookback (#3631). A
-    /// level alone would page forever (#2157). Ships off.
+    /// V79: the file-growth alert (#2349). <c>file_growth_rise_mb</c> is MB per hour averaged over the lookback
+    /// (#3631). A level alone would page forever (#2157). Ships off.
     /// </summary>
     private const string V79Sql = @"
 ALTER TABLE config.config_alert_settings
@@ -1908,8 +1921,8 @@ ALTER TABLE config.config_service
     ADD COLUMN IF NOT EXISTS compose_statement_timeout_seconds integer NOT NULL DEFAULT 15;";
 
     /// <summary>
-    /// V77: the plan and text fetch keyed on the store itself (#2312). <c>digest</c> goes nullable so a plan with no XML
-    /// gets a NULL marker row and is not re-selected every cycle. <c>query_hash</c> detects a Query Store reset.
+    /// V77: the plan and text fetch keyed on the store itself (#2312). <c>digest</c> goes nullable so a plan with no
+    /// XML gets a NULL marker row and is not re-selected every cycle. <c>query_hash</c> detects a Query Store reset.
     /// The DELETEs drop old <c>planwm:</c>/<c>textwm:</c> rows, which nothing prunes.
     /// </summary>
     private const string V77Sql = @"
@@ -1921,8 +1934,8 @@ DELETE FROM collector_state WHERE collector_name = 'query_store_plan_xml' AND st
 DELETE FROM collector_state WHERE collector_name = 'query_store_text' AND state_key LIKE 'textwm:%';";
 
     /// <summary>
-    /// V76: the per-database Query Store health table (#2319), matching the generator's output. The capture-mode columns
-    /// are V137's (#3796), repeated here for fresh stores.
+    /// V76: the per-database Query Store health table (#2319), matching the generator's output. The capture-mode
+    /// columns are V137's (#3796), repeated here for fresh stores.
     /// </summary>
     private const string V76Sql = @"
 CREATE TABLE IF NOT EXISTS collect.query_store_health (
@@ -1949,17 +1962,17 @@ CREATE INDEX IF NOT EXISTS idx_query_store_health_time ON collect.query_store_he
 CREATE OR REPLACE VIEW v_query_store_health AS SELECT * FROM query_store_health;";
 
     /// <summary>
-    /// V75: the plan-content retention knob (#2316). The GC horizon follows the widest fact retention, so this ages plan
-    /// XML out sooner. Clamped on read to [7,365], 0 disables.
+    /// V75: the plan-content retention knob (#2316). The GC horizon follows the widest fact retention, so this ages
+    /// plan XML out sooner. Clamped on read to [7,365], 0 disables.
     /// </summary>
     private const string V75Sql = @"
 ALTER TABLE config.config_service
     ADD COLUMN IF NOT EXISTS plan_content_retention_days integer NOT NULL DEFAULT 21;";
 
     /// <summary>
-    /// V74: <c>collect.query_store_text</c> (#2150). Keeping <c>query_sql_text</c> out of the runtime-stats TOP stops a Top-N
-    /// Sort materializing text for every qualifying row. Inline, not in the plan dimension, so no GC interlock.
-    /// Pruned on <c>last_seen</c>.
+    /// V74: <c>collect.query_store_text</c> (#2150). Keeping <c>query_sql_text</c> out of the runtime-stats TOP stops
+    /// a Top-N Sort materializing text for every qualifying row. Inline, not in the plan dimension, so no GC
+    /// interlock. Pruned on <c>last_seen</c>.
     /// </summary>
     private const string V74Sql = @"CREATE TABLE IF NOT EXISTS collect.query_store_text (
     server_id integer NOT NULL,
@@ -1973,9 +1986,9 @@ CREATE INDEX IF NOT EXISTS idx_query_store_text_last_seen
     ON collect.query_store_text(last_seen);";
 
     /// <summary>
-    /// V72: the Query Store plan map (#2210), <c>plan_id</c> to a digest in <c>query_plan_dim</c>. <c>last_seen</c> drives the
-    /// map prune and the dimension GC. Rung numbers are <c>max(dev) + 1</c> with no gap: the runner skips any rung at or below
-    /// the stamped version, so a gap filled later is silently skipped on upgraded stores.
+    /// V72: the Query Store plan map (#2210), <c>plan_id</c> to a digest in <c>query_plan_dim</c>. <c>last_seen</c>
+    /// drives the map prune and the dimension GC. Rung numbers are <c>max(dev) + 1</c> with no gap: the runner skips
+    /// any rung at or below the stamped version, so a gap filled later is silently skipped on upgraded stores.
     /// </summary>
     private const string V72Sql = @"
 CREATE TABLE IF NOT EXISTS collect.query_store_plan_map (
@@ -1991,8 +2004,8 @@ CREATE INDEX IF NOT EXISTS idx_query_store_plan_map_last_seen
     ON collect.query_store_plan_map(last_seen);";
 
     /// <summary>
-    /// V9: the FinOps copy-parity columns. Nullable and appended, so fresh and upgraded stores share a column order for the
-    /// binary COPY. Bare names resolve through <c>search_path</c> (V8).
+    /// V9: the FinOps copy-parity columns. Nullable and appended, so fresh and upgraded stores share a column order
+    /// for the binary COPY. Bare names resolve through <c>search_path</c> (V8).
     /// </summary>
     private const string V9Sql = @"
 ALTER TABLE server_properties ADD COLUMN IF NOT EXISTS sqlserver_start_time timestamp;
@@ -2027,9 +2040,10 @@ CREATE OR REPLACE VIEW v_index_object_stats AS SELECT * FROM index_object_stats;
 ALTER TABLE server_properties ADD COLUMN IF NOT EXISTS utc_offset_minutes integer;";
 
     /// <summary>
-    /// V17: the store-to-service control plane: the operator-writable <c>config.*</c> tables and <c>config_command</c>.
-    /// Every object is <c>config.</c>-qualified: the migrate <c>search_path</c> puts <c>collect</c> first, with the wrong ACL.
-    /// Statement triggers bump <c>config_version</c>, the service's reload beacon. Passwords are DPAPI blobs.
+    /// V17: the store-to-service control plane: the operator-writable <c>config.*</c> tables and
+    /// <c>config_command</c>. Every object is <c>config.</c>-qualified: the migrate <c>search_path</c> puts
+    /// <c>collect</c> first, with the wrong ACL. Statement triggers bump <c>config_version</c>, the service's reload
+    /// beacon. Passwords are DPAPI blobs.
     /// </summary>
     private const string V17Sql = @"
 /* V17: store<->service control plane (Stage 1). EVERY object is schema-qualified config.* —
@@ -2251,8 +2265,8 @@ ALTER TABLE config.config_alert_settings ADD COLUMN IF NOT EXISTS long_running_q
 ALTER TABLE config.config_alert_settings ADD COLUMN IF NOT EXISTS notify_connection_changes boolean NOT NULL DEFAULT TRUE;";
 
     /// <summary>
-    /// V21: <c>default_trace_events</c> for stores built before the collector. Column order matches the generated V1 shape so
-    /// the positional COPY aligns on both paths. The MCP tool reads the base table (no view).
+    /// V21: <c>default_trace_events</c> for stores built before the collector. Column order matches the generated V1
+    /// shape so the positional COPY aligns on both paths. The MCP tool reads the base table (no view).
     /// </summary>
     private const string V21Sql = @"
 CREATE TABLE IF NOT EXISTS collect.default_trace_events (
@@ -2286,17 +2300,19 @@ CREATE TABLE IF NOT EXISTS collect.default_trace_events (
 CREATE INDEX IF NOT EXISTS idx_default_trace_events_time ON collect.default_trace_events(server_id, collection_time);";
 
     /// <summary>
-    /// V22: the index for the FinOps Index Analysis read (<c>DISTINCT ON</c> by database, object, index, newest first).
-    /// The V1 index leads with <c>database_name</c>, so it cannot satisfy that order. V1's stays for <c>PgAnomalyDetector</c>.
+    /// V22: the index for the FinOps Index Analysis read (<c>DISTINCT ON</c> by database, object, index, newest
+    /// first). The V1 index leads with <c>database_name</c>, so it cannot satisfy that order. V1's stays for
+    /// <c>PgAnomalyDetector</c>.
     /// </summary>
     private const string V22Sql = @"
 CREATE INDEX IF NOT EXISTS idx_index_object_stats_latest ON collect.index_object_stats (server_id, database_id, object_id, index_id, collection_time DESC);";
 
     /// <summary>
-    /// V23: converts <c>collect.collection_log</c> to a compressed TimescaleDB hypertable, so retention is <c>drop_chunks</c>.
-    /// Guarded on the extension and non-fatal (<c>EXCEPTION WHEN OTHERS</c>): <c>MigrateAsync</c> is startup-critical and
-    /// plain PostgreSQL has no <c>create_hypertable</c>. On a fresh store it runs before <c>CREATE EXTENSION</c> and no-ops.
-    /// <see cref="TimescaleSupport.EnsureCollectionLogHypertableAsync"/> is authoritative and adds the compression policy.
+    /// V23: converts <c>collect.collection_log</c> to a compressed TimescaleDB hypertable, so retention is
+    /// <c>drop_chunks</c>. Guarded on the extension and non-fatal (<c>EXCEPTION WHEN OTHERS</c>): <c>MigrateAsync</c>
+    /// is startup-critical and plain PostgreSQL has no <c>create_hypertable</c>. On a fresh store it runs before
+    /// <c>CREATE EXTENSION</c> and no-ops. <see cref="TimescaleSupport.EnsureCollectionLogHypertableAsync"/> is
+    /// authoritative and adds the compression policy.
     /// </summary>
     private static string V23Sql =>
         $@"
