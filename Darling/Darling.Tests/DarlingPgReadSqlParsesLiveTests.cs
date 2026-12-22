@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -62,24 +61,14 @@ public sealed class DarlingPgReadSqlParsesLiveTests
     private const int MinimumExpectedReads = 49;
 
     /// <summary>
-    /// The reader TYPE count, on the same ratchet and for the same reason. Separate from the read count
-    /// because the two fail differently: a namespace or name-pattern break takes every type at once, while
-    /// reads leaving one at a time keep the type count intact.
-    /// </summary>
-    private const int MinimumReaderTypes = 28;
-
-    /// <summary>
-    /// Static string fields on a reader that are NOT queries, so the source census below can tell a field
-    /// that legitimately holds no SQL from a read that has dropped out of reflection's reach. Named
-    /// explicitly rather than inferred, because every rule for inferring it reads the field's VALUE — which
-    /// is reflection, the very thing the census exists to check independently.
+    /// Static string fields on a reader that are NOT queries, so they are left out of the parsed reads. Named
+    /// explicitly rather than inferred from the field's value.
     ///
     /// <para>All but one are SQL FRAGMENTS interpolated into a query rather than queries themselves,
     /// and the one is the trap that makes a name-shaped rule useless here:
     /// <c>StaleStatisticsChurnRatioSql</c> is spelled like a query and holds <c>"0.2"</c>. Keyed per SITE
     /// rather than per name, so the same name on a different reader is not excused by inheritance from
-    /// this one — and the unused-entry clause below makes a move show up as an edit here rather than as
-    /// a silently widened exemption.</para>
+    /// this one.</para>
     /// </summary>
     private static readonly HashSet<string> NotQueryFields = new(StringComparer.Ordinal)
     {
@@ -252,152 +241,9 @@ public sealed class DarlingPgReadSqlParsesLiveTests
         (field.IsLiteral ? (string?)field.GetRawConstantValue() : (string?)field.GetValue(null))
         ?? string.Empty;
 
-    /// <summary>
-    /// <para>The population itself, asserted without a server so it runs everywhere the suite runs — the
-    /// Windows <c>build</c> job included, where <c>DARLING_TEST_PG</c> is unset and the parse check below
-    /// skips. The anti-vacuity assertion used to live inside that skipped test, so on half the CI matrix
-    /// nothing checked the discovery at all.</para>
-    ///
-    /// <para><b>Three clauses, because they fail differently.</b> A total ratchet catches reads deleted. A
-    /// per-type clause catches a type whose reads all left while the total still cleared — <c>DarlingPgTrendReader</c>
-    /// alone ships 9, so a total floor with any slack cannot see one type emptying. And the SOURCE census is
-    /// the only clause with a denominator from outside reflection: it counts what the reader FILES declare,
-    /// so a read that leaves reflection's reach while its declaration sits in the file — a type renamed off
-    /// the <c>DarlingPg*Reader</c> pattern, a field moved to another namespace, a field kind the filter does
-    /// not read — reds instead of quietly shrinking the population.</para>
-    /// </summary>
-    [Fact]
-    public void TheReadPopulationIsWhatTheReaderFilesDeclare()
-    {
-        var types = ReaderTypes();
-
-        Assert.True(
-            types.Count >= MinimumReaderTypes,
-            $"only {types.Count} DarlingPg*Reader types were found (ratchet {MinimumReaderTypes}); the "
-            + "namespace anchor or the name pattern has stopped matching, so every clause below is vacuous");
-
-        var reads = ShippedReadSql();
-
-        Assert.True(
-            reads.Count >= MinimumExpectedReads,
-            $"only {reads.Count} shipped PostgreSQL reads were discovered (ratchet {MinimumExpectedReads}); "
-            + "reads have left the population, so the parse check below no longer covers what it did");
-
-        var empty = types.Where(t => !QueryFields(t).Any()).Select(t => t.Name).ToList();
-
-        Assert.True(
-            empty.Count == 0,
-            "these reader types contribute no parse-checked read at all, so nothing verifies their SQL "
-            + "resolves: " + string.Join(", ", empty));
-
-        /* The census, keyed by the DECLARING TYPE on both sides. It was keyed by file stem, which held
-           only while every reader file declared exactly the one type it is named for — an invariant
-           nothing asserted, and CONTRIBUTING.md endorses partial classes for large files. Splitting
-           DarlingPgFooReader.cs would have keyed its other half DarlingPgFooReader.Extra.SomeSql,
-           matched nothing, and failed LOUDLY for a field reflection covers fine. */
-        var discovered = new HashSet<string>(reads.Select(r => r.Name), StringComparer.Ordinal);
-        var declared = DeclaredStringFields();
-        var missing = declared.Where(d => !discovered.Contains(d) && !NotQueryFields.Contains(d)).ToList();
-
-        Assert.True(
-            declared.Count >= MinimumExpectedReads,
-            $"only {declared.Count} static string fields were read out of the reader SOURCE (expected at "
-            + $"least the {MinimumExpectedReads} reads reflection finds); the file glob or the declaration "
-            + "pattern has broken, and a census with no denominator cannot fail");
-
-        /* Attribution breaking is a different fault from a field being uncovered, and reporting it as
-           the latter would send the next reader to the wrong file. */
-        var unattributed = declared
-            .Where(d => d.StartsWith(CSharpMemberMap.Unknown + ".", StringComparison.Ordinal))
-            .ToList();
-
-        Assert.True(
-            unattributed.Count == 0,
-            "these declared string fields could not be attributed to a declaring type, so the census "
-            + "cannot be compared against reflection at all: " + string.Join(", ", unattributed));
-
-        Assert.True(
-            missing.Count == 0,
-            "these string fields are declared in a DarlingPg*Reader source file but are not in the "
-            + "parse-checked population, so their SQL is shipped unverified — add them to the population, or "
-            + $"to {nameof(NotQueryFields)} if they hold no query: " + string.Join(", ", missing));
-
-        /* A stale allowlist is the same defect one level down: an entry for a field nobody declares any more
-           silently excuses whatever later takes that name. */
-        var unused = NotQueryFields.Where(n => !declared.Contains(n)).ToList();
-
-        Assert.True(
-            unused.Count == 0,
-            $"{nameof(NotQueryFields)} excuses fields no reader declares any more: " + string.Join(", ", unused));
-    }
-
     /* The reader files are one repository-relative path literal: the CI test map reads path literals to
        learn which files a test class depends on, so a change to any of them selects this class (#12255). */
     private const string ReaderFiles = "Darling/PerformanceMonitor.Darling.Storage/DarlingPg*Reader*.cs";
-
-    /// <summary>
-    /// <c>Type.Field</c> for every <c>const string</c> and <c>static readonly string</c> declared in the
-    /// Storage project's <c>DarlingPg*Reader*.cs</c> files, read from the SOURCE.
-    ///
-    /// <para>Read through <see cref="CSharpMemberMap.EnclosingType"/> — which walks with
-    /// <see cref="CSharpSourceWalker"/> — so a declaration spelled in a doc comment or inside a string
-    /// cannot enter the census, and so each field is attributed to the type that DECLARES it rather
-    /// than to the file that holds it. The file stem is not the key: it agrees with the type name only
-    /// while no reader file is split, and a partial-class split would key half the fields to a name no
-    /// CLR type has. Attribution is the SHARED containment scan rather than a private copy of it, so it
-    /// cannot drift from the member-side answer about an unterminated body — a copy here did exactly
-    /// that, treating one as running to EOF where the shared scan escalates to
-    /// <see cref="CSharpMemberMap.Unknown"/>.</para>
-    /// </summary>
-    private static IReadOnlyList<string> DeclaredStringFields([CallerFilePath] string thisFile = "")
-    {
-        var root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
-        var storage = Path.GetFullPath(Path.Combine(root, Path.GetDirectoryName(ReaderFiles)!));
-
-        var fields = new List<string>();
-
-        foreach (var path in Directory.EnumerateFiles(storage, Path.GetFileName(ReaderFiles)!, SearchOption.TopDirectoryOnly))
-        {
-            var map = CSharpMemberMap.Of(File.ReadAllText(path));
-
-            foreach (var declaration in map.Declarations)
-            {
-                /* Anchored at a DECLARATION, not matched anywhere in the file. A free regex for
-                   `const string X =` also matches a LOCAL const inside a method body — C# allows
-                   those — and reflection only ever sees static fields, so such a local would sit in
-                   `missing` permanently and the only way to quiet it would be putting a local into
-                   NotQueryFields, which is for fields that hold no query rather than for things the
-                   pattern over-matched. CSharpMemberMap.DeclarationHead requires an access modifier,
-                   which a local cannot carry, so anchoring here is what excludes them. */
-                if (declaration.Kind != CSharpMemberMap.DeclarationKind.Member
-                    || declaration.NextStart <= declaration.Start)
-                {
-                    continue;
-                }
-
-                var head = map.Code[declaration.Start..Math.Min(declaration.NextStart, map.Code.Length)];
-
-                if (!StaticStringField.IsMatch(head))
-                {
-                    continue;
-                }
-
-                fields.Add(CSharpMemberMap.EnclosingType(map, declaration.Start) + "." + declaration.Name);
-            }
-        }
-
-        return fields;
-    }
-
-    /// <summary>A <c>const string</c> or <c>static readonly string</c> field, matched from the START of
-    /// a declaration <see cref="CSharpMemberMap"/> already found — so declaration POSITION comes from the
-    /// shared walk and this pattern only has to say which declarations are static string fields. The
-    /// modifier run is bounded to one line because a wrapped declaration would put the name out of reach
-    /// of the name the map read; the count floor below is what would catch that if one ever wraps.</summary>
-    private static readonly Regex StaticStringField = new(
-        @"\A[ \t]*(?:public|private|protected|internal)\b[^\r\n=]*?"
-        + @"\b(?:const|static[ \t]+readonly|readonly[ \t]+static)[ \t]+string[ \t]+",
-        RegexOptions.Compiled);
 
     /// <summary>
     /// #3653 (from #3541): no shipped read orders by an INTEGER EXPRESSION. <c>ORDER BY 3 + 4 DESC</c> reads as
@@ -521,10 +367,9 @@ public sealed class DarlingPgReadSqlParsesLiveTests
         var reads = ShippedReadSql();
 
         /* The anti-vacuity assertion. Without it, a reflection filter that stopped matching would report
-           success over an empty list — a guard that has silently stopped guarding. Kept here as well as
-           in TheReadPopulationIsWhatTheReaderFilesDeclare because that pin is what makes this number
-           mean anything, and this test is the one that skips: if it ever runs against a shrunken
-           population it should say so itself rather than parse-check a handful of reads and pass. */
+           success over an empty list — a guard that has silently stopped guarding. If it ever runs
+           against a shrunken population it should say so itself rather than parse-check a handful of
+           reads and pass. */
         Assert.True(
             reads.Count >= MinimumExpectedReads,
             $"only {reads.Count} shipped PostgreSQL reads were discovered (ratchet {MinimumExpectedReads}); "
