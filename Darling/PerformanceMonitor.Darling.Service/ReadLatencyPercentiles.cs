@@ -24,15 +24,10 @@ public readonly record struct ReadLatencyPercentileEstimate(long UpperBoundMs, b
 public static class ReadLatencyPercentiles
 {
     /// <summary>
-    /// The bucket upper bound at which the cumulative count first reaches <paramref name="p"/> (0 &lt; p &lt; 1) of the total.
-    /// Null when <paramref name="counts"/> sums to zero. <paramref name="bounds"/> must have one fewer entry than
-    /// <paramref name="counts"/> (the last count is the overflow bucket), and that bucket's answer is flagged
-    /// <see cref="ReadLatencyPercentileEstimate.IsAtLeast"/>.
-    ///
-    /// <para><paramref name="maxMs"/> (#5633 item 23) is the slowest duration seen over the same samples. No percentile can exceed
-    /// it, so a bucket bound above it is capped to it. The capped value is still an upper-bound estimate, so
-    /// <see cref="ReadLatencyPercentileEstimate.IsAtLeast"/> stays false. Max 3,568 ms with every percentile in the 5,000 ms
-    /// bucket answers 3,568.</para>
+    /// The bucket upper bound where the cumulative count first reaches <paramref name="p"/> (0 &lt; p &lt; 1) of the total. Null when
+    /// <paramref name="counts"/> sums to zero. <paramref name="bounds"/> has one fewer entry than <paramref name="counts"/>: the
+    /// overflow bucket's answer is flagged <see cref="ReadLatencyPercentileEstimate.IsAtLeast"/>.
+    /// <para><paramref name="maxMs"/> (#5633) caps a bound above the slowest sample. The capped value is still an upper bound.</para>
     /// </summary>
     public static ReadLatencyPercentileEstimate? FromBuckets(long[] counts, int[] bounds, double p, long? maxMs = null)
     {

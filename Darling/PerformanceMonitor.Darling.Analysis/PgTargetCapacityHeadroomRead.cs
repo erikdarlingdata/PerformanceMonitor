@@ -66,13 +66,11 @@ public static class PgCapacityHeadroomFinding
     public sealed record Gauges(long? LockTableEntries, long? BackgroundWorkers, long? PreparedCount, long? OldestPreparedSeconds, double SampleAgeSeconds);
 
     /// <summary>
-    /// The lock table limit (#12134): <c>max_locks_per_transaction</c> x (MaxBackends + <c>max_prepared_transactions</c>), the product
-    /// PostgreSQL's <c>InitLocks</c> sizes the table with. MaxBackends is <c>max_connections</c> + the autovacuum workers
-    /// (<c>autovacuum_worker_slots</c> on 18, else <c>autovacuum_max_workers</c>) + the special worker processes (the autovacuum launcher, plus
-    /// the slot sync worker from 17) + <c>max_worker_processes</c> + <c>max_wal_senders</c>. The documentation's product with
-    /// <c>max_connections</c> alone is about a fifth short on the defaults. When a MaxBackends term is missing the limit falls back to that
-    /// product and is flagged <c>LowerBound</c>. Null when <c>max_locks_per_transaction</c>, <c>max_connections</c> or
-    /// <c>max_prepared_transactions</c> is missing, so a missing setting is "limit not read", never a small limit.
+    /// The lock table limit (#12134): <c>max_locks_per_transaction</c> x (MaxBackends + <c>max_prepared_transactions</c>), as
+    /// PostgreSQL's <c>InitLocks</c> sizes it. MaxBackends is more than <c>max_connections</c> (autovacuum, special and worker
+    /// processes, WAL senders). A missing MaxBackends term falls back to <c>max_connections</c> and flags <c>LowerBound</c>.
+    /// Null when <c>max_locks_per_transaction</c>, <c>max_connections</c> or <c>max_prepared_transactions</c> is missing:
+    /// "limit not read", never a small limit.
     /// </summary>
     public static (long Limit, bool PendingRestart, long LocksPerTransaction, bool LowerBound)? LockTableLimit(IReadOnlyDictionary<string, (long Limit, bool PendingRestart)> limits, int? serverMajor = null)
     {
@@ -117,11 +115,10 @@ public static class PgCapacityHeadroomFinding
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12134: <c>PG_WAL_SENDER_HEADROOM</c> and <c>PG_REPLICATION_SLOT_HEADROOM</c>. Reads the newest <c>pg_replication_stats</c> and
-    /// <c>pg_replication_slot_stats</c> sample at or before the window's end (no older than <see cref="PgCapacityHeadroomFinding.MaxSampleAge"/>)
-    /// and the <c>max_wal_senders</c> and <c>max_replication_slots</c> of the newest server-wide config snapshot. No snapshot, no sample, a limit
-    /// of 0 or a share under the warning share emits nothing. <c>max_prepared_transactions</c> has no numerator: <c>pg_xmin_horizon</c> stores
-    /// only the oldest prepared transaction, not how many there are.
+    /// <c>PG_WAL_SENDER_HEADROOM</c> and <c>PG_REPLICATION_SLOT_HEADROOM</c> (#12134): the newest sample at or before the window's
+    /// end (no older than <see cref="PgCapacityHeadroomFinding.MaxSampleAge"/>) against the newest config snapshot's limit.
+    /// No snapshot, sample, limit or warning share emits nothing. <c>max_prepared_transactions</c> has no numerator:
+    /// <c>pg_xmin_horizon</c> stores only the oldest prepared transaction.
     /// </summary>
     private async Task ReadCapacityHeadroomFactsAsync(AnalysisContext context, List<Fact> facts)
     {

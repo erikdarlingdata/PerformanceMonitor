@@ -20,15 +20,13 @@ using NpgsqlTypes;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Each TimescaleDB background job run, read live from TimescaleDB's own history (#9440). TimescaleDB 2.15 and later keeps one row per run in
-/// <c>timescaledb_information.job_history</c>. This read adds no table and no collector.
-/// <para>The view shows a row only to a member of the database owner's role or of the job's owner role, and the store's <c>mcp</c> and <c>viewer</c> roles are neither
-/// (see <see cref="DarlingStoreMetricsReader.JobHistoryEvidenceSql"/>). A hidden run is no row, not a short row, so the read counts with the view's own two tests how many of
-/// the asked jobs the role can read (<see cref="Access"/>), and the tool says "this role cannot read those jobs" rather than "no runs". That is the path for a store without
-/// <c>collect.store_job_runs</c> (an older schema, or a role without EXECUTE on it). With the function the read goes through it, as the store owner, so every job's runs come back and
-/// only the error text is withheld from a caller TimescaleDB would not show it to (<see cref="Run.ErrorReadable"/>).</para>
-/// <para>Successes are recorded only while <c>timescaledb.enable_job_execution_logging</c> is on. A failed run is always recorded. The read reports the setting
-/// so an empty window or one of only failures is not read as "nothing ran".</para>
+/// TimescaleDB job runs, read live from <c>timescaledb_information.job_history</c> (2.15+, #9440).
+/// <para>The view hides rows from roles outside the database or job owner's, including <c>mcp</c> and <c>viewer</c>. Without
+/// <c>collect.store_job_runs</c> (old schema or no EXECUTE) the read counts readable jobs (<see cref="Access"/>) and says the
+/// role cannot read them, not "no runs". With it, every run returns and error text is withheld where TimescaleDB would
+/// (<see cref="Run.ErrorReadable"/>).</para>
+/// <para>Successes are recorded only with <c>timescaledb.enable_job_execution_logging</c> on, failures always, so the read
+/// reports the setting.</para>
 /// </summary>
 internal static class DarlingStoreJobRunsReader
 {

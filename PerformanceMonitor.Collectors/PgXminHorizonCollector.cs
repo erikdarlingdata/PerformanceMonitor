@@ -15,13 +15,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// What is holding back the xmin horizon: the reason autovacuum can run, report success, and still reclaim nothing.
-/// <para>Four unrelated causes present identically (dead tuples accumulate, autovacuum logs success, the table never
-/// shrinks): a long or idle-in-transaction session, an abandoned replication slot, a standby feeding back its xmin with
-/// <c>hot_standby_feedback</c>, and an orphaned prepared transaction. Each has a different remedy, so attribution IS the
-/// deliverable: this emits the oldest holder <i>per source</i> and marks the winning source.</para>
-/// <para>A pinned horizon also blocks freezing, so it is an upstream cause of the risk <see cref="PgWraparoundStatsCollector"/>
-/// measures. Core catalogs only, so it runs on any PostgreSQL target.</para>
+/// What is holding back the xmin horizon, so autovacuum succeeds yet reclaims nothing. Long or idle-in-transaction sessions,
+/// abandoned replication slots, standbys with <c>hot_standby_feedback</c> and orphaned prepared transactions look identical but
+/// need different fixes, so this emits the oldest holder per source and marks the winner.
+/// <para>It also blocks freezing, upstream of <see cref="PgWraparoundStatsCollector"/>'s risk. Core catalogs only.</para>
 /// </summary>
 public sealed class PgXminHorizonCollector : PostgresCollectorDefinitionBase<PgXminHorizonCollector.Row>
 {

@@ -59,13 +59,10 @@ public static class MethodProfiler
     }
 
     /// <summary>
-    /// Times an async operation under <paramref name="context"/>, logging it if it exceeds the slow-method threshold.
-    /// The timing covers the full wall-clock of the operation (including any connection-throttle wait).
-    ///
-    /// <para>An operation that ends in <see cref="OperationCanceledException"/> (#5371), one a newer request stopped on purpose, is not a slow method:
-    /// at or past the threshold it logs ONE line, <c>&lt;context&gt; cancelled after N ms (superseded)</c>, and no <c>SLOW METHOD</c> block.
-    /// <paramref name="readLogsOwnCancellation"/> is for a read that writes that line itself, with its phases
-    /// (<see cref="PerformanceMonitorLite.Services.ReadPhaseTimer"/>), so it is not logged twice.</para>
+    /// Times an async operation (including any connection-throttle wait) and logs it past the slow-method threshold.
+    /// <para>A superseded <see cref="OperationCanceledException"/> (#5371) is not slow: it logs one "cancelled after N ms" line.
+    /// <paramref name="readLogsOwnCancellation"/> is for a read that writes that line itself with its phases
+    /// (<see cref="PerformanceMonitorLite.Services.ReadPhaseTimer"/>).</para>
     /// </summary>
     public static async Task<T> TimeAsync<T>(
         string context,

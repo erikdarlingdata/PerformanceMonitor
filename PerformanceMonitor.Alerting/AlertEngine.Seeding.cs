@@ -327,12 +327,12 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
-    /// #5715 part B: seeds the six <see cref="TierEscalation"/> instances from the alert history, once per server key per process.
-    /// Without it a restart mid-incident loses that a Warning was delivered, and the seeded cooldowns would hold the first
-    /// Critical for the rest of the Warning's window.
-    /// <para>The window is the family's cooldown. Only a Warning row older than <c>_engineStartUtc</c> seeds. The seed ends when
-    /// a read succeeds, the process touches the key (<see cref="TierEscalation.IsTouched"/>), or one cooldown passes.</para>
-    /// <para>A failed read is logged and counted, seeds nothing and retries next sweep. Only cancellation propagates.</para>
+    /// Seeds the <see cref="TierEscalation"/> instances from the alert history, once per server key per process (#5715 part B).
+    /// Without it a restart mid-incident forgets a delivered Warning, and seeded cooldowns hold the first Critical for the rest of
+    /// the Warning's window.
+    /// <para>The window is the family's cooldown, and only a Warning row older than <c>_engineStartUtc</c> seeds. It ends when a read
+    /// succeeds, the process touches the key (<see cref="TierEscalation.IsTouched"/>) or one cooldown passes. A failed read is
+    /// logged, counted and retried next sweep. Only cancellation propagates.</para>
     /// </summary>
     private async Task EnsureEscalationSeededAsync(string key, DateTime now, TimeSpan alertCooldown, CancellationToken ct)
     {

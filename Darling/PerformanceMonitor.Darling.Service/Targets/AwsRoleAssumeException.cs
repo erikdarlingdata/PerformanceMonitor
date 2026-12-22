@@ -40,14 +40,12 @@ public enum AwsRoleAssumeKind
 }
 
 /// <summary>
-/// The one exception every failure to assume a per-server AWS role comes out as (#5452), so the raw SDK exception, which can repeat the
+/// The one exception for any failure to assume a per-server AWS role (#5452), so the raw SDK exception, which can repeat the
 /// request, never travels further.
-/// <para>The external ID is never in it. The message is written here from the role ARN, the region and <c>ExternalId = set|none</c>, plus
-/// at most the SDK exception type name and AWS error code. The SDK's own text, with the external ID scrubbed, is kept in
-/// <see cref="SourceDetail"/> for the service log alone. A fresh instance is made for every throw, including a cached failure, so no two
-/// throws share a stack trace. <see cref="ToString"/> prints the kind, the message and the stack, nothing else.</para>
-/// <para><see cref="Exception.Message"/> is for the collection log and warning log. <see cref="Find"/> walks the inner-exception chain, so an
-/// ingestor that wraps the failure still lets the worker see it.</para>
+/// <para>The external ID is never in it: the message holds role ARN, region, <c>ExternalId = set|none</c>, SDK type and AWS
+/// code. The SDK text, scrubbed, is in <see cref="SourceDetail"/> for the service log alone. Every throw, even a cached one, is a
+/// fresh instance, so stack traces are not shared. <see cref="ToString"/> prints only kind, message and stack.</para>
+/// <para><see cref="Find"/> walks inner exceptions, so a wrapped failure still reaches the worker.</para>
 /// </summary>
 public sealed class AwsRoleAssumeException : Exception
 {

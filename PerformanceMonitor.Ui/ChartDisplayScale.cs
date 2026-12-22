@@ -16,14 +16,12 @@ using ScottPlot.WPF;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// #6678: ScottPlot.WPF paints into a device-pixel canvas and takes font sizes as device pixels, so at 250% scaling chart
-    /// text was 40% of its size. <see cref="Apply(WpfPlot, double)"/> sets the plot's scale to the control's DPI scale,
-    /// and <see cref="Register"/> applies it to every chart when first laid out and when its window changes monitor.
-    /// The control's own <c>DisplayScale</c> is read once in its constructor, before it has a window, and never feeds the render.
+    /// #6678: ScottPlot.WPF takes font sizes as device pixels, so this sets each chart's scale to its DPI, on first layout and
+    /// on monitor change (<see cref="Register"/>). The control's <c>DisplayScale</c> never feeds the render.
     /// </summary>
     /// <remarks>
-    /// <c>Plot.GetCoordinates</c> divides a DEVICE pixel by <c>ScaleFactor</c> itself. A caller that compares a pixel with the
-    /// plot's LAYOUT rectangles (the legend panel) must divide by the scale first, see <see cref="ChartHoverHelper"/>.
+    /// <c>Plot.GetCoordinates</c> divides a DEVICE pixel by <c>ScaleFactor</c>. A caller comparing with LAYOUT rectangles (the
+    /// legend panel) must divide first, see <see cref="ChartHoverHelper"/>.
     /// </remarks>
     public static class ChartDisplayScale
     {

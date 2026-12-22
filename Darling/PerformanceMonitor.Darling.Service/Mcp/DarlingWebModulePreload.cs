@@ -23,12 +23,9 @@ using Microsoft.Extensions.FileProviders;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #11848: the page loads one module, <c>js/app.js</c>, which imports every page statically, five levels deep. A browser
-/// learns a module's imports only after fetching it, and static files go out <c>Cache-Control: no-cache</c>, so each
-/// level is a revalidating round trip. This serves <c>index.html</c> with one <c>&lt;link rel="modulepreload"&gt;</c> per
-/// module in that graph (and <c>mcp-tool-names.js</c>, which <c>plain-text.js</c> awaits at top level), so the browser
-/// asks for the whole graph in one round. The list is read from the modules' own <c>import</c> lines when the first page
-/// is served. A <c>modulepreload</c> link is not inline script, so the CSP's <c>script-src 'self'</c> allows it.
+/// #11848: serves <c>index.html</c> with a <c>modulepreload</c> link per module in <c>js/app.js</c>'s static import graph (plus
+/// <c>mcp-tool-names.js</c>, awaited at top level), so the browser fetches it in one round instead of one per level.
+/// The list is read from the modules' <c>import</c> lines at the first page. The link is not inline script, so CSP allows it.
 /// </summary>
 internal static class DarlingWebModulePreload
 {

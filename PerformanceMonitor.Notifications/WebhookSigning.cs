@@ -15,15 +15,14 @@ using System.Text;
 namespace PerformanceMonitor.Notifications;
 
 /// <summary>
-/// The signing keys of one generic webhook destination (#5998): the current key, and the previous key while the
-/// rotation overlap lasts. <see cref="ToString"/> never prints a key.
+/// The signing keys of one generic webhook destination (#5998): current, and previous during the rotation overlap.
+/// <see cref="ToString"/> never prints a key.
 /// </summary>
 /// <param name="Key">The current key, or empty for none.</param>
 /// <param name="PreviousKey">The key the current one replaced, or empty for none.</param>
-/// <param name="PreviousUntilUtc">When the previous key stops being sent, in UTC, or null. The store writes it on the
-/// database's clock.</param>
-/// <param name="DatabaseClockAhead">How far the database's clock was ahead of the reader's when the row was read. A
-/// window end is compared on the database's clock, so machine skew does not move the 7-day cutoff (#5998).</param>
+/// <param name="PreviousUntilUtc">When the previous key stops being sent (UTC, database clock), or null.</param>
+/// <param name="DatabaseClockAhead">How far the database clock was ahead of the reader's at read time. The window end is
+/// compared on the database clock, so skew does not move the 7-day cutoff (#5998).</param>
 public sealed record WebhookSigningKeys(string Key, string PreviousKey, DateTime? PreviousUntilUtc, TimeSpan DatabaseClockAhead = default)
 {
     /// <summary>No key: the destination is sent unsigned (D4: signing is on once a key exists).</summary>

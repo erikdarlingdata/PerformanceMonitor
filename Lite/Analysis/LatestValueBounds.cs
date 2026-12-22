@@ -19,14 +19,9 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// #3896: stamps <see cref="AnalysisContext.LatestValueStarts"/> for a Lite pass: the lower bound of every latest-value read,
-/// from the effective cadence of the collector feeding it (<see cref="AnalysisContext.LatestValueLookbackFor"/>).
-/// Darling's <c>PgLatestValueBounds</c> reads the store's schedule table, this reads <see cref="ScheduleManager"/> through
-/// the resolver <see cref="AnalysisService"/> is built with.
-///
-/// <para>Shared by <see cref="DuckDbFactCollector"/>, which stamps right after the coverage witness, and
-/// <see cref="DrillDownCollector"/>, which stamps only when handed a context the fact collector never saw. With no resolver
-/// every collector takes its shipped default.</para>
+/// #3896: stamps <see cref="AnalysisContext.LatestValueStarts"/> from each collector's cadence in
+/// <see cref="ScheduleManager"/> (Darling: <c>PgLatestValueBounds</c>). Shared by <see cref="DuckDbFactCollector"/> (after the witness) and
+/// <see cref="DrillDownCollector"/> (only for a context the fact collector never saw). No resolver: shipped defaults.
 /// </summary>
 internal static class LatestValueBounds
 {

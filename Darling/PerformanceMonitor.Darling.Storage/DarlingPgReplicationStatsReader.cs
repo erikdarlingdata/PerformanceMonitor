@@ -15,14 +15,11 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads the stored replication connections (<c>pg_replication_stats</c>, #2544): the LATEST sample per standby, plus the WORST that standby
-/// reached across the window.
-/// <para>Latest and worst together, because either alone misleads: a replica that drifts 400 MB behind every afternoon and recovers by evening
-/// reads healthy in any single sample.</para>
-/// <para>Ranked by the worst REPLAY distance, since replay is the end of the chain and a standby that flushed everything but applied none still cannot serve
-/// a read or be promoted.</para>
-/// <para>Byte distance leads and time lag follows: against a stalled standby the time lag reported 2.8 seconds for a 33.7 MB backlog, because it
-/// times the most recently replayed record and does not size the backlog. It is kept for context and never ranks.</para>
+/// The stored replication connections (<c>pg_replication_stats</c>, #2544): the latest sample per standby plus the worst it reached in the
+/// window, because a replica that drifts daily and recovers reads healthy in any single sample.
+/// <para>Ranked by worst REPLAY distance: a standby that flushed everything but applied none cannot serve a read or be promoted.</para>
+/// <para>Byte distance leads. Time lag is context only and never ranks, because it times the last replayed record and does not size the
+/// backlog.</para>
 /// <para>Shared by the WPF tab and the MCP surface (#2530).</para>
 /// </summary>
 public static class DarlingPgReplicationStatsReader

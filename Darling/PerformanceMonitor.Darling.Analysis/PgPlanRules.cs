@@ -31,14 +31,11 @@ internal sealed record PgPlanAnalysis(
     IReadOnlyList<PgPlanFinding> Findings, IReadOnlyList<PgPlanRuleSkip> Skipped, PgPlanEvidence Evidence);
 
 /// <summary>
-/// The PostgreSQL plan rules behind <c>analyze_pg_plan</c> (#12275). Each rule runs on ONE plan: the plan hash covers the
-/// shape and ignores estimates and counters, so two captures of one hash can carry different numbers and a rule over a
-/// group would mix them. A rule whose input the plan lacks (an un-analyzed plan has no actual rows) lands in
-/// <see cref="PgPlanAnalysis.Skipped"/>, and a rule with nothing to look at (no Nested Loop in the plan) is simply
-/// not applicable: neither is reported as clean.
-///
-/// <para>Per-loop traps: <c>Actual Rows</c> and <c>Rows Removed by Filter</c> are per loop and the rules that compare totals
-/// multiply by <c>Actual Loops</c> (see <see cref="PgPlanNode"/>). A node that never ran (0 loops) is skipped.</para>
+/// The PostgreSQL plan rules behind <c>analyze_pg_plan</c> (#12275). Each rule runs on ONE plan, since captures of one plan hash
+/// carry different numbers. A rule whose input the plan lacks lands in <see cref="PgPlanAnalysis.Skipped"/>, and one with
+/// nothing to look at is not applicable. Neither is reported as clean.
+/// <para><c>Actual Rows</c> and <c>Rows Removed by Filter</c> are per loop, so totals multiply by <c>Actual Loops</c>
+/// (<see cref="PgPlanNode"/>). A node with 0 loops is skipped.</para>
 /// </summary>
 internal static class PgPlanRules
 {

@@ -311,12 +311,10 @@ CREATE TABLE IF NOT EXISTS config.custom_views (
 );";
 
     /// <summary>
-    /// V32: the fleet tags, <c>server_tags</c> (a tree) and <c>server_tag_map</c> (many-to-many). A side table because
-    /// a column on <c>config_monitored_servers</c> would need a <c>ViewerRestrictedConfigTables</c> ACL edit, widen
-    /// <c>mcp</c>'s writes and reload the service per tag write. Depth and cycles are enforced by
-    /// <c>ServerTagRules</c>. The unique index uses <c>COALESCE(parent_id, 0)</c> because NULLs are distinct in
-    /// Postgres. If tags ever hold customer identifiers, revoke from <c>mcp</c> in provisioning, after its blanket
-    /// grant.
+    /// V32: fleet tags, <c>server_tags</c> (a tree) and <c>server_tag_map</c>. A side table: a column on
+    /// <c>config_monitored_servers</c> would need a <c>ViewerRestrictedConfigTables</c> ACL edit, widen <c>mcp</c>'s writes and reload
+    /// the service per tag write. <c>ServerTagRules</c> enforces depth and cycles. <c>COALESCE(parent_id, 0)</c> because NULLs are
+    /// distinct. If tags ever hold customer identifiers, revoke from <c>mcp</c> in provisioning, after its blanket grant.
     /// </summary>
     private const string V32Sql = @"
 CREATE TABLE IF NOT EXISTS config.server_tags (
@@ -1462,11 +1460,10 @@ ALTER TABLE collect.collection_log
 CREATE OR REPLACE VIEW collect.v_collection_log AS SELECT * FROM collect.collection_log;";
 
     /// <summary>
-    /// V111: the store's own server log as a self-monitoring source (#3021). Not a collector, so catalog-driven
-    /// hypertable conversion and retention skip it (<see cref="StoreLogSweep.RetentionDays"/>). One row per class per
-    /// capture. The read marker is in <c>config</c> so retention does not age it out. It is keyed by file (weekday
-    /// rotation), and <c>last_size</c> catches truncation (<see cref="StoreLogSlab.ResolveResume"/>). Timestamps are
-    /// the sweep's naive UTC, because the log's <c>%m</c> follows <c>log_timezone</c> (#3915, #3944). No Lite twin.
+    /// V111: the store's own server log (#3021). Not a collector, so hypertable conversion and retention skip it
+    /// (<see cref="StoreLogSweep.RetentionDays"/>). The read marker is in <c>config</c> to escape retention, keyed by file (weekday
+    /// rotation), and <c>last_size</c> catches truncation (<see cref="StoreLogSlab.ResolveResume"/>). Timestamps are the sweep's
+    /// naive UTC because <c>%m</c> follows <c>log_timezone</c> (#3915, #3944). No Lite twin.
     /// </summary>
     private const string V111Sql = @"
 CREATE TABLE IF NOT EXISTS collect.store_log_events
@@ -2318,11 +2315,9 @@ CREATE INDEX IF NOT EXISTS idx_default_trace_events_time ON collect.default_trac
 CREATE INDEX IF NOT EXISTS idx_index_object_stats_latest ON collect.index_object_stats (server_id, database_id, object_id, index_id, collection_time DESC);";
 
     /// <summary>
-    /// V23: converts <c>collect.collection_log</c> to a compressed TimescaleDB hypertable, so retention is
-    /// <c>drop_chunks</c>. Guarded on the extension and non-fatal (<c>EXCEPTION WHEN OTHERS</c>): <c>MigrateAsync</c>
-    /// is startup-critical and plain PostgreSQL has no <c>create_hypertable</c>. On a fresh store it runs before
-    /// <c>CREATE EXTENSION</c> and no-ops. <see cref="TimescaleSupport.EnsureCollectionLogHypertableAsync"/> is
-    /// authoritative and adds the compression policy.
+    /// V23: converts <c>collect.collection_log</c> to a compressed hypertable. Extension-guarded and non-fatal: <c>MigrateAsync</c>
+    /// is startup-critical and plain PostgreSQL has no <c>create_hypertable</c>. No-ops on a fresh store (before
+    /// <c>CREATE EXTENSION</c>). <see cref="TimescaleSupport.EnsureCollectionLogHypertableAsync"/> is authoritative.
     /// </summary>
     private static string V23Sql =>
         $@"

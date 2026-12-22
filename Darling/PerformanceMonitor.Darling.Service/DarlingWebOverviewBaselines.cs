@@ -23,15 +23,10 @@ using PerformanceMonitor.Darling.Service.Mcp;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #6291: the web Overview's baseline read, <c>get_overview_baselines</c>. Web only, with no MCP tool behind it (see
-/// <see cref="DarlingWebEndpoints.WebOnlyReadNames"/>). The strips draw the Viewer's band and anomaly markers from the Viewer's provider
-/// (<see cref="PgBaselineProvider.GetBaselineStepsSharedAsync"/>) over CPU, waits, the <see cref="MetricNames.IoLatencyChart"/> arm and
-/// blocking, with no statistics of its own.
-/// #7644: a stepped series, one step per local hour from the window start to now, so a window crossing hours of the week draws each
-/// hour's own band, as mean +- 2 effective sigma. #7663: an hour at exactly 0 is a step marked <c>zero_activity</c> (no band, but not
-/// missing history), and a lane with no step is null ("not enough history"). The read costs one step per hour, so
-/// <see cref="ValidateWindowStart"/> refuses a <c>window_start</c> in the future (beyond <see cref="FutureSkew"/>) or older than
-/// <see cref="MaxWindowHours"/> plus <see cref="WindowSlack"/>, never clamping it.
+/// #6291: the web Overview's baseline read, web only with no MCP tool, over the Viewer's provider.
+/// #7644: one step per local hour (mean +- 2 effective sigma). #7663: an hour at exactly 0 is a <c>zero_activity</c> step
+/// (no band, not missing history), and a lane with no step is null. <see cref="ValidateWindowStart"/> refuses, never clamps,
+/// a future or too-old <c>window_start</c>.
 /// </summary>
 internal static class DarlingWebOverviewBaselines
 {
@@ -137,10 +132,8 @@ internal static class DarlingWebOverviewBaselines
 
     /// <summary>
     /// #7644: the four lanes' hourly steps over the window, in <see cref="Lanes"/> order. Computed and cached at
-    /// <paramref name="nowUtc"/>, not the window start: the answer holds all 168 hour-of-week buckets, and a daily-cache arm (I/O latency,
-    /// CPU, blocking) keys on the UTC day it is asked at, so now minus 24 hours hit yesterday's key, which the worker's pass never fills.
-    /// #7663: an hour keeps its step when it has a band (<see cref="Usable"/>) or sat at exactly 0 (<see cref="IsZeroActivity"/>, marked
-    /// by <see cref="Step"/>), and an hour with no samples has none.
+    /// <paramref name="nowUtc"/>, not the window start: daily-cache arms key on the UTC day asked at, and the worker never fills
+    /// an earlier day's key. #7663: an hour keeps its step when <see cref="Usable"/> or <see cref="IsZeroActivity"/>.
     /// </summary>
     internal static async Task<IReadOnlyList<PgBaselineProvider.BaselineStep>[]> ReadLaneStepsAsync(
         PgBaselineProvider provider, int serverId, DateTime windowStartUtc, DateTime nowUtc, CancellationToken cancellationToken)

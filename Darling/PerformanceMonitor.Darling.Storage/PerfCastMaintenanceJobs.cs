@@ -18,17 +18,17 @@ using PerformanceMonitor.Analysis.PerfCast;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// One Agent job tagged as maintenance for PerfCast (#10527): its kind and the server-local time it must finish by.
+/// One Agent job tagged as maintenance for PerfCast (#10527): its kind and server-local finish-by time.
 /// </summary>
 /// <param name="Id">The row id.</param>
 /// <param name="ServerId">The server the job runs on.</param>
-/// <param name="JobName">The Agent job name as the user typed it, matched to job history without case.</param>
+/// <param name="JobName">As typed, matched to job history without case.</param>
 /// <param name="Kind">What the job does.</param>
-/// <param name="MustFinishBy">The time of day on the server's local clock the job must finish by.</param>
-/// <param name="CreatedBy">Who tagged it, from the caller's token identity.</param>
-/// <param name="CreatedAt">When it was tagged (UTC).</param>
+/// <param name="MustFinishBy">Finish-by time on the server's local clock.</param>
+/// <param name="CreatedBy">The caller's token identity.</param>
+/// <param name="CreatedAt">UTC.</param>
 /// <param name="ModifiedBy">Who last changed it.</param>
-/// <param name="ModifiedAt">When it was last changed (UTC).</param>
+/// <param name="ModifiedAt">UTC.</param>
 public sealed record PerfCastMaintenanceJob(
     long Id,
     int ServerId,

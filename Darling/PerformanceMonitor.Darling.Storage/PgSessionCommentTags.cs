@@ -9,15 +9,12 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V394 (#12363, rung name pg-session-comment-tags): the tags a PostgreSQL application writes into a statement comment (sqlcommenter or marginalia), parsed
-/// from the session's statement text by the collector and stored on <c>collect.pg_session_states</c> as <c>comment_tags</c> jsonb (<c>{"key":"value",...}</c>).
-/// NULL means no tags were parsed. The statement text itself is never stored: V86 keeps it out of this table by design, and only the parsed pairs reach the row.
-/// <c>comment_maybe_cut</c> is true when the statement text reached <c>track_activity_query_size</c>, the point where PostgreSQL cuts what <c>pg_stat_activity.query</c>
-/// holds, so a trailing comment may be lost and the rollup counts the row instead of guessing. Both columns are nullable with no default and no backfill, a
-/// catalog-only change, so nothing is rewritten. An older build never names them, so a rollback reads nothing differently.
-///
-/// <para>The rung also widens <c>ck_query_tag_rules_field</c> to accept the field <c>comment</c> (a rule on a parsed comment tag, <c>key=value</c> or <c>key</c> alone).
-/// An older build never writes the word, and one that reads such a rule skips it as a field it does not know, so a rollback needs nothing but the delete in the admin note.</para>
+/// V394 (#12363, pg-session-comment-tags): tags from a PostgreSQL statement comment (sqlcommenter or marginalia), stored as
+/// <c>comment_tags</c> jsonb on <c>collect.pg_session_states</c> (NULL: none parsed). Statement text is never stored (V86), only
+/// the pairs. <c>comment_maybe_cut</c> is true when the text reached <c>track_activity_query_size</c>, so a trailing comment may be
+/// lost and the rollup counts the row instead of guessing. Catalog-only change.
+/// <para>Also widens <c>ck_query_tag_rules_field</c> to accept <c>comment</c> (<c>key=value</c> or <c>key</c>). An older build never
+/// writes it and skips it as unknown, so a rollback needs only the delete in the admin note.</para>
 /// </summary>
 public static class PgSessionCommentTags
 {

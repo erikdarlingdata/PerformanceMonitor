@@ -13,13 +13,11 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Row models for the per-item execution-history drill-down windows, the viewer copies of Lite's <c>QueryStatsHistoryRow</c>,
-/// <c>ProcedureStatsHistoryRow</c> and <c>QueryStoreHistoryRow</c>. Numeric members stay in the store's units (microseconds
-/// for CPU and duration, KB for grants). Time display differs by row type, and the store table decides it:
-/// <see cref="CollectionTime"/> and the Query Store first and last execution stamps (<c>datetimeoffset</c>, normalised to naive
-/// UTC by <c>QueryStoreCollector</c>) go through <see cref="ViewerTimeHelper.ForDisplay"/>, while the <c>sys.dm_exec_*</c>
-/// stamps of <see cref="ViewerQueryStatsHistoryRow"/> and <see cref="ViewerProcedureStatsHistoryRow"/> are the SQL server's
-/// local time and go through <see cref="ViewerDataService.FormatServerClock"/>.
+/// Row models for the execution-history drill-downs, copies of Lite's history rows. Numbers stay in store units (microseconds
+/// CPU and duration, KB grants). <see cref="CollectionTime"/> and Query Store execution stamps (naive UTC via
+/// <c>QueryStoreCollector</c>) display through <see cref="ViewerTimeHelper.ForDisplay"/>, but the <c>sys.dm_exec_*</c> stamps of
+/// <see cref="ViewerQueryStatsHistoryRow"/> and <see cref="ViewerProcedureStatsHistoryRow"/> are SQL server local time and use
+/// <see cref="ViewerDataService.FormatServerClock"/>.
 /// </summary>
 internal static class HistoryTime
 {
@@ -237,11 +235,9 @@ public sealed class ViewerQueryStoreHistoryRow
     public double TotalCpuMs => ExecutionCount * AvgCpuTimeMs;
 
     /// <summary>
-    /// #5306: the newest snapshot of each Query Store interval among <paramref name="rows"/> (Lite's
-    /// <c>QueryStoreHistoryRow.LatestPerInterval</c>). query_store_stats rows are cumulative per interval, so an interval fetched
-    /// N times is N rows and a total must take this first. The interval key and the latest order are the aggregate reads' in
-    /// <c>ViewerDataService</c> (#1841, #1907): the greatest collection_time, then the greatest execution_count. A NULL part of the
-    /// key matches another NULL. The input is not changed.
+    /// #5306: the newest snapshot of each Query Store interval (Lite's <c>QueryStoreHistoryRow.LatestPerInterval</c>). Rows are
+    /// cumulative per interval, so take this before any total. Key and latest order match <c>ViewerDataService</c>'s aggregates
+    /// (#1841, #1907). NULL key parts match each other. The input is not changed.
     /// </summary>
     public static IReadOnlyList<ViewerQueryStoreHistoryRow> LatestPerInterval(IEnumerable<ViewerQueryStoreHistoryRow> rows) =>
         rows

@@ -41,12 +41,11 @@ public static class TrendBucketSql
         """;
 
     /// <summary>
-    /// The Memory Grants chart data, bucketed (#4349): per collection_time + pool_id, the summed sizing MB and activity
-    /// counts. The outer bucket AVERAGES the gauges and SUMS the two true deltas over a <c>rated</c> CTE that nulls them
-    /// out, not filters the row, when <c>sample_interval_seconds</c> is 0 (#3540), so a bucket's sizing gauges survive an
-    /// unrated delta. <c>grantee_count</c> / <c>waiter_count</c> <c>ROUND</c> the average before the CAST to bigint.
-    /// Shared by the viewer's Memory Grants charts and get_memory_grants' <c>chart: true</c> (#6299). $1 server_id,
-    /// $2 window start, $3 window end (naive UTC), $4 bucket width minutes.
+    /// Memory Grants chart data, bucketed (#4349), per collection_time and pool_id. The outer bucket AVERAGES gauges and SUMS the
+    /// two true deltas over a <c>rated</c> CTE that nulls them (not filters the row) when <c>sample_interval_seconds</c> is 0
+    /// (#3540), so sizing gauges survive. <c>grantee_count</c> / <c>waiter_count</c> <c>ROUND</c> the average before the bigint CAST.
+    /// Shared by the viewer's charts and get_memory_grants' <c>chart: true</c> (#6299). $1 server_id, $2 start, $3 end (naive UTC), $4
+    /// bucket minutes.
     /// </summary>
     public const string MemoryGrantChartDataSql = $$"""
         WITH per_collection AS (

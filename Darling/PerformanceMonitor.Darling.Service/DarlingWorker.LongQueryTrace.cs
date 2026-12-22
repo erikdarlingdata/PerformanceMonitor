@@ -168,15 +168,14 @@ public sealed partial class DarlingWorker
             isAzureSqlDb: true, selfId: string.Empty, host, database: null, LiveAlertTargets(live));
 
     /// <summary>
-    /// #4961: this registration's last-known <c>@@SERVERNAME</c> beside the other SQL Server registrations whose long-query trace
-    /// is on and that could share the session's instance (<see cref="LongQueryTraceInstanceGuard"/>). Names are read
-    /// (<see cref="ServerEpoch.LastKnownNameAsync"/>) only when another registration could share it. Lite's twin is
-    /// <c>RemoteCollectorService.LongQueryTraceInstanceGuardFor</c>.
+    /// #4961: this registration's last-known <c>@@SERVERNAME</c> beside other SQL Server registrations with the long-query trace
+    /// on that could share its instance (<see cref="LongQueryTraceInstanceGuard"/>). Names are read only when one could.
+    /// Lite's twin is <c>RemoteCollectorService.LongQueryTraceInstanceGuardFor</c>.
     /// </summary>
     /// <param name="serverId">This registration's store id.</param>
     /// <param name="live">The live registry, or null when none has been published yet.</param>
-    /// <param name="traceOn">Whether a registration's long-query trace is on, by its store id.</param>
-    /// <param name="readCarrierState">Reads one carrier collector's persisted state for a registration, by its store id.</param>
+    /// <param name="traceOn">Whether a registration's long-query trace is on, by store id.</param>
+    /// <param name="readCarrierState">Reads one carrier collector's persisted state for a registration, by store id.</param>
     internal static async Task<LongQueryTraceInstanceGuard> LongQueryTraceInstanceGuardFor(
         int serverId,
         IReadOnlyList<MonitoredServer>? live,

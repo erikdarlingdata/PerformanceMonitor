@@ -16,14 +16,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Whether the monitoring login can execute <c>pg_current_logfile(text)</c> (#12102), cached per target for an
-/// hour, the same shape and lifetime as <see cref="PgReadBinaryFileCapability"/>.
-///
-/// <para>A probe and not a guard in the tail. <c>pg_monitor</c> holds EXECUTE on it, but a login granted
-/// <c>pg_ls_logdir()</c> and <c>pg_read_file</c> one by one has no such right. PostgreSQL checks EXECUTE when the
-/// statement starts, so a <c>CASE</c> or <c>has_function_privilege</c> in the tail still fails with 42501. The
-/// check is its own statement, and <see cref="PgServerLogTail.WithResume"/> sends the tail through
-/// <see cref="WithoutCurrentFile"/> when the answer is no.</para>
+/// Whether the login can execute <c>pg_current_logfile(text)</c> (#12102), cached like
+/// <see cref="PgReadBinaryFileCapability"/>. A login granted the log functions one by one lacks it, and EXECUTE is checked
+/// at statement start, so no <c>CASE</c> in the tail avoids 42501. On a "no",
+/// <see cref="PgServerLogTail.WithResume"/> uses <see cref="WithoutCurrentFile"/>.
 /// </summary>
 public static class PgCurrentLogFileCapability
 {

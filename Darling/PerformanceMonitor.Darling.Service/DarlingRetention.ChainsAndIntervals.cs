@@ -227,14 +227,9 @@ AND   c.hypertable_name = $1", connection) { CommandTimeout = DeleteTimeoutSecon
         $"DELETE FROM {table.Default} WHERE first_execution_time < $1";
 
     /// <summary>
-    /// The 24 h retention for one day-partitioned Query Store interval table (#5571), in three failure-isolated parts:
-    /// <list type="number">
-    /// <item><description><b>Drops.</b> <see cref="QueryStoreIntervalPartitions.DropExpiredAsync"/>: every whole expired day, and
-    /// the legacy table once promotion is done and its bound S is at or below the cutoff.</description></item>
-    /// <item><description><b>The legacy table's row-capped purge (#5569).</b> It names <c>X_legacy</c>, never the parent, because a
-    /// <c>ctid</c> repeats across partitions. Skipped when the legacy table is gone or the drops take it whole.</description></item>
-    /// <item><description><b>The DEFAULT partition</b>, a plain DELETE older than the cutoff.</description></item>
-    /// </list>
+    /// Purges one day-partitioned Query Store interval table (#5571), each part failure-isolated: drop expired days (and the
+    /// promoted legacy table past its bound), row-capped purge of <c>X_legacy</c> (#5569, never the parent: <c>ctid</c> repeats
+    /// across partitions), then DELETE from the DEFAULT partition.
     /// </summary>
     internal static async Task<IntervalPartitionPurge> PurgeIntervalTableAsync(
         NpgsqlDataSource postgres,

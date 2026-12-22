@@ -12,15 +12,11 @@ using System.Globalization;
 
 namespace PerformanceMonitor.Analysis;
 
-/// <summary>
-/// Advice for instance CPU (Aurora / Performance Insights only). Instance CPU, not process CPU, so there is no
-/// SQL-vs-other split.
-/// </summary>
+/// <summary>Advice for instance CPU (Aurora / Performance Insights only), not process CPU.</summary>
 /// <remarks>
-/// The two percentages are never confused (#3281). The graded figure is percent of the CONFIGURED capacity ceiling.
-/// The raw <c>cpu_percent</c> is percent of the capacity currently allocated, which on the serverless class reads 100
-/// whenever one core stays busy, so it is stated as "a core was pinned". A window with no capacity sample is not
-/// graded: "Unknown, never Healthy" (#3271). Both levers carry their counter-objective. No DDL.
+/// Graded is percent of the CONFIGURED ceiling (#3281). Raw <c>cpu_percent</c> is of allocated capacity (serverless reads
+/// 100 with one busy core), so it says "a core was pinned". No capacity sample: "Unknown, never Healthy" (#3271).
+/// Both levers carry their counter-objective. No DDL.
 /// </remarks>
 public static partial class PgTargetAdvice
 {

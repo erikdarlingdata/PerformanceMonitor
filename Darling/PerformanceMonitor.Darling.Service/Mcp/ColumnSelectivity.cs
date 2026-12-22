@@ -75,12 +75,11 @@ internal sealed record SelectivityStatus(string Status, string Note, DateTime? C
 internal sealed record SelectivityResult(SelectivityStatus Status, ColumnSelectivityView? View, bool OptedIn = true);
 
 /// <summary>
-/// #8798: column selectivity in <c>get_object_definition</c>. The shape (<see cref="Shape"/>) and status
-/// (<see cref="Decide"/>) are pure. <see cref="ReadAsync"/> reads by history key, so a secondary replica's name answers
-/// from the primary's rows.
-/// <para>Several statistics on one column list reduce to the best (<see cref="ColumnStatsModel.PickBest"/>). The
-/// <c>unique</c> label comes only from the definition: an enabled, unfiltered unique index, primary key or unique
-/// constraint with the same key column set, in any order. A density never says it.</para>
+/// Column selectivity in <c>get_object_definition</c> (#8798). <see cref="Shape"/> and <see cref="Decide"/> are pure.
+/// <see cref="ReadAsync"/> reads by history key, so a secondary replica's name answers from the primary's rows.
+/// <para>Statistics on one column list reduce to the best (<see cref="ColumnStatsModel.PickBest"/>). <c>unique</c> comes only
+/// from the definition (an enabled unfiltered unique index, primary key or unique constraint with the same key column set), never
+/// from a density.</para>
 /// </summary>
 internal static class ColumnSelectivity
 {

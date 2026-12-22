@@ -14,14 +14,13 @@ using System.Linq;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Keeps a timeline lane's highest Y tick label whole (#8307). The lane's plot is flush with its top edge and ScottPlot
-/// centers each tick label on its tick, so a label at the top of the range is cut by the edge. The top of the Y range is
-/// raised until the highest labelled tick sits at least half its label's height below the plot's top edge.
+/// Keeps a timeline lane's highest Y tick label whole (#8307): the plot is flush with its top edge and ScottPlot
+/// centers labels on ticks, so the Y range top is raised until the highest label fits below the edge.
 /// </summary>
 /// <remarks>
-/// Tick density depends on the plot's pixel height, so the pass renders the lane in memory at its real height, reads the
-/// ticks ScottPlot chose and sets the limits from them. Raising the top never makes ticks denser, so one pass settles it
-/// and the loop is a guard. The core takes plain <see cref="ScottPlot.Plot"/>s so it renders headlessly.
+/// Tick density depends on pixel height, so the pass renders in memory at the real height and reads the ticks.
+/// Raising the top never makes ticks denser, so one pass settles it and the loop is a guard. Takes a plain
+/// <see cref="ScottPlot.Plot"/>, so it renders headlessly.
 /// </remarks>
 internal static class LaneTopTickHeadroom
 {

@@ -13,13 +13,12 @@ using System.Linq;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The fleet-wide excluded-volumes list of the Volume Free Space alert (#6098). The match rule lives here once so both
-/// products, the store seed and the Settings windows read one definition.
-/// <para>Match rule: the whole mount point, case-insensitive, tolerant of a trailing <c>\</c> or <c>/</c> on either
-/// side (<c>S:</c>, <c>S:\</c> and <c>s:\</c> are one volume). Never a prefix match: excluding <c>D:\</c> must not
-/// swallow <c>D:\Data</c>. A root mount (<c>/</c>) keeps its slash.</para>
-/// <para>Excluded volumes are removed BEFORE the breach test, so the worst-volume pick, the severity tier and the
-/// context come from the remaining volumes. A server whose only low volumes are excluded takes the resolved path.</para>
+/// The fleet-wide excluded volumes of the Volume Free Space alert (#6098), one match rule for both products, the
+/// store seed and the Settings windows.
+/// <para>Match: the whole mount point, case-insensitive, ignoring a trailing <c>\</c> or <c>/</c>. Never a
+/// prefix: excluding <c>D:\</c> must not swallow <c>D:\Data</c>. A root mount (<c>/</c>) keeps its slash.</para>
+/// <para>Excluded volumes are removed BEFORE the breach test. A server whose only low volumes are excluded takes
+/// the resolved path.</para>
 /// </summary>
 public static class VolumeExclusions
 {

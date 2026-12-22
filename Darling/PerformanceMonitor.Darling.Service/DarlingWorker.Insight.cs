@@ -46,15 +46,9 @@ public sealed partial class DarlingWorker
     internal static bool ShouldNotifyAnalysisFindings(DarlingConfig config) =>
         config.Alerts.Enabled && config.Analysis.NotificationsEnabled;
 
-    /// <summary>
-    /// #3467: one same-statement-pileup evaluation for one server, from the newest query_snapshots window alone (#2296
-    /// deployments have no Query Store). Detections ride the scheduled pass's finding machinery (PgFindingStore), and the
-    /// single NotifyAsync sits under ShouldNotifyAnalysisFindings (#3465 census entry, AlertMasterSwitchSurfaceTests).
-    ///
-    /// <para>A store fault costs one log line and this cycle, never the sweep's remaining passes. The dedup stamp advances
-    /// only after a successful persist, so the next sweep re-derives the same instant (#2448). Occurrence folding and the
-    /// incident-keyed cooldown absorb the repeat.</para>
-    /// </summary>
+    /// <summary>One same-statement-pileup evaluation for a server, from the newest query_snapshots window alone (#3467,
+    /// #2296 deployments have no Query Store). The single NotifyAsync sits under ShouldNotifyAnalysisFindings (#3465). A
+    /// store fault costs this cycle only, and the dedup stamp advances only after a successful persist (#2448).</summary>
     private async Task EvaluateSameStatementPileupAsync(
         ServerLoopState server,
         DarlingConfig config,

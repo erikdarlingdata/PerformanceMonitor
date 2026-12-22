@@ -33,13 +33,11 @@ public enum DataImportOpenFailure
 }
 
 /// <summary>
-/// Sorts a failure to open the old store into a lock (a retry can fix it) or a cause no retry can fix, so Import Data
-/// asks the user to close the previous application only when that helps.
-/// <para>A lock is read from the whole exception chain: DuckDB's text ("Could not set lock on file", "Conflicting lock",
-/// "being used by another process", and "File is already open in", which survives a non-English OS message), a Win32
-/// sharing-violation (32) or lock-violation (33) HResult, or the same code on an inner <see cref="Win32Exception"/>.</para>
-/// <para>A storage mismatch or corruption is matched by DuckDB's phrases over every exception message, with quoted file
-/// paths blanked (#7824). Anything else is <see cref="DataImportOpenFailure.Unknown"/>.</para>
+/// Sorts a failure to open the old store into a lock (a retry can fix it) or a cause no retry can fix, so Import Data asks to
+/// close the previous application only when that helps.
+/// <para>A lock is read from the whole exception chain: DuckDB's lock phrases ("File is already open in" survives a non-English
+/// OS message) or a sharing (32) or lock (33) violation code, including an inner <see cref="Win32Exception"/>.</para>
+/// <para>Storage mismatch or corruption matches DuckDB phrases with quoted paths blanked (#7824).</para>
 /// </summary>
 public static class DataImportOpenFailureClassifier
 {

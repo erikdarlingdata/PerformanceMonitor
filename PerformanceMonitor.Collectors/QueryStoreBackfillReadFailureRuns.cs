@@ -11,13 +11,9 @@ using System.Collections.Concurrent;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Which of the Query Store backfill's own store reads (the candidate list for a server, the stored floor for a server
-/// and database) are in a run of failures, shared by both products' workers so they log a failed read the same way
-/// (#4772). Both reads turn an error into "no work", so a failed candidate read drops every hole and tail on the
-/// server for that tick, and a failed floor read drops that database.
-/// <para>One Warning is logged at the first failure of a run and the repeats stay at Debug, so a store that is down
-/// does not write a line per tick. A completed read ends the run. In memory like <see cref="QueryStoreBackfillFailureLedger"/>,
-/// a restart costs at most one repeated Warning.</para>
+/// Which Query Store backfill store reads are failing, shared by both products' workers (#4772). A failed read means "no
+/// work": the candidate read drops every hole and tail on the server, the floor read drops that database.
+/// <para>Warn once per run of failures, then Debug. In memory, so a restart may repeat one Warning.</para>
 /// </summary>
 public sealed class QueryStoreBackfillReadFailureRuns
 {

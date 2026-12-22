@@ -9,15 +9,12 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V369 (#12054): the JIT counters and the spread of execution time on <c>collect.pg_statement_stats</c>. Three nullable columns, no
-/// default and no backfill, a catalog change only (V249's shape). <c>jit_functions</c> and <c>jit_time_ms</c> need pg_stat_statements
-/// 1.10 (PostgreSQL 15) and later. <c>stddev_exec_time_ms</c> is the extension's standard deviation (<c>stddev_time</c> before 1.8).
-/// <c>jit_time_ms</c> is generation plus inlining plus optimization plus emission, never the deform time (PostgreSQL 17 already counts
-/// it inside generation), as one column instead of one per phase to limit growth of a table written every minute. NULL means the row
-/// predates the rung or the extension lacks the column. Zero is never written for a column the source does not report.
-/// The JIT figures are cumulative like <c>wal_bytes</c> and the reader differences them over the window. A standard deviation cannot
-/// be summed or differenced, so the reader rebuilds the window's spread from a sum of squares, <c>calls x (stddev^2 + mean^2)</c>,
-/// using the stored <c>mean_exec_time_ms</c> and <c>calls</c>. An older build's column list leaves the columns NULL.
+/// V369 (#12054): JIT counters and execution time spread on <c>collect.pg_statement_stats</c>. Nullable, no default or backfill
+/// (catalog-only). <c>jit_functions</c> and <c>jit_time_ms</c> need pg_stat_statements 1.10 (PostgreSQL 15+).
+/// <c>stddev_exec_time_ms</c> is <c>stddev_time</c> before 1.8. <c>jit_time_ms</c> is generation + inlining + optimization +
+/// emission, never deform time (PostgreSQL 17 counts it inside generation). NULL means an older row or no such column, and zero
+/// is never written for a column the source lacks. JIT figures are cumulative and differenced. A standard deviation cannot be,
+/// so the reader rebuilds it from sum of squares <c>calls x (stddev^2 + mean^2)</c>.
 /// </summary>
 public static class StatementStatsJit
 {

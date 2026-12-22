@@ -13,12 +13,9 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Accumulates the distinct payloads diverted out of ONE collection batch, ready to flush into the dimension tables (#1767). It collapses them by digest,
-/// so a batch that shares a few cached plans presents each plan once.
-///
-/// <para>The dedup is REQUIRED for the upsert: Postgres raises 21000 ("ON CONFLICT DO UPDATE command cannot affect row a second time") when one statement presents the same conflict key twice.</para>
-///
-/// <para>Keyed by the digest's hex string, not the <c>byte[]</c>: array keys hash by REFERENCE in .NET, so a <c>Dictionary&lt;byte[], …&gt;</c> would never dedup.</para>
+/// The distinct payloads diverted from ONE collection batch, collapsed by digest, ready to flush to the dimension tables (#1767).
+/// <para>The dedup is REQUIRED for the upsert: Postgres raises 21000 when one statement presents the same conflict key twice.</para>
+/// <para>Keyed by the digest's hex string: <c>byte[]</c> keys hash by reference in .NET and would never dedup.</para>
 /// </summary>
 public sealed class PayloadDimensionBatch
 {

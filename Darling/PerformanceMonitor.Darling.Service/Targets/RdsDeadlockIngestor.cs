@@ -18,11 +18,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Stores deadlock reports fetched from the RDS log API into <c>collect.pg_deadlocks</c>, the managed-PostgreSQL
-/// sibling of <see cref="RdsPlanIngestor"/>.
-/// Owns its <see cref="RdsLogSource"/>: the source keeps a consumed in-memory resume marker per (instance, file),
-/// so sharing one with plan capture would starve whichever ingestor runs second. Parsing is shared with the
-/// <c>pg_read_file</c> route (<c>PgDeadlockLogParser.Extract</c>) and the write goes through <c>PgDeadlocksCollector</c>'s definition.
+/// Stores RDS log API deadlock reports into <c>collect.pg_deadlocks</c>, the managed-PostgreSQL sibling of <see cref="RdsPlanIngestor"/>.
+/// Owns its <see cref="RdsLogSource"/>: the source keeps a consumed resume marker per (instance, file), so sharing one with plan
+/// capture would starve whichever runs second. Parsing is <c>PgDeadlockLogParser.Extract</c>, shared with the <c>pg_read_file</c>
+/// route. Writes go through <c>PgDeadlocksCollector</c>'s definition.
 /// </summary>
 public sealed class RdsDeadlockIngestor
 {
@@ -60,15 +59,14 @@ public sealed class RdsDeadlockIngestor
         _resume = resume;
     }
 
-    /// <param name="host">The target's connection host. A non-RDS host means this transport does not apply
-    /// (the <c>pg_read_file</c> route is used) and the outcome says so rather than reporting an empty log (#3017).</param>
-    /// <returns>Rows stored and whether the log was reached at all. <see cref="RdsIngestOutcome.SourceReached"/> keeps
-    /// the runner from claiming an empty log when nothing was read.</returns>
-    /// <exception cref="PgLogTimezoneUnsupportedException">The log is stamped in a non-UTC zone (#2993). Propagated so
-    /// the runner names the setting instead of recording a log that was read and held no deadlocks.</exception>
-    /// <param name="pgLogUsesCsvlog">#4053 part c2: whether the target's <c>log_destination</c> includes <c>csvlog</c>,
-    /// read by the caller because this ingestor has no connection to probe with. True reads the newest <c>.csv</c> file
-    /// through the shared <see cref="RdsCsvlogCarry"/> carry instead of the stderr file.</param>
+    /// <param name="host">A non-RDS host means this transport does not apply (the <c>pg_read_file</c> route is used), and the
+    /// outcome says so instead of reporting an empty log (#3017).</param>
+    /// <returns>Rows stored and whether the log was reached (<see cref="RdsIngestOutcome.SourceReached"/>, so an unread log is not
+    /// claimed empty).</returns>
+    /// <exception cref="PgLogTimezoneUnsupportedException">The log is stamped in a non-UTC zone (#2993), so the runner can name the
+    /// setting.</exception>
+    /// <param name="pgLogUsesCsvlog">#4053: <c>log_destination</c> includes <c>csvlog</c> (the caller probes it). True reads the newest
+    /// <c>.csv</c> file through <see cref="RdsCsvlogCarry"/> instead of the stderr file.</param>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,

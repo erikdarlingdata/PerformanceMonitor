@@ -66,13 +66,10 @@ public static partial class DarlingRetention
     private const string DropChunksAnswerSetting = "performance_monitor.drop_chunks";
 
     /// <summary>
-    /// One table's <c>drop_chunks</c> (<see cref="DropChunksSqlFor(string, int)"/>) as one command that gives way to a lock holder
-    /// instead of waiting behind it (#9102). <c>drop_chunks</c> takes AccessExclusive on each expired chunk in turn, so a drop that
-    /// waits for one chunk while holding another closes a lock cycle with a reader, and PostgreSQL cancels whichever began waiting
-    /// first. The block takes AccessExclusive on every expired chunk with <c>NOWAIT</c> before dropping any, and waits at most
-    /// <see cref="DropChunksLockTimeoutMilliseconds"/> for any other lock. A refusal is <c>lock_not_available</c>, caught in the block
-    /// (no ERROR reaches the store's log), and the read after it answers the chunks dropped or <see cref="DropChunksGaveWay"/>.
-    /// Both settings are transaction-local.
+    /// One table's <c>drop_chunks</c> as a command that gives way to a lock holder (#9102). A drop that waits for one chunk while holding
+    /// another deadlocks with a reader, so it takes AccessExclusive on every expired chunk with <c>NOWAIT</c> first, and waits at most
+    /// <see cref="DropChunksLockTimeoutMilliseconds"/> for any other lock. A refusal is caught in the block (no ERROR in the store's log)
+    /// and answers <see cref="DropChunksGaveWay"/>. Both settings are transaction-local.
     /// </summary>
     internal static string DropChunksGivingWaySql(string table, int retentionDays) => $@"DO $do$
 DECLARE
@@ -229,11 +226,9 @@ $do$";
     }
 
     /// <summary>
-    /// The raw relations (<see cref="TimescaleSupport.RawRelations"/>) this sweep leaves to the gated raw purge (#4299): the ones
-    /// that are hypertables in this store, read from the extension's catalog. A plain raw table is not in the set, so this sweep's
-    /// DELETE is its only purge. Decided on the catalogs, not the worker's <c>timescaleAvailable</c> latch, which can read false
-    /// while the hypertables exist. No extension returns the empty set. A probe that cannot answer returns all three, logged once,
-    /// because the failure direction is deleting held history.
+    /// The raw relations this sweep leaves to the gated raw purge (#4299): those that are hypertables here. Read from the catalogs, not the
+    /// <c>timescaleAvailable</c> latch, which can read false while they exist. No extension gives the empty set. A probe that cannot answer
+    /// gives all three, because the failure direction is deleting held history.
     /// </summary>
     internal static async Task<IReadOnlySet<string>> ProbeGatedRawRelationsAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {

@@ -13,12 +13,11 @@ using System.Linq;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #5649: the one spelling of which files beside <c>darling.json</c> count as its backups. The service's start-up hardening
-/// (<c>DarlingWorker.TryHardenConfigBackups</c>) and the CLI's permission check both take every <c>darling.json.bak-*</c>
-/// file, because a backup an operator named by hand holds the same secrets. The install and upgrade scripts spell the prefix
-/// once (<c>BackupPrefix</c> in <c>Get-DarlingServiceWrittenNames</c>), and a test pins it to <see cref="Prefix"/>.
-/// <see cref="IsBackupName"/> decides, and the directory-listing pattern only narrows the list, so the two sides cannot read
-/// a name differently under another culture.
+/// The one spelling of which files beside <c>darling.json</c> count as its backups (#5649). The service's start-up hardening
+/// (<c>DarlingWorker.TryHardenConfigBackups</c>) and the CLI permission check take every <c>darling.json.bak-*</c> file, since a
+/// hand-named backup holds the same secrets. The install and upgrade scripts spell the prefix once (<c>BackupPrefix</c> in
+/// <c>Get-DarlingServiceWrittenNames</c>), and a test pins it to <see cref="Prefix"/>. <see cref="IsBackupName"/> decides, and the
+/// directory pattern only narrows, so culture cannot make the two differ.
 /// </summary>
 internal static class DarlingConfigBackup
 {

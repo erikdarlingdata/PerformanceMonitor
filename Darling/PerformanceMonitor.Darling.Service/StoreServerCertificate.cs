@@ -21,13 +21,10 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #9430: the server certificate the monitoring store presents to TLS clients, for <c>get_store_host</c>.
-/// <para>A managed store (<see cref="DarlingManagedPostgres"/>) is read from <c>server.crt</c> beside the data directory (<c>managed_file</c>).
-/// Any other store is read from the TLS handshake through Npgsql's validation callback (<c>tls_handshake</c>), which needs no password.
-/// With the store's <c>ssl</c> setting off the answer is <c>off</c>.</para>
-/// <para>The root (#9908) is the self-signed certificate the server certificate chains to, followed only through the chain file, the
-/// <c>root.crt</c> beside it, or the certificates sent in the handshake, with each signature checked here. A self-signed certificate
-/// that did not issue the chain is not reported.</para>
+/// The server certificate the store presents to TLS clients, for <c>get_store_host</c> (#9430). A managed store reads
+/// <c>server.crt</c> beside the data directory, others read the TLS handshake (no password needed), and <c>ssl</c> off
+/// answers <c>off</c>. The root (#9908) is followed only through the chain file, <c>root.crt</c> or the handshake's
+/// certificates, each signature checked. A self-signed certificate that did not issue the chain is not reported.
 /// </summary>
 internal static class StoreServerCertificate
 {

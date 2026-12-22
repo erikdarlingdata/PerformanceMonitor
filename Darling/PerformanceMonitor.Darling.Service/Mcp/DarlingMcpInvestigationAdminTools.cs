@@ -23,14 +23,12 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The investigation admin writes over MCP (#6400): <c>write_investigation_note</c>, <c>approve_investigation_note</c>,
-/// <c>reject_investigation_note</c> and <c>close_investigation_request</c>. Each calls the store method the web route and the
-/// Viewer call, with the same validation (<see cref="InvestigationPersonWrites"/>). Served only with <c>mcp.allowWrites</c>
-/// and a token, and on <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: an agent proposes a note through
+/// The investigation admin writes over MCP (#6400): write, approve and reject a note, and close a request, using the same
+/// store methods and validation (<see cref="InvestigationPersonWrites"/>) as the web and Viewer. Served only with
+/// <c>mcp.allowWrites</c> and a token, and on <see cref="DarlingMcpWritePolicy.NeverAgentTools"/>: an agent proposes a note via
 /// <c>submit_investigation_report</c> and never approves its own note or closes a request. They run as the <c>mcp</c> role.
-/// <para>The decision and the close are recorded as <c>person:mcp</c> plus the token (<see cref="ReadCaller.StoreTokenIdentity"/>),
-/// traceable in the log line each write leaves (<see cref="ReadCaller.WriteIdentity"/>).</para>
-/// <para>None of the four has an undo: the web and the Viewer cannot reopen a request or return a decided note to pending.</para>
+/// <para>Recorded as <c>person:mcp</c> plus the token (<see cref="ReadCaller.StoreTokenIdentity"/>) and logged
+/// (<see cref="ReadCaller.WriteIdentity"/>). None has an undo: a request cannot be reopened or a note returned to pending.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpInvestigationAdminTools

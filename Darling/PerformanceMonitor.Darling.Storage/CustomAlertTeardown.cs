@@ -31,12 +31,10 @@ public static class CustomAlertTeardown
     public const string ReasonDeleted = "the rule was deleted";
 
     /// <summary>
-    /// Makes a user-authored rule name or description safe to render in a notification title and to write into the <c>detail_text</c> that
-    /// <see cref="AlertMuteContext.PopulateFromDetailText"/> parses. That parser reads any line beginning with a <c>"Database: "</c>,
-    /// <c>"Query: "</c>, <c>"Wait Type: "</c> or <c>"Job Name: "</c> label as a mute pattern, so a name carrying
-    /// <c>"\nDatabase: master"</c> could spoof the pre-fill. Every line break and control character (CR/LF/TAB/NEL and the Unicode
-    /// separators) collapses to a space, whitespace runs collapse, the result is trimmed and capped at the length. Returns "" for
-    /// null/blank input so a render site falls back to the metric name.
+    /// Makes a user-authored rule name or description safe for a notification title and for <c>detail_text</c>, which
+    /// <see cref="AlertMuteContext.PopulateFromDetailText"/> parses: a line starting <c>"Database: "</c> or similar becomes a mute
+    /// pattern, so a name could spoof the pre-fill. Line breaks and control characters (Unicode separators too) collapse to a
+    /// space, and the result is trimmed and capped. Returns "" for null or blank, so the caller falls back to the metric name.
     /// </summary>
     public static string SanitizeDisplayText(string? value, int maxLength)
     {
@@ -149,11 +147,11 @@ public static class CustomAlertTeardown
     }
 
     /// <summary>
-    /// Force-resolves any OPEN incident of a rule and then deletes the rule (#3305). The recovery rows are written BEFORE
-    /// <see cref="CustomAlertRuleStore.DeleteAsync"/> because its FK cascade drops the <c>custom_alert_state</c> rows that say which
-    /// (rule, server) pairs were firing. Static, since the MCP delete tool holds only the owner pool. The resolve is best-effort, so a
-    /// resolve blip never blocks the delete. <paramref name="commandTimeoutSeconds"/> is the deadline of the rule and state reads and
-    /// the delete, <paramref name="historyCommandTimeoutSeconds"/> that of the recovery-row writes.
+    /// Force-resolves any open incident of a rule, then deletes the rule (#3305). Recovery rows are written BEFORE
+    /// <see cref="CustomAlertRuleStore.DeleteAsync"/>, whose FK cascade drops the <c>custom_alert_state</c> rows naming the firing
+    /// pairs. Static, since the MCP delete tool holds only the owner pool. The resolve is best-effort and never blocks the delete.
+    /// <paramref name="commandTimeoutSeconds"/> covers the rule and state reads and the delete,
+    /// <paramref name="historyCommandTimeoutSeconds"/> the recovery-row writes.
     /// </summary>
     public static Task<CustomAlertRuleResult> ResolveAndDeleteRuleAsync(
         NpgsqlDataSource postgres, long ruleId, ILogger? logger,

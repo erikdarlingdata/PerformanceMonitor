@@ -9,12 +9,10 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The largest value of a <c>bytea</c> expression per group, as one SQL text every supported store runs (#9802). <c>max(bytea)</c> exists
-/// only from PostgreSQL 18, and a Linux store runs 16 or 17. <c>max(anyarray)</c> is in every version and compares one-element arrays by
-/// their element, so the first element of the largest one is the value <c>max(bytea)</c> returns. It is built in (no object or privilege) and
-/// has a combine step, so the aggregate stays partial and parallel.
-/// <para>An array orders a NULL element above every value, where <c>MAX</c> skips a NULL. <c>NULLIF</c> turns the NULL value's array into a
-/// NULL array, which the aggregate skips, so a group of NULLs or no rows gives NULL as <c>MAX</c> does.</para>
+/// The largest <c>bytea</c> per group, in SQL every supported store runs (#9802). <c>max(bytea)</c> needs PostgreSQL 18 and Linux stores
+/// run 16 or 17. <c>max(anyarray)</c> compares one-element arrays by element, and stays partial and parallel.
+/// <para>An array orders a NULL element above every value, so <c>NULLIF</c> turns it into a NULL array the aggregate skips, matching
+/// <c>MAX</c>.</para>
 /// </summary>
 public static class ByteaMaxSql
 {

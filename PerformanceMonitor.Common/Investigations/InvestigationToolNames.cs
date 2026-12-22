@@ -12,12 +12,12 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #8461: the investigation tools by kind, one list for both apps, so each app's MCP policy builds its gated set from
-/// <see cref="StateChanging"/> and treats <see cref="Reads"/> as ordinary reads. A name an app has no tool for is a no-op in its gate.
+/// #8461: the investigation tools by kind, one list for both apps. Each app's MCP policy gates <see cref="StateChanging"/> and treats
+/// <see cref="Reads"/> as ordinary reads. A name an app has no tool for is a no-op.
 /// <para>
-/// The state-changing tools write investigation state and nothing else. Both apps serve them only with their investigations
-/// setting on, the configuration writes off and a usable token, because one token cannot tell an agent from a person. The
-/// reads answer in every configuration at the served data-detail level, and an empty list is an answer, not an unknown tool.
+/// State-changing tools write investigation state only, served only with the investigations setting on, configuration writes off and a
+/// usable token, because one token cannot tell an agent from a person. Reads answer in every configuration at the served data-detail
+/// level, and an empty list is an answer, not an unknown tool.
 /// </para>
 /// </summary>
 public static class InvestigationToolNames

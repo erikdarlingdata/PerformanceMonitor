@@ -11,12 +11,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The rules the MCP <c>add_servers</c> tool applies to its caller, held apart from the tool. The host builds one instance from
-/// <c>darling.json</c> and seats it in DI (<c>DarlingMcpHostService.ConfigureMcpServices</c>), so a client cannot supply its own.
-/// The operator's <c>--add-server</c> command calls the same onboarding core with no policy, so it is not gated.
-/// <para><c>add_servers</c> defaults to Windows authentication, which presents the service's computer account to the host the caller names.
+/// Rules <c>add_servers</c> applies to its MCP caller. The host builds one from <c>darling.json</c> in DI, so a client cannot supply
+/// its own. The operator's <c>--add-server</c> command uses the same core with no policy.
+/// <para><c>add_servers</c> defaults to Windows authentication, which presents the service's computer account to the named host.
 /// An entry that also sets <c>trust_server_certificate</c> or an <c>encrypt_mode</c> other than Mandatory or Strict is refused unless
-/// <c>mcp.allowWindowsAuthOverUnverifiedTls</c> is on (default off). SQL authentication and the Entra modes are not affected.</para>
+/// <c>mcp.allowWindowsAuthOverUnverifiedTls</c> is on (default off). SQL authentication and Entra modes are unaffected.</para>
 /// </summary>
 public sealed class DarlingMcpAddServersPolicy
 {

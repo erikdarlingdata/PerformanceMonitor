@@ -46,12 +46,10 @@ public enum CustomAlertScopeMode
 }
 
 /// <summary>
-/// A parsed, validated custom-alert rule definition (#3285), and the rule validator. The metric is validated by the compose
-/// <see cref="ComposeSpec.TryParsePanel"/> authority and pinned to <see cref="PanelMode.Scalar"/>, so a rule can name nothing a chart
-/// cannot. <see cref="TryParse"/> is pure (no DB). The <c>CustomAlertEvaluator</c> calls it on load, and a rule that fails to parse
-/// is not evaluated.
-/// <para>The parsed <see cref="Plan"/> is captured once so the evaluator only re-compiles per window. The window
-/// (<see cref="WindowHours"/>) is capped at <see cref="MaxWindowHours"/>, not the 90-day compose chart ceiling.</para>
+/// A parsed, validated custom-alert rule definition (#3285). The metric is validated by <see cref="ComposeSpec.TryParsePanel"/> and pinned
+/// to <see cref="PanelMode.Scalar"/>, so a rule can name nothing a chart cannot. A rule that fails
+/// <see cref="TryParse"/> is not evaluated. The window is capped at <see cref="MaxWindowHours"/>, not the compose chart
+/// ceiling.
 /// </summary>
 public sealed record CustomAlertRuleDefinition(
     PanelPlan Plan,
@@ -129,11 +127,9 @@ public sealed record CustomAlertRuleDefinition(
     };
 
     /// <summary>
-    /// Whether this range predicate's band treats a no-data 0 as a breach (#3373). <c>COUNT(*)</c> over an empty window is 0, a real
-    /// value and never the NULL the evaluator's no-data freeze catches, so a band that fires on 0 would false-fire on a dead collector.
-    /// The parse-time count guard uses this to reject such a rule. False for a scalar op (its trap is the '&lt;'/'&lt;=' count rejection).
-    /// <para>The warn band is the outer firing envelope for both ops (#3372 nesting: the crit region is a subset of the warn region), so a
-    /// warn band that does not fire on 0 guarantees the crit band does not either.</para>
+    /// Whether a range band treats a no-data 0 as a breach (#3373). <c>COUNT(*)</c> over an empty window is 0, not NULL, so such a band
+    /// would false-fire on a dead collector. False for a scalar op. The warn band contains the crit region (#3372), so checking it is
+    /// enough.
     /// </summary>
     public bool BreachesOnZero() => IsRange && IsBreaching(0);
 
@@ -206,11 +202,9 @@ public sealed record CustomAlertRuleDefinition(
     }
 
     /// <summary>
-    /// Parses and validates a rule definition JSON. Returns the typed definition, or a human-readable error (which the create/validate
-    /// tools surface and the evaluator logs as a broken rule).
-    /// <para><paramref name="enforcePerfmonRate"/> (#7565): the write paths leave it true, so a metric on <c>perfmon_value_per_second</c>
-    /// without an <c>eq</c> pin on counter_name and instance_name is refused (see <see cref="PerfmonRate"/>). A path that loads an
-    /// already-saved rule passes false, so a rule saved before this check keeps evaluating until someone next saves it.</para>
+    /// Parses and validates a rule definition JSON. Returns the definition, or a readable error.
+    /// <para><paramref name="enforcePerfmonRate"/> (#7565): write paths leave it true (see <see cref="PerfmonRate"/>). A load of a saved
+    /// rule passes false, so an older rule keeps evaluating until it is saved again.</para>
     /// </summary>
     public static (CustomAlertRuleDefinition? Definition, string? Error) TryParse(string definitionJson, bool enforcePerfmonRate = true)
     {

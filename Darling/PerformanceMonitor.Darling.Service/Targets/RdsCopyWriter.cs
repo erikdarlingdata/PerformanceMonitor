@@ -18,14 +18,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// The binary COPY the RDS ingestors (log events, auto_explain plans, deadlocks, Performance Insights CPU)
-/// share, driven by the collector's own definition so the column order and COPY command come from one place
-/// and cannot drift from the table (#7222). It was four character-identical copies, one per ingestor; the
-/// deadline-and-phase discipline in it (#2874, #3008) now lives here once.
-///
-/// <para>What stays with each ingestor on purpose: the definition it passes, the log wording, and the commit
-/// that follows the write. The commit blocks differ (the deadlock ingestor commits a second carry, and the
-/// tuples each <c>StoreAsync</c> returns have different shapes), so only the write is shared.</para>
+/// The binary COPY the RDS ingestors (log events, auto_explain plans, deadlocks, Performance Insights CPU) share, driven
+/// by the collector's definition so column order and COPY command cannot drift from the table (#7222), with the
+/// deadline-and-phase discipline (#2874, #3008) in one place.
+/// <para>Each ingestor keeps its definition, log wording and the commit after the write, because commits differ (the
+/// deadlock ingestor commits a second carry).</para>
 /// </summary>
 internal static class RdsCopyWriter
 {

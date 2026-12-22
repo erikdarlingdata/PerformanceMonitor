@@ -17,15 +17,11 @@ namespace PerformanceMonitor.Darling.Storage;
 public sealed record CustomAlertTemplate(string Key, string Name, string Description, string DefinitionJson);
 
 /// <summary>
-/// The starter custom-alert templates (#3282): templates over new hardcoded evaluators, so the set generalizes to signals nobody has
-/// named yet. Each maps to a real <see cref="MeasureCatalog"/> measure with a conservative starter threshold and hysteresis the operator
-/// tunes. Scope defaults to all servers.
-/// <para>Thresholds sit where a value is unambiguous trouble on most fleets (a 30s+ block, a 40%+ signal wait). A "stays high" template
-/// has an evaluation interval longer than its window, so no capture is read by two checks and its 3 breaching checks come from 3 separate
-/// captures. The blocking and long-running query templates catch one event and page on it.</para>
-/// <para>No PostgreSQL "storage growth" template: the catalog has no database-size gauge for PostgreSQL (<c>pg_database_stats</c> holds
-/// counters), so there is nothing to threshold on. The replication-slot-WAL-retention template covers the disk-fill risk, and SQL Server
-/// storage has the built-in low-disk and file-growth alerts.</para>
+/// The starter custom-alert templates (#3282), each on a real <see cref="MeasureCatalog"/> measure with a conservative threshold
+/// and hysteresis to tune, scoped to all servers. A "stays high" template's evaluation interval exceeds its window, so no capture
+/// is read by two checks. The blocking and long-running query templates page on one event.
+/// <para>No PostgreSQL storage-growth template: the catalog has no database-size gauge for PostgreSQL. The replication-slot WAL
+/// template covers disk fill, and SQL Server has the built-in low-disk and file-growth alerts.</para>
 /// </summary>
 public static class CustomAlertTemplates
 {

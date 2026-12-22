@@ -14,13 +14,11 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The Job History tab's Server and Category drop-down choices (#5703), shared by the Darling viewer and Lite. Pure, no WPF.
-/// <para>The drop-downs only grow. A read narrowed by Status or Category, and the row cap, would drop a quiet server or a
-/// category from the rows alone and the operator could not pick it back. Each refresh merges the choices already on offer,
-/// the choices known without reading the runs (every monitored server, every category with a run in the window) and the rows
-/// just read. A name in the rows wins over an older name (a renamed server), and a Category spelling in the rows wins over one
-/// already on offer. Servers sort by <c>OrderBy(ServerName)</c> with the default string comparer, Categories ignoring case.
-/// The selected choice is always kept.</para>
+/// The Job History Server and Category drop-down choices (#5703), shared by the Darling viewer and Lite. No WPF.
+/// <para>The lists only grow, because a Status or Category filter or the row cap would otherwise drop a quiet
+/// server or category for good. Each refresh merges what is offered, what is known without reading runs, and the
+/// rows just read. Rows win on a renamed server or a Category spelling. Servers sort by name with the default
+/// comparer, Categories ignoring case. The selected choice is always kept.</para>
 /// </summary>
 public static class JobHistoryFilterChoices
 {

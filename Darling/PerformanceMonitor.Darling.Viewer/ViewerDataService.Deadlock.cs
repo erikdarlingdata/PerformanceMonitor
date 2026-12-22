@@ -77,14 +77,12 @@ public sealed class DeadlockProcessDetail : DeadlockProcessInfo
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Recent deadlock events for one server. Windows on the collection prefix, newest deadlock first, capped at 50. Carries the
-    /// graph XML and the best-effort victim plan (#1368 / V7) so the grid needs no second fetch.
+    /// Recent deadlocks for one server, newest first, capped at 50, with the graph XML and best-effort victim plan.
     ///
-    /// <para>Reads the base <c>deadlocks</c> table, not <c>v_deadlocks</c>: Postgres pins <c>SELECT *</c> in a view to the
-    /// columns present at creation (V4), and V8 only moves the view with <c>ALTER VIEW ... SET SCHEMA</c>, so an upgraded
-    /// store's view lacks the V7 <c>victim_query_plan_xml</c> column. The column is Darling-only (Lite's DuckDB view has none).</para>
+    /// <para>Reads the base <c>deadlocks</c> table: Postgres pins a view's <c>SELECT *</c> to the columns present at
+    /// creation, so an upgraded store's <c>v_deadlocks</c> lacks the Darling-only <c>victim_query_plan_xml</c>.</para>
     /// $1 server_id, $2 window start, $3 window end (naive UTC), on <c>deadlock_time</c>. $4 is the
-    /// <see cref="EventWindowFloor"/> for $2, with no upper bound so a late-collected deadlock inside the window still lists.
+    /// <see cref="EventWindowFloor"/> for $2, with no upper bound so a late-collected deadlock still lists.
     /// </summary>
     public const string RecentDeadlocksSql = """
         SELECT
@@ -107,11 +105,10 @@ public sealed partial class ViewerDataService
     public const int DeadlocksRowCap = 50;
 
     /// <summary>
-    /// Where this server's deadlocks coverage starts for the window (<see cref="DataWindowFloor"/>, #4966): the later of its
-    /// first collection and the table's retention edge, or its first row in the window if that is earlier. The grid windows on
-    /// <c>deadlock_time</c>, which can reach before the coverage, so the caller names the earlier of this and the earliest
-    /// deadlock shown (<see cref="ViewerEventDataStart.Of"/>). Null when the window holds no row and no logged run, and when it
-    /// lies wholly before the coverage.
+    /// Where deadlocks coverage starts for the window (<see cref="DataWindowFloor"/>, #4966). The grid windows on
+    /// <c>deadlock_time</c>, which can precede coverage, so the caller takes the earlier of this and the earliest
+    /// deadlock shown (<see cref="ViewerEventDataStart.Of"/>). Null when the window holds no row and no logged run,
+    /// or lies wholly before coverage.
     /// </summary>
     public Task<DateTime?> GetDeadlocksDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("deadlocks"), serverId, startUtc, endUtc,

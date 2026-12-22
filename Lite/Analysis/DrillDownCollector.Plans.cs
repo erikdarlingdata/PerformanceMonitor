@@ -196,12 +196,11 @@ public partial class DrillDownCollector
     internal static readonly TimeSpan RecentHandleTier = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// The newest row with a plan handle of a hash, in three reads that each run only when the one before found nothing (#11246).
-    /// The first starts one hour before the earlier of the window end and the newest collected time, opening only the hot table and the archive files from there on.
-    /// The second starts at the window start and the third has no bound. None has an upper bound, so an as_of window still finds the newest row overall,
-    /// which the plan fetch wants. The first starts at the window end for such a window because a query that ran in the window and not since
-    /// has no row in the newest hour. Both bounds come from stored times, so they share one clock.
-    /// <paramref name="tiers"/> receives which read answered and what each took in milliseconds.
+    /// The newest row with a plan handle of a hash, in three reads that each run only if the one before found nothing (#11246):
+    /// from an hour before the earlier of the window end and newest collected time (hot table and archive files from there on),
+    /// then from the window start, then unbounded. No upper bound, so an as_of window still finds the newest row overall, which
+    /// the plan fetch wants. The first read starts at the window end for such a window, as a query that ran then and not since has
+    /// no row in the newest hour. Both bounds are stored times, sharing one clock. <paramref name="tiers"/> gets which answered and its ms.
     /// </summary>
     internal async Task<PlanHandleRow> LookUpPlanHandleAsync(AnalysisContext context, string queryHash, string databaseName, Action<string>? tiers = null)
     {

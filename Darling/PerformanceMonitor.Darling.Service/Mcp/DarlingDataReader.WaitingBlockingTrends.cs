@@ -29,15 +29,10 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /* #12489: the waiting-task, blocked-session and blocking-duration trends and the deadlock graph read. */
 internal static partial class DarlingDataReader
 {
-    /// <summary>
-    /// Waiting-task total wait duration per wait type, bucketed (#7877, #7904, #7974). The inner CTE keeps the per-collection total.
-    /// The outer read averages those over EVERY collection that ran in the bucket, an absent wait type counting 0, so a wait present in
-    /// 1 of 60 collections reads 1/60 of one present in all 60. The run count M is the bucket's SUCCESS runs of the
-    /// <c>waiting_tasks</c> collector in <c>v_collection_log</c>, since a run that found nothing waiting writes no row. Where the log
-    /// holds fewer runs than the series has rows, M is the rows' own count. The largest single collection is the peak and
-    /// <c>collection_count</c> is M. Grouped on <c>rtrim(wait_type)</c> (#4884). $1 server_id, $2/$3 window (naive UTC), $4 bucket
-    /// width minutes, $5 the ignored wait types as one <c>text[]</c> (<see cref="AddIgnoredWaitTypes"/>). The first bucket is clamped to $2.
-    /// </summary>
+    /// <summary>Waiting-task wait duration per wait type, bucketed (#7877, #7904, #7974), averaged over EVERY collection
+    /// run in the bucket, an absent type counting 0. M is the SUCCESS runs in <c>v_collection_log</c> (an empty run writes no
+    /// row), or the rows' own count if larger. Grouped on <c>rtrim(wait_type)</c> (#4884). $1 server_id, $2/$3 window (naive
+    /// UTC), $4 bucket minutes, $5 ignored types (<c>text[]</c>). The first bucket is clamped to $2.</summary>
     public const string WaitingTaskTrendSql = $$"""
         WITH per_collection AS
         (

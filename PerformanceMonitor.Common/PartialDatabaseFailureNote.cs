@@ -12,14 +12,11 @@ using System.Globalization;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The collection-log note a per-database cycle writes when SOME of its databases failed and the rest succeeded (#2623),
-/// and the reader that turns it back into counts (#4748).
-/// <para>
-/// The writer (<c>EnumeratedCollectorDriver.BuildPartialFailureNote</c>) and the reader (<see cref="TryParse"/>) share the
-/// words the reader looks for, so rewording cannot leave the health band reading a sentence nobody writes. The cycle still
-/// records SUCCESS (one unreachable database must not cost the rest), so the note is the only record of the loss, and
-/// <see cref="CollectorHealthClassifier.Classify"/> bands on it.
-/// </para>
+/// The collection-log note for a per-database cycle where SOME databases failed (#2623), and the reader that turns it back into
+/// counts (#4748).
+/// <para>The writer (<c>EnumeratedCollectorDriver.BuildPartialFailureNote</c>) and <see cref="TryParse"/> share the words. The
+/// cycle still records SUCCESS, so the note is the only record of the loss, and
+/// <see cref="CollectorHealthClassifier.Classify"/> bands on it.</para>
 /// </summary>
 public static class PartialDatabaseFailureNote
 {

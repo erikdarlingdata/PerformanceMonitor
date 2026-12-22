@@ -9,14 +9,10 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V350 (#10165): <c>collect.query_snapshots.command</c>, the request's <c>sys.dm_exec_requests.command</c>.
-/// <see cref="PerformanceMonitor.Collectors.QuerySnapshotsCollector"/> stores it, and the Long-Running Query read drops a request
-/// whose command starts with BACKUP or RESTORE when the backups switch is on. NULL means unknown: the read keeps the row unless its
-/// wait or text names a backup.
-/// <para>Nullable with no DEFAULT, so the ADD COLUMN is catalog-only on a compressed hypertable. It is appended LAST in the collector's
-/// payload order so a fresh store (generated from the payload columns, where this ALTER no-ops) and an upgraded one share one column
-/// order. The trailing view refresh re-expands <c>v_query_snapshots</c>' pinned <c>SELECT *</c>.</para>
-/// <para>Rolling back needs no step: an older build's COPY names its own columns and no older read names this one.</para>
+/// V350 (#10165): <c>sys.dm_exec_requests.command</c>. With the backups switch on, Long-Running Query drops BACKUP and RESTORE
+/// commands. NULL is unknown: the row stays unless its wait or text names a backup.
+/// <para>Nullable with no DEFAULT (catalog-only on a compressed hypertable), appended LAST so fresh and upgraded stores share
+/// column order. The view refresh re-expands <c>v_query_snapshots</c>' <c>SELECT *</c>.</para>
 /// </summary>
 public static class QuerySnapshotCommand
 {

@@ -9,9 +9,9 @@
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// A condition-recovered notification on an active to inactive transition. It carries Lite's tray toast strings,
-/// and does not flow through <see cref="IAlertDeliverer"/>: the engine hands it to an optional host callback.
-/// Darling also posts it to the channels the fired alert reached (#5825, <c>DarlingAlertDeliverer.DeliverResolutionAsync</c>).
+/// A condition-recovered notification on an active to inactive transition, with Lite's tray toast strings. It bypasses
+/// <see cref="IAlertDeliverer"/> (optional host callback). Darling also posts it to the fired alert's channels (#5825,
+/// <c>DarlingAlertDeliverer.DeliverResolutionAsync</c>).
 /// </summary>
 /// <param name="ServerKey">The engine's stable identity for the server.</param>
 /// <param name="ServerName">Display name (already embedded in <see cref="Message"/>).</param>

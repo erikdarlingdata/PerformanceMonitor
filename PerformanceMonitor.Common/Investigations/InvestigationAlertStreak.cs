@@ -5,14 +5,13 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #6261: the streak of a recurring alert, "the Nth day in a row at this time": the count of consecutive days, ending the day
-/// before the anchor alert, on which the same metric fired inside <see cref="InvestigationAlertRecurrence.WindowMinutes"/>
-/// minutes either side of the anchor's clock time. A muted fire counts. Capped at <see cref="InvestigationAlertRecurrence.Days"/>,
-/// so a streak that equals it is a floor.
-/// <para>A "day" is the occurrence of the anchor's clock time N x 24 hours before the anchor, not the fire's calendar date:
-/// for an anchor at 23:50 a fire at 00:10 belongs to the occurrence that began the evening before.</para>
-/// <para>Both stores' brief SQL computes the same whole-day number (<c>round((anchor - fire) / 1 day)</c>) over the fires
-/// <see cref="DaysAgo"/> accepts, and <c>get_alert_history</c> calls <see cref="DaysAgo"/> per fire.</para>
+/// #6261: a recurring alert's streak: consecutive days, ending the day before the anchor alert, on which the same metric
+/// fired within <see cref="InvestigationAlertRecurrence.WindowMinutes"/> minutes of the anchor's clock time. A muted
+/// fire counts. Capped at <see cref="InvestigationAlertRecurrence.Days"/>, so a streak that equals it is a floor.
+/// <para>A "day" is the anchor's clock time N x 24 hours back, not the calendar date: for a 23:50 anchor a 00:10 fire
+/// belongs to the occurrence that began the evening before.</para>
+/// <para>Both stores' brief SQL computes the same whole-day number over the fires <see cref="DaysAgo"/> accepts, and
+/// <c>get_alert_history</c> calls <see cref="DaysAgo"/> per fire.</para>
 /// </summary>
 public static class InvestigationAlertStreak
 {
@@ -24,11 +23,10 @@ public static class InvestigationAlertStreak
     public static int? DaysAgo(DateTime anchorUtc, DateTime fireUtc) => DaysAgo(anchorUtc, fireUtc, null);
 
     /// <summary>
-    /// <see cref="DaysAgo(DateTime, DateTime)"/> with the server's <paramref name="zone"/>. A fire also counts within the window of
-    /// the anchor's clock time shifted by the zone's UTC offset difference between the two instants, because a schedule kept in
-    /// server-local time (an Agent job at 02:00) moves an hour in UTC across a DST change. A job the change skipped runs at the
-    /// instant of the change, so the offset just before the fire's window is read too. A null zone, or one without daylight
-    /// rules, takes the plain rule only.
+    /// <see cref="DaysAgo(DateTime, DateTime)"/> with the server's <paramref name="zone"/>. A fire also counts within the
+    /// window of the anchor's clock time shifted by the zone's offset difference between the two instants, because a
+    /// server-local schedule moves an hour in UTC across DST. A job the change skipped runs at the change, so the offset just
+    /// before the fire's window is read too. A null zone, or one without daylight rules, takes the plain rule only.
     /// </summary>
     public static int? DaysAgo(DateTime anchorUtc, DateTime fireUtc, TimeZoneInfo? zone)
     {

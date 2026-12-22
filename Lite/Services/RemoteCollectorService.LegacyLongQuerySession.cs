@@ -115,13 +115,10 @@ WHERE des.name = @legacy_session_name;";
     }
 
     /// <summary>
-    /// Drops the legacy session where it is not yet recorded as dropped, and records each drop right after it, so a later pass
-    /// retries only the failed databases. On Azure SQL Database that is every listed database except master and the databases
-    /// monitored as their own servers (<see cref="LongQueryTraceDatabases.Plan"/>), whatever the extended events list,
-    /// exclusions or another registration's session say, since nothing owns the legacy session. A database monitored as its own
-    /// server runs its own legacy drop. Server scope is the one database named with an empty string. A failure is kept on the
-    /// pass, not thrown, so this install's own session is still created. A record that cannot be read skips the step for this
-    /// pass: it is never taken for "not dropped".
+    /// Drops the legacy session and records each drop, so a retry covers only failures. On Azure: every listed database except
+    /// master and ones monitored as servers, which drop their own (<see cref="LongQueryTraceDatabases.Plan"/>), whatever XE
+    /// lists, exclusions or other registrations say. Server scope is the database <c>""</c>. A failure is kept on the pass, so
+    /// this install's session is still created. An unreadable record skips this pass: never read it as "not dropped".
     /// </summary>
     private async Task RunLegacyLongQuerySessionAsync(
         ServerConnection server, LongQueryReconcilePass pass, bool isAzureSqlDatabase, bool afterTheCap, CancellationToken cancellationToken)

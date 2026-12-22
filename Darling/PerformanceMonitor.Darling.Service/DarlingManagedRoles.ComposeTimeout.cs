@@ -25,13 +25,9 @@ namespace PerformanceMonitor.Darling.Service;
 
 public static partial class DarlingManagedRoles
 {
-    /// <summary>
-    /// The <c>statement_timeout</c> backstop on the two composed-query identities as SQL, with the slow-statement line derived from it
-    /// (#3899, <see cref="SlowStatementThresholdMs"/>). The single renderer for <see cref="BuildProvisioningSql"/> and
-    /// <see cref="ReassertComposeStatementTimeoutAsync"/> (#2918). Clamped via <see cref="StoreConfigProvider.ClampComposeStatementTimeoutSeconds"/>
-    /// because 0 or negative would remove the backstop. <c>temp_file_limit</c> (#4605) is rendered apart, so an unreadable timeout cannot drop
-    /// it (<see cref="BuildComposeTempFileLimitSql"/>).
-    /// </summary>
+    /// <summary>The one renderer of the compose <c>statement_timeout</c> backstop and its slow-statement line (#2918, #3899).
+    /// Clamped because 0 or negative removes the backstop. <c>temp_file_limit</c> is rendered apart, so an unreadable
+    /// timeout cannot drop it (#4605).</summary>
     public static string BuildComposeStatementTimeoutSql(int composeStatementTimeoutSeconds)
     {
         const string viewer = DarlingManagedPostgres.ViewerRoleName;
@@ -94,14 +90,12 @@ ALTER ROLE {mcp}    SET log_parameter_max_length = 0;";
     /// </summary>
     internal const int ComposeStatementTimeoutUnknown = -1;
 
-    /// <summary>
-    /// Whether a control-plane reload should re-assert the compose <c>statement_timeout</c> onto the roles (#2918). Pure, so it is testable
-    /// outside a hosted worker loop.
-    /// </summary>
+    /// <summary>Whether a control-plane reload re-asserts the compose <c>statement_timeout</c> onto the roles (#2918).</summary>
     /// <param name="storeSeconds">The value the store view just reported.</param>
-    /// <param name="appliedSeconds">The value last WRITTEN onto the roles, or a negative sentinel for "not yet known". Compared unclamped.</param>
-    /// <param name="managedStore">Managed mode. Any other store names its own roles, unless <paramref name="composeStoreProvisioned"/> says otherwise.</param>
-    /// <param name="isWindows">Mirrors managed provisioning's gate: it creates these roles, so off-Windows they may not exist.</param>
+    /// <param name="appliedSeconds">The value last WRITTEN to the roles (negative: not yet known). Compared unclamped.</param>
+    /// <param name="managedStore">Managed mode. Other stores name their own roles, unless
+    /// <paramref name="composeStoreProvisioned"/>.</param>
+    /// <param name="isWindows">Managed provisioning creates these roles only on Windows.</param>
     /// <param name="composeStoreProvisioned">This process provisioned the roles on the compose store at startup (#3914).</param>
     public static bool ShouldReassertComposeStatementTimeout(
         int storeSeconds, int appliedSeconds, bool managedStore, bool isWindows, bool composeStoreProvisioned = false) =>
@@ -148,13 +142,9 @@ ALTER ROLE {mcp}    SET log_parameter_max_length = 0;";
         }
     }
 
-    /// <summary>
-    /// The store's compose <c>statement_timeout</c> in seconds (#2357), or 15 when the store has no opinion (no <c>config_service</c> row yet,
-    /// since this runs BEFORE <c>StoreConfigProvider.SeedIfEmptyAsync</c>, or a store predating the column).
-    ///
-    /// <para>A failed read returns <c>null</c> and the caller leaves the roles alone: writing 15 would overwrite the operator's value and
-    /// desync the ceiling from <c>McpCommandDeadlines.ResolveComposedQuerySecondsAsync</c> (#2931). Cancellation propagates.</para>
-    /// </summary>
+    /// <summary>The store's compose <c>statement_timeout</c> in seconds (#2357), or 15 when the store has no value (this runs
+    /// BEFORE <c>StoreConfigProvider.SeedIfEmptyAsync</c>). A failed read returns <c>null</c> and the caller leaves the roles
+    /// alone, so the operator's value is not overwritten (#2931). Cancellation propagates.</summary>
     internal static async Task<int?> ReadComposeStatementTimeoutAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, ILogger logger, CancellationToken cancellationToken)
     {

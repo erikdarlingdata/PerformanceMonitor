@@ -20,14 +20,12 @@ public partial class LocalDataService
     public const int PlanCorrectionGridCap = 200;
 
     /// <summary>
-    /// The engine's automatic plan correction recommendations (#1952) from <c>v_plan_correction</c>, for the Plan Corrections grid.
-    /// <c>recommendation_name IS NOT NULL</c> drops the enablement-only row the collector emits for a database with nothing to
-    /// recommend (<see cref="GetLatestAutomaticTuningAsync"/> reads that half). The grid sorts by score in the view, so the SQL keeps
-    /// the chronological ORDER BY.
-    /// <para>The cap is a parameter (#3541 A3) because the collector re-captures every open recommendation each cycle, so a fixed
-    /// cap fills in hours. The MCP tool passes <c>limit + 1</c> and publishes the page's reach.</para>
-    /// <para><paramref name="queryId"/> (#10845) narrows the rows to that Query Store query id before the cap. Null keeps every
-    /// query.</para>
+    /// The engine's automatic plan correction recommendations (#1952) from <c>v_plan_correction</c>, for the Plan Corrections
+    /// grid. <c>recommendation_name IS NOT NULL</c> drops the enablement-only row of a database with nothing to recommend
+    /// (<see cref="GetLatestAutomaticTuningAsync"/> reads that half). The view sorts by score, so SQL stays chronological.
+    /// <para>The cap is a parameter (#3541) because the collector re-captures open recommendations each cycle, so a fixed cap
+    /// fills in hours. The MCP tool passes <c>limit + 1</c> and publishes the page's reach.</para>
+    /// <para><paramref name="queryId"/> (#10845) narrows to that Query Store query id before the cap. Null keeps all.</para>
     /// </summary>
     public async Task<List<PlanCorrectionRow>> GetPlanCorrectionsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int limit = PlanCorrectionGridCap, long? queryId = null)
     {

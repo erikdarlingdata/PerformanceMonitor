@@ -35,13 +35,10 @@ public sealed record PlanForceVerifyResult(
     double? ObservedCpuPerExecUs);
 
 /// <summary>
-/// The bot's only route to a monitored SQL Server (#2138), a seam so the orchestration is testable with a fake and one reviewable place
-/// can originate a write statement.
-///
-/// <para>Phase 1 ships this interface with no implementation: nothing constructs an implementer or hands one to <see cref="PlanForceBot"/>,
-/// and <c>PlanForceNoWritePathTests</c> asserts both, plus that the service assembly contains no <c>sp_query_store_force_plan</c>,
-/// <c>sp_query_store_unforce_plan</c> or <c>DBCC FREEPROCCACHE</c> string. The write path arrives as its own change (#2731), which has to
-/// unlock those pins.</para>
+/// The bot's only route to a monitored SQL Server (#2138): a seam for a fake in tests and one reviewable place that can write.
+/// <para>No implementation exists. <c>PlanForceNoWritePathTests</c> asserts nothing constructs one or hands one to <see cref="PlanForceBot"/>,
+/// and that the service assembly holds no <c>sp_query_store_force_plan</c>, <c>sp_query_store_unforce_plan</c> or
+/// <c>DBCC FREEPROCCACHE</c> string. The write path arrives as its own change (#2731), which has to unlock those pins.</para>
 /// </summary>
 public interface IPlanForceExecutor
 {

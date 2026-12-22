@@ -13,12 +13,10 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The PostgreSQL alert families <c>get_alert_settings</c> lists under <c>postgresql_alerts</c> (#12412): every family the service raises for a
-/// PostgreSQL target, with the settings key that switches it, whether it is on, its bars and the keys that move them. Names and bars are read from
-/// <see cref="PostgresAlertEvaluator"/> and the shared alert settings, never retyped, so the list cannot drift from what the evaluator judges.
-/// <para>Most families have no setting of their own: the evaluator's bars are fixed and the only switch is <c>alerts_enabled</c>, which stops every
-/// PostgreSQL evaluation pass. They are listed all the same, so a reader can tell a fixed alert from an absent one. There is no PostgreSQL
-/// certificate alert: the certificate alert the service raises is for its own web and MCP certificates.</para>
+/// The <c>postgresql_alerts</c> families in <c>get_alert_settings</c> (#12412), with names and bars read from
+/// <see cref="PostgresAlertEvaluator"/> and the shared alert settings, never retyped. Most have fixed bars and only
+/// <c>alerts_enabled</c> switches them, but they are listed so a fixed alert differs from an absent one. There is no
+/// PostgreSQL certificate alert: the certificate alert is for the service's own web and MCP certificates.
 /// </summary>
 internal static class DarlingPgAlertFamilies
 {

@@ -14,13 +14,10 @@ using System.Runtime.Versioning;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Whether a missing managed-store credential means "nobody has started the service yet" or "a bootstrap already ran and failed"
-/// (#2197). Starting a service whose bootstrap failed just fails it again, so the two want opposite advice (#2185).
-///
-/// <para>The evidence is only the store's own files, under or beside <c>postgres.dataDirectory</c>. The service's log directory
-/// is machine-global: a box that has monitored for a year has it, so a new second store would be told its bootstrap failed.
-/// Absent evidence reads as "no evidence", never "the service has never run", so the first-run branch still carries one sentence
-/// for the operator who has started it.</para>
+/// Whether a missing managed-store credential means "the service was never started" or "a bootstrap ran and failed" (#2197),
+/// which want opposite advice (#2185).
+/// <para>Evidence is only the store's own files, under or beside <c>postgres.dataDirectory</c>: the machine-global log directory
+/// would tell a new second store its bootstrap failed. No evidence never means "never ran".</para>
 /// </summary>
 /* Windows-only for the same reason DarlingManagedPostgres is: every path it reads belongs to a store the
    product only builds on Windows (DPAPI credentials, the bundled runtime), and every caller is already
@@ -107,8 +104,8 @@ internal static class DarlingStoreBootstrapEvidence
     ];
 
     /// <summary>
-    /// The shared missing-credential message, in whichever of the two voices the evidence earns. The lead clause
-    /// ("&lt;subject&gt; does not exist") is the same in both so it stays searchable in field reports.
+    /// The shared missing-credential message, in the voice the evidence earns. The "&lt;subject&gt; does not exist" lead is the same
+    /// in both, so it stays searchable in field reports.
     /// </summary>
     /// <param name="subject">The missing thing, naming its exact path.</param>
     /// <param name="firstRunAction">What a genuine first run does, e.g. "initializes the store".</param>

@@ -23,14 +23,13 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for sampled PostgreSQL waits, from the <c>pg_wait_sampling</c> collector: the stock-PostgreSQL answer to <c>get_pg_wait_stats</c> on
-/// Aurora (#2629, #2625). On Aurora (#12055) it is the only wait read that names a statement, from the service sampler arm.
-/// <para>It is a sampler. This extension counts samples that caught a backend in each state, where Aurora measures wait TIME. Samples times the profile
-/// period estimates milliseconds, with an error that grows as the event gets rarer, so the sample count travels beside it.</para>
-/// <para>CPU is a row: the collector maps a NULL event type to <c>CPU</c>/<c>Running</c>, so the share column answers "waiting or working?" first.</para>
-/// <para>It discloses its INSTRUMENT (#3604). The table holds two grains: the extension's 10 ms in-engine samples and the service's one-second
-/// <c>pg_stat_activity</c> polls over a 30 s window each cycle. A count of 300 is three seconds under one and five minutes under the other. Every non-empty
-/// answer carries <c>instrument</c> and, on the service tier, <see cref="PgWaitInstrument.ServiceSampledCaveat"/>.</para>
+/// The MCP surface for sampled PostgreSQL waits (<c>pg_wait_sampling</c> collector), the stock-PostgreSQL answer to Aurora's
+/// <c>get_pg_wait_stats</c> (#2629, #2625). On Aurora (#12055) it is the only wait read that names a statement, from the service sampler.
+/// <para>It is a sampler: samples times period estimates milliseconds, with more error for rarer events, so the sample count travels
+/// beside it. A NULL event type maps to <c>CPU</c>/<c>Running</c>.</para>
+/// <para>It discloses its INSTRUMENT (#3604): the table holds the extension's 10 ms samples and the service's one-second polls, so one
+/// count means different times. Every non-empty answer carries <c>instrument</c>, and on the service tier
+/// <see cref="PgWaitInstrument.ServiceSampledCaveat"/>.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgWaitSamplingTools

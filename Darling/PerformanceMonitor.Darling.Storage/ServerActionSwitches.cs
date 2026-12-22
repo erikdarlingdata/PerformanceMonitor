@@ -68,11 +68,9 @@ public sealed record ServerActionSwitchResult(
 }
 
 /// <summary>
-/// The one writer of <c>config.config_server_actions</c> (#6269). Every surface (the Viewer's <c>set_server_action</c> command, the
-/// web route, the MCP tool) calls <see cref="SetAsync"/> with the store OWNER's data source, the only role with a write on the
-/// table. It checks the action against the fixed list and the server's engine, then writes the row and journals
-/// <c>server_action_switched</c> in ONE transaction, with who, from which surface, and the state before and after. A change is
-/// journaled as the caller made it (<c>person:&lt;login&gt;</c> or <c>mcp:&lt;token and client&gt;</c>), never as an agent's.
+/// The one writer of <c>config.config_server_actions</c> (#6269), used by every surface. <see cref="SetAsync"/> needs the store OWNER's
+/// data source, the only role that can write the table. It checks the action against the fixed list and the server's engine, writes the row and journals <c>server_action_switched</c> in ONE transaction.
+/// A change is journaled as the caller's (<c>person:</c> or <c>mcp:</c>), never as an agent's.
 /// </summary>
 public static class ServerActionSwitches
 {
@@ -113,12 +111,11 @@ ORDER BY s.name, s.server_id";
         MonitoredEngineKind.ParseConfiguredEngine(engine) == CollectorTargetEngine.PostgreSql;
 
     /// <summary>
-    /// Sets one server's switch for one action. <paramref name="actor"/> is the journal actor, already in its surface's shape
-    /// (<see cref="AgentChangeUndo.PersonActor"/> for a person), and is stored as the row's <c>set_by</c>. Never throws for a refusal.
-    /// A change to the state the switch already holds writes and journals nothing.
-    /// <para>The change takes the exclusive form of <see cref="ServerActionSwitchLock"/> first, on and off alike, so it waits for an
-    /// agent write in flight on that (server, action). Every statement waits at most <paramref name="lockWaitSeconds"/> (60 s, the
-    /// wait a switch-off already has), past which nothing is changed and the answer is <c>switch_busy</c>.</para>
+    /// Sets one server's switch for one action. <paramref name="actor"/> is the journal actor in its surface's shape, stored as
+    /// <c>set_by</c>.
+    /// Never throws for a refusal. A change to the current state writes and journals nothing.
+    /// <para>On and off alike take the exclusive <see cref="ServerActionSwitchLock"/> first, so they wait for an agent write in flight.
+    /// Each statement waits at most <paramref name="lockWaitSeconds"/>, then nothing changes and the answer is <c>switch_busy</c>.</para>
     /// </summary>
 #pragma warning disable CA1068 // #6269: lockWaitSeconds is a test knob that trails the token; putting it first would shift every positional caller
     public static async Task<ServerActionSwitchResult> SetAsync(

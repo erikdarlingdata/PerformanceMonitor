@@ -17,13 +17,10 @@ using PerformanceMonitor.Alerting;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Lite's <see cref="IAlertReadAdapter"/>: the alert loop's collected-store reads behind the shared seam, wrapping
-/// <see cref="LocalDataService"/> queries, plus the client-side filters (poison-wait threshold, long-running-query
-/// excluded databases). Every method keeps the loop's <c>Task.Run</c> wrap so DuckDB.NET's synchronous I/O stays off
-/// the WPF dispatcher (#1202).
-/// <para>
-/// <c>serverKey</c> is Lite's storage-name hash as a string, parsed back to the DuckDB <c>server_id</c> int here.
-/// </para>
+/// Lite's <see cref="IAlertReadAdapter"/>: the alert loop's collected-store reads over <see cref="LocalDataService"/>,
+/// plus client-side filters. Every method keeps the <c>Task.Run</c> wrap so DuckDB.NET's synchronous I/O stays off the
+/// WPF dispatcher (#1202).
+/// <para><c>serverKey</c> is Lite's storage-name hash as a string, parsed back to the DuckDB <c>server_id</c> here.</para>
 /// </summary>
 public sealed class LiteAlertReadAdapter : IAlertReadAdapter
 {

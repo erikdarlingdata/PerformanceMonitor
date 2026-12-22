@@ -9,14 +9,11 @@
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Base for collector definitions whose query text is PostgreSQL, Amazon Aurora PostgreSQL included.
-/// <see cref="TargetEngine"/> is sealed to <see cref="CollectorTargetEngine.PostgreSql"/> so a definition cannot forget its
-/// dialect: <see cref="ICollectorSchemaInfo.TargetEngine"/> defaults to <see cref="CollectorTargetEngine.SqlServer"/>, and a
-/// Postgres definition derived from <see cref="CollectorDefinitionBase{TRow}"/> that omitted the override would be
-/// dispatched at SQL Server targets and fail every cycle.
-/// <para>Everything else is inherited: <see cref="CollectorDefinitionBase{TRow}.AppliesTo"/> still gates WITHIN Postgres
-/// (version floors, Aurora-only surfaces, extensions), and the engine check is composed on top by
-/// <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/>.</para>
+/// Base for collector definitions with PostgreSQL query text (Aurora included). <see cref="TargetEngine"/> is
+/// sealed because <see cref="ICollectorSchemaInfo.TargetEngine"/> defaults to SQL Server, and a definition that
+/// omitted the override would be dispatched at SQL Server targets and fail every cycle.
+/// <para><see cref="CollectorDefinitionBase{TRow}.AppliesTo"/> still gates within Postgres, and
+/// <see cref="CollectorCatalog.AppliesTo(ICollectorSchemaInfo, CollectorTargetInfo)"/> adds the engine check.</para>
 /// </summary>
 public abstract class PostgresCollectorDefinitionBase<TRow> : CollectorDefinitionBase<TRow>
 {

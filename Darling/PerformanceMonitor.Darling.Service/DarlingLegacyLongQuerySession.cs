@@ -90,12 +90,10 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
 }
 
 /// <summary>
-/// The long-query session that versions before #4961 shared between installs, dropped once per registration and database, on a full
-/// pass or the attempt after the cap, trace on or off. The drop comes first and the record second: a crash between them costs one more
-/// guarded drop, where recording first could lose the drop for good. A failed drop is not recorded and takes the per-install retry cap.
-/// A record that cannot be read skips the step and fails the pass, so a read failure never becomes a second drop.
-/// <para>A key known to be recorded stays in memory until the registration reconnects. A reconnect also lets the one Information line
-/// about a legacy session an older install created again be logged once more.</para>
+/// Drops the long-query session that versions before #4961 shared between installs, once per registration and database, on a full pass
+/// or the attempt after the cap. Drop first, record second: recording first could lose the drop for good. A failed drop takes the retry
+/// cap. An unreadable record fails the pass, never a second drop.
+/// <para>A recorded key stays in memory until reconnect, which also lets the legacy-session Information line log again.</para>
 /// </summary>
 internal sealed class DarlingLegacyLongQuerySession
 {

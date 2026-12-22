@@ -9,14 +9,11 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V353 (#11206): the covering index <c>(server_id, query_hash, bucket DESC) INCLUDE (database_name, worker_time_sum)</c> on
-/// the io hourly's and io daily's materializations, for the plan_risk two-pass rank, which otherwise reads every
-/// uncompressed chunk's heap rows.
-/// <para>The rung runs <see cref="TimescaleSupport.CreateQueryStatsIoHashBucketCoveringIndexesSql"/>: V284's block and lock
-/// timeout, a catalog read when an index is there, <c>CREATE INDEX IF NOT EXISTS</c> otherwise, never CONCURRENTLY. A store
-/// without TimescaleDB, or whose view is not built yet, is left alone, and the ensure sweep builds the same indexes right
-/// after it creates each view. <c>ix_query_stats_io_hourly_hash_cov</c> stays because the fleet summary reads it. An index
-/// changes no read an older build makes, so rolling back needs no step.</para>
+/// V353 (#11206): the covering index <c>(server_id, query_hash, bucket DESC) INCLUDE (database_name, worker_time_sum)</c> on the io hourly
+/// and daily materializations, for the plan_risk two-pass rank, which otherwise reads every uncompressed chunk's heap rows.
+/// <para>Runs <see cref="TimescaleSupport.CreateQueryStatsIoHashBucketCoveringIndexesSql"/>, with V284's lock timeout, never CONCURRENTLY. A store without
+/// TimescaleDB or with the view not built is left alone, and the ensure sweep builds the indexes after creating each view.
+/// <c>ix_query_stats_io_hourly_hash_cov</c> stays for the fleet summary. No older build's reads change, so rollback needs no step.</para>
 /// </summary>
 public static class IoHashBucketCoveringIndexes
 {

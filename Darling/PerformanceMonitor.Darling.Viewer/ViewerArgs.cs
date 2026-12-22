@@ -79,12 +79,10 @@ public static class ViewerArgs
     }
 
     /// <summary>
-    /// The servers a <c>--open-server</c> name answers to, PURE: every server whose <see cref="DarlingServer.ServerName"/>
-    /// equals the name in any letter case. <see cref="ChooseServerToOpen"/> opens one only when exactly one answers.
-    ///
-    /// <para>Several databases on one Azure SQL Database server are separate servers. Until the service has connected to one, the
-    /// list names it by its host (the managed-servers read falls back to the host), which all of them share, so a name can answer
-    /// to several servers and must not open the first.</para>
+    /// The servers a <c>--open-server</c> name answers to (case-insensitive on <see cref="DarlingServer.ServerName"/>).
+    /// <see cref="ChooseServerToOpen"/> opens one only when exactly one answers.
+    /// <para>Azure SQL Databases on one server are separate servers, listed by shared host until connected, so a name can match
+    /// several.</para>
     /// </summary>
     public static IReadOnlyList<DarlingServer> ServersNamed(IEnumerable<DarlingServer> servers, string name) =>
         servers.Where(s => string.Equals(s.ServerName, name, StringComparison.OrdinalIgnoreCase)).ToList();

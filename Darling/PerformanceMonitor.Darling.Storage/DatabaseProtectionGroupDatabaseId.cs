@@ -9,13 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V329 (#10163): <c>collect.database_protection</c> gains <c>group_database_id</c>, the Availability Group database identity
-/// (<c>sys.databases.group_database_id</c>), the same on every replica of a group's database. A backup is recorded only in the msdb
-/// of the instance that took it, so judging an AG database's backups needs a key that matches it across replicas. Nullable
-/// <c>uuid</c>, no default: a database outside a group, a platform-managed target and an older row read NULL, meaning "no group".
-///
-/// <para>An older build's writer and reads name their own columns, so a row it writes has NULL, which readers treat as "not in a
-/// group". The rollback list needs no line for this rung.</para>
+/// V329 (#10163): <c>collect.database_protection.group_database_id</c>, the same on every replica: a backup is recorded
+/// only in the msdb of the instance that took it. NULL means no group, including older rows and older builds' writes.
+/// The rollback list needs no line for this rung.
 /// </summary>
 public static class DatabaseProtectionGroupDatabaseId
 {

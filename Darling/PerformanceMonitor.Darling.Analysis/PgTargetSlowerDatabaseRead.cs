@@ -18,12 +18,11 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12050: <c>PG_SLOWER_DATABASE</c>. Reads through <see cref="DarlingPgFingerprintFleetReader.ReadSlowerDatabasesAsync"/> the databases
-    /// <c>get_query_fleet_summary</c>'s PostgreSQL arm flags (<c>slower_than_median_x</c>). #12213: a flagged database is kept only if its extra
-    /// statement time, <c>(mean - median mean) x calls</c>, reaches <see cref="PgTargetScorer.SlowerDatabaseFloorSecondsPerHour"/> per hour
-    /// read. Hours read run from the later of the hour the window starts in (the reader reads that partial hour whole) and the server's first
-    /// hour with a row, to the window end, at least 1. The fact comes from the kept database with the most extra time (ties: higher multiple,
-    /// fingerprint, database name). Transaction control and session housekeeping (COMMIT, SET, SELECT $1) are not candidates.
+    /// #12050: <c>PG_SLOWER_DATABASE</c>, from the databases <c>get_query_fleet_summary</c>'s PostgreSQL arm flags. #12213: one is kept
+    /// only if its extra time, <c>(mean - median mean) x calls</c>, reaches <see cref="PgTargetScorer.SlowerDatabaseFloorSecondsPerHour"/>
+    /// per hour read. Hours run from the later of the window-start hour (read whole) and the server's first hour with a row, to the window
+    /// end, at least 1. The fact takes the most extra time (ties: higher multiple, fingerprint, database name).
+    /// Transaction control and session housekeeping (COMMIT, SET, SELECT $1) are not candidates.
     /// </summary>
     private async Task ReadSlowerDatabaseFactAsync(AnalysisContext context, List<Fact> facts)
     {

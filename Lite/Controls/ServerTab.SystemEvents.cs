@@ -19,11 +19,8 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The System Events tab (system_health parity). Two chart sub-tabs (Corruption, Contention) plot the SYSTEM-component feed
-/// (<c>ServerTab.SystemHealthCharts.cs</c>). The other nine are parse-on-read grids: the reader (<see cref="LocalDataService"/>)
-/// fetches event_xml from v_system_health_events, the Common <c>SystemHealthParser</c> shreds it and
-/// <c>SystemHealthSignificance</c> keeps the sp_HealthParser-significant rows. Only the active sub-tab loads, via the
-/// RefreshVisibleTabAsync switch (case 18) and MainTabControl_SelectionChanged. Reads run off the UI thread.
+/// The System Events tab (system_health parity). The grids parse event_xml from v_system_health_events on read and keep the
+/// sp_HealthParser-significant rows. Only the active sub-tab loads, and reads run off the UI thread.
 /// </summary>
 public partial class ServerTab : UserControl
 {
@@ -174,14 +171,12 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// The note a grid shows in place of its empty-window text when its collector cannot run on this server's engine: the
-    /// <c>not_collected</c> sentence the MCP tools return (<see cref="CollectorEngineCapability.NotCollectedMessage"/>). Null where
-    /// the collector runs. The tab only knows whether the server is an Azure SQL Database, so any other goes in as an unknown
-    /// edition, which makes no claim. <paramref name="awsRdsKind"/> (#6894): on Amazon RDS the Agent collectors never run, so the
-    /// note names RDS. <paramref name="sqlMajorVersion"/> is the probed major (0 when unknown): an older server gets the version
-    /// sentence for a collector whose SQL needs a newer engine (#9099). <paramref name="engineEdition"/> is the probed edition
-    /// (<see cref="CollectorEngineCapability.UnknownEngineEdition"/> when not read): Azure SQL Database and Managed Instance report
-    /// major 12, which is not a product year, so the version sentence makes no claim for either (#9113).
+    /// The note a grid shows when its collector cannot run on this engine: the MCP tools' <c>not_collected</c> sentence
+    /// (<see cref="CollectorEngineCapability.NotCollectedMessage"/>). Null where it runs. A server that is not Azure SQL
+    /// Database is described by <paramref name="engineEdition"/>, which makes no claim when unknown.
+    /// <paramref name="awsRdsKind"/> (#6894): Agent collectors never run on Amazon RDS.
+    /// <paramref name="sqlMajorVersion"/> (0 unknown) gives the version sentence on older engines (#9099), except on Azure SQL
+    /// Database and Managed Instance, whose major 12 is not a product year (#9113).
     /// </summary>
     internal static string? EngineGapNote(
         string serverName, bool isAzureSqlDatabase, string collectorName, AwsRdsKind awsRdsKind, int sqlMajorVersion = 0,

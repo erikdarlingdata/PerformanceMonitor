@@ -62,12 +62,10 @@ internal sealed class FrontDoorPeerException : Exception
 }
 
 /// <summary>
-/// The front door's calls to its stores' MCP endpoints (#6840): one long-lived <see cref="McpClient"/> per store and role over
-/// Streamable HTTP. The caller's cancellation is linked to <c>peerTimeoutSeconds</c>, so a disconnect stops the store's read.
-///
-/// <para>A busy answer is passed back with no wait or retry. A 401, 403 or 429 puts the store on hold in the directory and throws
-/// <see cref="FrontDoorPeerFailure.AuthFailed"/>. A call is retried once on a rebuilt connection only when it failed before
-/// anything reached the store, so a read or a write never runs twice.</para>
+/// The front door's calls to its stores' MCP endpoints (#6840): one long-lived <see cref="McpClient"/> per store and role, with
+/// caller cancellation linked to <c>peerTimeoutSeconds</c>. A busy answer is passed back without retry. A 401, 403 or 429 holds
+/// the store and throws <see cref="FrontDoorPeerFailure.AuthFailed"/>. A call is retried once, on a rebuilt connection, only when
+/// nothing reached the store, so nothing runs twice.
 /// </summary>
 internal sealed class DarlingFrontDoorMcpPeers : IFrontDoorMcpPeers, IAsyncDisposable
 {

@@ -13,13 +13,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #11847: the cancellation a refresh pass hands to every store read it starts, without a token parameter on each read
-/// (the Viewer's <c>ViewerReadScope</c>, #9194). A read given no token takes the scope's (<see cref="Enter"/>): the lock wait and
-/// open (<c>LocalDataService.OpenConnectionAsync</c>) and the running statement (<c>LockedConnection.CreateCommand</c>).
-/// A superseding request cancels the token so the replay does not queue behind the read.
-///
-/// <para>Work shared by several callers (the Collection Health memo, the archive single-flights, the alert sweep) calls
-/// <see cref="Clear"/> first, so one pass being superseded never cancels a read another caller needs.</para>
+/// #11847: the ambient cancellation a refresh pass hands to every store read (the Viewer's <c>ViewerReadScope</c>, #9194). A
+/// read given no token takes the scope's (<see cref="Enter"/>), covering lock wait, open and running statement. A superseding
+/// request cancels it so the replay does not queue behind the read.
+/// <para>Work shared by several callers (health memo, archive single-flights, alert sweep) calls <see cref="Clear"/> first, so
+/// one superseded pass never cancels a read another needs.</para>
 /// </summary>
 internal static class ReadScope
 {

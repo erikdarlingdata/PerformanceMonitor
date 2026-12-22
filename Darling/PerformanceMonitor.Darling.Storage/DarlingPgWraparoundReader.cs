@@ -40,14 +40,11 @@ public static class DarlingPgWraparoundReader
         DateTime? LatestCaptureAt = null);
 
     /// <summary>
-    /// The LATEST reading per database, plus the window's peak for each counter.
-    /// <para>Not an aggregate over the window like the rate collectors: freeze age is a level, so averaging blurs it and summing is
-    /// nonsense. The current value answers "how much time is left" and the window peak answers "did autovacuum claw it back, or has it only
-    /// climbed", which tells a healthy sawtooth from a monotonic march.</para>
-    /// <para><c>DISTINCT ON</c> takes the newest row per database. The window maxima are computed before DISTINCT is applied, so they see
-    /// every row in the window.</para>
-    /// <para>#7910: a row not from the collector's newest run has <c>is_current</c> false and <c>latest_capture_at</c> set to the collector's
-    /// last look (<see cref="PgCurrentCapture"/>).</para>
+    /// The latest reading per database, plus the window's peak for each counter.
+    /// <para>Freeze age is a level, so it is not averaged or summed. The peak tells whether autovacuum clawed it
+    /// back. The window maxima are computed before <c>DISTINCT ON</c>, so they see every row.</para>
+    /// <para>#7910: a row not from the collector's newest run has <c>is_current</c> false and
+    /// <c>latest_capture_at</c> set to the collector's last look (<see cref="PgCurrentCapture"/>).</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
     public const string PgWraparoundSql = $"""

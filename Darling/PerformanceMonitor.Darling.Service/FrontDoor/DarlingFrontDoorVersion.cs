@@ -17,15 +17,12 @@ using Microsoft.AspNetCore.Http;
 namespace PerformanceMonitor.Darling.Service.FrontDoor;
 
 /// <summary>
-/// #9431: which build is serving, and how many of its stores the front door can use right now. It carries the build line, the
-/// commit, the process start and the store counts, and nothing else (no store name, address, token or error text), because it
-/// is read with no sign-in.
-///
-/// <para>It is served by <c>GET /version</c> on the web listener, answered ahead of the sign-in gate (after the Host guard and
-/// the network test), and by the health port's <c>/readyz</c> when that port is on. A probe must read the body (JSON with a
-/// <c>build</c> key): the web listener answers 200 with the sign-in page for any other path.</para>
-///
-/// <para>A store counts as up when its last refresh succeeded, so a request here sends nothing to any store.</para>
+/// #9431: which build is serving and how many of its stores the front door can use: build line, commit, process start and store counts,
+/// nothing else (no store name, address, token or error text), because it is read with no sign-in.
+/// <para>Served by <c>GET /version</c> on the web listener ahead of the sign-in gate (after the Host guard and network test), and by the
+/// health port's <c>/readyz</c> when on. A probe must read the body (JSON with a <c>build</c> key): any other path answers 200 with the
+/// sign-in page.</para>
+/// <para>A store counts as up when its last refresh succeeded, so a request sends nothing to any store.</para>
 /// </summary>
 internal static class DarlingFrontDoorVersion
 {

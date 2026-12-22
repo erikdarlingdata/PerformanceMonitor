@@ -22,13 +22,8 @@ namespace PerformanceMonitor.Darling.Storage;
 public sealed record ServiceVersionRow(string ServiceHost, string ProductVersion, DateTime ProcessStartedUtc, DateTime UpdatedUtc);
 
 /// <summary>
-/// The store's record of which version each service host runs (V174, #5655), its creating script, and the one write and one read
-/// the service and the viewers share. The Manage Servers window showed the VIEWER's own version as every server's "Installed
-/// Version"; this table is where the service says what it is.
-///
-/// <para>A table of its own, keyed by the service host like <c>config.password_key_service</c>, because more than one service host
-/// can write to one store. Not a column of <c>config.config_service</c>: its <c>trg_service_self_bump</c> trigger bumps
-/// <c>config_version</c> on every update, so a write at each service start would make every service reload its configuration.</para>
+/// Which version each service host runs (V174, #5655). Keyed by host, since several hosts can share a store. Not a column
+/// of <c>config.config_service</c>: its update trigger bumps <c>config_version</c> and would reload every service.
 /// </summary>
 public static class ServiceVersionTable
 {

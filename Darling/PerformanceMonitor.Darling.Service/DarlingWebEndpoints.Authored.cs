@@ -375,12 +375,11 @@ public static partial class DarlingWebEndpoints
     }
 
     /// <summary>
-    /// The custom-alert-rule web API (#3285): the same surface as <see cref="Mcp.DarlingMcpCustomAlertTools"/>, a thin wrapper over
-    /// <see cref="CustomAlertRuleStore"/>, <see cref="CustomAlertRuleDefinition.TryParse"/>, <see cref="CustomAlertTemplates"/> and
-    /// <see cref="Mcp.DarlingMcpCustomAlertTools.TestCustomAlertRule"/>. Delete goes through
-    /// <see cref="CustomAlertEvaluator.ResolveAndDeleteRuleAsync"/> so an open incident is force-resolved before the FK cascade (#3305).
-    /// Writes require <c>application/json</c> and are gated by <see cref="Hosting.DarlingWebSeat.IsRequestAllowed"/>, which
-    /// refuses a read-only seat. The store runs on the viewer pool (<paramref name="postgres"/>), never the owner pool.
+    /// The custom-alert-rule web API (#3285), the same surface as <see cref="Mcp.DarlingMcpCustomAlertTools"/>, over
+    /// <see cref="CustomAlertRuleStore"/>. Delete goes through <see cref="CustomAlertEvaluator.ResolveAndDeleteRuleAsync"/> so an open
+    /// incident is force-resolved before the FK cascade (#3305). Writes require <c>application/json</c> and are refused for a
+    /// read-only seat (<see cref="Hosting.DarlingWebSeat.IsRequestAllowed"/>). The store runs on the viewer pool
+    /// (<paramref name="postgres"/>), never the owner pool.
     /// </summary>
     private static void MapCustomAlerts(WebApplication app, NpgsqlDataSource postgres, ILogger logger, ReadAdmission? readAdmission = null, ReadLatencyRecorder? readLatencyRecorder = null)
     {

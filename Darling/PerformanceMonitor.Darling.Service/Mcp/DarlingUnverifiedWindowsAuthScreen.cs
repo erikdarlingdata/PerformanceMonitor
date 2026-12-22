@@ -12,12 +12,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Refuses Windows authentication over a connection whose server identity is not verified. Shared by the MCP caller
-/// policy and the web dashboard's add and edit routes. A refusal names the setting that applies:
-/// <c>mcp.allowWindowsAuthOverUnverifiedTls</c> over MCP, <c>web.allowWindowsAuthOverUnverifiedTls</c> on the web.
-/// <para>"Windows authentication" is the arm of <c>MonitoredServerConnection.BuildConnectionString</c> that sets
-/// integrated security: every mode that is not SQL, service principal or managed identity. "Not verified" is
-/// <c>TrustServerCertificate</c>, or an <c>EncryptMode</c> of Optional.</para>
+/// Refuses Windows authentication over a connection whose server identity is not verified, for the MCP caller policy and the web
+/// add and edit routes. The refusal names <c>mcp.allowWindowsAuthOverUnverifiedTls</c> or <c>web.allowWindowsAuthOverUnverifiedTls</c>.
+/// <para>"Windows authentication" is the integrated security arm of <c>MonitoredServerConnection.BuildConnectionString</c>: every
+/// mode that is not SQL, service principal or managed identity. "Not verified" is <c>TrustServerCertificate</c> or
+/// <c>EncryptMode</c> Optional.</para>
 /// </summary>
 internal sealed class DarlingUnverifiedWindowsAuthScreen
 {

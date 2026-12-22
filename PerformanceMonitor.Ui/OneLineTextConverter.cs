@@ -14,12 +14,8 @@ using System.Windows.Data;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// Shows query or statement text on one line in a grid cell (#7382). A <c>TextBlock</c> with <c>TextTrimming</c> still
-    /// breaks at every line break, so this collapses every run of whitespace to one space and trims the ends.
-    /// <para>
-    /// Use it on the cell's <c>Text</c> binding and keep the binding path on the full text property, so the tooltip, Copy
-    /// Cell, Copy Row and the exports keep the original line breaks.
-    /// </para>
+    /// Shows query text on one line in a grid cell (#7382), since <c>TextTrimming</c> still breaks at line breaks. Bind it
+    /// to the full text property so the tooltip, Copy Cell, Copy Row and exports keep the line breaks.
     /// </summary>
     public sealed class OneLineTextConverter : IValueConverter
     {

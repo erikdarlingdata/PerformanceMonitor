@@ -47,14 +47,9 @@ namespace PerformanceMonitor.Darling.Viewer
         }
 
         /// <summary>
-        /// The drill's read and its "Showing since" note in one call (#4966): one collector's runs over the trailing week
-        /// (<see cref="ViewerDataService.CollectionLogDrillHours"/>), and the note on <paramref name="banner"/> saying where this
-        /// server's collection log starts when that is later than the week's start. The read has no row cap, so the note follows
-        /// the coverage rule (the later of the server's first collection and the log's retention edge), never the collector's
-        /// first run. The probe and the read get the same start and end, worked out once, so a run after a pinned end is in
-        /// neither the rows nor the note. The two run at once, so the call declares a width of two to the store's deadline
-        /// (<see cref="ViewerReadFanOut"/>) and ends it when the read is in, before the note awaits its probe. The note names its
-        /// times in the viewer's display zone.
+        /// The drill's read and "Showing since" note (#4966). The read has no row cap, so the note follows the coverage rule (later
+        /// of first collection and retention edge), not the collector's first run. Read and probe share one window and run
+        /// together (<see cref="ViewerReadFanOut"/> width two, ended before the note awaits). Times are in the viewer's zone.
         /// </summary>
         internal static async Task<List<CollectionLogRow>> ReadDrillAsync(
             ViewerDataService dataService, int serverId, string collectorName, TextBlock banner, DateTime? asOfUtc = null)

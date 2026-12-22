@@ -9,13 +9,10 @@
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The live web-dashboard enable/port state, published by the worker and observed by <see cref="DarlingWebHostService"/>'s supervisor loop (#1562),
-/// the twin of <see cref="McpRuntimeState"/>. It lets the Viewer's Settings toggle (config_service.web_enabled / web_port) take effect without
-/// a service restart: the worker's reload beacon publishes the store row here and the web host starts, stops or rebinds to match.
-/// <para>Before the first <see cref="Publish"/> the host falls back to the file-loaded values. The LAN-exposure block (web.network) is not carried
-/// here: network exposure stays file-defined and restart-only, while the store toggle still works as a kill switch for an exposed dashboard.</para>
-/// <para>One writer (the worker's sweep thread), one reader (the web host's supervisor). One immutable record reference is swapped, so the
-/// reader never sees a torn (Enabled, Port) pair.</para>
+/// Live web-dashboard enable/port state (#1562), twin of <see cref="McpRuntimeState"/>: the worker publishes it and
+/// <see cref="DarlingWebHostService"/> rebinds with no restart. Before the first <see cref="Publish"/> the host uses
+/// file values. web.network is not carried: network exposure stays file-defined and restart-only, and the store toggle
+/// still works as a kill switch. One immutable record is swapped, so the reader never sees a torn pair.
 /// </summary>
 public sealed class WebRuntimeState
 {

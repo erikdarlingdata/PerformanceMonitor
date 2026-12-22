@@ -52,13 +52,12 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// When one collector last ran for one server, beside when that server last and first collected anything. One round trip, because the
-    /// inference needs all three describing the same instant: a collector gone dark while the server keeps collecting is gated off by its
-    /// <c>AppliesTo</c>, while one with no recent rows on a server that collected nothing is a collection outage. The first collection feeds the
-    /// first-run grace. Mirrors Darling's <c>CollectorLastRunSql</c>, since the gate is the shared one in <c>PerformanceMonitor.Collectors</c> (#2559).
-    /// <para>All three halves read the bare <c>collection_log</c>, not <c>v_collection_log</c>, from one table in one read. Move all three or none.</para>
-    /// <para>The first collection is a <c>MIN</c> here. Darling orders so its read stops in the oldest TimescaleDB chunk, which DuckDB does not have.</para>
-    /// <para>The collector half reads the latest run's <c>collection_time</c> and does not probe for presence: a <c>collection_log</c> row is not
+    /// One round trip for when a collector last ran and when the server last and first collected, so all three describe one instant:
+    /// a collector dark while the server collects is gated off by <c>AppliesTo</c>, a server collecting nothing is an outage, and
+    /// the first collection feeds the first-run grace. Mirrors Darling's <c>CollectorLastRunSql</c> (#2559).
+    /// <para>All three read the bare <c>collection_log</c>, not <c>v_collection_log</c>. Move all three or none.</para>
+    /// <para>The first collection is a <c>MIN</c>: Darling's chunk-ordered form relies on TimescaleDB.</para>
+    /// <para>The collector half reads the latest run's <c>collection_time</c>, not mere presence: a <c>collection_log</c> row is not
     /// proof of a run (<c>CollectorRuntimePrecondition.GatedOffMessage</c>).</para>
     /// </summary>
     public async Task<(DateTime? CollectorLastRunUtc, DateTime? ServerLastCollectedUtc, DateTime? ServerFirstCollectedUtc)> GetCollectorLastRunAsync(

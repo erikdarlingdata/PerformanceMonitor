@@ -26,11 +26,9 @@ public sealed record StoreIndexHealth(
     DateTime? ReadAtUtc = null);
 
 /// <summary>
-/// #9374: Store Health's first open from the store's last measured relation sizes: the tables rows and when the sizes were measured.
-/// The tables read says the store answered it now (<c>ReadAtUtc</c> is the call's time), and only the sizes are from <see cref="MeasuredAtUtc"/>.
-/// Rows of this read are never put in the held cache.
-/// <para>#10112: <see cref="Indexes"/> is the index half sized from the same measurement, with the partition coverage, so the first open paints both grids without sizing a relation.
-/// Null when that half could not be read: the tables rows still show and the live indexes read fills the index grid.</para>
+/// #9374: Store Health's first open from the last measured sizes. <c>ReadAtUtc</c> is now, only sizes are from
+/// <see cref="MeasuredAtUtc"/>. Never put in the held cache. <see cref="Indexes"/> (#10112) is the index half, null if it
+/// could not be read, and the live indexes read fills the grid.
 /// </summary>
 public sealed record StoreLastSizesHealth(
     StoreHealthRead<IReadOnlyList<DarlingStoreTableHealthReader.StoreTableHealthRow>> Tables,
@@ -38,13 +36,9 @@ public sealed record StoreLastSizesHealth(
     StoreIndexHealth? Indexes = null);
 
 /// <summary>
-/// The reads the Store Health tab makes (#8787): the store's tables and indexes, whether now is a safe time for maintenance, and a measured page occupancy for one plain table.
-/// Each calls the Storage reader the web page and the MCP tools call, over the Viewer's own store connection, so the three surfaces show the same figures. Read only.
-/// The tables and indexes reads are separate calls so the tab can show the tables as soon as theirs returns.
-///
-/// <para>#8924: the tables and indexes reads go through <see cref="DarlingStoreTableHealthCache"/>, which holds each for <see cref="DarlingStoreTableHealthCache.Lifetime"/>.
-/// The tab's refresh timer fires every 30 seconds and each statement sizes every relation of the store, so a refresh inside the lifetime is answered from the held rows.
-/// <c>fresh</c> is the tab's Refresh button: it drops the held rows and reads the store. Each answer carries the time the store gave it, which the tab shows.</para>
+/// The Store Health reads (#8787), read only, through the Storage readers the web page and MCP tools also call.
+/// Tables and indexes are separate calls, so tables show first. Both are held by <see cref="DarlingStoreTableHealthCache"/>
+/// (#8924) as each statement sizes every relation. <c>fresh</c> (Refresh) drops the held rows.
 /// </summary>
 public sealed partial class ViewerDataService
 {

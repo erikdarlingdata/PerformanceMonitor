@@ -13,13 +13,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// The 5-minute shared cache behind <c>get_store_host</c>: <see cref="DarlingStoreHostProfile.GatherAsync"/> reads live
-/// <c>pg_settings</c> and <c>pg_database_size</c>, whose cost scales with the store (#3199), so a burst of MCP calls
-/// should cost one live read.
-/// <para>One immutable <see cref="CacheEntry"/> behind a single <c>volatile</c> reference: a tuple field can tear under
-/// concurrent access, and the lock-free fast path (a fresh hit never touches the gate) needs an atomic read.</para>
-/// <para>A failed gather is never cached: the entry is assigned only after <c>gather</c> returns and <c>finally</c>
-/// always releases the gate, so the next call can try again.</para>
+/// The 5-minute shared cache behind <c>get_store_host</c>, whose live read cost scales with the store (#3199).
+/// <para>One immutable <see cref="CacheEntry"/> behind a <c>volatile</c> reference: a tuple field could tear on the lock-free fast
+/// path.</para>
+/// <para>A failed gather is never cached, and <c>finally</c> releases the gate so the next call retries.</para>
 /// </summary>
 public sealed class StoreHostProfileCache : IDisposable
 {

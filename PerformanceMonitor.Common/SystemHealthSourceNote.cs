@@ -12,14 +12,11 @@ using System.Globalization;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Which source the system_health collector's newest run read, as that run left it in its collection_log note (#6453).
-/// The collector writes <c>event_file_events=N</c> when it read the live session through its event_file target to the
-/// end of the file (N is the rows stored, 0 included), or <c>event_file_fallback=1</c> when it fell back to the ring buffer
-/// (<c>PerformanceMonitor.Collectors.SystemHealthEventsCollector</c>, #6441). Only the file read proves a running session
-/// was read to the end: the ring buffer path also records SUCCESS for a dead session or a cut buffer, so a SUCCESS run with
-/// no rows is not a clear negative on its own.
-/// <para>The label is spelled here because the readers cannot reference the Collectors assembly, as with
-/// <see cref="RingBufferTruncationNote"/>. A Lite test holds it to the note the collector renders.</para>
+/// Which source the system_health collector's newest run read, from its collection_log note (#6453): <c>event_file_events=N</c>
+/// means the event_file was read to the end, <c>event_file_fallback=1</c> means ring buffer
+/// (<c>SystemHealthEventsCollector</c>, #6441). Only the file read proves a running session: the ring buffer path records SUCCESS
+/// for a dead session or cut buffer too, so SUCCESS with no rows is not a clear negative.
+/// <para>Spelled here because readers cannot reference Collectors. A Lite test holds it to the collector's note.</para>
 /// </summary>
 public static class SystemHealthSourceNote
 {

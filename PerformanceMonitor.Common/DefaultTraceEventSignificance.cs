@@ -35,11 +35,9 @@ public enum DefaultTraceEventCategory
 
 /// <summary>
 /// The significant-set gate for Default Trace events, shared by the viewer's <c>SystemEventSignificance</c> and the MCP
-/// <c>get_default_trace_events</c> tool. It lives in Common because the MCP host must not reference the WPF viewer project.
-///
-/// <para>The collector's own WHERE is the primary filter. The one refinement here is a severity floor on ErrorLog
-/// (<see cref="SevereErrorLogMinSeverity"/>), since the trace records every error-log write. Every other collected category
-/// is significant as collected.</para>
+/// <c>get_default_trace_events</c> tool. It is in Common because the MCP host must not reference the WPF viewer.
+/// <para>The collector's WHERE is the primary filter. The one refinement is a severity floor on ErrorLog
+/// (<see cref="SevereErrorLogMinSeverity"/>), since the trace records every error-log write.</para>
 /// </summary>
 public static class DefaultTraceEventSignificance
 {

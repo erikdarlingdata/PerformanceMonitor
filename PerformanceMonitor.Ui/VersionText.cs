@@ -2,13 +2,9 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// Lenient parsing and display-normalization of product version strings, shared by the Dashboard and Lite UIs.
-///
-/// <see cref="System.Version.TryParse(string, out System.Version)"/> leaves <c>Build == -1</c> for a two-part version like
-/// <c>"3.1"</c>, and the <c>Version(int, int, int)</c> constructor throws <see cref="System.ArgumentOutOfRangeException"/>
-/// on a negative build, so <see cref="Parse"/> clamps it.
-///
-/// The installer-side twin is <c>Installer.Core.ScriptProvider.TryParseVersionCore</c>, which the UI does not reference.
-/// <see cref="SingleInstanceDecision.ParseProductVersion"/> parses always-four-part assembly versions and does not clamp.
+/// A two-part version parses with <c>Build == -1</c>, which the <c>Version(int, int, int)</c> constructor rejects, so
+/// <see cref="Parse"/> clamps it. The installer twin is <c>Installer.Core.ScriptProvider.TryParseVersionCore</c>.
+/// <see cref="SingleInstanceDecision.ParseProductVersion"/> parses four-part assembly versions and does not clamp.
 /// </summary>
 public static class VersionText
 {

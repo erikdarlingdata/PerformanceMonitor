@@ -17,13 +17,10 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The days the interval daily built from only part of a day (#10775).
-/// <para>The repair builds the interval hourly's partial first day from the hours still held, and the day-grain daily's
-/// refresh must skip it (#10720). It cannot be found again once retention moves on, so every such day is recorded in one
-/// <c>collect.collector_state</c> row (server 0, <see cref="IntervalDailyPartialDaysOwner"/>).</para>
-/// <para><see cref="RecordIntervalDailyPartialDayAsync"/> writes before the refresh <c>CALL</c>, which cannot share a
-/// transaction, so a cut build is at worst skipped. <see cref="ClearIntervalDailyWholeDaysAsync"/> clears a rebuilt day.
-/// </para>
+/// The days the interval daily built from only part of a day (#10775), which the day-grain daily's refresh must skip (#10720).
+/// Retention makes them unfindable later, so each is recorded in one <c>collect.collector_state</c> row (server 0).
+/// <para><see cref="RecordIntervalDailyPartialDayAsync"/> writes before the refresh <c>CALL</c> (no shared transaction), so a
+/// cut build is at worst skipped. <see cref="ClearIntervalDailyWholeDaysAsync"/> clears a rebuilt day.</para>
 /// </summary>
 public static partial class TimescaleSupport
 {

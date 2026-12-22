@@ -18,15 +18,9 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #6217: finds the managed store for <c>--diagnostics-bundle</c> the way the running service sees it, and says why it
-/// could not be reached.
-///
-/// <para>A refused connection covers three situations that want different action: the store is not running, the store is
-/// still starting, and the bundle is looking at a port the live store is not on. The managed store's own
-/// <c>postmaster.pid</c> in the data directory answers all three: its first line is the PID, its fourth the port and its
-/// eighth the state (<c>starting</c>, <c>ready</c>, <c>stopping</c>).</para>
-///
-/// <para>Everything returned to the bundle is a fixed code. No path, port or address leaves this class.</para>
+/// #6217: finds the managed store for <c>--diagnostics-bundle</c> as the running service sees it, and says why it could not be
+/// reached. A refused connection can mean stopped, still starting or a wrong port, and the store's <c>postmaster.pid</c> answers
+/// all three (PID, port, state). Only fixed codes leave this class: no path, port or address.
 /// </summary>
 internal static class DiagnosticsBundleStoreLocator
 {

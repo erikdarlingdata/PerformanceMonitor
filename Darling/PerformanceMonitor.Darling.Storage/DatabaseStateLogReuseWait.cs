@@ -9,12 +9,9 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V333 (#10354): <c>collect.database_states</c> gains <c>log_reuse_wait_desc</c> (<c>sys.databases.log_reuse_wait_desc</c>),
-/// captured every minute with <c>state_desc</c> at no extra DMV scan, so short-lived log truncation holdups leave a per-minute
-/// trail. Nullable <c>text</c>, no default: older rows read NULL.
-///
-/// <para>An older build's writer and reads name their own columns, so a row it writes has NULL, which readers treat as unknown.
-/// The rollback list needs no line for this rung.</para>
+/// V333 (#10354): <c>collect.database_states</c> gains nullable <c>log_reuse_wait_desc</c>, captured every minute with
+/// <c>state_desc</c>. Older rows and an older build's rows are NULL, which readers treat as unknown. The rollback list
+/// needs no line for this rung.
 /// </summary>
 public static class DatabaseStateLogReuseWait
 {

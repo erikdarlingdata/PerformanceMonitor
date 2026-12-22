@@ -9,14 +9,11 @@
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The bars the three Tier-0 PostgreSQL outage predictors grade on (transaction-ID wraparound, xmin horizon, replication-slot
-/// WAL retention), declared once and read by the alert evaluator (<c>PostgresAlertEvaluator</c>, which pages) and the
-/// analysis scorer (<see cref="PgTargetScorer"/>, which narrates), so the surfaces agree (#3542). A source pin
-/// (<c>PgTargetVacuumTests</c>) holds that neither consumer retypes a literal from this file.
-/// <para>It lives here because <c>PerformanceMonitor.Analysis</c> references nothing, and a <c>Common</c> reference would drag
-/// <c>ModelContextProtocol</c> and <c>CredentialManagement</c> into its closure. Alerting reaches this assembly transitively.
-/// The evaluator's names are aliases of these constants.</para>
-/// <para>Every value is derived from PostgreSQL's own mechanics, so there is no knob.</para>
+/// The bars the three Tier-0 PostgreSQL outage predictors grade on, declared once and read by the alert evaluator
+/// (<c>PostgresAlertEvaluator</c>) and the analysis scorer (<see cref="PgTargetScorer"/>), so both agree (#3542).
+/// A source pin (<c>PgTargetVacuumTests</c>) holds that neither retypes a literal.
+/// <para>Here because <c>PerformanceMonitor.Analysis</c> references nothing. The evaluator's names alias these.</para>
+/// <para>Every value derives from PostgreSQL's mechanics, so there is no knob.</para>
 /// </summary>
 public static class PostgresOutagePredictorThresholds
 {

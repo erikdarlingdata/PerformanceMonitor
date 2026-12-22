@@ -18,13 +18,10 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Named, reusable credential profiles persisted to <c>profiles.json</c> in the SHARED config directory (alongside
-/// <c>servers.json</c>), with <see cref="ServerManager"/>'s persistence discipline (WriteIndented, <c>.bak</c> backup and
-/// restore-on-corruption, a lock, CRUD).
-/// <para>SECURITY: profile secrets live ONLY in Windows Credential Manager under <c>PerformanceMonitorLite_profile_{id}</c> via
-/// <see cref="CredentialService"/>, and profiles.json holds none. ManagedIdentity profiles store no secret.</para>
-/// <para>Implements <see cref="IProfileLookup"/> so <see cref="ServerManager"/> resolves profile-backed servers fail-closed without
-/// depending on this class. It holds a one-way reference to <see cref="ServerManager"/> for the in-use query only.</para>
+/// Named credential profiles in <c>profiles.json</c> beside <c>servers.json</c>, persisted like <see cref="ServerManager"/>.
+/// <para>SECURITY: secrets live ONLY in Windows Credential Manager (<c>PerformanceMonitorLite_profile_{id}</c>), never in
+/// profiles.json. ManagedIdentity stores none.</para>
+/// <para><see cref="IProfileLookup"/> lets <see cref="ServerManager"/> resolve profiles fail-closed without this class.</para>
 /// </summary>
 public class ProfileManager : IProfileLookup
 {
@@ -89,8 +86,7 @@ public class ProfileManager : IProfileLookup
     }
 
     /// <summary>
-    /// Adds a new profile. For SqlServer/ServicePrincipal the secret is stored in Credential Manager
-    /// under <c>profile_{id}</c>. ManagedIdentity stores no secret.
+    /// Adds a profile. SqlServer/ServicePrincipal secrets go to Credential Manager as <c>profile_{id}</c>.
     /// </summary>
     /// <param name="profile">The profile to add (auth type + non-secret fields).</param>
     /// <param name="username">SQL username or SP client id (the Credential Manager username).</param>

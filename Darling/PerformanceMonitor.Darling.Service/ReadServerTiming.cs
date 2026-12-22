@@ -16,13 +16,10 @@ using Microsoft.AspNetCore.Http;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #11848: the spans of one <c>/api/read/*</c> request, written as a <c>Server-Timing</c> header so the network panel can split
-/// "the service was slow" from "the wire was slow".
-/// <para>Metrics, in order: <c>admit</c> (the wait for a read slot, only when the read went through admission), <c>cache</c>
-/// (the read-result cache check, <c>desc="hit"</c> or <c>desc="miss"</c>, only for a cacheable route), <c>store</c> (the read
-/// itself after admission, only when this request ran it), <c>sweep</c> (the statement filter's pass over the body) and
-/// <c>total</c> (the whole request to the moment the response starts). Each is <c>name;dur=&lt;milliseconds, one decimal&gt;</c>.
-/// The header carries durations and the hit or miss word only: no SQL, server name, route or argument.</para>
+/// #11848: the spans of one <c>/api/read/*</c> request as a <c>Server-Timing</c> header. In order: <c>admit</c> (slot wait, only
+/// through admission), <c>cache</c> (hit or miss, cacheable routes only), <c>store</c> (the read, only when this request ran
+/// it), <c>sweep</c> (statement filter) and <c>total</c> (to response start), each <c>name;dur=ms</c>.
+/// <para>Durations and the hit or miss word only: no SQL, server name, route or argument.</para>
 /// </summary>
 internal sealed class ReadServerTiming
 {

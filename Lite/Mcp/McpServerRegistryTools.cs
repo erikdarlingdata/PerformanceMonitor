@@ -63,12 +63,11 @@ public sealed class McpServerAdminHooks
 }
 
 /// <summary>
-/// The server admin tools (#9640): Lite's twins of Darling's <c>add_servers</c> and <c>remove_server</c>. They change which servers Lite
-/// connects to, and <c>add_servers</c> saves a login, so they are served only with <c>mcp_allow_server_admin</c> and <c>mcp_allow_writes</c>
-/// on (<see cref="McpWritePolicy.ServerAdminTools"/>).
-///
-/// <para><c>add_servers</c> runs <see cref="AddServerCommand"/>'s parse and save, the code behind <c>PerformanceMonitorLite.exe --add-server</c>.
-/// <c>remove_server</c> runs the Manage Servers removal (<see cref="McpServerAdminHooks.RemoveServer"/>).</para>
+/// The server admin tools (#9640), Lite's twins of Darling's <c>add_servers</c> and <c>remove_server</c>. They change what Lite
+/// connects to and save a login, so they are served only with <c>mcp_allow_server_admin</c> and <c>mcp_allow_writes</c> on
+/// (<see cref="McpWritePolicy.ServerAdminTools"/>).
+/// <para><c>add_servers</c> runs <see cref="AddServerCommand"/>'s parse and save. <c>remove_server</c> runs the Manage Servers
+/// removal (<see cref="McpServerAdminHooks.RemoveServer"/>).</para>
 /// </summary>
 [McpServerToolType]
 public sealed class McpServerRegistryTools

@@ -75,14 +75,10 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// One server's own clock: the newest <c>server_properties</c> row that carries an offset, with its <c>time_zone_id</c> (schema v42,
-    /// <c>CURRENT_TIMEZONE_ID()</c>, a Windows zone id on SQL Server 2022+, NULL before). Both come from the same row. The zone lets
-    /// Server-time mode follow a daylight-saving change (#4766).
-    /// <para>Returns <c>null</c> when the store holds no offset yet, so a caller keeps the clock it has rather than falling back to UTC.</para>
-    /// <para>It reads the store, not the live probe: <c>ServerManager</c>'s offset exists only once something has connected and is keyed by the
-    /// registry's string id, while <c>server_properties.utc_offset_minutes</c> is keyed by the numeric <c>server_id</c> these reads filter on.</para>
-    /// <para>NULL offsets are skipped: the column is nullable and a store migrated from schema v41 or older holds snapshots without it, which would mask
-    /// an offset the store has if ordered by <c>collection_time DESC</c> alone.</para>
+    /// The server's clock from the newest <c>server_properties</c> row with an offset, with its <c>time_zone_id</c> (v42, SQL
+    /// Server 2022+, else NULL) for daylight saving (#4766). Null with no offset, so the caller does not fall back to UTC.
+    /// <para>Reads the store: the live offset is keyed by string id, not <c>server_id</c>. NULL offsets (schema v41 and older)
+    /// are skipped so they cannot mask a stored one.</para>
     /// </summary>
     public async Task<ServerClock?> GetServerClockAsync(int serverId)
     {

@@ -3,13 +3,11 @@ using DuckDB.NET.Data;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Writes rows of a wide table (plan XML, query text) to one Parquet file with memory bounded by the chunk size. Each chunk of
-/// <see cref="ChunkRows"/> rows goes through the DuckDB appender into its own in-memory DuckDB instance, is written to a part file,
-/// and the instance is closed. <see cref="Complete"/> streams the parts into the final file.
-/// A fresh instance per chunk is what bounds memory: reusing one, even dropping the table and checkpointing after every chunk, grew
-/// native memory with the total rows appended.
-/// The final file is unsorted unless the caller passes an ORDER BY to <see cref="Complete"/>. A day of Query Store plans on a large
-/// store cannot be sorted in bounded memory, and a loader matches keys, not order.
+/// Writes a wide table (plan XML, query text) to one Parquet file with memory bounded by the chunk size: each chunk goes through
+/// its own in-memory DuckDB instance to a part file, and <see cref="Complete"/> streams the parts. Reusing an instance, even with
+/// drop and checkpoint, grows native memory with total rows appended.
+/// The output is unsorted unless <see cref="Complete"/> gets an ORDER BY: a day of Query Store plans cannot be sorted in
+/// bounded memory, and a loader matches keys, not order.
 /// </summary>
 public sealed class ChunkedParquetWriter : IDisposable
 {

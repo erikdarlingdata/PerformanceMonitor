@@ -14,15 +14,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's typed wrappers over the command plane (<see cref="EnqueueCommandAsync"/>, <see cref="RunCommandAsync"/>) for
-/// operator actions: <c>pause</c>/<c>resume</c> the service (Settings Data Collection toggle), <c>snapshot_now</c> and
-/// <c>analyze_now</c> for one server ("Latest Snapshot", Recommendations "Generate now") and fleet-wide <c>purge_now</c>
-/// (Collection Health "Purge Now"). Command types match <c>DarlingCommandExecutor.ResolvePlan</c>, and Darling.Tests pin
-/// the constants against the executor's cases.
-/// <para>Each enqueue is a write, so a read-only <c>viewer</c> seat throws <see cref="ViewerReadOnlyException"/>. Pause/resume
-/// only write <c>config_service.paused</c> (the service's reconcile applies it), so a 45s wait is ample.
-/// <c>snapshot_now</c> and <c>analyze_now</c> can run a full sweep, so they use the longer <see cref="ImperativeCommandTimeout"/>.
-/// <c>snapshot_now</c> runs even while paused (explicit operator intent), so its button stays enabled.</para>
+/// Operator actions over the command plane. Command types match <c>DarlingCommandExecutor.ResolvePlan</c>.
+/// <para>A read-only <c>viewer</c> seat throws <see cref="ViewerReadOnlyException"/>. <c>snapshot_now</c> and
+/// <c>analyze_now</c> use <see cref="ImperativeCommandTimeout"/>. <c>snapshot_now</c> runs even while paused.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
