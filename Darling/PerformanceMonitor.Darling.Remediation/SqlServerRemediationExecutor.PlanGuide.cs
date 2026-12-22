@@ -118,8 +118,7 @@ public sealed partial class SqlServerRemediationExecutor
 
     /// <summary>
     /// Plan guide create batch (#6569), run in the request's database. Runs sp_create_plan_guide only when <c>@run</c> is 1 and nothing
-    /// refuses,
-    /// and drops the guide if fn_validate_plan_guide returns a row.
+    /// refuses, and drops the guide if fn_validate_plan_guide returns a row.
     /// The deciding grant is <c>ALTER</c> on the module (OBJECT) or the database (SQL or TEMPLATE). <c>@disable</c> is 1 only for an Undo re-creating a disabled guide.
     /// The cached-plan count needs <c>VIEW SERVER STATE</c> and sits in TRY, so a login without it gets null.
     /// </summary>
@@ -183,8 +182,7 @@ SELECT name_taken = CONVERT(bigint, @exists), module_found = CASE WHEN @id IS NU
 
     /// <summary>
     /// Plan guide drop batch (#6569). Runs <c>sp_control_plan_guide N'DROP'</c> only when <c>@run</c> is 1 and nothing refuses. A guide
-    /// replaced
-    /// under the same name does not match. The deciding grant is <c>ALTER</c> on the
+    /// replaced under the same name does not match. The deciding grant is <c>ALTER</c> on the
     /// referenced object (OBJECT) or the database (others), and the one that does not apply is reported as 1. Returns the whole definition for the journal.
     /// A NULL on one side of the compare only counts as changed.
     /// </summary>
@@ -352,8 +350,7 @@ SELECT found = CONVERT(bigint, @found), same = CONVERT(bigint, @same), can_db = 
     /// <summary>
     /// Drops one plan guide by name (#6569), in the permit's database, under the create switch's permit (undo) or the drop switch's.
     /// With <paramref name="expected"/> it drops only a guide still holding that statement and those hints (<c>guide_changed</c>
-    /// otherwise),
-    /// so an undo never drops a later guide of the same name. A missing guide is <c>guide_not_found</c>.
+    /// otherwise), so an undo never drops a later guide of the same name. A missing guide is <c>guide_not_found</c>.
     /// With a <c>drop_plan_guide</c> permit any guide form is dropped and the result carries its definition for the journal.
     /// </summary>
     public async Task<RemediationResult> DropPlanGuideAsync(ServerActionPermit permit, string guideName, PlanGuideDefinition? expected, bool dryRun, CancellationToken ct)

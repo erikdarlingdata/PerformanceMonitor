@@ -65,9 +65,8 @@ internal static class DarlingIncidentFingerprint
     /// <summary>
     /// The dedup key for every blocked-process row, in input order.
     /// <para>A blocking key comes from the identity bucket's first event, or a query-pair key when no object resolved, so the set is
-    /// grouped
-    /// once as the alert path does and rows are matched back by identity. The grouper normalizes the contentious-object label
-    /// (#1876).</para>
+    /// grouped once as the alert path does and rows are matched back by identity. The grouper normalizes the
+    /// contentious-object label (#1876).</para>
     /// </summary>
     public static List<string?> BlockingKeys(
         string fingerprintName,

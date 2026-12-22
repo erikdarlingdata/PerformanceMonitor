@@ -150,8 +150,7 @@ public static class FinOpsRecommendationFigures
     /// Edition / license audit recommendations (check 1 plus Lite's check 10 cost math), empty for non-Enterprise editions.
     /// A secondary replica gets no savings estimate (the downgrade is decided on the primary). Lite gates the advanced-AG caveats on
     /// non-basic <c>sys.availability_groups</c>, which Darling does not collect. A hosted Enterprise AG (role <c>Primary</c>) is
-    /// effectively
-    /// advanced, since Basic AGs are Standard-only, so primary role plus HADR stands in.
+    /// effectively advanced, since Basic AGs are Standard-only, so primary role plus HADR stands in.
     /// </summary>
     public static List<FinOpsRecommendation> EditionAudit(
         string edition,

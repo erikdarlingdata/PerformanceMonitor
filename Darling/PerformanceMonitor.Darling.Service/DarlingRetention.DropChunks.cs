@@ -69,8 +69,7 @@ public static partial class DarlingRetention
     /// One table's <c>drop_chunks</c> as a command that gives way to a lock holder (#9102). A drop that waits for one chunk while holding
     /// another deadlocks with a reader, so it takes AccessExclusive on every expired chunk with <c>NOWAIT</c> first, and waits at most
     /// <see cref="DropChunksLockTimeoutMilliseconds"/> for any other lock. A refusal is caught in the block (no ERROR in the store's log)
-    /// and
-    /// answers <see cref="DropChunksGaveWay"/>. Both settings are transaction-local.
+    /// and answers <see cref="DropChunksGaveWay"/>. Both settings are transaction-local.
     /// </summary>
     internal static string DropChunksGivingWaySql(string table, int retentionDays) => $@"DO $do$
 DECLARE

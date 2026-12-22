@@ -47,9 +47,9 @@ public enum CustomAlertScopeMode
 
 /// <summary>
 /// A parsed, validated custom-alert rule definition (#3285). The metric is validated by <see cref="ComposeSpec.TryParsePanel"/> and pinned
-/// to
-/// <see cref="PanelMode.Scalar"/>, so a rule can name nothing a chart cannot. A rule that fails <see cref="TryParse"/> is not evaluated.
-/// The window is capped at <see cref="MaxWindowHours"/>, not the compose chart ceiling.
+/// to <see cref="PanelMode.Scalar"/>, so a rule can name nothing a chart cannot. A rule that fails
+/// <see cref="TryParse"/> is not evaluated. The window is capped at <see cref="MaxWindowHours"/>, not the compose chart
+/// ceiling.
 /// </summary>
 public sealed record CustomAlertRuleDefinition(
     PanelPlan Plan,
