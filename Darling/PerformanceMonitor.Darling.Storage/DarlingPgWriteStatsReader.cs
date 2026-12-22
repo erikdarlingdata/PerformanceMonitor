@@ -215,7 +215,7 @@ public static class DarlingPgWriteStatsReader
 
     /// <summary>
     /// #12276: checkpoints per bucket. Each interval is the difference of two consecutive samples of <c>num_timed</c>, <c>num_requested</c>
-    /// and <c>checkpoint_write_time_ms</c>. A negative step (or a moved <c>checkpointer_stats_reset</c>) takes the new value whole and flags
+    /// and <c>checkpoint_write_time_ms</c>. A negative step, or a <c>checkpointer_stats_reset</c> that moved between two stamped rows, takes the new value whole and flags
     /// the bucket <c>counter_reset</c>. A bucket holding a postmaster restart by <see cref="PostmasterRestart.SpansSql"/> is flagged
     /// <c>restart</c> and its requested count and write time are NULL (#3955, #12325), because the shutdown checkpoint is counted as requested
     /// and adds its own write time. <c>num_timed</c> does not move on a restart and stays. A column the major version does not supply stays
@@ -233,8 +233,8 @@ public static class DarlingPgWriteStatsReader
                 num_timed                - LAG(num_timed)                OVER series AS raw_timed,
                 num_requested            - LAG(num_requested)            OVER series AS raw_requested,
                 checkpoint_write_time_ms - LAG(checkpoint_write_time_ms) OVER series AS raw_write_ms,
-                (ROW_NUMBER() OVER series > 1
-                 AND checkpointer_stats_reset IS DISTINCT FROM LAG(checkpointer_stats_reset) OVER series) AS reset_here,
+                /* A row with no stamp, or a row before it with none (the first row too), is no evidence of a reset. */
+                coalesce(checkpointer_stats_reset <> LAG(checkpointer_stats_reset) OVER series, false) AS reset_here,
                 {{PostmasterRestart.SpansSql}} AS restarted_here
             FROM pg_write_stats
             WHERE server_id = $1
@@ -244,13 +244,13 @@ public static class DarlingPgWriteStatsReader
         )
         SELECT
             GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
-            CAST(SUM(CASE WHEN raw_timed     < 0 THEN num_timed     ELSE raw_timed     END) AS bigint) AS checkpoints_timed,
+            CAST(SUM(CASE WHEN reset_here OR raw_timed     < 0 THEN num_timed     ELSE raw_timed     END) AS bigint) AS checkpoints_timed,
             /* A bucket holding any restart interval has no requested or write figure: SUM would skip a NULL interval and state the rest as the bucket's. */
             CASE WHEN bool_or(restarted_here) THEN NULL
-                 ELSE CAST(SUM(CASE WHEN raw_requested < 0 THEN num_requested ELSE raw_requested END) AS bigint)
+                 ELSE CAST(SUM(CASE WHEN reset_here OR raw_requested < 0 THEN num_requested ELSE raw_requested END) AS bigint)
             END AS checkpoints_requested,
             CASE WHEN bool_or(restarted_here) THEN NULL
-                 ELSE CAST(SUM(CASE WHEN raw_write_ms < 0 THEN checkpoint_write_time_ms ELSE raw_write_ms END) AS double precision)
+                 ELSE CAST(SUM(CASE WHEN reset_here OR raw_write_ms < 0 THEN checkpoint_write_time_ms ELSE raw_write_ms END) AS double precision)
             END AS write_ms,
             bool_or(reset_here OR LEAST(raw_timed, raw_requested, raw_write_ms) < 0) AS counter_reset,
             bool_or(restarted_here) AS restart,
@@ -541,6 +541,54 @@ public static class DarlingPgWriteStatsReader
         }
 
         return promotions;
+    }
+
+    /// <summary>A crash the postmaster survived (#12707). <c>RecoveredUtc</c> is null while no ready line has been seen.</summary>
+    public sealed record PgCrashRow(DateTime CrashedUtc, DateTime? RecoveredUtc, string? Cause);
+
+    /// <summary>
+    /// The crashes the lifecycle lines hold that moved no <c>postmaster_start_time</c> (#12707), oldest first. A "was terminated by signal" line
+    /// counts when a ready or "not properly shut down" line is the next of the lines that can follow it: a child the postmaster replaces on its
+    /// own leaves neither, a shutdown request means the ready line is a restart's, and a later signal line takes the crash. A line inside a
+    /// listed restart's gap is that restart's cause. Matched on English text, so a server whose <c>lc_messages</c> is not English lists none.
+    /// </summary>
+    public static List<PgCrashRow> SurvivedCrashes(
+        IReadOnlyList<(DateTime OccurredAtUtc, string Message)> lines, IReadOnlyList<PgRestartRow> restarts)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+        ArgumentNullException.ThrowIfNull(restarts);
+
+        static bool IsSignal(string m) => m.Contains("was terminated by signal ", StringComparison.Ordinal);
+        static bool IsNotShutDown(string m) => m.StartsWith("database system was not properly shut down", StringComparison.Ordinal);
+        static bool IsReady(string m) => m.StartsWith("database system is ready to accept connections", StringComparison.Ordinal)
+                                      || m.StartsWith("database system is ready to accept read-only connections", StringComparison.Ordinal);
+        static bool IsShutdown(string m) => m.StartsWith("received ", StringComparison.Ordinal) && m.EndsWith(" shutdown request", StringComparison.Ordinal);
+
+        var ordered = lines.OrderBy(l => l.OccurredAtUtc).ToList();
+        var crashes = new List<PgCrashRow>();
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var (at, message) = ordered[i];
+            if (!IsSignal(message) || restarts.Any(r => at >= r.PreviousSampleUtc && at <= r.TimeUtc))
+            {
+                continue;
+            }
+
+            var rest = ordered.Skip(i + 1);
+            var next = rest.Select(l => l.Message).FirstOrDefault(m => IsSignal(m) || IsShutdown(m) || IsNotShutDown(m) || IsReady(m));
+            if (next is null || !(IsNotShutDown(next) || IsReady(next)))
+            {
+                continue;
+            }
+
+            var recovered = rest.TakeWhile(l => !IsSignal(l.Message) && !IsShutdown(l.Message))
+                .Where(l => IsReady(l.Message))
+                .Select(l => (DateTime?)l.OccurredAtUtc)
+                .FirstOrDefault();
+            crashes.Add(new PgCrashRow(at, recovered, RestartCause(new[] { message })));
+        }
+
+        return crashes;
     }
 
     /// <summary>
