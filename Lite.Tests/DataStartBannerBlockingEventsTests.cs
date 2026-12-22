@@ -8,8 +8,6 @@
 
 using System;
 using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -227,23 +225,4 @@ FROM generate_series($5::TIMESTAMP, $6::TIMESTAMP, INTERVAL {everyMinutes} MINUT
 
         Assert.False(visible);
     }
-
-    /// <summary>
-    /// Every read path of the two grids refreshes the banner through the shared helper, over the UTC window that
-    /// path's grid read takes, AFTER the rows are bound: the sub-tab switch
-    /// (<c>GetQueriesTabWindowUtc</c>, the same <c>GetTimeRange</c> pair the grid reads resolve), the slicer handler
-    /// (<c>e.StartUtc</c>/<c>e.EndUtc</c>) and the chart drill-down (its own naive-UTC pair). Text-scans SOURCE with
-    /// comments stripped, so a sentence that names the call cannot satisfy the pin.
-    /// </summary>
-    [Theory]
-    [InlineData("BlockedProcessReports", "BlockedProcessReportsWindowTruncatedBanner", "_blockedProcessFilterMgr!.UpdateData(", "OnBlockingSlicerChanged", "OnBlockingDrillDown",
-        @"LocalDataService\.BlockedProcessReportGridCap,\s*BlockedProcessRowTimeUtc")]
-    [InlineData("Deadlocks", "DeadlocksWindowTruncatedBanner", "_deadlockFilterMgr!.UpdateData(", "OnDeadlockSlicerChanged", "OnDeadlockDrillDown",
-        @"LocalDataService\.DeadlockGridCap,\s*DeadlockRowTimeUtc")]
-
-    private static string ControlsFile(string name) =>
-        Path.GetFullPath(Path.Combine(ControlsDir(), name));
-
-    private static string ControlsDir([CallerFilePath] string thisFile = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", "Controls"));
 }
