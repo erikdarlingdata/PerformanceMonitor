@@ -517,7 +517,7 @@ public partial class WebhookAlertService
     /// of the AG Replica Disconnected / Reconnected pair, and only when the alert carries
     /// <see cref="AlertContext.AgReplicaIdentity"/>. The PagerDuty dedup key appends it so each replica is its own
     /// incident, and the webhook cooldown folds it into the metric-level key so each replica's window is its own. With a
-    /// value, neither key names the observing server (#12577). Null leaves both keys in the per-server shape. The AG
+    /// value, the dedup key names no server (#12577). Null leaves both keys in the per-server shape. The AG
     /// firing literal is spelled here because this assembly must not depend on PerformanceMonitor.Common's AG consts.
     /// </summary>
     internal static string? PairedReplicaScope(string metricName, AlertContext? context, bool autoResolve)

@@ -585,6 +585,24 @@ public class PagerDutyWebhookTests
         Assert.All(endpoint.Bodies, body => Assert.Equal("AG Replica Disconnected:OrdersAG:REPLICA-A", WireDedupKey(body)));
     }
 
+    /// <summary>#12577: two servers' alerts can go to different routes, so one server's notice must not hold back the other's.</summary>
+    [Fact]
+    public async Task SendPath_AutoResolveOn_TwoServersSeeOneDisconnect_BothPostOneIncident()
+    {
+        var endpoint = new CapturingPagerDuty();
+        var settings = new WebhookSettings { PagerDutyRoutingKey = "rk-test", PagerDutyAutoResolve = true, Capture = endpoint };
+        var service = ServiceFor(settings, endpoint);
+
+        foreach (var serverId in new[] { "261742202", "261742203" })
+        {
+            Assert.Equal(
+                AlertChannelOutcome.Delivered,
+                await SendSingleAlertAsync(service, "AG Replica Disconnected", serverId, AgAlertContexts.ForReplica("OrdersAG", "REPLICA-A")));
+        }
+
+        Assert.All(endpoint.Bodies, body => Assert.Equal("AG Replica Disconnected:OrdersAG:REPLICA-A", WireDedupKey(body)));
+    }
+
     /// <summary>#12577's control: with auto-resolve off, each server keeps its own dedup key and cooldown window.</summary>
     [Fact]
     public async Task SendPath_AutoResolveOff_TwoServersSeeOneReplica_KeepTheirOwnKeys()
