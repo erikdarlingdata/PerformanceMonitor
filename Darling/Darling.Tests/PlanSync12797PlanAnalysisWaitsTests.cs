@@ -263,7 +263,7 @@ public class PlanSync12797PlanAnalysisWaitsTests
     }
 
     // ---------------------------------------------------------------
-    //  Nested Loops and batch zones
+    //  Batch zones
     // ---------------------------------------------------------------
 
     /// <summary>A row-mode Sort over a batch Hash Match over a row-mode exchange: the exchange's time
