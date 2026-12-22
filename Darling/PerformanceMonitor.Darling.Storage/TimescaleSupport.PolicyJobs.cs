@@ -460,7 +460,7 @@ WHERE j.proc_name LIKE '%compression%'
     /// Reads every policy background job this product owns, compression (raw and aggregate) and, scoped to <c>collect</c>,
     /// continuous-aggregate refresh and retention (#3816, see <see cref="StuckPolicyJobsSql"/>). It returns the jobs
     /// <see cref="IsPolicyJobStuck"/> flags and the census of everything it read. The <c>-infinity</c> tests run in SQL and the
-    /// stuck-Running bound in C#. A store hiccup or absent views (plain PostgreSQL) yield <see cref="StorePolicyJobHealth.Empty"/>
+    /// stuck-Running bound in C#. A store hiccup or absent views (plain PostgreSQL) yield <see cref="StorePolicyJobHealth.Unread"/>
     /// and a Debug line, never a throw.
     /// <para>A held policy never reaches the returned list: <see cref="ClassifyStuckPolicyJobs"/> drops it
     /// (<see cref="IsPolicyJobHeld"/>) and the census counts it. Re-arming one would drop the only copy of the history the
@@ -504,13 +504,13 @@ WHERE j.proc_name LIKE '%compression%'
             return health;
         }
 
-        var stale = await ReadStaleDailyRollupsAsync(connection, nowUtc, logger, cancellationToken);
-        if (stale.Count == 0)
+        var stale = await TryReadStaleDailyRollupsAsync(connection, nowUtc, logger, cancellationToken);
+        if (stale is null)
         {
-            return health;
+            return health with { StaleRollupsRead = false };
         }
 
-        return new StorePolicyJobHealth(health.Stuck.Concat(stale).ToList(), health.Jobs);
+        return stale.Count == 0 ? health : health with { Stuck = health.Stuck.Concat(stale).ToList() };
     }
 
     /// <summary>
@@ -570,7 +570,12 @@ AND   j.scheduled";
     /// hours. A store without TimescaleDB or a failed read yields an empty list and a Debug line.
     /// </summary>
     public static async Task<IReadOnlyList<StuckPolicyJob>> ReadStaleDailyRollupsAsync(
-        NpgsqlConnection connection, DateTime nowUtc, ILogger? logger, CancellationToken cancellationToken = default)
+        NpgsqlConnection connection, DateTime nowUtc, ILogger? logger, CancellationToken cancellationToken = default) =>
+        await TryReadStaleDailyRollupsAsync(connection, nowUtc, logger, cancellationToken) ?? Array.Empty<StuckPolicyJob>();
+
+    /// <summary><see cref="ReadStaleDailyRollupsAsync"/>, answering null when the read failed (#12628).</summary>
+    private static async Task<IReadOnlyList<StuckPolicyJob>?> TryReadStaleDailyRollupsAsync(
+        NpgsqlConnection connection, DateTime nowUtc, ILogger? logger, CancellationToken cancellationToken)
     {
         if (connection is null)
         {
@@ -634,6 +639,7 @@ AND   j.scheduled";
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger?.LogDebug("Daily rollup staleness check: could not read the aggregate watermarks: {Message}", ex.Message);
+            return null;
         }
 
         return stale;
@@ -721,16 +727,22 @@ AND   j.scheduled";
             }
 
             return new StorePolicyJobHealth(
-                ConfirmStuckPolicyJobs(first, confirm, nowUtc, logger, timescaleVersion), census);
+                ConfirmStuckPolicyJobs(first, confirm, nowUtc, logger, timescaleVersion), census)
+            {
+                /* #12628: the dropped trips are not judged, so the evaluator must not read them as recovered. */
+                Unjudged = confirm is null
+                    ? first.Where(f => f.Arm == StuckPolicyJobArm.NextStartNegativeInfinity).Select(f => f.ToJob().JobId).ToList()
+                    : Array.Empty<long>(),
+            };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* The views are absent (a plain-PG store or the extension was removed) or the store hiccuped —
                no signal this check. The caller already gates on the extension; this is belt-and-suspenders.
-               #3816: Empty rather than an empty stuck list, so the summary line says "could not read" by
+               #3816: Unread rather than an empty stuck list, so the summary line says "could not read" by
                having no census rather than claiming a store with no jobs. */
             logger?.LogDebug("Store policy-job health check: could not read job stats: {Message}", ex.Message);
-            return StorePolicyJobHealth.Empty;
+            return StorePolicyJobHealth.Unread;
         }
     }
 

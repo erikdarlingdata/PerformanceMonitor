@@ -296,7 +296,7 @@ public static partial class TimescaleSupport
     /// <summary>
     /// The hourly rollups superseded for the hourly-tier read by an interval-honest successor (#3653, Q12): each legacy, its successor,
     /// and the indefinite daily tier hierarchical from the legacy. Hourly readers resolve through
-    /// <see cref="RollupCoverage.HourlyRelationFor"/>, which applies <see cref="PrefersSuccessor"/>.
+    /// <see cref="RollupCoverage.HourlyRelationNameFor"/>, which applies <see cref="PrefersSuccessor"/>.
     /// <para>Unlike <see cref="SupersededBaselineRelations"/>, a legacy here is never dropped: a continuous aggregate's source is fixed
     /// at CREATE, so <c>DROP ... CASCADE</c> would take its daily (<see cref="QueryStatsDailyView"/>,
     /// <see cref="ProcedureStatsDailyView"/>, <see cref="QueryStatsDbDailyView"/>), which is kept indefinitely and holds history nothing
@@ -1153,7 +1153,7 @@ END $$;";
         $"to_regclass('collect.{QueryStoreStatsIntervalDailyView}') IS NOT NULL, " +
         $"to_regclass('collect.{QueryStoreStatsDayGrainDailyView}') IS NOT NULL, " +
         /* The interval-honest hourly successors (#3653, Q12) — existence-is-the-probe once more: a store on an
-           older service has none of them, and RollupCoverage.HourlyRelationFor keeps every hourly-tier read on
+           older service has none of them, and RollupCoverage.HourlyRelationNameFor keeps every hourly-tier read on
            the legacy relation for exactly that store, with no version gate. */
         $"to_regclass('collect.{QueryStatsIntervalHourlyView}') IS NOT NULL, " +
         $"to_regclass('collect.{ProcedureStatsIntervalHourlyView}') IS NOT NULL, " +
@@ -1232,7 +1232,7 @@ END $$;";
         /* The interval-honest hourly successors (#3653, Q12): raw-sourced, so depth 0 in the backfill order and
            probed for coverage like any other hourly. Registering them HERE is what puts them on the
            --backfill-rollups plan (RollupBackfill.Targets derives from this list), in the coverage probe every
-           hourly-tier reader routes on, and under RollupCoverage.HourlyRelationFor's supply choice. */
+           hourly-tier reader routes on, and under RollupCoverage.HourlyRelationNameFor's supply choice. */
         (QueryStatsIntervalHourlyView, "query_stats", "query_stats", "collection_time", HourlyBucket),
         (ProcedureStatsIntervalHourlyView, "procedure_stats", "procedure_stats", "collection_time", HourlyBucket),
         (QueryStatsDbIntervalHourlyView, "query_stats", "query_stats", "collection_time", HourlyBucket),
@@ -1601,16 +1601,25 @@ public sealed record PolicyJobRunReading(
 /// (#3816): the jobs the predicate flagged and every job it looked at.
 ///
 /// <para><see cref="Jobs"/> is the first read's result set even when a confirm read was taken, since the confirm
-/// only ratifies the <c>-infinity</c> arm. A pass that could not read yields <see cref="Empty"/>, so "nothing
-/// flagged" and "nothing read" differ in the summary line.</para>
+/// only ratifies the <c>-infinity</c> arm. A pass that could not read yields <see cref="Unread"/>. "Nothing read" and
+/// "read, and nothing flagged" are two answers (#12628): the second ends alerts, the first leaves them.</para>
 /// </summary>
 public sealed record StorePolicyJobHealth(
     IReadOnlyList<StuckPolicyJob> Stuck,
     IReadOnlyList<PolicyJobRunReading> Jobs)
 {
-    /// <summary>The unreadable pass: nothing flagged, nothing censused.</summary>
-    public static StorePolicyJobHealth Empty { get; } =
-        new(Array.Empty<StuckPolicyJob>(), Array.Empty<PolicyJobRunReading>());
+    /// <summary>The unreadable pass: nothing flagged, nothing censused, and nothing may be concluded from either.</summary>
+    public static StorePolicyJobHealth Unread { get; } =
+        new(Array.Empty<StuckPolicyJob>(), Array.Empty<PolicyJobRunReading>()) { Read = false, StaleRollupsRead = false };
+
+    /// <summary>False when the job statistics could not be read.</summary>
+    public bool Read { get; init; } = true;
+
+    /// <summary>False when the daily rollup watermarks could not be read, so a missing stale row does not mean caught up.</summary>
+    public bool StaleRollupsRead { get; init; } = true;
+
+    /// <summary>Jobs that read <c>-infinity</c> but whose confirm read failed: neither stuck nor clear on this pass.</summary>
+    public IReadOnlyList<long> Unjudged { get; init; } = Array.Empty<long>();
 }
 
 /// <summary>
@@ -2058,7 +2067,7 @@ public readonly record struct RollupAvailability(
     /// <summary>The pre-#3653 shape: every rollup a #1869-era service created, none of the interval-honest hourly
     /// successors (Q12) — a store whose service predates this build. Its hourly-tier reads must keep routing to
     /// the legacy trio, which is the degrade that lets the successors ship with no migration and no version
-    /// gate; <see cref="RollupCoverage.HourlyRelationFor"/> answers the legacy name for exactly this shape.</summary>
+    /// gate; <see cref="RollupCoverage.HourlyRelationNameFor"/> answers the legacy name for exactly this shape.</summary>
     public static RollupAvailability WithoutIntervalHourlies => new(true, true, true, true, true, true, true, true, true, true, true, true, true);
 
     /// <summary>The pre-#3653-A6 shape: every rollup up to and including the interval-honest hourly successors
