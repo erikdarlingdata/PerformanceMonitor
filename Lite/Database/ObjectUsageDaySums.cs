@@ -705,7 +705,7 @@ AND   c.day < CAST($3 AS DATE)";
                 if (!state.Stopped)
                 {
                     logger?.LogInformation(
-                        "Object usage day sums: the sums take {SumsMb:F1} MB and a pass builds no new day past {TargetMb:F1} MB, {ResetMb:F0} MB being the reset point. The days not built are read from their rows",
+                        "Object usage day sums: the sums take {SumsMb:F1} MB and a pass builds no new day or grown rebuild past {TargetMb:F1} MB, {ResetMb:F0} MB being the reset point. The days not built are read from their rows",
                         usedAtStart / (1024.0 * 1024.0), target / (1024.0 * 1024.0), resetMb);
                 }
 
