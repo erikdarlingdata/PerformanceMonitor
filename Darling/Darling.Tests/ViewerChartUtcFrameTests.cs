@@ -34,7 +34,7 @@ namespace Darling.Tests;
 /// display-time X, or words its axis or hover in another zone, is wrong by the server's offset and nothing on the screen
 /// says so.
 /// </summary>
-[Collection("application-theme")]
+[Collection("viewer-time-statics")]
 public sealed class ViewerChartUtcFrameTests
 {
     private const int ServerId = -973114;
