@@ -106,6 +106,12 @@ public partial class RemoteCollectorService
            for every reader downstream. Darling's twin is DarlingCollectorRunner.RunAsync. */
         var collectionTime = CollectionTimeClock.NextStrictlyAfter(serverId, definition.Name, DateTime.UtcNow);
 
+        /* #12648: a Query Store run writes one batch per database under one stamp. Its stamp is in flight from here to every exit of
+           this method, so a read bounded by the newest stamp leaves it out until the last batch has landed. */
+        using var inFlight = string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
+            ? _duckDb.QueryStoreRuns.Enter(serverId, collectionTime)
+            : null;
+
         /* This server's slot, not a shared field: servers collect in parallel (see RunTelemetry). */
         var telemetry = TelemetryFor(serverId);
         telemetry.SqlMs = 0;

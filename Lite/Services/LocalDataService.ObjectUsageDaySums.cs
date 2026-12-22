@@ -142,7 +142,7 @@ public partial class LocalDataService
     /// <summary>
     /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold so a writer gets in
     /// between them (#12566). A changed fingerprint of a summed day, a changed raw range start or archive view reruns the split read once,
-    /// then runs the one-transaction read. A plan with no sums reads both with the newest collection_time as their upper bound (#12648).
+    /// then runs the one-transaction read. A plan with no sums reads both with the newest collection_time of a finished Query Store run as their upper bound (#12648).
     /// <paramref name="afterPlan"/> and <paramref name="betweenReads"/> are test seams.
     /// </summary>
     internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(
@@ -160,7 +160,7 @@ public partial class LocalDataService
                 await afterPlan();
             }
 
-            /* Without sums both reads scan every row: the newest collection_time bounds them, so a collection landing between them is outside both (#12648). */
+            /* Without sums both reads scan every row: the newest finished run's collection_time bounds them, so a batch landing between them is outside both (#12648). */
             var through = plan.UsesSums ? (DateTime?)null : await ReadObjectUsageCollectedThroughTimedAsync(serverId, windowStartUtc, phases);
             await _duckDb.YieldToPollingWriterAsync(token);
             var executions = await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, throughUtc: through);
@@ -189,25 +189,43 @@ public partial class LocalDataService
             ? PlanObjectUsageDaysWithFingerprintsAsync(serverId, windowStartUtc)
             : phases.TimeAsync("day sums plan", () => PlanObjectUsageDaysWithFingerprintsAsync(serverId, windowStartUtc));
 
-    /// <summary>The newest <c>collection_time</c> of the server's rows the window's reads can take (#12648). $1 server_id, $2 the window start.</summary>
+    /// <summary>The newest <c>collection_time</c> of the server's rows the window's reads can take (#12648), below <c>$3</c> when it is given. $1 server_id, $2 the window start.</summary>
     private const string ObjectUsageCollectedThroughSql = @"
 SELECT MAX(collection_time)
 FROM v_query_store_stats
 WHERE server_id = $1
-AND   collection_time >= $2 - INTERVAL '1 day'";
+AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
 
     /// <summary>
-    /// The upper bound of a read without sums (#12648): the newest <c>collection_time</c> in the window, read under its own short hold.
-    /// With no row it is the minimum, which no row is at or below.
+    /// The upper bound of a read without sums (#12648): the newest <c>collection_time</c> in the window, read under its own short hold,
+    /// and below the oldest Query Store run still writing. The runs are read after the newest stamp, so a run whose batch that read took is
+    /// still listed or has landed every batch. With no row it is the minimum, which no row is at or below.
     /// </summary>
     private async Task<DateTime> ReadObjectUsageCollectedThroughAsync(int serverId, DateTime windowStartUtc)
     {
+        var newest = await ReadObjectUsageNewestCollectionAsync(serverId, windowStartUtc, null);
+        if (newest is not { } through || _duckDb.QueryStoreRuns.Oldest(serverId) is not { } inFlight || through < inFlight)
+        {
+            return newest ?? DateTime.MinValue;
+        }
+
+        return await ReadObjectUsageNewestCollectionAsync(serverId, windowStartUtc, inFlight) ?? DateTime.MinValue;
+    }
+
+    private async Task<DateTime?> ReadObjectUsageNewestCollectionAsync(int serverId, DateTime windowStartUtc, DateTime? belowUtc)
+    {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        command.CommandText = ObjectUsageCollectedThroughSql;
+        command.CommandText = ObjectUsageCollectedThroughSql.Replace(
+            "/*BELOW*/", belowUtc is null ? string.Empty : "\nAND   collection_time < $3", StringComparison.Ordinal);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
-        return await command.ExecuteScalarAsync() is DateTime through ? through : DateTime.MinValue;
+        if (belowUtc is { } below)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(below, DateTimeKind.Unspecified) });
+        }
+
+        return await command.ExecuteScalarAsync() is DateTime newest ? newest : null;
     }
 
     private Task<DateTime> ReadObjectUsageCollectedThroughTimedAsync(int serverId, DateTime windowStartUtc, ReadPhaseSplit? phases)

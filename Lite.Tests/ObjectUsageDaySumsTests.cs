@@ -924,6 +924,106 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         Assert.Equal(after.References, Canon(references));
     }
 
+    /// <summary>One database's batch of a Query Store run stamped <paramref name="at"/>, for a statement and, when it is one, its module.</summary>
+    private void LandBatch(DateTime at, string database, long queryId, string module, string text, int serverId = ServerId)
+    {
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Snapshot(c, at, at, database, queryId, queryId * 100, 3, module, text, viaDimension: false, serverId: serverId);
+        }
+    }
+
+    /// <summary>
+    /// A Query Store run commits one batch per database under one stamp, so a batch of a run still writing can land between the two reads
+    /// whatever the newest stamp is. The reads leave the run out whole: a late batch of the read database, or of another database whose text
+    /// names it, is in neither, and the reply is the one of the rows below the run's stamp (#12648).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunStillWriting_HasItsLateBatchInNeitherRead_OfAReadWithNoSums(bool lateBatchIsAnotherDatabase)
+    {
+        var service = await OpenAsync();
+        DropTheSumsCatalog();
+        var start = _today.AddDays(-6).AddHours(12);
+        var stamp = _today.AddTicks(10);
+        var before = await ScannedReplyAsync(service, "Sales", start);
+
+        using var run = _store!.QueryStoreRuns.Enter(ServerId, stamp);
+        LandBatch(stamp, "Archive", 70, "Adhoc", "select 1 from dbo.EarlyBatch");
+        var fired = 0;
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, betweenReads: () =>
+        {
+            fired++;
+            if (lateBatchIsAnotherDatabase)
+            {
+                LandBatch(stamp, "Other", 71, "Adhoc", "select 1 from Sales.dbo.LateView");
+            }
+            else
+            {
+                LandBatch(stamp, "Sales", 62, "dbo.LandedProc", "select 1 from dbo.Landed");
+            }
+
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(1, fired);
+        Assert.Equal(before.Executions, Canon(executions));
+        Assert.Equal(before.References, Canon(references));
+        var after = await ScannedReplyAsync(service, "Sales", start);
+        Assert.NotEqual(before.References, after.References);
+    }
+
+    /// <summary>
+    /// A run that has ended is final: the newest one is in both reads, so the reply does not lag a collection behind when nothing is landing.
+    /// Another server's run, older than the stamp, holds nothing back (#12648).
+    /// </summary>
+    [Fact]
+    public async Task TheNewestEndedRun_IsInBothReads_OfAReadWithNoSums_WhateverAnotherServerIsRunning()
+    {
+        var service = await OpenAsync();
+        DropTheSumsCatalog();
+        var start = _today.AddDays(-6).AddHours(12);
+        var stamp = _today.AddTicks(10);
+        var before = await ScannedReplyAsync(service, "Sales", start);
+
+        using (_store!.QueryStoreRuns.Enter(ServerId, stamp))
+        {
+            LandBatch(stamp, "Archive", 70, "Adhoc", "select 1 from dbo.EarlyBatch");
+            LandBatch(stamp, "Sales", 62, "dbo.LandedProc", "select 1 from dbo.Landed");
+        }
+
+        using var anotherServersRun = _store.QueryStoreRuns.Enter(ServerId + 1, _today);
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start);
+
+        var after = await ScannedReplyAsync(service, "Sales", start);
+        Assert.NotEqual(before.Executions, after.Executions);
+        Assert.NotEqual(before.References, after.References);
+        Assert.Equal(after.Executions, Canon(executions));
+        Assert.Equal(after.References, Canon(references));
+    }
+
+    /// <summary>A server whose only rows are of a run still writing has nothing final to read: both reads are empty, and neither fails (#12648).</summary>
+    [Fact]
+    public async Task AServerWhoseOnlyRowsAreOfARunStillWriting_ReadsNothing()
+    {
+        var service = await OpenAsync();
+        const int firstRunServer = ServerId + 2;
+        var stamp = _today.AddTicks(10);
+        var start = _today.AddDays(-6).AddHours(12);
+
+        using var run = _store!.QueryStoreRuns.Enter(firstRunServer, stamp);
+        LandBatch(stamp, "Sales", 62, "dbo.LandedProc", "select 1 from dbo.Landed", firstRunServer);
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(firstRunServer, "Sales", start);
+
+        Assert.Empty(executions.Modules);
+        Assert.Null(executions.CoveredToUtc);
+        Assert.Empty(references.References);
+        Assert.Equal(0L, references.Statements);
+    }
+
     /// <summary>What a build's first slice does to a day: its catalog row and its sums go.</summary>
     private void ClearDay(DateTime day)
     {
