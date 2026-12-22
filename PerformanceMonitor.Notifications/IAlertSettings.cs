@@ -94,7 +94,8 @@ public interface IAlertSettings
     /// Opt-in, PagerDuty-only: when true, the closing edge of an edge-type alert pair (<see cref="AlertFamily.RecoveryPairs"/>, such
     /// as "Server Restored") is sent as a <c>resolve</c> event on the same dedup_key its firing edge's trigger opened. Default false:
     /// the closing edge is an info-severity <c>trigger</c> on its own key, correlated into the open incident only when the flag is on
-    /// (see <see cref="WebhookAlertService.DerivePagerDutyDedupKey"/>). No other channel or alert type is affected.
+    /// (see <see cref="WebhookAlertService.DerivePagerDutyDedupKey"/>). Teams, Slack and the generic webhook share PagerDuty's
+    /// cooldown, so while PagerDuty is routed for a pair, a delivered close re-arms the next outage on them too (#12577).
     ///
     /// <para>Defaulted on the interface, like <see cref="UncorroboratedFindingRoute"/>: the default is the shipped behaviour. Darling
     /// reads it from the store (<c>config_notification.pagerduty_auto_resolve</c>), Lite from its settings file.</para>

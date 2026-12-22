@@ -62,7 +62,8 @@ public sealed class IncidentCooldown
     /// </summary>
     /// <param name="scope">
     /// #5469: an identity folded into the metric-level fallback key only ("{server}:{metric}:{scope}"), so two incidents of one
-    /// metric on one server hold separate windows. A scoped key is never seeded from the alert history, which carries no scope, so a
+    /// metric on one server hold separate windows. Each server that sees the incident keeps its own window, because its alerts can
+    /// go to other routes (#12577). A scoped key is never seeded from the alert history, which carries no scope, so a
     /// seed would hand one replica's send time to its siblings. After a restart a scoped key starts as a first notice, which can
     /// re-post once inside a window and never swallows a notice.
     /// </param>
@@ -204,18 +205,30 @@ public sealed class IncidentCooldown
     /// </para>
     /// <para>
     /// The clear is metric-level unless <paramref name="scope"/> names the identity <see cref="EvaluateAsync"/> keyed the entry with
-    /// (#5469: the AG pair's replica, under PagerDuty auto-resolve). Then it forgets only that replica's entry, so one replica's
-    /// reconnect does not re-arm a sibling that is still down.
+    /// (#5469: the AG pair's replica, under PagerDuty auto-resolve). Then it forgets that replica's entry for every
+    /// server, because any of them can see the close (#12577), so one replica's reconnect does not re-arm a sibling that is still down.
     /// </para>
     /// </summary>
     public void ClearMetric(string serverId, string metricName, string? scope = null)
     {
-        var key = scope is null
-            ? $"{_keyPrefix}{serverId}:{metricName}"
-            : $"{_keyPrefix}{serverId}:{metricName}:{scope}";
+        var key = FallbackKey(serverId, metricName, scope);
         _clearedAtUtc[key] = DateTime.UtcNow;
         _cooldowns.TryRemove(key, out _);
+
+        if (scope is null)
+            return;
+
+        /* #12577: the server that sees an AG replica reconnect is often not the one that saw it disconnect. */
+        var anyServer = $":{metricName}:{scope}";
+        foreach (var entry in _cooldowns)
+        {
+            if (entry.Key.EndsWith(anyServer, StringComparison.Ordinal))
+                _cooldowns.TryRemove(entry.Key, out _);
+        }
     }
+
+    private string FallbackKey(string serverId, string metricName, string? scope) =>
+        scope is null ? $"{_keyPrefix}{serverId}:{metricName}" : $"{_keyPrefix}{serverId}:{metricName}:{scope}";
 
     // Distinct non-blank fingerprints -> one "{prefix}{server}:{metric}:{dedupKey}" key each; no
     // fingerprint -> the single "{prefix}{server}:{metric}" fallback key (pre-#1154 behavior). A blank
@@ -237,11 +250,7 @@ public sealed class IncidentCooldown
 
         /* #5469: the scope joins the fallback key only. The AG pair is stateless (no incidents), so it always
            lands here; a null scope is the pre-existing key byte for byte. */
-        return new List<(string, string?)>
-        {
-            (scope is null ? $"{_keyPrefix}{serverId}:{metricName}" : $"{_keyPrefix}{serverId}:{metricName}:{scope}",
-             (string?)null)
-        };
+        return new List<(string, string?)> { (FallbackKey(serverId, metricName, scope), null) };
     }
 
     /* Drop entries past 2x the window so the per-fingerprint dict stays bounded — any entry past 1x is

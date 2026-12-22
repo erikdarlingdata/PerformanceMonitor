@@ -516,9 +516,9 @@ public partial class WebhookAlertService
     /// The per-replica identity of an AG pair edge, or null (#5469): non-null only with auto-resolve on, for either edge
     /// of the AG Replica Disconnected / Reconnected pair, and only when the alert carries
     /// <see cref="AlertContext.AgReplicaIdentity"/>. The PagerDuty dedup key appends it so each replica is its own
-    /// incident, and the webhook cooldown folds it into the metric-level key so each replica's window is its own. Null
-    /// leaves both keys in the per-server shape. The AG firing literal is spelled here because this assembly must not
-    /// depend on PerformanceMonitor.Common's AG consts.
+    /// incident, and the webhook cooldown folds it into the metric-level key so each replica's window is its own. With a
+    /// value, the dedup key names no server (#12577). Null leaves both keys in the per-server shape. The AG
+    /// firing literal is spelled here because this assembly must not depend on PerformanceMonitor.Common's AG consts.
     /// </summary>
     internal static string? PairedReplicaScope(string metricName, AlertContext? context, bool autoResolve)
     {
@@ -544,9 +544,10 @@ public partial class WebhookAlertService
     /// distinct dedup_key per edge, so PagerDuty showed two incidents for one outage and a closing edge could never
     /// resolve the open one. With it off, each edge keeps its own state-named key. The generic webhook's
     /// <c>{{dedup_key}}</c> is not part of the opt-in (#5469): its send derives the key with <c>autoResolve = false</c>.</para>
-    /// <para>The AG pair's key is also scoped per replica, "{serverId}:AG Replica Disconnected:{ag}:{replica}", from
-    /// <see cref="AlertContext.AgReplicaIdentity"/>. Otherwise one replica's reconnect would resolve the incident a
-    /// still-disconnected sibling holds open. The identity is a single "AG:replica" member so it cannot be set half-way. A
+    /// <para>The AG pair's key is per group and replica, "AG Replica Disconnected:{ag}:{replica}", from
+    /// <see cref="AlertContext.AgReplicaIdentity"/>. It names no server, because any monitored node can see either edge
+    /// (#12577). Without the replica, one reconnect would resolve the incident a still-disconnected sibling holds open. The identity is a single "AG:replica" member so it cannot be
+    /// set half-way. A
     /// pair that arrives without it keeps the server-level key rather than failing the render.</para>
     /// <para>The rename runs before the incident-fingerprint path, because a closing edge that carried incident
     /// fingerprints would hash them under its own state name and split the pair again. PagerDuty and the triage link share
@@ -572,7 +573,7 @@ public partial class WebhookAlertService
             var replica = PairedReplicaScope(metricName, context, autoResolve);
             if (replica is not null)
             {
-                return $"{serverId}:{firing}:{replica}";
+                return $"{firing}:{replica}";
             }
 
             return $"{serverId}:{firing}";

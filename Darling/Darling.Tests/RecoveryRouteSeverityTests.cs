@@ -183,6 +183,22 @@ public sealed class RecoveryRouteSeverityTests
         Assert.Equal(new[] { ("trigger", "rk-warning"), ("resolve", "rk-warning") }, posted.Select(Posted).ToArray());
     }
 
+    /// <summary>#12577: another server sees the reconnect. The resolve still goes to the route the trigger went to.</summary>
+    [Fact]
+    public async Task AReconnectAnotherServerSees_ResolvesOnTheRouteTheDisconnectUsed()
+    {
+        var (deliverer, posted) = PagerDutyDeliverer();
+
+        await deliverer.DeliverAsync(
+            Outcome("AG Replica Disconnected", "DISCONNECTED", "CONNECTED", AlertSeverityLevel.Warning, Replica("NODE2")),
+            TestContext.Current.CancellationToken);
+        await deliverer.DeliverAsync(
+            Outcome("AG Replica Reconnected", "CONNECTED", "CONNECTED", null, Replica("NODE2")) with { ServerKey = "8", ServerName = "SQL02" },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(new[] { ("trigger", "rk-warning"), ("resolve", "rk-warning") }, posted.Select(Posted).ToArray());
+    }
+
     /// <summary>Through the deliverer, the firing at the tier its site gives it today, Critical: the recovery resolves on the Critical-only
     /// route's key, the one the trigger opened the incident on.</summary>
     [Theory]
