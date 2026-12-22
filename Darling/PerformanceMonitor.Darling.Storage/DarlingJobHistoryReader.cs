@@ -439,7 +439,7 @@ ORDER BY jh.category_name";
     /// pre-filter is widened by an hour) and, when given, at or before <paramref name="untilUtc"/>, orders them newest first by real UTC
     /// time, and keeps the newest <paramref name="limit"/> (#4766).
     /// </summary>
-    public static List<DarlingJobHistoryRow> ApplyWindow(List<DarlingJobHistoryRow> rows, DateTime sinceUtc, int limit, DateTime? untilUtc = null)
+    public static List<DarlingJobHistoryRow> ApplyWindow(List<DarlingJobHistoryRow> rows, DateTime sinceUtc, int limit, DateTime? untilUtc)
     {
         ArgumentNullException.ThrowIfNull(rows);
         var since = DateTime.SpecifyKind(sinceUtc, DateTimeKind.Unspecified);

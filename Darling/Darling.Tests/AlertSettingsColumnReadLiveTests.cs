@@ -148,6 +148,9 @@ END $$", ct);
         _ when column.Name == "wait_pileup_window_minutes" => 17,
         _ when column.Name == "analysis_uncorroborated_route" => "page",
         "boolean" => on,
+        /* The Viewer's save clamps other columns too (the narrowest upper bound is 1440 minutes, and each critical bar is at least its
+           warning bar), so 1000 + the column number stays under 1440 and rises from warning to critical. If that stops holding,
+           "viewer save" fails because of the clamp and not a swapped column. */
         "integer" or "smallint" => 1000 + column.Number,
         "bigint" => 5_000_000_000L + column.Number,
         "double precision" or "real" => 2000.5 + column.Number,
