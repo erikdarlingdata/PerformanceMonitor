@@ -35,9 +35,6 @@ public partial class RdsEndpointVerifierTests
                 && !path.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar, StringComparison.Ordinal));
     }
 
-    private static string ServiceFile(string name)
-        => RepoFile.ReadRepoFile(Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Service", name)).Replace("\r\n", "\n");
-
     /// <summary>
     /// The skip switch the older fixtures rely on stays out of product code: it may be named in the verifier's own file
     /// and nowhere else in the service.
