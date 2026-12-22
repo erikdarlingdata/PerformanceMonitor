@@ -152,11 +152,11 @@ public static class QueryStoreClutter
         IEnumerable<DarlingQueryStoreClutterReader.PlanChurnRow> planChurn,
         IEnumerable<DarlingQueryStoreClutterReader.ConfigRow> config)
     {
-        var a = readCost.ToDictionary(r => r.DatabaseName, StringComparer.OrdinalIgnoreCase);
-        var b = planChurn.ToDictionary(r => r.DatabaseName, StringComparer.OrdinalIgnoreCase);
-        var c = config.ToDictionary(r => r.DatabaseName, StringComparer.OrdinalIgnoreCase);
+        var a = readCost.ToDictionary(r => r.DatabaseName, StringComparer.Ordinal);
+        var b = planChurn.ToDictionary(r => r.DatabaseName, StringComparer.Ordinal);
+        var c = config.ToDictionary(r => r.DatabaseName, StringComparer.Ordinal);
 
-        var names = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var names = new SortedSet<string>(StringComparer.Ordinal);
         names.UnionWith(a.Keys);
         names.UnionWith(b.Keys);
         names.UnionWith(c.Keys);

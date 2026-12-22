@@ -357,13 +357,13 @@ WHERE server_id = $1
   AND hour_utc < $2::timestamp + interval '1 day';";
 
     /// <summary>#11061: fills one (server, day) of the per-hour slicer table from the day's <c>query_store_slicer_hourly</c> rows: the hour's
-    /// distinct query count across every database and the five sums, the unfiltered 60 minute slicer's own aggregate over those rows. $1
-    /// server_id, $2 day.</summary>
+    /// query count and the five sums, the unfiltered 60 minute slicer's own aggregate over those rows. The source holds one row per
+    /// (hour, database_name, query_id), so the count of rows with a query_id is the count of queries (#12644). $1 server_id, $2 day.</summary>
     public const string BuildSlicerHourDaySql = @"
 INSERT INTO collect.query_store_slicer_hour_rollup
     (server_id, hour_utc, query_count, cpu_wsum, duration_wsum, logical_reads_wsum, logical_writes_wsum, physical_reads_wsum)
 SELECT
-    h.server_id, h.hour_utc, COUNT(DISTINCT h.query_id),
+    h.server_id, h.hour_utc, COUNT(h.query_id),
     SUM(h.cpu_wsum), SUM(h.duration_wsum), SUM(h.logical_reads_wsum), SUM(h.logical_writes_wsum), SUM(h.physical_reads_wsum)
 FROM collect.query_store_slicer_hourly AS h
 WHERE h.server_id = $1
@@ -1417,14 +1417,16 @@ ORDER BY day_utc;";
         return plan;
     }
 
-    /// <summary>#9287: clears the rebuild mark of a built day that <see cref="MayBeThinned"/>, so its rollup stays served.
-    /// $1 server_id, $2 day.</summary>
+    /// <summary>#9287: clears the rebuild mark of a built day that <see cref="MayBeThinned"/>, so its rollup stays served. A day with
+    /// no source rows keeps its mark (#12644): it may be the empty row <see cref="MarkLateDaysSql"/> inserts for a day that was never
+    /// built, and a reader takes a marked day from the interval table. $1 server_id, $2 day.</summary>
     public const string ClearThinDayMarkSql = @"
 UPDATE collect.query_store_closed_day_built
 SET rebuild_needed = false
 WHERE server_id = $1
   AND day_utc = $2
   AND rebuild_needed
+  AND source_rows > 0
   AND NOT removed;";
 
     /// <summary>#9287: the oldest <c>collection_time</c> the raw stats table holds for one server, the floor
