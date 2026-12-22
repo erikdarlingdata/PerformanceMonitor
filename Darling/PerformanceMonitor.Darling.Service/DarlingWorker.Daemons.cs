@@ -40,11 +40,9 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingWorker
 {
     /// <summary>
-    /// Moves the sweep gate to <paramref name="target"/> concurrent servers (#2170). The gate is built at
-    /// <see cref="SweepGateCeiling"/> and its width is the permits held out of circulation: narrowing absorbs them as
-    /// in-flight bodies release them, widening gives them back. At most one absorber runs and it re-reads the desired
-    /// count under <see cref="_gateLock"/> around every wait, so a widening mid-absorb hands the permit back.
-    /// Never blocks the caller or preempts a collection.
+    /// Moves the sweep gate to <paramref name="target"/> concurrent servers (#2170). Its width is <see cref="SweepGateCeiling"/>
+    /// less the permits held out: narrowing absorbs them as bodies release, widening gives them back. At most one absorber
+    /// runs, re-reading the desired count under <see cref="_gateLock"/>. Never blocks the caller or preempts a collection.
     /// </summary>
     private void ReconcileSweepGate(SemaphoreSlim gate, int target, CancellationToken stoppingToken)
     {
@@ -1195,11 +1193,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Applies a control-plane reload at a safe point (top of a sweep, never mid-collection): re-reads the store, hot-swaps the
-    /// config's settings, reconciles the server set, recomputes NextDue and reloads the mute-rule cache. An unreachable store
-    /// is a no-op. Returns the applied <c>config_version</c>, or null so the caller holds the watermark back.
-    /// <c>LoadViewAsync</c> is the atomic gate: it reads all five <c>config</c> rows under one try/catch. Every step after the
-    /// swap isolates its own failure, so a retry re-applies idempotently.
+    /// Applies a control-plane reload at the top of a sweep, never mid-collection. An unreachable store is a no-op. Returns the
+    /// applied <c>config_version</c>, or null so the caller holds the watermark back. <c>LoadViewAsync</c> is the atomic gate
+    /// (all five <c>config</c> rows under one try/catch). Each later step isolates its failure, so a retry is idempotent.
     /// </summary>
     internal async Task<long?> ReloadFromStoreAsync(
         StoreConfigProvider provider, DarlingConfig config, List<ServerLoopState> servers,
@@ -1337,11 +1333,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The only route from this service to <see cref="MuteRuleService.LoadAsync"/>, for startup and every reload. When the read
-    /// throws, <c>LoadAsync</c> keeps the rules it has, so suppression survives a store blip. A stale cache looks like a current
-    /// one, so the failure is logged with the number of rules left standing and counted on #3013's swallowed-alerting-read
-    /// surface with a null server key (<c>config_mute_rules</c> belongs to the store). Swallowed so it cannot take down a
-    /// healthy service. The elapsed is the store read's alone.
+    /// The service's only route to <see cref="MuteRuleService.LoadAsync"/>, at startup and reload. A failed read keeps the cached
+    /// rules, so suppression survives a store blip. A stale cache looks current, so the failure is logged and counted as a
+    /// swallowed alerting read (#3013, null server key), then swallowed.
     /// </summary>
     private async Task LoadMuteRulesAsync(MuteRuleService muteRuleService)
     {
@@ -1828,13 +1822,13 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4938: the server pass's decision for one collector that has a run time, from its stamp (<see cref="RunTimeAction"/>).
-    /// A stamp ahead of now is not due, judged with <see cref="CollectorRunTime.MaxStampAhead"/> so a stamp a day and an hour away is
-    /// a wait and not a clock that stepped back. A stamp reached within the grace is handed off, and the next stamp is the slot
-    /// <c>interval / 1440</c> days on from that date's local time (adding 1440 minutes is an hour off after a daylight-saving change).
-    /// Past the grace the day is skipped (#4636) and the next stamp is the next slot, or now plus the seed jitter when a later
-    /// slot's grace is running. A skipped day counts 1 skipped slot only when the loop ran through it:
-    /// <paramref name="skipCreditFloor"/> is <see cref="SkipCreditFloor.Floor"/>. A handed-off run is delayed by the fleet cap, never dropped.
+    /// #4938: the server pass's decision for a collector with a run time (<see cref="RunTimeAction"/>). A stamp ahead of now is
+    /// not due, up to <see cref="CollectorRunTime.MaxStampAhead"/> (further ahead is a clock that stepped back). A stamp reached
+    /// within the grace is handed off, and the next stamp is <c>interval / 1440</c> days on from that date's local time (adding
+    /// 1440 minutes is an hour off across a daylight-saving change). Past the grace the day is skipped (#4636): the next stamp is
+    /// the next slot, or now plus the seed jitter when a later slot's grace is running. A skip counts 1 skipped slot only when the
+    /// loop ran through it (<paramref name="skipCreditFloor"/> is <see cref="SkipCreditFloor.Floor"/>). A handed-off run is
+    /// delayed by the fleet cap, never dropped.
     /// </summary>
     internal static RunTimeStep StepRunTimeCollector(
         DateTime due, DateTime nowUtc, DateTime skipCreditFloor, int intervalMinutes, RunTimeRule rule, TimeSpan jitter)
@@ -1864,13 +1858,11 @@ public sealed partial class DarlingWorker
     /// see the method's own doc comment for why this is safe.</summary>
     internal static readonly TimeSpan WatermarkFloorLookback = TimeSpan.FromDays(2);
 
-    /// <summary>The bounded statement (#4469/#4477, store rung V150), pinned by name so a test can assert its text. $1 server_id,
-    /// $2 the floor (<c>DateTime.UtcNow - WatermarkFloorLookback</c>, bound naive-UTC (Unspecified) to match the naive <c>timestamp</c>
-    /// column so TimescaleDB excludes old chunks with no cast, as <see cref="BindActualPlanResolveParameters"/>), $3 the requested
-    /// collector names as a <c>text[]</c>.
-    /// <para>One index-only descent per collector (V150): TimescaleDB has no index for "the newest row per collector", so a GROUP BY
-    /// read every row in the newest chunks. <c>idx_collection_log_watermark</c> serves an <c>ORDER BY collection_time DESC LIMIT 1</c>
-    /// sub-select per name in $3.</para>
+    /// <summary>$1 server_id, $2 the floor (<c>DateTime.UtcNow - WatermarkFloorLookback</c>), $3 collector names as a <c>text[]</c>
+    /// (#4469/#4477). $2 is bound Unspecified to match the naive <c>timestamp</c> column, so TimescaleDB excludes old chunks with
+    /// no cast, as <see cref="BindActualPlanResolveParameters"/> does.
+    /// <para>One index-only descent per name (V150, <c>idx_collection_log_watermark</c>): TimescaleDB has no index for "newest row
+    /// per collector", so a GROUP BY reads every row in the newest chunks.</para>
     /// </summary>
     internal const string ReadCollectorWatermarksSql = """
         SELECT c.name, (
@@ -1886,12 +1878,10 @@ public sealed partial class DarlingWorker
         """;
 
     /// <summary>
-    /// One batched round-trip (#1575): the newest <c>collection_time</c> per collector for a server, keyed by collector_name, which
-    /// <see cref="ComputeSeededNextDue"/> seeds from. Any status counts, since a failed attempt reset the cadence clock. The naive-UTC
-    /// <c>timestamp</c> is relabeled Kind=Utc (not shifted). A store hiccup returns an empty map so every collector seeds as
-    /// never-run (a prompt, jittered run) and the connect is not aborted.
-    /// <para>Bounded to <see cref="WatermarkFloorLookback"/> (#4469) so the read skips every older compressed chunk. Two days is safe:
-    /// the longest recurring cadence is one day, so a collector last run before the floor is overdue anyway and seeds as never-run.</para>
+    /// The newest <c>collection_time</c> per collector for a server (#1575), which <see cref="ComputeSeededNextDue"/> seeds from.
+    /// Any status counts, since a failed attempt reset the cadence clock. The naive-UTC value is relabeled Kind=Utc, not shifted.
+    /// A store error returns an empty map, so collectors seed as never-run and the connect goes on. Bounded to
+    /// <see cref="WatermarkFloorLookback"/> (#4469): it exceeds the longest cadence, so anything older is overdue anyway.
     /// </summary>
     internal static async Task<Dictionary<string, DateTime>> ReadCollectorWatermarksAsync(
         NpgsqlDataSource postgres, int serverId, ILogger? logger, CancellationToken cancellationToken)
@@ -2048,11 +2038,10 @@ public sealed partial class DarlingWorker
     internal const int McpPoolFloor = 8;
 
     /// <summary>
-    /// #11356: <paramref name="connectionString"/> with a Minimum Pool Size of <paramref name="floor"/>, cut to the string's Maximum
-    /// Pool Size so Npgsql does not refuse it. A Minimum Pool Size above 0 already set stays. The floor keeps idle connections open
-    /// past the point where a network device (a load balancer, a pooler) silently drops an idle flow, so the same branch sets
-    /// <see cref="NpgsqlConnectionStringBuilder.KeepAlive"/> to <see cref="McpKeepAliveSeconds"/> (Npgsql re-arms it when a
-    /// command ends). A Keepalive above 0 already set stays.
+    /// #11356: <paramref name="connectionString"/> with Minimum Pool Size <paramref name="floor"/>, capped at Maximum Pool Size
+    /// (Npgsql refuses more). The floor keeps idle connections past a network device's silent idle drop, so this also sets
+    /// <see cref="NpgsqlConnectionStringBuilder.KeepAlive"/> to <see cref="McpKeepAliveSeconds"/>. A Minimum Pool Size or
+    /// Keepalive above 0 already set stays.
     /// </summary>
     internal static string WithPoolFloor(string connectionString, int floor)
     {

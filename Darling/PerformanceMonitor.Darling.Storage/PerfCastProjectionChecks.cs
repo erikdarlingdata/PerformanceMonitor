@@ -35,12 +35,10 @@ public sealed record PerfCastSuccessCounts(int Total, int Scored, int CalledRigh
 public sealed record PerfCastCheckPassResult(int Checked, int Missed, int Skipped, int Outcomes, int Deferred, int Failed, bool DeadlineReached);
 
 /// <summary>
-/// V340 (#10531): saved PerfCast projections checked against what happened. <c>config.perfcast_projection_checks</c> holds one row per checked
-/// period, insert only, joined to <c>config.perfcast_projection_hours</c> on (projection_id, metric, period_start). <c>actual</c> is CPU
-/// percent in the saved box or a data file's used MB that day, and <c>missed</c> is true when it landed outside the 80% band (inner_low to
-/// inner_high) by more than the tolerance (CPU) or at all (storage). A period saved with no band is checked and never missed, and an
-/// unmeasured period has no row, never a 0. A check goes with its projection (<c>ON DELETE CASCADE</c>). An older build never reads the
-/// new table and columns.
+/// V340 (#10531): saved PerfCast projections checked against what happened. <c>config.perfcast_projection_checks</c> is
+/// insert only, one row per checked period. <c>actual</c> is CPU percent or a data file's used MB, and <c>missed</c> means
+/// outside the 80% band by more than the tolerance (CPU) or at all (storage). A period saved with no band is checked and
+/// never missed. An unmeasured period has no row, never a 0. A check goes with its projection (<c>ON DELETE CASCADE</c>).
 /// </summary>
 public static class PerfCastProjectionCheckStore
 {
@@ -178,11 +176,10 @@ ORDER BY h.hour_start
     internal const string BandMeasuredSql = "((p.detail -> 'band_measured') IS DISTINCT FROM 'false'::jsonb)";
 
     /// <summary>
-    /// Whether check <c>c</c> of saved hour <c>h</c> of projection <c>p</c> missed, judged from its stored actual and the saved band at
-    /// <paramref name="tolerance"/> (a parameter), by the rule of <see cref="PerfCastProjectionCheckRules.CanMiss"/> and
-    /// <see cref="PerfCastProjectionCheckRules.IsMiss"/>, so a reader reports misses at the tolerance now in force (#10531). A cpu_p95 hour
-    /// misses when its band was measured (<see cref="BandMeasuredSql"/>), zero width included. cpu_mean never misses. A storage day keeps its
-    /// stored verdict.
+    /// Whether check <c>c</c> missed at <paramref name="tolerance"/> (a parameter), so a reader reports misses at the tolerance
+    /// now in force (#10531). Follows <see cref="PerfCastProjectionCheckRules.CanMiss"/> and
+    /// <see cref="PerfCastProjectionCheckRules.IsMiss"/>: a cpu_p95 hour can miss when its band was measured
+    /// (<see cref="BandMeasuredSql"/>), zero width included, cpu_mean never misses, a storage day keeps its stored verdict.
     /// </summary>
     private static string MissAt(string tolerance) =>
         $"(CASE WHEN c.metric = 'cpu_p95' THEN {BandMeasuredSql} AND (c.actual < h.inner_low - {tolerance} OR c.actual > h.inner_high + {tolerance}) " +
@@ -405,20 +402,20 @@ ORDER BY c.metric, c.period_start
     private sealed record HourRow(string Metric, DateTime HourStart, double InnerLow, double InnerHigh, bool Banded);
 
     /// <summary>
-    /// The hourly check pass (#10531), with its own deadline. For each saved projection that has a decision, oldest server and id first, it
-    /// checks every saved hour not checked yet and writes the outcome once due. It stops at <paramref name="budget"/> (measured on
-    /// <paramref name="clock"/>, between projections and through a linked token for the running statement) and the next pass resumes. A
-    /// failure on one server's read is logged and counted, and the pass goes on.
+    /// The hourly check pass (#10531). For each saved projection with a decision, oldest server and id first, it checks every
+    /// unchecked saved hour and writes the outcome once due. It stops at <paramref name="budget"/> (on
+    /// <paramref name="clock"/>, between projections and by a linked token) and the next pass resumes. One server's failed read is
+    /// logged and counted, and the pass goes on.
     /// <list type="bullet">
-    /// <item>CPU (<c>cpu_p95</c>, <c>cpu_mean</c>): an hour is checked once it ended <see cref="PerfCastProjectionCheckRules.CpuSettleLag"/>
+    /// <item>CPU (<c>cpu_p95</c>, <c>cpu_mean</c>): checked once the hour ended <see cref="PerfCastProjectionCheckRules.CpuSettleLag"/>
     /// before <paramref name="nowUtc"/>. The actual is <see cref="DarlingHeadroomReader"/>'s, counted only with at least
-    /// <see cref="CpuHeadroomEngine.MinimumSampledMinutes"/> sampled minutes and converted with that hour's CPU count. Only whole hours
-    /// starting at or after saved_at are checked, because a save at 14:45 stores the 14:00 hour, which holds CPU from before the save.</item>
-    /// <item>Storage (<see cref="PerfCastSavedMetricKeys.StorageUsedMb"/>): a day is checked once the UTC day is over and the server has a
-    /// size collection at or after its end. The actual is <see cref="DarlingPerfCastStorageReader"/>'s last sample of the day. A storage
-    /// miss has no tolerance.</item>
-    /// <item>A period not checked by <see cref="PerfCastProjectionCheckRules.GiveUpAfter"/> after it ended is never checked, and stops
-    /// holding back the outcome.</item>
+    /// <see cref="CpuHeadroomEngine.MinimumSampledMinutes"/> sampled minutes and converted with that hour's CPU count. Only whole
+    /// hours starting at or after saved_at: the hour a save falls in also holds earlier CPU.</item>
+    /// <item>Storage (<see cref="PerfCastSavedMetricKeys.StorageUsedMb"/>): a day is checked once the UTC day is over and the
+    /// server has a size collection at or after its end. The actual is <see cref="DarlingPerfCastStorageReader"/>'s last sample of
+    /// the day. A storage miss has no tolerance.</item>
+    /// <item>A period still unchecked <see cref="PerfCastProjectionCheckRules.GiveUpAfter"/> after it ended is never checked, and
+    /// stops holding back the outcome.</item>
     /// </list>
     /// </summary>
     /// <param name="afterProjection">Runs after each projection, so a test can hold the pass there. Null in the service.</param>

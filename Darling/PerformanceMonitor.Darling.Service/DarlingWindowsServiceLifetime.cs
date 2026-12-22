@@ -20,29 +20,19 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #11703: the Windows-service lifetime that stops the host, and the managed PostgreSQL 18 store with it, on SERVICE_CONTROL_PRESHUTDOWN,
-/// before Windows sends the console shutdown event to the store's processes.
-/// <para>
-/// The store starts through pg_ctl with no window, so every store process shares one hidden console. At system shutdown Windows sends
-/// CTRL_SHUTDOWN_EVENT to it and PostgreSQL turns it into SIGINT in each process. In PostgreSQL 18 the checkpointer's SIGINT handler starts
-/// the shutdown checkpoint while backends can still write, which is the PANIC "concurrent write-ahead log activity while database system
-/// is shutting down" and a crash recovery on the next start. The SERVICE_CONTROL_SHUTDOWN stop <see cref="WindowsServiceLifetime"/> handles
-/// arrives after that event (218 to 344 ms in 12 restarts measured on #11703). PRESHUTDOWN arrives first, and the service reports STOPPED
-/// only after <c>DarlingManagedPostgres.StopIfStartedByThisProcessAsync</c> has run <c>pg_ctl stop -m fast</c>. The order is the worker's
-/// drains and flush, then the store stop, then STOPPED.
-/// </para>
-/// <para>
-/// <see cref="WindowsServiceLifetime"/> waits for <c>ApplicationStopped</c> for at most <see cref="HostOptions.ShutdownTimeout"/> (30 seconds
-/// by default), and the host stops waiting for the worker then too, so a longer stop would report STOPPED with <c>pg_ctl stop</c> still
-/// running. A service therefore gets <see cref="ServiceShutdownTimeout"/>, and SCM gets <see cref="PreshutdownTimeout"/> from
-/// install-darling.ps1 and upgrade-darling.ps1. A console run and Linux keep the default.
-/// </para>
-/// <para>
-/// Neither <see cref="ServiceBase"/> nor <see cref="WindowsServiceLifetime"/> can accept the control, so the accepted-controls mask is set
-/// through <see cref="ServiceBase"/>'s private field, which <c>ServiceMainCallback</c> copies into the status sent to SCM. Control 15 then
-/// reaches <see cref="OnCustomCommand"/>, where the stop is the same <see cref="ServiceBase.Stop"/> a STOP control takes. A service SCM has
-/// already seen STOPPED never receives SERVICE_CONTROL_SHUTDOWN.
-/// </para>
+/// #11703: a Windows-service lifetime that stops the host and the managed PostgreSQL 18 store on
+/// SERVICE_CONTROL_PRESHUTDOWN, before Windows sends the console shutdown event to the store's processes.
+/// <para>Every store process shares pg_ctl's hidden console, and PostgreSQL turns CTRL_SHUTDOWN_EVENT into SIGINT in each.
+/// PostgreSQL 18's checkpointer then starts the shutdown checkpoint while backends still write, a PANIC and crash recovery.
+/// SERVICE_CONTROL_SHUTDOWN arrives after that event, PRESHUTDOWN before. The order is the worker's drains and flush, then
+/// <c>pg_ctl stop -m fast</c>, then STOPPED.</para>
+/// <para><see cref="WindowsServiceLifetime"/> waits at most <see cref="HostOptions.ShutdownTimeout"/>, which would report
+/// STOPPED with <c>pg_ctl stop</c> still running. So a service gets <see cref="ServiceShutdownTimeout"/>, and SCM gets
+/// <see cref="PreshutdownTimeout"/> from install-darling.ps1 and upgrade-darling.ps1. Console and Linux keep the default.</para>
+/// <para>No public API accepts the control, so the accepted-controls mask is set through <see cref="ServiceBase"/>'s private
+/// field, which <c>ServiceMainCallback</c> copies into the status sent to SCM. Control 15 reaches
+/// <see cref="OnCustomCommand"/>, which calls <see cref="ServiceBase.Stop"/>. A service SCM has seen STOPPED never receives
+/// SERVICE_CONTROL_SHUTDOWN.</para>
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed class DarlingWindowsServiceLifetime : WindowsServiceLifetime
