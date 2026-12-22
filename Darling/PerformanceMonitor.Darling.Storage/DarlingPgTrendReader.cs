@@ -1230,7 +1230,7 @@ public static class DarlingPgTrendReader
     /// Whether <c>stats_reset</c> shows a reset since the previous row of <c>WINDOW series</c>, never NULL. Two stamps compare with each other.
     /// After a NULL stamp only one later than the previous sample counts, because the column can also have just begun to be stored.
     /// </summary>
-    private const string StatsResetHereSql =
+    internal const string StatsResetHereSql =
         "coalesce(CASE WHEN LAG(stats_reset) OVER series IS NOT NULL THEN stats_reset <> LAG(stats_reset) OVER series "
         + "ELSE stats_reset > LAG(collection_time) OVER series END, false)";
 

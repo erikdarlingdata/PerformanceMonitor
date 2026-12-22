@@ -337,11 +337,10 @@ public static class AnomalyGate
             // actually applied to the peak (class remarks; the scorer anchors its severity ramp here).
             var peakClears = peakDeviation >= peakThreshold && peak >= magnitudeFloor;
             // #3653: the mean's deviation clears the SAME (un-corrected) cutoff; the floor stays on the peak.
-            // #3653 A8 option B (lane L1a): `correctMean` raises that bar to the SAME peakThreshold the peak
-            // clause was just judged against — tile mode's own correction (design §1); every whole-window caller
-            // leaves it false and keeps `threshold` exactly as before.
+            // #3653 A8 option B: `correctMean` raises that bar to the SAME peakThreshold the peak clause was just
+            // judged against (tile mode's correction). Whole-window callers leave it false and use `threshold`.
             var meanThreshold = correctMean ? peakThreshold : threshold;
-            // #3653 A8 option B (lane L1d): the lone-spike guard. The clause's pass/fail comparison uses
+            // #3653 A8 option B: the lone-spike guard. The clause's pass/fail comparison uses
             // `gateMean ?? windowMean` — in tile mode the caller supplies the tile's mean WITHOUT its own peak
             // sample, so a single hot sample cannot corroborate itself. MeanSigma above stays computed from the
             // FULL `windowMean`, so the reported mean and its deviation are unaffected.
@@ -354,7 +353,7 @@ public static class AnomalyGate
         // #3653: the mean clears the magnitude FLOOR (the lower, "not trivial" bar — class remarks); the
         // exceedance stays the peak's, since that is what the scorer grades and the finding reports.
         var peakClearsBar = peak >= absoluteFallbackBar;
-        // #3653 A8 option B (lane L1d): the same lone-spike guard on the untrustworthy path's floor comparison.
+        // #3653 A8 option B: the same lone-spike guard on the untrustworthy path's floor comparison.
         var meanClearsFloor = windowMean is null || (gateMean ?? windowMean.Value) >= magnitudeFloor;
         return new ZDecision(
             peakClearsBar && meanClearsFloor,

@@ -14,15 +14,11 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Parses <c>jsonlog</c>-format PostgreSQL server log text (PostgreSQL 15+) into <see cref="PgLogEntry"/>
-/// records (#4053).
-/// <para>jsonlog writes one JSON object per line and JSON escaping turns any newline in a field into <c>\n</c>,
-/// so every raw newline is a record boundary. No boundary walk is needed, unlike
-/// <see cref="PgServerLogCsvParser"/>.</para>
-/// <para>PostgreSQL omits a key when it has nothing to report (a pre-authentication line has no <c>user</c> or
-/// <c>dbname</c>), so an absent key and an empty value both map to a null <see cref="PgLogEntry"/> field.</para>
-/// <para>A tail read that starts mid-object is invalid JSON, so <see cref="JsonDocument.Parse(string, JsonDocumentOptions)"/>
-/// throws and the line is discarded. A trailing partial line (no final newline) is never emitted or counted.</para>
+/// Parses <c>jsonlog</c> PostgreSQL log text (PostgreSQL 15+) into <see cref="PgLogEntry"/> records (#4053).
+/// <para>JSON escapes newlines in fields, so every raw newline is a record boundary, unlike <see cref="PgServerLogCsvParser"/>.</para>
+/// <para>PostgreSQL omits keys with nothing to report (no <c>user</c>/<c>dbname</c> before authentication), so absent and empty
+/// both give null.</para>
+/// <para>A tail that starts mid-object fails to parse and is discarded. A trailing partial line is never emitted or counted.</para>
 /// </summary>
 public static class PgServerLogJsonParser
 {
@@ -33,11 +29,10 @@ public static class PgServerLogJsonParser
     /// <summary>
     /// Every complete, well-formed record in <paramref name="body"/>, in log order.
     /// </summary>
-    /// <param name="body">A slab of jsonlog text from the tail of a <c>.json</c> log file. It may start or end
-    /// mid-record.</param>
-    /// <param name="recordsDiscarded">Lines that failed to parse as one JSON object with a usable shape:
-    /// malformed JSON (including a cut head), a bad <c>timestamp</c> or <c>pid</c>, or a <c>session_id</c> not shaped
-    /// <c>hex.hex</c>. The trailing partial line is not counted. A non-empty body with no newline counts as one.</param>
+    /// <param name="body">jsonlog text from the tail of a <c>.json</c> log. It may start or end mid-record.</param>
+    /// <param name="recordsDiscarded">Lines that are not one usable JSON object: malformed (including a cut head), bad
+    /// <c>timestamp</c> or <c>pid</c>, or <c>session_id</c> not <c>hex.hex</c>. The trailing partial line is not counted. A
+    /// non-empty body with no newline counts as one.</param>
     public static List<PgLogEntry> Parse(string body, out int recordsDiscarded)
     {
         var entries = new List<PgLogEntry>();

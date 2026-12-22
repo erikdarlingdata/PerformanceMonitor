@@ -31,15 +31,12 @@ public static class PgBinaryTailText
     }
 
     /// <summary>
-    /// Reverses <c>encode(bytea, 'escape')</c> on text a server-side regex already matched over
-    /// (<see cref="PgServerLogTail.TailCteBinarySql"/>'s deadlock/plan-capture route), then decodes the recovered bytes the same
-    /// lenient way as <see cref="DecodeWhole"/>.
+    /// Reverses <c>encode(bytea, 'escape')</c> on text a server-side regex already matched
+    /// (<see cref="PgServerLogTail.TailCteBinarySql"/>), then decodes the bytes as <see cref="DecodeWhole"/> does.
     ///
-    /// <para>Verified on PostgreSQL 18.6: <c>escape</c> leaves every byte from 0x01 to 0x7F literal except the backslash (tab and
-    /// newline included), doubles a literal backslash, and octal-escapes (<c>\NNN</c>, three digits) NUL and every byte at or
-    /// above 0x80. So the deadlock/plan-capture patterns that match literal <c>\n</c>/<c>\t</c> bytes run UNCHANGED over this
-    /// text. Only backslash and <c>\NNN</c> need reversing, and every other character is a single ASCII code point, so casting
-    /// it to <see cref="byte"/> is exact.</para>
+    /// <para>PostgreSQL's <c>escape</c> leaves bytes 0x01 to 0x7F literal (tab and newline too) except the backslash, which it
+    /// doubles, and writes NUL and bytes from 0x80 as <c>\NNN</c>. So patterns matching literal <c>\n</c>/<c>\t</c> run
+    /// unchanged, and every other character casts exactly to <see cref="byte"/>.</para>
     /// </summary>
     public static string UnescapeAndDecode(string escaped, Encoding encoding)
     {
@@ -84,13 +81,9 @@ public static class PgBinaryTailText
     }
 
     /// <summary>
-    /// Some DBCS decoders (EUC-JP/936/EUC-KR, code pages 51932/936/51949) pair an unmapped lead byte with whatever byte follows,
-    /// even an ASCII 0x0A or 0x22, so a planted lead byte before a real newline or quote eats the delimiter, can merge the next
-    /// line, and for a quote inverts csvlog quote parity for everything before it (#4062, #4053). Splitting on the raw bytes
-    /// 0x0A and 0x22 before decoding, then re-emitting each delimiter literally, means an ASCII control or punctuation byte is
-    /// never consumed as a trail byte. Safe for every encoding this route is called with: neither byte is a valid trail byte in
-    /// EUC-JP, EUC-KR or GBK (trail bytes start at 0x40 or above 0xA1), and single-byte encodings treat each as one character.
-    /// Valid text decodes to the same string either way.
+    /// Some DBCS decoders (code pages 51932/936/51949) pair an unmapped lead byte with the next byte, even 0x0A or 0x22, so a
+    /// planted lead byte eats a newline or quote, merging lines or inverting csvlog quote parity (#4062, #4053). So split on
+    /// those raw bytes before decoding and re-emit them literally. Neither is a valid trail byte in EUC-JP, EUC-KR or GBK.
     /// </summary>
     private static string SplitAndDecode(byte[] bytes, int length, Encoding encoding)
     {

@@ -633,6 +633,22 @@ internal static class PgDisplay
         /// rather than folded into the invalidation reason.</summary>
         public string Conflicting { get; init; } = "";
 
+        /* #12755: what decoding cost the slot in the window. */
+        public string DecodedBytes { get; init; } = "";
+        public long? DecodedBytesSort { get; init; }
+        public string SpilledBytes { get; init; } = "";
+        public long? SpilledBytesSort { get; init; }
+        public string SpilledShare { get; init; } = "";
+        public double? SpilledShareSort { get; init; }
+        public string StreamedBytes { get; init; } = "";
+        public long? StreamedBytesSort { get; init; }
+        public string SpillTxns { get; init; } = "";
+        public long? SpillTxnsSort { get; init; }
+        public string CounterRestarts { get; init; } = "";
+        public long? CounterRestartsSort { get; init; }
+        /// <summary>Why a logical slot has no decoding figures. Empty otherwise.</summary>
+        public string Decoding { get; init; } = "";
+
         public string MeasuredAt { get; init; } = "";
         /// <summary>The UTC instant <see cref="MeasuredAt"/> is formatted from. The column sorts by it, not by that text.</summary>
         public DateTime? MeasuredAtUtc { get; init; }
@@ -650,39 +666,59 @@ internal static class PgDisplay
         public long? CatalogXminAgeSort { get; init; }
     }
 
-    internal static SlotRow Slot(DarlingPgSlotReader.PgSlotRow row) => new()
+    internal static SlotRow Slot(DarlingPgSlotReader.PgSlotRow row)
     {
-        SlotName = row.SlotName,
-        SlotType = row.SlotType ?? "",
-        ActiveText = row.IsActive ? "active" : "INACTIVE",
-        WalStatus = row.WalStatus ?? "",
-        RetainedWal = Bytes(row.RetainedWalBytes),
-        RetainedWalTrend = ByteDelta(row.FirstRetainedWalBytes, row.RetainedWalBytes),
-        SafeWalSize = Bytes(row.SafeWalSizeBytes),
-        XminAge = Count(row.XminAge),
-        CatalogXminAge = Count(row.CatalogXminAge),
-        InactiveSince = Timestamp(row.InactiveSince),
-        InactiveSinceUtc = row.InactiveSince,
-        DatabaseName = row.DatabaseName ?? "",
-        Plugin = row.Plugin ?? "",
-        InvalidationReason = row.InvalidationReason ?? "",
-        Conflicting = row.Conflicting ? "CONFLICTING" : "",
-        MeasuredAt = SnapshotTime(row.MeasuredAt),
-        MeasuredAtUtc = row.MeasuredAt,
-        /* An invalidated slot has already lost its WAL: the replica behind it needs rebuilding, and that
-           is a different day from an inactive slot that is merely accumulating. A CONFLICTING slot is in
-           the same category — its subscriber cannot continue — so it shares the highlight even though the
-           cause and the fix are different. */
-        IsInvalidated = !string.IsNullOrEmpty(row.InvalidationReason)
-                        || row.Conflicting
-                        || string.Equals(row.WalStatus, "lost", StringComparison.OrdinalIgnoreCase),
-        IsInactive = !row.IsActive,
-        RetainedWalSort = Raw(row.RetainedWalBytes),
-        RetainedWalTrendSort = ByteDeltaRaw(row.FirstRetainedWalBytes, row.RetainedWalBytes),
-        SafeWalSizeSort = Raw(row.SafeWalSizeBytes),
-        XminAgeSort = Raw(row.XminAge),
-        CatalogXminAgeSort = Raw(row.CatalogXminAge),
-    };
+        /* Null figures go to the formatters as the not-applicable sentinel, so a slot with no figures never shows a 0. */
+        var decoding = row.Decoding;
+        var share = DarlingPgSlotReader.SpilledShare(decoding?.SpillBytes, decoding?.TotalBytes) * 100;
+        var restarts = decoding is { CounterResets: > 0 } ? decoding.CounterResets : NotApplicable;
+        return new()
+        {
+            SlotName = row.SlotName,
+            SlotType = row.SlotType ?? "",
+            ActiveText = row.IsActive ? "active" : "INACTIVE",
+            WalStatus = row.WalStatus ?? "",
+            RetainedWal = Bytes(row.RetainedWalBytes),
+            RetainedWalTrend = ByteDelta(row.FirstRetainedWalBytes, row.RetainedWalBytes),
+            SafeWalSize = Bytes(row.SafeWalSizeBytes),
+            XminAge = Count(row.XminAge),
+            CatalogXminAge = Count(row.CatalogXminAge),
+            InactiveSince = Timestamp(row.InactiveSince),
+            InactiveSinceUtc = row.InactiveSince,
+            DatabaseName = row.DatabaseName ?? "",
+            Plugin = row.Plugin ?? "",
+            InvalidationReason = row.InvalidationReason ?? "",
+            Conflicting = row.Conflicting ? "CONFLICTING" : "",
+            MeasuredAt = SnapshotTime(row.MeasuredAt),
+            MeasuredAtUtc = row.MeasuredAt,
+            /* An invalidated slot has already lost its WAL: the replica behind it needs rebuilding, and that
+               is a different day from an inactive slot that is merely accumulating. A CONFLICTING slot is in
+               the same category — its subscriber cannot continue — so it shares the highlight even though the
+               cause and the fix are different. */
+            IsInvalidated = !string.IsNullOrEmpty(row.InvalidationReason)
+                            || row.Conflicting
+                            || string.Equals(row.WalStatus, "lost", StringComparison.OrdinalIgnoreCase),
+            IsInactive = !row.IsActive,
+            RetainedWalSort = Raw(row.RetainedWalBytes),
+            RetainedWalTrendSort = ByteDeltaRaw(row.FirstRetainedWalBytes, row.RetainedWalBytes),
+            SafeWalSizeSort = Raw(row.SafeWalSizeBytes),
+            XminAgeSort = Raw(row.XminAge),
+            CatalogXminAgeSort = Raw(row.CatalogXminAge),
+            DecodedBytes = Bytes(decoding?.TotalBytes ?? NotApplicable),
+            DecodedBytesSort = decoding?.TotalBytes,
+            SpilledBytes = Bytes(decoding?.SpillBytes ?? NotApplicable),
+            SpilledBytesSort = decoding?.SpillBytes,
+            SpilledShare = share is { } pct ? pct.ToString("N1", CultureInfo.CurrentCulture) + "%" : NotApplicableText,
+            SpilledShareSort = share,
+            StreamedBytes = Bytes(decoding?.StreamBytes ?? NotApplicable),
+            StreamedBytesSort = decoding?.StreamBytes,
+            SpillTxns = Count(decoding?.SpillTxns ?? NotApplicable),
+            SpillTxnsSort = decoding?.SpillTxns,
+            CounterRestarts = Count(restarts),
+            CounterRestartsSort = Raw(restarts),
+            Decoding = DarlingPgSlotReader.DecodingNote(row.SlotType, decoding) ?? "",
+        };
+    }
 
     // ── Activity ─────────────────────────────────────────────────────────────────────────────────
 

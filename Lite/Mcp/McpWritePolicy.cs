@@ -6,24 +6,21 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The switch in front of every MCP tool that changes what Lite stores. Once MCP is on, every registered tool is callable by any client
-/// let in, so a client that approves calls automatically could mute analysis findings without the operator being asked. The write tools
-/// sit behind <see cref="WritesSetting"/> (<see cref="McpSettings.AllowWrites"/>), default OFF, the twin of Darling's <c>mcp.allowWrites</c>
-/// (<c>DarlingMcpWritePolicy</c>).
+/// The switch in front of every MCP tool that changes what Lite stores, since a client that auto-approves could mute
+/// findings unasked. Write tools sit behind <see cref="WritesSetting"/> (<see cref="McpSettings.AllowWrites"/>),
+/// default OFF, the twin of Darling's <c>mcp.allowWrites</c> (<c>DarlingMcpWritePolicy</c>).
 ///
-/// <para>A write that is not allowed is absent from the served tool collection, not hidden from <c>tools/list</c>: the SDK's
-/// <c>tools/call</c> dispatch uses the same collection, so a call fails as an unknown tool. The instructions name the setting so a refused
-/// agent knows what to ask for.</para>
+/// <para>A disallowed write is absent from the served tool collection, not just hidden from <c>tools/list</c>, so a
+/// call fails as an unknown tool.</para>
 ///
-/// <para>Every tool carries annotation hints (<see cref="ApplyAnnotations"/>): reads <c>readOnlyHint</c>, writes <c>destructiveHint</c>.
-/// Under the MCP spec a tool with no hint counts as destructive, and the hints protect nothing by themselves, so they come with the
-/// setting and not instead of it.</para>
+/// <para>Every tool carries hints (<see cref="ApplyAnnotations"/>): <c>readOnlyHint</c> or <c>destructiveHint</c>,
+/// since no hint counts as destructive under the spec. Hints protect nothing by themselves.</para>
 ///
-/// <para>Lite's endpoint is loopback-only behind the shared Host-header guard and needs the MCP token unless mcp_allow_tokenless_loopback is
-/// on. The write tools need <see cref="WritesSetting"/> and a usable token (<see cref="McpTokenStore.IsUsableToken"/>). With
-/// mcp_allow_tokenless_loopback on, only the read tools are served (<see cref="McpHostService.DecideServing"/>, which Darling's
-/// <c>DarlingMcpWritePolicy.ResolveForStart</c> mirrors). <c>settings.sample.json</c> and the README's MCP section say so. The setting
-/// has no UI control, so no tooltip.</para>
+/// <para>Lite's endpoint is loopback-only behind the Host-header guard and needs the MCP token unless
+/// mcp_allow_tokenless_loopback is on. Write tools need the setting and a usable token
+/// (<see cref="McpTokenStore.IsUsableToken"/>). With tokenless loopback on, only read tools are served
+/// (<see cref="McpHostService.DecideServing"/>, mirrored by <c>DarlingMcpWritePolicy.ResolveForStart</c>).
+/// <c>settings.sample.json</c> and the README say so. The setting has no UI control.</para>
 /// </summary>
 internal static class McpWritePolicy
 {

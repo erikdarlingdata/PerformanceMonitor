@@ -17,25 +17,22 @@ using ModelContextProtocol.Server;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The switch in front of every MCP tool that CHANGES monitoring configuration. Once MCP is on, every registered tool is
-/// callable by any client that presents the token (or any local client, under <c>mcp.allowTokenlessLoopback</c>), so the writes
-/// are behind two <c>darling.json</c> settings, both default OFF:
+/// The switch in front of every MCP tool that CHANGES monitoring configuration, because any client with the token (or
+/// any local client under <c>mcp.allowTokenlessLoopback</c>) can call every tool. Two <c>darling.json</c> settings,
+/// default OFF:
 /// <list type="bullet">
-/// <item><see cref="McpConfig.AllowWrites"/> (<c>mcp.allowWrites</c>) offers the tools that change alerting, mutes, custom alert
-/// rules and Custom Views, and the analysis mute.</item>
-/// <item><see cref="McpConfig.AllowServerAdmin"/> (<c>mcp.allowServerAdmin</c>) additionally offers <c>add_servers</c>,
-/// <c>edit_server</c>, <c>remove_server</c>, <c>set_server_action</c> and the web access tools (#9642). It does nothing unless
-/// <c>mcp.allowWrites</c> is also on.</item>
+/// <item><see cref="McpConfig.AllowWrites"/> (<c>mcp.allowWrites</c>) offers the alerting, mute, custom alert rule,
+/// Custom View and analysis mute tools.</item>
+/// <item><see cref="McpConfig.AllowServerAdmin"/> (<c>mcp.allowServerAdmin</c>) additionally offers
+/// <c>add_servers</c>, <c>edit_server</c>, <c>remove_server</c>, <c>set_server_action</c> and the web access tools
+/// (#9642), only with <c>mcp.allowWrites</c> on.</item>
 /// </list>
-/// A write that is not allowed is ABSENT from the served tool collection, not hidden from <c>tools/list</c>: the SDK's
-/// <c>tools/call</c> dispatch uses the same collection, so the call fails as an unknown tool, as <c>/core</c> does
-/// (<see cref="DarlingCoreToolProfile"/>). The instructions name the settings so a refused agent knows what to ask for.
-/// <para>Writes need the bearer token on EVERY request, loopback included: they are offered only when a token resolves
-/// (<see cref="Resolve"/>), and the host installs the token gate on the loopback bind too. Without it any local process could
-/// drive the writes.</para>
-/// <para>Every tool carries MCP annotation hints (<see cref="ApplyAnnotations"/>): <c>readOnlyHint</c> for reads,
-/// <c>destructiveHint</c> for writes. A tool with NO hint counts as destructive under the spec. The hints protect nothing by
-/// themselves.</para>
+/// A disallowed write is ABSENT from the served tool collection, not just hidden from <c>tools/list</c>, so a call
+/// fails as an unknown tool, as <c>/core</c> does (<see cref="DarlingCoreToolProfile"/>).
+/// <para>Writes need the bearer token on EVERY request, loopback included: offered only when a token resolves
+/// (<see cref="Resolve"/>), and the host gates the loopback bind too.</para>
+/// <para>Every tool carries annotation hints (<see cref="ApplyAnnotations"/>): <c>readOnlyHint</c> or
+/// <c>destructiveHint</c>, since a tool with NO hint counts as destructive under the spec. Hints protect nothing.</para>
 /// </summary>
 internal static class DarlingMcpWritePolicy
 {

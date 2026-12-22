@@ -847,14 +847,12 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Persists a snooze from a tray toast: a temporary mute rule scoped to the alert's server and metric (<see cref="ViewerDataService.BuildTraySnoozeRule"/>),
-    /// written to <c>config_mute_rules</c> with the reload beacon bumped, then added to <see cref="_viewerMuteRules"/> (#3570).
-    ///
-    /// <para>The tray stops now. The service's channels stop when they notice the beacon within <see cref="ViewerDataService.ServiceReloadTickSeconds"/>.
-    /// The status line says both.</para>
-    ///
-    /// <para>A failed write is reported in the status line and a closable box (<see cref="AlertActionNotice"/>), since the balloon has closed and the next
-    /// refresh replaces the status line. The local set is touched only on success, so an unpersisted snooze cannot suppress toasts on this seat alone.</para>
+    /// Persists a tray-toast snooze: a temporary mute rule scoped to the alert's server and metric
+    /// (<see cref="ViewerDataService.BuildTraySnoozeRule"/>), written to <c>config_mute_rules</c> with the reload beacon
+    /// bumped, then added to <see cref="_viewerMuteRules"/> (#3570).
+    /// <para>The tray stops at once, the service's channels within <see cref="ViewerDataService.ServiceReloadTickSeconds"/>.</para>
+    /// <para>A failed write is reported in the status line and a closable box (<see cref="AlertActionNotice"/>), as the next
+    /// refresh replaces the status line. The local set changes only on success, so an unpersisted snooze cannot suppress toasts.</para>
     /// </summary>
     private async Task SnoozeAlertAsync(string serverName, int serverId, string metricName, TimeSpan duration)
     {
@@ -2398,13 +2396,12 @@ public partial class MainWindow : Window
     // ── Settings ─────────────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Opens the Settings window (port of Lite's SettingsWindow). It self-persists the application settings to <see cref="_appSettingsStore"/> and
-    /// secrets to Windows Credential Manager. The viewer preferences come back via <see cref="SettingsWindow.Result"/> and seed newly opened server
-    /// tabs only. The store connection feeds "Manage Mute Rules" (null disables it).
-    ///
-    /// <para>#2715: persisting <see cref="SettingsWindow.Result"/> depends only on whether Save produced one
-    /// (<see cref="ShouldPersistViewerPreferences"/>), not on <c>ShowDialog()</c>'s return value. A store-write failure such as a read-only seat's
-    /// <see cref="ViewerReadOnlyException"/> must not discard a local preference change. The result is captured before the store write.</para>
+    /// Opens the Settings window (port of Lite's SettingsWindow), which persists app settings and Credential Manager secrets
+    /// itself. Viewer preferences come back in <see cref="SettingsWindow.Result"/> and seed only newly opened server tabs.
+    /// The store connection feeds "Manage Mute Rules" (null disables it).
+    /// <para>#2715: persisting the result depends only on whether Save produced one
+    /// (<see cref="ShouldPersistViewerPreferences"/>), not on <c>ShowDialog()</c>, so a store-write failure such as
+    /// <see cref="ViewerReadOnlyException"/> cannot discard a local preference. The result is captured before the store write.</para>
     /// </summary>
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {

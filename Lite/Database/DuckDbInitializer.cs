@@ -127,6 +127,8 @@ public partial class DuckDbInitializer : IDisposable
 
     private int _pollingWriters;
     private int _parkedWriters;
+    /* This initializer's writers blocked in an unbudgeted wait, for WriterIsWaiting (#12565). */
+    private int _blockedWriters;
     private int _waitingReaders;
 
     /* Fires in ResetDatabaseCoreAsync after the database and WAL files are deleted and before the schema is
@@ -294,7 +296,16 @@ public partial class DuckDbInitializer : IDisposable
 
         /* #11654: a writer queued here keeps new readers out, so its wait is a span a read's wait can be attributed to. */
         var queuedAt = Stopwatch.GetTimestamp();
-        s_dbLock.EnterWriteLock();
+        Interlocked.Increment(ref _blockedWriters);
+        try
+        {
+            s_dbLock.EnterWriteLock();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _blockedWriters);
+        }
+
         StoreLockWaitHistory.RecordQueued(holderMember, holderFile, queuedAt, Stopwatch.GetTimestamp());
         return new LockReleaser(s_dbLock, write: true, StoreLockHolders.Register(holderMember, holderFile, write: true), WriteHoldWarnAfter);
     }

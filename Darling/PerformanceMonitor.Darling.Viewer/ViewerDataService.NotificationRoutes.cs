@@ -18,16 +18,14 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's writes to <c>config.config_notification_routes</c> (#3598, V131), the sparse routes the Settings window
-/// authors beside the parent channel fields. SQL is public-const (Darling.Tests pin column parity with
-/// <c>StoreConfigProvider.NotificationRoutesSelectSql</c>) with bound <c>$N</c> parameters, written through
-/// <see cref="ExecuteWriteAsync"/>. The V131 trigger bumps <c>config_version</c> on every statement, so the service
-/// re-reads the routes on its next sweep.
+/// The viewer's writes to <c>config.config_notification_routes</c> (#3598, V131). SQL is public-const because
+/// Darling.Tests pin column parity with <c>StoreConfigProvider.NotificationRoutesSelectSql</c>. The V131 trigger bumps
+/// <c>config_version</c>, so the service re-reads routes on its next sweep.
 ///
 /// <para>Four of the five destination columns are bearer secrets column-REVOKEd from the <c>viewer</c> role
 /// (<c>DarlingManagedRoles.ViewerRestrictedConfigTables</c>), so a read-only seat reads
-/// <see cref="NotificationRoutesSelectNoSecretSql"/>. Its GENERATED <c>configured_channels</c> column says which channels
-/// a route sets without disclosing a value.</para>
+/// <see cref="NotificationRoutesSelectNoSecretSql"/>, whose GENERATED <c>configured_channels</c> names the set
+/// channels without values.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -205,12 +203,12 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Saves a route with its webhook destinations sealed (#5366) and returns its <c>route_id</c>. The save is
-    /// <see cref="NotificationRouteWriter.SaveAsync"/>, shared with the MCP route tools (#6231). <paramref name="stored"/> is
-    /// the row as read, for the values a blank box keeps. <paramref name="parent"/> is the settings row, which holds each
-    /// channel's proxy. #6274: the stored row's <c>ModifiedAtUtc</c> is the version this save expects (a route saved elsewhere
-    /// since is refused), and <paramref name="login"/> is the person whose change to the route's agent level, limits, scope or
-    /// match is journaled.
+    /// Saves a route with webhook destinations sealed (#5366) and returns its <c>route_id</c>, via
+    /// <see cref="NotificationRouteWriter.SaveAsync"/>, shared with the MCP route tools (#6231).
+    /// <paramref name="stored"/> is the row as read, for the values a blank box keeps. <paramref name="parent"/> is the
+    /// settings row, which holds each channel's proxy. The stored <c>ModifiedAtUtc</c> is the expected version, so a
+    /// route saved elsewhere since is refused, and <paramref name="login"/> is journaled for changes to the route's
+    /// agent level, limits, scope or match (#6274).
     /// </summary>
     public Task<int> SaveNotificationRouteSealedAsync(
         NotificationRouteRow typed, NotificationRouteRow? stored, NotificationRow parent, ViewerPasswordSealer? sealer,

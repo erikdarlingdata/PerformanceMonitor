@@ -51,11 +51,12 @@ public static partial class DarlingManagedRoles
     private const string ReadSavepoint = "darling_provisioning_read";
 
     /// <summary>
-    /// Runs a role-provisioning batch in ONE transaction that first takes <see cref="ProvisioningLockKey"/> (#5560), for a caller with the
-    /// command already built. The callback overload below has the whole contract.
+    /// Runs a role-provisioning batch in ONE transaction that first takes <see cref="ProvisioningLockKey"/> (#5560).
+    /// The callback overload below has the contract.
     /// </summary>
     /// <remarks>
-    /// Takes the caller's command so each call site keeps its own <c>CommandTimeout</c> (the startup-deadline census reads it there).
+    /// Takes the caller's command so each call site keeps its own <c>CommandTimeout</c> (the startup-deadline census
+    /// reads it there).
     /// </remarks>
     internal static Task ExecuteSerializedAsync(
         NpgsqlCommand command, ILogger logger, CancellationToken cancellationToken, TimeSpan? lockWait = null)
@@ -73,24 +74,25 @@ public static partial class DarlingManagedRoles
     }
 
     /// <summary>
-    /// Runs a role-provisioning write in ONE transaction that first takes <see cref="ProvisioningLockKey"/> and lets the caller read and plan
-    /// INSIDE it (#5560). PostgreSQL does not lock the shared-catalog row a GRANT, DROP OWNED or ALTER ROLE rewrites, so a concurrent second
-    /// session fails with XX000 "tuple concurrently updated". The loser waits, and <paramref name="prepare"/> runs after the lock.
+    /// Runs a role-provisioning write in ONE transaction that first takes <see cref="ProvisioningLockKey"/>, and reads
+    /// and plans inside it (#5560). PostgreSQL does not lock the catalog row GRANT, DROP OWNED or ALTER ROLE rewrites,
+    /// so a concurrent session fails with XX000 "tuple concurrently updated".
     ///
-    /// <para>The lock never fails the write. It is polled with <c>pg_try_advisory_xact_lock</c> for <see cref="ProvisioningLockWaitSeconds"/>,
-    /// since any login with a session in the database can take an advisory lock. On timeout one warning names the key and holder, and the write
-    /// runs without the lock. A concurrent-write failure (<see cref="IsConcurrentProvisioningConflict"/>) is retried up to
-    /// <see cref="ProvisioningConcurrentUpdateRetries"/> times in a fresh transaction, because Npgsql closes the connection on an XX-class
-    /// error. Every write is idempotent.</para>
+    /// <para>The lock never fails the write. It is polled with <c>pg_try_advisory_xact_lock</c> for
+    /// <see cref="ProvisioningLockWaitSeconds"/> (any login in the database can hold an advisory lock), then warns and
+    /// writes without it. A concurrent-write failure (<see cref="IsConcurrentProvisioningConflict"/>) is retried up to
+    /// <see cref="ProvisioningConcurrentUpdateRetries"/> times in a fresh transaction, because Npgsql closes the
+    /// connection on an XX-class error. Every write is idempotent.</para>
     ///
-    /// <para>The lock serializes only sessions on the store's database. That suffices because the managed store always uses database
-    /// <c>darling</c> and the compose path refuses a cluster with another non-template database (<c>RefuseComposeStore</c>).
+    /// <para>The lock covers only the store's database. That suffices because the managed store uses <c>darling</c> and
+    /// compose refuses a cluster with another non-template database (<c>RefuseComposeStore</c>).
     /// <c>ProvisioningSerializationTests</c> pins both.</para>
     /// </summary>
     /// <param name="connection">An open connection with no transaction on it.</param>
-    /// <param name="prepare">Runs inside the transaction, after the lock, and returns the command to run (the helper disposes it) or
-    /// <see langword="null"/>. It runs again on a retry, so it must not keep state. A read in it that fails and is answered with a default must
-    /// roll back to the read savepoint. A callback whose read failed must throw, never return null, because a null return commits.</param>
+    /// <param name="prepare">Runs inside the transaction after the lock and returns the command to run (the helper
+    /// disposes it) or <see langword="null"/>. It reruns on a retry, so it keeps no state. A read in it that fails and
+    /// is answered with a default must roll back to the read savepoint. A failed read must throw, never return null,
+    /// because null commits.</param>
     /// <param name="lockWait">The wait for the key, defaulting to <see cref="ProvisioningLockWaitSeconds"/>.</param>
     internal static Task ExecuteSerializedAsync(
         NpgsqlConnection connection, Func<NpgsqlTransaction, CancellationToken, Task<NpgsqlCommand?>> prepare,

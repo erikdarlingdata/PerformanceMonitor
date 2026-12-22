@@ -1317,6 +1317,11 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V396 (#12692): the blocked session's lock wait on the blocking edges, no probe sentinel. The rewind drops the column.
         new(396, null,
             "ALTER TABLE IF EXISTS collect.pg_blocking_edges DROP COLUMN IF EXISTS blocked_wait_ms;"),
+        // V397 (#12755): the decoding counters on the replication slot table, no probe sentinel. The rewind drops the columns.
+        new(397, null,
+            "ALTER TABLE IF EXISTS collect.pg_replication_slot_stats DROP COLUMN IF EXISTS spill_txns, DROP COLUMN IF EXISTS spill_count, DROP COLUMN IF EXISTS spill_bytes, "
+            + "DROP COLUMN IF EXISTS stream_txns, DROP COLUMN IF EXISTS stream_count, DROP COLUMN IF EXISTS stream_bytes, DROP COLUMN IF EXISTS total_txns, "
+            + "DROP COLUMN IF EXISTS total_bytes, DROP COLUMN IF EXISTS stats_reset;"),
         // V399 (#12757): the function stats table, no probe sentinel. The rewind drops the table and its index, so a re-run of V399 creates both again, empty.
         new(399, null,
             "DROP TABLE IF EXISTS collect.pg_function_stats;"),

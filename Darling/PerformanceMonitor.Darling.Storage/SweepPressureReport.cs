@@ -15,14 +15,14 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// One collector's cost over the health window for the sweep-pressure arithmetic (#6384): the needed columns of
-/// <see cref="CollectionHealthStatements.ComposedSql"/> plus the effective cadence on the server, not the shipped default.
+/// One collector's cost over the health window for the sweep-pressure arithmetic (#6384), with the server's effective
+/// cadence.
 /// </summary>
 /// <param name="CollectorName">The collector.</param>
 /// <param name="AvgDurationMs">Average run duration over the window.</param>
 /// <param name="P95DurationMs">The p95 run duration as the statement reports it.</param>
-/// <param name="P95Bucketed">True when <paramref name="P95DurationMs"/> is the upper bound of a duration bucket, as
-/// <see cref="CollectionHealthStatements.ComposedSql"/> reports it.</param>
+/// <param name="P95Bucketed">True when <paramref name="P95DurationMs"/> is a duration bucket's upper bound
+/// (<see cref="CollectionHealthStatements.ComposedSql"/>).</param>
 /// <param name="MaxDurationMs">The slowest run in the window.</param>
 /// <param name="FrequencyMinutes">The effective cadence on this server.</param>
 public sealed record SweepCollectorCost(

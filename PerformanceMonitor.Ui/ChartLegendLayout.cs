@@ -16,22 +16,20 @@ using ScottPlot.Panels;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #7385: sizes the legend panel for the width it is really drawn at, in the same render. #8086: a right-edge legend is sized to
-/// its own widest entry, and <see cref="Spare"/> adds the room a chart group keeps for its neighbors' wider legends.
-/// #8220: on every layout it also decides where the legend goes.
+/// Sizes the legend panel at the width it is drawn, in the same render (#7385). A right-edge legend is sized to its
+/// widest entry plus <see cref="Spare"/> room for neighbors' wider legends (#8086). It also decides placement (#8220).
 /// </summary>
 /// <remarks>
-/// ScottPlot's <c>LegendPanel.Measure</c> reads <c>Legend.LastRenderSize</c>, the PREVIOUS render's size, and on the first
-/// render measures with no width limit (one line). A wrapping horizontal legend would be drawn into a one-line panel and grow
-/// by about one padding per later render. This engine wraps <see cref="Automatic"/>: the first pass fixes the data
-/// rectangle's width, the legend is laid out at that width, the panel is locked to its height, and a second pass places everything.
-/// The legend rule (#8220) runs at layout time so a resize moves the legend: (1) beside the plot when the plot keeps at least
-/// <see cref="MinSidePlotShare"/> of the chart's width and the column fits the plot's height, (2) else under the plot, (3) when
-/// that would leave the plot under <see cref="MinPlotHeight"/> DIPs, ONE row of whole entries ending in "+N more" (the hover
-/// still names every series). The choice is remembered per chart size and entry list so a hover or pan does not re-decide it.
-/// #8540: an entry wider than the row under the plot is broken at its spaces, or keeps one line ending in an ellipsis when
-/// the broken lines would take the plot under <see cref="MinPlotHeight"/>. A word wider than the row is cut the same way, and
-/// the hover shows the whole text. While an entry spans lines the rows take their own heights (<see cref="RowHeightLegendLayout"/>).
+/// ScottPlot's <c>LegendPanel.Measure</c> reads the PREVIOUS render's <c>LastRenderSize</c>, so this wraps
+/// <see cref="Automatic"/> with two passes: fix the data width, lay out the legend at it, lock the panel height, then
+/// place everything.
+/// Placement runs at layout time so a resize moves the legend: (1) beside the plot when it keeps
+/// <see cref="MinSidePlotShare"/> of the width and the column fits, (2) else under, (3) if that leaves the plot under
+/// <see cref="MinPlotHeight"/>, ONE row of whole entries ending in "+N more". The choice is remembered per size and
+/// entry list so hover or pan does not re-decide.
+/// #8540: an entry wider than the row under the plot wraps at spaces, or keeps one line with an ellipsis when wrapping
+/// would cross <see cref="MinPlotHeight"/>. An overlong word is cut the same way and hover shows the whole text. While
+/// an entry spans lines rows take their own heights (<see cref="RowHeightLegendLayout"/>).
 /// </remarks>
 internal sealed class WrappedLegendLayout : ILayoutEngine
 {

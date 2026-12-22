@@ -15,23 +15,19 @@ using System.Text;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #7730: the monitor's own statements that builds before #7463 sent to a user database WITHOUT the marker
-/// (<see cref="QueryStoreCollector.SelfQueryMarker"/>), as one closed list. A text recorded before the upgrade, or sent by an older
-/// build that still polls the server, has no marker, so every rule that hides the monitor's own statements reads this list as
-/// well: the collector's drop (<see cref="QueryStoreCollector"/>), Darling's key trigger and backfill, and Lite.
+/// #7730: the closed list of the monitor's own statements that builds before #7463 sent to user databases WITHOUT the
+/// marker (<see cref="QueryStoreCollector.SelfQueryMarker"/>). Texts stored before an upgrade or sent by older builds have no marker, so every rule that
+/// hides the monitor's own statements reads this list too: the collector's drop, Darling's key trigger and backfill,
+/// and Lite.
 ///
-/// <para>The match is the whole text with every whitespace character removed, equal to an entry. Nothing looser, so a person's
-/// query that only resembles one stays listed. The text SQL Server keeps starts at the statement (a batch comment above it is not
-/// part of it) and ends before its semicolon, and a database with PARAMETERIZATION FORCED stores a normalized text that is not on
-/// this list. Whitespace is the six ASCII characters so the Postgres test (<see cref="WhitespaceClassForPostgres"/>) and this one
-/// agree.</para>
+/// <para>Match: the whole text with all whitespace removed equals an entry, so look-alike user queries stay listed.
+/// Stored text starts at the statement and ends before its semicolon, and PARAMETERIZATION FORCED text is not on the
+/// list. Whitespace is the six ASCII characters so the Postgres test (<see cref="WhitespaceClassForPostgres"/>)
+/// agrees.</para>
 ///
-/// <para>Each entry is the text as <c>git show 661e6bf47^</c> sends it, with run-time values written out. A statement with a
-/// run-time list is not a closed text and is not here.</para>
-///
-/// <para>Only these five: every other statement #7463 changed already began <c>SELECT /* PerformanceMonitorLite */</c> with the
-/// comment INSIDE the statement, so <see cref="IsOwnStatement"/> recognizes it by the marker. Only statements that began with
-/// <c>IF</c>, or <c>SELECT</c> or <c>UPDATE</c> with no comment, needed an entry.</para>
+/// <para>Entries are the text at <c>git show 661e6bf47^</c> with run-time values written out. Run-time lists are not
+/// closed texts. Only statements beginning <c>IF</c>, or comment-less <c>SELECT</c> or <c>UPDATE</c>, need entries:
+/// the others carry the marker inside, so <see cref="IsOwnStatement"/> finds them.</para>
 /// </summary>
 public static class SqlServerOwnStatement
 {

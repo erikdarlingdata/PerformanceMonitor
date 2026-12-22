@@ -82,7 +82,6 @@ public static partial class PgTargetAdvice
     /// <c>PG_SEQ_SCAN_ADVISORY</c>), or the family's static block when the fact set lacks the key (the
     /// <see cref="Static"/> path).
     /// </summary>
-    /* filled by lane 27 (PG_PLAN_REGRESSION, PG_PARAMETER_SENSITIVITY) and lane 30 (PG_SEQ_SCAN_ADVISORY) */
     private static partial AdviceBlock? ComposePlan(string key, IReadOnlyDictionary<string, Fact> factsByKey) => key switch
     {
         PgTargetFactKeys.PlanRegression => factsByKey.TryGetValue(key, out var regression)
@@ -281,7 +280,7 @@ public static partial class PgTargetAdvice
     /// statement has a trustworthy bucket yet) it is the server-wide mean, and the block says the server's statements got
     /// slower, not that one statement did. The per-statement flip is <c>PG_PLAN_REGRESSION</c>'s.
     /// </summary>
-    /* filled by lane 27, keyed by lane 39 — the ANOMALY_PG_PLAN_REGRESSION arm of ComposeAnomaly delegates here
+    /* The ANOMALY_PG_PLAN_REGRESSION arm of ComposeAnomaly delegates here
        (PgTargetAdvice.Anomaly.cs), so the anomaly's prose lives with its family and the shared prefix routing never
        reaches a SQL Server composer. */
     private static partial AdviceBlock? ComposePlanRegressionAnomaly(IReadOnlyDictionary<string, Fact> factsByKey)

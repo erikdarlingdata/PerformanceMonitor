@@ -21,14 +21,11 @@ namespace PerformanceMonitorLite.Database;
 internal readonly record struct IdRange(long Min, long Max);
 
 /// <summary>
-/// The <c>collection_id</c> range of every row group of an archive file, read from the Parquet footer alone (#11672), and the
-/// pick of the files that can hold a given set of ids. A row group without statistics, a file whose footer could not be read
-/// and a file with no row group can hold any id, so the pick keeps them.
-/// <para>
-/// Ranges are read once per file stamp (path, length, last write) and kept for the process. They are read on their own
-/// connection under their own read lock, before any long hold of a read opens. <see cref="WarmAsync"/> reads them ahead of the
-/// first compare (#12229), one file at a time.
-/// </para>
+/// The <c>collection_id</c> range of each row group of an archive file, from the Parquet footer alone (#11672), and the
+/// pick of files that can hold given ids. A row group without statistics, an unreadable footer and a file with no row
+/// group can hold any id, so they are kept.
+/// <para>Read once per file stamp (path, length, last write), on their own connection and read lock, before a read's long
+/// hold. <see cref="WarmAsync"/> reads them ahead of the first compare (#12229).</para>
 /// </summary>
 internal static class ArchiveIdBounds
 {
@@ -94,12 +91,11 @@ internal static class ArchiveIdBounds
     }
 
     /// <summary>
-    /// #12229: reads the footer ranges of the files <paramref name="table"/>'s archive keeps for a read that starts at
-    /// <paramref name="floorUtc"/> (<see cref="DuckDbInitializer.ArchiveFilesPickedAt"/>), so the first compare finds none missing.
-    /// One file at a time on a private in-memory connection, under one slot of <paramref name="limiter"/> (the shared archive
-    /// limiter by default) and the store's read lock for that file alone, so a writer replacing archive files waits for one footer
-    /// at most. A footer that cannot be read is logged and skipped. A cancellation ends the call quietly with the slot returned.
-    /// Call it holding no store lock. Returns how many footers it read.
+    /// #12229: reads footer ranges of <paramref name="table"/>'s archive files for a read from <paramref name="floorUtc"/>
+    /// (<see cref="DuckDbInitializer.ArchiveFilesPickedAt"/>). One file at a time on a private in-memory connection, under one
+    /// <paramref name="limiter"/> slot (shared archive limiter by default) and the store read lock for that file only, so a
+    /// writer waits for one footer at most. An unreadable footer is logged and skipped, a cancellation ends quietly.
+    /// Call it holding no store lock. Returns footers read.
     /// </summary>
     internal static async Task<int> WarmAsync(
         DuckDbInitializer duckDb, string table, DateTime floorUtc, CancellationToken cancellationToken, ArchiveReadLimiter? limiter = null)

@@ -36,7 +36,6 @@ public static partial class PgTargetAdvice
         "of the generic plan not fitting every parameter. No host CPU percent is known here: pg_stat_kcache counts CPU " +
         "seconds, not cores installed, so read the host's own metrics for the ceiling before adding cores.";
 
-    /* filled by lane 28 */
     private static partial AdviceBlock? ComposeKernel(string key, IReadOnlyDictionary<string, Fact> factsByKey) =>
         key switch
         {
@@ -363,7 +362,7 @@ public static partial class PgTargetAdvice
 
     private static AdviceBlock? s_cpuBurnStatic;
 
-    /* filled by lane 28 — the ANOMALY_PG_CPU_BURN arm of ComposeAnomaly delegates here (PgTargetAdvice.Anomaly.cs), so
+    /* The ANOMALY_PG_CPU_BURN arm of ComposeAnomaly delegates here (PgTargetAdvice.Anomaly.cs), so
        the anomaly's prose lives with its family and the shared prefix routing never reaches a SQL Server composer. */
     private static partial AdviceBlock? ComposeCpuBurnAnomaly(IReadOnlyDictionary<string, Fact> factsByKey)
     {

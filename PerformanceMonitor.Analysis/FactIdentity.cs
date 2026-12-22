@@ -67,6 +67,7 @@ public static class FactIdentity
         PgTargetFactKeys.ReplicationLag,
         PgTargetFactKeys.SlotRetention,
         PgTargetFactKeys.SlotXmin,
+        PgTargetFactKeys.SlotDecodingSpill,
     };
 
     /// <summary>
@@ -134,7 +135,7 @@ public static class FactIdentity
             return subject is null ? null : $"horizon holder `{subject}`";
         if (key == PgTargetFactKeys.ReplicationLag)
             return subject is null ? null : $"standby `{subject}`";
-        if (key == PgTargetFactKeys.SlotRetention || key == PgTargetFactKeys.SlotXmin)
+        if (key == PgTargetFactKeys.SlotRetention || key == PgTargetFactKeys.SlotXmin || key == PgTargetFactKeys.SlotDecodingSpill)
             return subject is null ? null : InDatabase($"slot `{subject}`", fact.DatabaseName);
 
         return null;
