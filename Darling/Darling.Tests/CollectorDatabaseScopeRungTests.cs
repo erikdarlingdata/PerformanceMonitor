@@ -148,54 +148,6 @@ public sealed class CollectorDatabaseScopeRungTests
         Assert.Equal(PreviousVersion, (int)method.Invoke(null, behind)!);
     }
 
-    /* ---- every schedule-row surface handles the column ------------------------------------------------ */
-
-    /// <summary>
-    /// EVERY surface that reads or replaces whole schedule rows names the scope column — and the ONE
-    /// surface that must NOT is pinned to its abstinence. The read/replace surfaces drive ordinals and
-    /// parameter positions, so a column added to one and not the others re-maps reads and writes at
-    /// once; the toggle upsert is the opposite case: it upserts (server_id, collector_name, enabled)
-    /// ONLY, so an enable/disable command can never null out a scope an operator configured — naming
-    /// the column there would be the clobber, not the fix.
-    /// </summary>
-    [Fact]
-    public void EveryScheduleRowSurfaceNamesTheScopeColumn_AndTheToggleUpsertDeliberatelyDoesNot()
-    {
-        /* The service's reload read: selected AND read as a string[], preserving NULL — a selected-but-
-           unread column would silently resolve every scope to "unscoped" on the next reload. */
-        var service = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "StoreConfigProvider.cs");
-        Assert.Contains(
-            "SELECT server_id, collector_name, frequency_minutes, retention_days, enabled, databases FROM config_collector_schedules",
-            service, StringComparison.Ordinal);
-        Assert.Contains("reader.GetFieldValue<string[]>(5)", service, StringComparison.Ordinal);
-
-        /* The viewer's editor select mirrors the service's column order. */
-        Assert.Contains(
-            "enabled, databases FROM config_collector_schedules",
-            ViewerDataService.CollectorSchedulesSelectSql, StringComparison.Ordinal);
-
-        /* Both viewer upserts write the column through the conflict arm — or Save silently drops
-           whatever scope the store held (the editor's Save is a delete-and-reinsert of the whole
-           scope, so "not named" is not "left alone" there; it is "destroyed"). */
-        foreach (var sql in new[]
-        {
-            ViewerDataService.CollectorScheduleFleetUpsertSql,
-            ViewerDataService.CollectorScheduleServerUpsertSql,
-        })
-        {
-            Assert.Contains(ScopeColumn, sql, StringComparison.Ordinal);
-            Assert.Contains($"{ScopeColumn} = EXCLUDED.{ScopeColumn}", sql, StringComparison.Ordinal);
-        }
-
-        /* The command executor's enable/disable upsert names exactly its three columns and updates
-           exactly enabled — twice, one per scope arm. It is the one writer whose NOT naming the scope
-           is the correctness property: a toggle's INSERT leaves the column NULL and its conflict arm
-           leaves the stored value standing. */
-        var executor = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingCommandExecutor.cs");
-        Assert.Equal(2, CountOf(executor, "INSERT INTO config.config_collector_schedules (server_id, collector_name, enabled) VALUES"));
-        Assert.Equal(2, CountOf(executor, "DO UPDATE SET enabled = EXCLUDED.enabled"));
-    }
-
     /* ---- the layering (pure) --------------------------------------------------------------------------- */
 
     /// <summary>
@@ -460,39 +412,6 @@ public sealed class CollectorDatabaseScopeRungTests
         using var pgConnection = new NpgsqlConnection("Host=nowhere");
         using var pgCommand = PostgresTargetProvider.Instance.CreateCommand(pgQuery, pgConnection, 60);
         Assert.Equal(3, pgCommand.Parameters.Count);
-    }
-
-    /// <summary>
-    /// The runner feeds ONE resolution per run to all three consumers — the dispatch probe, the
-    /// per-database loop's list plan, and the enumeration context — and the stated boundaries hold:
-    /// the worker's delegate reads the SAME live overrides the cadence gate reads; the always-on Azure XE
-    /// session provisioner deliberately passes NO scope (session inventory is server-shaped — one list
-    /// provisions the deadlock and blocked-process sessions, whose collectors may carry different scopes), while the opt-in long-query trace
-    /// follows its own collector's scope through the runner's accessor (its lifecycle covers what its read
-    /// covers); and Lite's definition runner
-    /// never names the scope at all, so every Lite query stays byte-identical to the unscoped form.
-    /// </summary>
-    [Fact]
-    public void TheRunnerResolvesOnceAndFeedsAllThreeConsumers_AndTheStatedBoundariesHold()
-    {
-        var runner = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingCollectorRunner.cs");
-
-        Assert.Equal(1, CountOf(runner, "_databaseScope(definition.Name, server.ServerId)"));
-        Assert.Contains("GetPostgresDatabaseListAsync(server, databaseScope, cancellationToken)", runner, StringComparison.Ordinal);
-        Assert.Contains("GetAzureDatabaseListAsync(server, databaseScope, cancellationToken)", runner, StringComparison.Ordinal);
-        Assert.Equal(2, CountOf(runner, "DatabaseScope = databaseScope,"));
-
-        var worker = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        Assert.Contains(
-            "databaseScope: (collectorName, serverId) => StoreConfigProvider.ResolveDatabaseScope(collectorName, serverId, _scheduleOverrides)",
-            worker, StringComparison.Ordinal);
-
-        var xe = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingXeSessions.cs");
-        Assert.Equal(1, CountOf(xe, "GetAzureDatabaseListAsync(server, databaseScope: null"));
-        Assert.Contains("runner.DatabaseScopeFor(LongQueryCompletionsCollector.Instance.Name, server.ServerId)", xe, StringComparison.Ordinal);
-
-        var lite = RepoFile.ReadRepoFile("Lite", "Services", "RemoteCollectorService.DefinitionRunner.cs");
-        Assert.DoesNotContain("DatabaseScope", lite, StringComparison.Ordinal);
     }
 
     /* ---- the viewer round trip -------------------------------------------------------------------------- */

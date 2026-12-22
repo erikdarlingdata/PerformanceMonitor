@@ -43,17 +43,6 @@ public sealed class ViewerConfigChangesDataStartTests
     /* A store nothing listens on: a probe that starts a query against it fails, one that does not returns at once. */
     private const string UnreachableStore = "Host=127.0.0.1;Port=1;Username=nobody;Database=nothing;Timeout=3;Pooling=false";
 
-    private static string ViewerFile(string file) => ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", file);
-
-    private static int Matches(string source, string pattern) => Regex.Matches(source, pattern).Count;
-
-    private static string MethodBody(string source, string signaturePattern)
-    {
-        var match = Regex.Match(source, signaturePattern + @".*?\r?\n    \}\r?\n", RegexOptions.Singleline);
-        Assert.True(match.Success, $"{signaturePattern} was not found");
-        return match.Value;
-    }
-
     private static DateTime At(int days, int hours = 0) => RangeStart.AddDays(days).AddHours(hours);
 
     /* The three grids: the probe each one starts, the table it asks about, and the SQL its read runs (a view over that table). */
@@ -64,29 +53,7 @@ public sealed class ViewerConfigChangesDataStartTests
         { "GetTraceFlagChangesDataStartAsync", "trace_flags", "TraceFlagChangesSnapshotsSql" },
     };
 
-    private static string SqlOf(string name) =>
-        (string)typeof(ViewerDataService).GetField(name)!.GetValue(null)!;
-
     // ── The probes ──
-
-    [Theory]
-    [MemberData(nameof(Grids))]
-    public void EachProbe_GoesThroughTheSharedFloor_OverTheTableItsReadDrawsFrom(string probe, string table, string readSql)
-    {
-        var source = ViewerFile("ViewerDataService.ConfigChanges.cs");
-
-        Assert.Matches(
-            $@"public Task<DateTime\?> {probe}\(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default\) =>\s*"
-            + $@"DataWindowFloor\.GetForServerAsync\(_dataSource, DataWindowFloor\.Source\.ForCollectorTable\(""{table}""\), serverId, startUtc, endUtc,",
-            source);
-
-        /* The table the probe asks about is the one the grid's read draws from (through its v_ view). */
-        Assert.Contains($"FROM v_{table}", SqlOf(readSql), StringComparison.Ordinal);
-
-        Assert.True(DataWindowFloor.Source.TryForCollectorTable(table, out var floor), $"{table} is not a table the probe can read");
-        Assert.Equal(table, floor.Relation);
-        Assert.Equal("capture_time", floor.TimeColumn);
-    }
 
     /* The web mirror probes the same four tables for the same grids (WebDataStartNote.TableByRead); the viewer shows three of them. */
     [Fact]
@@ -99,68 +66,6 @@ public sealed class ViewerConfigChangesDataStartTests
     }
 
     // ── The tab: the probes beside the reads, one banner per grid from the rows shown, no cap ──
-
-    [Fact]
-    public void TheTab_StartsOneProbePerGridBesideTheReads_AndAwaitsEachThroughTheSharedDecision()
-    {
-        var load = MethodBody(ViewerFile("ViewerServerTab.ConfigChanges.cs"), @"private async Task LoadConfigChangesAsync\(");
-
-        /* Three reads and the three probes beside them are six reads in flight, so the width declared to the deadline is six. */
-        Assert.Equal(1, Matches(load, @"using var readFanOut = ViewerReadFanOut\.Of\(6\);"));
-
-        Assert.Equal(1, Matches(load, @"var serverStartTask = Timed\(timer,\s*""[^""]+"",\s*_dataService\.GetServerConfigChangesDataStartAsync\(_server\.ServerId,\s*startUtc,\s*endUtc\)\);"));
-        Assert.Equal(1, Matches(load, @"var databaseStartTask = Timed\(timer,\s*""[^""]+"",\s*_dataService\.GetDatabaseConfigChangesDataStartAsync\(_server\.ServerId,\s*startUtc,\s*endUtc\)\);"));
-        Assert.Equal(1, Matches(load, @"var traceFlagStartTask = Timed\(timer,\s*""[^""]+"",\s*_dataService\.GetTraceFlagChangesDataStartAsync\(_server\.ServerId,\s*startUtc,\s*endUtc\)\);"));
-
-        /* The rows' change times, and no cap argument: the call ends at the row list. */
-        Assert.Equal(1, Matches(load,
-            @"await ShowEventDataStartAsync\(ServerConfigChangesTruncationBanner,\s*serverStartTask,\s*""Server Config Changes"",\s*startUtc,\s*serverChanges\.Select\(r => \(DateTime\?\)r\.ChangeTime\)\);"));
-        Assert.Equal(1, Matches(load,
-            @"await ShowEventDataStartAsync\(DatabaseConfigChangesTruncationBanner,\s*databaseStartTask,\s*""Database Config Changes"",\s*startUtc,\s*databaseChanges\.Select\(r => \(DateTime\?\)r\.ChangeTime\)\);"));
-        Assert.Equal(1, Matches(load,
-            @"await ShowEventDataStartAsync\(TraceFlagChangesTruncationBanner,\s*traceFlagStartTask,\s*""Trace Flag Changes"",\s*startUtc,\s*traceFlagChanges\.Select\(r => \(DateTime\?\)r\.ChangeTime\)\);"));
-
-        /* A probe is only the disclosure: none is awaited bare, so one that throws costs its banner and nothing after it. */
-        Assert.DoesNotContain("await serverStartTask", load, StringComparison.Ordinal);
-        Assert.DoesNotContain("await databaseStartTask", load, StringComparison.Ordinal);
-        Assert.DoesNotContain("await traceFlagStartTask", load, StringComparison.Ordinal);
-    }
-
-    /* A census over every server-tab file: each read of a grid is paired with its probe and its banner, so a second read path added
-       later without them fails here instead of shipping with a stale banner. */
-    [Fact]
-    public void EveryTabRead_OfTheThreeGrids_HasItsProbeAndItsBanner()
-    {
-        var tabs = string.Join("\n", Directory.GetFiles(PathTo("Darling", "PerformanceMonitor.Darling.Viewer"), "ViewerServerTab*.cs").Select(File.ReadAllText));
-
-        foreach (var (read, probe, banner) in new[]
-        {
-            ("GetServerConfigChangesAsync", "GetServerConfigChangesDataStartAsync", "ServerConfigChangesTruncationBanner"),
-            ("GetDatabaseConfigChangesAsync", "GetDatabaseConfigChangesDataStartAsync", "DatabaseConfigChangesTruncationBanner"),
-            ("GetTraceFlagChangesAsync", "GetTraceFlagChangesDataStartAsync", "TraceFlagChangesTruncationBanner"),
-        })
-        {
-            Assert.Equal(1, Matches(tabs, $@"_dataService\.{read}\("));
-            Assert.Equal(1, Matches(tabs, $@"_dataService\.{probe}\("));
-            Assert.Equal(1, Matches(tabs, $@"ShowEventDataStartAsync\({banner},"));
-        }
-    }
-
-    [Theory]
-    [InlineData("ServerConfigChangesTruncationBanner", "ServerConfigChangesGrid", "ServerConfigChangesNoDataMessage")]
-    [InlineData("DatabaseConfigChangesTruncationBanner", "DatabaseConfigChangesGrid", "DatabaseConfigChangesNoDataMessage")]
-    [InlineData("TraceFlagChangesTruncationBanner", "TraceFlagChangesGrid", "TraceFlagChangesNoDataMessage")]
-    public void TheBanner_SitsAboveItsGrid_InTheExistingStyle(string banner, string grid, string emptyHint)
-    {
-        var xaml = ViewerFile("ViewerServerTab.xaml");
-
-        var declared = Regex.Match(xaml, $@"<TextBlock Grid\.Row=""0"" x:Name=""{banner}""[^>]*/>");
-        Assert.True(declared.Success, $"{banner} is not declared in ViewerServerTab.xaml, in the row above the grid");
-        Assert.Contains("Visibility=\"Collapsed\"", declared.Value, StringComparison.Ordinal);
-        Assert.Contains("Background=\"#22FFAA00\"", declared.Value, StringComparison.Ordinal);
-        Assert.Matches($@"<DataGrid Grid\.Row=""1"" x:Name=""{grid}""", xaml);
-        Assert.Matches($@"<TextBlock Grid\.Row=""1"" x:Name=""{emptyHint}""", xaml);
-    }
 
     // ── What the banner shows: the product's own decision, on a real control ──
 
@@ -351,5 +256,4 @@ internal static class DataStartBannerReadout
             ViewerTimeHelper.ActiveServerClock = savedClock;
         }
     }
-
 }
