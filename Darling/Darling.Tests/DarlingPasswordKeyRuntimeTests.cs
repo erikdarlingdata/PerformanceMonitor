@@ -18,7 +18,7 @@ namespace Darling.Tests;
 /// <summary>
 /// The store-free half of the password key runtime (#5366): the self-test that judges a kept key file, the reset verb's
 /// text and grammar, the ring a web write sees before the start finishes, and the source pins that keep the start where
-/// it must be (after migrations and provisioning, before any collection) and the per-sweep check in the loop.
+/// it must be (after migrations and provisioning, before any collection).
 /// </summary>
 public sealed class DarlingPasswordKeyRuntimeTests
 {
