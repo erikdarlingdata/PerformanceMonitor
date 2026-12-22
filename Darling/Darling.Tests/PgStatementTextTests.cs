@@ -38,6 +38,8 @@ namespace Darling.Tests;
 /// length, whose failure mode is SILENTLY missing text. Inline cannot dangle. The cost is cross-server dedup, a
 /// few hundred MB on the measured fleet against a store whose Query Store plan XML alone was 43 GB.</para>
 /// </summary>
+/* #1776 own-store: the one live fact mints its own scratch database through ScratchPostgres and never touches
+   another test's store. */
 public sealed class PgStatementTextTests
 {
     /// <summary>
@@ -200,8 +202,6 @@ public sealed class PgStatementTextTests
         Assert.Contains("GROUP BY differenced.queryid, database_id", sql, StringComparison.Ordinal);
     }
 
-    /* #1776 own-store: this fact mints its own scratch database through ScratchPostgres and never touches
-       another test's store. */
     /// <summary>
     /// The text refresh rides the statement-stats collector's success (the worker's own run), fetches on its own cadence
     /// rather than on every run, and a fetch that fails leaves the run alone: losing text is a degraded read, losing a

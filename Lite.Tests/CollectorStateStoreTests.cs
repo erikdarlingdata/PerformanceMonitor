@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using Lite.Tests.Helpers;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Tests;
 using Xunit;

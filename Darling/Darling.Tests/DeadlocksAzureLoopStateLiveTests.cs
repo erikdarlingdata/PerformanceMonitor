@@ -148,7 +148,17 @@ public sealed class DeadlocksAzureLoopStateLiveTests
 
         await using var postgres = NpgsqlDataSource.Create(connectionString!);
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
-        var provider = new FakeTargetProvider(new Dictionary<string, object[][]>());
+        var withPlan = runner.ShouldCapturePlanXmlFor(DeadlocksCollector.Instance.Name, LiveServerId, serverCapturePlans: null);
+        object[][] Rows(string database) =>
+        [
+            withPlan
+                ? [T1, "process1", "<deadlock id='" + database + "'/>", DBNull.Value, DBNull.Value]
+                : [T1, "process1", "<deadlock id='" + database + "'/>", DBNull.Value],
+        ];
+        var provider = new FakeTargetProvider(new Dictionary<string, object[][]>
+        {
+            ["master"] = Rows("master"), ["alpha"] = Rows("alpha"), ["zeta"] = Rows("zeta"),
+        });
         var databasesRead = 0;
         runner.TargetProviderOverrideForTests = _ => provider;
         runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "master", "alpha", "zeta" });
