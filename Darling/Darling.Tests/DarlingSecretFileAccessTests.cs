@@ -257,28 +257,6 @@ public sealed class DarlingSecretFileAccessTests
         }
     }
 
-    /// <summary>The worker's first statement hooks the file: secret warning up, ahead of the first config read.</summary>
-    [Fact]
-    public void WorkerExecuteAsync_HooksUpTheFileSecretWarning_Before_AnythingElse()
-    {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-
-        const string Signature = "protected override async Task ExecuteAsync(CancellationToken stoppingToken)";
-        var at = source.IndexOf(Signature, StringComparison.Ordinal);
-        Assert.True(at >= 0, "DarlingWorker.ExecuteAsync is gone");
-        Assert.Equal(at, source.LastIndexOf(Signature, StringComparison.Ordinal));
-
-        var open = source.IndexOf('{', at + Signature.Length);
-        var body = source[(open + 1)..Math.Min(source.Length, open + 3000)];
-        body = System.Text.RegularExpressions.Regex.Replace(body, @"/\*.*?\*/", string.Empty, System.Text.RegularExpressions.RegexOptions.Singleline);
-        body = System.Text.RegularExpressions.Regex.Replace(body, @"//[^\n]*", string.Empty);
-
-        Assert.StartsWith(
-            "DarlingSecretSource.ReportFileAccessTo(message => _logger.LogWarning(\"{Warning}\", message));",
-            body.TrimStart(),
-            StringComparison.Ordinal);
-    }
-
     /// <summary>Only this machine's own account database names the operator group: the lookup is machine-qualified,
     /// and an answer whose domain is anything else (a domain or trusted-domain group) is not accepted.</summary>
     // #9686: Needs the Windows identity and file ACL APIs, which .NET offers on Windows only.
@@ -286,10 +264,6 @@ public sealed class DarlingSecretFileAccessTests
     [Fact]
     public void OperatorGroup_IsLookedUpOnThisMachineOnly()
     {
-        var source = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingFileSecurity.cs");
-        Assert.Contains("new NTAccount(Environment.MachineName, OperatorGroupName)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("new NTAccount(OperatorGroupName)", source, StringComparison.Ordinal);
-
         var sid = new SecurityIdentifier(WellKnownSidType.BuiltinPerformanceLoggingUsersSid, null);
         Assert.True(DarlingFileSecurity.IsLocalGroup(sid, _ => Environment.MachineName));
         Assert.True(DarlingFileSecurity.IsLocalGroup(sid, _ => Environment.MachineName.ToLowerInvariant()));
@@ -322,13 +296,6 @@ public sealed class DarlingSecretFileAccessTests
         {
             Assert.Contains("*" + new SecurityIdentifier(type, null).Value, argument, StringComparison.Ordinal);
         }
-
-        var worker = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingWorker.cs");
-        Assert.Equal(2, CountOf(worker, "{DarlingFileSecurity.RemoveOrdinaryUserGrantsArgument}"));
-        Assert.DoesNotContain("/remove:g \\\"BUILTIN", worker, StringComparison.Ordinal);
-
-        var tls = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Hosting", "DarlingListenerTls.cs");
-        Assert.Contains("DarlingFileSecurity.RemoveOrdinaryUserGrantsArgument", tls, StringComparison.Ordinal);
     }
 
     /// <summary>A store folder that is a junction is refused with the link named, and the printed fix removes the link

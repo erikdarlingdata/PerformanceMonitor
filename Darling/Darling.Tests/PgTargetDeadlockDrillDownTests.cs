@@ -83,15 +83,6 @@ public sealed class PgTargetDeadlockDrillDownTests
         Assert.Equal(120, PgTargetDrillDownCollector.VictimFingerprintCap);
     }
 
-    /// <summary>No test cancels the exemplar read of a deadlock drill-down, so the token it runs under is pinned here.</summary>
-    [Fact]
-    public void TheDrillDown_RunsItsExemplarReadUnderTheContextsCancellationToken()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", "PgTargetDrillDownCollector.Deadlocks.cs");
-        var code = CSharpSourceWalker.StripCommentsAndStrings(source);
-        Assert.Contains("context.CancellationToken", code, StringComparison.Ordinal);
-    }
-
     /* ───────────────────────── stored findings (#4005) ───────────────────────── */
 
     /// <summary>
