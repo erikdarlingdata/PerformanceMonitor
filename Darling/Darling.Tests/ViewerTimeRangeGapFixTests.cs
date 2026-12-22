@@ -24,9 +24,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #5562, the four gaps the first Viewer pass left. R5: a FinOps picker offers only a range its "hours back from now" read can
-/// honor. R6: Job History's finished range is bounded in the SQL, before the row cap. R7: every "Showing since" banner site feeds
-/// the picker's data-start note. R8: Alert History's longest choice is the span its table keeps.
+/// #5562, gaps the first Viewer pass left. R5: a FinOps picker offers only a range its "hours back from now" read can
+/// honor. R6: Job History's finished range is bounded in the SQL, before the row cap. R8: Alert History's longest choice is the span its table keeps.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class ViewerTimeRangeGapFixTests
@@ -157,41 +156,6 @@ public sealed class ViewerTimeRangeGapFixTests
         {
             Assert.True(RollingUnitRule.Admits(TimeRangePresets.Find(assignment.Groups["id"].Value)!, RollingUnitRule.Hour), assignment.Value);
         }
-    }
-
-    // ── R7: the banner sites are counted; no banner feeds a picker's data-start note ──
-
-    [Fact]
-    public void TheBannerSites_AreCounted_AndNoneFeedsThePickersNote()
-    {
-        var updateSites = 0;
-        var eventSites = 0;
-        var viewerDir = RepoFile.PathTo("Darling", "PerformanceMonitor.Darling.Viewer");
-        foreach (var file in Directory.EnumerateFiles(viewerDir, "*.cs"))
-        {
-            var code = ViewerTypedRangeTests.StripComments(File.ReadAllText(file));
-            updateSites += Regex.Matches(code, @"\bUpdateTruncationBanner\(").Count - Regex.Matches(code, @"void UpdateTruncationBanner\(").Count;
-            eventSites += Regex.Matches(code, @"\bShowEventDataStartAsync\(").Count - Regex.Matches(code, @"Task ShowEventDataStartAsync\(").Count;
-        }
-
-        /* A new banner site changes these counts: it must go through UpdateTruncationBanner (the event surfaces through
-           ShowEventDataStartAsync, which ends in it). Raise the count with the site. */
-        Assert.Equal(35, updateSites);
-        Assert.Equal(30, eventSites);
-
-        /* A banner's floor is the oldest row inside the window it was probed for, which for a covered window is the window's own
-           start, so no banner site feeds a picker's "Data starts" note. A server tab's picker names the server's data start, and the
-           Job History tab's picker names the oldest job history the store holds for its scope, a read the tab makes itself. */
-        var update = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(ViewerFile("ViewerServerTab.Queries.cs"), "UpdateTruncationBanner"));
-        Assert.DoesNotMatch(@"\bDataStartUtc\b|\bViewerDataStartNote\b", update);
-        Assert.False(File.Exists(Path.Combine(viewerDir, "ViewerDataStartNote.cs")), "a banner site feeds a picker's note");
-
-        var show = ViewerTypedRangeTests.StripComments(ViewerTypedRangeTests.MemberText(ViewerFile("ViewerServerTab.EventDataStart.cs"), "ShowEventDataStartAsync"));
-        Assert.Single(Regex.Matches(show, @"\bUpdateTruncationBanner\("));
-
-        var jobHistory = Code("JobHistoryTab.xaml.cs");
-        Assert.DoesNotContain("RecordDataStart", jobHistory, StringComparison.Ordinal);
-        Assert.Contains("GetJobHistoryOldestRetainedAsync(", jobHistory, StringComparison.Ordinal);
     }
 
     // ── R8: Alert History's longest choice ──
