@@ -311,6 +311,7 @@
                               PreviewMouseWheel="PlanScrollViewer_PreviewMouseWheel"
                               PreviewMouseLeftButtonDown="PlanScrollViewer_PreviewMouseLeftButtonDown"
                               PreviewMouseMove="PlanScrollViewer_PreviewMouseMove"
+                              LostMouseCapture="PlanScrollViewer_LostMouseCapture"
                               PreviewMouseLeftButtonUp="PlanScrollViewer_PreviewMouseLeftButtonUp"
                               ScrollChanged="PlanScrollViewer_ScrollChanged">
                     <Canvas x:Name="PlanCanvas" ClipToBounds="False"
@@ -341,6 +342,7 @@
                                     Width="16" Height="18" Background="Transparent" Cursor="SizeNWSE"
                                     MouseLeftButtonDown="MinimapResizeGrip_MouseLeftButtonDown"
                                     MouseMove="MinimapResizeGrip_MouseMove"
+                                    LostMouseCapture="MinimapResizeGrip_LostMouseCapture"
                                     MouseLeftButtonUp="MinimapResizeGrip_MouseLeftButtonUp"
                                     ToolTip="Drag to resize">
                                 <Canvas Width="10" Height="10" VerticalAlignment="Center" HorizontalAlignment="Center">

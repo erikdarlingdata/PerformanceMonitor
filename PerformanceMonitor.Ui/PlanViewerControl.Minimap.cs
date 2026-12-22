@@ -380,7 +380,7 @@ public partial class PlanViewerControl
 
         if (e.LeftButton != MouseButtonState.Pressed)
         {
-            _minimapResizing = false;
+            EndMinimapResize((UIElement)sender);
             return;
         }
 
@@ -401,9 +401,19 @@ public partial class PlanViewerControl
     private void MinimapResizeGrip_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (!_minimapResizing) return;
-        _minimapResizing = false;
-        ((UIElement)sender).ReleaseMouseCapture();
+        EndMinimapResize((UIElement)sender);
         e.Handled = true;
+    }
+
+    private void MinimapResizeGrip_LostMouseCapture(object sender, MouseEventArgs e)
+    {
+        if (_minimapResizing) EndMinimapResize((UIElement)sender);
+    }
+
+    private void EndMinimapResize(UIElement grip)
+    {
+        _minimapResizing = false;
+        grip.ReleaseMouseCapture();
         RenderMinimap();
     }
 }

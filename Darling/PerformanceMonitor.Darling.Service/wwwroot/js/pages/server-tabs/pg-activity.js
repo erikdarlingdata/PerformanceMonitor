@@ -404,12 +404,12 @@ export const PG_CRON_JOB_COLUMNS = [
 
 /* #12096, #12097: the stored snapshots behind get_pg_disk_usage's archiving and disk figures. */
 export const PG_DISK_USAGE_COLUMNS = [
-  { key: "captured_at", label: "Captured" },
-  { key: "failed_count", label: "Archive Failures" },
-  { key: "archive_ready_files", label: "Files Waiting" },
-  { key: "wal_dir_bytes", label: "pg_wal Bytes" },
-  { key: "temp_dir_bytes", label: "Temp Bytes" },
-  { key: "log_dir_bytes", label: "Log Dir Bytes" },
+  { key: "captured_at", label: "Captured", format: "time" },
+  { key: "failed_count", label: "Archive Failures", format: "int" },
+  { key: "archive_ready_files", label: "Files Waiting", format: "int" },
+  { key: "wal_dir_bytes", label: "pg_wal Size", format: "bytes" },
+  { key: "temp_dir_bytes", label: "Temp Size", format: "bytes" },
+  { key: "log_dir_bytes", label: "Log Dir Size", format: "bytes" },
 ];
 
 /* #12132: the workers of get_pg_autovacuum_workers' newest sample. */

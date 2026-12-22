@@ -1369,7 +1369,8 @@ public partial class PlanViewerControl
         ParametersHeader.Text = ParameterCard.HeaderText(parameters.Count);
         SetInsightQuiet(ParametersHeader, ParamsAccentBrush, ParametersAccent, isEmpty: false);
 
-        var columns = ParameterCard.Columns(parameters);
+        var givenUnknown = ParameterCard.ParametersGivenUnknown(parameters, statement.StatementText, maskedText);
+        var columns = ParameterCard.Columns(parameters, givenUnknown);
         var allCompiledNull = parameters.All(p => p.CompiledValue == null);
 
         /* The grid is never wider than its card, which cuts what is past its edge with no ellipsis. The name column shares the
@@ -1414,7 +1415,7 @@ public partial class PlanViewerControl
         {
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            var row = ParameterCard.Row(param, allCompiledNull);
+            var row = ParameterCard.Row(param, allCompiledNull, givenUnknown.Contains(param.Name));
 
             AddParamCell(grid, rowIndex, 0, row.Name, valueBrush, FontWeights.SemiBold);
             AddParamCell(grid, rowIndex, 1, row.DataType, valueBrush);

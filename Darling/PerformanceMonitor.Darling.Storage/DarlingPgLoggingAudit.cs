@@ -236,7 +236,7 @@ public static class DarlingPgLoggingAudit
                       + "(the redaction pass plan capture applies, capped, withheld when it cannot be read to its end), "
                       + "and a keyed fingerprint. Bound parameter values from the DETAIL line are never stored. "
                       + "get_pg_top_queries is still the per-shape aggregate these lines sharpen.",
-            Recommended: "A millisecond threshold sized to the workload, never 0 - 1000 is a common starting "
+            Recommended: "A millisecond threshold sized to the workload, never 0. 1,000 is a common starting "
                          + "point on an OLTP workload; lower it as the volume proves tolerable. "
                          + "auto_explain.log_min_duration is the separate threshold for PLANS and is judged by "
                          + ReadinessTool + ".",
