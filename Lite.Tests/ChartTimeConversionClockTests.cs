@@ -7,9 +7,6 @@
  */
 
 using System;
-using System.IO;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Services;
@@ -27,10 +24,10 @@ namespace PerformanceMonitorLite.Tests;
 /// axis read it back as: a US Eastern server's 15:00 UTC sample from 1 March, viewed in September, was labelled
 /// 16:00 UTC.
 ///
-/// <para>The tests hold that two ways. Pure checks on what a chart composes: the instant read back in each display
-/// zone in winter, in summer and across the repeated hour, and the old one-offset shape for contrast. And source pins
-/// that the Overview lanes plot each sample's instant, and that the three History windows plot the instant and word
-/// their axis, hover and summary in the display zone; those are WPF controls this suite does not instantiate.</para>
+/// <para>These are pure checks on what a chart composes: the instant read back in each display zone in winter, in
+/// summer and across the repeated hour, and the old one-offset shape for contrast. That the Overview lanes and the
+/// three History windows plot each sample's instant and word it in the display zone is run over seeded rows in
+/// <c>ChartUtcFrameBehaviourTests</c>.</para>
 /// </summary>
 /* Names ServerTimeHelper, whose clock and display mode are process-wide mutable statics that other classes write;
    joins the collection every class that touches them uses, so none of those runs between two reads of this one. */
@@ -103,75 +100,6 @@ public sealed class ChartTimeConversionClockTests
         Assert.Equal(utc.AddHours(1), ServerTimeHelper.ConvertForDisplay(plotted, TimeDisplayMode.UTC, clock));
     }
 
-    /// <summary>
-    /// The Overview lanes plot each sample's own instant and pin the axis to the window's instants: nothing is
-    /// converted through the clock, and no offset is added to a whole series. Comments are stripped first, so a
-    /// sentence that names an old shape cannot fail the pin.
-    /// </summary>
-    [Fact]
-    public void OverviewLanes_PlotEachSamplesOwnInstant_AndPinTheAxisToTheWindowsInstants()
-    {
-        var source = CodeOnly(ReadLite("Controls", "CorrelatedTimelineLanesControl.xaml.cs"));
-
-        var refresh = MethodBody(source, "public async Task<string?> RefreshAsync(");
-        Assert.DoesNotContain("AddMinutes(", refresh, StringComparison.Ordinal);
-        Assert.DoesNotContain("utcOffset", refresh, StringComparison.Ordinal);
-        Assert.DoesNotContain("UtcOffsetMinutes", refresh, StringComparison.Ordinal);
-        Assert.DoesNotContain("ToServerTime(", refresh, StringComparison.Ordinal);
-        Assert.Contains("d.SampleTimeUtc.ToOADate()", refresh, StringComparison.Ordinal);
-        Assert.Contains("d.CollectionTime.ToOADate()", refresh, StringComparison.Ordinal);
-
-        var sync = MethodBody(source, "void SyncXAxes(");
-        Assert.DoesNotContain("AddMinutes(", sync, StringComparison.Ordinal);
-        Assert.DoesNotContain("utcOffset", sync, StringComparison.Ordinal);
-        Assert.Contains("GetXAxisWindow(hoursBack, fromDate, toDate, DateTime.UtcNow)", sync, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Each History window plots the collection time as it is stored (the naive-UTC instant), draws its ticks on the
-    /// display-zone axis, hands its hover the display zone, and words its first/last sample summary in that zone (#4766).
-    /// </summary>
-    [Theory]
-    [InlineData("ProcedureHistoryWindow.xaml.cs")]
-    [InlineData("QueryStatsHistoryWindow.xaml.cs")]
-    [InlineData("QueryStoreHistoryWindow.xaml.cs")]
-    public void HistoryWindows_PlotTheCollectionTimeAsTheInstant_AndWordItInTheDisplayZone(string file)
-    {
-        var source = CodeOnly(ReadLite("Windows", file));
-
-        Assert.DoesNotContain("UtcOffsetMinutes", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("ToServerTime(", source, StringComparison.Ordinal);
-        Assert.Contains("Select(r => r.CollectionTime.ToOADate())", source, StringComparison.Ordinal);
-        Assert.Contains("Axes.DateTimeTicksBottomUtc(_displayZone)", source, StringComparison.Ordinal);
-        Assert.DoesNotContain("DateTimeTicksBottomDateChange", source, StringComparison.Ordinal);
-        Assert.Contains("new ChartHoverHelper(HistoryChart, unit, displayZone: _displayZone)", source, StringComparison.Ordinal);
-
-        /* The summary range is worded in that same zone, read once, through FormatInstant, which adds the instant's UTC
-           offset in the repeated autumn hour (#4766); HistoryGridZoneTests pins it further. */
-        Assert.Contains("var zone = _displayZone();", source, StringComparison.Ordinal);
-        Assert.Contains("ServerTimeHelper.FormatInstant(_historyData.First().CollectionTime, zone, \"MM/dd HH:mm\")", source, StringComparison.Ordinal);
-        Assert.Contains("ServerTimeHelper.FormatInstant(_historyData.Last().CollectionTime, zone, \"MM/dd HH:mm\")", source, StringComparison.Ordinal);
-    }
-
     /* The text of the method that starts at the signature, up to its closing brace: these files indent members by four
        spaces, so the first "\n    }\n" after the signature is the end of that member. */
-    private static string MethodBody(string source, string signature)
-    {
-        var start = source.IndexOf(signature, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"'{signature}' is no longer in the source; update this pin.");
-        var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
-        Assert.True(end > start, $"the end of '{signature}' was not found.");
-        return source[start..end];
-    }
-
-    /* Line and block comments removed, and line endings normalised, so a pin reads code only. */
-    private static string CodeOnly(string source)
-    {
-        var lf = source.Replace("\r\n", "\n");
-        lf = Regex.Replace(lf, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        return Regex.Replace(lf, @"//[^\n]*", string.Empty);
-    }
-
-    private static string ReadLite(string folder, string file, [CallerFilePath] string thisFile = "") =>
-        File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "Lite", folder, file)));
 }

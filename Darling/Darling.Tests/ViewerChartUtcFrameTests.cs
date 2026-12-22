@@ -8,205 +8,168 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Windows;
+using Npgsql;
+using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
+using ScottPlot.WPF;
 using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: the test mints its own scratch database through ScratchPostgres. */
 /// <summary>
-/// #4766: a viewer chart's X value is the naive-UTC instant. The display mode applies to TEXT only: the tick labels
-/// (<c>DateTimeTicksBottomUtc</c>), the hover and crosshair labels (a display zone passed to <c>ChartHoverHelper</c> and
-/// set on the crosshair manager), and the CSV export. Ticks sit at whole wall times of the display zone. These source
-/// pins read every file of the viewer, so a chart added later that plots a display-time X, or draws its axis or hover
-/// in the old frame, fails here and not on a screen in another time zone.
+/// #4766: a viewer chart's X value is the naive-UTC instant. The display mode applies to TEXT only: the axis ticks and the
+/// hover and crosshair labels are worded in the display zone, here the monitored server's own clock. A chart that plots a
+/// display-time X, or words its axis or hover in another zone, is wrong by the server's offset and nothing on the screen
+/// says so.
 /// </summary>
-[Trait("Stage", "Guard")] // #5798: walks the repo tree, so the guard stage runs it
+[Collection("application-theme")]
 public sealed class ViewerChartUtcFrameTests
 {
-    private static string RepoRoot([CallerFilePath] string thisFile = "")
-        => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
-
-    private static string ViewerDirectory()
-        => Path.Combine(RepoRoot(), "Darling", "PerformanceMonitor.Darling.Viewer");
-
-    private static string StripComments(string source)
-        => Regex.Replace(source, @"/\*.*?\*/|//[^\r\n]*", "", RegexOptions.Singleline);
-
-    /// <summary>Every viewer source file with its comments removed (a pin reads code, not the prose around it).</summary>
-    private static List<(string File, string Code)> ViewerSources()
-    {
-        var separator = Path.DirectorySeparatorChar;
-        return Directory.EnumerateFiles(ViewerDirectory(), "*.cs", SearchOption.AllDirectories)
-            .Where(p => !p.Contains($"{separator}obj{separator}") && !p.Contains($"{separator}bin{separator}"))
-            .OrderBy(p => p, StringComparer.Ordinal)
-            .Select(p => (Path.GetFileName(p), StripComments(File.ReadAllText(p))))
-            .ToList();
-    }
-
-    /// <summary>The statement around <paramref name="index"/>: from the previous <c>;</c>, <c>{</c> or <c>}</c> to the
-    /// next <c>;</c>.</summary>
-    private static string StatementAround(string code, int index)
-    {
-        var start = code.LastIndexOfAny([';', '{', '}'], Math.Max(0, index - 1)) + 1;
-        var end = code.IndexOf(';', index);
-        return code[start..(end < 0 ? code.Length : end)];
-    }
-
-    /// <summary>The text between the parenthesis at <paramref name="open"/> and its match.</summary>
-    private static string ArgumentsAt(string code, int open)
-    {
-        var depth = 0;
-        for (var i = open; i < code.Length; i++)
-        {
-            if (code[i] == '(')
-            {
-                depth++;
-            }
-            else if (code[i] == ')' && --depth == 0)
-            {
-                return code[(open + 1)..i];
-            }
-        }
-
-        return code[(open + 1)..];
-    }
-
-    /// <summary>A projection to display time feeds a chart when its statement turns the value into a plotted number or
-    /// an axis limit, or assigns a window bound that becomes one.</summary>
-    private static readonly Regex FeedsAChart = new(
-        @"ToOADate\s*\(|SetLimitsX\s*\(|\b(?:rangeStart|rangeEnd|xMin|xMax|xStart|xEnd)\s*=",
-        RegexOptions.CultureInvariant);
+    private const int ServerId = -973114;
+    private const string ServerName = "viewer-chart-frame";
+    private const int OffsetMinutes = -420;
 
     [Fact]
-    public void NoDisplayTimeProjectionFeedsAChartX()
+    public async Task TheServerTabsCharts_PlotTheStoredInstant_AndWordItOnTheServersClock()
     {
-        var offenders = new List<string>();
-        var forDisplayCalls = 0;
+        var store = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(store), "Set DARLING_TEST_PG to run the live viewer chart test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(store!, ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
 
-        foreach (var (file, code) in ViewerSources())
+        var recent = DateTime.UtcNow.AddMinutes(-20);
+        var at = new DateTime(recent.Year, recent.Month, recent.Day, recent.Hour, recent.Minute, 0, DateTimeKind.Unspecified);
+        Task Seed(string sql, params object[] more) => DarlingMcpTestData.ExecAsync(connection, ct, sql,
+            new object[] { CollectionIdGenerator.Next(), at, ServerId, ServerName }.Concat(more).ToArray());
+
+        await Seed("INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization) VALUES ($1, $2, $3, $4, $5, 40, 5)",
+            at.AddMinutes(OffsetMinutes));
+        await Seed("INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, total_server_memory_mb, target_server_memory_mb, buffer_pool_mb) VALUES ($1, $2, $3, $4, 65536, 50000, 60000, 40000)");
+        await Seed("INSERT INTO latch_stats (collection_id, collection_time, server_id, server_name, latch_class, waiting_requests_count, wait_time_ms, max_wait_time_ms, delta_waiting_requests_count, delta_wait_time_ms, delta_max_wait_time_ms, sample_interval_seconds) VALUES ($1, $2, $3, $4, 'BUFFER', 10, 2000, 5, 5, 1000, 1, 60)");
+        await Seed("INSERT INTO session_stats (collection_id, collection_time, server_id, server_name, program_name, connection_count, running_count, sleeping_count, dormant_count) VALUES ($1, $2, $3, $4, 'App1', 7, 1, 6, 0)");
+        await Seed("INSERT INTO cpu_scheduler_stats (collection_id, collection_time, server_id, server_name, max_workers_count, scheduler_count, cpu_count, total_runnable_tasks_count, total_work_queue_count, total_current_workers_count, avg_runnable_tasks_count, total_active_request_count, total_queued_request_count, total_blocked_task_count, total_active_parallel_thread_count, runnable_percent, worker_thread_exhaustion_warning, runnable_tasks_warning, blocked_tasks_warning, queued_requests_warning, total_physical_memory_kb, available_physical_memory_kb, physical_memory_pressure_warning, total_node_count, nodes_online_count, offline_cpu_count, offline_cpu_warning) VALUES ($1, $2, $3, $4, 512, 8, 8, 60, 5, 100, 7.5, 40, 12, 2, 20, 12.5, false, true, false, true, 65536000, 32768000, false, 1, 1, 0, false)");
+        var fixture = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "SystemHealth", "sp_server_diagnostics_system.xml"));
+        var xml = Regex.Replace(fixture, "timestamp=\"[^\"]*\"", "timestamp=\"" + at.ToString("yyyy-MM-ddTHH:mm:ss.000'Z'", CultureInfo.InvariantCulture) + "\"");
+        await Seed("INSERT INTO system_health_events (system_health_event_id, collection_time, server_id, server_name, event_time, event_type, event_xml) VALUES ($1, $2, $3, $4, $2, $5, $6)",
+            SystemHealthParser.SpServerDiagnosticsEvent, xml);
+
+        InTheme(async () =>
         {
-            /* FormatForDisplay is the text form of ForDisplay (#4766): a statement that words a display time and also
-               plots a number or sets an axis limit is the same mistake, and the calls the sites moved to still count. */
-            foreach (var call in Regex.Matches(code, @"\b(?:Format)?ForDisplay\s*\(").Cast<Match>())
+            var modeBefore = ViewerTimeHelper.CurrentDisplayMode;
+            var clockBefore = ViewerTimeHelper.ActiveServerClock;
+            var tab = new ViewerServerTab(viewer, new DarlingServer(ServerId, ServerName, ServerName, isEnabled: true, sqlMajorVersion: 16));
+            try
             {
-                forDisplayCalls++;
-                if (FeedsAChart.IsMatch(StatementAround(code, call.Index)))
+                ViewerTimeHelper.CurrentDisplayMode = TimeDisplayMode.ServerTime;
+                ViewerTimeHelper.ActiveServerClock = ServerClock.FixedOffset(OffsetMinutes);
+                foreach (var load in new[]
                 {
-                    offenders.Add($"{file}: {StatementAround(code, call.Index).Trim()}");
-                }
-            }
-
-            /* A method group hands the renderer a projection to display time for every X it plots. */
-            foreach (var group in Regex.Matches(code, @"ViewerTimeHelper\.ForDisplay\b\s*(?![\s(])").Cast<Match>())
-            {
-                offenders.Add($"{file}: ForDisplay used as a method group near '{StatementAround(code, group.Index).Trim()}'");
-            }
-        }
-
-        Assert.True(forDisplayCalls >= 40, $"only {forDisplayCalls} ForDisplay calls were found; check the matcher");
-        Assert.Empty(offenders);
-    }
-
-    [Fact]
-    public void NoViewerChartUsesADisplayFrameAxis()
-    {
-        var offenders = new List<string>();
-        var utcAxes = 0;
-
-        foreach (var (file, code) in ViewerSources())
-        {
-            if (Regex.IsMatch(code, @"\.DateTimeTicksBottomDateChange\s*\("))
-            {
-                offenders.Add($"{file}: DateTimeTicksBottomDateChange");
-            }
-
-            if (Regex.IsMatch(code, @"\.DateTimeTicksBottom\s*\("))
-            {
-                offenders.Add($"{file}: DateTimeTicksBottom");
-            }
-
-            foreach (var axis in Regex.Matches(code, @"\.DateTimeTicksBottomUtc\s*\(").Cast<Match>())
-            {
-                utcAxes++;
-                var arguments = ArgumentsAt(code, axis.Index + axis.Length - 1);
-                // DisplayZoneFor is the display zone on a named server's clock (#10653: the PerfCast chart draws on its selected server's).
-                if (!arguments.Contains("ViewerTimeHelper.CurrentDisplayZone", StringComparison.Ordinal)
-                    && !arguments.Contains("ViewerTimeHelper.FleetWideZone", StringComparison.Ordinal)
-                    && !arguments.Contains("ViewerTimeHelper.DisplayZoneFor", StringComparison.Ordinal))
+                    "LoadOverviewChartsAsync", "LoadCpuAsync", "LoadMemoryAsync", "LoadLatchSpinlockAsync", "LoadSessionStatsAsync", "LoadSystemEventsAsync",
+                })
                 {
-                    offenders.Add($"{file}: DateTimeTicksBottomUtc without ViewerTimeHelper.CurrentDisplayZone, ViewerTimeHelper.FleetWideZone or ViewerTimeHelper.DisplayZoneFor");
+                    await Load(tab, load, new object?[] { null });
                 }
-            }
-        }
 
-        Assert.True(utcAxes >= 57, $"only {utcAxes} UTC time axes were found, expected at least 57");
-        Assert.Empty(offenders);
-    }
-
-    [Fact]
-    public void EveryChartHoverHelperIsBuiltWithTheDisplayZone()
-    {
-        var offenders = new List<string>();
-        var hovers = 0;
-
-        foreach (var (file, code) in ViewerSources())
-        {
-            foreach (var hover in Regex.Matches(code, @"new ChartHoverHelper\s*\(").Cast<Match>())
-            {
-                hovers++;
-                var arguments = ArgumentsAt(code, hover.Index + hover.Length - 1);
-                if (!Regex.IsMatch(arguments, @"displayZone\s*:\s*ViewerTimeHelper\.CurrentDisplayZone\b"))
+                var lanes = (FrameworkElement)tab.FindName("OverviewLanes");
+                var wrong = new List<string>();
+                foreach (var (host, name) in new (FrameworkElement Host, string Name)[]
                 {
-                    offenders.Add($"{file}: new ChartHoverHelper({arguments.Trim()})");
-                }
-            }
-        }
-
-        Assert.True(hovers >= 45, $"only {hovers} hover helpers were found, expected at least 45");
-        Assert.Empty(offenders);
-    }
-
-    [Fact]
-    public void TheOverviewLanesCrosshairLabelsInTheDisplayZone()
-    {
-        var code = ViewerSources().Single(s => s.File == "CorrelatedTimelineLanesControl.xaml.cs").Code;
-
-        Assert.Matches(
-            @"new CorrelatedCrosshairManager\s*\{\s*DisplayZoneProvider\s*=\s*ViewerTimeHelper\.CurrentDisplayZone\s*\}",
-            code);
-    }
-
-    [Fact]
-    public void TheSharedRenderersPlotTheInstantAndDrawInTheDisplayZone()
-    {
-        /* Every host of a shared chart renderer, whatever the renderer is called: each passes X through untouched
-           (`static utc => utc`, so the renderer plots the instant it was given) and the display zone as the LAST
-           argument (so its ticks, hover and crosshair say the same time the grids do). Four hosts today; a fifth must
-           be pinned deliberately, not slip past a name list. */
-        var offenders = new List<string>();
-        var renderers = 0;
-
-        foreach (var (file, code) in ViewerSources())
-        {
-            foreach (var renderer in Regex.Matches(code, @"new \w*ChartRenderer\s*\(").Cast<Match>())
-            {
-                renderers++;
-                var arguments = ArgumentsAt(code, renderer.Index + renderer.Length - 1);
-                if (arguments.Contains("ForDisplay", StringComparison.Ordinal)
-                    || !Regex.IsMatch(arguments, @",\s*static\s+utc\s*=>\s*utc\s*,\s*ViewerTimeHelper\.CurrentDisplayZone\s*$"))
+                    (lanes, "CpuChart"), (lanes, "MemoryChart"), (tab, "CpuChart"), (tab, "CpuSchedulerChart"), (tab, "MemoryChart"),
+                    (tab, "LatchStatsChart"), (tab, "SessionStatsChart"), (tab, "CpuComparisonChart"),
+                })
                 {
-                    offenders.Add($"{file}: new renderer({arguments.Trim()})");
-                }
-            }
-        }
+                    var chart = (WpfPlot)host.FindName(name);
+                    var label = (host == lanes ? "Overview lane " : "") + name;
+                    var drawn = chart.Plot.GetPlottables<ScottPlot.Plottables.Scatter>()
+                        .SelectMany(s => s.Data.GetScatterPoints()).Select(p => p.X).ToList();
+                    if (!drawn.Any(x => Math.Abs(x - at.ToOADate()) < 1.0 / 86400))
+                    {
+                        wrong.Add($"{label}: no point at {at:HH:mm} UTC, it drew {string.Join(", ", drawn.Where(x => x > 0).Take(4).Select(x => DateTime.FromOADate(x).ToString("HH:mm", CultureInfo.InvariantCulture)))}");
+                    }
 
-        Assert.Equal(4, renderers);
-        Assert.Empty(offenders);
+                    if (chart.Plot.Axes.Bottom.TickGenerator is not DisplayZoneTickGenerator ticks || OffsetOf(Field(ticks, "_zone")) != OffsetMinutes)
+                    {
+                        wrong.Add($"{label}: its axis is not on the server's clock");
+                    }
+                }
+
+                var hovers = typeof(ViewerServerTab).GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Where(f => f.FieldType.Name == "ChartHoverHelper")
+                    .Select(f => (f.Name, Hover: f.GetValue(tab)))
+                    .Where(h => h.Hover is not null)
+                    .ToList();
+                Assert.True(hovers.Count >= 35, $"only {hovers.Count} hover helpers were found on the tab");
+                wrong.AddRange(hovers.Where(h => OffsetOf(Field(h.Hover!, "_displayZone")) != OffsetMinutes)
+                    .Select(h => $"{h.Name}: its hover is not on the server's clock"));
+
+                var crosshair = Field(lanes, "_crosshairManager")!;
+                if (OffsetOf(crosshair.GetType().GetProperty("DisplayZoneProvider")!.GetValue(crosshair)) != OffsetMinutes)
+                {
+                    wrong.Add("Overview lanes: the crosshair is not on the server's clock");
+                }
+
+                Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+            }
+            finally
+            {
+                tab.Dispose();
+                ViewerTimeHelper.CurrentDisplayMode = modeBefore;
+                ViewerTimeHelper.ActiveServerClock = clockBefore;
+            }
+        });
     }
 
+    private static object? Field(object owner, string name) =>
+        owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(owner);
+
+    /// <summary>The offset from UTC, in minutes, of the zone a chart's text is worded in. Null when it was given none.</summary>
+    private static int? OffsetOf(object? zone) =>
+        zone is Func<TimeZoneInfo> provider ? (int)provider().BaseUtcOffset.TotalMinutes : null;
+
+    private static Task Load(object tab, string method, object?[] args) =>
+        (Task)tab.GetType().GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Single(m => m.Name == method && m.GetParameters().Length == args.Length)
+            .Invoke(tab, args)!;
+
+    private static void InTheme(Func<Task> body) => StaTestThread.Run(async () =>
+    {
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        ResourceDictionary[] theme =
+        [
+            new() { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") },
+            new() { Source = ThemeManager.SharedStylesUri },
+        ];
+        foreach (var dictionary in theme)
+        {
+            app.Resources.MergedDictionaries.Add(dictionary);
+        }
+
+        try
+        {
+            await body();
+        }
+        finally
+        {
+            foreach (var dictionary in theme)
+            {
+                app.Resources.MergedDictionaries.Remove(dictionary);
+            }
+        }
+    });
 }
