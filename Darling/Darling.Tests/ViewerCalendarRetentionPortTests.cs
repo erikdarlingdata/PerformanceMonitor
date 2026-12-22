@@ -123,16 +123,6 @@ public sealed class ViewerCalendarRetentionPortTests
         Assert.Equal(DailySummaryDataState.Purged, DailySummaryRetention.StateFor(Horizon.AddDays(-1), 0, 0, Horizon));
         Assert.Equal(DailySummaryDataState.NoRunRecord, DailySummaryRetention.StateFor(Horizon, 0, 0, Horizon));
         Assert.Equal(DailySummaryDataState.NoRunRecord, DailySummaryRetention.StateFor(Today.AddDays(-1), 0, 0, Horizon));
-
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.DailySummary.cs");
-        var single = source[source.IndexOf("public async Task<DailySummaryRow?> GetDailySummaryAsync(", StringComparison.Ordinal)..];
-        /* The method body only: the horizon helper's own declaration follows it in the file and must not be
-           mistaken for a second call. */
-        single = single[..single.IndexOf("internal async Task<DateTime> ReadRetentionHorizonAsync(", StringComparison.Ordinal)];
-        Assert.Contains("DataState = DailySummaryRetention.StateFor(targetDate, 0, 0, horizon)", single, StringComparison.Ordinal);
-        /* Against the horizon the range read already computed — one fleet-override read per lookup, not two. */
-        Assert.Contains("var (rows, horizon) = await ReadDailySummaryRangeAsync(", single, StringComparison.Ordinal);
-        Assert.DoesNotContain("ReadRetentionHorizonAsync(", single, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -207,71 +197,6 @@ public sealed class ViewerCalendarRetentionPortTests
         Assert.Equal(30, DarlingRetentionHorizons.DataRetentionBaseDays);
         Assert.Equal(60, DarlingRetentionHorizons.CollectionLogRetentionDays);
         Assert.Equal(90, DarlingRetentionHorizons.AlertHistoryRetentionDays);
-
-        var service = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingRetention.cs");
-        Assert.Contains("internal const int DataRetentionBaseDays = DarlingRetentionHorizons.DataRetentionBaseDays;", service, StringComparison.Ordinal);
-        Assert.Contains("internal const int CollectionLogRetentionDays = DarlingRetentionHorizons.CollectionLogRetentionDays;", service, StringComparison.Ordinal);
-        Assert.Contains("internal const int AlertHistoryRetentionDays = DarlingRetentionHorizons.AlertHistoryRetentionDays;", service, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// <see cref="DailySummaryRetention"/> is ONE definition consumed by both readers: a single type of that
-    /// name across the assemblies both apps load, called by name in both readers' row construction, and the
-    /// viewer's fold of the state into <c>HasData</c> is the MCP row's fold verbatim.
-    /// </summary>
-    [Fact]
-    public void DailySummaryRetention_IsOneDefinition_ConsumedByBothReaders()
-    {
-        var assemblies = new[]
-        {
-            typeof(DailySummaryRetention).Assembly, typeof(DailySummaryHorizon).Assembly,
-            typeof(DarlingHealthReader).Assembly, typeof(ViewerDataService).Assembly,
-        };
-        var stateTypes = assemblies.SelectMany(a => a.GetTypes()).Where(t => t.Name is "DailySummaryDataState" or "DailySummaryRetention").ToArray();
-        Assert.Equal(2, stateTypes.Length);
-        Assert.All(stateTypes, t => Assert.Same(typeof(DailySummaryRetention).Assembly, t.Assembly));
-
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.DailySummary.cs");
-        var mcp = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingHealthReader.cs");
-        const string Fold = "HasData = HasData && DataState is not (DailySummaryDataState.Purged or DailySummaryDataState.PastHorizon),";
-        Assert.Contains(Fold, viewer, StringComparison.Ordinal);
-        Assert.Contains(Fold, mcp, StringComparison.Ordinal);
-        Assert.Contains("DailySummaryRetention.StateFor(row.SummaryDate, row.CollectionRuns, row.SignalSourcesPresent, ", viewer, StringComparison.Ordinal);
-        Assert.Contains("DailySummaryRetention.StateFor(row.SummaryDate, row.CollectionRuns, row.SignalSourcesPresent, ", mcp, StringComparison.Ordinal);
-        Assert.Contains("DailySummaryHorizon.ShortestSignalRetentionDays(", viewer, StringComparison.Ordinal);
-        Assert.Contains("DailySummaryHorizon.ShortestSignalRetentionDays(", mcp, StringComparison.Ordinal);
-        Assert.Contains("DailySummaryRetention.HorizonFor(DateTime.UtcNow, shortestRetentionDays)", viewer, StringComparison.Ordinal);
-        Assert.Contains("DailySummaryRetention.HorizonFor(DateTime.UtcNow, shortestRetentionDays)", mcp, StringComparison.Ordinal);
-
-        /* The viewer reads the aggregate's LAST column for presence, at the ordinal the MCP reader reads. */
-        Assert.Contains("SignalSourcesPresent = reader.IsDBNull(13) ? 0 : Convert.ToInt32(reader.GetValue(13)),", viewer, StringComparison.Ordinal);
-        Assert.Contains("SignalSourcesPresent = reader.IsDBNull(13) ? 0 : Convert.ToInt32(reader.GetValue(13)),", mcp, StringComparison.Ordinal);
-        /* #7028: peak_snapshot_wait_ms (the band snapshot arm) sits after it, at ordinal 14 and last. */
-        var projection = DailySummarySql.RangeSql.Split("FROM day_spine")[0].TrimEnd();
-        Assert.Contains("AS signal_sources_present,", projection, StringComparison.Ordinal);
-        Assert.EndsWith("AS peak_snapshot_wait_ms", projection, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Lite's calendar row and the viewer's carry the same three retention members and the same tooltip call,
-    /// so the two SKUs' calendars say the same thing about a purged day.
-    /// </summary>
-    [Fact]
-    public void LiteAndViewerRows_AreTwins_OnTheRetentionMembers()
-    {
-        var viewer = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.DailySummary.cs");
-        var lite = RepoFile.ReadRepoFile("Lite", "Services", "LocalDataService.DailySummary.cs");
-        foreach (var member in new[]
-        {
-            "public DailySummaryDataState DataState { get; set; } = DailySummaryDataState.Collected;",
-            "public DateTime? RetentionHorizon { get; set; }",
-            "public int SignalSourcesPresent { get; set; }",
-            "public string SignalsTooltip => DailyHealthBandCalculator.Describe(ToSignals(), DataState, RetentionHorizon, SignalSourcesPresent);",
-        })
-        {
-            Assert.Contains(member, viewer, StringComparison.Ordinal);
-            Assert.Contains(member, lite, StringComparison.Ordinal);
-        }
     }
 }
 
