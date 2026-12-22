@@ -15,12 +15,10 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The one read and the one write behind the viewer's per-user JSON settings files (viewer-settings.json,
-/// viewer-preferences.json and <see cref="ViewerServerStore"/>'s registry), on the shared <see cref="SettingsFileGuard"/> (#2434).
-/// <para>A present but unreadable file is always reported to <see cref="ViewerLogger"/> (a <c>Debug.WriteLine</c> is compiled out of
-/// Release). Nothing replaces a file it could not read until a copy exists: when the copy cannot be made, the save is refused.
-/// Otherwise a load that fell back to defaults, followed by any save, would overwrite every setting with a default.</para>
-/// <para>An absent file is silent on both paths: a first run has nothing to preserve.</para>
+/// The one read and write for the viewer's per-user JSON settings files (and <see cref="ViewerServerStore"/>'s registry), on
+/// <see cref="SettingsFileGuard"/> (#2434). A present but unreadable file is always reported to <see cref="ViewerLogger"/>
+/// and is never replaced until a copy exists, else the save is refused. Otherwise defaults from a failed load would overwrite
+/// every setting. An absent file is silent: a first run has nothing to preserve.
 /// </summary>
 internal static class ViewerSettingsFile
 {

@@ -16,13 +16,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Records this service host's product version in the store at startup (#5655), so the viewers can show which version the service
-/// runs. The version is <see cref="DarlingCliCommands.ProductVersion"/>, the one <c>--version</c>, the diagnostics bundle and
-/// <c>get_collection_health</c> read. The host is the machine name, as the password key's service row uses.
-///
-/// <para>Never throws and never delays the start: a failed write logs one warning and <see cref="DarlingServiceVersionWriter"/>
-/// retries it every sweep. It writes <c>config.service_version</c> and not <c>config.config_service</c>, whose self-bump trigger
-/// would make every service reload its configuration.</para>
+/// Records this service host's product version in the store at startup (#5655) for the viewers. The version is
+/// <see cref="DarlingCliCommands.ProductVersion"/>, and the host is the machine name, as the password key's service row uses.
+/// <para>Never throws or delays the start: a failed write logs one warning and <see cref="DarlingServiceVersionWriter"/> retries
+/// every sweep. It writes <c>config.service_version</c>, not <c>config.config_service</c>, whose self-bump trigger would make every
+/// service reload its configuration.</para>
 /// </summary>
 internal static class DarlingServiceVersionRecorder
 {

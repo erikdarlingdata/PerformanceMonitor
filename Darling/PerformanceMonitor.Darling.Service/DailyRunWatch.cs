@@ -22,13 +22,11 @@ internal sealed class DailyRunWatch : IDisposable
     private int _warned;
     private int _ended;
 
-    /// <summary>A watch for the run of <paramref name="collectorName"/> on one server, which began at <paramref name="startedUtc"/>.</summary>
-    /// <param name="serverId">The store's id for the server, which keys the run's single-flight slot.</param>
-    /// <param name="serverName">The server's display name, which is what the warning names.</param>
+    /// <summary>A watch for <paramref name="collectorName"/>'s run on one server, begun at <paramref name="startedUtc"/>.</summary>
+    /// <param name="serverId">The store's server id, which keys the run's single-flight slot.</param>
+    /// <param name="serverName">The display name the warning uses.</param>
     /// <param name="collectorName">The collector the run is for.</param>
-    /// <param name="holdsPermit">
-    /// True for a daily run, false for a run detached by name, which takes no permit. The warning says which.
-    /// </param>
+    /// <param name="holdsPermit">True for a daily run, false for one detached by name (no permit). The warning says which.</param>
     /// <param name="startedUtc">When the run began executing.</param>
     /// <param name="onEnded">Called once, when the run ends and the watch is disposed.</param>
     internal DailyRunWatch(
