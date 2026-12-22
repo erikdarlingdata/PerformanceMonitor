@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
@@ -20,9 +21,44 @@ namespace Lite.Tests;
 /// The stored-copy read behind the deadlock pre-insert dedupe is floored on <c>collection_time</c> (the
 /// earliest batch event time minus one day, as in Darling) and never returns an empty graph.
 /// </summary>
-public sealed class DeadlockStoredIdentityReadLiteTests
+public sealed class DeadlockStoredIdentityReadLiteTests : IClassFixture<SharedDuckDbFixture>
 {
     private static readonly DateTime EventTime = new(2026, 9, 30, 12, 0, 0, DateTimeKind.Unspecified);
+
+    private readonly SharedDuckDbFixture _fixture;
+
+    public DeadlockStoredIdentityReadLiteTests(SharedDuckDbFixture fixture)
+    {
+        fixture.ResetData();
+        _fixture = fixture;
+    }
+
+    [Fact]
+    public async Task TheRunnersWrite_StoresACopyOnce_WhenTheStoredRowWasCollectedBeforeTheDeadlocksOwnTime()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = _fixture.DuckDb.CreateConnection();
+        await connection.OpenAsync(ct);
+        var context = CollectorTestContext.Make(new RecordingCollectorDeltaCalculator());
+
+        static DeadlocksCollector.Row Row(DateTime time, string victim) => new()
+        {
+            DeadlockTime = time,
+            GraphXml = $"<deadlock><victimProcess id=\"{victim}\"/></deadlock>",
+        };
+
+        void Write(DateTime collected, params DeadlocksCollector.Row[] rows) => RemoteCollectorService.WriteBatch(
+            connection, DeadlocksCollector.Instance, new List<DeadlocksCollector.Row>(rows), 42, "s", collected, context);
+
+        /* Collected before the deadlock's own time (the target's clock runs ahead), so the read's one-day look back has to find it. */
+        var collected = EventTime.AddHours(-2);
+        Write(collected, Row(EventTime, "process1"));
+        Write(collected.AddMinutes(5), Row(EventTime, "process1"), Row(EventTime.AddSeconds(1), "process9"));
+
+        using var count = connection.CreateCommand();
+        count.CommandText = "SELECT COUNT(*) FROM deadlocks WHERE server_id = 42";
+        Assert.Equal(2L, Convert.ToInt64(await count.ExecuteScalarAsync(ct)));
+    }
 
     [Fact]
     public void TheSql_CarriesTheFloorAndTheEmptyGraphFilter()
