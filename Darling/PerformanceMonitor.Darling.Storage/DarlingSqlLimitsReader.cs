@@ -466,11 +466,8 @@ LIMIT 1";
         DateTime.SpecifyKind(asOf.Kind == DateTimeKind.Local ? asOf.ToUniversalTime() : asOf, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// The facts for one server, with every window ending at <paramref name="asOf"/>: worker threads and memory over the
-    /// <paramref name="hoursBack"/> hours before it, the newest file size snapshot in the <see cref="FileSizeDaysBack"/> days before it,
-    /// and the identity columns over the <see cref="IdentityHoursBack"/> hours before it. <paramref name="logger"/> gets the WARNING when
-    /// a database_states lookup fails open: the databases per instance inventory (which falls back to a lower bound) and the identity
-    /// read's current and not-online database lookups.
+    /// The facts for one server, every window ending at <paramref name="asOf"/>. <paramref name="logger"/> gets the WARNING
+    /// when a <c>database_states</c> lookup fails open, leaving the database inventory a lower bound.
     /// </summary>
     public static async Task<SqlLimitsStoreFacts> ReadAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime asOf, int hoursBack,
