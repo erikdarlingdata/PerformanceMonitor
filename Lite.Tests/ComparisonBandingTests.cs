@@ -617,7 +617,7 @@ public sealed class ComparisonBandingTests
 
     /// <summary>
     /// <c>PG_CONNECTION_SATURATION</c>'s value is peak ÷ usable connections, a fraction; <c>pg_session_count</c> is
-    /// a COUNT. The row is banded on the fact's <c>peak_total_sessions</c> — the reading the bucket is built from —
+    /// a COUNT. The row is banded on the fact's <c>peak_numbackends</c> — the reading the bucket is built from —
     /// never on the fraction in count-sigma: 20 → 60 sessions against a median of 20 with MAD 0 (sigma floors at
     /// 1% of the median = 0.2 sessions) is +200σ raw, worse; the fraction's own delta stays in value_delta. A
     /// saturation fact WITHOUT the metadata has no reading in the bucket's unit and takes the absolute rule, the
@@ -1090,7 +1090,7 @@ public sealed class ComparisonBandingTests
         Assert.True(row.ValueDelta < 0);
         Assert.Equal(90.0, row.BaselineBandedValue!.Value, precision: 6);
         Assert.Equal(95.0, row.ComparisonBandedValue!.Value, precision: 6);
-        Assert.Equal("peak_total_sessions", row.BandedMetric);
+        Assert.Equal("peak_numbackends", row.BandedMetric);
         Assert.Equal("sessions", row.BandedUnit);
         Assert.Equal(ComparisonBanding.StatusWorse, row.Status); // the banded reading rose 5 sessions
         Assert.True(row.DeltaSigma > 0);
@@ -1099,7 +1099,7 @@ public sealed class ComparisonBandingTests
         var payload = doc.RootElement;
         Assert.Equal(90.0, payload.GetProperty("baseline_banded_value").GetDouble());
         Assert.Equal(95.0, payload.GetProperty("comparison_banded_value").GetDouble());
-        Assert.Equal("peak_total_sessions", payload.GetProperty("banded_metric").GetString());
+        Assert.Equal("peak_numbackends", payload.GetProperty("banded_metric").GetString());
         Assert.Equal("sessions", payload.GetProperty("banded_unit").GetString());
 
         /* PG_WAL_VOLUME_SHIFT is the other key banded on a reading it does not show (its peak, not its mean). */
@@ -1254,7 +1254,7 @@ public sealed class ComparisonBandingTests
     private static Fact PgSaturation(double peak, double usable) => new()
     {
         Source = PgTargetSources.SessionsSource, Key = PgTargetFactKeys.ConnectionSaturation, Value = peak / usable,
-        Metadata = new Dictionary<string, double> { ["peak_total_sessions"] = peak, ["usable_connections"] = usable, ["max_connections"] = usable + 3, ["saturation_ratio"] = peak / usable }
+        Metadata = new Dictionary<string, double> { ["peak_total_sessions"] = peak, ["peak_numbackends"] = peak, ["usable_connections"] = usable, ["max_connections"] = usable + 3, ["saturation_ratio"] = peak / usable }
     };
 
     private static Fact PgCpu(double percent, bool measured) => new()

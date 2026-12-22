@@ -405,6 +405,10 @@ public static class PgTargetFactKeys
     public const string CpuPercent = "PG_CPU_PERCENT";
     public const string AnomalyTps = "ANOMALY_PG_TPS";
     public const string AnomalySessionSpike = "ANOMALY_PG_SESSION_SPIKE";
+    /// <summary>New sessions per minute far above this server's normal (#12769).</summary>
+    public const string AnomalyConnectionStorm = "ANOMALY_PG_CONNECTION_STORM";
+    /// <summary>Sessions that ended abandoned, fatal or killed (#12769).</summary>
+    public const string SessionsDropped = "PG_SESSIONS_DROPPED";
     public const string AnomalyCpuSpike = "ANOMALY_PG_CPU_SPIKE";
     public const string AnomalyDeadlockRate = "ANOMALY_PG_DEADLOCK_RATE";
     public const string AnomalyWaitProfile = "ANOMALY_PG_WAIT_PROFILE";
@@ -706,6 +710,7 @@ public static class PgTargetFactKeys
             [AnomalyDeadlockRate] = [DeadlockRate],
             [AnomalyCpuSpike] = [CpuPercent],
             [AnomalySessionSpike] = [ConnectionSaturation],
+            [AnomalyConnectionStorm] = [ConnectionSaturation],
             [AnomalyIoLatency] = [IoReadLatencyMs],
             [AnomalyReplicationLag] = [ReplicationLag],
             [AnomalyWalVolume] = [CheckpointPressure],
@@ -784,4 +789,20 @@ public static class PgTargetFactKeys
             }
         }
     }
+}
+
+/// <summary>
+/// The metadata names that carry connection holders' names (#12769). <see cref="Fact.Metadata"/> is doubles, so the name is the key's suffix
+/// and the count its value.
+/// </summary>
+public static class PgTargetConnectionNames
+{
+    public const string UserHolder = "holder_user:";
+    public const string UserHolderIdle = "holder_user_idle:";
+    public const string ApplicationHolder = "holder_app:";
+    public const string ApplicationHolderIdle = "holder_app_idle:";
+    public const string HoldersTotal = "holders_total";
+    public const string HoldersLongIdle = "holders_long_idle";
+    public const string NewByApplication = "new_app:";
+    public const string NewByClient = "new_client:";
 }

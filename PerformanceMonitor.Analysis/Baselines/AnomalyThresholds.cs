@@ -164,12 +164,18 @@ public static class AnomalyThresholds
 
     /// <summary>Magnitude floor for the session-count z-detector, a COUNT because a fraction of max_connections is meaningless as a constant
     /// (the detector cannot see the config fact, PG_CONNECTION_SATURATION is the ceiling-aware arm). Twenty is a fifth of the shipped default ceiling.
-    /// Unmeasured: chosen, not measured. Calibrate against the per-capture total_sessions distribution in pg_session_states before the next release.</summary>
+    /// Unmeasured: chosen, not measured. Calibrate against the per-instant numbackends sum in pg_database_stats before the next release.</summary>
     public const double PgSessionCountFloor = 20.0;           // sessions
 
     /// <summary>Absolute-fallback bar for session count on an untrustworthy baseline: twice the shipped default max_connections. On a default ceiling
     /// the saturation fact is the never-blind arm and this one stays quiet by design. Unmeasured: chosen, not measured, like the floor above.</summary>
     public const double PgSessionCountFallback = 200.0;       // sessions
+
+    /// <summary>Magnitude floor for the connection-storm detector (#12769): two new sessions a second. Unmeasured: chosen, not measured.</summary>
+    public const double PgNewSessionsFloorPerMinute = 120.0;
+
+    /// <summary>The bar the connection-storm detector fires on with no trustworthy baseline (#12769). Unmeasured: chosen, not measured.</summary>
+    public const double PgNewSessionsFallbackPerMinute = 600.0;
 
     /// <summary>Magnitude floor for the Aurora CPU z-detector, on <c>acu_utilization_percent</c>, percent of the CONFIGURED capacity ceiling (#3281),
     /// never percent-of-allocated. Under forty percent of the ceiling the instance has more headroom than it uses, whatever its history says.

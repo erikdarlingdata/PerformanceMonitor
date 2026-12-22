@@ -502,11 +502,10 @@ VALUES ($1, $2, $3, $4, 'appdb', 1000, 0, 100, 9000, 0, 0, 0, NULL)";
     private static async Task PlantSessionHistoryFromAsync(NpgsqlConnection connection, int serverId, string serverName, DateTime windowStart, int hours, double mu, double sigma, CancellationToken ct)
     {
         const string sql = @"
-INSERT INTO pg_session_states
-    (collection_id, collection_time, server_id, server_name, state_is_redacted,
-     total_sessions, active_sessions, idle_in_transaction_sessions, reportable_sessions)
-SELECT $1 + (d * 10000 + h * 100 + i), $2 - (d * interval '1 day') + (h * interval '1 hour') + (i * interval '5 minutes'), $3, $4, FALSE,
-       ROUND($5 + $6 * sin(d * 4 + h * 12 + i))::int, 4, 1, 1
+INSERT INTO pg_database_stats
+    (collection_id, collection_time, server_id, server_name, database_name, numbackends)
+SELECT $1 + (d * 10000 + h * 100 + i), $2 - (d * interval '1 day') + (h * interval '1 hour') + (i * interval '5 minutes'), $3, $4, 'appdb',
+       ROUND($5 + $6 * sin(d * 4 + h * 12 + i))::int
 FROM generate_series(1, 21) AS d
 CROSS JOIN generate_series(0, $7) AS h
 CROSS JOIN generate_series(0, 11) AS i";
@@ -532,11 +531,10 @@ WITH s AS (
     FROM generate_series(0, $7) AS h
     CROSS JOIN generate_series(0, 11) AS i
 )
-INSERT INTO pg_session_states
-    (collection_id, collection_time, server_id, server_name, state_is_redacted,
-     total_sessions, active_sessions, idle_in_transaction_sessions, reportable_sessions)
-SELECT $1 + (h * 100 + i), $2 + (h * interval '1 hour') + (i * interval '5 minutes'), $8, $9, FALSE,
-       ROUND(value)::int, 4, 1, 1
+INSERT INTO pg_database_stats
+    (collection_id, collection_time, server_id, server_name, database_name, numbackends)
+SELECT $1 + (h * 100 + i), $2 + (h * interval '1 hour') + (i * interval '5 minutes'), $8, $9, 'appdb',
+       ROUND(value)::int
 FROM s";
         using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 180 };
         command.Parameters.AddWithValue(CollectionIdGenerator.Next() + 7_000_000L);
@@ -554,10 +552,9 @@ FROM s";
     private static async Task PlantOneSessionSampleAsync(NpgsqlConnection connection, int serverId, string serverName, DateTime at, double value, CancellationToken ct)
     {
         const string sql = @"
-INSERT INTO pg_session_states
-    (collection_id, collection_time, server_id, server_name, state_is_redacted,
-     total_sessions, active_sessions, idle_in_transaction_sessions, reportable_sessions)
-VALUES ($1, $2, $3, $4, FALSE, $5, 4, 1, 1)";
+INSERT INTO pg_database_stats
+    (collection_id, collection_time, server_id, server_name, database_name, numbackends)
+VALUES ($1, $2, $3, $4, 'appdb', $5)";
         using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 60 };
         command.Parameters.AddWithValue(CollectionIdGenerator.Next() + 8_000_000L);
         command.Parameters.AddWithValue(at);
@@ -570,11 +567,10 @@ VALUES ($1, $2, $3, $4, FALSE, $5, 4, 1, 1)";
     private static async Task PlantSparseSessionWindowAsync(NpgsqlConnection connection, int serverId, string serverName, DateTime windowStart, double shift, CancellationToken ct)
     {
         const string sql = @"
-INSERT INTO pg_session_states
-    (collection_id, collection_time, server_id, server_name, state_is_redacted,
-     total_sessions, active_sessions, idle_in_transaction_sessions, reportable_sessions)
-SELECT $1 + (h * 10 + i), $2 + (h * interval '1 hour') + (i * interval '20 minutes'), $3, $5, FALSE,
-       ROUND($4)::int, 4, 1, 1
+INSERT INTO pg_database_stats
+    (collection_id, collection_time, server_id, server_name, database_name, numbackends)
+SELECT $1 + (h * 10 + i), $2 + (h * interval '1 hour') + (i * interval '20 minutes'), $3, $5, 'appdb',
+       ROUND($4)::int
 FROM generate_series(0, 3) AS h
 CROSS JOIN generate_series(0, 1) AS i";
         using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 60 };

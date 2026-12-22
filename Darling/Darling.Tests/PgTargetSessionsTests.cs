@@ -91,7 +91,7 @@ namespace Darling.Tests;
 /// the saturation fact with <c>numerator_source = 1</c>, <c>captures_with_rows = 0</c> and NONE of the capture-derived
 /// keys; every reader of those keys reads absence as "not measured" — the scorer grades the ratio the same with no
 /// arm matched, the parked-share amplifier asks for the KEY before the bar (source-pinned), the saturation ↔ idle
-/// edge opens in neither direction beside a fired idle fact, <c>ComparisonBanding.BaselinedValueFor</c> returns null
+/// edge opens in neither direction beside a fired idle fact, <c>ComparisonBanding.BaselinedValueFor</c> returns the numbackends peak
 /// (the absolute rule), the idle fact's cross-reference states the ratio without a "0% of the peak capture"; the
 /// advice replaces the breakdown with the no-capture sentence and says <c>get_pg_session_states</c> has no rows for
 /// the window; a fact WITH a capture reaches none of the new text, whichever numerator decided. Gated: a fifth server
@@ -692,8 +692,8 @@ public sealed class PgTargetSessionsTests
         Assert.Equal(2, new InferenceEngine(graph).BuildStories(beside).Count);
 
         /* Compare banding: no peak_total_sessions → null → the absolute rule; the capture-composed fact returns 40. */
-        Assert.Null(ComparisonBanding.BaselinedValueFor(LevelOnly(93)));
-        Assert.Equal(40, ComparisonBanding.BaselinedValueFor(WithLevel(Saturation(40, active: 15, idleInTransaction: 5), peakNumbackends: 93, numbackendsSamples: 241)));
+        Assert.Equal(93, ComparisonBanding.BaselinedValueFor(LevelOnly(93)));
+        Assert.Equal(93, ComparisonBanding.BaselinedValueFor(WithLevel(Saturation(40, active: 15, idleInTransaction: 5), peakNumbackends: 93, numbackendsSamples: 241)));
 
         /* The idle fact's cross-reference beside a fired level-only card: the ratio, and that the share is unobserved. */
         var idleBlock = PgTargetAdvice.Compose(PgTargetFactKeys.IdleInTransaction, lookup)!;
@@ -1596,7 +1596,7 @@ public sealed class PgTargetSessionsTests
             Assert.Equal(97, levelOnly.Metadata["usable_connections"]);
             foreach (var absent in new[] { "peak_total_sessions", "peak_active_sessions", "peak_idle_in_transaction_sessions", "peak_other_sessions", "peak_idle_in_transaction_share", "latest_total_sessions", "latest_active_sessions", "latest_idle_in_transaction_sessions", "peak_age_s", "latest_age_s", "rows_redacted_share" })
                 Assert.False(levelOnly.Metadata.ContainsKey(absent), $"{absent} must be absent on the level-only card");
-            Assert.Null(ComparisonBanding.BaselinedValueFor(levelOnly));
+            Assert.Equal(levelOnly.Metadata[PgTargetScorer.PeakNumbackendsKey], ComparisonBanding.BaselinedValueFor(levelOnly));
             new FactScorer().ScoreAll(quietFacts);
             Assert.Equal(1.0, levelOnly.BaseSeverity, precision: 9);
             Assert.Equal(1.0, levelOnly.Severity, precision: 9);
@@ -2003,9 +2003,9 @@ VALUES ($1, $2, $3, $4, 'appdb',   1000, 10, 100, 9000, 0, 0, 0, NULL, $5),
         await Plant(@"
 INSERT INTO pg_database_stats
     (collection_id, collection_time, server_id, server_name, database_name,
-     xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset)
+     xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset, numbackends)
 SELECT $1 + n, $2 + (n * interval '1 minute'), $3, $4, 'appdb',
-       SUM(CASE WHEN n >= $5 THEN $7 ELSE 600 + round(60 * sin(n)) END) OVER (ORDER BY n), 0, 100, 9000, 0, 0, 0, NULL
+       SUM(CASE WHEN n >= $5 THEN $7 ELSE 600 + round(60 * sin(n)) END) OVER (ORDER BY n), 0, 100, 9000, 0, 0, 0, NULL, CASE WHEN n >= $5 THEN 90 ELSE 20 + (n % 3) END
 FROM generate_series(0, $6) AS n");
 
         /* 20–22 sessions for 31 days, one stored row a minute, none redacted; the climb is 90 — 40 active, 30 idle in

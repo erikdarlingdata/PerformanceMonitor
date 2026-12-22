@@ -124,10 +124,10 @@ public static class ComparisonBanding
     }
 
     /// <summary>
-    /// The metadata key the PostgreSQL sessions collector writes the peak session count under. A literal because the shared
-    /// vocabulary declares no metadata names. A live test proves the two agree.
+    /// The metadata key the PostgreSQL sessions collector writes the peak <c>numbackends</c> sum under, the reading
+    /// <c>pg_session_count</c> buckets. The capture peak is another instrument and is never banded.
     /// </summary>
-    private const string PgSessionPeakCountKey = "peak_total_sessions";
+    private const string PgSessionPeakCountKey = PgTargetScorer.PeakNumbackendsKey;
 
     /// <summary>
     /// The metadata key for the PostgreSQL write collector's peak WAL rate, a literal like <see cref="PgSessionPeakCountKey"/>.

@@ -6,8 +6,10 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 
 namespace PerformanceMonitor.Analysis;
@@ -113,6 +115,11 @@ public static partial class PgTargetAdvice
                     ? ComposeSaturation(saturation, factsByKey)
                     : s_saturationStatic;
 
+            case PgTargetFactKeys.SessionsDropped:
+                return factsByKey.TryGetValue(key, out var dropped)
+                    ? ComposeDroppedSessions(dropped)
+                    : s_droppedSessionsStatic;
+
             case PgTargetFactKeys.IdleInTransaction:
                 return factsByKey.TryGetValue(key, out var parked)
                     ? ComposeIdleInTransaction(parked, factsByKey)
@@ -126,6 +133,75 @@ public static partial class PgTargetAdvice
             default:
                 return null;
         }
+    }
+
+    private static readonly AdviceBlock s_droppedSessionsStatic = new(
+        Headline: "Sessions are ending abandoned, on a fatal error or by a kill",
+        Investigation:
+            "pg_stat_database counts how sessions ended. Abandoned means the client went away without closing the connection. " +
+            "Fatal means the server ended the session on an error. Killed means an operator or a timeout ended it.",
+        Remediation:
+            "For abandoned sessions, check the clients for crashes, lost networks and missing closes. For fatal ones, read the server log. " +
+            "For killed ones, check who calls pg_terminate_backend and which timeouts apply.");
+
+    /// <summary>The dropped-sessions card: which of the three dominates, in which database, and what it means (#12769).</summary>
+    private static AdviceBlock ComposeDroppedSessions(Fact fact)
+    {
+        var abandoned = fact.Metadata.GetValueOrDefault("sessions_abandoned");
+        var fatal = fact.Metadata.GetValueOrDefault("sessions_fatal");
+        var killed = fact.Metadata.GetValueOrDefault("sessions_killed");
+        var dropped = fact.Metadata.GetValueOrDefault("dropped_sessions");
+        var sessions = fact.Metadata.GetValueOrDefault("sessions");
+        var share = fact.Metadata.TryGetValue("dropped_share", out var measured)
+            ? string.Format(CultureInfo.InvariantCulture, " ({0:0}%)", measured * 100)
+            : string.Empty;
+        var (word, count, meaning, remedy) =
+            abandoned >= fatal && abandoned >= killed
+                ? ("abandoned", abandoned, "the client went away without closing the connection",
+                    "Check the client for crashes, lost networks, and code paths that never close the connection.")
+                : fatal >= killed
+                    ? ("fatal", fatal, "the server ended the session on an error",
+                        "Read the server log for the FATAL messages in this window: get_pg_log_events lists them.")
+                    : ("killed", killed, "an operator or a timeout ended the session",
+                        "Check who calls pg_terminate_backend, and whether idle_session_timeout or idle_in_transaction_session_timeout is ending sessions.");
+        var where = string.IsNullOrEmpty(fact.DatabaseName) ? string.Empty : $" Most of them were in database `{fact.DatabaseName}`.";
+
+        return s_droppedSessionsStatic with
+        {
+            Headline = string.Format(CultureInfo.InvariantCulture, "{0:N0} sessions ended badly, mostly {1}", dropped, word),
+            Investigation = string.Format(CultureInfo.InvariantCulture,
+                "{0:N0} sessions ended badly in this window against {1:N0} new sessions{2}: {3:N0} abandoned, {4:N0} fatal, {5:N0} killed. " +
+                "{6:N0} were {7}: {8}.{9}",
+                dropped, sessions, share, abandoned, fatal, killed, count, word, meaning, where),
+            Remediation = remedy,
+        };
+    }
+
+    /// <summary>Who held the slots in the connection capture nearest the peak (#12769). Nothing when that collector stored no rows.</summary>
+    private static void AppendHolders(StringBuilder text, Fact fact)
+    {
+        foreach (var (prefix, idlePrefix, label) in new[]
+        {
+            (PgTargetConnectionNames.UserHolder, PgTargetConnectionNames.UserHolderIdle, "users"),
+            (PgTargetConnectionNames.ApplicationHolder, PgTargetConnectionNames.ApplicationHolderIdle, "applications"),
+        })
+        {
+            var top = fact.Metadata.Where(m => m.Key.StartsWith(prefix, StringComparison.Ordinal))
+                .OrderByDescending(m => m.Value).ThenBy(m => m.Key, StringComparer.Ordinal)
+                .Select(m =>
+                {
+                    var name = m.Key[prefix.Length..];
+                    var idle = fact.Metadata.GetValueOrDefault(idlePrefix + name);
+                    return string.Format(CultureInfo.InvariantCulture, "`{0}` ({1:N0}, {2:N0} idle 10 minutes or more)", name, m.Value, idle);
+                })
+                .ToList();
+            if (top.Count > 0)
+                text.Append(CultureInfo.InvariantCulture, $" Largest {label} in the connection capture nearest the peak: {string.Join(", ", top)}.");
+        }
+
+        if (fact.Metadata.TryGetValue(PgTargetConnectionNames.HoldersTotal, out var total))
+            text.Append(CultureInfo.InvariantCulture,
+                $" Of its {total:N0} connections, {fact.Metadata.GetValueOrDefault(PgTargetConnectionNames.HoldersLongIdle):N0} were idle 10 minutes or more.");
     }
 
     private static AdviceBlock ComposeSaturation(Fact fact, IReadOnlyDictionary<string, Fact> factsByKey)
@@ -225,6 +301,8 @@ public static partial class PgTargetAdvice
         inv.Append(" The ceiling is the engine's own line; the 80% / 90% bands on the ratio sit far above anything the measured fleet reached (fleet maximum 10.3% of ceiling over 7 days; threshold_lineage = 1).");
         if (fromNumbackends)
             inv.Append(" That fleet read was of the capture peak; the level was read against the same ceilings on 2026-09-20 (numbackends/ceiling p99 median 1.8%, fleet maximum 10.0% over 20 h across the same 50 clusters) and agrees with the capture peak within 10%, so the bars stand.");
+
+        AppendHolders(inv, fact);
 
         var rem = new StringBuilder();
         if (idleShare >= PgTargetScorer.IdleInTransactionShareBar)

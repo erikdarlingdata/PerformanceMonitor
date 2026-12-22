@@ -68,6 +68,7 @@ public static class FactIdentity
         PgTargetFactKeys.SlotRetention,
         PgTargetFactKeys.SlotXmin,
         PgTargetFactKeys.SlotDecodingSpill,
+        PgTargetFactKeys.SessionsDropped,
     };
 
     /// <summary>

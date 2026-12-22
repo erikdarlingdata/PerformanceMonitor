@@ -29,6 +29,7 @@ public static partial class PgTargetScorer
     public static bool IsDeviationScoredAnomalyKey(string? key) =>
         key is PgTargetFactKeys.AnomalyTps
             or PgTargetFactKeys.AnomalySessionSpike
+            or PgTargetFactKeys.AnomalyConnectionStorm
             or PgTargetFactKeys.AnomalyCpuSpike
             /* #3691 v2 plumbing: registered by detector SHAPE ahead of their lanes (11, 12, 15) — each is a
                peak-vs-own-baseline z-score on one series (read latency ms, replay lag bytes, WAL bytes/sec),
@@ -161,8 +162,8 @@ public static partial class PgTargetScorer
     /// </summary>
     private static partial List<AmplifierDefinition> AnomalyAmplifiers(string key)
     {
-        if (key is PgTargetFactKeys.AnomalyTps or PgTargetFactKeys.AnomalySessionSpike or PgTargetFactKeys.AnomalyCpuSpike
-            or PgTargetFactKeys.AnomalyCpuBurn)
+        if (key is PgTargetFactKeys.AnomalyTps or PgTargetFactKeys.AnomalySessionSpike or PgTargetFactKeys.AnomalyConnectionStorm
+            or PgTargetFactKeys.AnomalyCpuSpike or PgTargetFactKeys.AnomalyCpuBurn)
             return LoadAnomalyAmplifiers(key);
 
         /* Both wait profiles (Aurora exact; lane 24's stock sampled) take the load arms plus the named-standout arm:
@@ -212,6 +213,7 @@ public static partial class PgTargetScorer
         }
 
         Sibling(PgTargetFactKeys.AnomalySessionSpike, "Session-count anomaly co-fired: the surge is visible in connections too");
+        Sibling(PgTargetFactKeys.AnomalyConnectionStorm, "Connection-storm anomaly co-fired: the surge is visible in new connections too");
         Sibling(PgTargetFactKeys.AnomalyTps, "Transaction-rate anomaly co-fired: the surge is visible in throughput too");
         Sibling(PgTargetFactKeys.AnomalyCpuSpike, "Capacity anomaly co-fired: the surge is consuming CPU far above this instance's norm");
         /* The stock confirmer (lane 36's measurement): cores busy from pg_stat_kcache against this server's own

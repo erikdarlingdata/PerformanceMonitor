@@ -157,7 +157,8 @@ public sealed class PgLockStatsWaitLiveTests
         await using var admin = await OpenAsync(ConnectionString!, ct);
         try
         {
-            await ExecAsync(admin, $"CREATE DATABASE {source}", ct);
+            /* template0, because a store image can have TimescaleDB in template1, and its scheduler would then hold a session in the source. */
+            await ExecAsync(admin, $"CREATE DATABASE {source} TEMPLATE template0", ct);
             await using (var setup = await OpenAsync(On(source), ct))
             {
                 await ExecAsync(setup, "CREATE TABLE pm12639_twin (id int)", ct);

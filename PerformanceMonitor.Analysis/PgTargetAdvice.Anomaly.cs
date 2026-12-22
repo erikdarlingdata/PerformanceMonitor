@@ -53,12 +53,22 @@ public static partial class PgTargetAdvice
     private static readonly AdviceBlock s_sessionStatic = new(
         Headline: "Far more sessions were connected than this server's normal for this time of week",
         Investigation:
-            "The window's peak instance-wide session count (total_sessions from pg_session_states, every backend " +
-            "pg_stat_activity reports, PostgreSQL's own background processes included) was judged against this " +
+            "The window's peak instance-wide session count (numbackends from pg_database_stats, summed over databases " +
+            "at one collection, idle sessions included) was judged against this " +
             "server's hour-of-week baseline. A session surge is often a connection-pool leak, a retry storm, or a " +
             "deploy that opened a second pool; if the connection-saturation finding fired in the same window this " +
             "anomaly is part of that story." + s_anomalyHedge,
         Remediation: s_anomalyRemediation);
+
+    private static readonly AdviceBlock s_stormStatic = new(
+        Headline: "New connections arrived far faster than this server's normal for this time of week",
+        Investigation:
+            "The window's peak new sessions per minute (the change in pg_stat_database.sessions between connection captures) " +
+            "was judged against this server's hour-of-week baseline. A connection storm is usually a pool that is missing or " +
+            "keeps reopening, a retry loop, or a deploy that restarted many clients at once." + s_anomalyHedge,
+        Remediation:
+            "Reuse connections: put a pooler in front of the server, or keep the client's own pool open between requests. " +
+            "Check the clients and applications named above for a retry loop that reconnects on every failure.");
 
     private static readonly AdviceBlock s_cpuStatic = new(
         Headline: "Instance CPU ran well above this instance's normal for this time of week (Aurora)",
@@ -115,6 +125,11 @@ public static partial class PgTargetAdvice
                 return factsByKey.TryGetValue(key, out var sessions)
                     ? ComposeDeviation(sessions, s_sessionStatic, "Session count", "peak_sessions", v => v.ToString("N0", CultureInfo.InvariantCulture) + " sessions")
                     : s_sessionStatic;
+
+            case PgTargetFactKeys.AnomalyConnectionStorm:
+                return factsByKey.TryGetValue(key, out var storm)
+                    ? ComposeStorm(storm)
+                    : s_stormStatic;
 
             case PgTargetFactKeys.AnomalyCpuSpike:
                 return factsByKey.TryGetValue(key, out var cpu)
@@ -232,6 +247,24 @@ public static partial class PgTargetAdvice
             Headline = $"{noun} spiked to {fmt(observed)}: {Sigma(sigma)} times its usual variation above its normal level for this time of week",
             Investigation = inv.ToString(),
         };
+    }
+
+    /// <summary>The storm: the shared deviation rendering, then who opened the new connections in the peak capture (#12769).</summary>
+    private static AdviceBlock ComposeStorm(Fact fact)
+    {
+        var block = ComposeDeviation(fact, s_stormStatic, "New sessions per minute", "peak_new_sessions_per_minute",
+            v => v.ToString("N0", CultureInfo.InvariantCulture) + " new sessions/min");
+        var names = new StringBuilder();
+        foreach (var (prefix, label) in new[] { (PgTargetConnectionNames.NewByApplication, "applications"), (PgTargetConnectionNames.NewByClient, "clients") })
+        {
+            var top = fact.Metadata.Where(m => m.Key.StartsWith(prefix, StringComparison.Ordinal))
+                .OrderByDescending(m => m.Value).ThenBy(m => m.Key, StringComparer.Ordinal)
+                .Select(m => $"`{m.Key[prefix.Length..]}` ({m.Value.ToString("N0", CultureInfo.InvariantCulture)})").ToList();
+            if (top.Count > 0)
+                names.Append(CultureInfo.InvariantCulture, $" Most new connections in the peak capture, by {label}: {string.Join(", ", top)}.");
+        }
+
+        return names.Length == 0 ? block : block with { Investigation = block.Investigation + names };
     }
 
     /// <summary>The CPU anomaly: the capacity percent is the deviation; the raw reading is stated beside it and
