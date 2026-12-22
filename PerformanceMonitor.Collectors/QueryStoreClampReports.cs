@@ -13,17 +13,11 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Remembers which Query Store catch-up clamp a host has already reported for a database (#9088), so a stale stored
-/// watermark logs its warning and records its backfill hole once per real gap instead of once per cycle. Both hosts
-/// share this class.
-/// <para>A database whose Query Store has nothing new never advances its watermark, so every cycle clamps the same raw
-/// value to a floor that moves with the clock. The first cycle's read already covered [floor, now].</para>
-/// <para>The decision lands only from a cycle whose read and flush succeeded (<see cref="Land"/>), so a faulted cycle
-/// reports again. A landed cycle vouches for the range up to its collection time, so a later clamp whose floor lies
-/// past it (an outage longer than the catch-up window) is a new gap. Each landed entry is also kept in the host's state
-/// store (#9359), so a restart does not open a hole from an idle database's raw watermark: <see cref="Land"/> hands
-/// back the write or delete that keeps the copy current (a delete repeats until <see cref="Confirm"/> reports success),
-/// and <see cref="Seed"/> reads it back before a server's first clamp decision.</para>
+/// Reports each Query Store catch-up clamp once per real gap, not every cycle (#9088), for both hosts. An idle database never
+/// advances its watermark, so every cycle would clamp the same raw value again.
+/// <para>A decision lands only after a successful read and flush (<see cref="Land"/>). Entries persist in the host's state store
+/// (#9359) so a restart opens no hole: <see cref="Land"/> returns the write or delete (a delete repeats until
+/// <see cref="Confirm"/>), and <see cref="Seed"/> reads it back before a server's first clamp decision.</para>
 /// </summary>
 public sealed class QueryStoreClampReports
 {
@@ -83,12 +77,9 @@ public sealed class QueryStoreClampReports
             : raw;
 
     /// <summary>
-    /// Where a clamp hole starts for a read that went through <see cref="QueryStoreReplicaRouting.ComputeCutoff"/> (#9352).
-    /// The look-back is <c>raw - cutoff.HoleFrom</c> (zero when the read used none), applied to <see cref="HoleFloor"/>'s
-    /// answer so reads with and without a look-back follow one rule. The cutoff's own <c>HoleFrom</c> never matches the
-    /// landed raw watermark.
-    /// <para>Callers reach this only when <see cref="AlreadyReported"/> was false, so the start stays below the hole's end,
-    /// the floor.</para>
+    /// Where a clamp hole starts for a read that used <see cref="QueryStoreReplicaRouting.ComputeCutoff"/> (#9352): the look-back is
+    /// applied to <see cref="HoleFloor"/>'s answer, since the cutoff's own <c>HoleFrom</c> never matches the landed raw watermark.
+    /// Callers reach this only when <see cref="AlreadyReported"/> was false, so the start stays below the hole's end.
     /// </summary>
     public DateTime HoleFrom(int serverId, string database, DateTime raw, QueryStoreCutoff cutoff)
     {

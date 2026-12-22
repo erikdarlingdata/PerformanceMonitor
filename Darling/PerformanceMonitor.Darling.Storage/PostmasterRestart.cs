@@ -11,28 +11,14 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Whether the interval between two samples of a PostgreSQL server's cumulative checkpointer counters SPANS a postmaster restart
-/// (#3955). One rule for every reader that differences those counters: <c>DarlingStoreMetricsReader.CheckpointerReading</c>,
-/// <c>PgTargetFactCollector.PgTargetCheckpointSql</c> and <see cref="DarlingPgWriteStatsReader.PgWriteStatsSql"/>. Written in
-/// C# (<see cref="Spans"/>) and SQL (<see cref="SpansSql"/>), held to one truth table by test.
-///
-/// <para>A SHUTDOWN checkpoint is counted in <c>pg_stat_checkpointer.num_requested</c> (<c>pg_stat_bgwriter.checkpoints_req</c>
-/// through 16) and the statistics survive a clean shutdown (measured on 18.6 and 17.10), while a crash counts the end-of-recovery
-/// checkpoint as requested on fresh counters. The shutdown checkpoint's write and sync time and buffers land in the same
-/// counters. So an interval that spans a restart has an UNKNOWN requested count, write time, sync time and buffer count: never
-/// zero, never evidence of WAL or I/O pressure. <c>num_timed</c> (and <c>num_done</c>, 18+) does not move. The cost is one
-/// skipped interval per restart, and a read that differences a whole window's edges (<see cref="DarlingPgWriteStatsReader"/>)
-/// withholds those figures for any window that holds a restart.</para>
-///
-/// <para>Every sample carries <c>pg_postmaster_start_time()</c> (naive UTC) in the <c>postmaster_start_time</c> column V139 added to
-/// <c>collect.store_metrics</c> (<c>checkpointer</c> row) and <c>collect.pg_write_stats</c>.
-/// <list type="bullet">
-/// <item>Both carry it: the interval spans a restart when the two differ. One clock compares with itself, so skew cannot matter.</item>
-/// <item>Only the newer carries it (the older predates V139, so on a managed store the first interval after the upgrade IS a
-/// restart): it spans one when the older sample was taken before the newer's postmaster started. This compares the collecting
-/// host's clock with the server's, so off a managed store a large skew could misjudge one interval per server.</item>
-/// <item>The newer does not carry it: no evidence either way. Unknown is not different (the <c>ServerEpoch.IsNewEpoch</c> discipline).</item>
-/// </list></para>
+/// Whether the interval between two samples of cumulative checkpointer counters spans a postmaster restart (#3955). The one rule for every
+/// reader that differences them, in C# (<see cref="Spans"/>) and SQL (<see cref="SpansSql"/>). A shutdown checkpoint, like crash
+/// recovery's, counts as requested, so a spanning interval's requested count, write time, sync time and buffers are
+/// UNKNOWN: never zero, never evidence of pressure (<c>num_timed</c> and <c>num_done</c> do not move). A whole-window
+/// difference withholds them when the window holds a restart.
+/// <para>Both samples carry the start time: spanned when they differ, so skew cannot matter. Only the newer (older predates V139): spanned
+/// when the older was taken before that start, comparing the collector's clock with the server's. Newer lacks it: unknown, not
+/// different.</para>
 /// </summary>
 public static class PostmasterRestart
 {

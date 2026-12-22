@@ -17,17 +17,11 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The server's latest <c>ag_replica_states</c> snapshot (#1696): the rows at that table's own MAX(collection_time),
-    /// plus that timestamp so the caller can judge freshness. Darling's twin is <c>DarlingAgStatesReader</c>.
-    ///
-    /// <para>Two steps (#4228): an ordered-descent step one finds the newest instant (the index on
-    /// <c>(server_id, collection_time)</c> answers it as a range scan), and step two reads the rows with an equality bound
-    /// on it. A single correlated <c>collection_time = (SELECT MAX(...))</c> statement was far slower on a multi-server
-    /// table. Lite reads one server per call, so an exact instant replaces Darling's <c>&gt;= floor</c> aggregate.</para>
-    ///
-    /// <para>Rows whose <c>ag_name</c> or <c>replica_server_name</c> is NULL are dropped: they are the alert's state-key
-    /// identity and read NULL under WSFC quorum loss. A row that cannot be keyed cannot have an edge tracked, and a
-    /// placeholder key would invent transitions. Zero rows is normal on a server with no Availability Groups.</para>
+    /// The server's latest <c>ag_replica_states</c> snapshot (#1696): the rows at that table's MAX(collection_time), plus that
+    /// timestamp so the caller can judge freshness. Darling's twin is <c>DarlingAgStatesReader</c>. Two steps (find the newest
+    /// instant, then an equality read) because a correlated MAX subquery is far slower (#4228).
+    /// <para>Rows with a NULL <c>ag_name</c> or <c>replica_server_name</c> (WSFC quorum loss) are dropped: they are the alert's
+    /// state-key identity, and a placeholder key would invent transitions. Zero rows is normal with no Availability Groups.</para>
     /// </summary>
     public async Task<(DateTime? CollectionTimeUtc, List<AgReplicaReading> Replicas)> GetLatestAgReplicaStatesAsync(int serverId)
     {
@@ -86,12 +80,10 @@ ORDER BY ag_name, replica_server_name";
     }
 
     /// <summary>
-    /// The server's latest <c>ag_database_replica_states</c> snapshot (#1696), with its own MAX(collection_time). It is
-    /// separate from <see cref="GetLatestAgReplicaStatesAsync"/> and freshness-gated by the caller, because the two AG
-    /// collectors have independent schedules: a failing database-grain collector must not have the replica grain's healthy
-    /// timestamp vouch for its stale rows, which would keep re-firing "AG Sync Fell Behind" off old lag readings.
-    ///
-    /// <para>The same two-step newest-instant split as <see cref="GetLatestAgReplicaStatesAsync"/> (#4228).</para>
+    /// The latest <c>ag_database_replica_states</c> snapshot (#1696) with its own MAX(collection_time), freshness-gated by the
+    /// caller: the two AG collectors have independent schedules, so a healthy replica-grain timestamp must not vouch for stale
+    /// database rows (which would keep re-firing "AG Sync Fell Behind"). Same two-step read as
+    /// <see cref="GetLatestAgReplicaStatesAsync"/> (#4228).
     /// </summary>
     public async Task<(DateTime? CollectionTimeUtc, List<AgDatabaseReading> Databases)> GetLatestAgDatabaseReplicaStatesAsync(int serverId)
     {

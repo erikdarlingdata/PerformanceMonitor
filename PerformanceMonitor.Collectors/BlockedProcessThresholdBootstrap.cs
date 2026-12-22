@@ -40,18 +40,12 @@ public enum BlockedProcessThresholdOutcome
 public readonly record struct BlockedProcessThresholdResult(BlockedProcessThresholdOutcome Outcome, DbException? Refusal = null);
 
 /// <summary>
-/// The refusal memory behind the blocked process threshold bootstrap, shared by Lite and Darling (#9743). The ensure sends
-/// <c>sp_configure 'blocked process threshold (s)'</c> to a server that reads 0. A server that refuses it (AWS RDS, or a login
-/// without ALTER SETTINGS) is asked and logged once per process, and once more after its connection settings change. A server
-/// that did not refuse is read on every run, because the server behind an unchanged connection string can change under it
-/// (an availability group listener that fails over to a replica whose threshold is 0).
-///
-/// <para>Only the server's own answer is remembered. <see cref="IsRefusal"/> lists those SQL Server error numbers: the permission
-/// denials <see cref="SqlServerPermissionErrors.IsPermissionDenied"/> reads (15247 from sp_configure without ALTER SETTINGS, 229,
-/// 262, 297, 300, 916 and 8189), 5812 (RECONFIGURE refused), 15123 (the option does not exist or is not advanced) and 2812
-/// (sp_configure not found). AWS RDS answers with 15247 and 5812. Any other error (a deadlock victim 1205, a lock timeout 1222,
-/// a command timeout, a dropped connection such as SNI 64 or 121) is retried on the next run, because remembering it would
-/// switch blocked process reports off until the process restarts.</para>
+/// The refusal memory behind the blocked process threshold bootstrap, shared by Lite and Darling (#9743). A server
+/// that refuses the <c>sp_configure</c> (AWS RDS, or no ALTER SETTINGS) is asked and logged once per process, and once
+/// more after its connection settings change. A server that did not refuse is read every run, since the server behind
+/// a connection string can change (an AG listener failing over).
+/// <para>Only the server's own answer (<see cref="IsRefusal"/>) is remembered. Any other error (deadlock, timeout,
+/// dropped connection) is retried, or blocked process reports would stay off until restart.</para>
 /// </summary>
 public sealed class BlockedProcessThresholdBootstrap
 {
@@ -66,12 +60,11 @@ public sealed class BlockedProcessThresholdBootstrap
         => SqlServerPermissionErrors.IsPermissionDenied(sqlErrorNumber) || sqlErrorNumber is 5812 or 15123 or 2812;
 
     /// <summary>
-    /// Sends the bootstrap batch unless the server already refused it with these connection settings. <paramref name="sendBatch"/>
-    /// returns the threshold the server read before the batch ran, and 0 means the batch set it to 5 seconds. A server that
-    /// answers is not recorded. An error that <see cref="IsRefusal"/> lists returns
-    /// <see cref="BlockedProcessThresholdOutcome.Refused"/> and the server is not asked again. Any other database error is
-    /// <see cref="BlockedProcessThresholdOutcome.Transient"/> and records nothing. This project has no SqlClient, so
-    /// <paramref name="errorNumbersOf"/> is each host's reader of the error numbers. A non-database error propagates.
+    /// Sends the bootstrap unless the server already refused it with these connection settings. <paramref name="sendBatch"/>
+    /// returns the prior threshold, 0 meaning the batch set it to 5 seconds. An <see cref="IsRefusal"/> error returns
+    /// <see cref="BlockedProcessThresholdOutcome.Refused"/> and is remembered. Another database error is
+    /// <see cref="BlockedProcessThresholdOutcome.Transient"/> and not recorded. A non-database error propagates.
+    /// <paramref name="errorNumbersOf"/> is the host's error-number reader (this project has no SqlClient).
     /// </summary>
     public async Task<BlockedProcessThresholdResult> RunAsync(
         int serverId, string connectionSettings, Func<Task<int>> sendBatch, Func<DbException, IEnumerable<int>> errorNumbersOf)

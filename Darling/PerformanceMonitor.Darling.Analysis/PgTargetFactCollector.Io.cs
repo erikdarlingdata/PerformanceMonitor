@@ -25,15 +25,14 @@ public sealed partial class PgTargetFactCollector
     internal static readonly string IoFamily = FamilyOfThisFile();
 
     /// <summary>
-    /// Data-file I/O counters of <c>pg_io_stats</c> (<c>pg_stat_io</c>, PG 16+) differenced per identity over the window, then summed.
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window, <c>$4</c> <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>
-    /// (#8156: a difference over a longer interval spans a collector outage and is left out).
-    /// Only <c>object_type = 'relation'</c>: temp relations and WAL (PG 18) have other latencies and would blur the number.
-    /// The series is partitioned per (backend_type, object_type, context) as in <c>PgTargetFactCollector.Buffer.cs</c>'s eviction CTE, with the reset rule of
-    /// <c>DarlingPgDatabaseReader.PgDatabaseSql</c>. One <c>stats_reset</c> guards both families because <c>pg_stat_io</c> resets as one view.
-    /// NULL is "not reported", never zero: Aurora backends do not write data files, so <c>writes</c> is NULL there and <c>writes_tracked</c>
-    /// separates "no writes" from "no write counter". The checkpointer's <c>reads</c> is NULL for the same reason.
-    /// Timing off is detected on the data: with <c>track_io_timing = off</c> reads count but their time stays 0, and the knob can flip mid-window.
+    /// <c>pg_io_stats</c> (<c>pg_stat_io</c>, PG 16+) data-file counters differenced per identity, then summed. <c>$1</c> server_id,
+    /// <c>$2</c>/<c>$3</c> window, <c>$4</c> <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> (#8156: a longer interval spans an
+    /// outage and is left out). Only <c>object_type = 'relation'</c>: temp relations and WAL have other latencies.
+    /// Partitioned per (backend_type, object_type, context) as in <c>PgTargetFactCollector.Buffer.cs</c>, with the reset rule of
+    /// <c>DarlingPgDatabaseReader.PgDatabaseSql</c>. One <c>stats_reset</c> guards both families because <c>pg_stat_io</c> resets as one
+    /// view.
+    /// NULL is "not reported", never zero: Aurora backends write no data files (<c>writes</c> NULL, so <c>writes_tracked</c>), and the
+    /// checkpointer's <c>reads</c> is NULL. Timing off is detected on the data: with <c>track_io_timing = off</c> (can flip mid-window) reads count but their time stays 0.
     /// </summary>
     public const string PgTargetIoLatencySql = @"
 WITH differenced AS (
@@ -90,15 +89,16 @@ SELECT
 FROM sampled";
 
     /// <summary>
-    /// <c>PG_IO_READ_LATENCY_MS</c> and <c>PG_IO_WRITE_LATENCY_MS</c> from <c>pg_io_stats</c> (PostgreSQL 16+): ms per operation over the window.
-    /// Decided in order. (1) A registry major below <see cref="PgTargetScorer.IoStatIoMinimumMajor"/> emits the read fact <c>unavailable</c> with
-    /// <see cref="PgTargetScorer.IoReasonPgStatIoAbsentKey"/> and reads nothing. A NULL major is not old: the rows decide.
-    /// (2) Fewer than two differenced collections, or a counter never reported, emits no fact.
-    /// (3) Operations with time summing to exactly 0 is <c>track_io_timing = off</c>: <c>unavailable</c> with
-    /// <see cref="PgTargetScorer.IoReasonTrackIoTimingOffKey"/> and <see cref="Fact.Value"/> = 0 as a placeholder, never rendered as 0.000 ms (#3541).
+    /// <c>PG_IO_READ_LATENCY_MS</c> and <c>PG_IO_WRITE_LATENCY_MS</c> (PG 16+): ms per operation over the window. In order:
+    /// (1) A registry major below <see cref="PgTargetScorer.IoStatIoMinimumMajor"/> emits the read fact <c>unavailable</c>
+    /// (<see cref="PgTargetScorer.IoReasonPgStatIoAbsentKey"/>) and reads nothing. A NULL major is not old: the rows decide.
+    /// (2) Too few differenced collections, or a counter never reported, emits no fact.
+    /// (3) Operations with time summing to exactly 0 is <c>track_io_timing = off</c>: <c>unavailable</c>
+    /// (<see cref="PgTargetScorer.IoReasonTrackIoTimingOffKey"/>), with <see cref="Fact.Value"/> = 0 as a placeholder, never rendered
+    /// (#3541).
     /// Otherwise graded only above <see cref="PgTargetScorer.IoMinimumOps"/>, else <see cref="PgTargetScorer.IoInsufficientOpsKey"/> = 1.
-    /// <c>ops_per_sec</c> divides by <see cref="AnalysisContext.ObservedDurationMs"/> (#3538). The write fact needs a reported write counter
-    /// (NULL throughout on Aurora) and is never graded, since no measured write bar exists.
+    /// <c>ops_per_sec</c> divides by <see cref="AnalysisContext.ObservedDurationMs"/> (#3538). The write fact needs a reported write
+    /// counter (none on Aurora) and is never graded: there is no measured write bar.
     /// </summary>
     private async partial Task CollectIoFactsAsync(AnalysisContext context, List<Fact> facts)
     {

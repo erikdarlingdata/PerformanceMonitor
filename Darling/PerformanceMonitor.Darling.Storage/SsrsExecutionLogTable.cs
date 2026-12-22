@@ -11,26 +11,9 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V363 (#1119): <c>collect.ssrs_execution_log</c>, one row per report server execution, written by
-/// <see cref="SsrsExecutionLogCollector"/>, and the Report Failure alert's two settings on <c>config.config_alert_settings</c>.
-///
-/// <para>The table is generated from the payload columns by <see cref="PgSchemaGenerator"/>, so an upgraded store and a fresh one
-/// share a column order. A plain table on every store (<see cref="SsrsExecutionLogCollector.StaysPlainTable"/>), purged by a
-/// time-sliced DELETE through the <c>(server_id, collection_time)</c> index.</para>
-///
-/// <para>Two more indexes serve the reads that run every pass. The alert's read takes one server's failed executions after a
-/// collection time (<see cref="FailedIndexName"/>, <c>(server_id, collection_time) WHERE status &lt;&gt; 'rsSuccess'</c>), so a
-/// mostly succeeding server reads only the failures. The collector's watermark read takes the newest <c>time_end</c> of one
-/// catalog of one server, bounded to 6 hours, then 7 days, then not at all (<see cref="CatalogEndIndexName"/>,
-/// <c>(server_id, database_name, time_end) INCLUDE (collection_time)</c>), so a catalog that stored nothing in a week ends in the
-/// index's catalog prefix, not in 90 days of the server's rows. Both are built on an empty table (the collector is off by default).</para>
-///
-/// <para>The settings: <c>report_failure_enabled</c> (<c>boolean NOT NULL DEFAULT FALSE</c>, so an existing store keeps the alert
-/// off) and the lookback <c>report_failure_lookback_minutes</c> (default 60). Catalog-only, idempotent, no backfill. The switch is the
-/// viewer probe's sentinel.</para>
-///
-/// <para>Rolling back past this rung loses the Report Failure alert and nothing else. An older build never reads these objects.
-/// docs/darling/admin.md carries the README line.</para>
+/// V363 (#1119): <c>collect.ssrs_execution_log</c> and the Report Failure alert's settings. The table is generated so upgraded
+/// and fresh stores share a column order. The indexes serve the alert's failed-rows read and the collector's watermark read.
+/// The alert defaults off. Rolling back past this rung loses only that alert.
 /// </summary>
 public static class SsrsExecutionLogTable
 {

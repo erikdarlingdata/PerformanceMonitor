@@ -23,19 +23,10 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The Lite Recommendations surface: renders the advise-only <see cref="LiteRecommendationItem"/> list from
-/// <see cref="LiteRecommendationsReader"/> as cards grouped into collapsible Critical / Warning / Info sections.
-///
-/// <para>
-/// There is no Apply button and no privileged execution path, permanently (#2138): a per-workstation store cannot hold a
-/// shared audit trail of writes to a server. Cards offer "Ask AI" and, where the finding has a derivable statement, "Copy fix".
-/// There is no "Open in Active Queries" link: this is a shared tab with a server selector, not a per-server tab.
-/// </para>
-///
-/// <para>
-/// "Refresh" re-reads the latest persisted finding batch, which lacks the drill-down detail the SQL generators need, so copy-paste
-/// SQL is usually absent. "Generate now" maps the freshly-enriched in-memory findings, so copy-paste SQL is populated.
-/// </para>
+/// Lite's advise-only Recommendations tab. No Apply button or privileged execution path, permanently (#2138): a per-workstation store
+/// cannot hold a shared audit trail of writes. It is a shared tab, so no "Open in Active Queries" link. "Refresh"
+/// re-reads the persisted batch, which
+/// lacks the drill-down the SQL generators need, so copy-paste SQL is usually absent. "Generate now" populates it.
 /// </summary>
 public partial class RecommendationsTab : UserControl
 {
@@ -72,13 +63,13 @@ public partial class RecommendationsTab : UserControl
     }
 
     /// <summary>
-    /// Initializes the control with required dependencies. <paramref name="duckDb"/> is the shared DuckDB handle (finding-store read
-    /// and Generate now). <paramref name="serverManager"/> provides the server list and connection strings (Generate now).
+    /// <paramref name="duckDb"/> serves the finding-store read and Generate now, <paramref name="serverManager"/> the server list and
+    /// connections.
     /// </summary>
-    /// <param name="scheduleManager">Supplies each collector's cadence on the selected server (#3896). May be null:
-    /// null bounds every read by the shipped default cadence.</param>
-    /// <param name="openTabClock">#4766: the clock of the open server tab for a server id, or null when it has no tab open.
-    /// Second source of a card's clock, after the collected one (<see cref="LiteRecommendationsViewModel.CardClock"/>).</param>
+    /// <param name="scheduleManager">Each collector's cadence on the selected server (#3896). Null bounds every read by the default
+    /// cadence.</param>
+    /// <param name="openTabClock">The open server tab's clock for a server id, or null (#4766). Second to the collected one
+    /// (<see cref="LiteRecommendationsViewModel.CardClock"/>).</param>
     public void Initialize(
         DuckDbInitializer duckDb, ServerManager serverManager, ScheduleManager? scheduleManager,
         Func<int, ServerClock?> openTabClock)

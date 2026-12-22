@@ -31,17 +31,11 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Investigations;
 
 /// <summary>
-/// The evidence capture of Lite's investigations (#6010, the DuckDB twin of Darling's #6001 and #6002): right after a request opens, a pass freezes
-/// the sections an agent would read first from Lite's already collected rows. <b>It opens no connection to a monitored server</b>, so Lite stays advise-only.
-/// Sections are rows in <c>investigation_evidence</c>, and <see cref="SectionsOf"/> says which a request gets.
-///
-/// <para>A section is <c>ready</c> when the collector that feeds it has COMPLETED a run at or after the window end (read from <c>collection_log</c>,
-/// and a run that found nothing counts). It is then FROZEN. Until that run it is <c>pending</c>, and after its grace (<see cref="GraceFor"/>)
-/// it is <c>not_collected</c>. The store journals <c>evidence_ready</c> once per request. Slow collectors, the section cap and the per-section deadline
-/// follow Darling's rules, so the two products freeze the same evidence.</para>
-///
-/// <para>The reads are Darling's SQL ported over Lite's <c>v_</c> views. The pure shaping (section cap, deadlock parties, blocking chains and head blockers,
-/// report XML fitting) is copied from Darling, whose capture lives in a project Lite cannot reference.</para>
+/// Lite's investigation evidence capture (#6010, twin of Darling's #6001 and #6002): freezes sections from already collected rows when a
+/// request opens. <b>It opens no connection to a monitored server</b>, so Lite stays advise-only. A section is <c>ready</c> and frozen once
+/// its collector has COMPLETED a run at or after the window end (an empty run counts). Until then it is <c>pending</c>,
+/// and past <see cref="GraceFor"/> <c>not_collected</c>. Darling's rules apply so both freeze the same evidence. The
+/// pure shaping is copied because Lite cannot reference that project.
 /// </summary>
 public sealed class LiteInvestigationEvidenceCapture
 {
@@ -1074,11 +1068,9 @@ ORDER BY collection_time DESC";
     }
 
     /// <summary>
-    /// The section's content as JSON held to <see cref="MaxSectionBytes"/>: <c>window_start</c>, <c>window_end</c>, the rows and, when rows had to go, <c>rows_dropped</c>.
-    /// Rows come off the tail (the lowest-ranked) until it fits. A section with no rows is a true "nothing found": an empty list.
-    /// <paramref name="databasesDropped"/> (the <c>query_store</c> section's count of databases the cap left out) is written as <c>databases_dropped</c>,
-    /// 0 included, when the section has one. <paramref name="collectorsNotRun"/> (a section frozen past its grace with a collector never run)
-    /// is written as <c>collectors_not_run</c> when not empty (#10519).
+    /// The section JSON held to <see cref="MaxSectionBytes"/>, dropping lowest-ranked tail rows (<c>rows_dropped</c>). An empty list is a
+    /// true "nothing found". <paramref name="databasesDropped"/> is written even when 0,
+    /// <paramref name="collectorsNotRun"/> only when not empty (#10519).
     /// </summary>
     internal static string Fit(DateTime from, DateTime to, List<JsonObject> rows, int? databasesDropped = null, IReadOnlyList<string>? collectorsNotRun = null)
     {
@@ -1163,13 +1155,12 @@ ORDER BY collection_time DESC";
     }
 
     /// <summary>
-    /// The <c>blocking_chains</c> content (#6002): rows are placed first by <see cref="Fit"/> with no report XML, then each kept row's report XML takes
-    /// what is left of <see cref="MaxSectionBytes"/> in row order (longest wait first). A report that does not fit whole is cut at the cap and its row says
-    /// <c>report_xml_truncated: true</c>. Once the cap is spent, or what is left is under <see cref="MinReportXmlChars"/>, the report is cut to nothing and says so.
-    /// A report is never left out silently or cut at a fixed length. A cut report does not parse as XML,
-    /// so under <c>maskLiterals</c> or <c>metadataOnly</c> the masker withholds it whole.
-    /// <para>Every row with a report first takes its floor, <c>report_xml: ""</c> and <c>report_xml_truncated: true</c>, so a report placed earlier can never
-    /// leave a later row's flag over the cap (the store refuses the whole write then). When the floors do not fit, rows come off the tail, counted in <c>rows_dropped</c>.</para>
+    /// <c>blocking_chains</c> content (#6002): report XML fills what <see cref="Fit"/> leaves of <see cref="MaxSectionBytes"/>, longest
+    /// wait first.
+    /// A report that does not fit is cut, down to nothing, and flagged <c>report_xml_truncated</c>, never silently. A cut report does not
+    /// parse, so <c>maskLiterals</c> and <c>metadataOnly</c> withhold it whole. Every row with a report reserves its
+    /// flag first, so an earlier report cannot push a later
+    /// flag over the cap (the store refuses the write). If the reservations do not fit, tail rows are dropped.
     /// </summary>
     internal static string FitReportXml(DateTime from, DateTime to, List<JsonObject> rows, IReadOnlyList<string?> reportXml)
     {

@@ -15,17 +15,13 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The newest stored <c>pg_settings</c> snapshot for one server, the input to the logging-settings audit (<c>get_pg_logging_audit</c>, #3607).
-/// <para>A READ over <c>pg_server_config</c> and not a collector: every setting judged is a plain core GUC that <c>PgServerConfigCollector</c>
-/// (#2658) already stores hourly, so a second collector would write the same rows. The snapshot's <c>collection_time</c> is the audit's
-/// <c>captured_at</c> (#3541 A10).</para>
-/// <para>Anchored on <c>MAX(collection_time)</c> and not a window, for the reason <see cref="DarlingPgServerConfigReader.CurrentConfigSql"/> gives:
-/// configuration is a state, and an hours filter would call a server unconfigured when its hourly collector last ran just outside it.</para>
-/// <para>Session-scoped rows are excluded as the config reader excludes them: a <c>client</c>-sourced row is the collector's own connection, and
-/// a monitoring login carrying <c>SET log_min_duration_statement = 0</c> would make the audit call the server instrumented while every other backend
-/// logs nothing. The list is inline so <c>DarlingPgReadSqlParsesLiveTests</c> can parse-check the constant.</para>
-/// <para>The whole snapshot travels, not just the judged settings. The audit needs any <c>rds.*</c> GUC as evidence of the hosting flavour for its
-/// remedies, since <c>MonitoredEngineKind.Postgres</c> covers both RDS and self-hosted. Filtering here would also put the settings list in two places.</para>
+/// The newest stored <c>pg_settings</c> snapshot of one server for <c>get_pg_logging_audit</c> (#3607).
+/// <para>Reads <c>pg_server_config</c>: every judged setting is already collected by <c>PgServerConfigCollector</c>
+/// (#2658). <c>captured_at</c> is the snapshot's <c>collection_time</c> (#3541 A10). Anchored on
+/// <c>MAX(collection_time)</c>, not a window (see <see cref="DarlingPgServerConfigReader.CurrentConfigSql"/>).</para>
+/// <para><c>client</c>-sourced rows are excluded: they are the collector's own connection, and a session <c>SET</c>
+/// would make the audit lie. The list is inline so <c>DarlingPgReadSqlParsesLiveTests</c> can parse-check it.</para>
+/// <para>The whole snapshot travels: any <c>rds.*</c> GUC is the evidence of the hosting flavour for remedies.</para>
 /// </summary>
 public static class DarlingPgLoggingAuditReader
 {

@@ -146,16 +146,17 @@ public static class DarlingPgIndexUsageReader
     public const string InvalidConditionSql = "NOT COALESCE(l.is_valid, TRUE)";
 
     /// <summary>
-    /// Latest state per index, joined to that index's EARLIEST reading in the window.
-    /// <para><c>total_scans</c> is the server's lifetime counter since its statistics reset. <c>scans_in_window</c> is the difference across the
-    /// stored samples and is <c>GREATEST(last - first, 0)</c>: a reset makes the counter go backwards and an unclamped difference would sort a
-    /// negative count to the top of a least-used-first list. <c>stats_were_reset_in_window</c> travels beside it, taken from the <c>stats_reset</c>
-    /// timestamp moving, because a reset followed by enough scans leaves every difference positive. The timestamp is NULL across a crash restart (#7456),
-    /// so the flag is also set when the index's own counter fell between two samples.</para>
-    /// <para><c>first_seen_at</c> and <c>sample_count</c> keep the answer honest: PostgreSQL records no index creation time, so how long we have
-    /// been watching is the only evidence, and nothing is called unused on one sample.</para>
-    /// <para>Ordered by the bytes of an index nothing scanned, largest first. Scanned indexes sort below all of them.</para>
-    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 the disuse sample floor (<see cref="MinimumSamplesForADisuseClaim"/>), $5 row limit.</para>
+    /// Latest state per index, joined to its EARLIEST reading in the window.
+    /// <para><c>total_scans</c> is lifetime since the statistics reset. <c>scans_in_window</c> is
+    /// <c>GREATEST(last - first, 0)</c>, so a reset cannot sort a negative count to the top.
+    /// <c>stats_were_reset_in_window</c> follows the <c>stats_reset</c> timestamp moving (enough later scans keep the
+    /// difference positive), or the index's counter falling, since the timestamp is NULL across a crash restart
+    /// (#7456).</para>
+    /// <para>PostgreSQL records no index creation time, so <c>first_seen_at</c> and <c>sample_count</c> are the only age
+    /// evidence, and nothing is called unused on one sample.</para>
+    /// <para>Order: invalid indexes, then unscanned ones with enough samples by size, then the rest by size.</para>
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 the disuse sample floor
+    /// (<see cref="MinimumSamplesForADisuseClaim"/>), $5 row limit.</para>
     /// </summary>
     public const string PgIndexUsageSql = $"""
         {WindowCtesSql}
@@ -270,10 +271,9 @@ public static class DarlingPgIndexUsageReader
     }
 
     /// <summary>
-    /// How many index snapshots exist for this server in the window, the honest-empty denominator.
-    /// <para><c>pg_index_usage_stats</c> is periodic: a row per index every cycle, so any stored sample proves somebody looked. Edge tables for
-    /// blocking and deadlocks differ, a row exists only on a problem (#2508).</para>
-    /// <para>It reads the same relation as the main read without its ordering or limit, so it cannot disagree with that read.</para>
+    /// How many index snapshots exist for this server in the window, the honest-empty denominator. The collector is
+    /// periodic, so any sample proves somebody looked (blocking and deadlock edge tables differ, #2508). Same relation as
+    /// the main read, without ordering or limit, so the two cannot disagree.
     /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
     public const string PgIndexUsageProbeSql = """
@@ -352,13 +352,12 @@ public static class DarlingPgIndexUsageReader
         string? DatabaseName, string? SchemaName, string? TableName, string? IndexName, bool IsReady, long IndexBytes, DateTime CollectedAt, DateTime InvalidSince, bool? IsAttached = null);
 
     /// <summary>
-    /// #12131: the invalid indexes of a server, by <see cref="InvalidConditionSql"/>. A NULL <c>is_valid</c> reads as valid and a NULL
-    /// <c>is_ready</c> as ready.
-    /// <para>A running <c>CREATE INDEX CONCURRENTLY</c> leaves an invalid index, so one invalid sample cannot tell a build from a failure. An index
-    /// counts when it is invalid in the newest sample of its database (each database is sampled on its own connection, so an index dropped since
-    /// never counts) and in an older sample at least half of <c>$4</c> minutes before it, both inside the window.</para>
-    /// <para>Half an interval and not a whole one: the scheduler's due times sit on a fixed grid but <c>collection_time</c> is the real start, so
-    /// consecutive samples are often a little under one interval apart and a whole-interval gap would flap the finding.</para>
+    /// #12131: a server's invalid indexes, by <see cref="InvalidConditionSql"/>. NULL <c>is_valid</c> and <c>is_ready</c>
+    /// read as valid and ready.
+    /// <para>A running <c>CREATE INDEX CONCURRENTLY</c> is also invalid, so an index counts only when invalid in the newest
+    /// sample of its database (sampled per connection, so a dropped index never counts) and in a sample at least half of
+    /// <c>$4</c> minutes older, both in the window. Half, because <c>collection_time</c> is the real start and consecutive
+    /// samples are often under one interval apart.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 the collection interval in minutes.</para>
     /// </summary>
     public const string InvalidIndexesSql = """
