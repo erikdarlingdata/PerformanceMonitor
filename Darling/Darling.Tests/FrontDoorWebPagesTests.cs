@@ -495,6 +495,16 @@ public sealed class FrontDoorWebPagesTests
         Assert.Equal(6, visits.Length);
         foreach (var v in visits)
         {
+            // a settled PostgreSQL card carries all eight chips, Collectors, Uptime and Restart pending among them
+            var labels = v.GetProperty("labels").EnumerateArray().Select(l => l.GetString()).ToArray();
+            if (v.GetProperty("engine").GetString() == "postgres")
+            {
+                Assert.Equal(8, labels.Length);
+                Assert.Contains(labels, l => l!.StartsWith("Collectors"));
+                Assert.Contains(labels, l => l!.StartsWith("Uptime"));
+                Assert.Contains(labels, l => l!.StartsWith("Restart pending"));
+            }
+
             var held = v.GetProperty("held").GetInt32();
             var settled = v.GetProperty("settled").GetInt32();
             var what = v.GetProperty("engine").GetString() + " with " + v.GetProperty("count").GetInt32() + " servers: held " + held + " against settled " + settled;

@@ -115,7 +115,7 @@ const measureBodyHeights = () => Object.defineProperty(FakeNode.prototype, "offs
 /* #12567: no layout engine runs here, so these stubs lay out the probe the page measures to size a loading section: a card is as tall as its chip
    rows, three chips to a row as .metric-bands lays them out, and a row as tall as its chip with the most detail lines. Mode "none" measures nothing
    (a page with no layout) and "zero" measures a card of no height. */
-const PROBE = { rollup: 100, healthy: 60, updated: 20, cardBase: 90, chipRow: 60, chipLine: 12, chipsPerRow: 3, wrapChars: 35 };
+const PROBE = { rollup: 100, healthy: 60, updated: 20, cardBase: 90, chipRow: 60, chipLine: 12, chipsPerRow: 3, wrapChars: 20 };
 let probeMode = "layout";
 const chipLines = (chip) => {
   const detail = all(chip, (d) => String(d.className).startsWith("detail"))[0];
@@ -130,7 +130,7 @@ const cardPx = (n) => {
   for (let i = 0; i < chips.length; i += PROBE.chipsPerRow) px += PROBE.chipRow + PROBE.chipLine * (Math.max(...chips.slice(i, i + PROBE.chipsPerRow).map(chipLines)) - 1);
   return px;
 };
-const bandCardPx = (page, engine) => cardPx(page.metricBandsPending(engine, false, true));
+const bandCardPx = (page, engine) => cardPx(page.probeCardBand(engine));
 const probeHeight = (n) => {
   if (probeMode === "none") return undefined;
   if (n.className === "rollup") return PROBE.rollup;
@@ -158,7 +158,7 @@ const typicalCard = (engine, id, name) => ({
   metric_count: 6, measured_metric_count: 6, collector_count: 40, healthy_collector_count: 36, failed_collector_count: 0, not_collected_collector_count: 3,
   no_permission_collector_count: 1,
   ...(engine === "postgres"
-    ? { is_postgres: true, pg_uptime_seconds: 259200, pg_pending_restart_count: 2, pg_pending_restart_advisory: "Two settings changed in the configuration wait for a restart before they take effect." }
+    ? { is_postgres: true, pg_uptime_seconds: 259200, pg_pending_restart_count: 3, pg_pending_restart_advisory: "3 settings are waiting for a restart: shared_buffers, max_connections, wal_level" }
     : { database_protection_overdue: [{ database: "Sales", text: "full backup overdue" }] }),
 });
 /* One store of `count` servers that answers with a typical card each when its gate opens. */
@@ -768,7 +768,9 @@ try {
         gateOf("use1").open();
         await done;
         const body = all(main, (n) => n.tag === "section")[0].children[1];
-        return { engine, count, held, settled: settledPx(body, columns, page.GRID_GAP_PX) };
+        const first = all(body, (n) => String(n.className).startsWith("server-card"))[0];
+        const labels = all(first, (n) => n.className === "label").map((n) => n.textContent);
+        return { engine, count, held, settled: settledPx(body, columns, page.GRID_GAP_PX), labels };
       };
       const visits = [];
       for (const engine of ["sqlserver", "postgres"]) {

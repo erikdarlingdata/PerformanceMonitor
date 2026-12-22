@@ -342,6 +342,21 @@ const PROBE_FLEET = {
   deadlock_coverage: { servers_total: 1, servers_read: 1, note: "" },
 };
 
+/* #12733: a settled PostgreSQL card draws eight chips, with a Collectors count line and a Restart pending advisory that wrap. The probe draws that card's
+   own band from these typical values, so each chip wraps as it does in the card. */
+const PROBE_PG_CARD = {
+  is_postgres: true, cpu_percent: 10, cpu_severity: "Healthy", pg_connections: 40, pg_max_connections: 100, pg_connection_percent: 40, memory_mb: 4096,
+  memory_severity: "Healthy", blocking_count: 0, blocking_captures: 60, blocking_measured: true, blocking_severity: "Healthy", window_hours: 1,
+  deadlock_count: 0, deadlock_severity: "Healthy", deadlock_rate_per_hour: 0, collector_count: 40, healthy_collector_count: 36, failed_collector_count: 0,
+  not_collected_collector_count: 3, no_permission_collector_count: 1, collector_severity: "Healthy", pg_uptime_seconds: 259200, pg_pending_restart_count: 2,
+  pg_pending_restart_advisory: "2 settings are waiting for a restart: shared_buffers, max_connections",
+};
+
+/** The band the probe card draws for `engine`: a typical settled card's band on PostgreSQL, and on SQL Server the standard tiles with the one more chip a settled card usually draws. */
+export function probeCardBand(engine) {
+  return engine === "postgres" ? metricBands(PROBE_PG_CARD, "") : metricBandsPending(engine, false, true);
+}
+
 /** The rows `count` cards fill at `columns`, or 0 when the count is not a number of one or more (a missing, zero or garbage count). */
 function cardRows(count, columns) {
   const n = typeof count === "number" && Number.isFinite(count) ? Math.floor(count) : 0;
@@ -357,8 +372,7 @@ function measureSectionParts(body, engine) {
   const card = el("div", { class: "server-card" }, [
     el("div", { class: "head" }, [el("span", { class: "dot" }), el("span", { class: "title", text: "\u00a0" })]),
     el("div", { class: "status-line", text: "\u00a0" }),
-    /* #12733: the engine's standard tiles and the one more chip a settled card usually draws, so the probe card is as tall as the cards that fill the section. */
-    metricBandsPending(engine, false, true),
+    probeCardBand(engine),
   ]);
   const grid = el("div", { class: "grid server-grid" }, [card]);
   const updated = el("div", { class: "meta fleet-store-updated", text: "\u00a0" });
