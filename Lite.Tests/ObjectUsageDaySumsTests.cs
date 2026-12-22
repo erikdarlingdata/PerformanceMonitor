@@ -688,15 +688,25 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         }
     }
 
-    /// <summary>Takes the store's write lock on another thread, which a read lock held across the caller refuses until the wait ends.</summary>
-    private Task TakeTheWriteLockAsync(Action onTaken)
+    /// <summary>
+    /// True when another thread takes the store's write lock. A read lock held across the caller refuses it until the wait ends, so the
+    /// caller's thread stays blocked here and a read held by the caller is released on the thread that took it.
+    /// </summary>
+    private bool WriteLockIsFree()
         => Task.Run(() =>
         {
-            using (_store!.AcquireWriteLock(TimeSpan.FromSeconds(5)))
+            try
             {
-                onTaken();
+                using (_store!.AcquireWriteLock(TimeSpan.FromSeconds(2)))
+                {
+                    return true;
+                }
             }
-        });
+            catch (StoreLockTimeoutException)
+            {
+                return false;
+            }
+        }).GetAwaiter().GetResult();
 
     private async Task<(string Executions, string References)> ScannedReplyAsync(LocalDataService service, string database, DateTime start)
     {
@@ -711,7 +721,11 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         var service = await OpenAsync();
         var taken = false;
 
-        await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", _today.AddDays(-6).AddHours(12), afterPlan: () => TakeTheWriteLockAsync(() => taken = true));
+        await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", _today.AddDays(-6).AddHours(12), afterPlan: () =>
+        {
+            taken = WriteLockIsFree();
+            return Task.CompletedTask;
+        });
 
         Assert.True(taken);
     }
@@ -722,7 +736,11 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         var service = await OpenAsync();
         var taken = false;
 
-        await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", _today.AddDays(-6).AddHours(12), betweenReads: () => TakeTheWriteLockAsync(() => taken = true));
+        await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", _today.AddDays(-6).AddHours(12), betweenReads: () =>
+        {
+            taken = WriteLockIsFree();
+            return Task.CompletedTask;
+        });
 
         Assert.True(taken);
     }

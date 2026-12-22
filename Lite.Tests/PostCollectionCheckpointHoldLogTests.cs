@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -83,7 +82,8 @@ public sealed class PostCollectionCheckpointHoldLogTests : IDisposable
     public async Task ALockWaitPastASecond_LogsTheLineWithTheHoldersItQueuedBehind_WhateverTheHold()
     {
         /* A read hold registered five minutes ago sorts ahead of any hold another test class has open. */
-        var holder = StoreLockHolders.Register("ReadForTest", "FakeReader.cs", write: false, Stopwatch.GetTimestamp() - 5 * 60 * Stopwatch.Frequency);
+        var fiveMinutes = 5 * 60 * TimeProvider.System.TimestampFrequency;
+        var holder = StoreLockHolders.Register("ReadForTest", "FakeReader.cs", write: false, TimeProvider.System.GetTimestamp() - fiveMinutes);
         try
         {
             var line = Assert.Single(await RunCheckpointAsync(lockWaitMs: 1500, holdMs: 10));
