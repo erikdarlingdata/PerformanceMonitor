@@ -50,6 +50,7 @@ internal sealed class ReadLockWaitTally : IDisposable
     private string? _answeredFrom;
     private string? _phaseSplit;
     private int _connections;
+    private long _longestHoldTicks;
     private readonly ConcurrentDictionary<string, long> _holders = new();
     private bool _disposed;
 
@@ -72,6 +73,18 @@ internal sealed class ReadLockWaitTally : IDisposable
         Interlocked.Add(ref _waitTicks, waitedTicks);
         Interlocked.Increment(ref _connections);
     }
+
+    /// <summary>Keeps the longest time one read of this tally held the read lock (#12779).</summary>
+    internal void RecordHold(TimeSpan held)
+    {
+        var ticks = held.Ticks;
+        long seen;
+        while (ticks > (seen = Interlocked.Read(ref _longestHoldTicks)) && Interlocked.CompareExchange(ref _longestHoldTicks, ticks, seen) != seen)
+        {
+        }
+    }
+
+    internal TimeSpan LongestHold => new(Interlocked.Read(ref _longestHoldTicks));
 
     /// <summary>
     /// #11757: adds one Query Store read's wait at its tab's read gate (<c>QueryStoreReadGate</c>), measured before its statement starts.
@@ -174,6 +187,7 @@ internal sealed class ReadLockWaitTally : IDisposable
             _outer.NoteAnswer(AnsweredFrom, PhaseSplit);
             Interlocked.Add(ref _outer._connections, Volatile.Read(ref _connections));
             _outer.RecordHolders(_holders);
+            _outer.RecordHold(LongestHold);
         }
     }
 

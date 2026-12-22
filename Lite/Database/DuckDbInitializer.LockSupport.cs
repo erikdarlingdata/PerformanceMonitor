@@ -262,6 +262,8 @@ public partial class DuckDbInitializer
                     /* The warning is measurement only. */
                 }
             }
+            /* #12779: the MCP call's tally keeps its longest read hold. */
+            if (!_write) ReadLockWaitTally.Current?.RecordHold(Stopwatch.GetElapsedTime(_acquiredAt));
             /* #9196: how long reads hold the lock sets how long a budgeted writer must park to get past one in flight. */
             if (_readOwner is { NotesNoMeasuredReadHoldForTests: false } owner) owner.RecordReadHold(Stopwatch.GetElapsedTime(_acquiredAt));
             StoreLockHolders.Unregister(_holdId);

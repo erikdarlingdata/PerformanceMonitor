@@ -201,14 +201,14 @@ public partial class LocalDataService
 SELECT MAX(collection_time)
 FROM v_query_store_stats
 WHERE server_id = $1
-AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
+AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*//*RECENT*/";
 
     /// <summary>
     /// The upper bound of the split read's raw rows (#12648, #12758): the newest <c>collection_time</c> in the window, read under its own short hold,
     /// and below the oldest Query Store run still writing. The runs are read after the newest stamp, so a run whose batch that read took is
     /// still listed or has landed every batch. With no row it is the minimum, which no row is at or below.
     /// </summary>
-    private async Task<DateTime> ReadObjectUsageCollectedThroughAsync(int serverId, DateTime windowStartUtc, Func<Task>? betweenBoundReads)
+    internal async Task<DateTime> ReadObjectUsageCollectedThroughAsync(int serverId, DateTime windowStartUtc, Func<Task>? betweenBoundReads)
     {
         var newest = await ReadObjectUsageNewestCollectionAsync(serverId, windowStartUtc, null);
         if (betweenBoundReads is not null)
@@ -224,12 +224,24 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
         return await ReadObjectUsageNewestCollectionAsync(serverId, windowStartUtc, inFlight) ?? DateTime.MinValue;
     }
 
+    /// <summary>The newest stamp is looked for in the last 2 days before the bound first: a row there is the window's newest, and the read skips older files (#12779).</summary>
     private async Task<DateTime?> ReadObjectUsageNewestCollectionAsync(int serverId, DateTime windowStartUtc, DateTime? belowUtc)
+    {
+        var recent = (belowUtc ?? DateTime.UtcNow).AddDays(-2);
+        return await ReadObjectUsageNewestCollectionSinceAsync(serverId, windowStartUtc, belowUtc, recent)
+            ?? await ReadObjectUsageNewestCollectionSinceAsync(serverId, windowStartUtc, belowUtc, null);
+    }
+
+    private async Task<DateTime?> ReadObjectUsageNewestCollectionSinceAsync(int serverId, DateTime windowStartUtc, DateTime? belowUtc, DateTime? sinceUtc)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        command.CommandText = ObjectUsageCollectedThroughSql.Replace(
-            "/*BELOW*/", belowUtc is null ? string.Empty : "\nAND   collection_time < $3", StringComparison.Ordinal);
+        command.CommandText = ObjectUsageCollectedThroughSql
+            .Replace("/*BELOW*/", belowUtc is null ? string.Empty : "\nAND   collection_time < $3", StringComparison.Ordinal)
+            .Replace(
+                "/*RECENT*/",
+                sinceUtc is { } since ? "\nAND   collection_time >= TIMESTAMP '" + since.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "'" : string.Empty,
+                StringComparison.Ordinal);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified) });
         if (belowUtc is { } below)

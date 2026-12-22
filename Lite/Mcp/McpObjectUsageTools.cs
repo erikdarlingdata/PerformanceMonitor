@@ -164,7 +164,8 @@ public sealed class McpObjectUsageTools
         string serverName, int serverId, int daysBack, string? answeredFrom, bool fromCache, ReadPhaseSplit phases, ReadLockWaitTally lockWaits)
     {
         var total = phases.Total;
-        var split = phases.Describe(total);
+        var split = phases.Describe(total)
+            + string.Create(System.Globalization.CultureInfo.InvariantCulture, $", longest hold {(long)lockWaits.LongestHold.TotalMilliseconds} ms");
         lockWaits.NoteAnswer(answeredFrom, split);
         if (total <= ReadLockWaitTally.SlowReadThreshold) return;
 

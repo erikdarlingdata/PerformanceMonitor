@@ -136,7 +136,7 @@ public sealed class ObjectUsageSlicesTests : IDisposable
             await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
         }
 
-        return new LocalDataService(_store) { ObjectUsageSliceRows = 1 };
+        return new LocalDataService(_store) { ObjectUsageSliceRows = 1, ObjectUsageMaxSlices = int.MaxValue };
     }
 
     private static string CanonNode(JsonNode? node) => node switch
@@ -505,13 +505,13 @@ public sealed class ObjectUsageSlicesTests : IDisposable
     }
 
     /// <summary>One row of the read database collected at <paramref name="at"/>, for a statement and its module.</summary>
-    private void LandRow(DateTime at, long queryId, string module, string text)
+    private void LandRow(DateTime at, DateTime intervalStart, long queryId, string module, string text)
     {
         using (_store!.AcquireReadLock())
         using (var c = _store.CreateConnection())
         {
             c.Open();
-            Snapshot(c, at, at, "Sales", queryId, queryId * 100, 3, module, text, viaDimension: false);
+            Snapshot(c, at, intervalStart, "Sales", queryId, queryId * 100, 3, module, text, viaDimension: false);
         }
     }
 
@@ -520,7 +520,7 @@ public sealed class ObjectUsageSlicesTests : IDisposable
     {
         using (_store!.QueryStoreRuns.BeginWrite(ServerId))
         {
-            LandRow(day.AddHours(12), 62, "dbo.LandedProc", "select 1 from dbo.Landed");
+            LandRow(day.AddHours(12), day.AddHours(12), 62, "dbo.LandedProc", "select 1 from dbo.Landed");
         }
     }
 
@@ -607,13 +607,13 @@ public sealed class ObjectUsageSlicesTests : IDisposable
         var stamp = _today.AddHours(1);
         var before = await ScannedReplyAsync(service, "Sales");
         using var run = _store!.QueryStoreRuns.Enter(ServerId, stamp);
-        LandRow(stamp, 61, "dbo.EarlyProc", "select 1 from dbo.EarlyBatch");
+        LandRow(stamp, stamp, 61, "dbo.EarlyProc", "select 1 from dbo.EarlyBatch");
         var fired = 0;
 
         var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", WindowStart, betweenReads: () =>
         {
             fired++;
-            LandRow(stamp, 62, "dbo.LandedProc", "select 1 from dbo.Landed");
+            LandRow(stamp, stamp, 62, "dbo.LandedProc", "select 1 from dbo.Landed");
             return Task.CompletedTask;
         });
 
@@ -621,5 +621,119 @@ public sealed class ObjectUsageSlicesTests : IDisposable
         Assert.NotNull(executions.DaySumsOf);
         Assert.Equal(before.Executions, Canon(executions));
         Assert.Equal(before.References, Canon(references));
+    }
+
+    /// <summary>#12779: a row of an early day collected days later is in its own slice's collection_time range.</summary>
+    [Fact]
+    public async Task ARowCollectedDaysAfterItsInterval_IsCountedInItsSlice_WithNoSums()
+    {
+        var service = await OpenAsync(buildSums: false);
+        LandRow(_today.AddDays(-3).AddHours(1), _today.AddDays(-10).AddHours(3), 63, "dbo.LateProc", "select 1 from dbo.Late");
+
+        var slices = await SlicesAsync(service);
+
+        Assert.NotEqual(SliceOf(slices, 10), SliceOf(slices, 9));
+        await AssertSlicedReplyIsTheOneStatementReplyAsync(service);
+    }
+
+    /// <summary>
+    /// #12779: a plan without sums that carries its days read them before the write mark, so a row that lands after the plan is not in
+    /// their collection_time ranges. The slices take their ranges from days read again.
+    /// </summary>
+    [Fact]
+    public async Task ARowLandingAfterAPlanThatCarriesItsDays_IsCounted()
+    {
+        var service = await OpenAsync(buildSums: false);
+        var old = _today.AddDays(-20).AddHours(3);
+        LandRow(old, old, 64, "dbo.OldProc", "select 1 from dbo.Old");
+        await ObjectUsageDaySums.BuildAsync(_store!, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+        for (var d = 1; d <= SeededDays; d++)
+        {
+            MakeDayUnusable(_today.AddDays(-d));
+        }
+
+        var planned = await service.PlanObjectUsageDaysWithFingerprintsAsync(ServerId, WindowStart);
+        Assert.False(planned.Plan.UsesSums);
+        Assert.NotEmpty(planned.Days);
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", WindowStart, afterPlan: () =>
+        {
+            if (fired++ == 0)
+            {
+                LandRow(_today.AddMinutes(30), _today.AddDays(-10).AddHours(3), 65, "dbo.LandedProc", "select 1 from dbo.Landed");
+            }
+
+            return Task.CompletedTask;
+        });
+
+        var scanned = await ScannedReplyAsync(service, "Sales");
+        Assert.Equal(scanned.Executions, Canon(executions));
+        Assert.Equal(scanned.References, Canon(references));
+    }
+
+    /// <summary>#12779: a plan without sums is cut into no more slices than the limit.</summary>
+    [Fact]
+    public async Task AReadWithNoSumsAndManyDays_HasNoMoreSlicesThanTheLimit()
+    {
+        var service = await OpenAsync(buildSums: false);
+        service.ObjectUsageMaxSlices = LocalDataService.DefaultObjectUsageMaxSlices;
+
+        var slices = await SlicesAsync(service);
+
+        Assert.InRange(slices.Count, 2, LocalDataService.DefaultObjectUsageMaxSlices);
+        await AssertSlicedReplyIsTheOneStatementReplyAsync(service);
+    }
+
+    /// <summary>
+    /// #12779: the newest stamp that bounds the reads is the one a read of the whole window gives: with rows only older than 2 days,
+    /// with a run in flight, and in a window that starts after every row.
+    /// </summary>
+    [Theory]
+    [InlineData("old rows only")]
+    [InlineData("run in flight")]
+    [InlineData("window after every row")]
+    public async Task TheNewestStamp_IsTheOneTheWholeWindowGives(string shape)
+    {
+        var service = await OpenAsync(buildSums: false);
+        var start = WindowStart;
+        DateTime? below = null;
+        IDisposable? run = null;
+        if (shape == "old rows only")
+        {
+            using (_store!.AcquireReadLock())
+            using (var c = _store.CreateConnection())
+            {
+                c.Open();
+                Run(c, "DELETE FROM query_store_stats WHERE server_id = $1 AND collection_time >= $2", ServerId, _today.AddDays(-2));
+            }
+        }
+        else if (shape == "run in flight")
+        {
+            below = _today.AddDays(-5);
+            run = _store!.QueryStoreRuns.Enter(ServerId, below.Value);
+        }
+        else
+        {
+            start = _today.AddDays(1);
+        }
+
+        DateTime expected;
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            using var command = c.CreateCommand();
+            command.CommandText = "SELECT MAX(collection_time) FROM v_query_store_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3";
+            command.Parameters.Add(new DuckDBParameter { Value = ServerId });
+            command.Parameters.Add(new DuckDBParameter { Value = start.AddDays(-1) });
+            command.Parameters.Add(new DuckDBParameter { Value = below ?? _today.AddDays(30) });
+            expected = command.ExecuteScalar() is DateTime newest ? newest : DateTime.MinValue;
+        }
+
+        using (run)
+        {
+            Assert.Equal(expected, await service.ReadObjectUsageCollectedThroughAsync(ServerId, start, null));
+        }
     }
 }

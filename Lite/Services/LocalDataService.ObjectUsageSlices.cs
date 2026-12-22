@@ -33,6 +33,12 @@ public partial class LocalDataService
     /// <summary>The slice size in rows of <see cref="PlanObjectUsageSlices"/>. A test sets a small one to slice a small seed.</summary>
     internal long ObjectUsageSliceRows { get; set; } = DefaultObjectUsageSliceRows;
 
+    /// <summary>The most slices a plan without sums is cut into (#12779): each slice costs a connection, the file footers and three reads.</summary>
+    internal const int DefaultObjectUsageMaxSlices = 8;
+
+    /// <summary>The slice limit of a plan without sums. A test that wants one-day slices sets it large.</summary>
+    internal int ObjectUsageMaxSlices { get; set; } = DefaultObjectUsageMaxSlices;
+
     /// <summary>The most statements one catch-up read of a slice takes by key.</summary>
     private const int ObjectUsageCatchUpKeys = 500;
 
@@ -63,11 +69,11 @@ public partial class LocalDataService
         .Replace("w.query_text/*SLICE_COLUMNS*/", "w.query_text,\n    g.query_id,\n    false AS matched", StringComparison.Ordinal);
 
     /// <summary>
-    /// The days of a window with their rows, for a plan that names no day (#12759). A day is keyed as <see cref="ObjectUsageSlice"/> keys it.
-    /// $1 server_id, $2 the window start.
+    /// The days of a window with their rows and their first and last <c>collection_time</c>, for a plan without sums (#12759). A day is keyed
+    /// as <see cref="ObjectUsageSlice"/> keys it. $1 server_id, $2 the window start.
     /// </summary>
     private const string ObjectUsageWindowDaysSql = @"
-SELECT CAST(CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) AS TIMESTAMP) AS day, COUNT(*)
+SELECT CAST(CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) AS TIMESTAMP) AS day, COUNT(*), MIN(collection_time), MAX(collection_time)
 FROM v_query_store_stats
 WHERE server_id = $1
 AND   COALESCE(interval_start_time_utc, collection_time) >= $2
@@ -122,30 +128,47 @@ FROM
     /// <summary>
     /// The slices of days a window's two reads run in, or null when one hold reads it whole (#12739). A slice takes consecutive days of the
     /// plan until their rows reach <paramref name="rowBudget"/>, and never fewer than one day. No cut falls inside a <paramref name="tied"/> run of days.
+    /// A plan without sums gets at most <paramref name="maxSlices"/> slices, each bounded by its days' <c>collection_time</c> (#12779).
     /// </summary>
     internal static IReadOnlyList<ObjectUsageSlice>? PlanObjectUsageSlices(
-        ObjectUsagePlanRead planned, long rowBudget, IReadOnlyList<(DateOnly First, DateOnly Last)>? tied = null)
+        ObjectUsagePlanRead planned, long rowBudget, IReadOnlyList<(DateOnly First, DateOnly Last)>? tied = null,
+        int maxSlices = DefaultObjectUsageMaxSlices)
     {
         if (planned.Days.Count < 2)
         {
             return null;
         }
 
+        /* Without sums a slice closes once its rows reach the budget, so the count cannot pass maxSlices. With sums it closes before it would pass the budget. */
+        var bounded = !planned.Plan.UsesSums;
+        if (bounded)
+        {
+            var total = planned.Days.Sum(RowsOf);
+            rowBudget = Math.Max(rowBudget, total / maxSlices + (total % maxSlices == 0 ? 0 : 1));
+        }
+
         var slices = new List<ObjectUsageSlice>();
         DateOnly? from = null;
+        DateTime? minCt = null, maxCt = null;
         long rows = 0;
+
+        ObjectUsageSlice Slice(DateOnly? to) => bounded ? new ObjectUsageSlice(from, to, minCt, maxCt) : new ObjectUsageSlice(from, to);
         foreach (var day in planned.Days)
         {
             var date = DateOnly.FromDateTime(day.Day);
             var dayRows = RowsOf(day);
-            if (rows > 0 && rows + dayRows > rowBudget && (tied is null || !tied.Any(t => t.First < date && date <= t.Last)))
+            var full = bounded ? rows >= rowBudget : rows + dayRows > rowBudget;
+            if (rows > 0 && full && (tied is null || !tied.Any(t => t.First < date && date <= t.Last)))
             {
-                slices.Add(new ObjectUsageSlice(from, date));
+                slices.Add(Slice(date));
                 from = date;
                 rows = 0;
+                minCt = maxCt = null;
             }
 
             rows += dayRows;
+            minCt = minCt is null || day.MinCt < minCt ? day.MinCt : minCt;
+            maxCt = Later(maxCt, day.MaxCt);
         }
 
         if (slices.Count == 0)
@@ -153,12 +176,13 @@ FROM
             return null;
         }
 
-        slices.Add(new ObjectUsageSlice(from, null));
+        slices.Add(Slice(null));
         return slices;
     }
 
     /// <summary>
-    /// <see cref="PlanObjectUsageSlices"/> over the days of a window (#12739). A plan that names no day takes them from the rows (#12759).
+    /// <see cref="PlanObjectUsageSlices"/> over the days of a window (#12739). A plan without sums takes them from the rows (#12759), after
+    /// the caller's write mark and bound, so a slice's <c>collection_time</c> range covers every row the read can count (#12779).
     /// A window that slices reads its tied runs of days first. Each read is its own short hold with a yield after it.
     /// </summary>
     internal async Task<IReadOnlyList<ObjectUsageSlice>?> PlanObjectUsageSlicesTiedAsync(
@@ -190,14 +214,15 @@ FROM
             return result;
         }
 
-        if (planned.Days.Count == 0)
+        /* The days a plan without sums carries were read before the mark, so they are read again. */
+        if (!planned.Plan.UsesSums)
         {
             var days = await ReadAsync("window days", ObjectUsageWindowDaysSql, reader => new ObjectUsageDayFingerprint(
-                reader.GetDateTime(0), Convert.ToString(reader.GetValue(1), CultureInfo.InvariantCulture)!, default, default, false));
+                reader.GetDateTime(0), Convert.ToString(reader.GetValue(1), CultureInfo.InvariantCulture)!, reader.GetDateTime(2), reader.GetDateTime(3), false));
             planned = planned with { Days = days };
         }
 
-        var slices = PlanObjectUsageSlices(planned, ObjectUsageSliceRows);
+        var slices = PlanObjectUsageSlices(planned, ObjectUsageSliceRows, maxSlices: ObjectUsageMaxSlices);
         if (slices is null || planned.Days.Count(d => !d.Summed) < 2)
         {
             return slices;
@@ -217,7 +242,7 @@ FROM
             "interval straddle",
             ObjectUsageStraddleSql.Replace("/*DAYS*/", rawDays, StringComparison.Ordinal),
             reader => (First: DateOnly.FromDateTime(reader.GetDateTime(0)), Last: DateOnly.FromDateTime(reader.GetDateTime(1))));
-        return tied.Count == 0 ? slices : PlanObjectUsageSlices(planned, ObjectUsageSliceRows, tied);
+        return tied.Count == 0 ? slices : PlanObjectUsageSlices(planned, ObjectUsageSliceRows, tied, ObjectUsageMaxSlices);
     }
 
     /// <summary>The row count a day's fingerprint carries, the first of its counts.</summary>
@@ -485,13 +510,14 @@ FROM
 /// <summary>
 /// A run of days of a window (#12739): <see cref="From"/> inclusive and <see cref="To"/> exclusive, a null end open to the window's edge.
 /// A day is the date of a row's interval start, or of its collection time when it has none, as the day sums key their days.
+/// <see cref="MinCt"/> and <see cref="MaxCt"/>, when given, are the first and last <c>collection_time</c> of those days' rows.
 /// </summary>
-internal sealed record ObjectUsageSlice(DateOnly? From, DateOnly? To)
+internal sealed record ObjectUsageSlice(DateOnly? From, DateOnly? To, DateTime? MinCt = null, DateTime? MaxCt = null)
 {
     /// <summary>True when <paramref name="day"/> is in the slice.</summary>
     internal bool Contains(DateOnly day) => (From is null || day >= From.Value) && (To is null || day < To.Value);
 
-    /// <summary>The rows of the slice as a predicate on the Query Store rows, with a collection_time floor that prunes older rows.</summary>
+    /// <summary>The rows of the slice as a predicate on the Query Store rows, with collection_time bounds that prune other rows.</summary>
     internal string Predicate
     {
         get
@@ -501,12 +527,21 @@ internal sealed record ObjectUsageSlice(DateOnly? From, DateOnly? To)
             if (From is { } from)
             {
                 parts.Add(day + " >= DATE '" + Format(from) + "'");
-                parts.Add("collection_time >= TIMESTAMP '" + Format(from) + " 00:00:00' - INTERVAL '1 day'");
+                if (MinCt is null)
+                {
+                    parts.Add("collection_time >= TIMESTAMP '" + Format(from) + " 00:00:00' - INTERVAL '1 day'");
+                }
             }
 
             if (To is { } to)
             {
                 parts.Add(day + " < DATE '" + Format(to) + "'");
+            }
+
+            if (MinCt is { } first && MaxCt is { } last)
+            {
+                parts.Add("collection_time >= TIMESTAMP '" + Stamp(first) + "'");
+                parts.Add("collection_time <= TIMESTAMP '" + Stamp(last) + "'");
             }
 
             return string.Join("\n    AND   ", parts);
@@ -517,4 +552,6 @@ internal sealed record ObjectUsageSlice(DateOnly? From, DateOnly? To)
     internal string DayList(ObjectUsageDayPlan plan) => string.Join(", ", plan.SummedDays.Where(Contains).Select(d => "DATE '" + Format(d) + "'"));
 
     private static string Format(DateOnly day) => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private static string Stamp(DateTime at) => at.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
 }
