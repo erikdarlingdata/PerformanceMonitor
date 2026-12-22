@@ -360,7 +360,7 @@ public static class ComposeCompiler
         string timeColumn, string startParam, string endParam, IReadOnlyList<string>? dimensionFilters, string? serverScopeSql, bool restrictDedupe,
         string? rawServersParam) =>
         "(SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY "
-            + $"server_id, server_name, database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role "
+            + $"{string.Join(", ", s_queryStorePartitionKey)} "
             + $"ORDER BY {timeColumn} DESC, execution_count DESC) AS qs_rn "
             + $"FROM {PgSchemaGenerator.CollectSchema}.{QueryStoreTable} "
             + $"WHERE {timeColumn} >= {startParam} AND {timeColumn} <= {endParam}"
@@ -394,8 +394,7 @@ public static class ComposeCompiler
         "application_name", "object_name", "filename", "text_data", "error_number", "severity", "duration_us", "integer_data", "event_sequence",
     };
 
-    /* The partition key the restriction joins on. The dedupe's PARTITION BY text above spells the same list as a literal (the tie-break
-       source guard reads it there); a test pins the two equal. */
+    /* The dedupe's partition key, which the restriction also joins on: one list, so the two keep the same partitions. */
     internal static readonly string[] s_queryStorePartitionKey =
     {
         "server_id", "server_name", "database_name", "query_id", "plan_id", "runtime_stats_interval_id", "first_execution_time", "execution_type_desc", "replica_role",

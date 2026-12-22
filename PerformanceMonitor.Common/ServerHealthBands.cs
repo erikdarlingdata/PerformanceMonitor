@@ -487,8 +487,8 @@ namespace PerformanceMonitor.Common
 
         /// <summary>
         /// The store's deadlock-rate tiers (#3368), or <c>null</c> to band on the shipped pair.
-        /// <c>DeadlockRateBandRungTests.EveryProductionMetricBundleDeclaresTheWindowAndTheTiers</c> keeps a production
-        /// path off that fallback, which would band on numbers <c>get_alert_settings</c> does not report.
+        /// A production path carries the store's saved pair: the fallback would band on numbers
+        /// <c>get_alert_settings</c> does not report.
         /// </summary>
         public DeadlockRateThresholds? DeadlockRateThresholds { get; init; }
 

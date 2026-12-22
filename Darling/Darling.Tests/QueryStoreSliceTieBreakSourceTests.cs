@@ -54,7 +54,6 @@ public sealed class QueryStoreSliceTieBreakSourceTests
         (Path.Combine("Darling", "PerformanceMonitor.Darling.Storage", "QueryStoreRegressionBaseline.cs"), 1),
         (Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.QueryTrends.cs"), 1),
         (Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.ItemTimeline.cs"), 1),
-        (Path.Combine("Darling", "PerformanceMonitor.Darling.Storage", "Compose", "ComposeCompiler.cs"), 1),
         /* 7, not 1, since #2827: the plan-regression dedup is one logical site but expresses its ordering
            once per projected column, as GROUP BY + ordered array_agg rather than a single window. Each of
            those orderings is independently breakable — that is the whole reason the count is declared here
@@ -126,22 +125,9 @@ public sealed class QueryStoreSliceTieBreakSourceTests
            19 -> 18 with #5506: the viewer's two regressions dedups became the one shared window in Storage.
            18 -> 19 with #8549: the viewer's raw grid read dedupes twice (narrow, then wide).
            19 -> 20 with #10262: the ninth ordered array_agg in the plan-regression dedup (query_hash).
-           20 -> 19 with #12489: the MCP reader's raw dedup left the roster, and QueryStoreTopMcpLiveTests.TheRawRead_KeepsTheHigherExecutionCountSnapshot_WhenTwoSnapshotsShareACollectionTime runs its tie-break. */
-        Assert.Equal(19, total);
-    }
-
-    [Fact]
-    public void ComposeCompiler_DedupePartitionByLiteral_EqualsTheRestrictionKey()
-    {
-        /* The dedupe spells its PARTITION BY list as a literal (this guard's regex has to see it); the
-           restriction joins on PerformanceMonitor.Darling.Storage.ComposeCompiler.s_queryStorePartitionKey.
-           A drift between the two would make the restriction keep the wrong partitions. */
-        var source = File.ReadAllText(SourcePath(Path.Combine("Darling", "PerformanceMonitor.Darling.Storage", "Compose", "ComposeCompiler.cs")));
-        var m = Regex.Match(source, @"ROW_NUMBER\(\) OVER \(PARTITION BY ""\s*\+\s*\$""(?<cols>[^""]+?)\s*""\s*\+\s*\$""ORDER BY");
-        Assert.True(m.Success, "the Query Store dedupe's literal PARTITION BY list was not found in ComposeCompiler.cs");
-        Assert.Equal(
-            string.Join(", ", PerformanceMonitor.Darling.Storage.ComposeCompiler.s_queryStorePartitionKey),
-            m.Groups["cols"].Value);
+           20 -> 19 with #12489: the MCP reader's raw dedup left the roster, and QueryStoreTopMcpLiveTests.TheRawRead_KeepsTheHigherExecutionCountSnapshot_WhenTwoSnapshotsShareACollectionTime runs its tie-break.
+           19 -> 18: the Compose dedupe builds its partition from the key list, and DarlingComposeTests asserts its compiled text, tie-break included. */
+        Assert.Equal(18, total);
     }
 
     /// <summary>Walks up from the test binary to the repo root so the pin works from any run directory.</summary>

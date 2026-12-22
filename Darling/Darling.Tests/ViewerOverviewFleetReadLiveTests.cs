@@ -14,6 +14,8 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -138,6 +140,72 @@ public sealed class ViewerOverviewFleetReadLiveTests
         c.DatabaseProtectionOverdueCount, string.Join(",", c.AgentAlertGaps.Select(g => g.Code + ":" + string.Join("+", g.Alerts))), c.AgReplicaReason,
         c.DatabaseStates?.Collected, string.Join(",", c.DatabaseStates?.Deviations.Select(d => d.Database + ":" + d.State + ":" + d.Expected) ?? []),
         c.IdentityCapacity?.ColumnsAtBar, c.IdentityCapacity?.CriticalColumns);
+
+    [Fact]
+    public async Task BothCards_ColourDeadlocksOnTheSavedTiers()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live deadlock tier read.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            var timescale = await DatabaseStatesOldChunks.PrepareAsync(connection, scratch.ConnectionString, ct);
+            await SeedAsync(connection, timescale, ct);
+
+            /* #3368: saved away from the shipped pair, under which two deadlocks an hour are healthy. */
+            var saved = new DeadlockRateThresholds(1, 1.5);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await new StoreConfigProvider(postgres).SeedIfEmptyAsync(new DarlingConfig(), ct);
+            await ExecAsync(connection, ct, "UPDATE config_alert_settings SET deadlock_warn_per_hour = 1, deadlock_critical_per_hour = 1.5 WHERE id = 1");
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var tiers = await viewer.GetDeadlockRateThresholdsAsync(ct);
+            Assert.Equal(saved, tiers);
+
+            var card = await viewer.GetServerSummaryAsync(Busy, "s", tiers, ct);
+            var metrics = card.ToHealthMetrics();
+            Assert.Equal(HealthSeverity.Critical, card.DeadlockSeverity);
+            Assert.Equal(
+                ((DeadlockRateThresholds?)saved, card.DeadlockWindow, card.BlockingWindow, card.CollectorCount),
+                (metrics.DeadlockRateThresholds, metrics.DeadlockWindow, metrics.BlockingWindow, metrics.CollectorCount));
+
+            /* One read of the settings row serves a refresh: a card carries the pair it is handed and reads none itself. */
+            var handed = new DeadlockRateThresholds(7, 9);
+            var servers = new[] { new DarlingServer(Busy, "s", "s", true, null) };
+            Assert.Equal(handed, (await viewer.GetServerSummaryAsync(Busy, "s", handed, ct)).DeadlockRateThresholds);
+            Assert.Equal(handed, (await viewer.GetServerSummariesAsync(servers, DateTime.UtcNow, handed, ct)).Cards[Busy].DeadlockRateThresholds);
+
+            /* The service card, on a server where two deadlocks are the only thing wrong. */
+            foreach (var minutes in new[] { 5.5, 30.5 })
+            {
+                await ExecAsync(connection, ct,
+                    "INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml, database_name) VALUES ($1,$2,$3,'s',$2,'<deadlock/>','db')",
+                    CollectionIdGenerator.Next(), Ago(minutes), NullMetrics);
+            }
+
+            var now = DateTime.UtcNow;
+            var overview = await DarlingFleetReader.GetFleetOverviewAsync(postgres, now.AddHours(-24), now, now, cancellationToken: ct);
+            var serviceCard = overview.Cards.Single(c => c.ServerId == NullMetrics);
+            var rebuilt = serviceCard.ToHealthMetricsValue;
+            Assert.Equal((saved, FleetHealthBand.Critical), (serviceCard.DeadlockRateThresholds, serviceCard.Band));
+            Assert.Equal(
+                ((DeadlockRateThresholds?)saved, serviceCard.DeadlockWindow, serviceCard.BlockingWindow, serviceCard.CollectorCount),
+                (rebuilt.DeadlockRateThresholds, rebuilt.DeadlockWindow, rebuilt.BlockingWindow, rebuilt.CollectorCount));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
 
     private static Task ExecAsync(NpgsqlConnection connection, CancellationToken ct, string sql, params object?[] args) =>
         DarlingMcpTestData.ExecAsync(connection, ct, sql, args.Select(a => a ?? DBNull.Value).ToArray());

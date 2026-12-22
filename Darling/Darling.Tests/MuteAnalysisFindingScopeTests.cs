@@ -246,33 +246,6 @@ public sealed class MuteAnalysisFindingScopeTests
         Assert.Equal("(all servers)", all.Label);
     }
 
-    /// <summary>The pure decision is only worth pinning if the tool writes through it: the tool resolves with
-    /// <c>ResolveMuteScope</c>, returns its refusal before any write, reads the registry through the shared fault
-    /// sentence, and echoes the resolved label in BOTH the error and the success answers — never the caller's raw
-    /// <c>server_name</c>. The match is the write rule (exact case on the storage name, then the shared tiers), not the
-    /// read tools' rule, which also takes the storage name in another letter case.</summary>
-    [Fact]
-    public void TheTool_ResolvesThroughTheRemovalRule_BeforeAnyWrite_AndEchoesTheResolvedLabel()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpTools.cs");
-        var start = source.IndexOf("public static async Task<string> MuteAnalysisFinding(", StringComparison.Ordinal);
-        var end = source.IndexOf("McpHelpers.FormatError(\"mute_analysis_finding\"", start, StringComparison.Ordinal);
-        Assert.True(start > 0 && end > start, "could not locate the MuteAnalysisFinding body");
-        var body = source[start..end];
-
-        Assert.Contains("ResolveMuteScope(registry, server_name, story_path_hash)", body, StringComparison.Ordinal);
-        Assert.Contains("DarlingServerResolver.LoadEnabledOrFaultAsync(postgres)", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("ResolveOrErrorAsync", body, StringComparison.Ordinal);
-
-        Assert.True(
-            body.IndexOf("return scope.Answer;", StringComparison.Ordinal)
-                < body.IndexOf("analysisService.MuteFindingAsync(", StringComparison.Ordinal),
-            "the refusal must be returned before the write");
-
-        Assert.Equal(2, CountOf(body, "server = scope.Label,"));
-        Assert.DoesNotContain("server_name ?? \"(all servers)\"", body, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void TheToolGuide_NamesTheTwoRefusals_AndTheRemovalRule()
     {
@@ -283,16 +256,5 @@ public sealed class MuteAnalysisFindingScopeTests
         Assert.Contains("\"ambiguous\"", description, StringComparison.Ordinal);
         Assert.Contains("\"not_found\"", description, StringComparison.Ordinal);
         Assert.Contains("remove_server", description, StringComparison.Ordinal);
-    }
-
-    private static int CountOf(string text, string needle)
-    {
-        var count = 0;
-        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
     }
 }

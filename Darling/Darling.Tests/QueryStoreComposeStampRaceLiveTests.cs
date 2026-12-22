@@ -222,6 +222,45 @@ public sealed class QueryStoreComposeStampRaceLiveTests
     }
 
     [Fact]
+    public async Task ALateRowCommittedRightAfterTheAggregation_LeavesThePairStale()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source, hourNow) = await ArrangeAsync(ct);
+        var bodySucceeded = false;
+        try
+        {
+            var hour = hourNow.AddHours(-3);
+            await using var builder = await source.OpenConnectionAsync(ct);
+            await InsertRowAsync(connection, 1, hour.AddMinutes(10), 9_100_002, ct);
+
+            /* The build reads late_seq before it aggregates, so a row the aggregation missed stays counted as late. The write lands as the
+               build makes its first command after the insert. */
+            var aggregated = false;
+            var written = false;
+            Assert.NotNull(await QueryStoreComposeStamp.BuildHourAsync(builder, hour, DateTime.UtcNow, ct, commandCreated: command =>
+            {
+                if (aggregated && !written)
+                {
+                    written = true;
+                    InsertRowAsync(connection, 1, hour.AddMinutes(20), 9_100_003, ct).GetAwaiter().GetResult();
+                }
+
+                aggregated |= command.CommandText == QueryStoreComposeStamp.BuildHourInsertSql;
+            }));
+
+            Assert.True(written, "the build made no command after its insert");
+            Assert.True(await MismatchesAsync(connection, hour, hour.AddHours(1), ct) > 0, "the rollup was built before the late row");
+            Assert.Equal(1, await StalePairsAsync(connection, ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await CleanupAsync(scratch, connection, source, bodySucceeded);
+        }
+    }
+
+    [Fact]
     public async Task TheTriggerMarksAPairOncePerTransaction_AndARollbackToASavepointUndoesTheMark()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
