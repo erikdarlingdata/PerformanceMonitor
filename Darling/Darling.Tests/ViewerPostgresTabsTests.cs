@@ -630,6 +630,7 @@ public sealed class ViewerPostgresTabsTests
             LastSeenAt: new DateTime(2026, 1, 1, 1, 0, 0, DateTimeKind.Unspecified),
             SampleCount: sampleCount, IdleInTransactionSamples: idleSamples,
             HorizonHolderSamples: holderSamples, PeakStateDurationMs: peakStateMs,
+            PeakIdleInTransactionDurationMs: idleSamples > 0 ? peakStateMs : -1,
             PeakXactDurationMs: peakStateMs, PeakQueryDurationMs: -1,
             PeakBackendDurationMs: peakStateMs + 1_000, PeakHorizonAge: peakHorizonAge,
             PeakXminAge: peakHorizonAge, PeakXidAge: -1, StateWasRedacted: redacted, TotalSessions: 212,
