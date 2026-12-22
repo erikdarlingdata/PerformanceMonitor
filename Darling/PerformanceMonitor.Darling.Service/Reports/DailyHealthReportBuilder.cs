@@ -106,6 +106,9 @@ internal sealed class DailyHealthReportBuilder : IDailyHealthReportSource
         var instanceEvents = await ReadInstanceEventsAsync(
             fleet.Cards.Where(c => c.IsPostgres).Select(c => c.ServerId).ToList(), start, end, ct).ConfigureAwait(false);
 
+        var localDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(end, zone));
+        var capacity = await ReadCapacityAsync(fleet.Cards.Where(c => c.IsPostgres).Select(c => c.ServerId).ToList(), end, localDate, ct).ConfigureAwait(false);
+
         var servers = new List<DailyHealthServerReport>(fleet.Cards.Count);
         foreach (var card in fleet.Cards)
         {
@@ -118,6 +121,11 @@ internal sealed class DailyHealthReportBuilder : IDailyHealthReportSource
                 server = server with { InstanceEvents = events.Events, InstanceEventTotal = events.Total };
             }
 
+            if (capacity.TryGetValue(card.ServerId, out var dated))
+            {
+                server = server with { Capacity = dated };
+            }
+
             servers.Add(server);
         }
 
@@ -127,7 +135,6 @@ internal sealed class DailyHealthReportBuilder : IDailyHealthReportSource
             .ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var localDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(end, zone));
         return new DailyHealthReportData(title, start, end, localDate, zone.Id, servers);
     }
 
@@ -417,6 +424,44 @@ ORDER BY jh.server_id, lower(jh.job_name), jh.run_datetime DESC, jh.instance_id 
 
         return result;
     }
+
+    /// <summary>The longest look ahead the report lists a capacity date for.</summary>
+    private const int CapacityDays = 90;
+
+    /// <summary>
+    /// The stored capacity forecast per server (#12770). Rows are read as of a day after the period's end, because the pass for a closed
+    /// day runs just after it, so a report on an older day finds none.
+    /// </summary>
+    internal async Task<Dictionary<int, IReadOnlyList<DailyHealthCapacityItem>>> ReadCapacityAsync(
+        IReadOnlyList<int> postgresServerIds, DateTime end, DateOnly reportDay, CancellationToken ct)
+    {
+        if (postgresServerIds.Count == 0)
+        {
+            return new();
+        }
+
+        var rows = await PgCapacityForecastStore.ReadFleetAsync(_postgres, end.AddDays(1), ct).ConfigureAwait(false);
+        return rows
+            .Where(r => r.DateUtc is not null && postgresServerIds.Contains(r.ServerId))
+            .Select(r => (r.ServerId, Item: new DailyHealthCapacityItem(
+                CapacityLabel(r.Resource, r.Name), r.DateUtc!.Value,
+                Math.Max(0, DateOnly.FromDateTime(r.DateUtc.Value).DayNumber - reportDay.DayNumber))))
+            .Where(r => r.Item.DaysLeft <= CapacityDays)
+            .GroupBy(r => r.ServerId)
+            .ToDictionary(
+                g => g.Key,
+                g => (IReadOnlyList<DailyHealthCapacityItem>)g.Select(r => r.Item).OrderBy(i => i.DateUtc).ThenBy(i => i.What, StringComparer.Ordinal).ToList());
+    }
+
+    private static string CapacityLabel(string resource, string? name) => resource switch
+    {
+        "disk" => "Disk " + name,
+        "transaction_ids" => "Transaction IDs (" + name + ")",
+        "multixacts" => "MultiXact IDs (" + name + ")",
+        "sequences" => "Sequence " + name,
+        "connections" => "Connections",
+        _ => resource,
+    };
 
     private readonly record struct DailyHealthFailedJobRow(int ServerId, string JobName, long Failures, DateTime LastRunUtc, string? Message);
 

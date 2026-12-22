@@ -245,6 +245,12 @@ internal static class PgTargetToolRecommendations
             new("get_pg_replication_slots", "Retained WAL per slot, when an inactive slot is holding it"),
             new("get_pg_table_bloat", "The relations whose rebuild would give space back"),
         ],
+        /* #12770: only tools already in the /core closure; get_pg_capacity_forecast is named in the advice prose. */
+        [PgTargetFactKeys.DiskFullForecast] =
+        [
+            new("get_pg_replication_slots", "Retained WAL per slot, when an inactive slot is holding it"),
+            new("get_pg_table_bloat", "The relations whose rebuild would give space back"),
+        ],
         /* #12189: the certificate itself, with the time it was seen. */
         [PgTargetFactKeys.TlsCertificateExpiry] =
         [

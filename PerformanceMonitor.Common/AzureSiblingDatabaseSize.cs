@@ -13,20 +13,16 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// How Database Sizes treats the "(whole database)" rows that OTHER databases on an Azure SQL Database server left in the
-/// store, shared by Lite and Darling. <c>DatabaseSizeStatsCollector</c> reads each user database on its own connection and
-/// stores its real files (#5498), so it writes no such row, but the rows already stored stay in history and the growth
-/// reads leave them out. This class owns the name, the old-shape test and the words.
+/// How Database Sizes treats the "(whole database)" rows that OTHER databases on an Azure SQL Database server left in the store,
+/// shared by Lite and Darling. The collector reads each user database on its own connection (#5498) and writes no such row, but
+/// stored rows stay in history.
 ///
-/// <para>Connected to <c>master</c>, the collector read each other database from <c>sys.resource_stats</c> and stored one
-/// row for it, named <see cref="FileName"/>. Rows stored before the allocated/used fix put the database's USED space in
-/// <c>total_size_mb</c> and left <c>used_size_mb</c> empty, while every other row puts the ALLOCATED size there. A growth
-/// read that set an old row beside a new one would call that change of meaning a size jump.</para>
+/// <para>Old-shape rows hold USED space in <c>total_size_mb</c> with <c>used_size_mb</c> empty, while every other row holds
+/// ALLOCATED size there, so comparing the two would report a false size jump.</para>
 ///
-/// <para>So the latest side of a growth read leaves the old-shape rows out (<see cref="ExcludePreFixRows"/>), and its 7-day
-/// and 30-day sides leave out every such row (<see cref="ExcludeAllSiblingRows"/>), at read time, without rewriting
-/// history. A database with no comparable older row reads like one added inside the window: blank past size, growth n/a.
-/// Reads of a current size, and sums over the latest snapshot, keep every row.</para>
+/// <para>So a growth read drops old-shape rows from its latest side (<see cref="ExcludePreFixRows"/>) and every sibling row from
+/// its 7-day and 30-day sides (<see cref="ExcludeAllSiblingRows"/>), without rewriting history. A database with no comparable
+/// older row shows blank past size and n/a growth. Current-size reads and latest-snapshot sums keep every row.</para>
 /// </summary>
 public static class AzureSiblingDatabaseSize
 {

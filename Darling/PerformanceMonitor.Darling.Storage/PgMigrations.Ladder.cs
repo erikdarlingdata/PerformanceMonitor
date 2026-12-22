@@ -1418,5 +1418,7 @@ END $$;";
         new Migration(PgSlotDecodingStats.Version, "pg-slot-decoding-stats", PgSlotDecodingStats.MigrationSql),
         /* V398 (#12756): collect.pg_progress, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgProgressTable.Version, "pg-progress", PgProgressTable.MigrationSql),
+        /* V401 (#12770): collect.capacity_forecast, a plain table the daily capacity pass replaces per server. A new table, so a rollback reads nothing differently. */
+        new Migration(PgCapacityForecastStore.Version, "pg-capacity-forecast", PgCapacityForecastStore.MigrationSql),
     };
 }

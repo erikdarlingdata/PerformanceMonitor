@@ -17,20 +17,15 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The write half of the hourly row-count ledger (#4605): what a <c>collect.query_stats</c> batch adds to
-/// <see cref="QueryStatsHourLedger.LedgerTable"/>. The table, upsert and recount are <see cref="QueryStatsHourLedger"/>. The caller is
-/// <c>DarlingCollectorRunner.CopyBatchOnceAsync</c>, the only code that writes <c>collect.query_stats</c>.
-/// <para>The count is the rows the batch wrote whose <c>sample_interval_seconds</c> is not 0 (a NULL counts, as in the rollup), taken
-/// by <see cref="PgCollectorRowWriter.CountNonZeroAt"/> at the exact write of that column, at the payload position
-/// <see cref="IntervalPayloadIndex"/> resolves from the same <c>PayloadColumns</c> list the COPY's column list is built from. Nothing
-/// re-derives the interval from the row, because <c>QueryStatsCollector.WritePayload</c> computes it from the delta calculator, which
-/// moves a baseline, and a second derivation could disagree.</para>
-/// <para><c>CopyBatchOnceAsync</c> stamps every row of a batch with one <c>storedCollectionTime</c>, so a batch cannot span two hours
-/// and a single upsert is exact.</para>
-/// <para><see cref="AddBatchAsync"/> runs on the COPY's transaction after the COPY and the dimension flush and before the commit, with no
-/// savepoint: a fault throws out of the batch and rolls it back, so raw and the ledger commit together or not at all, which the count
-/// guard rests on. The fault lands in the unstamped region of <c>CopyBatchOnceAsync</c>, which <c>StoreWriteReattempt</c> declines
-/// because the delta baselines have moved, so the next cycle is the retry. Losing the count silently would quietly fail the guard for
-/// the hour.</para>
+/// <see cref="QueryStatsHourLedger.LedgerTable"/>. The only caller is <c>DarlingCollectorRunner.CopyBatchOnceAsync</c>, the only
+/// writer of <c>collect.query_stats</c>.
+/// <para>The count is the rows written whose <c>sample_interval_seconds</c> is not 0 (NULL counts, as in the rollup), taken at
+/// the exact write of that column (<see cref="PgCollectorRowWriter.CountNonZeroAt"/>, <see cref="IntervalPayloadIndex"/>).
+/// Never re-derive it from the row: computing the interval moves a delta baseline, so a second derivation could disagree.</para>
+/// <para>A batch carries one <c>storedCollectionTime</c>, so it cannot span two hours and one upsert is exact.</para>
+/// <para><see cref="AddBatchAsync"/> runs on the COPY's transaction before commit with no savepoint, so raw and ledger commit or
+/// roll back together, which the count guard rests on. <c>StoreWriteReattempt</c> declines the fault because baselines have
+/// moved, so the next cycle retries.</para>
 /// </summary>
 public static class QueryStatsHourLedgerWriter
 {

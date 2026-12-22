@@ -17,11 +17,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One Active-Queries snapshot row, the viewer copy of Lite's <c>QuerySnapshotRow</c>: the Active Queries grid's columns plus the #1286
-/// memory-grant / tempdb / transaction triage columns. <see cref="CollectionTime"/> is naive UTC, so <see cref="CollectionTimeLocal"/>
-/// converts through <see cref="ViewerTimeHelper.ForDisplay"/>. <see cref="HasQueryPlan"/> / <see cref="HasLiveQueryPlan"/> gate the grid's
-/// Estimated / Actual plan buttons. <see cref="QueryPlan"/> / <see cref="LiveQueryPlan"/> carry plan XML only on the live path. A stored-row read
-/// leaves them null and fetches on click via <see cref="ViewerDataService.GetQuerySnapshotPlanXmlAsync"/> (#4239).
+/// One Active-Queries snapshot row, the viewer copy of Lite's <c>QuerySnapshotRow</c>, plus the #1286 triage columns.
+/// <see cref="CollectionTime"/> is naive UTC. <see cref="QueryPlan"/> / <see cref="LiveQueryPlan"/> are set only on the live path:
+/// a stored row fetches on click via <see cref="ViewerDataService.GetQuerySnapshotPlanXmlAsync"/> (#4239).
 /// </summary>
 public sealed class ViewerQuerySnapshotRow
 {
@@ -147,20 +145,14 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The Active-Queries grid read, Lite's <c>GetLatestQuerySnapshotsAsync</c> against the base <c>query_snapshots</c> table, capped to the newest
-    /// <see cref="MaxLatestQuerySnapshotRows"/> (#4239), the only snapshot read that caps. <c>session_id, request_id</c> break ties so the cap is
-    /// deterministic. <c>total_count</c> is the pre-cap match count read by <see cref="ReadQuerySnapshotsWithTotalAsync"/>.
-    /// $1 server_id, $2 window start, $3 window end (naive UTC). A <c>WAITFOR</c> row stays when another row of the SAME capture names it as its blocker
-    /// (the classic head blocker sits in <c>WAITFOR</c> with an open transaction). Same capture, not same window, because session ids are reused.
-    /// <para>The count is its own aggregate over <see cref="QuerySnapshotPopulation"/> (<c>matched_count</c>), and the page is a top-N <c>ORDER BY ... LIMIT</c>
-    /// over narrow keys only (<c>collection_time</c> and the collector's <c>collection_id</c>, plus the sort columns). No node holds the window's wide rows:
-    /// a window aggregate over the grid's columns would hold every matched row, query text included, before the cap and spill past <c>temp_file_limit</c>.
-    /// The grid's columns are then read for the page's rows in one more scan of the same window: the page's keys are an <c>InitPlan</c> array
-    /// (<c>collection_id = ANY (ARRAY(SELECT ... FROM page))</c>) and its oldest capture time a lower bound, which keeps chunk exclusion and the
-    /// <c>collection_time</c> index range and holds no join. A per-row lookup is not used: over compressed chunks every probe decompresses a batch.
-    /// The population text repeats on the scan so the array test runs on the page's rows. The scan is ordered as the page is and its tail <c>LIMIT</c> repeats
-    /// the cap, so a row that shares another's <c>collection_id</c> still cannot exceed it. The count rides on each row as a scalar subquery, so the read
-    /// is one round trip and a window with no row returns no row.</para>
+    /// The Active-Queries grid read (Lite's <c>GetLatestQuerySnapshotsAsync</c>), the only snapshot read that caps, at the newest
+    /// <see cref="MaxLatestQuerySnapshotRows"/> (#4239). <c>session_id, request_id</c> break ties so the cap is deterministic.
+    /// $1 server_id, $2 window start, $3 window end (naive UTC). A <c>WAITFOR</c> row stays when another row of the SAME capture
+    /// names it as its blocker (a head blocker with an open transaction). Same capture, not same window: session ids are reused.
+    /// <para>The count (<c>total_count</c>, pre-cap) is its own aggregate and the page sorts narrow keys only: a window aggregate over
+    /// the wide rows spills past <c>temp_file_limit</c>. The page's keys are an <c>InitPlan</c> array with a lower time bound, which
+    /// keeps chunk exclusion and the <c>collection_time</c> index. A per-row lookup would decompress a batch per probe. The tail
+    /// <c>LIMIT</c> repeats the cap because rows can share a <c>collection_id</c>. A window with no row returns no row.</para>
     /// </summary>
     public static readonly string LatestQuerySnapshotsSql = $"""
         WITH heads AS (
@@ -193,11 +185,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// The "Latest Snapshot" button read: the newest STORED capture only (all rows sharing MAX(collection_time) for the server). The viewer reads only what
-    /// the collector stored, so this replaces Lite's live-server query. $1 server_id, $2 database filter, $3 include the monitor's statements.
-    /// The anchor applies the $3 predicate too (#7573): "latest" is the newest capture with rows the grid shows, so a capture holding only the monitor's
-    /// statements does not read as "No snapshots stored". A <c>WAITFOR</c> row of the capture stays when another row names it as its blocker, as
-    /// <see cref="LatestQuerySnapshotsSql"/> keeps it.
+    /// The "Latest Snapshot" read: the newest STORED capture only (the viewer never queries the live server).
+    /// $1 server_id, $2 database filter, $3 include the monitor's statements. The MAX(collection_time) anchor applies $3 too (#7573),
+    /// so a capture holding only the monitor's statements is skipped. <c>WAITFOR</c> head blockers stay, as in
+    /// <see cref="LatestQuerySnapshotsSql"/>.
     /// </summary>
     public static readonly string LatestQuerySnapshotBatchSql = $"""
         SELECT
@@ -235,11 +226,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The "Show Queries With This Wait" drill-down read (Wait Stats chart right-click), Lite's <c>GetQuerySnapshotsByWaitTypeAsync</c>: the captured
-    /// snapshots whose <c>wait_type</c> matches over the drill window, in the Active Queries grid's row shape.
-    /// The match takes the name as given or with one trailing space: SQL Server reports a few wait names with one, and the collector stores them trimmed
-    /// from #4884 on, so older snapshots still answer the clean name. The column stays bare in the predicate.
-    /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 wait_type.
+    /// The "Show Queries With This Wait" drill-down read (Lite's <c>GetQuerySnapshotsByWaitTypeAsync</c>).
+    /// Matches the name as given or with one trailing space, which SQL Server reports on a few waits and some stored rows keep
+    /// (#4884). The column stays bare in the predicate. $1 server_id, $2 window start, $3 window end (naive UTC), $4 wait_type.
     /// </summary>
     public static readonly string QuerySnapshotsByWaitTypeSql = $"""
         SELECT
@@ -286,11 +275,10 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The stored estimated plan for one Active-Queries / wait drill-down snapshot row, keyed by (server, collection_time, session_id, request_id).
-    /// All four key columns are equality-bound, so <c>LIMIT 1</c> plus the <c>IS NOT NULL</c> guard only protect against a duplicate row sharing the key
-    /// (query_snapshots enforces no uniqueness on it) shadowing the real one.
-    /// <para><c>COALESCE(request_id, 0)</c>: <see cref="ReadQuerySnapshotRow"/> maps a NULL <c>request_id</c> to 0, so a row collected with none must match
-    /// the same way here. A plain <c>request_id = $4</c> never matches NULL. Mirrors Lite's #4297 fetcher (#4239).</para>
+    /// The stored estimated plan for one snapshot row. query_snapshots enforces no key uniqueness, so <c>IS NOT NULL</c> and
+    /// <c>LIMIT 1</c> keep a duplicate from shadowing the real one.
+    /// <para><c>COALESCE(request_id, 0)</c>: <see cref="ReadQuerySnapshotRow"/> maps NULL to 0, and <c>= $4</c> never matches NULL
+    /// (#4239, Lite's #4297).</para>
     /// </summary>
     public const string QuerySnapshotEstimatedPlanSql = """
         SELECT query_plan

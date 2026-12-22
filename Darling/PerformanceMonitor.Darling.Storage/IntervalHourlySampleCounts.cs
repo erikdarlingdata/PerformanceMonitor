@@ -11,21 +11,16 @@ using System;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V323 (#9960): the hourly sample-count hierarchical continuous aggregates over
-/// <c>collect.query_stats_interval_hourly</c> and <c>collect.procedure_stats_interval_hourly</c>: one row per
-/// (server_id, server_name, hour), <c>sum(sample_count)</c> over the parent's rows. <see cref="IntervalRollupCountGuard"/>
-/// reads it so its rollup half reads about one row per (server, hour) instead of every rollup row of the window.
-/// <para>Shaped like the daily tier (<c>WITH (timescaledb.continuous)</c>, <c>WITH NO DATA</c>), but it names
-/// <c>materialized_only</c> so a store whose default differs still holds a materialized-only child like its parent.</para>
-/// <para>The rung creates each child only where its parent is a continuous aggregate. A fresh TimescaleDB store
-/// reaches the rung before the service creates the parents, so the ensure sweep after the ladder creates the
-/// children (<see cref="TimescaleSupport.OffGridAggregates"/>). The refresh policy
-/// (<see cref="AddQueryStatsRefreshPolicySql"/>) fills it over its parent's refresh window.</para>
-/// <para>Each child refreshes at a fixed minute after its parent's slot: <see cref="QueryStatsRefreshMinute"/> and
-/// <see cref="ProcedureStatsRefreshMinute"/>, past the light band and before the heaviest refresh, on minutes no
-/// grid refresh or compression policy takes.</para>
-/// <para>Retention is <see cref="TimescaleSupport.HourlyRetentionInterval"/>, its parent's. Each child is a leaf
-/// read only by the guard.</para>
+/// V323 (#9960): hourly sample-count hierarchical continuous aggregates over <c>collect.query_stats_interval_hourly</c> and
+/// <c>collect.procedure_stats_interval_hourly</c>, one row per (server, hour), so <see cref="IntervalRollupCountGuard"/> reads
+/// few rows.
+/// <para><c>materialized_only</c> is named so a store with a different default still matches its parent.</para>
+/// <para>The rung creates a child only where its parent is a continuous aggregate. A fresh TimescaleDB store runs the rung
+/// before the parents exist, so the ensure sweep after the ladder creates the children
+/// (<see cref="TimescaleSupport.OffGridAggregates"/>).</para>
+/// <para>Refresh runs at a fixed minute after the parent's slot (<see cref="QueryStatsRefreshMinute"/>,
+/// <see cref="ProcedureStatsRefreshMinute"/>) on minutes no other grid refresh or compression policy uses.
+/// Retention matches the parent (<see cref="TimescaleSupport.HourlyRetentionInterval"/>). Only the guard reads them.</para>
 /// </summary>
 public static class IntervalHourlySampleCounts
 {

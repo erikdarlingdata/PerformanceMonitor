@@ -19,20 +19,12 @@ using System.Windows.Threading;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// Manages the application color theme (Dark, Light, CoolBreeze) by swapping the merged resource dictionary at runtime,
-    /// and applies the operator's per-theme color overrides from <c>theme-overrides.json</c> (#3577).
-    ///
-    /// <para>A theme with no overrides loads the compiled dictionary at <c>pack://application:,,,/Themes/{Theme}Theme.xaml</c>.
-    /// A theme with overrides is regenerated: the embedded XAML text has its <c>&lt;Color&gt;</c> declarations rewritten by
-    /// <see cref="ThemeXamlRewriter"/> and is parsed with <see cref="XamlReader"/>. Either way one dictionary sits in
-    /// <c>Application.Current.Resources.MergedDictionaries</c>.</para>
-    ///
-    /// <para>Nothing here takes the app down. The file is read before the first window exists, and a missing or unreadable file,
-    /// unknown key, bad value or unparseable theme text is reported through <see cref="LogWarning"/> and that Apply falls back
-    /// to the compiled dictionary.</para>
-    ///
-    /// <para>Opt-in per app: an app that never sets <see cref="OverridesFilePath"/> (the deprecated Dashboard, the tests) gets the
-    /// compiled dictionary, no file and no watcher.</para>
+    /// Manages the color theme (Dark, Light, CoolBreeze) by swapping the merged resource dictionary at runtime, with the
+    /// per-theme color overrides from <c>theme-overrides.json</c> (#3577). Overrides rewrite the embedded XAML
+    /// (<see cref="ThemeXamlRewriter"/>).
+    /// <para>Nothing here takes the app down: a bad file or theme text is reported through <see cref="LogWarning"/> and that
+    /// Apply falls back to the compiled dictionary.</para>
+    /// <para>Opt-in: without <see cref="OverridesFilePath"/> there is no file and no watcher.</para>
     /// </summary>
     public static class ThemeManager
     {
@@ -63,11 +55,8 @@ namespace PerformanceMonitor.Ui
         public static Action<string>? LogInfo { get; set; }
 
         /// <summary>
-        /// The source of a theme's XAML text by theme name, the input to a regeneration. Defaults to the copy embedded in the
-        /// running app's assembly. Replaceable so tests can supply a file or string.
-        ///
-        /// <para>Swapping the provider empties <see cref="StockPalette"/>'s cache, which is keyed by theme name and holds the
-        /// palette read through the previous provider (#3606).</para>
+        /// A theme's XAML text by name, the input to a regeneration. Defaults to the embedded copy, replaceable by tests.
+        /// <para>Swapping it empties <see cref="StockPalette"/>'s cache, which is keyed by theme name (#3606).</para>
         /// </summary>
         public static Func<string, string?> ThemeXamlTextProvider
         {
@@ -367,11 +356,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// #8144: the text styles both apps share. It lives in this assembly, so one URI serves Lite and the Viewer.
-        /// <see cref="Apply"/> merges it after the color theme.
-        /// <para>Built on each read, not in a static initializer: a <c>pack://</c> URI parses only after an <c>Application</c>
-        /// registers the pack scheme, and a first touch of this type through a plain member such as
-        /// <see cref="OverridesFilePath"/> would throw <see cref="UriFormatException"/> and fail the type (#8170).</para>
+        /// #8144: the text styles both apps share. <see cref="Apply"/> merges it after the color theme.
+        /// <para>Built on each read: a <c>pack://</c> URI parses only after an <c>Application</c> registers the scheme, so a static
+        /// initializer would fail the type (#8170).</para>
         /// </summary>
         public static Uri SharedStylesUri => new("pack://application:,,,/PerformanceMonitor.Ui;component/Themes/SharedStyles.xaml");
 

@@ -238,11 +238,14 @@ public sealed class PostgresTargetProvider : ITargetProvider
     /// <summary>
     /// Maps a collector parameter to its PostgreSQL type. The <c>NVarChar128</c>/<c>NVarChar260</c> lengths are dropped: they match SQL Server
     /// column widths and <c>text</c> has no length. <c>DateTime2</c> maps to <c>timestamp</c> without time zone (the store's naive-UTC
-    /// convention), since <c>timestamptz</c> would make Npgsql reject the <c>DateTimeKind.Unspecified</c> value every timestamp here carries.
+    /// convention). Npgsql refuses a <c>DateTimeKind.Utc</c> value for that type, so a collector's UTC time is bound without its kind (#12780).
     /// </summary>
     private static NpgsqlParameter ToNpgsqlParameter(CollectorParameter parameter) => parameter.Type switch
     {
-        CollectorParameterType.DateTime2 => new NpgsqlParameter(parameter.Name, NpgsqlDbType.Timestamp) { Value = parameter.Value ?? DBNull.Value },
+        CollectorParameterType.DateTime2 => new NpgsqlParameter(parameter.Name, NpgsqlDbType.Timestamp)
+        {
+            Value = parameter.Value is DateTime time ? DateTime.SpecifyKind(time, DateTimeKind.Unspecified) : parameter.Value ?? DBNull.Value,
+        },
         CollectorParameterType.NVarChar128 => new NpgsqlParameter(parameter.Name, NpgsqlDbType.Text) { Value = parameter.Value ?? DBNull.Value },
         CollectorParameterType.NVarChar260 => new NpgsqlParameter(parameter.Name, NpgsqlDbType.Text) { Value = parameter.Value ?? DBNull.Value },
         CollectorParameterType.Int32 => new NpgsqlParameter(parameter.Name, NpgsqlDbType.Integer) { Value = parameter.Value ?? DBNull.Value },

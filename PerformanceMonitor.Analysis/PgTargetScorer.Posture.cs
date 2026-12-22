@@ -11,21 +11,15 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_posture</c>: durability posture (#3542). <c>fsync</c> / <c>full_page_writes</c> off score the CRITICAL band
-/// (1.5, which <c>FactScorer</c> reads as CRITICAL and the notify floor), <c>synchronous_commit</c> off the 0.4
-/// advisory band. No amplifier partial exists for this source: <c>PgTargetPostureIsolationTests</c> pins that no
-/// amplifier or edge references a posture key.
+/// <c>pg_posture</c>: durability posture (#3542). <c>fsync</c> or <c>full_page_writes</c> off scores CRITICAL (1.5),
+/// <c>synchronous_commit</c> off 0.4. No amplifier or edge references a posture key (<c>PgTargetPostureIsolationTests</c>).
 ///
-/// <para>The bands are categorical because a durability setting is a switch, not a measurement. The method follows
-/// <c>CONFIG_PRIORITY_BOOST</c> (a flat band when wrong, 0 otherwise). The CRITICAL band for <c>fsync = off</c> is
-/// engine-defined: it is a documented path to an unrecoverable cluster after a crash.</para>
+/// <para>Bands are categorical because these are switches, like <c>CONFIG_PRIORITY_BOOST</c>.</para>
 ///
-/// <para>Aurora owns <c>fsync</c> and <c>full_page_writes</c>, so the collector stamps <c>managed_by_platform = 1</c>
-/// and the fact grades 0: visible in <c>get_analysis_facts</c>, never a card. <c>synchronous_commit</c> is exposed
-/// on Aurora and keeps its grade.</para>
+/// <para>Aurora owns <c>fsync</c> and <c>full_page_writes</c>, so <c>managed_by_platform = 1</c> grades 0: visible in
+/// <c>get_analysis_facts</c>, never a card. <c>synchronous_commit</c> keeps its grade there.</para>
 ///
-/// <para>The scorer reads no other fact and no rate. A posture key is not in <c>FactScorer.IsTuningClassKey</c>, so
-/// CRITICAL is not capped to WARNING and a server with <c>fsync = off</c> can notify.</para>
+/// <para>A posture key is not in <c>FactScorer.IsTuningClassKey</c>, so CRITICAL is not capped and can notify.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {

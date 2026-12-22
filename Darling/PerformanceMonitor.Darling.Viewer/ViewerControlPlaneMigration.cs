@@ -16,20 +16,13 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// One-time import of a pre-Stage-3b viewer's OPERATIONAL settings (alert engine, automated analysis, SMTP and Teams/Slack
-/// delivery, MCP toggle) from <c>viewer-settings.json</c> (<see cref="ViewerAppSettings"/>) into the control-plane store, the
-/// operational twin of <see cref="ViewerServerMigration"/>. The store is the source of truth for what the running service honors.
-///
-/// <para>Defaults-only, no clobber: a section is imported ONLY when the store's copy is still at the V17 seed defaults AND the
-/// viewer's copy differs from them. A tuned store is never overwritten and an un-customized viewer writes nothing (no
-/// <c>config_version</c> bump). A marker file guards it after a clean pass. Read-only seats and a disconnected viewer skip it,
-/// and a <see cref="ViewerReadOnlyException"/> mid-pass leaves the marker unwritten so a later writable run finishes.</para>
-///
-/// <para>Secrets: the SMTP password comes from Windows Credential Manager and is sealed to the service's published key for the
-/// host, port, SSL flag and user name it is written with (#5366). Teams/Slack URLs carry as the store's plain-text channel URLs.
-/// The SMTP path is Windows-only, the alert, analysis and MCP imports are not.</para>
-///
-/// <para>No schedule import: the viewer never had a local collector-schedule editor, so there is nothing to carry.</para>
+/// One-time import of an older viewer's OPERATIONAL settings (alerting, analysis, SMTP and Teams/Slack, MCP toggle) from
+/// <see cref="ViewerAppSettings"/> into the control-plane store, twin of <see cref="ViewerServerMigration"/>.
+/// <para>No clobber: a section is imported only when the store is still at the V17 seed defaults and the viewer differs.
+/// A marker is written after a clean pass. Read-only seats and a disconnected viewer skip, and a
+/// <see cref="ViewerReadOnlyException"/> leaves the marker unwritten for a later run.</para>
+/// <para>The SMTP password comes from Windows Credential Manager (Windows only) and is sealed to the service's key for its host,
+/// port, SSL flag and user (#5366). Teams/Slack URLs stay plain text. There is no schedule import.</para>
 /// </summary>
 public sealed class ViewerControlPlaneMigration
 {

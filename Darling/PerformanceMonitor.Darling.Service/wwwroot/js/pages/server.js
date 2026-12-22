@@ -49,8 +49,8 @@ import { keepScroll, refreshGridInPlace, replaceNodes } from "../refresh-in-plac
 import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
 import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, clampTileDetails } from "../util.js";
-import { forgetHeaderHeight, forgetNoteHeight, getDatabaseFilter, hasDatabaseFilter, isEngineEdition, isNoteHeight, isRememberedPostgres, isRememberedReason, rememberEngine, rememberEngineEdition, rememberHeaderHeight, rememberNoteHeight, rememberReason, rememberedEngineEdition, rememberedHeaderHeight, rememberedNoteHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
-import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter } from "./database-filter.js";
+import { forgetHeaderHeight, forgetNoteHeight, getDatabaseFilter, hasDatabaseFilter, isEngineEdition, isNoteHeight, isRememberedPostgres, isRememberedReason, rememberEngine, rememberEngineEdition, rememberHeaderHeight, rememberHeaderHeightAt, rememberNoteHeight, rememberReason, rememberedEngineEdition, rememberedHeaderHeight, rememberedHeaderHeightAt, rememberedNoteHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
+import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter, isDatabaseFilterOpen } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
 import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
 import { metricBands, metricBandsPending } from "./fleet.js";
@@ -410,6 +410,9 @@ export function renderServer(main, server, tabId, opts) {
     mount(main, [head, whySlot, tabsSlot, reachSlot, gridNode]);
   }
   shellNodes = [head, whySlot, tabsSlot, reachSlot];
+  /* #12734: the badges and the database button land with the card and can wrap the range control onto a second line, so the head holds the height it last drew
+     at this viewport width (a width it never drew at holds nothing). Unlike the head's own width, it does not change when the page gains a vertical scrollbar. */
+  if (!lastCard.has(server)) holdHeaderHeight(head, rememberedHeaderHeightAt(headHeightKey(server), pageWidth()));
 
   /* Seen this server before? Then its engine is already known and the page paints now — no loading strip, and
      the tab's panels start fetching in this tick, which is what keeps the 60s poll and a sub-tab click feeling
@@ -445,6 +448,7 @@ export function renderServer(main, server, tabId, opts) {
       /* A newer render has started since this fetch went out — everything below writes module state or mounts
          into nodes this render no longer owns, so the only correct thing to do with a stale answer is drop it. */
       if (generation !== renderGeneration) return;
+      holdHeaderHeight(head, null);
 
       /* #12019: a fleet read that gave no card, or none for this route, ends the wait for the header tiles, so the place held for them goes. Tiles already drawn stay.
          #12486: only a route that names no server forgets the stored height. A failed read says nothing about this server, so the height stays for the next visit. */
@@ -460,6 +464,7 @@ export function renderServer(main, server, tabId, opts) {
       /* #8741: the fleet answered, and no one server answers to the route's name. The read API refuses or guesses on such a name,
          so the page says so and reads nothing, rather than drawing panels under a header it cannot fill. */
       if (found && (found.kind === "none" || found.kind === "ambiguous")) {
+        forgetHeaderHeight(headHeightKey(server));
         lastCard.delete(server);
         showUnknownServer(tabsSlot, gridNode, dot, unknownServerText(server, found));
         beforeCard = false;
@@ -517,6 +522,7 @@ export function renderServer(main, server, tabId, opts) {
       fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason);
       if (card) rememberBandHeight(whySlot, server);
       fillDatabaseFilter(dbSlot, server, card);
+      if (card && !isDatabaseFilterOpen()) rememberHeaderHeightAt(headHeightKey(server), head.offsetHeight, pageWidth());
 
       /* Repaint only when there is nothing painted yet, when the fresh card chooses a DIFFERENT registry —
          the two registries are module constants, so that comparison is exact — or when it flips the server's online
@@ -990,8 +996,8 @@ export function fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card,
 /* The header slots holding a height now: a release touches only these. */
 const heldHeaderSlots = new WeakSet();
 
-/** #12486: holds `px` as the slot's minimum height while the band's card loads, or releases the hold for null.
- *  fillServerHead releases it when the band draws. */
+/** #12486, #12734: holds `px` as the slot's minimum height while the card loads, or releases the hold for null. The band's hold ends when fillServerHead
+ *  draws the band. The page head's ends when the fleet read answers, whatever it says: the answer callback releases it before anything else. */
 export function holdHeaderHeight(slot, px) {
   if (px) {
     slot.style.minHeight = px + "px";
@@ -1010,4 +1016,14 @@ function dropHeaderHeight(slot, server) {
 /** #12486: remembers the height the band drew, except while a tile is open: its list makes the band taller than the next load draws it. */
 export function rememberBandHeight(slot, server) {
   if (openTilesFor(server).size === 0) rememberHeaderHeight(server, slot.offsetHeight);
+}
+
+/** #12734: the name the page head's height is remembered under, kept apart from the band's height of the same server. */
+export function headHeightKey(server) {
+  return "page-head|" + server;
+}
+
+/** #12734: the viewport width in whole pixels (0 with no window), the width the page head's remembered height is keyed on. */
+function pageWidth() {
+  return typeof window !== "undefined" ? window.innerWidth : 0;
 }

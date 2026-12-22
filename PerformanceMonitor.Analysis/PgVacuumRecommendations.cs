@@ -14,12 +14,11 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// #12362 part A: the vacuum advice <c>get_pg_autovacuum_health</c> carries, built from data the store already holds. Pure: rows
-/// in, recommendations out. Advice only: the product never runs a statement it prints.
-/// <para>A table gets advice only when it fell behind (dead tuples above its own trigger point in at least
-/// <see cref="MinBehindSamples"/> samples) and holds at least <see cref="MinLiveTuples"/> live rows. The per-table setting is sized
-/// from the live rows and printed only when it makes autovacuum start earlier than the table's current trigger: on a table of
-/// 10,000 to about 50,000 rows the server default already triggers below the sized target, and printing it would slow autovacuum down.</para>
+/// #12362 part A: the vacuum advice <c>get_pg_autovacuum_health</c> carries. Pure, and advice only: the product never runs a
+/// statement it prints.
+/// <para>A table gets advice only when it fell behind in at least <see cref="MinBehindSamples"/> samples and has at least
+/// <see cref="MinLiveTuples"/> live rows. A per-table setting is printed only when it starts autovacuum earlier than the current
+/// trigger, since on small tables the server default already triggers sooner.</para>
 /// <para>unmeasured: the sizing constants are the issue's rulings and have not been checked on very large tables.</para>
 /// </summary>
 public static class PgVacuumRecommendations
@@ -132,13 +131,14 @@ public static class PgVacuumRecommendations
     }
 
     /// <param name="Samples">Stored samples of the table in the window.</param>
-    /// <param name="BehindSamples">Of those, the samples whose dead tuples were above the table's own trigger point (<c>vacuum_threshold</c>, which already holds a per-table reloptions override).</param>
-    /// <param name="AutovacuumDisabled">The newest sample says autovacuum is off on the table (<c>autovacuum_enabled = false</c>): it gets the switch-back advice and no trigger sizing.</param>
-    /// <param name="VacuumThreshold">The newest sample's trigger point in dead tuples, or -1 when the collector could not compute it.</param>
-    /// <param name="InsertVacuumThreshold">The newest sample's insert trigger point, or -1 on a server without one (before PostgreSQL 13).</param>
+    /// <param name="BehindSamples">Samples above the table's own trigger point (<c>vacuum_threshold</c>, which holds any reloptions
+    /// override).</param>
+    /// <param name="AutovacuumDisabled">Newest sample says autovacuum is off: switch-back advice and no trigger sizing.</param>
+    /// <param name="VacuumThreshold">Newest sample's trigger point in dead tuples, or -1 when not computed.</param>
+    /// <param name="InsertVacuumThreshold">Newest sample's insert trigger point, or -1 without one (before PostgreSQL 13).</param>
     /// <param name="LogRuns">The table's runs from the server log in the window (#12362 part B), or null when none were read.</param>
-    /// <param name="VacuumMaxThreshold">The server's <c>autovacuum_vacuum_max_threshold</c> (PostgreSQL 18; -1 is off), or null when not stored.
-    /// A table's own option is not stored.</param>
+    /// <param name="VacuumMaxThreshold">The server's <c>autovacuum_vacuum_max_threshold</c> (PostgreSQL 18, -1 is off), or null when not
+    /// stored. A table's own option is not stored.</param>
     public sealed record TableBasis(
         string? Database, string? Schema, string? Table, long LiveTuples, long DeadTuples, long VacuumThreshold,
         long InsertsSinceVacuum, long InsertVacuumThreshold, int Samples, int BehindSamples, bool AutovacuumDisabled = false,

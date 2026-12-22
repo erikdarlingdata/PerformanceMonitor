@@ -20,11 +20,9 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetAnomalyDetector
 {
     /// <summary>
-    /// The window's distinct blocked sessions per <c>pg_blocking</c> capture (peak, mean and count) at the SAME grain and under the SAME zero
-    /// rule as the <c>pg_blocked_sessions</c> baseline arm (<c>PgTargetBaselineProvider.Blocking.cs</c>): every SUCCESS run of the collector in
-    /// <c>collection_log</c> is a sample, binned to the minute. A minute with edge rows carries <c>COUNT(DISTINCT blocked_pid)</c> and a logged
-    /// minute with none is a ZERO, so the mean includes the quiet captures as the buckets do and the #3653 pair gate compares like with like. The
-    /// peak minute rides along for the advice's age clause. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
+    /// The window's blocked sessions per <c>pg_blocking</c> capture at the same grain and zero rule as the <c>pg_blocked_sessions</c>
+    /// baseline (<c>PgTargetBaselineProvider.Blocking.cs</c>): each minute with a SUCCESS run is a sample, zero without edges, so the
+    /// #3653 pair gate compares like with like. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
     /// </summary>
     public const string BlockedSessionsWindowSql = @"
 WITH looked AS (
@@ -61,22 +59,15 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>
-    /// <c>ANOMALY_PG_BLOCKING</c>: the window's peak blocked-session count per capture (<c>pg_blocking_edges</c> waiters per <c>collection_time</c>, zero for a logged capture with none) against the <c>pg_blocked_sessions</c> bucket, the z-score shape, graded by the shared deviation ramp (<c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>). Folds onto <c>PG_BLOCKING_CHAIN</c>. /* filled by lane 17 */
-    /// <para>The body: its own <c>try</c> / <c>catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))</c>
-    /// fence, the bucket through <see cref="Baselines"/>, the window read <see cref="BlockedSessionsWindowSql"/> over the collector table and the
-    /// log (the detector census whitelists <c>collection_log</c> by name), <c>CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds</c>
-    /// (through <c>WindowCommand</c>), the token on every call, and <c>AnomalyGate</c>'s metadata plus <c>threshold_lineage = 0</c> on the fact (both
-    /// bars unmeasured, <see cref="AnomalyThresholds.PgBlockedSessionsFloor"/> / <see cref="AnomalyThresholds.PgBlockedSessionsFallback"/>).</para>
+    /// <c>ANOMALY_PG_BLOCKING</c>: the window's blocked sessions per capture against the <c>pg_blocked_sessions</c> bucket, graded
+    /// by the shared deviation ramp. Folds onto <c>PG_BLOCKING_CHAIN</c>. Both bars are unmeasured.
     ///
-    /// <para><b>The PAIR gate, not the peak-only one.</b> A blocked-session series is spiky by nature (one lock handoff caught mid-flight is a 1
-    /// against a baseline of zeros) and the peak alone would fire on every such minute in a long window. Requiring the window's MEAN to clear
-    /// the same cutoff (trusted path) or the magnitude floor (fallback path) makes the finding "sessions were queued for much of this window".
-    /// A 4-hour storm inside a 24-hour anchored pass may not fire here: the regular <c>PG_BLOCKING_CHAIN</c> fact grades it on duration
-    /// regardless, and this anomaly folds into that story when both fire.</para>
+    /// <para>Uses the peak-and-mean pair gate: one lock handoff caught mid-flight is a spike against zeros, so the mean must also
+    /// clear the cutoff (or the fallback floor). A short storm in a long window may not fire here, but <c>PG_BLOCKING_CHAIN</c>
+    /// still grades it.</para>
     ///
-    /// <para><b>Silent by design</b> when the bucket has no samples (no <c>pg_blocking</c> run logged in the last 30 days) or the window has
-    /// none. A zero-activity bucket (30 days of logged captures, never an edge) is untrustworthy by <c>EffectiveStdDev</c>'s contract and takes
-    /// the absolute-fallback path, so a never-blocking server's first storm still fires at the fallback bar.</para>
+    /// <para>Silent when the bucket or the window has no samples. A bucket of only zeros is untrustworthy
+    /// (<c>EffectiveStdDev</c>) and takes the absolute-fallback path, so a never-blocking server's first storm can still fire.</para>
     /// </summary>
     private async partial Task DetectBlockingAnomalies(AnalysisContext context, List<Fact> anomalies)
     {

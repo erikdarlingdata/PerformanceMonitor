@@ -11,20 +11,14 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The PostgreSQL server's logging collector is off, so there is no server-managed log file for the two
-/// log-reading collectors to read (#3410).
+/// The PostgreSQL server's logging collector is off, so there is no server-managed log file for the two log-reading collectors
+/// (#3410). The log goes to stderr, which no SQL function can follow, so this is not a flavour of <c>42501</c> or <c>58P01</c>.
 ///
-/// <para>With <c>logging_collector = off</c> the log goes to stderr and whatever started the server captures it,
-/// where no SQL function can follow. No grant or path change can produce that file, so this is not a flavour of
-/// <c>42501</c> or <c>58P01</c>.</para>
+/// <para>Zero rows is healthy for the deadlock read, so a silent zero would read as no deadlocks (#3030). Thrown, the runner records
+/// the non-fatal degradation status, never ERROR, and the precondition read quotes it back.</para>
 ///
-/// <para>Zero rows is the healthy resting state of the deadlock read, so a silent zero would read as a server
-/// that does not deadlock (#3030). Thrown, the runner records the non-fatal degradation status, never ERROR, so
-/// it stays out of collector health and the self-alerts, and the precondition read quotes it back.</para>
-///
-/// <para>Both collectors' queries gate the directory listing on <c>current_setting('logging_collector')</c> and
-/// return a marker row when it is off, which their <c>ReadAsync</c> recognises. Only the <c>pg_read_file</c> route
-/// can produce it. The RDS log API has its own ingestors.</para>
+/// <para>Both queries gate the directory listing on <c>current_setting('logging_collector')</c> and return a marker row that
+/// <c>ReadAsync</c> recognises. Only the <c>pg_read_file</c> route produces it. The RDS log API has its own ingestors.</para>
 /// </summary>
 public sealed class PgLoggingCollectorOffException : Exception
 {

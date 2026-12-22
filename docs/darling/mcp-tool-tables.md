@@ -142,6 +142,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_subscriptions` | `collect.pg_subscription_stats`<br>`collect.collection_log` |
 | `get_pg_index_gaps` | `collect.pg_index_gaps`<br>`collect.pg_index_usage_stats`<br>`collect.collection_log` |
 | `get_pg_index_candidates` | `collect.pg_predicate_stats`<br>`collect.pg_index_gaps`<br>`collect.pg_index_usage_stats`<br>`collect.pg_table_bloat_stats`<br>`collect.collection_log` |
+| `get_pg_capacity_forecast` | `collect.pg_host_stats`<br>`collect.pg_instance_metrics`<br>`collect.pg_database_size_stats`<br>`collect.pg_database_stats`<br>`collect.pg_server_config`<br>`collect.pg_wraparound_stats`<br>`collect.pg_sequence_capacity`<br>`collect.servers`<br>`collect.collection_log` |
 | `get_pg_sequence_capacity` | `collect.pg_sequence_capacity`<br>`collect.collection_log` |
 | `get_pg_host_stats` | `collect.pg_host_stats`<br>`collect.collection_log` |
 | `get_pg_server_config` | `collect.pg_server_config` |

@@ -107,7 +107,7 @@ public partial class LocalDataService
         }
 
         var fingerprints = days.Select((d, i) => new ObjectUsageDayFingerprint(d.Day, counts[i], d.MinCt, d.MaxCt, d.Summed)).ToList();
-        return new ObjectUsagePlanRead(ObjectUsageDaySums.BuildPlan(days).LookedAt(days.Count), fingerprints);
+        return new ObjectUsagePlanRead(ObjectUsageDaySums.BuildPlan(days).LookedAt(days.Count), fingerprints, anyNoStart);
     }
 
     /// <summary>How many times the split read runs before the single-transaction read takes over (#12566).</summary>
@@ -140,15 +140,14 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold so a writer gets in
-    /// between them (#12566). A changed fingerprint of a summed day, a changed raw range start or archive view reruns the split read once,
-    /// then runs the one-transaction read. A plan with no sums reads both with the newest collection_time of a finished Query Store run as their upper bound (#12648),
-    /// and a write to the server's Query Store rows that is under way at the first look, or begins or ends meanwhile, counts as a changed plan (#12715).
-    /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/> and <paramref name="betweenBoundReads"/> are test seams.
+    /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold so a writer gets in between them (#12566),
+    /// and a large window in slices of days (#12739). A changed plan or archive view, or a Query Store write (#12715), reruns the split read once,
+    /// then the one-transaction read runs. A plan with no sums bounds both reads by the newest finished Query Store run (#12648).
+    /// <paramref name="afterPlan"/>, <paramref name="betweenReads"/>, <paramref name="betweenBoundReads"/> and <paramref name="beforeSlice"/> are test seams.
     /// </summary>
     internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, QueryTextScanCache? scanCache = null,
-        Func<Task>? afterPlan = null, Func<Task>? betweenReads = null, Func<Task>? betweenBoundReads = null)
+        Func<Task>? afterPlan = null, Func<Task>? betweenReads = null, Func<Task>? betweenBoundReads = null, Func<string, int, Task>? beforeSlice = null)
     {
         var token = ReadScope.Effective(CancellationToken.None);
         for (var attempt = 0; attempt < SplitReadTries; attempt++)
@@ -166,14 +165,19 @@ public partial class LocalDataService
             var writes = plan.UsesSums ? default : _duckDb.QueryStoreRuns.Mark(serverId);
             var through = plan.UsesSums ? (DateTime?)null : await ReadObjectUsageCollectedThroughTimedAsync(serverId, windowStartUtc, phases, betweenBoundReads);
             await _duckDb.YieldToPollingWriterAsync(token);
-            var executions = await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, throughUtc: through);
+            var slices = await PlanObjectUsageSlicesTiedAsync(serverId, windowStartUtc, planned, phases, token);
+            var executions = slices is null
+                ? await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan, throughUtc: through)
+                : await GetObjectExecutionsInSlicesAsync(serverId, databaseName, windowStartUtc, phases, plan, slices, through, beforeSlice, token);
             await _duckDb.YieldToPollingWriterAsync(token);
             if (betweenReads is not null)
             {
                 await betweenReads();
             }
 
-            var references = await GetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, throughUtc: through);
+            var references = slices is null
+                ? await GetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, throughUtc: through)
+                : await GetObjectReferencesInSlicesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan, slices, through, beforeSlice, token);
             await _duckDb.YieldToPollingWriterAsync(token);
 
             /* The plan is read again under its own short hold: the reads took the days the first plan named, so an equal fingerprint means no day moved. */
@@ -241,14 +245,16 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
             ? ReadObjectUsageCollectedThroughAsync(serverId, windowStartUtc, betweenBoundReads)
             : phases.TimeAsync("collected through", () => ReadObjectUsageCollectedThroughAsync(serverId, windowStartUtc, betweenBoundReads));
 
-    /// <summary><paramref name="sql"/> with its <c>/*RESIDUAL*/</c> rows limited to <c>collection_time</c> at or below <paramref name="throughUtc"/> (#12648), or as it is with none.</summary>
-    internal static string ObjectUsageThroughSqlFor(string sql, DateTime? throughUtc)
-        => throughUtc is null
-            ? sql
-            : sql.Replace(
-                "/*RESIDUAL*/",
-                "\n    AND   collection_time <= TIMESTAMP '" + throughUtc.Value.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "'",
-                StringComparison.Ordinal);
+    /// <summary>
+    /// <paramref name="sql"/> with its <c>/*RESIDUAL*/</c> rows limited to <c>collection_time</c> at or below <paramref name="throughUtc"/> (#12648)
+    /// and to the days of <paramref name="slice"/> (#12739), or as it is with neither.
+    /// </summary>
+    internal static string ObjectUsageThroughSqlFor(string sql, DateTime? throughUtc, ObjectUsageSlice? slice = null)
+    {
+        var limit = (throughUtc is null ? string.Empty : "\n    AND   collection_time <= TIMESTAMP '" + throughUtc.Value.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "'")
+            + (slice is null ? string.Empty : "\n    AND   " + slice.Predicate);
+        return limit.Length == 0 ? sql : sql.Replace("/*RESIDUAL*/", limit, StringComparison.Ordinal);
+    }
 
     /// <summary>The plan, executions and references reads on one connection in one transaction (#12402), so a build of a day between
     /// them cannot change what the reads take from the sums. It holds the read lock for all three reads.</summary>
@@ -283,18 +289,31 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
 
     /// <summary>
     /// <see cref="ObjectUsageStatementsSql"/> with the plan's summed days read from the sums tables: the raw rows are limited to the plan's
-    /// days, the summed days' distinct texts join the window's texts, and their executions join the deduped snapshots' counts.
+    /// days, the summed days' distinct texts join the window's texts, and their executions join the deduped snapshots' counts. With a slice
+    /// and <paramref name="keyCount"/> above 0 it reads only the rows of that many keys, bound from <c>$4</c> as a database name and a query id each (#12739).
     /// </summary>
-    internal static string ObjectUsageStatementsSqlFor(ObjectUsageDayPlan? plan, DateTime? throughUtc = null)
+    internal static string ObjectUsageStatementsSqlFor(ObjectUsageDayPlan? plan, DateTime? throughUtc = null, ObjectUsageSlice? slice = null, int keyCount = 0)
+    {
+        var template = slice is null ? ObjectUsageStatementsSql : keyCount == 0 ? ObjectUsageStatementsSliceSql : ObjectUsageStatementsCatchUpSql;
+        var sql = ObjectUsageStatementsSqlFromTemplate(template, plan, throughUtc, slice);
+        return keyCount == 0 ? sql : sql.Replace("/*KEYS*/", ObjectUsageCatchUpKeyRows(keyCount), StringComparison.Ordinal);
+    }
+
+    private static string ObjectUsageStatementsSqlFromTemplate(string template, ObjectUsageDayPlan? plan, DateTime? throughUtc, ObjectUsageSlice? slice)
     {
         if (plan is null || !plan.UsesSums)
         {
-            return ObjectUsageThroughSqlFor(ObjectUsageStatementsSql, throughUtc);
+            return ObjectUsageThroughSqlFor(template, throughUtc, slice);
         }
 
-        var days = plan.DayList;
-        return ObjectUsageStatementsSql
-            .Replace("/*RESIDUAL*/", "\n    AND   " + plan.RawPredicate, StringComparison.Ordinal)
+        var days = slice is null ? plan.DayList : slice.DayList(plan);
+        var raw = template.Replace("/*RESIDUAL*/", "\n    AND   " + plan.RawPredicate + (slice is null ? string.Empty : "\n    AND   " + slice.Predicate), StringComparison.Ordinal);
+        if (days.Length == 0)
+        {
+            return raw;
+        }
+
+        return raw
             .Replace(
                 "/*SUMS_TEXTS*/",
                 " UNION ALL SELECT t.database_name, t.query_id, d.query_text"
@@ -312,21 +331,27 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
     }
 
     /// <summary><see cref="ObjectUsageExecutionsSql"/> with the plan's summed days' module sums in place of their snapshots.</summary>
-    internal static string ObjectUsageExecutionsSqlFor(ObjectUsageDayPlan? plan, DateTime? throughUtc = null)
+    internal static string ObjectUsageExecutionsSqlFor(ObjectUsageDayPlan? plan, DateTime? throughUtc = null, ObjectUsageSlice? slice = null)
     {
         if (plan is null || !plan.UsesSums)
         {
-            return ObjectUsageThroughSqlFor(ObjectUsageExecutionsSql, throughUtc);
+            return ObjectUsageThroughSqlFor(ObjectUsageExecutionsSql, throughUtc, slice);
         }
 
-        return ObjectUsageExecutionsSql
-            .Replace("/*RESIDUAL*/", "\n    AND   " + plan.RawPredicate, StringComparison.Ordinal)
+        var days = slice is null ? plan.DayList : slice.DayList(plan);
+        var raw = ObjectUsageExecutionsSql.Replace("/*RESIDUAL*/", "\n    AND   " + plan.RawPredicate + (slice is null ? string.Empty : "\n    AND   " + slice.Predicate), StringComparison.Ordinal);
+        if (days.Length == 0)
+        {
+            return raw;
+        }
+
+        return raw
             .Replace(
                 "/*SUMS_FROM*/deduped",
                 "(SELECT newest FROM deduped UNION ALL"
                 + " SELECT struct_pack(module_name := m.module_name, execution_count := m.executions, last_execution_time := m.last_execution_time)"
                 + " FROM object_usage_day_modules AS m"
-                + " WHERE m.server_id = $1 AND m.database_name = $2 AND m.day IN (" + plan.DayList + ")) AS deduped",
+                + " WHERE m.server_id = $1 AND m.database_name = $2 AND m.day IN (" + days + ")) AS deduped",
                 StringComparison.Ordinal);
     }
 }
@@ -334,8 +359,8 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*/";
 /// <summary>One day of a window as its plan read it (#12566): the fingerprint counts as text, the <c>collection_time</c> bounds, and whether the plan takes its sums.</summary>
 internal sealed record ObjectUsageDayFingerprint(DateTime Day, string Counts, DateTime MinCt, DateTime MaxCt, bool Summed);
 
-/// <summary>A plan and the fingerprint of each day it was built from (#12566).</summary>
-internal sealed record ObjectUsagePlanRead(ObjectUsageDayPlan Plan, IReadOnlyList<ObjectUsageDayFingerprint> Days)
+/// <summary>A plan and the fingerprint of each day it was built from (#12566), and whether any of its rows has no interval start.</summary>
+internal sealed record ObjectUsagePlanRead(ObjectUsageDayPlan Plan, IReadOnlyList<ObjectUsageDayFingerprint> Days, bool AnyNoStart = false)
 {
     /// <summary>The plan of a store with no usable sums: it read no day.</summary>
     internal static readonly ObjectUsagePlanRead NoDays = new(ObjectUsageDayPlan.None, []);

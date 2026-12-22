@@ -329,10 +329,11 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         Assert.Equal(3, uncached.GetProperty("summary").GetProperty("objects").GetInt32());
     }
 
-    /// <summary>Ten closed days for the tool's server and, with three times the source rows each, for two other servers.</summary>
+    /// <summary>Ten closed days for the tool's server and, with three times the source rows each, for two other servers, whose lower ids come first in the order when
+    /// no server was asked about.</summary>
     private async Task SeedThreeServersAsync()
     {
-        foreach (var (server, snapshots) in new[] { (_serverId, 1), (_serverId + 1, 3), (_serverId + 2, 3) })
+        foreach (var (server, snapshots) in new[] { (_serverId, 1), (_serverId - 1, 3), (_serverId - 2, 3) })
         {
             for (var d = 2; d <= 11; d++)
             {
@@ -344,18 +345,15 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         }
     }
 
-    /// <summary>Two passes of a few days each, with a CHECKPOINT after each.</summary>
-    private async Task BuildSomeDaysAsync()
+    /// <summary>One pass of two days, fewer than the servers, so with no server asked about both go to the other servers. A CHECKPOINT follows.</summary>
+    private async Task BuildTwoDaysAsync()
     {
-        for (var pass = 0; pass < 2; pass++)
-        {
-            await ObjectUsageDaySums.BuildAsync(_duckDb, logger: null, maxDays: 3, nowUtc: Now, cancellationToken: TestContext.Current.CancellationToken);
-            using var readLock = _duckDb.AcquireReadLock();
-            var conn = await SeedConnectionAsync();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "CHECKPOINT";
-            await cmd.ExecuteNonQueryAsync();
-        }
+        await ObjectUsageDaySums.BuildAsync(_duckDb, logger: null, maxDays: 2, nowUtc: Now, cancellationToken: TestContext.Current.CancellationToken);
+        using var readLock = _duckDb.AcquireReadLock();
+        var conn = await SeedConnectionAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "CHECKPOINT";
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private static void AssertReadFromSums(JsonElement reply)
@@ -371,7 +369,7 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         await SeedThreeServersAsync();
         await CallAsync(daysBack: 30);
 
-        await BuildSomeDaysAsync();
+        await BuildTwoDaysAsync();
 
         AssertReadFromSums(await CallAsync(daysBack: 30));
     }
@@ -387,7 +385,7 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
         await CallAt(Now.AddDays(-40));
         await CallAt(Now);
 
-        await BuildSomeDaysAsync();
+        await BuildTwoDaysAsync();
 
         AssertReadFromSums(await CallAsync(daysBack: 30));
     }
