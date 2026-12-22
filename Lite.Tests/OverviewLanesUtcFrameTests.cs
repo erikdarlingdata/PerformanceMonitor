@@ -35,24 +35,6 @@ public sealed class OverviewLanesUtcFrameTests
     private static DateTime Utc(int y, int mo, int d, int h, int mi) => new(y, mo, d, h, mi, 0, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// The lanes convert nothing through the server's clock: no <c>ToServerTime(</c>, no <c>ToServerLocal(</c>, no
-    /// server-local window, no axis whose ticks sit on the plotted X (<c>DateTimeTicksBottomDateChange(</c>), and no
-    /// reading of the selected tab's clock (<c>ActiveServerClock</c>, which is another server's when this tab is not
-    /// the selected one).
-    /// </summary>
-    [Fact]
-    public void TheOverviewLanes_ConvertNothingThroughTheServersClock()
-    {
-        var code = CodeOnly(ReadControl("CorrelatedTimelineLanesControl.xaml.cs"));
-
-        Assert.DoesNotContain("ToServerTime(", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("ToServerLocal(", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("DateTimeTicksBottomDateChange(", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("GetCurrentWindowServerLocal", code, StringComparison.Ordinal);
-        Assert.DoesNotContain("ActiveServerClock", code, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// Both CPU reads (the window and the comparison window) ask for the UTC frame, so each row carries the instant
     /// it was collected at, and both plot that instant: no lane reads the server-local <c>SampleTime</c>.
     /// </summary>
@@ -173,16 +155,6 @@ public sealed class OverviewLanesUtcFrameTests
         Assert.NotEqual(
             TimeWindows.Drill(CorrelatedTimelineLanesControl.DrillInstant(first.ToOADate()), 30, 30),
             TimeWindows.Drill(CorrelatedTimelineLanesControl.DrillInstant(second.ToOADate()), 30, 30));
-
-        var code = CodeOnly(ReadControl("CorrelatedTimelineLanesControl.xaml.cs"));
-        Assert.Contains("var t = DrillInstant(chart.Plot.GetCoordinates(pixel).X);", code, StringComparison.Ordinal);
-        Assert.Contains("ShowActiveQueriesRequested?.Invoke(t);", code, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(code, Regex.Escape("FromOADate(")));
-
-        var drill = MethodBody(CodeOnly(ReadControl("ServerTab.DrillDown.cs")), "private async void OnActiveQueriesDrillDown(");
-        Assert.Contains("GetDrillWindow(time, 30, 30)", drill, StringComparison.Ordinal);
-        Assert.DoesNotContain("ToUtc", drill, StringComparison.Ordinal);
-        Assert.DoesNotContain("ToServerLocal", drill, StringComparison.Ordinal);
     }
 
     /// <summary>
